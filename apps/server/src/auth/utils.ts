@@ -10,6 +10,8 @@ import * as NodeNet from "node:net";
 import { normalizeHostname } from "@t3tools/shared/hostClassification";
 import * as Mac from "effect/crypto/Mac";
 import * as Base64Url from "effect/encoding/Base64Url";
+import * as NetAddress from "effect/net/NetAddress";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 
 const SESSION_COOKIE_NAME = "t3_session";
@@ -163,15 +165,25 @@ function readRemoteAddressFromSource(source: unknown): string | undefined {
     };
   };
 
-  return normalizeIpAddress(candidate.socket?.remoteAddress ?? candidate.remoteAddress);
+  return candidate.socket?.remoteAddress ?? candidate.remoteAddress ?? undefined;
 }
 
-const isLoopbackIpAddress = (address: string): boolean =>
-  (NodeNet.isIPv4(address) && address.startsWith("127.")) || address === "::1";
+export function isLoopbackIpAddress(address: string): boolean {
+  const parsed = NetAddress.ipFromString(address);
+  return Result.isSuccess(parsed) && NetAddress.isLoopback(NetAddress.toCanonical(parsed.success));
+}
+
+export function isLoopbackRequestPeer(request: HttpServerRequest.HttpServerRequest): boolean {
+  // Effect's peerAddress retains the transport address if middleware rewrites remoteAddress.
+  const peer =
+    readRemoteAddressFromSource(request.source) ??
+    Option.getOrUndefined(request.peerAddress ?? request.remoteAddress ?? Option.none());
+  return typeof peer === "string" && isLoopbackIpAddress(peer);
+}
 
 // A loopback peer is a local reverse proxy (Tailscale Serve); trust only the entry it appended.
 function resolveClientIpAddress(request: HttpServerRequest.HttpServerRequest): string | undefined {
-  const peer = readRemoteAddressFromSource(request.source);
+  const peer = normalizeIpAddress(readRemoteAddressFromSource(request.source));
   if (!peer || !isLoopbackIpAddress(peer)) {
     return peer;
   }
