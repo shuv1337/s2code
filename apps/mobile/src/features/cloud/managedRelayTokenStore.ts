@@ -48,7 +48,6 @@ function logStoreFailure(error: ManagedRelayTokenStoreError) {
     errorTag: error._tag,
     operation: error.operation,
     storageKey: error.storageKey,
-    cause: error,
   });
 }
 

@@ -48,6 +48,10 @@ import {
 } from "../agent-awareness/liveActivityPreferences";
 import { requestAgentNotificationPermission } from "../agent-awareness/notificationPermissions";
 import {
+  hasPendingRelayRegistrationCleanup,
+  subscribeToRelayRegistrationCleanup,
+} from "../agent-awareness/relayRegistrationCleanup";
+import {
   agentAwarenessNotificationsReady,
   getAgentAwarenessRegistrationStatus,
   refreshAgentAwarenessRegistration,
@@ -197,8 +201,9 @@ export function SettingsNotificationsRouteScreen() {
       <SettingsScreen title={gt("Notifications")}>
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
-          contentContainerClassName="px-5 pt-4"
+          contentContainerClassName="gap-6 px-5 pt-4"
         >
+          <RelayAlertCleanupNotice />
           <Text className="text-base text-foreground-muted">
             {gt("Notifications require {product} in this app build.", { product: "S2 Connect" })}
           </Text>
@@ -208,6 +213,26 @@ export function SettingsNotificationsRouteScreen() {
   }
 
   return <ConfiguredSettingsNotificationsRouteScreen />;
+}
+
+function RelayAlertCleanupNotice() {
+  const gt = useGT();
+  const pending = useSyncExternalStore(
+    subscribeToRelayRegistrationCleanup,
+    hasPendingRelayRegistrationCleanup,
+    () => false,
+  );
+  if (!pending) return null;
+  return (
+    <SettingsSection title={gt("Alert removal pending")}>
+      <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
+        {gt(
+          "This device may still receive alerts from a previous account. To stop them now, turn off notifications for {product} in system Settings.",
+          { product: "S2Code" },
+        )}
+      </Text>
+    </SettingsSection>
+  );
 }
 
 function ConfiguredSettingsNotificationsRouteScreen() {
@@ -572,6 +597,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
       >
+        <RelayAlertCleanupNotice />
         <SettingsSection title={gt("Agent activity")}>
           <SettingsSwitchRow
             icon="bell.badge"

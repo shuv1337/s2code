@@ -11,6 +11,7 @@ import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import { Cookies, FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 
@@ -20,12 +21,10 @@ import { verifyDpopProof } from "@t3tools/shared/dpop";
 import * as Dpop from "../cloud/dpop";
 import * as ManagedRelayLayer from "../cloud/managedRelayLayer";
 import {
-  clearAgentAwarenessRegistrationRecord,
   loadAgentAwarenessDeviceId,
   loadAgentAwarenessRegistrationRecord,
   loadOrCreateAgentAwarenessDeviceId,
   loadPreferences,
-  saveAgentAwarenessRegistrationRecord,
 } from "../../persistence/imperative";
 import {
   MobilePreferencesLoadError,
@@ -43,12 +42,17 @@ import {
   refreshAgentAwarenessRegistration,
   registerLiveActivityPushToken,
   releaseAgentAwarenessRelayTokenProvider,
-  setAgentAwarenessRelayTokenProvider,
+  setAgentAwarenessRelayTokenProvider as setRelayTokenProvider,
   subscribeAgentAwarenessRegistrationStatus,
   updateAgentAwarenessRegistrationPreferences,
   type AgentAwarenessRegistrationError,
   type AgentAwarenessRegistrationServices,
 } from "./remoteRegistration";
+import {
+  hasPendingRelayRegistrationCleanup,
+  observeRelayRegistrationAccount,
+  resetRelayRegistrationCleanupForTest,
+} from "./relayRegistrationCleanup";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 import { configureAndroidAgentNotifications } from "./androidNotifications";
@@ -61,6 +65,9 @@ vi.mock("./androidNotifications", () => ({
 }));
 
 const secureStore = vi.hoisted(() => new Map<string, string>());
+const signNativeDpop = vi.hoisted(() =>
+  vi.fn<(privateKey: Uint8Array, input: Uint8Array) => Promise<Uint8Array>>(),
+);
 const widgetMocks = vi.hoisted(() => ({
   dismissEnded: vi.fn(),
   getInstances: vi.fn(() => []),
@@ -89,6 +96,27 @@ const registrationRecordStore = vi.hoisted(() => ({
     readonly pushToStartToken?: string;
   } | null,
 }));
+const relayRegistrationStore = vi.hoisted(() => ({
+  current: null as string | null,
+  save: vi.fn(async (_key: string, json: string) => {
+    relayRegistrationStore.current = json;
+  }),
+}));
+
+vi.mock("expo-sqlite/kv-store", () => ({
+  default: {
+    getItemAsync: async () => relayRegistrationStore.current,
+    setItemAsync: relayRegistrationStore.save,
+  },
+}));
+
+function setAgentAwarenessRelayTokenProvider(
+  provider: (() => Promise<string | null>) | null,
+  accountId = "user-a",
+) {
+  if (provider) setRelayTokenProvider(provider, accountId);
+  else setRelayTokenProvider(null);
+}
 
 const iosPushIdentity = vi.hoisted(() => ({
   readProfileEnvironment: vi.fn<() => Promise<"development" | "production" | null>>(),
@@ -154,6 +182,8 @@ vi.mock("expo-crypto", () => ({
   getRandomBytes: (byteCount: number) => new Uint8Array(NodeCrypto.randomBytes(byteCount)),
   getRandomBytesAsync: (byteCount: number) =>
     Promise.resolve(new Uint8Array(NodeCrypto.randomBytes(byteCount))),
+  digestStringAsync: async (algorithm: string, data: string) =>
+    NodeCrypto.createHash(algorithm).update(data).digest("hex"),
   digest: (algorithm: string, data: unknown) => {
     if (!(data instanceof Uint8Array)) {
       return Promise.reject(new TypeError("expo-crypto digest data must be a typed array."));
@@ -167,8 +197,9 @@ vi.mock("expo-crypto", () => ({
 vi.mock("expo", async () => {
   const { createNodeDpopKeysModule } = await import("../cloud/dpop.testing");
   const dpopKeys = createNodeDpopKeysModule();
+  signNativeDpop.mockImplementation(dpopKeys.signDpop);
   return {
-    requireNativeModule: () => dpopKeys,
+    requireNativeModule: () => ({ ...dpopKeys, signDpop: signNativeDpop }),
     requireOptionalNativeModule: () => ({
       readIosPushIdentityConfig: iosPushIdentity.readIosPushIdentityConfig,
     }),
@@ -223,14 +254,6 @@ vi.mock("../../persistence/imperative", () => ({
   loadAgentAwarenessRegistrationRecord: vi.fn(() =>
     Promise.resolve(registrationRecordStore.current),
   ),
-  saveAgentAwarenessRegistrationRecord: vi.fn((record: { identity: string; signature: string }) => {
-    registrationRecordStore.current = record;
-    return Promise.resolve();
-  }),
-  clearAgentAwarenessRegistrationRecord: vi.fn(() => {
-    registrationRecordStore.current = null;
-    return Promise.resolve();
-  }),
 }));
 
 function proofIat(proof: string): number {
@@ -266,12 +289,9 @@ const layerPersistenceTest = Layer.merge(
         try: () => loadAgentAwarenessRegistrationRecord(),
         catch: storageFailure,
       }),
-      saveAgentAwarenessRegistrationRecord: (record) =>
-        Effect.tryPromise({
-          try: () => saveAgentAwarenessRegistrationRecord(record),
-          catch: storageFailure,
-        }),
-      clearAgentAwarenessRegistrationRecord: unexpectedStorage(),
+      clearAgentAwarenessRegistrationRecord: Effect.sync(() => {
+        registrationRecordStore.current = null;
+      }),
       loadRecentThreadShortcuts: unexpectedStorage(),
       saveRecentThreadShortcuts: unexpectedStorage,
     }),
@@ -347,9 +367,9 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     __resetAgentAwarenessRemoteRegistrationForTest();
     appStateMock.listeners.length = 0;
     registrationRecordStore.current = null;
-    vi.mocked(saveAgentAwarenessRegistrationRecord).mockClear();
+    relayRegistrationStore.current = null;
+    relayRegistrationStore.save.mockClear();
     vi.mocked(loadAgentAwarenessRegistrationRecord).mockClear();
-    vi.mocked(clearAgentAwarenessRegistrationRecord).mockClear();
     vi.mocked(loadOrCreateAgentAwarenessDeviceId).mockResolvedValue("device-1");
     vi.mocked(loadPreferences).mockResolvedValue({ liveActivitiesEnabled: false });
     widgetMocks.getInstances.mockReset();
@@ -691,6 +711,266 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     }).pipe(Effect.provide(layerRelayTest));
   });
 
+  const relayUrl = "https://relay.example.test";
+  const deviceOwner = { accountId: "user-a", deviceId: "device-1", relayUrl };
+  const outgoingJwt = (nonce: string) =>
+    `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: "user-a", nonce })).toString("base64url")}.c2ln`;
+  const exchangeResponse = (accessToken: string) =>
+    Response.json({
+      access_token: accessToken,
+      issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+      token_type: "DPoP",
+      expires_in: 300,
+      scope: "mobile:registration",
+    });
+
+  it.effect.each(["DELETE first", "register first"] as const)(
+    "removes the outgoing device even when the network completes %s",
+    (order) => {
+      const registerArrived = Promise.withResolvers<void>();
+      const allowRegister = Promise.withResolvers<void>();
+      const deleteArrived = Promise.withResolvers<void>();
+      const allowDelete = Promise.withResolvers<void>();
+      const completions: string[] = [];
+      let deleteCount = 0;
+      let row = false;
+      const fetchRelay: typeof fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url.endsWith("/v1/client/dpop-token")) return exchangeResponse("user-a-dpop");
+        expect(request.headers.get("authorization")).toBe("DPoP user-a-dpop");
+        if (request.method === "POST") {
+          expect(JSON.parse(relayRegistrationStore.current!)).toMatchObject({ owner: deviceOwner });
+          registerArrived.resolve();
+          await allowRegister.promise;
+          row = true;
+          completions.push("POST user-a");
+        } else {
+          expect(request.url).toBe(`${relayUrl}/v1/mobile/devices/device-1`);
+          if (++deleteCount === 1) {
+            deleteArrived.resolve();
+            await allowDelete.promise;
+          }
+          row = false;
+          completions.push("DELETE user-a");
+        }
+        return Response.json({ ok: true });
+      };
+      Constants.expoConfig!.extra = { relay: { url: relayUrl } };
+      const outgoing = () => Promise.resolve(outgoingJwt("fresh"));
+      const incoming = vi.fn(async () => "incoming-account-token");
+      return Effect.gen(function* () {
+        yield* observeRelayRegistrationAccount({ accountId: "user-a", readClerkToken: outgoing });
+        setAgentAwarenessRelayTokenProvider(outgoing);
+        const register = yield* Effect.forkChild(refreshAgentAwarenessRegistration());
+        yield* Effect.promise(() => registerArrived.promise);
+
+        setAgentAwarenessRelayTokenProvider(null);
+        const logout = yield* Effect.forkChild(
+          observeRelayRegistrationAccount({ accountId: "user-b", readClerkToken: incoming }),
+        );
+        yield* Effect.promise(() => deleteArrived.promise);
+        expect(hasPendingRelayRegistrationCleanup()).toBe(false);
+
+        if (order === "DELETE first") {
+          allowDelete.resolve();
+          yield* Fiber.join(logout);
+          expect(hasPendingRelayRegistrationCleanup()).toBe(true);
+          allowRegister.resolve();
+          yield* Fiber.join(register);
+        } else {
+          allowRegister.resolve();
+          yield* Fiber.join(register);
+          allowDelete.resolve();
+          yield* Fiber.join(logout);
+        }
+        expect(incoming).not.toHaveBeenCalled();
+        expect(deleteCount).toBe(2);
+        expect(completions.at(-1)).toBe("DELETE user-a");
+        expect(row).toBe(false);
+        expect(hasPendingRelayRegistrationCleanup()).toBe(false);
+      }).pipe(
+        Effect.provide(layerRelayTest),
+        Effect.provideService(FetchHttpClient.Fetch, fetchRelay),
+      );
+    },
+  );
+
+  it.effect("finishes sign-out when both registration and the outgoing Clerk read hang", () => {
+    relayRegistrationStore.current = JSON.stringify({ owner: deviceOwner, pendingCleanup: [] });
+    Constants.expoConfig!.extra = { relay: { url: relayUrl }, widgetPushEnabled: false };
+    const registrationStarted = Promise.withResolvers<void>();
+    const teardownStarted = Promise.withResolvers<void>();
+    const neverRead = new Promise<null>(() => {});
+    const readRegistrationToken = () => {
+      registrationStarted.resolve();
+      return neverRead;
+    };
+    const readOutgoingToken = () => {
+      teardownStarted.resolve();
+      return neverRead;
+    };
+    const unexpectedFetch = vi.fn<typeof fetch>();
+    return Effect.gen(function* () {
+      yield* observeRelayRegistrationAccount({
+        accountId: "user-a",
+        readClerkToken: readOutgoingToken,
+      });
+      setAgentAwarenessRelayTokenProvider(readRegistrationToken);
+      yield* Effect.forkChild(refreshAgentAwarenessRegistration());
+      yield* Effect.promise(() => registrationStarted.promise);
+      setAgentAwarenessRelayTokenProvider(null);
+      const logout = yield* Effect.forkChild(observeRelayRegistrationAccount(null));
+      yield* Effect.promise(() => teardownStarted.promise);
+      yield* TestClock.adjust("5 seconds");
+      yield* Fiber.join(logout);
+      expect(hasPendingRelayRegistrationCleanup()).toBe(true);
+      expect(unexpectedFetch).not.toHaveBeenCalled();
+    }).pipe(
+      Effect.provide(layerRelayTest),
+      Effect.provideService(FetchHttpClient.Fetch, unexpectedFetch),
+    );
+  });
+
+  it.effect("records cleanup while a registration's native proof signing is stuck", () => {
+    Constants.expoConfig!.extra = { relay: { url: relayUrl }, widgetPushEnabled: false };
+    const signingStarted = Promise.withResolvers<void>();
+    signNativeDpop.mockImplementationOnce(() => {
+      signingStarted.resolve();
+      return new Promise<Uint8Array>(() => {});
+    });
+    const unexpectedFetch = vi.fn<typeof fetch>();
+    return Effect.gen(function* () {
+      yield* observeRelayRegistrationAccount({
+        accountId: "user-a",
+        readClerkToken: async () => null,
+      });
+      setAgentAwarenessRelayTokenProvider(async () => outgoingJwt("before-sign-out"));
+      yield* Effect.forkChild(refreshAgentAwarenessRegistration());
+      yield* Effect.promise(() => signingStarted.promise);
+
+      setAgentAwarenessRelayTokenProvider(null);
+      yield* observeRelayRegistrationAccount(null);
+      expect(hasPendingRelayRegistrationCleanup()).toBe(true);
+      expect(unexpectedFetch).not.toHaveBeenCalled();
+    }).pipe(
+      Effect.provide(layerRelayTest),
+      Effect.provideService(FetchHttpClient.Fetch, unexpectedFetch),
+    );
+  });
+
+  it.effect.each(["persisted owner", "legacy record"] as const)(
+    "records cleanup on cold signed-out startup with a %s and no Clerk session",
+    (stored) => {
+      if (stored === "persisted owner") {
+        relayRegistrationStore.current = JSON.stringify({ owner: deviceOwner, pendingCleanup: [] });
+      } else {
+        registrationRecordStore.current = {
+          identity: "user-a",
+          signature: `${relayUrl}/|device-1|old-push-token`,
+        };
+      }
+      const unexpectedFetch = vi.fn<typeof fetch>();
+      return Effect.gen(function* () {
+        yield* observeRelayRegistrationAccount(null);
+        expect(hasPendingRelayRegistrationCleanup()).toBe(true);
+        expect(JSON.parse(relayRegistrationStore.current!)).toEqual({
+          owner: null,
+          pendingCleanup: [{ owner: deviceOwner, attempted: true }],
+        });
+        expect(unexpectedFetch).not.toHaveBeenCalled();
+
+        yield* observeRelayRegistrationAccount({
+          accountId: "user-a",
+          readClerkToken: async () => null,
+        });
+        expect(hasPendingRelayRegistrationCleanup()).toBe(false);
+        expect(JSON.parse(relayRegistrationStore.current!).pendingCleanup).toEqual([]);
+      }).pipe(
+        Effect.provide(layerRelayTest),
+        Effect.provideService(FetchHttpClient.Fetch, unexpectedFetch),
+      );
+    },
+  );
+
+  it.effect.each(["exchange rejected", "fresh token accepted"] as const)(
+    "handles an expired cached credential: %s",
+    (outcome) => {
+      Constants.expoConfig!.extra = { relay: { url: relayUrl } };
+      const beforeSignOut = outgoingJwt("before-sign-out");
+      const fresh = outgoingJwt("post-sign-out");
+      const exchangedSubjects: Array<string | null> = [];
+      const deletedWith: Array<string | null> = [];
+      const fetchRelay: typeof fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url.endsWith("/v1/client/dpop-token")) {
+          const subject = new URLSearchParams(await request.text()).get("subject_token");
+          exchangedSubjects.push(subject);
+          if (subject === beforeSignOut) return exchangeResponse("expired-relay-token");
+          return outcome === "fresh token accepted"
+            ? exchangeResponse("fresh-relay-token")
+            : Response.json({}, { status: 401 });
+        }
+        if (request.method === "DELETE") deletedWith.push(request.headers.get("authorization"));
+        return Response.json({ ok: true });
+      };
+      return Effect.gen(function* () {
+        yield* observeRelayRegistrationAccount({
+          accountId: "user-a",
+          readClerkToken: async () => fresh,
+        });
+        setAgentAwarenessRelayTokenProvider(async () => beforeSignOut);
+        yield* refreshAgentAwarenessRegistration();
+        expect(getAgentAwarenessRegistrationStatus()).toBe("registered");
+
+        yield* TestClock.adjust("5 minutes");
+        setAgentAwarenessRelayTokenProvider(null);
+        yield* observeRelayRegistrationAccount(null);
+        expect(exchangedSubjects).toEqual([beforeSignOut, fresh]);
+        expect(deletedWith).toEqual(
+          outcome === "fresh token accepted" ? ["DPoP fresh-relay-token"] : [],
+        );
+        expect(hasPendingRelayRegistrationCleanup()).toBe(outcome === "exchange rejected");
+      }).pipe(
+        Effect.provide(layerRelayTest),
+        Effect.provideService(FetchHttpClient.Fetch, fetchRelay),
+      );
+    },
+  );
+
+  it.effect("uses the cached outgoing credential to clear a pending notice after restart", () => {
+    Constants.expoConfig!.extra = { relay: { url: relayUrl } };
+    const jwt = outgoingJwt("before-sign-out");
+    const deletedWith: Array<string | null> = [];
+    const fetchRelay: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/v1/client/dpop-token")) return exchangeResponse("cached-a");
+      if (request.method === "DELETE") {
+        deletedWith.push(request.headers.get("authorization"));
+        if (deletedWith.length === 1) return Response.json({}, { status: 500 });
+      }
+      return Response.json({ ok: true });
+    };
+    return Effect.gen(function* () {
+      yield* observeRelayRegistrationAccount({
+        accountId: "user-a",
+        readClerkToken: async () => null,
+      });
+      setAgentAwarenessRelayTokenProvider(async () => jwt);
+      yield* refreshAgentAwarenessRegistration();
+      setAgentAwarenessRelayTokenProvider(null);
+      yield* observeRelayRegistrationAccount(null);
+      expect(hasPendingRelayRegistrationCleanup()).toBe(true);
+
+      resetRelayRegistrationCleanupForTest();
+      yield* observeRelayRegistrationAccount(null).pipe(Effect.provide(layerRelayTest));
+      expect(deletedWith).toEqual(["DPoP cached-a", "DPoP cached-a"]);
+      expect(hasPendingRelayRegistrationCleanup()).toBe(false);
+    }).pipe(
+      Effect.provide(layerRelayTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetchRelay),
+    );
+  });
+
   it.effect("refuses iOS registration when the signed push identity is unresolved", () => {
     const fetchMock = vi.fn((_request: Request) => Promise.resolve(Response.json({ ok: true })));
     vi.stubGlobal("fetch", fetchMock);
@@ -708,7 +988,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         fetchMock.mock.calls.some(([request]) => request.url.endsWith("/v1/mobile/devices")),
       ).toBe(false);
       expect(Notifications.getPermissionsAsync).not.toHaveBeenCalled();
-      expect(saveAgentAwarenessRegistrationRecord).not.toHaveBeenCalled();
+      expect(relayRegistrationStore.save).not.toHaveBeenCalled();
     }).pipe(Effect.provide(layerRelayTest));
   });
 
@@ -759,13 +1039,12 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     return Effect.gen(function* () {
       yield* refreshAgentAwarenessRegistration();
       expect(getAgentAwarenessRegistrationStatus()).toBe("registered");
-      expect(saveAgentAwarenessRegistrationRecord).toHaveBeenCalledTimes(1);
-      expect(registrationRecordStore.current).not.toBeNull();
+      expect(relayRegistrationStore.current).toContain("signatureHash");
 
-      vi.mocked(saveAgentAwarenessRegistrationRecord).mockClear();
+      relayRegistrationStore.save.mockClear();
       yield* refreshAgentAwarenessRegistration();
       expect(getAgentAwarenessRegistrationStatus()).toBe("registered");
-      expect(saveAgentAwarenessRegistrationRecord).not.toHaveBeenCalled();
+      expect(relayRegistrationStore.save).not.toHaveBeenCalled();
     }).pipe(Effect.provide(layerRelayTest));
   });
 
@@ -1078,7 +1357,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         );
       }
       expect(getAgentAwarenessRegistrationStatus()).toBe("failed");
-      expect(saveAgentAwarenessRegistrationRecord).not.toHaveBeenCalled();
+      expect(relayRegistrationStore.current).not.toContain("signatureHash");
     }).pipe(Effect.provide(layerRelayTest));
   });
 
@@ -1094,7 +1373,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       return Effect.gen(function* () {
         yield* runBackgroundOperations();
         expect(configureAndroidAgentNotifications).not.toHaveBeenCalled();
-        expect(saveAgentAwarenessRegistrationRecord).not.toHaveBeenCalled();
+        expect(relayRegistrationStore.save).not.toHaveBeenCalled();
       }).pipe(Effect.provide(layerRelayTest));
     },
   );

@@ -3537,6 +3537,8 @@
   "5f562a95198fb06f": "Move {tab} down",
   "c72fe899b28f3f2f": "Reset tabs",
   "987d2f0e75e37fc7": "Notifications require {product} in this app build.",
+  "83fc001153fecfc0": "Alert removal pending",
+  "0483f7e016e7f742": "This device may still receive alerts from a previous account. To stop them now, turn off notifications for {product} in system Settings.",
   "fe82d02a0fb8f2f9": "Install a newer app build to enable notifications",
   "5b354f3169d1bb48": "Unavailable in this app build",
   "cf77d0d6fcfd8871": "Notifications unavailable",

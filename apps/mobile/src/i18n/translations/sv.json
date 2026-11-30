@@ -3536,6 +3536,8 @@
   "5f562a95198fb06f": "Flytta ned {tab}",
   "c72fe899b28f3f2f": "Återställ flikar",
   "987d2f0e75e37fc7": "Aviseringar kräver {product} i den här appversionen.",
+  "83fc001153fecfc0": "Väntar på att stänga av notiser",
+  "0483f7e016e7f742": "Den här enheten kan fortfarande få notiser från ett tidigare konto. Stäng av notiser för {product} i systeminställningarna om du vill stoppa dem direkt.",
   "fe82d02a0fb8f2f9": "Installera en nyare appversion för att aktivera aviseringar",
   "5b354f3169d1bb48": "Inte tillgängligt i den här appversionen",
   "cf77d0d6fcfd8871": "Aviseringar är inte tillgängliga",

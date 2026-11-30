@@ -3530,6 +3530,8 @@
   "5f562a95198fb06f": "Descendre {tab}",
   "c72fe899b28f3f2f": "Réinitialiser les onglets",
   "987d2f0e75e37fc7": "Les notifications nécessitent {product} dans ce build de l’app.",
+  "83fc001153fecfc0": "Désactivation des alertes en attente",
+  "0483f7e016e7f742": "Cet appareil peut encore recevoir des alertes d’un ancien compte. Pour les arrêter immédiatement, désactivez les notifications de {product} dans les réglages système.",
   "fe82d02a0fb8f2f9": "Installez un build plus récent de l’app pour activer les notifications",
   "5b354f3169d1bb48": "Indisponible dans ce build de l’app",
   "cf77d0d6fcfd8871": "Notifications indisponibles",
