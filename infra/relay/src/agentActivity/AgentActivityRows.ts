@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
 
@@ -62,12 +63,18 @@ export class AgentActivityRowListPersistenceError extends Schema.TaggedError<Age
   }
 }
 
+export interface PublishedActivityRow {
+  readonly state: RelayAgentActivityState;
+  readonly directIosPush: (typeof relayAgentActivityRows.$inferSelect)["directIosPush"];
+}
+
 export class AgentActivityRows extends Context.Service<
   AgentActivityRows,
   {
     readonly upsert: (input: {
       readonly environmentPublicKey: string;
       readonly state: RelayAgentActivityState;
+      readonly directIosPush: ReadonlyArray<string> | null;
     }) => Effect.Effect<void, AgentActivityRowUpsertPersistenceError>;
     readonly pruneTerminal: (input: {
       readonly updatedBefore: string;
@@ -79,15 +86,12 @@ export class AgentActivityRows extends Context.Service<
     }) => Effect.Effect<void, AgentActivityRowDeletePersistenceError>;
     readonly listForUser: (input: {
       readonly userId: string;
-    }) => Effect.Effect<
-      ReadonlyArray<RelayAgentActivityState>,
-      AgentActivityRowListPersistenceError
-    >;
+    }) => Effect.Effect<ReadonlyArray<PublishedActivityRow>, AgentActivityRowListPersistenceError>;
     readonly getForUserThread: (input: {
       readonly userId: string;
       readonly environmentId: string;
       readonly threadId: string;
-    }) => Effect.Effect<RelayAgentActivityState | null, AgentActivityRowListPersistenceError>;
+    }) => Effect.Effect<PublishedActivityRow | null, AgentActivityRowListPersistenceError>;
   }
 >()("t3code-relay/agentActivity/AgentActivityRows") {}
 
@@ -98,6 +102,19 @@ const encodeRelayAgentActivityStateJson = Schema.encodeEffect(
 );
 
 const decodeRelayAgentActivityState = Schema.decodeUnknownOption(RelayAgentActivityStateSchema);
+const publishedColumns = {
+  stateJson: relayAgentActivityRows.stateJson,
+  directIosPush: relayAgentActivityRows.directIosPush,
+};
+
+function decodePublishedRow(
+  row: Pick<typeof relayAgentActivityRows.$inferSelect, keyof typeof publishedColumns>,
+) {
+  return Option.map(decodeRelayAgentActivityState(row.stateJson), (state) => ({
+    state,
+    directIosPush: row.directIosPush,
+  }));
+}
 
 const make = Effect.gen(function* () {
   const db = yield* RelayDb.RelayDb;
@@ -109,6 +126,9 @@ const make = Effect.gen(function* () {
         "relay.thread_id": input.state.threadId,
       });
       const now = yield* DateTime.now;
+      const directIosPush = input.directIosPush?.length
+        ? { hashes: input.directIosPush, writtenAtMs: now.epochMilliseconds }
+        : null;
       const stateJson = yield* encodeRelayAgentActivityStateJson(input.state).pipe(
         Effect.flatMap(decodeJsonString),
         Effect.map(Function.cast<unknown, RelayAgentActivityState>),
@@ -128,6 +148,7 @@ const make = Effect.gen(function* () {
           environmentPublicKey: input.environmentPublicKey,
           threadId: input.state.threadId,
           stateJson,
+          directIosPush,
           updatedAt: input.state.updatedAt,
           createdAt: DateTime.formatIso(now),
         })
@@ -139,6 +160,7 @@ const make = Effect.gen(function* () {
           ],
           set: {
             stateJson,
+            directIosPush,
             updatedAt: input.state.updatedAt,
           },
         })
@@ -148,7 +170,7 @@ const make = Effect.gen(function* () {
               new AgentActivityRowUpsertPersistenceError({
                 environmentId: input.state.environmentId,
                 threadId: input.state.threadId,
-                cause,
+                cause: Redacted.make(cause),
               }),
           ),
         );
@@ -205,7 +227,7 @@ const make = Effect.gen(function* () {
 
     listForUser: Effect.fn("relay.agent_activity_rows.list_for_user")(function* (input) {
       return yield* db
-        .select({ stateJson: relayAgentActivityRows.stateJson })
+        .select(publishedColumns)
         .from(relayAgentActivityRows)
         .innerJoin(
           relayEnvironmentLinks,
@@ -226,9 +248,7 @@ const make = Effect.gen(function* () {
         )
         .orderBy(desc(relayAgentActivityRows.updatedAt))
         .pipe(
-          Effect.map((rows) =>
-            rows.flatMap((row) => Option.toArray(decodeRelayAgentActivityState(row.stateJson))),
-          ),
+          Effect.map((rows) => rows.flatMap((row) => Option.toArray(decodePublishedRow(row)))),
           Effect.mapError(
             (cause) =>
               new AgentActivityRowListPersistenceError({
@@ -241,7 +261,7 @@ const make = Effect.gen(function* () {
 
     getForUserThread: Effect.fn("relay.agent_activity_rows.get_for_user_thread")(function* (input) {
       return yield* db
-        .select({ stateJson: relayAgentActivityRows.stateJson })
+        .select(publishedColumns)
         .from(relayAgentActivityRows)
         .innerJoin(
           relayEnvironmentLinks,
@@ -265,7 +285,7 @@ const make = Effect.gen(function* () {
         .pipe(
           Effect.map((rows) => {
             for (const row of rows) {
-              const decoded = decodeRelayAgentActivityState(row.stateJson);
+              const decoded = decodePublishedRow(row);
               if (Option.isSome(decoded)) {
                 return decoded.value;
               }

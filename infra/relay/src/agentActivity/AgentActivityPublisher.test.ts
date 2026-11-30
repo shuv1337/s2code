@@ -84,8 +84,8 @@ function makeAgentActivityRows(
     upsert: () => Effect.void,
     remove: () => Effect.void,
     pruneTerminal: () => Effect.void,
-    listForUser: () => Effect.succeed([state]),
-    getForUserThread: () => Effect.succeed(state),
+    listForUser: () => Effect.succeed([{ state, directIosPush: null }]),
+    getForUserThread: () => Effect.succeed({ state, directIosPush: null }),
     ...overrides,
   };
 }
@@ -246,7 +246,7 @@ describe("AgentActivityPublisher", () => {
                   listForUser: () =>
                     Effect.sync(() => {
                       listed += 1;
-                      return [state];
+                      return [{ state, directIosPush: null }];
                     }),
                 }),
               ),
@@ -363,7 +363,7 @@ describe("AgentActivityPublisher", () => {
           makeAgentActivityRows({
             listForUser: () =>
               liveActivitiesEnabled
-                ? Effect.succeed([publishedState])
+                ? Effect.succeed([{ state: publishedState, directIosPush: null }])
                 : Effect.die("Notification-only delivery must not read rows"),
           }),
         ),

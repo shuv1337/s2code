@@ -201,7 +201,7 @@ const make = Effect.gen(function* () {
 
       // Re-read at consumption to honor current links, tokens, preferences, and thread states.
       const states = preferences.value.liveActivitiesEnabled
-        ? yield* rows.listForUser({ userId: job.userId })
+        ? (yield* rows.listForUser({ userId: job.userId })).map((row) => row.state)
         : [];
       const aggregate = makeAggregateState({
         activeStates: states,
@@ -215,11 +215,12 @@ const make = Effect.gen(function* () {
       // Deletions update the card but must not consume another thread's pending completion alert.
       let acknowledgeAggregate = job.state !== null || job.replay === true || aggregate === null;
       if (job.state && preferences.value.notificationsEnabled) {
-        const state = yield* rows.getForUserThread({
+        const current = yield* rows.getForUserThread({
           userId: job.userId,
           environmentId: job.state.environmentId,
           threadId: job.state.threadId,
         });
+        const state = current?.state;
         if (
           !previousAggregate &&
           (!state || state.phase !== job.state.phase || state.updatedAt !== job.state.updatedAt)

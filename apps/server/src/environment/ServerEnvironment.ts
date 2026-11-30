@@ -223,7 +223,7 @@ export const make = Effect.gen(function* () {
     ...(databaseMigration === undefined ? {} : { databaseMigration }),
     capabilities: {
       repositoryIdentity: true,
-      ...(iosPush === null ? {} : { iosPushV1: true }),
+      ...(iosPush === null ? {} : { iosPushV1: true, iosPushClaimsV1: true }),
       connectionProbe: true,
       attachmentUploads: true,
       accessTokenRenewal: true,

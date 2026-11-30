@@ -2,12 +2,12 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type {
+import {
   RelayAgentActivityPublishProofPayload,
-  RelayAgentActivityPublishRequest,
-  RelayAgentActivityState,
+  type RelayAgentActivityPublishRequest,
+  type RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
-import { RELAY_ACTIVITY_PUBLISH_TYP } from "@t3tools/shared/relayJwt";
+import { RELAY_ACTIVITY_PUBLISH_TYP, verifyRelayJwt } from "@t3tools/shared/relayJwt";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -67,7 +67,7 @@ function signTestJwt(payload: object, privateKey: string): string {
   return `${signingInput}.${NodeCrypto.sign(null, Buffer.from(signingInput), privateKey).toString("base64url")}`;
 }
 
-const freshRequest = Effect.gen(function* () {
+const freshRequest = Effect.fnUntraced(function* (directIosPush?: ReadonlyArray<string>) {
   const now = yield* DateTime.now;
   const payload = {
     iss: "t3-env:env",
@@ -79,6 +79,7 @@ const freshRequest = Effect.gen(function* () {
     environmentId: state.environmentId,
     threadId: state.threadId,
     state,
+    ...(directIosPush === undefined ? {} : { directIosPush }),
   } satisfies RelayAgentActivityPublishProofPayload;
   return {
     state,
@@ -107,14 +108,15 @@ describe("EnvironmentPublishSignatures", () => {
   it.effect("verifies activity JWTs and scopes replay storage to the environment key", () => {
     let replayThumbprint: string | null = null;
     return Effect.gen(function* () {
-      const request = yield* freshRequest;
+      const request = yield* freshRequest(["a".repeat(64)]);
       const signatures = yield* EnvironmentPublishSignatures.EnvironmentPublishSignatures;
-      yield* signatures.verify({
+      const proof = yield* signatures.verify({
         environmentId: state.environmentId,
         environmentPublicKey: keyPair.publicKey,
         threadId: state.threadId,
         request,
       });
+      expect(proof.directIosPush).toEqual(["a".repeat(64)]);
       expect(replayThumbprint).toBe(
         `env-publish:${NodeCrypto.createHash("sha256")
           .update(
@@ -138,9 +140,43 @@ describe("EnvironmentPublishSignatures", () => {
     );
   });
 
+  it.effect("lets an old relay verify a signed claim and ignore the new field", () =>
+    Effect.gen(function* () {
+      const { directIosPush: _claim, ...oldFields } = RelayAgentActivityPublishProofPayload.fields;
+      const { proof } = yield* freshRequest(["a".repeat(64)]);
+      const decoded = yield* verifyRelayJwt(Schema.Struct(oldFields), {
+        publicKey: keyPair.publicKey,
+        token: proof,
+        typ: RELAY_ACTIVITY_PUBLISH_TYP,
+        issuer: "t3-env:env",
+        audience: config.relayIssuer,
+      });
+      expect(decoded.state).toEqual(state);
+      expect(decoded).not.toHaveProperty("directIosPush");
+    }).pipe(Effect.provide(NodeCryptoLayer.layerSignature)),
+  );
+
+  it.effect.each([
+    { label: "uppercase", claims: ["A".repeat(64)] },
+    { label: "too many hashes", claims: Array.from({ length: 17 }, () => "a".repeat(64)) },
+  ])("rejects a signed claim outside the wire bounds ($label)", ({ claims }) =>
+    Effect.gen(function* () {
+      const signatures = yield* EnvironmentPublishSignatures.EnvironmentPublishSignatures;
+      const result = yield* Effect.result(
+        signatures.verify({
+          environmentId: state.environmentId,
+          environmentPublicKey: keyPair.publicKey,
+          threadId: state.threadId,
+          request: yield* freshRequest(claims),
+        }),
+      );
+      expect(result).toMatchObject({ _tag: "Failure", failure: { stage: "verify_proof" } });
+    }).pipe(Effect.provide(layer())),
+  );
+
   it.effect("rejects top-level state tampering", () =>
     Effect.gen(function* () {
-      const request = yield* freshRequest;
+      const request = yield* freshRequest();
       const signatures = yield* EnvironmentPublishSignatures.EnvironmentPublishSignatures;
       const result = yield* Effect.result(
         signatures.verify({
@@ -167,7 +203,7 @@ describe("EnvironmentPublishSignatures", () => {
 
   it.effect("rejects replayed activity JWT ids", () =>
     Effect.gen(function* () {
-      const request = yield* freshRequest;
+      const request = yield* freshRequest();
       const signatures = yield* EnvironmentPublishSignatures.EnvironmentPublishSignatures;
       const result = yield* Effect.result(
         signatures.verify({

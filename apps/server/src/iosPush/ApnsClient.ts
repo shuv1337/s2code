@@ -181,6 +181,15 @@ type ApnsResult =
     }
   | { readonly kind: "topic-rejected" | "invalid-provider-token" };
 
+const terminalProviderReasons = new Set([
+  "InvalidProviderToken",
+  "MissingProviderToken",
+  "BadCertificate",
+  "BadCertificateEnvironment",
+  "Forbidden",
+]);
+const terminalTopicReasons = new Set(["TopicDisallowed", "BadTopic", "MissingTopic"]);
+
 interface Delivery extends Pick<IosPushRegistration, "token" | "topic" | "apsEnvironment"> {
   readonly notificationId: string;
   readonly expiresAt: number;
@@ -189,7 +198,10 @@ interface Delivery extends Pick<IosPushRegistration, "token" | "topic" | "apsEnv
 
 export class ApnsClient extends Context.Service<
   ApnsClient,
-  { readonly send: (input: Delivery) => Effect.Effect<ApnsResult> }
+  {
+    readonly send: (input: Delivery) => Effect.Effect<ApnsResult>;
+    readonly canClaim: Effect.Effect<boolean>;
+  }
 >()("t3/iosPush/ApnsClient") {}
 
 const decodeFailure = Schema.decodeUnknownOption(
@@ -207,6 +219,7 @@ const layerClient = Layer.effect(
     const config = yield* IosPushConfig;
     const transport = yield* ApnsTransport;
     let cached: { token: string; issuedAt: number } | undefined;
+    let healthy = config !== null;
 
     const send = Effect.fn("ApnsClient.send")(function* (
       input: Delivery,
@@ -253,7 +266,10 @@ const layerClient = Layer.effect(
         );
       if (response === null || response.status === 429 || response.status >= 500)
         return { kind: "retry" };
-      if (response.status === 200) return { kind: "delivered" };
+      if (response.status === 200) {
+        healthy = true;
+        return { kind: "delivered" };
+      }
       const failure = decodeFailure(response.body).valueOrUndefined;
       if (response.status === 410 && failure?.reason === "Unregistered") {
         return { kind: "unregistered", invalidatedAt: failure.timestamp };
@@ -261,13 +277,16 @@ const layerClient = Layer.effect(
       if (response.status === 400 && failure?.reason === "BadDeviceToken") {
         return { kind: "bad-device-token", invalidatedAt: failure.timestamp };
       }
-      if (
-        response.status === 400 &&
-        (failure?.reason === "TopicDisallowed" || failure?.reason === "DeviceTokenNotForTopic")
-      ) {
+      const reason = failure?.reason;
+      if (reason !== undefined && terminalTopicReasons.has(reason)) {
+        healthy = false;
         return { kind: "topic-rejected" };
       }
-      if (response.status === 403 && failure?.reason === "InvalidProviderToken") {
+      if (reason === "DeviceTokenNotForTopic") {
+        return { kind: "topic-rejected" };
+      }
+      if (reason !== undefined && terminalProviderReasons.has(reason)) {
+        healthy = false;
         return { kind: "invalid-provider-token" };
       }
       if (response.status === 403 && failure?.reason === "ExpiredProviderToken") {
@@ -276,7 +295,7 @@ const layerClient = Layer.effect(
       }
       return { kind: "permanent" };
     });
-    return ApnsClient.of({ send });
+    return ApnsClient.of({ send, canClaim: Effect.sync(() => healthy) });
   }),
 );
 

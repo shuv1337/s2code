@@ -56,6 +56,7 @@ import * as ApnsClient from "./ApnsClient.ts";
 import * as IosPush from "./IosPush.ts";
 import * as IosPushConfig from "./config.ts";
 import * as IosPushHttp from "./http.ts";
+import * as Store from "./Store.ts";
 
 const topic = "dev.s2code.mobile";
 const decodeAlertData = Schema.decodeUnknownSync(IosPushAlertData);
@@ -68,6 +69,9 @@ const registration: IosPushRegistration = {
   triggers: { approval: true, input: true, completion: true, failure: true },
   preview: "generic",
 };
+const registrationClaim = NodeCrypto.createHash("sha256")
+  .update(`ios-push-claim:v1:${registration.token}`)
+  .digest("hex");
 const node = Layer.merge(NodeServices.layer, NodePlatformCrypto.layer);
 const serverConfig = Layer.effect(
   ServerConfig.ServerConfig,
@@ -113,7 +117,7 @@ const fixture = (transport: ApnsClient.ApnsTransport["Service"], enabled = true)
       }
     : null;
   return IosPush.layer.pipe(
-    Layer.provide(ApnsClient.layerWithTransport(transport)),
+    Layer.provideMerge(ApnsClient.layerWithTransport(transport)),
     Layer.provide(Layer.succeed(IosPushConfig.IosPushConfig, apnsConfig)),
     Layer.provide(
       Layer.mock(ServerEnvironment.ServerEnvironment)({
@@ -275,6 +279,16 @@ it.live("requires explicit APNs configuration and fails closed on upstream topic
       const headers = { authorization: `Bearer ${session.token}` };
       expect((yield* send("PUT", headers)).status).toBe(503);
       expect((yield* send("DELETE", headers)).status).toBe(503);
+      const store = yield* Store.make;
+      const occurredAt = yield* DateTime.now;
+      yield* store.register(
+        "existing-phone",
+        session.sessionId,
+        registration,
+        DateTime.formatIso(occurredAt),
+      );
+      const push = yield* IosPush.IosPush;
+      expect(yield* push.claimFor(occurredAt)).toEqual([]);
     }),
   ).pipe(
     Effect.scoped,
@@ -739,7 +753,93 @@ it.effect(
     }),
 );
 
-it.effect("cancels pending work for revoked and expired sessions before a send", () =>
+it.effect("matches outbox subscription timing but does not apply per-kind triggers to claims", () =>
+  Effect.gen(function* () {
+    const push = yield* IosPush.IosPush;
+    const store = yield* Store.make;
+    const sql = yield* SqlClient.SqlClient;
+    const { principal } = yield* issuePhone();
+    const before = yield* DateTime.now;
+    yield* TestClock.adjust("1 second");
+    yield* push.register(principal, "phone", {
+      ...registration,
+      token: registration.token.toUpperCase(),
+    });
+    const after = yield* DateTime.now;
+    const threadId = ThreadId.make("claim-enqueue");
+    for (const { occurredAt, expected } of [
+      { occurredAt: before, expected: false },
+      { occurredAt: after, expected: true },
+    ]) {
+      const timestamp = DateTime.formatIso(occurredAt);
+      const notificationId = (expected ? "2" : "1").repeat(64);
+      expect(
+        yield* store.enqueue({
+          threadId,
+          kind: "approval",
+          subjectId: notificationId,
+          data: { v: 1, environmentId, threadId, notificationId },
+          confirming: true,
+          occurredAt: timestamp,
+          nextAttemptAt: timestamp,
+          expiresAt: DateTime.formatIso(DateTime.add(after, { minutes: 1 })),
+          now: DateTime.formatIso(after),
+        }),
+      ).toBe(expected);
+      expect(yield* push.claimFor(occurredAt)).toEqual(expected ? [registrationClaim] : []);
+    }
+    yield* push.register(principal, "phone", {
+      ...registration,
+      triggers: { approval: false, input: false, completion: false, failure: false },
+    });
+    expect(yield* push.claimFor(after)).toEqual([registrationClaim]);
+    expect(yield* push.claimFor(null)).toEqual([]);
+    yield* sql`UPDATE ios_push_devices SET topic = 'dev.s2code.unconfigured'`;
+    expect(yield* push.claimFor(after)).toEqual([]);
+  }).pipe(Effect.provide(fixture({ request: () => Effect.die("Unexpected APNs call") }))),
+);
+
+it.effect.each([
+  { status: 403, reason: "InvalidProviderToken" },
+  { status: 400, reason: "BadTopic" },
+  { status: 403, reason: "TopicDisallowed" },
+])("withholds claims after $reason until APNs accepts a send", ({ status, reason }) => {
+  const responses = [
+    { status, body: JSON.stringify({ reason }) },
+    { status: 503, body: "" },
+    { status: 200, body: "" },
+  ];
+  const transport = {
+    request: () =>
+      Effect.sync(() => {
+        const response = responses.shift();
+        if (!response) throw new Error("Unexpected APNs request");
+        return response;
+      }),
+  };
+  return Effect.gen(function* () {
+    const push = yield* IosPush.IosPush;
+    const apns = yield* ApnsClient.ApnsClient;
+    const { principal } = yield* issuePhone();
+    yield* push.register(principal, "phone", registration);
+    const occurredAt = yield* DateTime.now;
+    const delivery = {
+      ...registration,
+      notificationId: "1".repeat(64),
+      expiresAt: occurredAt.epochMilliseconds + 60_000,
+      payload: "{}",
+    };
+    expect(yield* push.claimFor(occurredAt)).toEqual([registrationClaim]);
+    yield* apns.send(delivery);
+    expect(yield* push.claimFor(occurredAt)).toEqual([]);
+    yield* apns.send(delivery);
+    expect(yield* push.claimFor(occurredAt)).toEqual([]);
+    yield* apns.send(delivery);
+    expect(yield* push.claimFor(occurredAt)).toEqual([registrationClaim]);
+  }).pipe(Effect.provide(fixture(transport)));
+});
+
+it.effect("cancels pending work and stops claiming for revoked and expired sessions", () =>
   Effect.gen(function* () {
     const attempted = yield* Queue.unbounded<string>();
     const transport = {
@@ -754,8 +854,9 @@ it.effect("cancels pending work for revoked and expired sessions before a send",
       const expired = yield* issuePhone(Duration.seconds(2));
       const revoked = yield* issuePhone();
       yield* push.register(expired.principal, "expires", registration);
-      yield* push.register(revoked.principal, "revokes-first", registration);
-      yield* push.register(revoked.principal, "revokes-second", registration);
+      const revokedRegistration = { ...registration, token: "b2".repeat(32) };
+      yield* push.register(revoked.principal, "revokes-first", revokedRegistration);
+      yield* push.register(revoked.principal, "revokes-second", revokedRegistration);
       yield* push.start();
       yield* TestClock.adjust("1 second");
       const thread = ThreadId.make("terminal-on-revocation");
@@ -771,8 +872,12 @@ it.effect("cancels pending work for revoked and expired sessions before a send",
       expect(
         yield* sql`SELECT COUNT(*) AS count FROM ios_push_outbox WHERE state = 'pending'`,
       ).toEqual([{ count: 3 }]);
+      expect(yield* push.claimFor(at)).toHaveLength(2);
       yield* sessions.revoke(revoked.session.sessionId);
-      yield* TestClock.adjust("5 seconds");
+      expect(yield* push.claimFor(at)).toEqual([registrationClaim]);
+      yield* TestClock.adjust("1 second");
+      expect(yield* push.claimFor(at)).toEqual([]);
+      yield* TestClock.adjust("4 seconds");
       expect(yield* Queue.size(attempted)).toBe(0);
       expect(yield* sql`SELECT installation_id FROM ios_push_devices`).toEqual([]);
       expect(

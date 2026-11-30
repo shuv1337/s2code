@@ -50,6 +50,7 @@ import {
 } from "../cloud/config.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as IosPush from "../iosPush/IosPush.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -271,6 +272,7 @@ const makePublishProof = Effect.fn("makePublishProof")(function* (input: {
   readonly environmentId: string;
   readonly threadId: ThreadId;
   readonly state: RelayAgentActivityState | null;
+  readonly directIosPush: ReadonlyArray<string>;
   readonly jti: string;
 }) {
   const now = yield* DateTime.now;
@@ -285,6 +287,7 @@ const makePublishProof = Effect.fn("makePublishProof")(function* (input: {
     environmentId: input.environmentId as RelayAgentActivityPublishProofPayload["environmentId"],
     threadId: input.threadId,
     state: input.state,
+    ...(input.directIosPush.length === 0 ? {} : { directIosPush: input.directIosPush }),
   } satisfies RelayAgentActivityPublishProofPayload;
   const signingKey = yield* EnvironmentSigningKey;
   return yield* signingKey.sign({ typ: RELAY_ACTIVITY_PUBLISH_TYP, payload });
@@ -313,6 +316,10 @@ interface SubagentRequest {
   readonly requestId: RuntimeRequestId;
 }
 
+interface PendingSubagentRequest extends SubagentRequestAwareness {
+  readonly createdAt: DateTime.Utc;
+}
+
 interface SubagentAlert {
   readonly requestId: RuntimeRequestId;
   readonly updatedAt: string;
@@ -327,12 +334,12 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   readonly environmentId: EnvironmentId;
   readonly thread: Option.Option<AgentAwarenessThread>;
   readonly project: Option.Option<Project>;
-  readonly pendingSubagentRequest: SubagentRequestAwareness | null;
+  readonly pendingSubagentRequest: PendingSubagentRequest | null;
 }): {
   readonly projectId: string | null;
   readonly state: RelayAgentActivityState | null;
   /** The child request behind the state's wait, when the parent isn't waiting itself. */
-  readonly subagentWait: SubagentRequestAwareness | null;
+  readonly subagentWait: PendingSubagentRequest | null;
   readonly reason: "snapshot" | "thread-not-found" | "project-not-found";
 } {
   if (Option.isNone(input.thread)) {
@@ -371,6 +378,23 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     subagentWait: childDrivesWait ? input.pendingSubagentRequest : null,
     reason: "snapshot",
   };
+}
+
+function alertOccurredAt(
+  state: RelayAgentActivityState | null,
+  thread: AgentAwarenessThread | undefined,
+  subagentWait: PendingSubagentRequest | null,
+): DateTime.Utc | null {
+  switch (state?.phase) {
+    case "waiting_for_input":
+    case "waiting_for_approval":
+      return subagentWait?.createdAt ?? thread?.pendingRuntimeRequest?.createdAt ?? null;
+    case "completed":
+    case "failed":
+      return thread?.latestRunCompletedAt ?? null;
+    default:
+      return null;
+  }
 }
 
 // Checked at completion time, so a completion processed after the wake stays silent too.
@@ -431,6 +455,7 @@ export const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
+  const iosPush = yield* IosPush.IosPush;
   const scope = yield* Effect.scope;
   const startedAt = (yield* DateTime.now).epochMilliseconds;
   const catchUpRequests = yield* Queue.dropping<void>(1);
@@ -535,6 +560,7 @@ export const make = Effect.gen(function* () {
     const publishState = Effect.fn("relay.agent_activity.publish")(function* (input: {
       readonly projectId: string | null;
       readonly state: RelayAgentActivityState | null;
+      readonly occurredAt: DateTime.Utc | null;
       readonly reason: string;
     }) {
       if (cachedRelayClient === undefined) {
@@ -546,6 +572,7 @@ export const make = Effect.gen(function* () {
         environmentId,
         threadId,
         state: input.state,
+        directIosPush: yield* iosPush.claimFor(input.occurredAt),
         jti: yield* random.uuidV4(),
       }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey));
 
@@ -676,6 +703,7 @@ export const make = Effect.gen(function* () {
         yield* publishState({
           projectId: unsettled.projectId,
           state: completion,
+          occurredAt: alertOccurredAt(completion, thread.valueOrUndefined, null),
           reason: unsettled.reason,
         }).pipe(withRelayClientTracing);
         heldCompletions.delete(threadId);
@@ -715,6 +743,7 @@ export const make = Effect.gen(function* () {
     yield* publishState({
       projectId: snapshot.projectId,
       state,
+      occurredAt: alertOccurredAt(state, thread.valueOrUndefined, snapshot.subagentWait),
       reason: snapshot.reason,
     }).pipe(withRelayClientTracing);
     if (state !== null && childRequestId !== undefined) {
@@ -772,22 +801,24 @@ export const make = Effect.gen(function* () {
   // The map can miss a child's update while publishing is off or the relay is
   // unlinked, so each waiting child is re-read before its parent is published.
   const currentSubagentRequestFor = Effect.fnUntraced(function* (topLevelThreadId: ThreadId) {
-    let pending: SubagentRequestAwareness | null = null;
+    let pending: PendingSubagentRequest | null = null;
     for (const [childId, entry] of subagentRequests) {
       if (entry.topLevelThreadId !== topLevelThreadId) continue;
       const child = yield* readAwarenessThread(childId);
-      const requestId = waitingApprovalId(child);
-      if (child === null || requestId === undefined) {
+      const request = child?.pendingRuntimeRequest;
+      if (child === null || request == null || waitingApprovalId(child) === undefined) {
         subagentRequests.delete(childId);
         continue;
       }
+      const requestId = request.id;
       if (requestId !== entry.requestId) subagentRequests.set(childId, { ...entry, requestId });
       // The newest wait is the one to announce.
       if (pending === null || DateTime.isGreaterThan(child.updatedAt, pending.updatedAt)) {
         pending = {
           requestId,
           updatedAt: child.updatedAt,
-          waitsForInput: child.pendingRuntimeRequest?.kind === "user_input",
+          createdAt: request.createdAt,
+          waitsForInput: request.kind === "user_input",
         };
       }
     }

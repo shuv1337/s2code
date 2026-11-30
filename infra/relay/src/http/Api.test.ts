@@ -32,7 +32,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
   RelayEnvironmentAuth,
   RelayEnvironmentPrincipal,
@@ -41,7 +41,11 @@ import {
   RelayEnvironmentLinkRequest,
 } from "@t3tools/contracts/relay";
 import { relayProtectedErrorMessage } from "@t3tools/client-runtime/relay";
-import { RELAY_MANAGED_TUNNEL_RECOVERY_TYP, signRelayJwt } from "@t3tools/shared/relayJwt";
+import {
+  RELAY_ACTIVITY_PUBLISH_TYP,
+  RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
+  signRelayJwt,
+} from "@t3tools/shared/relayJwt";
 
 import {
   RELAY_HTTP_ROUTER_CONFIG,
@@ -57,6 +61,7 @@ import {
 import * as RelayHttpApi from "./Api.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as RelayDb from "../db.ts";
+import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as EnvironmentCredentials from "../environments/EnvironmentCredentials.ts";
 import * as HeldHooks from "../hooks/HeldHooks.ts";
 import * as HookInbox from "../hooks/HookInbox.ts";
@@ -1426,17 +1431,18 @@ describe("relay request tracing", () => {
 });
 
 describe("relay routing fallback", () => {
-  it.effect("publishes activity for escaped delegated thread IDs longer than 100 characters", () =>
+  it.effect("publishes activity for escaped thread IDs and forwards only verified claims", () =>
     Effect.gen(function* () {
-      const environmentId = "environment-1";
-      const environmentPublicKey = "environment-public-key";
+      const environmentId = EnvironmentId.make("environment-1");
+      const keys = NodeCrypto.generateKeyPairSync("ed25519", {
+        privateKeyEncoding: { format: "pem", type: "pkcs8" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+      const environmentPublicKey = keys.publicKey;
+      const verifiedHash = "a".repeat(64);
+      const forgedHash = "b".repeat(64);
       const published: Array<
         Parameters<AgentActivityPublisher.AgentActivityPublisher["Service"]["publish"]>[0]
-      > = [];
-      const verified: Array<
-        Parameters<
-          EnvironmentPublishSignatures.EnvironmentPublishSignatures["Service"]["verify"]
-        >[0]
       > = [];
       const layerPublisher = Layer.succeed(AgentActivityPublisher.AgentActivityPublisher, {
         publish: (input) =>
@@ -1447,14 +1453,12 @@ describe("relay routing fallback", () => {
         replayForLiveActivityRegistration: () => Effect.succeed(null),
         endIdleLiveActivities: Effect.void,
       });
-      const layerSignatures = Layer.succeed(
-        EnvironmentPublishSignatures.EnvironmentPublishSignatures,
-        {
-          verify: (input) =>
-            Effect.sync(() => {
-              verified.push(input);
-            }),
-        },
+      const layerSignatures = EnvironmentPublishSignatures.layer.pipe(
+        Layer.provide([
+          RelayConfiguration.layer(relaySettings),
+          Layer.mock(DpopProofs.DpopProofReplay)({ consume: () => Effect.succeed(true) }),
+          NodeCryptoLayer.layer,
+        ]),
       );
       const layerAuth = Layer.succeed(RelayEnvironmentAuth, {
         environmentBearer: (effect) =>
@@ -1492,7 +1496,24 @@ describe("relay routing fallback", () => {
         "t".repeat(512),
         "thread:delegated-task:command%3Amcp%3Ab7c8c522-d244-43dc-875f-7224fce79912%3Adelegate-task%3Agreet-subagent-20260813",
       ];
-      for (const threadId of threadIds) {
+      const iat = Math.floor((yield* DateTime.now).epochMilliseconds / 1_000);
+      for (const [index, threadId] of threadIds.entries()) {
+        const proof = yield* signRelayJwt({
+          privateKey: keys.privateKey,
+          typ: RELAY_ACTIVITY_PUBLISH_TYP,
+          payload: {
+            iss: `t3-env:${environmentId}`,
+            sub: environmentId,
+            aud: relaySettings.relayIssuer,
+            jti: `thread-${index}`,
+            iat,
+            exp: iat + 300,
+            environmentId,
+            threadId: ThreadId.make(threadId),
+            state: null,
+            ...(index === 0 ? { directIosPush: [verifiedHash] } : {}),
+          },
+        });
         const request = HttpServerRequest.fromWeb(
           new Request(
             `https://relay.test/v1/environments/${environmentId}/threads/${encodeURIComponent(threadId)}/agent-activity`,
@@ -1502,7 +1523,11 @@ describe("relay routing fallback", () => {
                 authorization: "Bearer environment-credential",
                 "content-type": "application/json",
               },
-              body: '{"state":null,"proof":"signed-proof"}',
+              body: JSON.stringify({
+                state: null,
+                proof,
+                directIosPush: [forgedHash],
+              }),
             },
           ),
         );
@@ -1512,14 +1537,14 @@ describe("relay routing fallback", () => {
         expect(response.status).toBe(200);
       }
       expect(published).toEqual(
-        threadIds.map((threadId) => ({
+        threadIds.map((threadId, index) => ({
           environmentId,
           environmentPublicKey,
           threadId,
           state: null,
+          directIosPush: index === 0 ? [verifiedHash] : null,
         })),
       );
-      expect(verified.map((input) => input.threadId)).toEqual(threadIds);
     }).pipe(Effect.scoped, Effect.provide(NodeCryptoLayer.layerSignature)),
   );
 });

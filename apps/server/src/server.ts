@@ -754,13 +754,14 @@ const layerServerRestart = Layer.effect(
   }),
 );
 
-const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
-  AgentAwarenessRelay.layer,
-  IosPush.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(ApnsClient.layer, RuntimeLayer.layerEventSink, ProjectionStoreV2.layer),
-    ),
+const layerIosPush = IosPush.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(ApnsClient.layer, RuntimeLayer.layerEventSink, ProjectionStoreV2.layer),
   ),
+);
+
+const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+  AgentAwarenessRelay.layer.pipe(Layer.provideMerge(layerIosPush)),
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,

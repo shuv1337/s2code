@@ -24,6 +24,7 @@ type TransitionInput = {
   readonly previousAggregate: RelayAgentActivityAggregateState | null;
   readonly nextAggregate: RelayAgentActivityAggregateState;
   readonly preferences: RelayAgentAwarenessPreferences | null;
+  readonly rowAllowed?: (row: RelayAgentActivityAggregateRow) => boolean;
 };
 
 function rowKey(row: RelayAgentActivityAggregateRow): string {
@@ -74,7 +75,8 @@ export function attentionTransitionRows(input: TransitionInput) {
     (row) =>
       isAttentionPhase(row.phase) &&
       !previouslyAttention.has(rowKey(row)) &&
-      alertAllowedForPhase(input.preferences, row.phase),
+      alertAllowedForPhase(input.preferences, row.phase) &&
+      (input.rowAllowed?.(row) ?? true),
   );
 }
 
@@ -108,7 +110,8 @@ export function terminalTransitionRows(
   ).filter((row) => {
     return (
       alertAllowedForPhase(input.preferences, row.phase) &&
-      isFreshTerminalNotification(row.updatedAt, input.nowMs)
+      isFreshTerminalNotification(row.updatedAt, input.nowMs) &&
+      (input.rowAllowed?.(row) ?? true)
     );
   });
 }
@@ -140,10 +143,13 @@ export function alertForNewlyTerminal(
 export function alertForTerminalAggregate(input: {
   readonly aggregate: RelayAgentActivityAggregateState | null;
   readonly preferences: RelayAgentAwarenessPreferences | null;
+  readonly rowAllowed?: (row: RelayAgentActivityAggregateRow) => boolean;
 }): AgentActivityAlert | null {
   const row = input.aggregate?.activities[0];
   if (!row || (row.phase !== "completed" && row.phase !== "failed")) return null;
-  return alertAllowedForPhase(input.preferences, row.phase) ? alertForActivityRows([row]) : null;
+  return alertAllowedForPhase(input.preferences, row.phase) && (input.rowAllowed?.(row) ?? true)
+    ? alertForActivityRows([row])
+    : null;
 }
 
 export function shouldAlertForActivity(input: {

@@ -9,11 +9,13 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { IosPushAlertData, type IosPushRegistration } from "@t3tools/contracts/iosPush";
+import { MAX_DIRECT_IOS_PUSH_CLAIMS } from "@t3tools/contracts/relay";
 import {
   projectThreadAwarenessV2,
   subagentAwaitsUser,
   turnItemCanChangeUserWait,
 } from "@t3tools/shared/agentAwareness";
+import { hashIosPushClaim } from "@t3tools/shared/iosPushClaim";
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
@@ -103,6 +105,7 @@ export class IosPush extends Context.Service<
       installationId: string,
     ) => Effect.Effect<void, RegistrationError>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    readonly claimFor: (occurredAt: DateTime.Utc | null) => Effect.Effect<ReadonlyArray<string>>;
   }
 >()("t3/iosPush/IosPush") {}
 
@@ -184,6 +187,23 @@ const make = Effect.gen(function* () {
       session.scopes.includes(AuthOrchestrationReadScope)
     );
   });
+
+  const claimFor = Effect.fn("IosPush.claimFor")(
+    function* (occurredAt: DateTime.Utc | null) {
+      if (occurredAt === null || config === null || !(yield* apns.canClaim)) return [];
+      const devices = yield* store.listSubscribedDevices(DateTime.formatIso(occurredAt));
+      const hashes = new Set<string>();
+      for (const device of devices) {
+        if (!config.topics.has(device.topic) || !(yield* hasActiveSession(device.session_id))) {
+          continue;
+        }
+        hashes.add(hashIosPushClaim(device.token));
+        if (hashes.size === MAX_DIRECT_IOS_PUSH_CLAIMS) break;
+      }
+      return (yield* apns.canClaim) ? [...hashes] : [];
+    },
+    Effect.orElseSucceed(() => []),
+  );
 
   const authorize = Effect.fn("IosPush.authorize")(function* (
     principal: EnvironmentSessionPrincipalShape,
@@ -617,7 +637,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return IosPush.of({ register, remove, start });
+  return IosPush.of({ register, remove, claimFor, start });
 });
 
 export const layer = Layer.effect(IosPush, make);

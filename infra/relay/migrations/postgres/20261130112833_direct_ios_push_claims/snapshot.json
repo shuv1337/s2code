@@ -1,0 +1,37 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8d4fac92-3b31-4607-8715-229e13aef8bd",
+  "prevIds": ["0a77840f-76b7-46b8-9df4-14f4a48beeec", "42acc258-a4fa-46fe-862a-a4a9260230bd"],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": ["column", "public", "relay_agent_activity_rows", "direct_ios_push"],
+      "writes": [
+        "s|col|public.relay_agent_activity_rows.direct_ios_push",
+        "n|col|public.relay_agent_activity_rows.direct_ios_push",
+        "e|col|public.relay_agent_activity_rows.direct_ios_push"
+      ],
+      "reads": ["n|tbl|public.relay_agent_activity_rows", "n|sch|public"]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_agent_activity_rows",
+        "name": "direct_ios_push",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}
