@@ -27,10 +27,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { environmentCatalog } from "../../connection/catalog";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
-import {
-  loadAgentAwarenessDeviceId,
-  loadOrCreateAgentAwarenessDeviceId,
-} from "../../persistence/imperative";
+import { loadOrCreateAgentAwarenessDeviceId } from "../../persistence/imperative";
 import {
   IosPushPreferencesStore,
   type IosPushOwner,
@@ -56,6 +53,7 @@ import {
   revokeIosPushSessionMessage,
 } from "./directIosPushSettingsCopy";
 import {
+  disconnectIosPushTargets,
   iosPushAuthorizationOwner,
   outgoingIosPushAuthorization,
   outgoingIosPushPreferences,
@@ -196,7 +194,6 @@ const registration = createDirectIosPushRegistration({
           : "unavailable";
       }),
     ),
-  loadInstallationId: loadAgentAwarenessDeviceId,
   loadOrCreateInstallationId: loadOrCreateAgentAwarenessDeviceId,
   register: async (environmentId, installationId, payload, canDispatch, prepare) => {
     const refreshed = { ...payload, token: observedToken ?? payload.token };
@@ -396,7 +393,7 @@ export function stopOutgoingDirectIosPush(
     Effect.promise(() => runtime.runPromise(loadPreferences).catch(() => null)).pipe(
       Effect.timeoutOption("10 seconds"),
     ),
-  ).then(async (loaded) => {
+  ).then((loaded) => {
     const preferences = loaded.valueOrUndefined ?? appAtomRegistry.get(iosPushPreferencesAtom);
     const targets = outgoingIosPushPreferences(preferences, leaves).map(
       ({ id, owners, preference }) => {
@@ -418,10 +415,9 @@ export function stopOutgoingDirectIosPush(
         ] as const;
       },
     );
-    if (!loaded.valueOrUndefined && targets.length === 0) {
-      Dialog.alert(m(msg("Alert removal pending")), m(revokeIosPushSessionMessage));
-    }
-    reportDisconnect(await runDisconnect(targets));
+    return disconnectIosPushTargets(targets, (known) =>
+      runDisconnect(known).then(reportDisconnect),
+    );
   });
 }
 

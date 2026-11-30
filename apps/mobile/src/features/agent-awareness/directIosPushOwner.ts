@@ -70,3 +70,10 @@ export function outgoingIosPushAuthorization(
   const owner = iosPushAuthorizationOwner(authorization);
   return owner !== null && owners.some((candidate) => sameIosPushOwner(candidate, owner));
 }
+
+export function disconnectIosPushTargets<T>(
+  targets: readonly T[],
+  disconnect: (targets: readonly T[]) => Promise<void>,
+): Promise<void> {
+  return targets.length === 0 ? Promise.resolve() : disconnect(targets);
+}

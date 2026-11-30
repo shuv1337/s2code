@@ -311,11 +311,11 @@ const prepareDirectBearer = Effect.fn("TestRemoteAuthorization.prepareDirectBear
 describe("RemoteEnvironmentAuthorization", () => {
   it.effect.each([
     { name: "a different account", cached: { accountId: "incoming" }, expected: "prepared" },
-    { name: "an older credential", cached: { expiresAtEpochMs: 1 }, expected: "prepared" },
+    { name: "older token", cached: { expiresAtEpochMs: 250 }, expiry: 300, expected: "prepared" },
     { name: "an expired credential", cached: { expiresAtEpochMs: 150 }, expected: "prepared" },
     { name: "a different proof key", cached: { dpopThumbprint: "other" }, expected: "prepared" },
     { name: "the outgoing account and proof key", cached: {}, expected: "cached-access-token" },
-  ])("selects the pinned token correctly for $name", ({ cached, expected }) =>
+  ])("selects the pinned token correctly for $name", ({ cached, expected, expiry }) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(200);
       const harness = yield* makeHarness({ initialToken: persistedToken(cached), responses: [] });
@@ -326,7 +326,7 @@ describe("RemoteEnvironmentAuthorization", () => {
       const selected = yield* authorization.readCachedDpopHttp!(ENVIRONMENT_ID, {
         _tag: "Dpop",
         accessToken: "prepared",
-        expiresAtEpochMs: 100,
+        expiresAtEpochMs: expiry ?? 100,
         relayAccountId: "account-1",
       });
       expect(selected.accessToken).toBe(expected);

@@ -1,8 +1,9 @@
 import { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
-import { IosPushTriggers } from "@t3tools/contracts/iosPush";
+import { IosPushInstallationId, IosPushTriggers } from "@t3tools/contracts/iosPush";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { MobileDatabase, type MobileDatabaseError } from "./mobile-database";
@@ -14,6 +15,7 @@ export const IosPushOwner = Schema.Struct({
 export type IosPushOwner = typeof IosPushOwner.Type;
 
 const record = {
+  installationId: Schema.optionalKey(IosPushInstallationId),
   owners: Schema.optionalKey(Schema.Array(IosPushOwner)),
   label: Schema.optionalKey(Schema.String),
 };
@@ -38,7 +40,10 @@ export type IosPushPreferenceChange = (
 ) => IosPushPreference | undefined;
 
 const payloadSchema = Schema.fromJsonString(Schema.Record(EnvironmentId, IosPushPreference));
-const decode = Schema.decodeUnknownEffect(payloadSchema);
+const decode = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+const decodeEntry = Schema.decodeUnknownOption(Schema.Tuple([EnvironmentId, IosPushPreference]));
 const encode = Schema.encodeEffect(payloadSchema);
 
 export class IosPushPreferencesStore extends Context.Service<
@@ -58,8 +63,20 @@ export const layer = Layer.effect(
     const database = yield* MobileDatabase;
     const commits = yield* Semaphore.make(1);
     const load = database.loadIosPushPreferencesJson.pipe(
-      Effect.flatMap((payload) =>
-        payload === null ? Effect.succeed<IosPushPreferences>({}) : decode(payload),
+      Effect.flatMap((payload) => (payload === null ? Effect.succeed({}) : decode(payload))),
+      Effect.map((entries) =>
+        Object.fromEntries(
+          Object.entries(entries).flatMap((entry) =>
+            Option.toArray(decodeEntry(entry)).map(([id, preference]) => [
+              id,
+              preference.state === "enabled" &&
+              preference.registration === "registered" &&
+              !preference.owners?.length
+                ? { ...preference, state: "revoke-needed" as const }
+                : preference,
+            ]),
+          ),
+        ),
       ),
     );
     return IosPushPreferencesStore.of({

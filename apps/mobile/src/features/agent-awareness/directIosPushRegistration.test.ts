@@ -32,7 +32,7 @@ function setup(
     readonly afterPut?: () => void;
     readonly applyDelete?: (id: EnvironmentId) => Promise<void>;
     readonly write?: (next: IosPushPreference | undefined) => Promise<void>;
-    readonly existingId?: () => string | null;
+    readonly keychainId?: () => string;
     readonly deleteStatus?: number;
     readonly putReply?: () => { readonly status: number; readonly owner: IosPushOwner };
   } = {},
@@ -43,7 +43,6 @@ function setup(
   const reports = new Map<EnvironmentId, DirectIosPushStatus>();
   const recoveries = new Map<EnvironmentId, IosPushPreference>();
   const putInstallations: string[] = [];
-  let storedInstallationId: string | null = null;
   const nativeStarted = Promise.withResolvers<void>();
   const signingStarted = Promise.withResolvers<void>();
   const putStarted = Promise.withResolvers<void>();
@@ -73,9 +72,7 @@ function setup(
       await options.nativeGate;
       return native;
     },
-    loadInstallationId: async () =>
-      options.existingId ? options.existingId() : storedInstallationId,
-    loadOrCreateInstallationId: async () => (storedInstallationId ??= "phone"),
+    loadOrCreateInstallationId: async () => options.keychainId?.() ?? "phone",
     register: async (id, installationId, payload, begin, prepare) => {
       signingStarted.resolve();
       await options.signingGate;
@@ -210,6 +207,7 @@ it.effect(
         state: "revoke-needed",
         label: "home",
         owners: [owner],
+        installationId: "phone",
       });
       expect(fixture.preference.has(work)).toBe(false);
       slow.resolve();
@@ -284,22 +282,26 @@ it.effect("keeps a recovery notice and the original owner when teardown persiste
     expect(
       yield* fixture.controller.disable(home, { discardCredentials: true, remove: null }),
     ).toBe("revoke-needed");
-    expect(fixture.recoveries.get(home)).toEqual({ state: "revoke-needed", owners: [owner] });
+    expect(fixture.recoveries.get(home)).toMatchObject({ state: "revoke-needed", owners: [owner] });
     expect(fixture.preference.get(home)).toMatchObject({ state: "enabled", owners: [owner] });
   }),
 );
 
-it.effect.each([false, true])(
-  "does not claim a host removal when the installation ID is missing (PUT=%s)",
-  (dispatched) =>
-    Effect.gen(function* () {
-      const fixture = setup({ existingId: () => null });
-      if (dispatched) yield* Effect.promise(() => fixture.enable(home));
-      else fixture.preference.set(home, defaultIosPushPreference);
-      expect(yield* fixture.controller.disable(home)).toBe(dispatched ? "revoke-needed" : "off");
-      expect(fixture.requests).toEqual(dispatched ? ["PUT home/phone"] : []);
-      expect(fixture.preference.get(home)?.state).toBe(dispatched ? "revoke-needed" : undefined);
-    }),
+it.effect("keeps the host's PUT and DELETE on the persisted ID after Keychain changes", () =>
+  Effect.gen(function* () {
+    let keychainId = "phone-x";
+    const fixture = setup({ keychainId: () => keychainId });
+    yield* Effect.promise(() => fixture.enable(home));
+    keychainId = "phone-y";
+    yield* Effect.promise(() => fixture.controller.sync(home));
+    expect(yield* fixture.controller.disable(home)).toBe("off");
+    expect(fixture.requests).toEqual([
+      "PUT home/phone-x",
+      "PUT home/phone-x",
+      "DELETE home/phone-x",
+    ]);
+    expect(fixture.rows.size).toBe(0);
+  }),
 );
 
 it.effect.each(["opt-out", "account switch"] as const)(

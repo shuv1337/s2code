@@ -46,7 +46,6 @@ interface Dependencies {
   readonly readNativeRegistration: () => Promise<
     Pick<IosPushRegistration, "token" | "topic" | "apsEnvironment"> | "permission" | "unavailable"
   >;
-  readonly loadInstallationId: () => Promise<string | null>;
   readonly loadOrCreateInstallationId: () => Promise<string>;
   readonly register: (
     id: EnvironmentId,
@@ -111,9 +110,13 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
         state,
         ...(label === undefined ? {} : { label }),
         ...(preference?.owners === undefined ? {} : { owners: preference.owners }),
+        ...(preference?.installationId === undefined
+          ? {}
+          : { installationId: preference.installationId }),
       } satisfies IosPushPreference;
     };
     const showRecovery = () => {
+      if (!prior) return "off" as const;
       if (canDispatch()) {
         recover(id, marker("revoke-needed"));
         deps.report(id, "revoke-needed");
@@ -122,6 +125,8 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     };
     const attempt = async (owners: readonly IosPushOwner[]) => {
       if (owners.length === 0) return "off";
+      const installationId = prior?.installationId;
+      if (!installationId) return "revoke-needed";
       const remove =
         options.remove === undefined
           ? deps.connection(id) === "offline"
@@ -130,8 +135,6 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
           : options.remove;
       if (!remove || !canDispatch())
         return options.discardCredentials ? "revoke-needed" : "pending-unregister";
-      const installationId = await deps.loadInstallationId().catch(() => null);
-      if (!installationId) return "revoke-needed";
       const request = () => remove(installationId, canDispatch, owners).catch(() => 0);
       const put = puts.get(id);
       let status = canDispatch() ? await request() : 0;
@@ -203,7 +206,9 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     const canDispatch = () =>
       isCurrent(id, generation) && deps.connection(id) === "ready" && ownerIsCurrent?.() !== false;
     if (!canDispatch()) return;
-    const installationId = await deps.loadOrCreateInstallationId().catch(() => null);
+    if (!preference.installationId && preference.owners?.length) return;
+    const installationId =
+      preference.installationId ?? (await deps.loadOrCreateInstallationId().catch(() => null));
     if (!installationId || !canDispatch()) return;
     const put = Promise.withResolvers<void>();
     const newOwners: IosPushOwner[] = [];
@@ -226,8 +231,9 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
             )
               return current;
             newOwners.push(owner);
-            return { ...current, owners: [...(current.owners ?? []), owner] };
+            return { ...current, installationId, owners: [...(current.owners ?? []), owner] };
           });
+          if (saved?.installationId !== installationId) return false;
           return canDispatch() && saved?.state === "enabled";
         },
       )

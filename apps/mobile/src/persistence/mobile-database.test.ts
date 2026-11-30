@@ -19,6 +19,10 @@ import * as MobilePreferences from "./mobile-preferences";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import * as IosPushPreferences from "./ios-push-preferences";
 import {
+  disconnectIosPushTargets,
+  outgoingIosPushPreferences,
+} from "../features/agent-awareness/directIosPushOwner";
+import {
   createDirectIosPushRegistration,
   defaultIosPushPreference,
 } from "../features/agent-awareness/directIosPushRegistration";
@@ -77,6 +81,7 @@ const registered = {
   ...defaultIosPushPreference,
   registration: "registered",
   owners: [owner],
+  installationId: "phone",
 } as const;
 
 async function switchAccounts(
@@ -124,7 +129,6 @@ function teardownController(
       run(Effect.map(store.update(id, change), (preferences) => preferences[id])),
     connection: () => "ready",
     readNativeRegistration: async () => "unavailable",
-    loadInstallationId: async () => "phone",
     loadOrCreateInstallationId: async () => "phone",
     register: async () => 0,
     unregister,
@@ -141,7 +145,7 @@ function teardownController(
 }
 
 it.effect(
-  "deletes an outgoing registration and activates B with the real preferences Keychain read still blocked",
+  "loads, updates and removes a valid host even with a corrupt neighboring record and a blocked Keychain read",
   () =>
     Effect.gen(function* () {
       yield* Effect.promise(sqliteDatabase);
@@ -169,12 +173,22 @@ it.effect(
       const pushPreferences = yield* IosPushPreferences.IosPushPreferencesStore.pipe(
         Effect.provide(IosPushPreferences.layer.pipe(Layer.provide(databaseLayer))),
       );
-      yield* pushPreferences.update(host, () => registered);
+      yield* database.saveIosPushPreferencesJson(
+        JSON.stringify({
+          [host]: registered,
+          corrupt: { state: false },
+          ownerless: { ...defaultIosPushPreference, registration: "registered" },
+        }),
+      );
+      const loaded = yield* Effect.option(pushPreferences.load);
+      expect(loaded.valueOrUndefined?.[host]).toEqual(registered);
+      const updated = yield* pushPreferences.update(host, () => ({ ...registered, label: "Home" }));
+      expect(updated[host]?.label).toBe("Home");
       const busy = yield* appPreferences.load.pipe(Effect.forkChild);
       yield* Effect.promise(() => keychain.promise);
 
       const requests: string[] = [];
-      const { teardown } = teardownController(
+      const { teardown, notices } = teardownController(
         pushPreferences,
         async () => {
           requests.push("DELETE linked-host/phone");
@@ -191,10 +205,25 @@ it.effect(
         accountId: "b",
       });
       expect(requests).toEqual(["DELETE linked-host/phone", "remove outgoing environment"]);
-      expect(yield* pushPreferences.load).toEqual({});
+      expect(yield* pushPreferences.load).toEqual({ ownerless: { state: "revoke-needed" } });
+      expect(notices.size).toBe(0);
       expect(busy.pollUnsafe()).toBeUndefined();
       yield* Fiber.interrupt(busy);
     }),
+);
+
+it.effect("cold activation skips deferred teardown when the store has no outgoing targets", () =>
+  Effect.gen(function* () {
+    const blocked = Promise.withResolvers<void>();
+    const activate = yield* Effect.promise(() =>
+      disconnectIosPushTargets(
+        outgoingIosPushPreferences({}, () => true),
+        () => blocked.promise,
+      ).then(() => "active"),
+    ).pipe(Effect.timeoutOption("1 second"), Effect.forkChild);
+    yield* TestClock.adjust("1 second");
+    expect((yield* Fiber.join(activate)).valueOrUndefined).toBe("active");
+  }),
 );
 
 it.effect(
@@ -236,7 +265,7 @@ it.effect(
         }),
       );
       expect(state).toEqual({ _tag: "Active", accountId: "b" });
-      expect(recoveryWhenRemoved).toEqual({ state: "revoke-needed", owners: [owner] });
+      expect(recoveryWhenRemoved).toMatchObject({ state: "revoke-needed", owners: [owner] });
       expect(yield* pushPreferences.load).toEqual({ "linked-host": registered });
     }),
 );
