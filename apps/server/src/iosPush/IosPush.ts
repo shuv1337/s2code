@@ -13,13 +13,13 @@ import {
   subagentAwaitsUser,
   turnItemCanChangeUserWait,
 } from "@t3tools/shared/agentAwareness";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -104,6 +104,7 @@ function isPushPrincipal(sessionId: string, subject: string) {
   return (
     !sessionId.startsWith(REUSABLE_DEV_SESSION_PREFIX) &&
     subject !== "reusable-dev-token" &&
+    subject !== "reusable-dev-token-child" &&
     subject !== "mcp-client" &&
     subject !== "watch-client"
   );
@@ -151,6 +152,18 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const reclaimInactiveOwner = Effect.fn("IosPush.reclaimInactiveOwner")(function* (
+    installationId: string,
+    callerSessionId: EnvironmentSessionPrincipalShape["sessionId"],
+    now: string,
+  ) {
+    const existing = yield* store.readDevice(installationId).pipe(mapStorageError);
+    if (existing === undefined || existing.session_id === callerSessionId) return false;
+    if (yield* hasActiveSession(existing.session_id).pipe(mapStorageError)) return false;
+    yield* store.pruneSession(existing.session_id, now).pipe(mapStorageError);
+    return true;
+  });
+
   const register = Effect.fn("IosPush.register")(function* (
     principal: EnvironmentSessionPrincipalShape,
     installationId: string,
@@ -159,13 +172,18 @@ const make = Effect.gen(function* () {
     if (config === null) return yield* new IosPushUnavailable();
     yield* authorize(principal);
     if (!config.topics.has(input.topic)) return yield* new IosPushForbidden({ reason: "topic" });
+    const now = iso(yield* Clock.currentTimeMillis);
+    const registered = yield* store
+      .register(installationId, principal.sessionId, input, now)
+      .pipe(mapStorageError);
+    if (registered) return;
     if (
-      !(yield* store
-        .register(installationId, principal.sessionId, input, iso(yield* Clock.currentTimeMillis))
-        .pipe(mapStorageError))
+      (yield* reclaimInactiveOwner(installationId, principal.sessionId, now)) &&
+      (yield* store.register(installationId, principal.sessionId, input, now).pipe(mapStorageError))
     ) {
-      return yield* new IosPushForbidden({ reason: "installation" });
+      return;
     }
+    return yield* new IosPushForbidden({ reason: "installation" });
   });
 
   const remove = Effect.fn("IosPush.remove")(function* (
@@ -174,13 +192,18 @@ const make = Effect.gen(function* () {
   ) {
     if (config === null) return yield* new IosPushUnavailable();
     yield* authorize(principal);
+    const now = iso(yield* Clock.currentTimeMillis);
+    const removed = yield* store
+      .remove(installationId, principal.sessionId, now)
+      .pipe(mapStorageError);
+    if (removed) return;
     if (
-      !(yield* store
-        .remove(installationId, principal.sessionId, iso(yield* Clock.currentTimeMillis))
-        .pipe(mapStorageError))
+      (yield* reclaimInactiveOwner(installationId, principal.sessionId, now)) &&
+      (yield* store.remove(installationId, principal.sessionId, now).pipe(mapStorageError))
     ) {
-      return yield* new IosPushForbidden({ reason: "installation" });
+      return;
     }
+    return yield* new IosPushForbidden({ reason: "installation" });
   });
 
   const readShell = Effect.fn("IosPush.readShell")(function* (id: ThreadId) {
@@ -239,11 +262,21 @@ const make = Effect.gen(function* () {
     let kind: Store.Kind;
     let subjectId: string;
     let occurredAt: number;
+    let confirming = true;
     if (run !== null) {
       if (source.latestRunId !== run.id || !isListedThreadLineage(source.lineage)) return;
       kind = run.status === "failed" ? "failure" : "completion";
       subjectId = run.id;
       occurredAt = (run.completedAt ?? event.occurredAt).epochMilliseconds;
+      const awareness = projectThreadAwarenessV2({
+        environmentId,
+        project: { title: "" },
+        thread: source,
+      });
+      if (awareness === null) return;
+      confirming =
+        awareness.phase === (kind === "completion" ? "completed" : "failed") &&
+        !(yield* hasChildWait(source.id));
     } else {
       const pending = source.pendingRuntimeRequest;
       if (pending === null || pending.kind === "auth_refresh") return;
@@ -279,6 +312,7 @@ const make = Effect.gen(function* () {
         threadId: target.id,
         ...(runId === undefined ? {} : { runId }),
       },
+      confirming,
       occurredAt: iso(occurredAt),
       nextAttemptAt: iso(now + (run === null ? 0 : confirmationMs)),
       expiresAt: iso(expiresAt),
@@ -322,18 +356,23 @@ const make = Effect.gen(function* () {
     ) {
       return { state: "cancelled" } as const;
     }
+    const expectedPhase = job.kind === "completion" ? "completed" : "failed";
     const awareness = projectThreadAwarenessV2({
       environmentId,
       project: { title: "" },
-      // Relay confirms an observed completion even if the user settles it during the hold.
-      thread: job.kind === "completion" ? { ...source, settledOverride: null } : source,
+      // Bypass settlement only for a completion already under confirmation; settling during a hold cancels it.
+      thread:
+        job.kind === "completion" && job.confirming === 1
+          ? { ...source, settledOverride: null }
+          : source,
     });
     if (awareness === null) return { state: "cancelled" } as const;
-    if (
-      awareness.phase !== (job.kind === "completion" ? "completed" : "failed") ||
-      (yield* hasChildWait(source.id))
-    )
+    if (awareness.phase !== expectedPhase || (yield* hasChildWait(source.id))) {
       return { state: "held" } as const;
+    }
+    if (job.confirming === 0) {
+      return { state: "confirm" } as const;
+    }
     return { state: "ready", title: source.title } as const;
   });
 
@@ -343,6 +382,7 @@ const make = Effect.gen(function* () {
       state: "pending" | "cancelled" | "delivered" | "failed",
       delay = 0,
       attempts = job.attempts,
+      confirming = job.confirming === 1,
     ) =>
       Clock.currentTimeMillis.pipe(
         Effect.flatMap((updatedAt) =>
@@ -352,6 +392,7 @@ const make = Effect.gen(function* () {
             attempts,
             iso(Math.min(updatedAt + delay, expiresAt)),
             iso(updatedAt),
+            confirming,
           ),
         ),
       );
@@ -361,7 +402,10 @@ const make = Effect.gen(function* () {
     }
 
     const alert = yield* currentAlert(job, data.body.threadId);
-    if (alert.state === "held") return yield* update("pending", confirmationMs);
+    if (alert.state === "held")
+      return yield* update("pending", confirmationMs, job.attempts, false);
+    if (alert.state === "confirm")
+      return yield* update("pending", confirmationMs, job.attempts, true);
     if (alert.state === "cancelled") return yield* update("cancelled");
 
     const device = yield* store.readPendingDevice(job);
@@ -385,7 +429,10 @@ const make = Effect.gen(function* () {
       payload: yield* encodeAlert({
         aps: {
           alert: {
-            title: device.preview === "title" ? alert.title.slice(0, 160) : "S2Code",
+            title:
+              device.preview === "title"
+                ? Array.from(alert.title).slice(0, 160).join("")
+                : "S2Code",
             body: copy[job.kind],
           },
           badge: 1,
@@ -433,20 +480,13 @@ const make = Effect.gen(function* () {
   const start = Effect.fn("IosPush.start")(function* () {
     if (config === null) return;
     const startedAt = yield* Clock.currentTimeMillis;
-    // Startup imports/recovery ran already. Only consume commits after this baseline.
-    const baseline = yield* events
-      .latestSequence()
-      .pipe(
-        Effect.catch(() =>
-          Effect.logWarning("iOS push observer could not read its startup cursor.").pipe(
-            Effect.as(null),
-          ),
-        ),
-      );
-    if (baseline === null) return;
-    let cursor = baseline;
-    const observeLive = Effect.suspend(() =>
-      Stream.runForEach(events.stream({ afterSequence: cursor }), ({ event, sequence }) =>
+    // Startup imports/recovery ran already. Acquire the baseline inside the retry loop.
+    let cursor: number | undefined;
+    const observeLive = Effect.gen(function* () {
+      if (cursor === undefined) {
+        cursor = yield* events.latestSequence();
+      }
+      yield* Stream.runForEach(events.stream({ afterSequence: cursor }), ({ event, sequence }) =>
         observe(event, startedAt).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
@@ -454,13 +494,19 @@ const make = Effect.gen(function* () {
             }),
           ),
         ),
-      ),
-    );
+      );
+    });
     const keepRunning = <E, R>(work: Effect.Effect<void, E, R>, message: string) =>
-      work.pipe(
-        Effect.tapError(() => Effect.logWarning(message)),
-        Effect.retry(Schedule.spaced("5 seconds")),
-        Effect.ignore,
+      Effect.forever(
+        work.pipe(
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            (cause) =>
+              Effect.logWarning(message, { reason: cause.reasons[0]?._tag ?? "unknown" }).pipe(
+                Effect.andThen(Effect.sleep("5 seconds")),
+              ),
+          ),
+        ),
       );
     yield* forkParked(keepRunning(observeLive, "iOS push observer will retry."));
     yield* forkParked(keepRunning(drain(), "iOS push delivery worker will retry."));

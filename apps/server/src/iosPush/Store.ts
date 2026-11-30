@@ -25,6 +25,7 @@ interface Device {
   readonly aps_environment: IosPushRegistration["apsEnvironment"];
   readonly triggers_json: string;
   readonly preview: IosPushRegistration["preview"];
+  readonly subscribed_at: string;
   readonly registered_at: string;
 }
 
@@ -34,6 +35,7 @@ interface Candidate {
   readonly subjectId: string;
   readonly runId?: RunId;
   readonly data: IosPushAlertData;
+  readonly confirming: boolean;
   readonly occurredAt: string;
   readonly nextAttemptAt: string;
   readonly expiresAt: string;
@@ -46,6 +48,7 @@ interface Job {
   readonly kind: Kind;
   readonly subject_id: string;
   readonly payload_json: string;
+  readonly confirming: number;
   readonly attempts: number;
   readonly next_attempt_at: string;
   readonly expires_at: string;
@@ -78,15 +81,22 @@ export const make = Effect.gen(function* () {
     const rows = yield* sql`
       INSERT INTO ios_push_devices (
         installation_id, session_id, token, topic, aps_environment, triggers_json,
-        preview, registered_at, updated_at
+        preview, subscribed_at, registered_at, updated_at
       ) VALUES (
         ${installationId}, ${sessionId}, ${input.token.toLowerCase()}, ${input.topic},
-        ${input.apsEnvironment}, ${triggersJson}, ${input.preview}, ${now}, ${now}
+        ${input.apsEnvironment}, ${triggersJson}, ${input.preview}, ${now}, ${now}, ${now}
       )
       ON CONFLICT (installation_id) DO UPDATE SET
         token = excluded.token, topic = excluded.topic, aps_environment = excluded.aps_environment,
         triggers_json = excluded.triggers_json, preview = excluded.preview,
-        registered_at = excluded.registered_at, updated_at = excluded.updated_at
+        registered_at = CASE
+          WHEN ios_push_devices.token = excluded.token
+            AND ios_push_devices.topic = excluded.topic
+            AND ios_push_devices.aps_environment = excluded.aps_environment
+          THEN ios_push_devices.registered_at
+          ELSE excluded.registered_at
+        END,
+        updated_at = excluded.updated_at
       WHERE ios_push_devices.session_id = excluded.session_id
       RETURNING installation_id
     `;
@@ -143,15 +153,15 @@ export const make = Effect.gen(function* () {
     const rows = yield* sql`
       INSERT INTO ios_push_outbox (
         id, installation_id, notification_id, thread_id, kind, subject_id, run_id, payload_json,
-        state, attempts, next_attempt_at, expires_at, created_at, updated_at
+        state, confirming, attempts, next_attempt_at, expires_at, created_at, updated_at
       )
       SELECT lower(hex(randomblob(16))), installation_id, ${input.data.notificationId},
         ${input.threadId}, ${input.kind}, ${input.subjectId}, ${input.runId ?? null},
-        ${payloadJson}, 'pending', 0, ${input.nextAttemptAt},
+        ${payloadJson}, 'pending', ${input.confirming ? 1 : 0}, 0, ${input.nextAttemptAt},
         ${input.expiresAt}, ${input.now}, ${input.now}
       FROM ios_push_devices
       WHERE json_extract(triggers_json, ${`$.${input.kind}`}) = 1
-        AND registered_at <= ${input.occurredAt}
+        AND subscribed_at <= ${input.occurredAt}
       ON CONFLICT (installation_id, notification_id) DO NOTHING
       RETURNING id
     `;
@@ -169,10 +179,11 @@ export const make = Effect.gen(function* () {
     attempts: number,
     nextAttemptAt: string,
     now: string,
+    confirming = job.confirming === 1,
   ) {
     yield* sql`
-      UPDATE ios_push_outbox SET state = ${state}, attempts = ${attempts},
-        next_attempt_at = ${nextAttemptAt}, updated_at = ${now}
+      UPDATE ios_push_outbox SET state = ${state}, confirming = ${confirming ? 1 : 0},
+        attempts = ${attempts}, next_attempt_at = ${nextAttemptAt}, updated_at = ${now}
       WHERE id = ${job.id} AND state = 'pending'
     `;
   });
@@ -182,6 +193,7 @@ export const make = Effect.gen(function* () {
   });
 
   return {
+    readDevice,
     readPendingDevice,
     register,
     remove,

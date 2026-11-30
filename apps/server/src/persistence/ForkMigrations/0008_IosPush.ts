@@ -11,6 +11,7 @@ export default Effect.gen(function* () {
     aps_environment TEXT NOT NULL,
     triggers_json TEXT NOT NULL,
     preview TEXT NOT NULL,
+    subscribed_at TEXT NOT NULL,
     registered_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`;
@@ -25,6 +26,7 @@ export default Effect.gen(function* () {
     run_id TEXT,
     payload_json TEXT NOT NULL,
     state TEXT NOT NULL,
+    confirming INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL,
     next_attempt_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,

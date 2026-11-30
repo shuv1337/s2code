@@ -202,12 +202,18 @@ it.live(
           method: "bearer-access-token",
           scopes: [AuthFilesystemReadScope],
         });
+        const devChild = yield* sessions.issue({
+          method: "bearer-access-token",
+          subject: "reusable-dev-token-child",
+          scopes: [AuthOrchestrationReadScope],
+        });
         expect((yield* send("PUT")).status).toBe(401);
         expect((yield* send("PUT", bearer("guest-v1.test-signature"))).status).toBe(401);
         expect((yield* send("PUT", bearer(mcp.token))).status).toBe(401);
         expect((yield* send("PUT", bearer(peer.token))).status).toBe(401);
         expect((yield* send("PUT", bearer(noRead.token))).status).toBe(403);
         expect((yield* send("PUT", bearer(devToken))).status).toBe(403);
+        expect((yield* send("PUT", bearer(devChild.token))).status).toBe(403);
         const dev = resolveReusableDevAuth(config)!;
         expect((yield* send("PUT", { cookie: `${dev.cookieName}=${devToken}` })).status).toBe(403);
         expect(
@@ -373,12 +379,12 @@ const backgroundEvent = (
   now: DateTime.Utc,
   status: "running" | "completed",
 ): OrchestrationV2DomainEvent => ({
-  id: EventId.make(`background-${status}`),
+  id: EventId.make(`${threadId}-background-${status}`),
   type: "turn-item.updated",
   threadId,
   occurredAt: now,
   payload: {
-    id: TurnItemId.make("background-tool"),
+    id: TurnItemId.make(`${threadId}-background-tool`),
     threadId,
     type: "dynamic_tool",
     toolName: "watch",
@@ -490,6 +496,8 @@ it.effect(
         yield* sink.write({
           events: [requestEvent(child, "child-approval", "command", at, "resolved")],
         });
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* Queue.size(received)).toBe(0);
         yield* TestClock.adjust("5 seconds");
         expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
           aps: { alert: { body: "An agent finished its run." } },
@@ -759,4 +767,172 @@ it.effect("cancels pending work for revoked and expired sessions before a send",
       ).toEqual([{ count: 3 }]);
     }).pipe(Effect.provide(fixture(transport)));
   }),
+);
+
+it.effect(
+  "reclaims an installation whose previous owner session expired and cancels its pending jobs",
+  () =>
+    Effect.gen(function* () {
+      const attempted = yield* Queue.unbounded<string>();
+      const transport = {
+        request: ({ body }: Parameters<ApnsClient.ApnsTransport["Service"]["request"]>[0]) =>
+          Queue.offer(attempted, body).pipe(Effect.as({ status: 200, body: "" })),
+      };
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const original = yield* issuePhone(Duration.seconds(2));
+        const relogin = yield* issuePhone(Duration.days(1));
+        yield* push.register(original.principal, "reclaim-phone", registration);
+        yield* push.start();
+        yield* TestClock.adjust("1 second");
+        const thread = ThreadId.make("reclaim-thread");
+        const at = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            threadCreated(thread, at),
+            runEvent(thread, 1, "running", at),
+            runEvent(thread, 1, "completed", at),
+          ],
+        });
+        yield* TestClock.adjust("0 millis");
+        // While the original session is still active, another session cannot take over.
+        expect(
+          yield* Effect.flip(push.register(relogin.principal, "reclaim-phone", registration)),
+        ).toMatchObject({ reason: "installation" });
+
+        // After the original session expires (at t=2s, before the 5s completion hold fires),
+        // the re-logged-in session cleanly reclaims the installation and cancels old pending jobs.
+        yield* TestClock.adjust("2 seconds");
+        const refreshed = { ...registration, token: "c3".repeat(32) };
+        yield* push.register(relogin.principal, "reclaim-phone", refreshed);
+        expect(yield* sql`SELECT session_id, token FROM ios_push_devices`).toEqual([
+          { session_id: relogin.session.sessionId, token: refreshed.token },
+        ]);
+        expect(
+          yield* sql`SELECT state FROM ios_push_outbox WHERE installation_id = 'reclaim-phone'`,
+        ).toEqual([{ state: "cancelled" }]);
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* Queue.size(attempted)).toBe(0);
+      }).pipe(Effect.provide(fixture(transport)));
+    }),
+);
+
+it.effect("does not drop a committed notification when an identical PUT refreshes the device", () =>
+  Effect.gen(function* () {
+    const received = yield* Queue.unbounded<string>();
+    const transport = {
+      request: ({ body }: Parameters<ApnsClient.ApnsTransport["Service"]["request"]>[0]) =>
+        Queue.offer(received, body).pipe(Effect.as({ status: 200, body: "" })),
+    };
+    yield* Effect.gen(function* () {
+      const push = yield* IosPush.IosPush;
+      const sink = yield* EventSink.EventSinkV2;
+      const { principal } = yield* issuePhone();
+      yield* push.register(principal, "refresh-phone", registration);
+      yield* push.start();
+      yield* TestClock.adjust("1 second");
+      const thread = ThreadId.make("refresh-thread");
+      const createdAt = yield* DateTime.now;
+      yield* sink.write({ events: [threadCreated(thread, createdAt)] });
+      const occurredAt = yield* DateTime.now;
+      yield* TestClock.adjust("2 seconds");
+      // Identical foreground refresh occurs AFTER the event timestamp, before observation.
+      yield* push.register(principal, "refresh-phone", registration);
+      yield* sink.write({
+        events: [requestEvent(thread, "refresh-wait", "user_input", occurredAt)],
+      });
+      const body = yield* Queue.take(received);
+      expect(JSON.parse(body).aps.alert.body).toBe("An agent is waiting for your input.");
+    }).pipe(Effect.provide(fixture(transport)));
+  }),
+);
+
+it.effect(
+  "starts the confirmation hold only after background work clears and cancels if settled during the hold",
+  () =>
+    Effect.gen(function* () {
+      const received = yield* Queue.unbounded<string>();
+      const transport = {
+        request: ({ body }: Parameters<ApnsClient.ApnsTransport["Service"]["request"]>[0]) =>
+          Queue.offer(received, body).pipe(Effect.as({ status: 200, body: "" })),
+      };
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const { principal } = yield* issuePhone();
+        yield* push.register(principal, "hold-phone", registration);
+        yield* push.start();
+        yield* TestClock.adjust("1 second");
+
+        // Case A: monitor finishes just before retry, continuation starts 1s later -> no premature alert.
+        const continued = ThreadId.make("hold-then-continue");
+        const t0 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            threadCreated(continued, t0),
+            runEvent(continued, 1, "running", t0),
+            backgroundEvent(continued, t0, "running"),
+            runEvent(continued, 1, "completed", t0),
+          ],
+        });
+        yield* TestClock.adjust("4 seconds");
+        yield* sink.write({
+          events: [backgroundEvent(continued, yield* DateTime.now, "completed")],
+        });
+        // Retry at t=5s sees hold cleared -> enters 5s confirmation instead of sending immediately.
+        yield* TestClock.adjust("1 second");
+        expect(yield* Queue.size(received)).toBe(0);
+        expect(
+          yield* sql`SELECT state, confirming FROM ios_push_outbox WHERE thread_id = ${continued}`,
+        ).toEqual([{ state: "pending", confirming: 1 }]);
+        // Continuation starts 1s later (within the confirmation window) -> cancels alert.
+        yield* TestClock.adjust("1 second");
+        yield* sink.write({ events: [runEvent(continued, 2, "running", yield* DateTime.now)] });
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* Queue.size(received)).toBe(0);
+        expect(
+          yield* sql`SELECT state FROM ios_push_outbox WHERE thread_id = ${continued}`,
+        ).toEqual([{ state: "cancelled" }]);
+
+        // Case B: user settles thread while background monitor is running -> cancelled, never alerts.
+        const settled = ThreadId.make("hold-then-settled");
+        const t1 = yield* DateTime.now;
+        const settledCreated = threadCreated(settled, t1);
+        yield* sink.write({
+          events: [
+            settledCreated,
+            runEvent(settled, 1, "running", t1),
+            backgroundEvent(settled, t1, "running"),
+            runEvent(settled, 1, "completed", t1),
+          ],
+        });
+        yield* TestClock.adjust("2 seconds");
+        const settledAt = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("settled-during-hold"),
+              type: "thread.settled",
+              threadId: settled,
+              occurredAt: settledAt,
+              payload: {
+                ...settledCreated.payload,
+                settledOverride: "settled",
+                settledAt,
+                updatedAt: settledAt,
+              },
+            },
+            backgroundEvent(settled, settledAt, "completed"),
+          ],
+        });
+        yield* TestClock.adjust("10 seconds");
+        expect(yield* Queue.size(received)).toBe(0);
+        expect(yield* sql`SELECT state FROM ios_push_outbox WHERE thread_id = ${settled}`).toEqual([
+          { state: "cancelled" },
+        ]);
+      }).pipe(Effect.provide(fixture(transport)));
+    }),
 );

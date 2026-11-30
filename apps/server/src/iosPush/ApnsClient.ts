@@ -42,68 +42,136 @@ export class ApnsTransport extends Context.Service<
   { readonly request: (request: Request) => Effect.Effect<Response, ApnsTransportError> }
 >()("t3/iosPush/ApnsClient/ApnsTransport") {}
 
-const layerTransport = Layer.effect(
-  ApnsTransport,
-  Effect.gen(function* () {
-    const sessions = new Map<Gateway, NodeHttp2.ClientHttp2Session>();
-    const connections = new Set<NodeHttp2.ClientHttp2Session>();
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        for (const session of connections) session.destroy();
-      }),
-    );
+interface CachedSession {
+  readonly connection: NodeHttp2.ClientHttp2Session;
+  connected: boolean;
+  activeStreams: number;
+}
 
-    const request = Effect.fn("ApnsTransport.request")(function (input: Request) {
-      return Effect.callback<Response, ApnsTransportError>((resume) => {
-        let session = sessions.get(input.gateway);
-        try {
-          if (!session || session.closed || session.destroyed) {
-            const connection = NodeHttp2.connect(input.gateway);
-            sessions.set(input.gateway, connection);
-            connections.add(connection);
-            connection.on("error", () => connection.destroy());
-            connection.on("goaway", () => connection.close());
-            connection.once("close", () => {
-              connections.delete(connection);
-              if (sessions.get(input.gateway) === connection) sessions.delete(input.gateway);
+export const makeNodeTransport = (options?: {
+  readonly connect?: (authority: string) => NodeHttp2.ClientHttp2Session;
+  readonly idleTimeoutMs?: number;
+}) =>
+  Layer.effect(
+    ApnsTransport,
+    Effect.gen(function* () {
+      const connect = options?.connect ?? ((authority: string) => NodeHttp2.connect(authority));
+      const idleTimeoutMs = options?.idleTimeoutMs ?? 60_000;
+      const sessions = new Map<Gateway, CachedSession>();
+      const connections = new Set<NodeHttp2.ClientHttp2Session>();
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const session of connections) session.destroy();
+          sessions.clear();
+          connections.clear();
+        }),
+      );
+
+      const evict = (gateway: Gateway, entry: CachedSession) => {
+        if (sessions.get(gateway) === entry) sessions.delete(gateway);
+      };
+
+      const request = Effect.fn("ApnsTransport.request")(function (input: Request) {
+        return Effect.callback<Response, ApnsTransportError>((resume) => {
+          let entry = sessions.get(input.gateway);
+          try {
+            if (!entry || entry.connection.closed || entry.connection.destroyed) {
+              const connection = connect(input.gateway);
+              entry = { connection, connected: false, activeStreams: 0 };
+              const current = entry;
+              sessions.set(input.gateway, current);
+              connections.add(connection);
+              connection.once("connect", () => {
+                current.connected = true;
+              });
+              connection.setTimeout(idleTimeoutMs, () => {
+                evict(input.gateway, current);
+                if (!current.connected || current.activeStreams === 0) {
+                  connection.destroy();
+                } else {
+                  connection.close();
+                }
+              });
+              connection.on("error", () => {
+                evict(input.gateway, current);
+                connection.destroy();
+              });
+              connection.on("goaway", () => {
+                evict(input.gateway, current);
+                connection.close();
+              });
+              connection.once("close", () => {
+                connections.delete(connection);
+                evict(input.gateway, current);
+              });
+            }
+            const activeEntry = entry;
+            const stream = activeEntry.connection.request(input.headers);
+            activeEntry.activeStreams += 1;
+            let released = false;
+            const releaseStream = () => {
+              if (released) return;
+              released = true;
+              activeEntry.activeStreams = Math.max(0, activeEntry.activeStreams - 1);
+            };
+            let status: number | undefined;
+            let body = "";
+            stream.setEncoding("utf8");
+            stream.on("response", (headers) => {
+              activeEntry.connected = true;
+              status = headers[":status"];
             });
-            session = connection;
+            stream.on("data", (chunk: string) => {
+              body += chunk;
+              if (body.length > 4096)
+                stream.destroy(new Error("APNs response exceeded the size limit."));
+            });
+            stream.on("error", (cause) => {
+              releaseStream();
+              resume(Effect.fail(new ApnsTransportError({ cause })));
+            });
+            stream.on("end", () => {
+              releaseStream();
+              if (status !== undefined) resume(Effect.succeed({ status, body }));
+            });
+            stream.on("close", () => {
+              releaseStream();
+              resume(
+                Effect.fail(
+                  new ApnsTransportError({
+                    cause: new Error("APNs stream closed before a response."),
+                  }),
+                ),
+              );
+            });
+            stream.end(input.body);
+            return Effect.sync(() => {
+              releaseStream();
+              if (!stream.closed && !stream.destroyed) {
+                stream.close(NodeHttp2.constants.NGHTTP2_CANCEL);
+              }
+              // Evict on timeout/interruption so stalled handshakes or silently dropped sockets never pin retries.
+              evict(input.gateway, activeEntry);
+              if (!activeEntry.connected || activeEntry.activeStreams === 0) {
+                activeEntry.connection.destroy();
+              } else {
+                activeEntry.connection.close();
+              }
+            });
+          } catch (cause) {
+            if (entry) {
+              evict(input.gateway, entry);
+              entry.connection.destroy();
+            }
+            resume(Effect.fail(new ApnsTransportError({ cause })));
           }
-          const stream = session.request(input.headers);
-          let status: number | undefined;
-          let body = "";
-          stream.setEncoding("utf8");
-          stream.on("response", (headers) => {
-            status = headers[":status"];
-          });
-          stream.on("data", (chunk: string) => {
-            body += chunk;
-            if (body.length > 4096)
-              stream.destroy(new Error("APNs response exceeded the size limit."));
-          });
-          stream.on("error", (cause) => resume(Effect.fail(new ApnsTransportError({ cause }))));
-          stream.on("end", () => {
-            if (status !== undefined) resume(Effect.succeed({ status, body }));
-          });
-          stream.on("close", () =>
-            resume(
-              Effect.fail(
-                new ApnsTransportError({
-                  cause: new Error("APNs stream closed before a response."),
-                }),
-              ),
-            ),
-          );
-          stream.end(input.body);
-          return Effect.sync(() => stream.close(NodeHttp2.constants.NGHTTP2_CANCEL));
-        } catch (cause) {
-          resume(Effect.fail(new ApnsTransportError({ cause })));
-        }
+        });
       });
-    });
-    return ApnsTransport.of({ request });
-  }),
-);
+      return ApnsTransport.of({ request });
+    }),
+  );
+
+const layerTransport = makeNodeTransport();
 
 type ApnsResult =
   | { readonly kind: "delivered" | "retry" | "permanent" }
@@ -216,3 +284,6 @@ export const layer = layerClient.pipe(Layer.provide(layerTransport));
 
 export const layerWithTransport = (transport: ApnsTransport["Service"]) =>
   layerClient.pipe(Layer.provide(Layer.succeed(ApnsTransport, transport)));
+
+export const layerWithTransportLayer = <E, R>(transportLayer: Layer.Layer<ApnsTransport, E, R>) =>
+  layerClient.pipe(Layer.provide(transportLayer));
