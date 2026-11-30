@@ -28,9 +28,10 @@ export async function resolveIosPushIdentity(): Promise<IosPushIdentity | undefi
 
     let environment: unknown = await Application.getIosPushNotificationServiceEnvironmentAsync?.();
     // Expo also returns null for a present profile without a readable APS entitlement.
+    // Profileless iOS installs are App Store or TestFlight builds, which always use production APNs.
     if (environment == null || environment === "") {
-      if (config?.hasEmbeddedProfile !== false) return undefined;
-      environment = marker;
+      if (config?.hasEmbeddedProfile !== false || marker !== "production") return undefined;
+      environment = "production";
     }
     if (!isApsEnvironment(environment) || (marker !== undefined && marker !== environment)) {
       return undefined;

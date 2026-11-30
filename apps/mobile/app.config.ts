@@ -38,9 +38,9 @@ if (repoEnv.MOBILE_UPDATES_ENABLED === "1" && !expoIdentity.projectId)
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
 const iosPushEnabled = pushEnabled && !isIosPersonalTeamBuild;
 const widgetPushEnabled = iosPushEnabled && repoEnv.MOBILE_WIDGET_PUSH_ENABLED === "1";
+const configuredIosApsEnvironment = repoEnv.MOBILE_IOS_APS_ENVIRONMENT?.trim();
 const iosApsEnvironment =
-  repoEnv.MOBILE_IOS_APS_ENVIRONMENT ??
-  (APP_VARIANT === "development" ? "development" : "production");
+  configuredIosApsEnvironment || (APP_VARIANT === "development" ? "development" : "production");
 if (iosApsEnvironment !== "development" && iosApsEnvironment !== "production") {
   throw new Error("MOBILE_IOS_APS_ENVIRONMENT must be development or production.");
 }

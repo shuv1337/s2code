@@ -105,7 +105,16 @@ it("keeps Personal Team iOS capabilities off even when push is requested", async
   expect(config.plugins).toContain("./plugins/withoutIosPersonalTeamCapabilities.cjs");
 });
 
-it.each(["sandbox", ""])("rejects MOBILE_IOS_APS_ENVIRONMENT=%j", async (mode) => {
+it("treats empty MOBILE_IOS_APS_ENVIRONMENT as unset", async () => {
+  const config = await loadConfig("preview", {
+    MOBILE_PUSH_ENABLED: "1",
+    MOBILE_IOS_APS_ENVIRONMENT: "  ",
+  });
+  expect(config.ios?.entitlements?.["aps-environment"]).toBe("production");
+  expect(config.ios?.infoPlist?.S2CodeApsEnvironment).toBe("production");
+});
+
+it.each(["sandbox", "staging"])("rejects MOBILE_IOS_APS_ENVIRONMENT=%j", async (mode) => {
   await expect(
     loadConfig("preview", { MOBILE_PUSH_ENABLED: "1", MOBILE_IOS_APS_ENVIRONMENT: mode }),
   ).rejects.toThrow("MOBILE_IOS_APS_ENVIRONMENT must be development or production.");

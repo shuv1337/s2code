@@ -92,6 +92,8 @@ const registrationRecordStore = vi.hoisted(() => ({
 
 const iosPushIdentity = vi.hoisted(() => ({
   readProfileEnvironment: vi.fn<() => Promise<"development" | "production" | null>>(),
+  readIosPushIdentityConfig:
+    vi.fn<() => { hasEmbeddedProfile: boolean; apsEnvironment?: unknown } | null>(),
 }));
 
 vi.mock("expo-constants", () => ({
@@ -165,7 +167,12 @@ vi.mock("expo-crypto", () => ({
 vi.mock("expo", async () => {
   const { createNodeDpopKeysModule } = await import("../cloud/dpop.testing");
   const dpopKeys = createNodeDpopKeysModule();
-  return { requireNativeModule: () => dpopKeys, requireOptionalNativeModule: () => null };
+  return {
+    requireNativeModule: () => dpopKeys,
+    requireOptionalNativeModule: () => ({
+      readIosPushIdentityConfig: iosPushIdentity.readIosPushIdentityConfig,
+    }),
+  };
 });
 
 vi.mock("expo-secure-store", () => ({
@@ -324,6 +331,9 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       data: "apns-token",
     });
     iosPushIdentity.readProfileEnvironment.mockReset().mockResolvedValue("production");
+    iosPushIdentity.readIosPushIdentityConfig
+      .mockReset()
+      .mockReturnValue({ hasEmbeddedProfile: true });
     vi.mocked(Notifications.getPermissionsAsync).mockReset();
     vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue({
       granted: true,
@@ -1338,5 +1348,90 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         expect(widgetMocks.start).not.toHaveBeenCalled();
       }),
     );
+
+    it.effect(
+      "refuses both device and Live Activity token registration when signed iOS push identity is contradictory",
+      () => {
+        const registrationUrls: Array<string> = [];
+        vi.stubGlobal("fetch", async (request: RequestInfo | URL) => {
+          const url = request instanceof Request ? request.url : String(request);
+          if (url.endsWith("/v1/mobile/devices") || url.endsWith("/v1/mobile/live-activities")) {
+            registrationUrls.push(url);
+          }
+          if (url.endsWith("/v1/client/dpop-token")) {
+            return Response.json({
+              access_token: "relay-dpop-token",
+              issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              token_type: "DPoP",
+              expires_in: 300,
+              scope: "mobile:registration",
+            });
+          }
+          return Response.json({ aggregate: null });
+        });
+        Constants.expoConfig!.extra = {
+          relay: { url: "https://relay.example.test/" },
+          pushEnabled: true,
+          widgetPushEnabled: true,
+        };
+        iosPushIdentity.readProfileEnvironment.mockResolvedValue("development");
+        iosPushIdentity.readIosPushIdentityConfig.mockReturnValue({
+          hasEmbeddedProfile: true,
+          apsEnvironment: "production",
+        });
+        setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token"));
+        let tokenListener: ((event: { readonly pushToken: string }) => void) | undefined;
+        const activity = {
+          getId: () => "activity-contradictory",
+          getPushToken: vi.fn(() => Promise.resolve("activity-token-1")),
+          addPushTokenListener: vi.fn((listener: typeof tokenListener) => {
+            tokenListener = listener;
+            return { remove: vi.fn() };
+          }),
+        };
+        widgetMocks.getInstances.mockReturnValue([activity] as never);
+
+        return Effect.gen(function* () {
+          yield* runBackgroundOperations();
+          yield* refreshAgentAwarenessRegistration();
+          expect(getAgentAwarenessRegistrationStatus()).toBe("failed");
+          expect(yield* registerLiveActivityPushToken({ activity: activity as never })).toBe(false);
+          tokenListener?.({ pushToken: "activity-token-rotated" });
+          yield* runBackgroundOperations();
+          expect(registrationUrls).toEqual([]);
+        }).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+          Effect.provide(layerRelayTest),
+        );
+      },
+    );
+  });
+
+  it("treats an absent widgetPushEnabled flag as enabled for older coupled builds and false as disabled", () => {
+    Constants.expoConfig!.extra = { pushEnabled: true };
+    expect(
+      makeRelayDeviceRegistrationRequest({
+        deviceId: "device-1",
+        label: "iPhone",
+        iosMajorVersion: 18,
+        appVersion: "1.0.0",
+        pushToken: "apns-token",
+        notificationsEnabled: true,
+        preferences: {},
+      }).preferences.liveActivitiesEnabled,
+    ).toBe(true);
+
+    Constants.expoConfig!.extra = { pushEnabled: true, widgetPushEnabled: false };
+    expect(
+      makeRelayDeviceRegistrationRequest({
+        deviceId: "device-1",
+        label: "iPhone",
+        iosMajorVersion: 18,
+        appVersion: "1.0.0",
+        pushToken: "apns-token",
+        notificationsEnabled: true,
+        preferences: {},
+      }).preferences.liveActivitiesEnabled,
+    ).toBe(false);
   });
 });

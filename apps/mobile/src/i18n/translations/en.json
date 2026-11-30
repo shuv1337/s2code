@@ -3538,6 +3538,7 @@
   "c72fe899b28f3f2f": "Reset tabs",
   "987d2f0e75e37fc7": "Notifications require {product} in this app build.",
   "fe82d02a0fb8f2f9": "Install a newer app build to enable notifications",
+  "5b354f3169d1bb48": "Unavailable in this app build",
   "cf77d0d6fcfd8871": "Notifications unavailable",
   "a54ab9f2dca595ac": "Could not request notification permission.",
   "7cd8949692defd4b": "Couldn't finish enabling notifications",

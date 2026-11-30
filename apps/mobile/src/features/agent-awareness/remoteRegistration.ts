@@ -990,6 +990,13 @@ const registerLiveActivityPushTokenValue = Effect.fn(
 )(function* (input: {
   readonly activityPushToken: string;
 }): Effect.fn.Return<boolean, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> {
+  if (!supportsIosLiveActivityPush()) {
+    return false;
+  }
+  const pushIdentity = yield* Effect.promise(resolveIosPushIdentity);
+  if (!pushIdentity) {
+    return false;
+  }
   const acceptedAt = registeredActivityPushTokens.get(input.activityPushToken);
   if (
     acceptedAt !== undefined &&

@@ -34,7 +34,10 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { supportsAgentAwarenessPush } from "../agent-awareness/capabilities";
+import {
+  supportsAgentAwarenessPush,
+  supportsIosLiveActivityPush,
+} from "../agent-awareness/capabilities";
 import {
   openAndroidLiveUpdateSettings,
   supportsAndroidLiveUpdateSettings,
@@ -212,11 +215,17 @@ function ConfiguredSettingsNotificationsRouteScreen() {
   const m = useMessages();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const agentAwarenessPushAvailable = supportsAgentAwarenessPush();
+  const liveActivityPushAvailable =
+    Platform.OS === "ios" ? supportsIosLiveActivityPush() : agentAwarenessPushAvailable;
   const agentAwarenessPlatform = resolveAgentAwarenessPlatformPresentation(Platform.OS, m);
   const agentAwarenessSubtitle =
     Platform.OS === "android" && !agentAwarenessPushAvailable
       ? gt("Install a newer app build to enable notifications")
       : agentAwarenessPlatform.subtitle;
+  const liveActivitySubtitle =
+    Platform.OS === "ios" && agentAwarenessPushAvailable && !liveActivityPushAvailable
+      ? gt("Unavailable in this app build")
+      : agentAwarenessSubtitle;
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { getToken, isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
@@ -533,6 +542,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
   // Both writers settle their own failures, so awaiting them never throws.
   const handleLiveActivitiesChange = async (enabled: boolean) => {
     if (liveActivityWriteInFlight.current) return;
+    if (enabled && !liveActivityPushAvailable) return;
     if (!enabled) {
       liveActivityWriteInFlight.current = true;
       setLiveActivityStatus("linking");
@@ -581,7 +591,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
           <SettingsSwitchRow
             disabled={
               !agentAwarenessPlatform.supported ||
-              !agentAwarenessPushAvailable ||
+              !liveActivityPushAvailable ||
               !isLoaded ||
               liveActivityStatus === "checking" ||
               liveActivityStatus === "linking"
@@ -594,15 +604,17 @@ function ConfiguredSettingsNotificationsRouteScreen() {
                   : gt("Ongoing Agent Activity")
                 : gt("Live Activity Updates")
             }
-            subtitle={agentAwarenessSubtitle}
+            subtitle={liveActivitySubtitle}
             value={
-              agentAwarenessPushAvailable &&
+              liveActivityPushAvailable &&
               (liveActivityStatus === "enabled" || liveActivityStatus === "linking") &&
               deviceRegistered
             }
             onValueChange={(enabled) => void handleLiveActivitiesChange(enabled)}
           />
-          {liveActivityStatus === "signed-out" && canClearLiveActivitiesPreference ? (
+          {liveActivityPushAvailable &&
+          liveActivityStatus === "signed-out" &&
+          canClearLiveActivitiesPreference ? (
             <SettingsRow
               icon="bolt.circle"
               label={gt("Turn off Live Activity preference")}

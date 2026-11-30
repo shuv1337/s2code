@@ -183,9 +183,10 @@ Signing needs a macOS desktop (Aqua) session: over plain SSH, codesign fails wit
 Keep `APP_VARIANT=preview`, bundle ID `dev.shuv.shuv2code.nightly`, and the
 `Release` Xcode configuration for either signing method. The Nightly main-app
 App ID and provisioning profile must have Push Notifications enabled. Use
-matching signing profiles for the widget, share, and watch targets. Those
-targets do not need push for ordinary alerts; leave `MOBILE_WIDGET_PUSH_ENABLED`
-unset or set it to `0` so remotely updated Live Activities are off.
+matching signing profiles for the widget, share, and watch targets. Leave
+`MOBILE_WIDGET_PUSH_ENABLED` unset or set it to `0` so the main app's
+`ExpoWidgets_EnablePushNotifications` flag stays off and remotely updated Live
+Activities remain disabled.
 
 | Signing for the Sqim IPA    | `MOBILE_IOS_APS_ENVIRONMENT` | Signed `aps-environment` | APNs gateway |
 | --------------------------- | ---------------------------- | ------------------------ | ------------ |
@@ -193,7 +194,9 @@ unset or set it to `0` so remotely updated Live Activities are off.
 | Ad Hoc (Apple Distribution) | `production`                 | `production`             | Production   |
 
 From the fresh checkout in `apps/mobile`, select the signing method **before**
-running a clean prebuild. Keep the same exports through the Xcode build:
+running a clean prebuild. Keep the same exports through the Xcode build (do not
+run the push-off `! grep ... aps-environment` or `pushEnabled !== false` checks
+from the section above; use the push-enabled verification block below instead):
 
 ```bash
 export APP_VARIANT=preview APPLE_TEAM_ID=7H54B326YZ
@@ -202,8 +205,9 @@ export MOBILE_IOS_APS_ENVIRONMENT=development  # Use production for an Ad Hoc IP
 CI=1 EXPO_NO_GIT_STATUS=1 vp exec expo prebuild --clean --platform ios
 ```
 
-For a **Development-signed IPA**, use the `xcodebuild … build` command above
-with the installed Apple Development identity and the push-enabled Development
+For a **Development-signed IPA**, run only the `xcodebuild … build` command
+above (skipping the push-off prebuild and `pushEnabled !== false` checks) with
+the installed Apple Development identity and the push-enabled Development
 profile. Use the resulting `Release-iphoneos/S2CodeNightly.app` as `APP`.
 
 For an **Ad Hoc-signed IPA**, set `MOBILE_IOS_APS_ENVIRONMENT=production` and
@@ -236,12 +240,19 @@ APP="$DERIVED/adhoc-unpacked/Payload/S2CodeNightly.app"
 ```
 
 For either method, verify the **final** signed `.app` before packaging it. This
-replaces the push-off entitlement comparison in the device install steps:
+replaces both the push-off `app.config` check and the entitlement comparison in
+the device install steps:
 
 ```bash
 codesign --verify --deep --strict "$APP"
 test -s "$APP/embedded.mobileprovision"
 test -s "$APP/main.jsbundle"
+node -e '
+  const cfg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+  if (cfg.extra?.pushEnabled !== true || cfg.extra?.widgetPushEnabled !== false) {
+    throw new Error("Unexpected embedded app.config: " + JSON.stringify(cfg.extra));
+  }
+' "$APP/EXConstants.bundle/app.config"
 test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" \
   = dev.shuv.shuv2code.nightly
 test "$(/usr/libexec/PlistBuddy -c 'Print S2CodeApsEnvironment' "$APP/Info.plist")" \

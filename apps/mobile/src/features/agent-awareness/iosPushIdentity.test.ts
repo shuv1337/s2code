@@ -58,6 +58,8 @@ it.each([
   { profile: null, config: null },
   { profile: null, config: { hasEmbeddedProfile: false } },
   { profile: null, config: { hasEmbeddedProfile: false, apsEnvironment: "" } },
+  { profile: null, config: { hasEmbeddedProfile: false, apsEnvironment: "development" } },
+  { profile: "", config: { hasEmbeddedProfile: false, apsEnvironment: "development" } },
   { profile: null, config: { hasEmbeddedProfile: false, apsEnvironment: "sandbox" } },
   { profile: null, config: { hasEmbeddedProfile: true, apsEnvironment: "production" } },
   { profile: "unexpected", config: { hasEmbeddedProfile: true, apsEnvironment: "production" } },
