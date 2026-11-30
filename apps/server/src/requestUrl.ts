@@ -22,7 +22,22 @@ export const forwardedPublicOriginConfig = Config.schema(
   ),
 );
 
-const configuredPublicOrigin = Effect.runSync(forwardedPublicOriginConfig);
+let configuredPublicOrigin: URL | null = null;
+
+export const initializeForwardedPublicOrigin = Effect.acquireRelease(
+  forwardedPublicOriginConfig.pipe(
+    Effect.flatMap((origin) =>
+      Effect.sync(() => {
+        configuredPublicOrigin = origin;
+      }),
+    ),
+  ),
+  () =>
+    Effect.sync(() => {
+      configuredPublicOrigin = null;
+    }),
+);
+
 const authorityPattern = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::[0-9]+)?$/i;
 const hostnameLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 

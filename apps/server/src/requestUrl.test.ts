@@ -1,16 +1,30 @@
 import { it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Headers from "effect/http/Headers";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { describe, expect } from "vite-plus/test";
 
-import { forwardedPublicOriginConfig, requestUrl } from "./requestUrl.ts";
+import {
+  forwardedPublicOriginConfig,
+  initializeForwardedPublicOrigin,
+  requestUrl,
+} from "./requestUrl.ts";
 
 const internalHost = "127.0.0.1:3773";
 const requestTarget = "/oauth/token?client=example";
 const configuredOrigin = "https://public.example:8443/";
+
+const provideOriginEnv = (value: string | undefined) =>
+  Effect.provide(
+    ConfigProvider.layer(
+      ConfigProvider.fromEnv({
+        env: value === undefined ? {} : { T3CODE_FORWARDED_PUBLIC_ORIGIN: value },
+      }),
+    ),
+  );
 
 const makeRequest = (
   forwardedHost: string | undefined,
@@ -18,7 +32,7 @@ const makeRequest = (
     readonly host?: string;
     readonly peer?: string;
     readonly socketPeer?: string;
-    readonly forwardedProto?: "http" | "https" | null;
+    readonly forwardedProto?: string | null;
   },
 ) => {
   const source = new Request(`http://adapter.example${requestTarget}`);
@@ -84,11 +98,28 @@ describe("requestUrl", () => {
       configuredOrigin,
       "http://127.0.0.1:3773/oauth/token?client=example",
     ],
+    [
+      "keeps the original host for an uppercase forwarded protocol",
+      makeRequest(undefined, { peer: "::1", forwardedProto: "HTTPS" }),
+      configuredOrigin,
+      "http://127.0.0.1:3773/oauth/token?client=example",
+    ],
+    [
+      "keeps the original host for multiple forwarded protocols",
+      makeRequest(undefined, { peer: "::1", forwardedProto: "https,http" }),
+      configuredOrigin,
+      "http://127.0.0.1:3773/oauth/token?client=example",
+    ],
+    [
+      "rejects an HTTP public origin even when the forwarded protocol matches",
+      makeRequest(undefined, { peer: "::1", forwardedProto: "http" }),
+      "http://public.example",
+      "http://127.0.0.1:3773/oauth/token?client=example",
+    ],
     ...[
       undefined,
       "",
       "public.example",
-      "http://public.example",
       "https:///public.example",
       "https://public.example:65536",
       "https://public.example/path",
@@ -110,15 +141,38 @@ describe("requestUrl", () => {
     Effect.gen(function* () {
       const publicOrigin = yield* forwardedPublicOriginConfig;
       expect(Option.getOrUndefined(requestUrl(request, publicOrigin))?.href).toBe(expected);
-    }).pipe(
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromEnv({
-            env: value === undefined ? {} : { T3CODE_FORWARDED_PUBLIC_ORIGIN: value },
-          }),
-        ),
-      ),
-    ),
+    }).pipe(provideOriginEnv(value)),
+  );
+
+  it.effect("loads the public origin for the server scope and warns once if invalid", () =>
+    Effect.gen(function* () {
+      const request = makeRequest(undefined, { peer: "::1" });
+      const loopbackHref = "https://127.0.0.1:3773/oauth/token?client=example";
+      const defaultHref = () => Option.getOrUndefined(requestUrl(request))?.href;
+      const logs: Array<Logger.Options<unknown>> = [];
+      const logger = Logger.layer([Logger.make((entry) => logs.push(entry))], {
+        mergeWithExisting: false,
+      });
+
+      yield* Effect.gen(function* () {
+        yield* initializeForwardedPublicOrigin;
+        expect(defaultHref()).toBe("https://public.example:8443/oauth/token?client=example");
+      }).pipe(Effect.scoped, provideOriginEnv(configuredOrigin), Effect.provide(logger));
+      expect(defaultHref()).toBe(loopbackHref);
+      expect(logs).toHaveLength(0);
+
+      yield* Effect.gen(function* () {
+        yield* initializeForwardedPublicOrigin;
+        expect(logs.map((entry) => entry.logLevel)).toEqual(["Warn"]);
+        expect(Logger.formatLogFmt.log(logs[0]!)).toContain("T3CODE_FORWARDED_PUBLIC_ORIGIN");
+        expect(defaultHref()).toBe(loopbackHref);
+      }).pipe(
+        Effect.scoped,
+        provideOriginEnv("https://public.example/path"),
+        Effect.provide(logger),
+      );
+      expect(logs).toHaveLength(1);
+    }),
   );
 
   it.each(["127.0.0.1", "127.12.34.56", "::1", "::ffff:127.0.0.1"])(

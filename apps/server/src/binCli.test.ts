@@ -17,6 +17,46 @@ import {
   persistServerRuntimeState,
 } from "./serverRuntimeState.ts";
 
+it.live("keeps status JSON clean with an invalid server public origin", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-status-" });
+    yield* fs.writeFileString(`${root}/.product-identity`, "s2code\n");
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const child = yield* spawner.spawn(
+      ChildProcess.make(
+        process.execPath,
+        [
+          NodeURL.fileURLToPath(new URL("./bin.ts", import.meta.url)),
+          "status",
+          "--json",
+          "--base-dir",
+          root,
+        ],
+        {
+          env: {
+            S2CODE_HOME: root,
+            SHUV2CODE_HOME: root,
+            T3CODE_HOME: undefined,
+            T3CODE_FORWARDED_PUBLIC_ORIGIN: "https://public.example/path",
+          },
+        },
+      ),
+    );
+    const { stdout, stderr, exitCode } = yield* Effect.all(
+      {
+        stdout: child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+        stderr: child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+        exitCode: child.exitCode,
+      },
+      { concurrency: "unbounded" },
+    );
+    assert.strictEqual(Number(exitCode), 0, stderr);
+    assert.notInclude(stderr, "T3CODE_FORWARDED_PUBLIC_ORIGIN");
+    assert.isObject(JSON.parse(stdout));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.live("keeps migration warnings out of JSON thread output", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
