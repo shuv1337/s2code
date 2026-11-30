@@ -283,7 +283,10 @@ describe("MobileRegistrations", () => {
       return Effect.gen(function* () {
         const registrations = yield* MobileRegistrations.MobileRegistrations;
         const iosAlertRouting = {
-          excludedEnvironments: [EnvironmentId.make("direct-host")],
+          excludedEnvironments: [],
+          excludedUntilByEnvironmentId: {
+            [EnvironmentId.make("direct-host")]: "1970-01-01T01:00:00.000Z",
+          },
           notificationsEnabled: true,
         };
         const result = yield* registrations.registerDevice({
@@ -292,11 +295,15 @@ describe("MobileRegistrations", () => {
             ...device,
             pushToken: "apns-device-token",
             pushToStartToken: "push-to-start-token",
-            preferences: { ...device.preferences, notificationsEnabled: false, iosAlertRouting },
+            preferences: { ...device.preferences, iosAlertRouting },
           },
         });
 
-        expect(result).toEqual({ ok: true, iosAlertRoutingApplied: true });
+        expect(result).toEqual({
+          ok: true,
+          iosAlertRoutingApplied: true,
+          iosAlertRoutingExpiryApplied: true,
+        });
         expect(registeredDevices).toHaveLength(1);
         expect(registeredDevices[0]?.registration.preferences.iosAlertRouting).toEqual(
           iosAlertRouting,

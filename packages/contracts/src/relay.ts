@@ -15,6 +15,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
+import { IosPushSessionExpiry } from "./iosPush.ts";
 import { RelayAgentFeedbackRequest, RelayAgentFeedbackResponse } from "./relayFeedback.ts";
 
 export * from "./relayFeedback.ts";
@@ -40,10 +41,12 @@ export const RelayAgentAwarenessPreferences = Schema.Struct({
   notifyOnInput: Schema.Boolean,
   notifyOnCompletion: Schema.Boolean,
   notifyOnFailure: Schema.Boolean,
-  // Older relays honor notificationsEnabled=false and leave Live Activities enabled.
   iosAlertRouting: Schema.optionalKey(
     Schema.Struct({
       excludedEnvironments: Schema.Array(EnvironmentId),
+      excludedUntilByEnvironmentId: Schema.optionalKey(
+        Schema.Record(EnvironmentId, IosPushSessionExpiry),
+      ),
       notificationsEnabled: Schema.Boolean,
     }),
   ),
@@ -977,6 +980,7 @@ export type RelayOkResponse = typeof RelayOkResponse.Type;
 const RelayRegisterDeviceResponse = Schema.Struct({
   ...RelayOkResponse.fields,
   iosAlertRoutingApplied: Schema.optionalKey(Schema.Boolean),
+  iosAlertRoutingExpiryApplied: Schema.optionalKey(Schema.Boolean),
 });
 export type RelayRegisterDeviceResponse = typeof RelayRegisterDeviceResponse.Type;
 

@@ -54,16 +54,24 @@ it.effect(
       const rejections = [400, 403, 422, 503];
       const http = layerRemoteHttpClient(async (input, init) => {
         requests.push(new Request(input, init));
-        return new Response(null, { status: rejections[requests.length - 3] ?? 204 });
+        return requests.length === 1
+          ? Response.json({ sessionExpiresAt: "2026-01-01T01:00:00.000Z" })
+          : new Response(null, { status: rejections[requests.length - 3] ?? 204 });
       });
       const layer = Layer.merge(
         http,
         Layer.mock(EnvironmentSupervisor)({ target, state, session, prepared }),
       );
-      yield* registerIosPushDevice("install_1", registration).pipe(
+      const accepted = yield* registerIosPushDevice("install_1", registration).pipe(
+        Effect.tap((response) =>
+          Effect.sync(() =>
+            expect(response).toEqual({ status: 200, sessionExpiresAt: "2026-01-01T01:00:00.000Z" }),
+          ),
+        ),
         Effect.andThen(removeIosPushDevice("install_1")),
         Effect.provide(layer),
       );
+      expect(accepted).toBe(204);
       expect(
         requests.map((request) => [
           request.method,
@@ -89,7 +97,7 @@ it.effect(
       const rejected = yield* Effect.forEach(rejections, () =>
         registerIosPushDevice("install_1", registration),
       ).pipe(Effect.provide(layer));
-      expect(rejected).toEqual(rejections);
+      expect(rejected).toEqual(rejections.map((status) => ({ status })));
     }),
 );
 

@@ -27,6 +27,15 @@ export const IosPushRegistration = Schema.Struct({
 });
 export type IosPushRegistration = typeof IosPushRegistration.Type;
 
+export const IosPushSessionExpiry = Schema.String.check(
+  Schema.makeFilter((value) => Number.isFinite(Date.parse(value))),
+);
+
+export const IosPushRegistrationResponse = Schema.Struct({
+  sessionExpiresAt: IosPushSessionExpiry,
+});
+export type IosPushRegistrationResponse = typeof IosPushRegistrationResponse.Type;
+
 /** Custom data in APNs `body`, surfaced as notification.content.data by Expo. @public */
 export const IosPushAlertData = Schema.Struct({
   v: Schema.Literal(1),

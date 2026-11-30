@@ -19,7 +19,7 @@ import {
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
 import { ToolCallVisibility } from "@t3tools/contracts/settings";
-import { IosPushTriggers } from "@t3tools/contracts/iosPush";
+import { IosPushSessionExpiry, IosPushTriggers } from "@t3tools/contracts/iosPush";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
@@ -143,11 +143,15 @@ const IosPushPreference = Schema.Union([
     registration: Schema.optionalKey(
       Schema.Literals(["new", "handoff", "attempting", "registered", "rejected"]),
     ),
+    sessionExpiresAt: Schema.optionalKey(IosPushSessionExpiry),
+    handoffExpiresAt: Schema.optionalKey(IosPushSessionExpiry),
   }),
   Schema.Struct({
     state: Schema.Literals(["pending-unregister", "revoke-needed"]),
     label: Schema.optionalKey(Schema.String),
     relayExcluded: Schema.optionalKey(Schema.Boolean),
+    sessionExpiresAt: Schema.optionalKey(IosPushSessionExpiry),
+    handoffExpiresAt: Schema.optionalKey(IosPushSessionExpiry),
   }),
 ]);
 export type IosPushPreference = typeof IosPushPreference.Type;

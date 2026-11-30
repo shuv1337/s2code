@@ -71,6 +71,9 @@ const make = Effect.gen(function* () {
       return {
         ok: true,
         ...(input.payload.preferences.iosAlertRouting ? { iosAlertRoutingApplied: true } : {}),
+        ...(input.payload.preferences.iosAlertRouting?.excludedUntilByEnvironmentId
+          ? { iosAlertRoutingExpiryApplied: true }
+          : {}),
       };
     }),
     registerLiveActivity: Effect.fn("relay.mobile_registrations.register_live_activity")(

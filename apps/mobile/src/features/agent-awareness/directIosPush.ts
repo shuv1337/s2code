@@ -7,6 +7,7 @@ import {
 import { createEnvironmentCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Notifications from "expo-notifications";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -131,8 +132,15 @@ export const directIosPush = createDirectIosPushRegistration({
       commandOptions,
     );
     if (result._tag === "Failure") throw Cause.squash(result.cause);
-    if (result.value === 204) return "accepted";
-    if ([400, 403, 422, 503].includes(result.value)) return "rejected";
+    const { status, sessionExpiresAt } = result.value;
+    if (status === 200 && sessionExpiresAt) return { sessionExpiresAt };
+    if (status === 204) {
+      const expiresAt = appAtomRegistry.get(
+        environmentSession.sessionStateValueAtom(environmentId),
+      )?.expiresAt;
+      return expiresAt ? { sessionExpiresAt: DateTime.formatIso(expiresAt) } : {};
+    }
+    if ([400, 403, 422, 503].includes(status)) return "rejected";
     throw new Error("The host did not confirm iOS push registration.");
   },
   unregister: async (environmentId, usePreparedAuthorization) => {
@@ -150,6 +158,7 @@ export const directIosPush = createDirectIosPushRegistration({
     return "removed";
   },
   syncRelay: syncRelayIosAlertRouting,
+  now: Date.now,
   report: (id, status) => appAtomRegistry.set(directIosPushStatusAtom(id), status),
 });
 
@@ -270,6 +279,7 @@ export async function stopDirectIosPushForDisconnect(
   options: {
     readonly discardCredentials?: boolean;
     readonly usePreparedAuthorization?: boolean;
+    readonly skipHostRequest?: boolean;
   } = {},
 ): Promise<void> {
   if (Platform.OS !== "ios") return;
@@ -280,12 +290,18 @@ export async function stopDirectIosPushForDisconnect(
       return directIosPush.disable(id, { ...options, label: environment?.entry.target.label });
     }),
   );
-  if (results.some((result) => result.status === "fulfilled" && result.value === "revoke-needed")) {
-    Dialog.alert(m(msg("Alert removal pending")), m(revokeIosPushSessionMessage));
-  } else if (
-    results.some((result) => result.status === "fulfilled" && result.value === "pending-unregister")
-  ) {
-    Dialog.alert(m(msg("Alert removal pending")), m(pendingIosPushUnregisterMessage));
+  if (!options.skipHostRequest) {
+    if (
+      results.some((result) => result.status === "fulfilled" && result.value === "revoke-needed")
+    ) {
+      Dialog.alert(m(msg("Alert removal pending")), m(revokeIosPushSessionMessage));
+    } else if (
+      results.some(
+        (result) => result.status === "fulfilled" && result.value === "pending-unregister",
+      )
+    ) {
+      Dialog.alert(m(msg("Alert removal pending")), m(pendingIosPushUnregisterMessage));
+    }
   }
   const failed = results.find((result) => result.status === "rejected");
   if (failed) throw failed.reason;

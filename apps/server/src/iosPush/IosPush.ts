@@ -8,7 +8,11 @@ import {
   type OrchestrationV2DomainEvent,
   type ThreadId,
 } from "@t3tools/contracts";
-import { IosPushAlertData, type IosPushRegistration } from "@t3tools/contracts/iosPush";
+import {
+  IosPushAlertData,
+  type IosPushRegistration,
+  type IosPushRegistrationResponse,
+} from "@t3tools/contracts/iosPush";
 import {
   projectThreadAwarenessV2,
   subagentAwaitsUser,
@@ -97,7 +101,7 @@ export class IosPush extends Context.Service<
       principal: EnvironmentSessionPrincipalShape,
       installationId: string,
       input: IosPushRegistration,
-    ) => Effect.Effect<void, RegistrationError>;
+    ) => Effect.Effect<IosPushRegistrationResponse, RegistrationError>;
     readonly remove: (
       principal: EnvironmentSessionPrincipalShape,
       installationId: string,
@@ -172,29 +176,33 @@ const make = Effect.gen(function* () {
   const environmentId = yield* environment.getEnvironmentId;
 
   // Use SessionStore's persisted rows: its connected-client view can include expired websocket sessions.
-  const hasActiveSession = Effect.fn("IosPush.hasActiveSession")(function* (
+  const activeSession = Effect.fn("IosPush.activeSession")(function* (
     sessionId: EnvironmentSessionPrincipalShape["sessionId"],
   ) {
     const session = (yield* sessions.getById({ sessionId })).valueOrUndefined;
-    return (
-      session !== undefined &&
+    return session !== undefined &&
       session.revokedAt === null &&
       session.expiresAt.epochMilliseconds > (yield* Clock.currentTimeMillis) &&
       isPushPrincipal(sessionId, session.subject) &&
       session.scopes.includes(AuthOrchestrationReadScope)
-    );
+      ? session
+      : undefined;
   });
+  const hasActiveSession = (sessionId: EnvironmentSessionPrincipalShape["sessionId"]) =>
+    activeSession(sessionId).pipe(Effect.map((session) => session !== undefined));
 
   const authorize = Effect.fn("IosPush.authorize")(function* (
     principal: EnvironmentSessionPrincipalShape,
   ) {
     if (
       !isPushPrincipal(principal.sessionId, principal.subject) ||
-      !principal.scopes.has(AuthOrchestrationReadScope) ||
-      !(yield* hasActiveSession(principal.sessionId).pipe(mapStorageError))
+      !principal.scopes.has(AuthOrchestrationReadScope)
     ) {
       return yield* new IosPushForbidden({ reason: "session" });
     }
+    const session = yield* activeSession(principal.sessionId).pipe(mapStorageError);
+    if (!session) return yield* new IosPushForbidden({ reason: "session" });
+    return session;
   });
 
   const reclaimInactiveOwner = Effect.fn("IosPush.reclaimInactiveOwner")(function* (
@@ -215,18 +223,19 @@ const make = Effect.gen(function* () {
     input: IosPushRegistration,
   ) {
     if (config === null) return yield* new IosPushUnavailable();
-    yield* authorize(principal);
+    const session = yield* authorize(principal);
     if (!config.topics.has(input.topic)) return yield* new IosPushForbidden({ reason: "topic" });
     const now = iso(yield* Clock.currentTimeMillis);
     const registered = yield* store
       .register(installationId, principal.sessionId, input, now)
       .pipe(mapStorageError);
-    if (registered) return;
+    const response = { sessionExpiresAt: iso(session.expiresAt.epochMilliseconds) };
+    if (registered) return response;
     if (
       (yield* reclaimInactiveOwner(installationId, principal.sessionId, now)) &&
       (yield* store.register(installationId, principal.sessionId, input, now).pipe(mapStorageError))
     ) {
-      return;
+      return response;
     }
     return yield* new IosPushForbidden({ reason: "installation" });
   });

@@ -170,6 +170,7 @@ interface DeviceRegistrationInput {
 interface RegisterDeviceInput extends DeviceRegistrationInput {
   readonly preferencesOverride?: Partial<Preferences>;
   readonly routingChange?: true;
+  readonly requiredExclusion?: EnvironmentId;
 }
 
 function mergeAgentAwarenessRegistrationPreferences(
@@ -409,7 +410,7 @@ function registrationSignature(body: RelayDeviceRegistrationRequest): string {
 const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWithRelay")(function* (
   body: RelayDeviceRegistrationRequest,
   expectedGeneration: number,
-  force: boolean,
+  requiredExclusion: EnvironmentId | undefined,
 ): Effect.fn.Return<void, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> {
   if (expectedGeneration !== deviceRegistrationGeneration) {
     return;
@@ -460,7 +461,7 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
     : body;
   if (expectedGeneration !== deviceRegistrationGeneration) return;
   const scopedRouting = payload.preferences.iosAlertRouting !== undefined;
-  const signature = `${relayConfig.url}|${registrationSignature(payload)}${scopedRouting ? "|routing-ack" : ""}`;
+  const signature = `${relayConfig.url}|${registrationSignature(payload)}${scopedRouting ? "|routing-expiry-ack" : ""}`;
   // Android registration also silently replays the current card. Collapse
   // foreground bursts, but repair missed pushes on cold start or a return
   // after time away, just like re-registering an iOS activity token.
@@ -473,8 +474,7 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
     persisted &&
     persisted.identity === identity &&
     persisted.signature === signature &&
-    !needsAndroidReplay &&
-    !force
+    !needsAndroidReplay
   ) {
     setRegistrationStatus("registered", Boolean(payload.pushToken));
     return;
@@ -496,7 +496,7 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
     .saveAgentAwarenessRegistrationRecord({
       identity,
       signature:
-        scopedRouting && response.iosAlertRoutingApplied !== true
+        scopedRouting && response.iosAlertRoutingExpiryApplied !== true
           ? `${signature}|legacy`
           : signature,
     })
@@ -507,6 +507,16 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
         }),
       ),
     );
+  if (
+    requiredExclusion !== undefined &&
+    payload.preferences.iosAlertRouting?.excludedUntilByEnvironmentId?.[requiredExclusion] &&
+    response.iosAlertRoutingExpiryApplied !== true
+  ) {
+    return yield* new AgentAwarenessOperationError({
+      operation: "sync-device-registration",
+      cause: "Relay does not support expiring direct iOS alert exclusions.",
+    });
+  }
 });
 
 const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDeviceWithRelay")(
@@ -522,7 +532,7 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
           operation: "read-device-unregistration-relay-token",
           cause,
         }),
-    });
+    }).pipe(Effect.timeoutOption("10 seconds"), Effect.map(Option.getOrNull));
     if (!token) {
       return;
     }
@@ -817,9 +827,10 @@ const registerDeviceEffect = Effect.fn("remoteRegistration.registerDeviceEffect"
       ...(pushTokenRegistration.pushToken ? { pushToken: pushTokenRegistration.pushToken } : {}),
       notificationsEnabled: pushTokenRegistration.notificationsEnabled,
       preferences,
+      nowMs: yield* Clock.currentTimeMillis,
     }),
     expectedGeneration,
-    input.routingChange === true,
+    input.requiredExclusion,
   );
 });
 
@@ -843,12 +854,17 @@ function registerDevice(input?: RegisterDeviceInput, expectedGeneration?: number
 
 // Direct APNs must wait for the existing relay alert registration to stop
 // delivering for this host. ActivityKit tokens are registered separately.
-export async function syncRelayIosAlertRouting(nativeToken?: string): Promise<void> {
+export async function syncRelayIosAlertRouting(required?: {
+  readonly id: EnvironmentId;
+  readonly nativeToken: string;
+}): Promise<void> {
   if (relayTokenProvider && hasCloudPublicConfig()) {
     await runtime.runPromise(
       registerDevice({
         routingChange: true,
-        ...(nativeToken ? { observedPushToken: nativeToken } : {}),
+        ...(required
+          ? { requiredExclusion: required.id, observedPushToken: required.nativeToken }
+          : {}),
       }),
     );
   }

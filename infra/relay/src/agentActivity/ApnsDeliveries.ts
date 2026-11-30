@@ -264,6 +264,7 @@ function chooseLiveActivityDelivery(input: {
               previousAggregate,
               nextAggregate,
               preferences,
+              nowMs: input.nowMs,
             }) ??
             alertForNewlyTerminal({
               previousAggregate,
@@ -700,6 +701,7 @@ const make = Effect.gen(function* () {
               previousAggregate,
               nextAggregate: aggregate,
               preferences,
+              nowMs: now.epochMilliseconds,
             }) ??
             alertForNewlyTerminal({
               previousAggregate,
@@ -883,7 +885,7 @@ const make = Effect.gen(function* () {
             nowMs: now.epochMilliseconds,
           })
         : relayNotificationsEnabled(preferences) &&
-          usesRelayAlerts(preferences, notification.environmentId);
+          usesRelayAlerts(preferences, notification.environmentId, now.epochMilliseconds);
     if (!alertAllowed) {
       yield* attempts.completeSourceJob({
         sourceJobId: input.sourceJobId,
@@ -1072,6 +1074,7 @@ const make = Effect.gen(function* () {
             : alertForTerminalAggregate({
                 aggregate: delivery.aggregate,
                 preferences: parsePreferences(input.target.preferences_json),
+                nowMs: input.nowMs,
               })
           : delivery.alert;
       const result = yield* deliveryQueue.enqueueLiveActivity({

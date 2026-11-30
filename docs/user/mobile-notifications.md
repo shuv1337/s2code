@@ -32,9 +32,10 @@ on the host; pairing again does not remove the old registration. After revoking 
   **Device Notifications** (Android) on the phone. Android requires Android 7.0+ and Google Play
   services.
 - On iOS, a host linked to your S2 Connect account is excluded from relay alerts on that phone
-  while using direct alerts. LAN-only hosts do not affect relay alerts. Older relays pause relay
-  alerts for that phone while a linked host has a direct registration or pending removal. After a
-  relay upgrade, opening the app restores relay alerts for other hosts automatically.
+  until its direct-alert session expires. If a direct session expires while the app is in the
+  background, relay alerts resume automatically. LAN-only hosts do not affect relay alerts.
+  Older relays keep sending alerts for linked hosts; open the app after upgrading the relay to
+  switch those hosts to direct alerts.
   Live Activity and widget updates are separate and still use S2 Connect in supported builds.
 - For live progress, enable **Live Activity Updates** (iOS), **Agent Live Updates** (Android 16+;
   check **Live Update Settings** if missing), or **Ongoing Agent Activity** (older Android).

@@ -33,7 +33,7 @@ class CloudIosPushCleanupError extends Schema.TaggedError<CloudIosPushCleanupErr
   { cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "Could not stop direct iOS alerts for outgoing cloud environments.";
+    return m(msg("Could not stop direct iOS alerts for outgoing cloud environments."));
   }
 }
 
@@ -56,30 +56,43 @@ export const stopCloudEnvironmentAlerts = createRuntimeCommand(connectionAtomRun
   }),
 });
 
+export const removeCloudEnvironmentsEffect = Effect.fn("removeCloudEnvironments")(function* (
+  accountId: string | null,
+) {
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const entries = yield* SubscriptionRef.get(registry.entries);
+  const environmentIds = new Set(
+    [...entries.values()].filter(removedWithRelay).map((entry) => entry.target.environmentId),
+  );
+  // Backup failure must retain local file owners so a later sign-in can retry.
+  yield* Effect.tryPromise({
+    // Resolve draft owners against every environment, not just the removed ones.
+    try: () =>
+      archiveCloudComposerDrafts(
+        accountId,
+        environmentIds,
+        [...entries.values()].map((entry) => entry.target.environmentId),
+      ),
+    catch: (cause) =>
+      new CloudDraftArchiveError({
+        environmentCount: environmentIds.size,
+        hasAccountId: accountId !== null,
+        cause,
+      }),
+  });
+  // A cold account switch or a detached auth observer may have no outgoing credential left.
+  yield* Effect.tryPromise({
+    try: () =>
+      stopDirectIosPushForDisconnect(environmentIds, {
+        discardCredentials: true,
+        skipHostRequest: true,
+      }),
+    catch: (cause) => new CloudIosPushCleanupError({ cause }),
+  });
+  yield* registry.removeRelayEnvironments();
+});
+
 export const removeCloudEnvironments = createRuntimeCommand(connectionAtomRuntime, {
   label: "cloud:preserve-drafts-and-remove-environments",
-  execute: Effect.fn("removeCloudEnvironments")(function* (accountId: string | null) {
-    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-    const entries = yield* SubscriptionRef.get(registry.entries);
-    const environmentIds = new Set(
-      [...entries.values()].filter(removedWithRelay).map((entry) => entry.target.environmentId),
-    );
-    // Backup failure must retain local file owners so a later sign-in can retry.
-    yield* Effect.tryPromise({
-      // Resolve draft owners against every environment, not just the removed ones.
-      try: () =>
-        archiveCloudComposerDrafts(
-          accountId,
-          environmentIds,
-          [...entries.values()].map((entry) => entry.target.environmentId),
-        ),
-      catch: (cause) =>
-        new CloudDraftArchiveError({
-          environmentCount: environmentIds.size,
-          hasAccountId: accountId !== null,
-          cause,
-        }),
-    });
-    yield* registry.removeRelayEnvironments();
-  }),
+  execute: removeCloudEnvironmentsEffect,
 });

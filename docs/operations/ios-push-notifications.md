@@ -40,8 +40,9 @@ inbound public route is required.
    first host's thread is open.
 3. With S2 Connect also active, check that you receive one alert for the direct host and that
    Live Activities still update on builds that support ActivityKit push. A current relay can
-   continue delivering alerts for other hosts. An older relay pauses its alerts for the phone until
-   direct registrations are removed.
+   continue delivering alerts for other hosts and resume alerts for the direct host at its
+   session expiry, even while the phone is backgrounded. If the relay cannot expire exclusions,
+   linked hosts stay on relay alerts until it is upgraded.
 4. Turn direct alerts off and trigger another event. Repeat while the phone cannot reach the host;
    Settings should show removal pending until the same session reconnects. Removing an
    environment offline can discard its credential. In that case, revoke the original session on

@@ -1,8 +1,12 @@
-import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { ManagedRelay, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { RelayMobileRegistrationScope } from "@t3tools/contracts/relay";
+import { it as effectIt } from "@effect/vitest";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import { FetchHttpClient } from "effect/http";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
@@ -10,10 +14,16 @@ import {
   cloudAccountService,
   deactivateCloudRelayAccount,
 } from "./cloudAccountService";
-import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRegistration";
+import {
+  setAgentAwarenessRelayTokenProvider,
+  unregisterAgentAwarenessDeviceForCurrentUser,
+} from "../agent-awareness/remoteRegistration";
 import { reconcileIosAgentNotifications } from "../agent-awareness/notificationBadge";
 import { requestConnectOnboarding } from "./connectOnboarding";
-import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
+import {
+  getComposerCloudAccountId,
+  restoreCloudComposerDrafts,
+} from "../../state/use-composer-drafts";
 
 vi.mock("@clerk/expo", () => ({
   ClerkProvider: vi.fn(),
@@ -39,7 +49,7 @@ vi.mock("../../connection/catalog", () => ({
 
 const teardown = vi.hoisted(() => ({
   removeAlerts: vi.fn<() => Promise<void>>(),
-  removeEnvironments: vi.fn(),
+  removeEnvironments: vi.fn<(accountId: string | null) => void>(),
 }));
 class TestCloudCleanupError extends Schema.TaggedError<TestCloudCleanupError>()(
   "TestCloudCleanupError",
@@ -57,7 +67,8 @@ vi.mock("./cloud-drafts", () => ({
   },
   removeCloudEnvironments: {
     label: "test:remove-cloud-environments",
-    run: () => Effect.sync(() => teardown.removeEnvironments()),
+    run: (_registry: unknown, accountId: string | null) =>
+      Effect.sync(() => teardown.removeEnvironments(accountId)),
   },
 }));
 vi.mock("./connectOnboarding", () => ({
@@ -89,16 +100,34 @@ vi.mock("../agent-awareness/notificationBadge", () => ({
 
 type ClerkListener = (resources: { readonly user: { readonly id: string } | null }) => void;
 
+function clerkJwt(accountId: string, sessionId: string) {
+  const encode = (value: object) => btoa(JSON.stringify(value)).replace(/=+$/, "");
+  return `${encode({ alg: "HS256" })}.${encode({ sub: accountId, sid: sessionId })}.dGVzdA`;
+}
+
 function fakeClerk() {
   const listeners = new Set<ClerkListener>();
-  const clerk = {
-    session: null,
+  const source = {
+    session: null as {
+      readonly id: string;
+      readonly user: { readonly id: string };
+      readonly getToken: () => Promise<string | null>;
+    } | null,
     addListener: (listener: ClerkListener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-  } as unknown as Parameters<typeof cloudAccountService.attach>[0];
+  };
+  const clerk = source as unknown as Parameters<typeof cloudAccountService.attach>[0];
   const emit = (userId: string | null) => {
+    source.session = userId
+      ? {
+          id: `session-${userId}`,
+          user: { id: userId },
+          getToken: async () =>
+            source.session?.user.id === userId ? clerkJwt(userId, `session-${userId}`) : null,
+        }
+      : null;
     for (const listener of listeners) listener({ user: userId === null ? null : { id: userId } });
   };
   return { clerk, emit };
@@ -126,6 +155,115 @@ describe("CloudAuthProvider relay account isolation", () => {
 });
 
 describe("cloudAccountService", () => {
+  effectIt.effect.each([null, "account-2"])(
+    "sends a relay DELETE with the outgoing account's authorization on transition to %s",
+    (next) =>
+      Effect.gen(function* () {
+        const { clerk, emit } = fakeClerk();
+        const observedReader = Promise.withResolvers<() => Promise<string | null>>();
+        const relayUrl = "https://relay.example.test";
+        const requests: Array<{
+          url: string;
+          method: string | undefined;
+          authorization: string | null;
+        }> = [];
+        const fetch: typeof globalThis.fetch = async (input, init) => {
+          requests.push({
+            url: String(input),
+            method: init?.method,
+            authorization: new Headers(init?.headers).get("authorization"),
+          });
+          return Response.json({ ok: true });
+        };
+        const relay = ManagedRelay.layer({
+          relayUrl,
+          clientId: "t3-mobile",
+          accessTokenStore: {
+            load: Effect.succeed(
+              ["account-1", "account-2"].map((accountId) => ({
+                accountId,
+                clientId: "t3-mobile" as const,
+                relayUrl,
+                thumbprint: "test-key",
+                scopes: [RelayMobileRegistrationScope],
+                accessToken: `relay-${accountId}`,
+                expiresAtMillis: Number.MAX_SAFE_INTEGER,
+              })),
+            ),
+            save: () => Effect.void,
+            clear: Effect.void,
+          },
+        }).pipe(
+          Layer.provide(
+            Layer.succeed(ManagedRelay.ManagedRelayDpopSigner, {
+              thumbprint: Effect.succeed("test-key"),
+              createProof: () => Effect.succeed("test-proof"),
+            }),
+          ),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+        );
+        vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mockImplementationOnce(
+          (readToken) => {
+            observedReader.resolve(readToken);
+            return Effect.void;
+          },
+        );
+        yield* Effect.acquireRelease(
+          Effect.sync(() => cloudAccountService.attach(clerk)),
+          (detach) => Effect.sync(detach),
+        );
+        emit("account-1");
+        yield* Effect.promise(() =>
+          vi.waitFor(() =>
+            expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1"),
+          ),
+        );
+        const reader = vi.mocked(setAgentAwarenessRelayTokenProvider).mock.lastCall?.[0];
+        expect(yield* Effect.promise(async () => reader?.())).toBe(
+          clerkJwt("account-1", "session-account-1"),
+        );
+        emit(next);
+        const readToken = yield* Effect.promise(() => observedReader.promise);
+        const token = yield* Effect.promise(readToken);
+        expect(token).not.toBeNull();
+        yield* ManagedRelay.ManagedRelayClient.pipe(
+          Effect.flatMap((client) =>
+            client.unregisterDevice({ clerkToken: token!, deviceId: "device-1" }),
+          ),
+          Effect.provide(relay),
+        );
+        expect(requests).toEqual([
+          {
+            url: `${relayUrl}/v1/mobile/devices/device-1`,
+            method: "DELETE",
+            authorization: "DPoP relay-account-1",
+          },
+        ]);
+        if (next)
+          yield* Effect.promise(() =>
+            vi.waitFor(() =>
+              expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe(next),
+            ),
+          );
+      }).pipe(Effect.scoped),
+  );
+
+  it("cleans up the persisted outgoing account on the first Clerk emission of a different account", async () => {
+    const { clerk, emit } = fakeClerk();
+    vi.mocked(getComposerCloudAccountId).mockResolvedValueOnce("old-cold-account");
+    using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };
+    emit("first-observed-account");
+    await vi.waitFor(() =>
+      expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe(
+        "first-observed-account",
+      ),
+    );
+    expect(teardown.removeEnvironments).toHaveBeenCalledWith("old-cold-account");
+    expect(teardown.removeAlerts).not.toHaveBeenCalled();
+    expect(unregisterAgentAwarenessDeviceForCurrentUser).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     "attempts DELETE with the outgoing relay-only session before teardown (failure: %s)",
     async (fail) => {

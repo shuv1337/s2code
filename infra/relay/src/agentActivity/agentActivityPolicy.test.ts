@@ -48,6 +48,7 @@ describe("shared agent activity policy", () => {
           previousAggregate: aggregate(running),
           nextAggregate: next,
           preferences,
+          nowMs: 0,
         }),
       ).toMatchObject([{ threadId: state.threadId }]);
     },
@@ -81,6 +82,7 @@ describe("shared agent activity policy", () => {
         previousAggregate: aggregate([waiting]),
         nextAggregate: aggregate([waiting, other]),
         preferences,
+        nowMs: 0,
       }),
     ).toMatchObject([{ environmentId: other.environmentId }]);
   });
@@ -117,10 +119,42 @@ describe("shared agent activity policy", () => {
       { ...other, phase },
     ]);
     expect(
-      attentionTransitionRows({ previousAggregate, nextAggregate, preferences: routed }),
+      attentionTransitionRows({ previousAggregate, nextAggregate, preferences: routed, nowMs: 0 }),
     ).toMatchObject([{ environmentId: other.environmentId }]);
     expect(shouldAlertForActivity({ ...state, phase, preferences: routed, nowMs: 0 })).toBe(false);
     expect(shouldAlertForActivity({ ...other, phase, preferences: routed, nowMs: 0 })).toBe(true);
     expect(nextAggregate.activities).toHaveLength(2);
+  });
+
+  it("resumes relay banners and ActivityKit alerts at the owning session's expiry", () => {
+    const other = { ...state, environmentId: EnvironmentId.make("other") };
+    const routed = {
+      ...preferences,
+      iosAlertRouting: {
+        excludedEnvironments: [],
+        excludedUntilByEnvironmentId: {
+          [state.environmentId]: "1970-01-01T01:00:00.000Z",
+          [other.environmentId]: "1970-01-01T02:00:00.000Z",
+        },
+        notificationsEnabled: true,
+      },
+    };
+    const phase = "waiting_for_input" as const;
+    const nowMs = 3_600_000;
+    const atExpiry = { ...state, phase, preferences: routed, nowMs };
+    expect(shouldAlertForActivity({ ...atExpiry, nowMs: nowMs - 1 })).toBe(false);
+    expect(shouldAlertForActivity(atExpiry)).toBe(true);
+    expect(shouldAlertForActivity({ ...atExpiry, environmentId: other.environmentId })).toBe(false);
+    expect(
+      attentionTransitionRows({
+        previousAggregate: aggregate([state, other]),
+        nextAggregate: aggregate([
+          { ...state, phase },
+          { ...other, phase },
+        ]),
+        preferences: routed,
+        nowMs,
+      }),
+    ).toMatchObject([{ environmentId: state.environmentId }]);
   });
 });

@@ -1237,6 +1237,7 @@ describe("live activity alert decisions", () => {
         activities: [...aggregate.activities, attentionRow],
       },
       preferences,
+      nowMs: 0,
     });
     expect(alert).toEqual({ title: "Blocked thread", body: "Approval: Project" });
   });
@@ -1247,6 +1248,7 @@ describe("live activity alert decisions", () => {
         previousAggregate: null,
         nextAggregate: { ...aggregate, activities: [attentionRow] },
         preferences,
+        nowMs: 0,
       }),
     ).toBeNull();
   });

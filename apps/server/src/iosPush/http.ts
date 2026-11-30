@@ -50,7 +50,7 @@ export const layer = HttpApiBuilder.group(EnvironmentHttpApi, "iosPush", (handle
                   }),
               ),
             );
-            yield* service
+            return yield* service
               .register(principal, params.installationId, payload)
               .pipe(Effect.catchTags(errors));
           }),

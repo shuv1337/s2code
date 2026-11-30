@@ -2005,6 +2005,7 @@
   "380ac33a4ff9f22e": "Chargement des environnements",
   "5db99c0d6e154509": "Les connexions de cet appareil sont gérées dans les Paramètres.",
   "006b4ee5d6f3c74b": "{count, plural, one {Impossible de conserver les brouillons locaux de {count} environnement cloud avant la déconnexion.} other {Impossible de conserver les brouillons locaux de {count} environnements cloud avant la déconnexion.}}",
+  "cfac5713e89237d2": "Impossible de désactiver les alertes iOS directes pour les environnements cloud du compte précédent.",
   "0d936377bec41c47": "Disponible · Relais en ligne",
   "f9dce38b0b0a0e44": "Le relais est hors ligne.",
   "6d350ab7faf81683": "Disponible · Vérification du statut du relais...",

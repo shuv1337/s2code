@@ -3,7 +3,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { supportsAgentAwarenessPush, supportsIosLiveActivityPush } from "./capabilities";
-import { excludesRelayAlerts } from "./directIosPushRegistration";
+import { relayAlertExclusionExpiry } from "./directIosPushRegistration";
 
 export function scopeRelayIosAlertRouting(
   request: RelayDeviceRegistrationRequest,
@@ -11,13 +11,15 @@ export function scopeRelayIosAlertRouting(
 ): RelayDeviceRegistrationRequest {
   const { iosAlertRouting, ...preferences } = request.preferences;
   if (!iosAlertRouting) return request;
-  const excludedEnvironments = iosAlertRouting.excludedEnvironments.filter((id) =>
-    relayEnvironments.has(id),
+  const excludedUntilByEnvironmentId = Object.fromEntries(
+    Object.entries(iosAlertRouting.excludedUntilByEnvironmentId ?? {}).filter(([id]) =>
+      relayEnvironments.has(EnvironmentId.make(id)),
+    ),
   );
   return {
     ...request,
-    preferences: excludedEnvironments.length
-      ? { ...preferences, iosAlertRouting: { ...iosAlertRouting, excludedEnvironments } }
+    preferences: Object.keys(excludedUntilByEnvironmentId).length
+      ? { ...preferences, iosAlertRouting: { ...iosAlertRouting, excludedUntilByEnvironmentId } }
       : { ...preferences, notificationsEnabled: iosAlertRouting.notificationsEnabled },
   };
 }
@@ -33,6 +35,7 @@ export function makeRelayDeviceRegistrationRequest(
     readonly pushToStartToken?: string;
     readonly notificationsEnabled: boolean;
     readonly preferences: Preferences;
+    readonly nowMs: number;
   } & (
     | { readonly platform?: "ios"; readonly iosMajorVersion: number }
     | {
@@ -49,14 +52,16 @@ export function makeRelayDeviceRegistrationRequest(
     (input.platform === "android"
       ? input.notificationPermissionGranted && Boolean(input.pushToken)
       : supportsIosLiveActivityPush());
-  const excludedEnvironments =
+  const excludedUntilByEnvironmentId = Object.fromEntries(
     input.platform === "android"
       ? []
       : Object.entries(input.preferences.iosPushByEnvironment ?? {})
-          .filter(([, preference]) => excludesRelayAlerts(preference))
-          .map(([id]) => id)
-          .sort()
-          .map((id) => EnvironmentId.make(id));
+          .sort(([a], [b]) => a.localeCompare(b))
+          .flatMap(([id, preference]) => {
+            const expiresAt = relayAlertExclusionExpiry(preference);
+            return expiresAt && Date.parse(expiresAt) > input.nowMs ? [[id, expiresAt]] : [];
+          }),
+  );
   const notificationsEnabled = pushAvailable && input.notificationsEnabled;
   return {
     deviceId: input.deviceId,
@@ -72,9 +77,16 @@ export function makeRelayDeviceRegistrationRequest(
     ...(input.pushToStartToken ? { pushToStartToken: input.pushToStartToken } : {}),
     preferences: {
       liveActivitiesEnabled,
-      notificationsEnabled: excludedEnvironments.length === 0 && notificationsEnabled,
-      ...(excludedEnvironments.length > 0
-        ? { iosAlertRouting: { excludedEnvironments, notificationsEnabled } }
+      // An older relay keeps alerts enabled and must not honor a permanent exclusion.
+      notificationsEnabled,
+      ...(Object.keys(excludedUntilByEnvironmentId).length > 0
+        ? {
+            iosAlertRouting: {
+              excludedEnvironments: [],
+              excludedUntilByEnvironmentId,
+              notificationsEnabled,
+            },
+          }
         : {}),
       notifyOnApproval: true,
       notifyOnInput: true,

@@ -50,6 +50,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as AuthSessions from "../persistence/AuthSessions.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ApnsClient from "./ApnsClient.ts";
@@ -232,7 +233,14 @@ it.live(
         expect(invalid.status).toBe(400);
         expect(yield* Effect.promise(() => invalid.text())).not.toContain(badToken);
         expect((yield* send("PUT", first, registration, "invalid%20id")).status).toBe(400);
-        expect((yield* send("PUT", first)).status).toBe(204);
+        const accepted = yield* send("PUT", first);
+        expect(accepted.status).toBe(200);
+        const repository = yield* AuthSessions.AuthSessionRepository;
+        const storedSession = (yield* repository.getById({ sessionId: owner.sessionId }))
+          .valueOrUndefined;
+        expect(yield* Effect.promise(() => accepted.json())).toEqual({
+          sessionExpiresAt: DateTime.formatIso(storedSession!.expiresAt),
+        });
         expect((yield* send("PUT", second)).status).toBe(403);
         expect((yield* send("DELETE", second)).status).toBe(403);
         const rotated = {
@@ -240,7 +248,7 @@ it.live(
           token: "b2".repeat(32),
           apsEnvironment: "production",
         } as const;
-        expect((yield* send("PUT", first, rotated)).status).toBe(204);
+        expect((yield* send("PUT", first, rotated)).status).toBe(200);
         expect(yield* sql`SELECT session_id, token, aps_environment FROM ios_push_devices`).toEqual(
           [{ session_id: owner.sessionId, token: rotated.token, aps_environment: "production" }],
         );

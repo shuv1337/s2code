@@ -24,6 +24,7 @@ type TransitionInput = {
   readonly previousAggregate: RelayAgentActivityAggregateState | null;
   readonly nextAggregate: RelayAgentActivityAggregateState;
   readonly preferences: RelayAgentAwarenessPreferences | null;
+  readonly nowMs: number;
 };
 
 function rowKey(row: RelayAgentActivityAggregateRow): string {
@@ -74,8 +75,15 @@ export function relayNotificationsEnabled(preferences: RelayAgentAwarenessPrefer
 export function usesRelayAlerts(
   preferences: RelayAgentAwarenessPreferences | null,
   environmentId: string,
+  nowMs: number,
 ): boolean {
-  return !preferences?.iosAlertRouting?.excludedEnvironments.some((id) => id === environmentId);
+  const routing = preferences?.iosAlertRouting;
+  const deadlines: Readonly<Record<string, string | undefined>> | undefined =
+    routing?.excludedUntilByEnvironmentId;
+  const expiresAt = deadlines?.[environmentId];
+  return typeof expiresAt === "string"
+    ? nowMs >= Date.parse(expiresAt)
+    : !routing?.excludedEnvironments.some((id) => id === environmentId);
 }
 
 // A missing baseline is a replay, not a transition that should buzz the phone.
@@ -88,7 +96,7 @@ export function attentionTransitionRows(input: TransitionInput) {
     (row) =>
       isAttentionPhase(row.phase) &&
       !previouslyAttention.has(rowKey(row)) &&
-      usesRelayAlerts(input.preferences, row.environmentId) &&
+      usesRelayAlerts(input.preferences, row.environmentId, input.nowMs) &&
       alertAllowedForPhase(input.preferences, row.phase),
   );
 }
@@ -114,7 +122,7 @@ function newlyTerminalRows(
 }
 
 export function terminalTransitionRows(
-  input: TransitionInput & { readonly nowMs: number; readonly includeUnobserved?: boolean },
+  input: TransitionInput & { readonly includeUnobserved?: boolean },
 ) {
   return newlyTerminalRows(
     input.previousAggregate,
@@ -122,7 +130,7 @@ export function terminalTransitionRows(
     input.includeUnobserved,
   ).filter((row) => {
     return (
-      usesRelayAlerts(input.preferences, row.environmentId) &&
+      usesRelayAlerts(input.preferences, row.environmentId, input.nowMs) &&
       alertAllowedForPhase(input.preferences, row.phase) &&
       isFreshTerminalNotification(row.updatedAt, input.nowMs)
     );
@@ -148,7 +156,7 @@ export function alertForAttentionTransition(input: TransitionInput): AgentActivi
 }
 
 export function alertForNewlyTerminal(
-  input: TransitionInput & { readonly nowMs: number; readonly includeUnobserved?: boolean },
+  input: TransitionInput & { readonly includeUnobserved?: boolean },
 ): AgentActivityAlert | null {
   return alertForActivityRows(terminalTransitionRows(input));
 }
@@ -156,10 +164,11 @@ export function alertForNewlyTerminal(
 export function alertForTerminalAggregate(input: {
   readonly aggregate: RelayAgentActivityAggregateState | null;
   readonly preferences: RelayAgentAwarenessPreferences | null;
+  readonly nowMs: number;
 }): AgentActivityAlert | null {
   const row = input.aggregate?.activities[0];
   if (!row || (row.phase !== "completed" && row.phase !== "failed")) return null;
-  return usesRelayAlerts(input.preferences, row.environmentId) &&
+  return usesRelayAlerts(input.preferences, row.environmentId, input.nowMs) &&
     alertAllowedForPhase(input.preferences, row.phase)
     ? alertForActivityRows([row])
     : null;
@@ -174,7 +183,7 @@ export function shouldAlertForActivity(input: {
 }): boolean {
   return (
     relayNotificationsEnabled(input.preferences) &&
-    usesRelayAlerts(input.preferences, input.environmentId) &&
+    usesRelayAlerts(input.preferences, input.environmentId, input.nowMs) &&
     alertAllowedForPhase(input.preferences, input.phase) &&
     ((input.phase !== "completed" && input.phase !== "failed") ||
       isFreshTerminalNotification(input.updatedAt, input.nowMs))

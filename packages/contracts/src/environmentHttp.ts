@@ -10,7 +10,11 @@ import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
-import { IosPushInstallationId, IosPushRegistration } from "./iosPush.ts";
+import {
+  IosPushInstallationId,
+  IosPushRegistration,
+  IosPushRegistrationResponse,
+} from "./iosPush.ts";
 
 import {
   AuthAccessTokenResult,
@@ -1256,6 +1260,7 @@ class EnvironmentIosPushHttpApi extends HttpApiGroup.make("iosPush")
     HttpApiEndpoint.put("register", "/api/mobile/ios-push/v1/devices/:installationId", {
       ...iosPushDevice,
       payload: IosPushRegistration,
+      success: IosPushRegistrationResponse,
       error: [...iosPushDevice.error, EnvironmentHttpBadRequestError],
     }),
   )

@@ -153,6 +153,8 @@ export type PreparedHttpAuthorization =
       readonly _tag: "Dpop";
       readonly accessToken: string;
       readonly expiresAtEpochMs: number;
+      /** Identifies the owner of a Connect credential when reading its latest cached value. */
+      readonly relayAccountId?: string;
       /** Set when the token renews directly with the host instead of through T3 Connect. */
       readonly directConnection?: DirectDpopConnection;
     };

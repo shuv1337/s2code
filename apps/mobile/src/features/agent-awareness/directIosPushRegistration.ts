@@ -28,6 +28,7 @@ type NativeRegistration =
 
 interface DisableOptions {
   readonly discardCredentials?: boolean;
+  readonly skipHostRequest?: boolean;
   readonly usePreparedAuthorization?: boolean;
   readonly label?: string | undefined;
 }
@@ -43,12 +44,16 @@ interface RegistrationDependencies {
   readonly register: (
     id: EnvironmentId,
     payload: IosPushRegistration,
-  ) => Promise<"accepted" | "rejected">;
+  ) => Promise<{ readonly sessionExpiresAt?: string } | "rejected">;
   readonly unregister: (
     id: EnvironmentId,
     usePreparedAuthorization: boolean,
   ) => Promise<"removed" | "forbidden">;
-  readonly syncRelay: (nativeToken?: string) => Promise<void>;
+  readonly syncRelay: (requiredExclusion?: {
+    readonly id: EnvironmentId;
+    readonly nativeToken: string;
+  }) => Promise<void>;
+  readonly now: () => number;
   readonly report: (id: EnvironmentId, status: DirectIosPushStatus) => void;
 }
 
@@ -57,6 +62,14 @@ export function excludesRelayAlerts(preference: IosPushPreference | undefined): 
   if (preference.state !== "enabled") return preference.relayExcluded !== false;
   return preference.registration !== "new" && preference.registration !== "rejected";
 }
+
+export function relayAlertExclusionExpiry(preference: IosPushPreference): string | undefined {
+  return excludesRelayAlerts(preference)
+    ? (preference.handoffExpiresAt ?? preference.sessionExpiresAt)
+    : undefined;
+}
+
+const HANDOFF_MS = 5 * 60_000;
 
 function savedStatus(preference: IosPushPreference | undefined): DirectIosPushStatus {
   if (!preference) return "off";
@@ -101,7 +114,7 @@ export function createDirectIosPushRegistration(deps: RegistrationDependencies) 
       if (current?.state !== "pending-unregister") return savedStatus(current);
       let forbidden = false;
       try {
-        if (deps.connection(id) !== "offline") {
+        if (!options.skipHostRequest && deps.connection(id) !== "offline") {
           const result = await deps.unregister(id, options.usePreparedAuthorization === true);
           if (result === "removed") return await clearRemoval(id, current);
           forbidden = true;
@@ -133,21 +146,30 @@ export function createDirectIosPushRegistration(deps: RegistrationDependencies) 
       if (typeof native === "string") return native;
       let prepared = await deps.load(id);
       if (optOuts.get(id) !== optOut || prepared?.state !== "enabled") return savedStatus(prepared);
-      if (prepared.registration === "new") {
+      const expiry = relayAlertExclusionExpiry(prepared);
+      const now = deps.now();
+      const needsHandoff =
+        prepared.registration === "new" ||
+        (prepared.registration !== "rejected" && (!expiry || Date.parse(expiry) <= now));
+      if (needsHandoff) {
         prepared = await deps.save(id, (current) =>
           optOuts.get(id) === optOut &&
           current?.state === "enabled" &&
-          current.registration === "new"
-            ? { ...current, registration: "handoff" }
+          current.registration !== "rejected"
+            ? {
+                ...current,
+                ...(current.registration === "new" ? { registration: "handoff" as const } : {}),
+                handoffExpiresAt: new Date(now + HANDOFF_MS).toISOString(),
+              }
             : current,
         );
       }
-      if (prepared?.state === "enabled" && prepared.registration === "handoff") {
+      if (prepared?.state === "enabled" && prepared.handoffExpiresAt) {
         const existing = relayHandoffs.get(id);
         if (existing && existing.optOut === optOut) {
           await existing.run;
         } else {
-          const run = deps.syncRelay(native.token).finally(() => {
+          const run = deps.syncRelay({ id, nativeToken: native.token }).finally(() => {
             if (relayHandoffs.get(id)?.run === run) relayHandoffs.delete(id);
           });
           relayHandoffs.set(id, { optOut, run });
@@ -180,13 +202,38 @@ export function createDirectIosPushRegistration(deps: RegistrationDependencies) 
           preview: current.preview,
         });
         if (answer === "rejected" && !firstPut) return "rejected";
-        const registration = answer === "accepted" ? "registered" : "rejected";
-        if (current.registration !== registration) {
-          await deps.save(id, (latest) =>
-            latest?.state === "enabled" ? { ...latest, registration } : latest,
-          );
+        const registration = answer === "rejected" ? "rejected" : "registered";
+        const sessionExpiresAt =
+          answer === "rejected"
+            ? undefined
+            : (answer.sessionExpiresAt ?? current.handoffExpiresAt ?? current.sessionExpiresAt);
+        if (
+          current.registration !== registration ||
+          current.handoffExpiresAt ||
+          current.sessionExpiresAt !== sessionExpiresAt
+        ) {
+          await deps.save(id, (latest) => {
+            if (latest?.state === "enabled")
+              return {
+                state: "enabled",
+                triggers: latest.triggers,
+                preview: latest.preview,
+                registration,
+                ...(sessionExpiresAt === undefined ? {} : { sessionExpiresAt }),
+              };
+            if (latest?.state === "pending-unregister" && sessionExpiresAt) {
+              const { handoffExpiresAt: _, ...removal } = latest;
+              return { ...removal, sessionExpiresAt };
+            }
+            return latest;
+          });
+          if (
+            registration === "rejected" ||
+            sessionExpiresAt !== relayAlertExclusionExpiry(current)
+          ) {
+            syncRelayInBackground();
+          }
         }
-        if (registration === "rejected") syncRelayInBackground();
         return registration;
       });
     } catch {
@@ -236,17 +283,31 @@ export function createDirectIosPushRegistration(deps: RegistrationDependencies) 
       if (!existing || existing.state === "revoke-needed") return report(id, savedStatus(existing));
       const saved = await deps.save(id, (current) => {
         if (!current || current.state === "revoke-needed") return current;
-        if (current.state === "enabled" && !excludesRelayAlerts(current)) return undefined;
+        if (
+          current.state === "enabled" &&
+          (current.registration === "handoff" || !excludesRelayAlerts(current))
+        )
+          return undefined;
         const label =
           options.label ?? (current.state === "pending-unregister" ? current.label : undefined);
         return {
           state: "pending-unregister",
           relayExcluded: excludesRelayAlerts(current),
+          ...(current.sessionExpiresAt === undefined
+            ? {}
+            : { sessionExpiresAt: current.sessionExpiresAt }),
+          ...(current.handoffExpiresAt === undefined
+            ? {}
+            : { handoffExpiresAt: current.handoffExpiresAt }),
           ...(label === undefined ? {} : { label }),
         };
       });
       report(id, savedStatus(saved));
-      if (saved?.state !== "pending-unregister") return savedStatus(saved);
+      if (saved?.state !== "pending-unregister") {
+        if (existing.state === "enabled" && existing.registration === "handoff")
+          syncRelayInBackground();
+        return savedStatus(saved);
+      }
       return report(id, await remove(id, options));
     },
     confirmRevoked: (id: EnvironmentId) =>

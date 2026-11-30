@@ -2005,6 +2005,7 @@
   "380ac33a4ff9f22e": "Umgebungen werden geladen",
   "5db99c0d6e154509": "Verbindungen auf diesem Gerät werden in den Einstellungen verwaltet.",
   "006b4ee5d6f3c74b": "{count, plural, one {Lokale Entwürfe für {count} Cloud-Umgebung konnten vor dem Abmelden nicht gesichert werden.} other {Lokale Entwürfe für {count} Cloud-Umgebungen konnten vor dem Abmelden nicht gesichert werden.}}",
+  "cfac5713e89237d2": "Direkte iOS-Mitteilungen für die Cloud-Umgebungen des bisherigen Kontos konnten nicht deaktiviert werden.",
   "0d936377bec41c47": "Verfügbar · Relay online",
   "f9dce38b0b0a0e44": "Relay ist offline.",
   "6d350ab7faf81683": "Verfügbar · Relay-Status wird geprüft...",

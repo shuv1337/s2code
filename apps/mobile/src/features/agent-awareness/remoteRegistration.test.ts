@@ -372,6 +372,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
 
     expect(
       makeRelayDeviceRegistrationRequest({
+        nowMs: 0,
         deviceId: "device-1",
         label: "Julius's iPhone",
         iosMajorVersion: 18,
@@ -388,7 +389,9 @@ describe("makeRelayDeviceRegistrationRequest", () => {
   });
 
   it("excludes both direct and pending removal environments while keeping independent Live Activities", () => {
+    const expiry = "1970-01-01T01:00:00.000Z";
     const request = makeRelayDeviceRegistrationRequest({
+      nowMs: 0,
       deviceId: "device-1",
       label: "iPhone",
       iosMajorVersion: 18,
@@ -398,6 +401,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         iosPushByEnvironment: {
           "direct-host": {
             state: "enabled",
+            sessionExpiresAt: expiry,
             preview: "generic",
             triggers: {
               approval: true,
@@ -406,15 +410,20 @@ describe("makeRelayDeviceRegistrationRequest", () => {
               failure: true,
             },
           },
-          "offline-host": { state: "pending-unregister" },
+          "offline-host": { state: "pending-unregister", sessionExpiresAt: expiry },
+          "expired-host": {
+            state: "pending-unregister",
+            sessionExpiresAt: "1970-01-01T00:00:00.000Z",
+          },
         },
       },
     });
     expect(request.preferences).toMatchObject({
       liveActivitiesEnabled: true,
-      notificationsEnabled: false,
+      notificationsEnabled: true,
       iosAlertRouting: {
-        excludedEnvironments: ["direct-host", "offline-host"],
+        excludedEnvironments: [],
+        excludedUntilByEnvironmentId: { "direct-host": expiry, "offline-host": expiry },
         notificationsEnabled: true,
       },
     });
@@ -427,6 +436,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         const linked = "linked-host" as EnvironmentId;
         const unrelated = "unrelated-cloud-host" as EnvironmentId;
         const requests: RelayDeviceRegistrationRequest[] = [];
+        const expiry = "1970-01-01T01:00:00.000Z";
         let upgraded = false;
         Constants.expoConfig!.extra = {
           relay: { url: "https://relay.example.test/" },
@@ -434,8 +444,8 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         };
         vi.mocked(loadPreferences).mockResolvedValue({
           iosPushByEnvironment: {
-            [linked]: { state: "pending-unregister" },
-            "local-only": { state: "pending-unregister" },
+            [linked]: { state: "pending-unregister", sessionExpiresAt: expiry },
+            "local-only": { state: "pending-unregister", sessionExpiresAt: expiry },
           },
         });
         const client = Layer.mock(ManagedRelay.ManagedRelayClient)({
@@ -456,7 +466,11 @@ describe("makeRelayDeviceRegistrationRequest", () => {
           registerDevice: ({ payload }) =>
             Effect.sync(() => {
               requests.push(payload);
-              return { ok: true, ...(upgraded ? { iosAlertRoutingApplied: true } : {}) };
+              return {
+                ok: true,
+                iosAlertRoutingApplied: true,
+                ...(upgraded ? { iosAlertRoutingExpiryApplied: true } : {}),
+              };
             }),
         }).pipe(Layer.merge(layerPersistenceTest));
 
@@ -465,8 +479,12 @@ describe("makeRelayDeviceRegistrationRequest", () => {
           yield* runBackgroundOperations();
           expect(requests).toHaveLength(1);
           expect(requests[0]?.preferences).toMatchObject({
-            notificationsEnabled: false,
-            iosAlertRouting: { excludedEnvironments: [linked], notificationsEnabled: true },
+            notificationsEnabled: true,
+            iosAlertRouting: {
+              excludedEnvironments: [],
+              excludedUntilByEnvironmentId: { [linked]: expiry },
+              notificationsEnabled: true,
+            },
           });
           expect(
             scopeRelayIosAlertRouting(requests[0]!, new Set([unrelated])).preferences,
@@ -1549,6 +1567,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     Constants.expoConfig!.extra = { pushEnabled: true };
     expect(
       makeRelayDeviceRegistrationRequest({
+        nowMs: 0,
         deviceId: "device-1",
         label: "iPhone",
         iosMajorVersion: 18,
@@ -1562,6 +1581,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     Constants.expoConfig!.extra = { pushEnabled: true, widgetPushEnabled: false };
     expect(
       makeRelayDeviceRegistrationRequest({
+        nowMs: 0,
         deviceId: "device-1",
         label: "iPhone",
         iosMajorVersion: 18,

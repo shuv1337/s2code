@@ -106,6 +106,14 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
       readonly expectedEnvironmentId: EnvironmentId;
       readonly rejectedAccessToken?: string;
     }) => Effect.Effect<AuthorizedRemoteHttpEnvironment, ConnectionAttemptError>;
+    /** Reads a renewed credential for the prepared route without starting a mint. */
+    readonly readCachedDpopHttp?: (
+      environmentId: EnvironmentId,
+      prepared: Extract<PreparedHttpAuthorization, { readonly _tag: "Dpop" }>,
+    ) => Effect.Effect<
+      Extract<PreparedHttpAuthorization, { readonly _tag: "Dpop" }>,
+      ConnectionAttemptError
+    >;
     /**
      * Lets the next direct authorization of this address skip its own descriptor
      * read. Kept only where the address reaches the same machine on every network.
@@ -677,6 +685,7 @@ export const make = Effect.gen(function* () {
       _tag: "Dpop",
       accessToken: token.accessToken,
       expiresAtEpochMs: token.expiresAtEpochMs,
+      ...(token.accountId === undefined ? {} : { relayAccountId: token.accountId }),
     },
   });
 
@@ -780,6 +789,30 @@ export const make = Effect.gen(function* () {
         Effect.withSpan("environment.authorization.http"),
         withRelayClientTracing,
       );
+    }),
+    readCachedDpopHttp: Effect.fnUntraced(function* (environmentId, prepared) {
+      const direct = prepared.directConnection;
+      if (direct) {
+        const cached = yield* credentials.get(direct.connectionId);
+        return Option.isSome(cached) &&
+          cached.value._tag === "DpopConnectionCredential" &&
+          cached.value.expiresAtEpochMs >= prepared.expiresAtEpochMs
+          ? directHttpAuthorization(direct, cached.value)
+          : prepared;
+      }
+      if (!prepared.relayAccountId) return prepared;
+      const cached = yield* tokenStore.get(environmentId);
+      if (
+        Option.isNone(cached) ||
+        cached.value.environmentId !== environmentId ||
+        cached.value.accountId !== prepared.relayAccountId ||
+        cached.value.expiresAtEpochMs < prepared.expiresAtEpochMs
+      )
+        return prepared;
+      const thumbprint = yield* signer.thumbprint.pipe(Effect.option);
+      return Option.isSome(thumbprint) && cached.value.dpopThumbprint === thumbprint.value
+        ? httpAuthorization(cached.value).httpAuthorization
+        : prepared;
     }),
     // Untraced: a span here would stay open for the socket's lifetime. Each renewal has its own.
     renewDpopBeforeExpiry: Effect.fnUntraced(function* (input) {

@@ -190,6 +190,20 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
     let rejectedAccessToken: string | undefined;
     for (;;) {
       let authorization = input.prepared.httpAuthorization;
+      if (
+        authorization?._tag === "Dpop" &&
+        input.usePreparedAuthorization &&
+        input.remoteAuthorization &&
+        Option.isSome(input.remoteAuthorization)
+      ) {
+        const readCached = input.remoteAuthorization.value.readCachedDpopHttp;
+        if (readCached) {
+          const prepared = authorization;
+          authorization = yield* readCached(input.prepared.environmentId, prepared).pipe(
+            Effect.orElseSucceed(() => prepared),
+          );
+        }
+      }
       if (authorization?._tag === "Dpop" && !input.usePreparedAuthorization) {
         const remote = input.remoteAuthorization;
         if (remote === undefined || Option.isNone(remote)) {
