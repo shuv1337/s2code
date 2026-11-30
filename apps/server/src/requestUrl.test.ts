@@ -1,20 +1,24 @@
+import { it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Headers from "effect/http/Headers";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect } from "vite-plus/test";
 
-import { requestUrl } from "./requestUrl.ts";
+import { forwardedPublicOriginConfig, requestUrl } from "./requestUrl.ts";
 
 const internalHost = "127.0.0.1:3773";
 const requestTarget = "/oauth/token?client=example";
+const configuredOrigin = "https://public.example:8443/";
 
 const makeRequest = (
-  forwardedHost: string,
+  forwardedHost: string | undefined,
   options?: {
     readonly host?: string;
     readonly peer?: string;
     readonly socketPeer?: string;
-    readonly forwardedProto?: "http" | "https";
+    readonly forwardedProto?: "http" | "https" | null;
   },
 ) => {
   const source = new Request(`http://adapter.example${requestTarget}`);
@@ -27,15 +31,96 @@ const makeRequest = (
       host: options?.host ?? internalHost,
       "x-forwarded-for": "127.0.0.1",
       "x-forwarded-host": forwardedHost,
-      "x-forwarded-proto": options?.forwardedProto ?? "https",
+      "x-forwarded-proto":
+        options?.forwardedProto === null ? undefined : (options?.forwardedProto ?? "https"),
     }),
   });
 };
 
 const href = (request: HttpServerRequest.HttpServerRequest) =>
-  Option.getOrUndefined(requestUrl(request))?.href;
+  Option.getOrUndefined(requestUrl(request, null))?.href;
 
 describe("requestUrl", () => {
+  it.effect.each([
+    [
+      "uses the configured origin for loopback proxies without a forwarded host",
+      makeRequest(undefined, { peer: "::1" }),
+      configuredOrigin,
+      "https://public.example:8443/oauth/token?client=example",
+    ],
+    [
+      "keeps the original host for a non-loopback peer",
+      makeRequest(undefined, { peer: "192.0.2.10" }),
+      configuredOrigin,
+      "https://127.0.0.1:3773/oauth/token?client=example",
+    ],
+    [
+      "keeps a non-loopback Host",
+      makeRequest(undefined, { host: "direct.example", peer: "::1" }),
+      configuredOrigin,
+      "https://direct.example/oauth/token?client=example",
+    ],
+    [
+      "prefers a qualifying forwarded host over the configured origin",
+      makeRequest("proxy.example", { peer: "::1" }),
+      configuredOrigin,
+      "https://proxy.example/oauth/token?client=example",
+    ],
+    [
+      "keeps the original host when the forwarded host is present but empty",
+      makeRequest("", { peer: "::1" }),
+      configuredOrigin,
+      "https://127.0.0.1:3773/oauth/token?client=example",
+    ],
+    [
+      "keeps direct loopback requests without a forwarded protocol",
+      makeRequest(undefined, { peer: "::1", forwardedProto: null }),
+      configuredOrigin,
+      "http://127.0.0.1:3773/oauth/token?client=example",
+    ],
+    [
+      "keeps the original host when the forwarded protocol differs",
+      makeRequest(undefined, { peer: "::1", forwardedProto: "http" }),
+      configuredOrigin,
+      "http://127.0.0.1:3773/oauth/token?client=example",
+    ],
+    ...[
+      undefined,
+      "",
+      "public.example",
+      "http://public.example",
+      "https:///public.example",
+      "https://public.example:65536",
+      "https://public.example/path",
+      "https://public.example/.",
+      "https://public.example?",
+      "https://public.example#",
+      "https://user:password@public.example",
+      "https://@public.example",
+    ].map(
+      (value) =>
+        [
+          `keeps the original host with public origin ${JSON.stringify(value)}`,
+          makeRequest(undefined, { peer: "::1" }),
+          value,
+          "https://127.0.0.1:3773/oauth/token?client=example",
+        ] as const,
+    ),
+  ] as const)("%s", ([_name, request, value, expected]) =>
+    Effect.gen(function* () {
+      const publicOrigin = yield* forwardedPublicOriginConfig;
+      expect(Option.getOrUndefined(requestUrl(request, publicOrigin))?.href).toBe(expected);
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: value === undefined ? {} : { T3CODE_FORWARDED_PUBLIC_ORIGIN: value },
+          }),
+        ),
+      ),
+    ),
+  );
+
   it.each(["127.0.0.1", "127.12.34.56", "::1", "::ffff:127.0.0.1"])(
     "uses the forwarded origin for loopback peer %s",
     (peer) => {
