@@ -127,23 +127,17 @@ import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
-import { requestUrl } from "../requestUrl.ts";
+import { getPublicRequestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@t3tools/shared/observability";
-
-const mcpResourceMetadataUrl = (request: HttpServerRequest.HttpServerRequest) =>
-  requestUrl(request).pipe(
-    Option.map((url) => `${url.origin}/.well-known/oauth-protected-resource/mcp`),
-  );
 
 /** Launched agents cannot open OAuth browsers; OAuth would mint credentials outliving their session. */
 const unauthorized = (input: {
-  readonly request: HttpServerRequest.HttpServerRequest;
+  readonly url: Option.Option<URL>;
   readonly presentedToken: boolean;
-  readonly offerOAuth: boolean;
 }) => {
-  const metadataUrl = input.offerOAuth
-    ? Option.getOrUndefined(mcpResourceMetadataUrl(input.request))
-    : undefined;
+  const metadataUrl = Option.getOrUndefined(
+    Option.map(input.url, (url) => `${url.origin}/.well-known/oauth-protected-resource/mcp`),
+  );
   const challenge = [
     "Bearer",
     [
@@ -384,10 +378,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
                 ? "missing_bearer_token"
                 : "unknown_or_expired_token",
       });
+      const offerOAuth = Option.isSome(clients) && !looksLikeProviderToken(token);
       return unauthorized({
-        request,
+        url: offerOAuth ? yield* getPublicRequestUrl(request) : Option.none(),
         presentedToken: token.length > 0,
-        offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
     const asked = withModeLimit(withSenderThread(invocation, request), request);
@@ -395,7 +389,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const { linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
-    const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
+    const origin = Option.getOrUndefined(
+      Option.map(yield* getPublicRequestUrl(request), (url) => url.origin),
+    );
     const forge =
       limited.thread === undefined
         ? undefined

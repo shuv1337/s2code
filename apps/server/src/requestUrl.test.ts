@@ -1,17 +1,16 @@
 import { it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
 import * as Headers from "effect/http/Headers";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { describe, expect } from "vite-plus/test";
 
-import {
-  forwardedPublicOriginConfig,
-  initializeForwardedPublicOrigin,
-  requestUrl,
-} from "./requestUrl.ts";
+import { forwardedPublicOriginLayer, getPublicRequestUrl, requestUrl } from "./requestUrl.ts";
 
 const internalHost = "127.0.0.1:3773";
 const requestTarget = "/oauth/token?client=example";
@@ -139,33 +138,52 @@ describe("requestUrl", () => {
     ),
   ] as const)("%s", ([_name, request, value, expected]) =>
     Effect.gen(function* () {
-      const publicOrigin = yield* forwardedPublicOriginConfig;
-      expect(Option.getOrUndefined(requestUrl(request, publicOrigin))?.href).toBe(expected);
-    }).pipe(provideOriginEnv(value)),
+      expect(Option.getOrUndefined(yield* getPublicRequestUrl(request))?.href).toBe(expected);
+    }).pipe(Effect.provide(forwardedPublicOriginLayer), provideOriginEnv(value)),
   );
 
-  it.effect("loads the public origin for the server scope and warns once if invalid", () =>
+  it.effect("keeps each server's public origin when server scopes overlap", () =>
+    Effect.gen(function* () {
+      const request = makeRequest(undefined, { peer: "::1" });
+      const url = Effect.map(
+        getPublicRequestUrl(request),
+        (url) => Option.getOrUndefined(url)?.href,
+      );
+      const scopeA = yield* Scope.fork(yield* Scope.Scope);
+      const serverA = yield* Layer.buildWithScope(forwardedPublicOriginLayer, scopeA).pipe(
+        provideOriginEnv(configuredOrigin),
+      );
+      const serverB = yield* Layer.build(forwardedPublicOriginLayer).pipe(
+        provideOriginEnv("https://second.example"),
+      );
+      expect(yield* Effect.provide(url, serverA)).toBe(
+        "https://public.example:8443/oauth/token?client=example",
+      );
+      expect(yield* Effect.provide(url, serverB)).toBe(
+        "https://second.example/oauth/token?client=example",
+      );
+      yield* Scope.close(scopeA, Exit.void);
+      expect(yield* Effect.provide(url, serverB)).toBe(
+        "https://second.example/oauth/token?client=example",
+      );
+    }),
+  );
+
+  it.effect("warns once at server startup for an invalid public origin", () =>
     Effect.gen(function* () {
       const request = makeRequest(undefined, { peer: "::1" });
       const loopbackHref = "https://127.0.0.1:3773/oauth/token?client=example";
-      const defaultHref = () => Option.getOrUndefined(requestUrl(request))?.href;
       const logs: Array<Logger.Options<unknown>> = [];
       const logger = Logger.layer([Logger.make((entry) => logs.push(entry))], {
         mergeWithExisting: false,
       });
 
       yield* Effect.gen(function* () {
-        yield* initializeForwardedPublicOrigin;
-        expect(defaultHref()).toBe("https://public.example:8443/oauth/token?client=example");
-      }).pipe(Effect.scoped, provideOriginEnv(configuredOrigin), Effect.provide(logger));
-      expect(defaultHref()).toBe(loopbackHref);
-      expect(logs).toHaveLength(0);
-
-      yield* Effect.gen(function* () {
-        yield* initializeForwardedPublicOrigin;
+        const server = yield* Layer.build(forwardedPublicOriginLayer);
         expect(logs.map((entry) => entry.logLevel)).toEqual(["Warn"]);
         expect(Logger.formatLogFmt.log(logs[0]!)).toContain("T3CODE_FORWARDED_PUBLIC_ORIGIN");
-        expect(defaultHref()).toBe(loopbackHref);
+        const url = yield* getPublicRequestUrl(request).pipe(Effect.provide(server));
+        expect(Option.getOrUndefined(url)?.href).toBe(loopbackHref);
       }).pipe(
         Effect.scoped,
         provideOriginEnv("https://public.example/path"),

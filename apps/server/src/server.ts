@@ -49,7 +49,7 @@ import {
 } from "./httpResponseErrorGuard.ts";
 import { resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
 import { fixPath } from "./os-jank.ts";
-import { initializeForwardedPublicOrigin } from "./requestUrl.ts";
+import { forwardedPublicOriginLayer } from "./requestUrl.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -1480,7 +1480,7 @@ const layerMakeServer = Layer.unwrap(
       disableLogger: !config.logWebSocketEvents,
       routerConfig: HTTP_ROUTER_CONFIG,
     }).pipe(
-      Layer.provide(Layer.effectDiscard(initializeForwardedPublicOrigin)),
+      Layer.provide(forwardedPublicOriginLayer),
       withUntracedRequests,
       Layer.provide(ProjectionStoreV2.layer),
       withRootRequestSpans,

@@ -1,5 +1,7 @@
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Headers from "effect/http/Headers";
@@ -7,7 +9,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import { isLoopbackIpAddress, isLoopbackRequestPeer } from "./auth/utils.ts";
 
-export const forwardedPublicOriginConfig = Config.schema(
+const forwardedPublicOriginConfig = Config.schema(
   Schema.String.check(
     Schema.isPattern(/^https:\/\/(?:\[[0-9a-f:.]+\]|[^:/?#@\\\s\p{Cc}]+)(?::[0-9]+)?\/?$/iu),
   ).pipe(Schema.decodeTo(Schema.URLFromString)),
@@ -22,21 +24,17 @@ export const forwardedPublicOriginConfig = Config.schema(
   ),
 );
 
-let configuredPublicOrigin: URL | null = null;
+const ForwardedPublicOrigin = Context.Reference<URL | null>("t3/http/ForwardedPublicOrigin", {
+  defaultValue: () => null,
+});
 
-export const initializeForwardedPublicOrigin = Effect.acquireRelease(
-  forwardedPublicOriginConfig.pipe(
-    Effect.flatMap((origin) =>
-      Effect.sync(() => {
-        configuredPublicOrigin = origin;
-      }),
-    ),
-  ),
-  () =>
-    Effect.sync(() => {
-      configuredPublicOrigin = null;
-    }),
+export const forwardedPublicOriginLayer = Layer.effect(
+  ForwardedPublicOrigin,
+  forwardedPublicOriginConfig,
 );
+
+export const getPublicRequestUrl = (request: HttpServerRequest.HttpServerRequest) =>
+  Effect.map(ForwardedPublicOrigin, (origin) => requestUrl(request, origin));
 
 const authorityPattern = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::[0-9]+)?$/i;
 const hostnameLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -76,10 +74,11 @@ function isLoopbackHostHeader(header: string | undefined): boolean {
 /**
  * Only replace `Host` when both it and the transport peer are loopback,
  * so host-preserving proxies keep their original authority.
+ * Use `getPublicRequestUrl` when the result needs the server's configured origin.
  */
 export function requestUrl(
   request: HttpServerRequest.HttpServerRequest,
-  publicOrigin = configuredPublicOrigin,
+  publicOrigin: URL | null = null,
 ) {
   const forwardedProto = request.headers["x-forwarded-proto"];
   const forwardedHttps = forwardedProto === "https" && request.protocol !== "https";
