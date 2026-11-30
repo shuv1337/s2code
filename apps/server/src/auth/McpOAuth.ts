@@ -46,7 +46,7 @@ import {
   deriveAuthClientMetadata,
   timingSafeEqualBase64Url,
 } from "./utils.ts";
-import { requestUrl } from "../requestUrl.ts";
+import { getPublicRequestUrl } from "../requestUrl.ts";
 
 // Request-derived origins support loopback, Tailscale and tunnels.
 // Signed client metadata keeps unauthenticated registration stateless.
@@ -72,13 +72,14 @@ export interface McpOAuthUrls {
   readonly resource: string;
 }
 
-export const requestUrls = (request: HttpServerRequest.HttpServerRequest): McpOAuthUrls => {
-  const origin = Option.match(requestUrl(request), {
-    onNone: () => "http://localhost",
-    onSome: (url) => url.origin,
+export const requestUrls = (request: HttpServerRequest.HttpServerRequest) =>
+  Effect.map(getPublicRequestUrl(request), (url): McpOAuthUrls => {
+    const origin = Option.match(url, {
+      onNone: () => "http://localhost",
+      onSome: (url) => url.origin,
+    });
+    return { issuer: origin, resource: `${origin}/mcp` };
   });
-  return { issuer: origin, resource: `${origin}/mcp` };
-};
 
 export const protectedResourceMetadata = (
   urls: McpOAuthUrls,

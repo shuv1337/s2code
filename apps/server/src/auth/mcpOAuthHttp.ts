@@ -44,7 +44,7 @@ const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
   ),
 );
 
-const requestUrls = Effect.map(HttpServerRequest.HttpServerRequest, McpOAuth.requestUrls);
+const requestUrls = Effect.flatMap(HttpServerRequest.HttpServerRequest, McpOAuth.requestUrls);
 const decodeAuthorizationRequest = Schema.decodeEffect(AuthMcpAuthorizationRequest);
 // Decoded by the handler so malformed metadata gets the RFC 7591 error, not HttpApi's empty 400.
 const decodeClientRegistration = Schema.decodeUnknownEffect(

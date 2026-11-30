@@ -1,7 +1,40 @@
+import * as Config from "effect/Config";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Headers from "effect/http/Headers";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import { isLoopbackIpAddress, isLoopbackRequestPeer } from "./auth/utils.ts";
+
+const forwardedPublicOriginConfig = Config.schema(
+  Schema.String.check(
+    Schema.isPattern(/^https:\/\/(?:\[[0-9a-f:.]+\]|[^:/?#@\\\s\p{Cc}]+)(?::[0-9]+)?\/?$/iu),
+  ).pipe(Schema.decodeTo(Schema.URLFromString)),
+  "T3CODE_FORWARDED_PUBLIC_ORIGIN",
+).pipe(
+  Config.option,
+  Effect.map(Option.getOrNull),
+  Effect.catch(() =>
+    Effect.logWarning(
+      "Ignoring T3CODE_FORWARDED_PUBLIC_ORIGIN: expected an absolute HTTPS origin.",
+    ).pipe(Effect.as(null)),
+  ),
+);
+
+const ForwardedPublicOrigin = Context.Reference<URL | null>("t3/http/ForwardedPublicOrigin", {
+  defaultValue: () => null,
+});
+
+export const forwardedPublicOriginLayer = Layer.effect(
+  ForwardedPublicOrigin,
+  forwardedPublicOriginConfig,
+);
+
+export const getPublicRequestUrl = (request: HttpServerRequest.HttpServerRequest) =>
+  Effect.map(ForwardedPublicOrigin, (origin) => requestUrl(request, origin));
 
 const authorityPattern = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::[0-9]+)?$/i;
 const hostnameLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -39,21 +72,29 @@ function isLoopbackHostHeader(header: string | undefined): boolean {
 }
 
 /**
- * Reconstructs the public URL behind a TLS terminator. Honor a single-value
- * `X-Forwarded-Host` only when both the transport peer and incoming `Host` are
- * loopback, so host-preserving loopback proxies (Vite, cloudflared, Tailscale)
- * keep their real `Host` and cannot have it overridden by a forwarded header.
+ * Only replace `Host` when both it and the transport peer are loopback,
+ * so host-preserving proxies keep their original authority.
+ * Use `getPublicRequestUrl` when the result needs the server's configured origin.
  */
-export function requestUrl(request: HttpServerRequest.HttpServerRequest) {
-  const forwardedHttps =
-    request.headers["x-forwarded-proto"] === "https" && request.protocol !== "https";
+export function requestUrl(
+  request: HttpServerRequest.HttpServerRequest,
+  publicOrigin: URL | null = null,
+) {
+  const forwardedProto = request.headers["x-forwarded-proto"];
+  const forwardedHttps = forwardedProto === "https" && request.protocol !== "https";
   const header = request.headers["x-forwarded-host"];
-  const host =
-    header !== undefined &&
+  const configuredHost =
+    publicOrigin !== null && publicOrigin.protocol === `${forwardedProto}:`
+      ? publicOrigin.host
+      : undefined;
+  let host: string | undefined;
+  if (
+    (header !== undefined || configuredHost !== undefined) &&
     isLoopbackRequestPeer(request) &&
     isLoopbackHostHeader(request.headers.host)
-      ? parseAuthority(header)?.authority
-      : undefined;
+  ) {
+    host = header === undefined ? configuredHost : parseAuthority(header)?.authority;
+  }
 
   // Both Effect's Node adapter and fromWeb provide a relative request target for toURL.
   return HttpServerRequest.toURL(
