@@ -1391,14 +1391,17 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         };
         widgetMocks.getInstances.mockReturnValue([activity] as never);
 
+        const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
         return Effect.gen(function* () {
           yield* runBackgroundOperations();
           yield* refreshAgentAwarenessRegistration();
+          yield* refreshActiveLiveActivityRemoteRegistration();
           expect(getAgentAwarenessRegistrationStatus()).toBe("failed");
           expect(yield* registerLiveActivityPushToken({ activity: activity as never })).toBe(false);
           tokenListener?.({ pushToken: "activity-token-rotated" });
           yield* runBackgroundOperations();
           expect(registrationUrls).toEqual([]);
+          expect(setTimeoutSpy.mock.calls.filter(([, delay]) => delay === 15_000)).toEqual([]);
         }).pipe(
           Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
           Effect.provide(layerRelayTest),

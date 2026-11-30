@@ -1179,20 +1179,23 @@ export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
     }
   }
 
-  const registrationResults = yield* Effect.forEach(activities, (activity) =>
-    registerLiveActivityPushToken({ activity }).pipe(
-      Effect.map((registered) => !registered),
-      Effect.catch((error) =>
-        Effect.sync(() => {
-          logRegistrationError("active live activity token registration failed", error);
-          return true;
-        }),
+  // An unresolved signed push identity cannot change across retries; skip scheduling a retry loop.
+  if (activities.length > 0 && (yield* Effect.promise(resolveIosPushIdentity))) {
+    const registrationResults = yield* Effect.forEach(activities, (activity) =>
+      registerLiveActivityPushToken({ activity }).pipe(
+        Effect.map((registered) => !registered),
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            logRegistrationError("active live activity token registration failed", error);
+            return true;
+          }),
+        ),
       ),
-    ),
-  );
+    );
 
-  if (registrationResults.some(Boolean)) {
-    scheduleActiveLiveActivityRegistrationRetry();
+    if (registrationResults.some(Boolean)) {
+      scheduleActiveLiveActivityRegistrationRetry();
+    }
   }
 
   // An existing card keeps its push token registered without waiting on the
