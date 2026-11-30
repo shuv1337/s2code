@@ -256,24 +256,42 @@ const make = Effect.gen(function* () {
       (event.type === "turn-item.updated" &&
         event.payload.nodeId !== null &&
         turnItemCanChangeUserWait(event.payload));
-    const backgroundChanged =
-      event.type === "turn-item.updated" &&
-      (event.payload.type === "command_execution" ||
-        event.payload.type === "dynamic_tool" ||
-        event.payload.type === "subagent");
-    if (run === null && !waitChanged && !backgroundChanged && event.type !== "run.updated") return;
+    const holdChanged =
+      event.type === "provider-thread.updated" ||
+      event.type === "thread.pull-request-synced" ||
+      event.type === "subagent.updated" ||
+      (event.type === "turn-item.updated" &&
+        (event.payload.type === "command_execution" ||
+          event.payload.type === "dynamic_tool" ||
+          event.payload.type === "subagent"));
+    if (run === null && !waitChanged && !holdChanged && event.type !== "run.updated") return;
 
-    const source = yield* readShell(event.threadId);
+    const sourceThreadId =
+      event.type === "provider-thread.updated"
+        ? (event.payload.appThreadId ?? event.threadId)
+        : event.threadId;
+    const source = yield* readShell(sourceThreadId);
     if (!isVisible(source)) return;
     const target = yield* listedParent(source);
     if (target === null) return;
     const now = yield* Clock.currentTimeMillis;
+    const listedHold =
+      source.id === target.id &&
+      holdChanged &&
+      (() => {
+        const awareness = projectThreadAwarenessV2({
+          environmentId,
+          project: { title: "" },
+          thread: { ...source, settledOverride: null },
+        });
+        return (
+          awareness !== null && awareness.phase !== "completed" && awareness.phase !== "failed"
+        );
+      })();
     if (
       waitChanged ||
       (source.id !== target.id && event.type === "run.updated" && subagentAwaitsUser(source)) ||
-      (source.id === target.id &&
-        backgroundChanged &&
-        (source.pendingBackgroundTasks?.length ?? 0) > 0)
+      listedHold
     ) {
       yield* store.resetConfirmation(target.id, iso(now));
     }
@@ -399,7 +417,7 @@ const make = Effect.gen(function* () {
       state: "pending" | "cancelled" | "delivered" | "failed",
       delay = 0,
       attempts = job.attempts,
-      confirming = job.confirming === 1,
+      confirming?: boolean,
     ) =>
       Clock.currentTimeMillis.pipe(
         Effect.flatMap((updatedAt) =>

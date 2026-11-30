@@ -179,8 +179,16 @@ export const make = Effect.gen(function* () {
     attempts: number,
     nextAttemptAt: string,
     now: string,
-    confirming = job.confirming === 1,
+    confirming?: boolean,
   ) {
+    if (confirming === undefined) {
+      yield* sql`
+        UPDATE ios_push_outbox SET state = ${state},
+          attempts = ${attempts}, next_attempt_at = ${nextAttemptAt}, updated_at = ${now}
+        WHERE id = ${job.id} AND state = 'pending'
+      `;
+      return;
+    }
     yield* sql`
       UPDATE ios_push_outbox SET state = ${state}, confirming = ${confirming ? 1 : 0},
         attempts = ${attempts}, next_attempt_at = ${nextAttemptAt}, updated_at = ${now}

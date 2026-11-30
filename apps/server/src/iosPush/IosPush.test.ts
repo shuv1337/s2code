@@ -14,6 +14,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -1214,5 +1215,244 @@ it.effect(
           yield* sql`SELECT session_id FROM ios_push_devices WHERE installation_id = ${targetInstallation}`,
         ).toEqual([]);
       }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "tracks provider-reported holds, ignores non-holding commands, and preserves confirmation resets across APNs retries",
+  () =>
+    Effect.gen(function* () {
+      type Response = { status: number; body: string };
+      const pending = yield* Queue.unbounded<{
+        body: string;
+        reply: Deferred.Deferred<Response>;
+      }>();
+      let holdNext = false;
+      const received = yield* Queue.unbounded<string>();
+      const transport = {
+        request: (request: { readonly body: string }) =>
+          Effect.gen(function* () {
+            if (holdNext) {
+              holdNext = false;
+              const reply = yield* Deferred.make<Response>();
+              yield* Queue.offer(pending, { body: request.body, reply });
+              return yield* Deferred.await(reply);
+            }
+            yield* Queue.offer(received, request.body);
+            return { status: 200, body: "" };
+          }),
+      };
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const { principal } = yield* issuePhone();
+        yield* push.register(principal, "hold-rules-phone", registration);
+        yield* push.start();
+        yield* TestClock.adjust("1 second");
+
+        // 1. Provider-reported awaited monitor starts at 1s and clears at 4s -> restarts confirmation at 5s.
+        const monitored = ThreadId.make("provider-hold-thread");
+        const providerThreadId = ProviderThreadId.make("provider-hold-pt");
+        const t0 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            threadCreated(monitored, t0),
+            runEvent(monitored, 1, "running", t0),
+            runEvent(monitored, 1, "completed", t0),
+          ],
+        });
+        yield* TestClock.adjust("1 second");
+        const t1 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("provider-hold-add"),
+              type: "provider-thread.updated",
+              threadId: monitored,
+              occurredAt: t1,
+              payload: {
+                id: providerThreadId,
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: provider,
+                providerSessionId: null,
+                appThreadId: monitored,
+                ownerNodeId: null,
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                pendingBackgroundTasks: [{ taskId: "watch-1", kind: "monitor", awaited: true }],
+                createdAt: t1,
+                updatedAt: t1,
+              },
+            },
+          ],
+        });
+        expect(
+          yield* sql`SELECT confirming FROM ios_push_outbox WHERE thread_id = ${monitored}`,
+        ).toEqual([{ confirming: 0 }]);
+        yield* TestClock.adjust("3 seconds");
+        const t4 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("provider-hold-clear"),
+              type: "provider-thread.updated",
+              threadId: monitored,
+              occurredAt: t4,
+              payload: {
+                id: providerThreadId,
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: provider,
+                providerSessionId: null,
+                appThreadId: monitored,
+                ownerNodeId: null,
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                pendingBackgroundTasks: [],
+                createdAt: t1,
+                updatedAt: t4,
+              },
+            },
+          ],
+        });
+        yield* TestClock.adjust("1 second");
+        expect(yield* Queue.size(received)).toBe(0);
+        expect(
+          yield* sql`SELECT state, confirming FROM ios_push_outbox WHERE thread_id = ${monitored}`,
+        ).toEqual([{ state: "pending", confirming: 1 }]);
+        yield* TestClock.adjust("5 seconds");
+        expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
+          aps: { alert: { body: "An agent finished its run." } },
+          body: { environmentId, threadId: monitored },
+        });
+
+        // 2. Non-holding unawaited command updates must not reset confirmation or delay completion.
+        const unawaited = ThreadId.make("unawaited-cmd-thread");
+        const u0 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            threadCreated(unawaited, u0),
+            runEvent(unawaited, 1, "running", u0),
+            runEvent(unawaited, 1, "completed", u0),
+          ],
+        });
+        yield* TestClock.adjust("2 seconds");
+        const u2 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("unawaited-cmd-running"),
+              type: "turn-item.updated",
+              threadId: unawaited,
+              occurredAt: u2,
+              payload: {
+                id: TurnItemId.make("unawaited-cmd"),
+                threadId: unawaited,
+                runId: RunId.make(`${unawaited}-run-1`),
+                nodeId: NodeId.make("unawaited-cmd-node"),
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                type: "command_execution",
+                status: "running",
+                title: "dev server",
+                input: "vp dev",
+                startedAt: u2,
+                updatedAt: u2,
+                completedAt: null,
+              },
+            },
+          ],
+        });
+        expect(
+          yield* sql`SELECT confirming FROM ios_push_outbox WHERE thread_id = ${unawaited}`,
+        ).toEqual([{ confirming: 1 }]);
+        yield* TestClock.adjust("3 seconds");
+        expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
+          aps: { alert: { body: "An agent finished its run." } },
+          body: { environmentId, threadId: unawaited },
+        });
+
+        // 3. APNs retry must preserve a concurrent confirmation reset written while in flight.
+        const retryParent = ThreadId.make("retry-reset-parent");
+        const retryChild = ThreadId.make("retry-reset-child");
+        const r0 = yield* DateTime.now;
+        const retryChildCreated = threadCreated(retryChild, r0);
+        yield* sink.write({
+          events: [
+            threadCreated(retryParent, r0),
+            {
+              ...retryChildCreated,
+              payload: {
+                ...retryChildCreated.payload,
+                lineage: {
+                  rootThreadId: retryParent,
+                  parentThreadId: retryParent,
+                  relationshipToParent: "subagent",
+                },
+              },
+            },
+            runEvent(retryParent, 1, "running", r0),
+            runEvent(retryChild, 1, "running", r0),
+            runEvent(retryParent, 1, "completed", r0),
+          ],
+        });
+        holdNext = true;
+        yield* TestClock.adjust("5 seconds");
+        const inFlight = yield* Queue.take(pending);
+        // While parent completion send is in flight, child asks for approval -> resets confirming to 0.
+        yield* sink.write({
+          events: [
+            requestEvent(retryChild, "retry-child-approval", "command", yield* DateTime.now),
+          ],
+        });
+        expect(
+          yield* sql`SELECT confirming FROM ios_push_outbox WHERE thread_id = ${retryParent} AND kind = 'completion'`,
+        ).toEqual([{ confirming: 0 }]);
+        // APNs returns retryable 503 -> retry update must NOT overwrite confirming back to 1.
+        yield* Deferred.succeed(inFlight.reply, { status: 503, body: "" });
+        // Child approval delivers immediately; resolve child wait before the 1s retry fires.
+        expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
+          aps: { alert: { body: "An agent needs your approval." } },
+          body: { environmentId, threadId: retryParent },
+        });
+        expect(
+          yield* sql`SELECT state, confirming, attempts FROM ios_push_outbox WHERE thread_id = ${retryParent} AND kind = 'completion'`,
+        ).toEqual([{ state: "pending", confirming: 0, attempts: 1 }]);
+        yield* sink.write({
+          events: [
+            requestEvent(
+              retryChild,
+              "retry-child-approval",
+              "command",
+              yield* DateTime.now,
+              "resolved",
+            ),
+          ],
+        });
+        // Retry at +1s must restart a fresh 5s confirmation window instead of sending immediately.
+        yield* TestClock.adjust("1 second");
+        expect(yield* Queue.size(received)).toBe(0);
+        expect(
+          yield* sql`SELECT state, confirming FROM ios_push_outbox WHERE thread_id = ${retryParent} AND kind = 'completion'`,
+        ).toEqual([{ state: "pending", confirming: 1 }]);
+        yield* TestClock.adjust("5 seconds");
+        expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
+          aps: { alert: { body: "An agent finished its run." } },
+          body: { environmentId, threadId: retryParent },
+        });
+      }).pipe(Effect.provide(fixture(transport)));
     }),
 );
