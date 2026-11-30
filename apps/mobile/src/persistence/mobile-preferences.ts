@@ -140,11 +140,19 @@ const IosPushPreference = Schema.Union([
     state: Schema.Literal("enabled"),
     triggers: IosPushTriggers,
     preview: Schema.Literals(["generic", "title"]),
+    registration: Schema.optionalKey(
+      Schema.Literals(["new", "handoff", "attempting", "registered", "rejected"]),
+    ),
   }),
-  Schema.Struct({ state: Schema.Literal("pending-unregister") }),
+  Schema.Struct({
+    state: Schema.Literals(["pending-unregister", "revoke-needed"]),
+    label: Schema.optionalKey(Schema.String),
+    relayExcluded: Schema.optionalKey(Schema.Boolean),
+  }),
 ]);
 export type IosPushPreference = typeof IosPushPreference.Type;
-const isIosPushPreferences = Schema.is(Schema.Record(EnvironmentId, IosPushPreference));
+const isIosPushPreference = Schema.is(IosPushPreference);
+const isEnvironmentId = Schema.is(EnvironmentId);
 
 export interface Preferences {
   readonly navigationTabOrder?: readonly string[];
@@ -331,8 +339,16 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.liveActivitiesEnabled === "boolean") {
     preferences.liveActivitiesEnabled = parsed.liveActivitiesEnabled;
   }
-  if (isIosPushPreferences(parsed.iosPushByEnvironment)) {
-    preferences.iosPushByEnvironment = parsed.iosPushByEnvironment;
+  if (
+    parsed.iosPushByEnvironment &&
+    typeof parsed.iosPushByEnvironment === "object" &&
+    !Array.isArray(parsed.iosPushByEnvironment)
+  ) {
+    preferences.iosPushByEnvironment = Object.fromEntries(
+      Object.entries(parsed.iosPushByEnvironment).filter(
+        ([id, preference]) => isEnvironmentId(id) && isIosPushPreference(preference),
+      ),
+    );
   }
   if (
     typeof parsed.themeId === "string" &&

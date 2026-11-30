@@ -235,7 +235,6 @@ const make = Effect.gen(function* () {
     principal: EnvironmentSessionPrincipalShape,
     installationId: string,
   ) {
-    if (config === null) return yield* new IosPushUnavailable();
     yield* authorize(principal);
     const now = iso(yield* Clock.currentTimeMillis);
     const removed = yield* store

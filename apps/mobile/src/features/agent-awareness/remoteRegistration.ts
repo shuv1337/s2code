@@ -7,6 +7,7 @@ import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { AppState, Platform } from "react-native";
@@ -49,7 +50,10 @@ import {
 import { hasCloudPublicConfig, resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { supportsAgentAwarenessPush, supportsIosLiveActivityPush } from "./capabilities";
 import { resolveIosPushIdentity } from "./iosPushIdentity";
-import { makeRelayDeviceRegistrationRequest } from "./registrationPayload";
+import {
+  makeRelayDeviceRegistrationRequest,
+  scopeRelayIosAlertRouting,
+} from "./registrationPayload";
 
 const REMOTE_ACTIVITY_REGISTRATION_RETRY_MS = 15_000;
 
@@ -69,6 +73,7 @@ const AgentAwarenessOperation = Schema.Literals([
   "load-live-activity-prime-preferences",
   "prime-live-activity",
   "load-registration-record",
+  "sync-device-registration",
 ]);
 
 export class AgentAwarenessOperationError extends Schema.TaggedError<AgentAwarenessOperationError>()(
@@ -164,6 +169,7 @@ interface DeviceRegistrationInput {
 
 interface RegisterDeviceInput extends DeviceRegistrationInput {
   readonly preferencesOverride?: Partial<Preferences>;
+  readonly routingChange?: true;
 }
 
 function mergeAgentAwarenessRegistrationPreferences(
@@ -284,7 +290,7 @@ function iosMajorVersion(): number {
 }
 
 const nativePushTokenRegistration = Effect.fn("remoteRegistration.nativePushTokenRegistration")(
-  function* (observedPushToken?: string) {
+  function* (observedPushToken?: string, cachedOnly = false) {
     if (!canRegisterPushNotifications() || !supportsAgentAwarenessPush()) {
       return { notificationsEnabled: false, pushToken: null, notificationPermissionGranted: false };
     }
@@ -324,6 +330,12 @@ const nativePushTokenRegistration = Effect.fn("remoteRegistration.nativePushToke
         notificationPermissionGranted: permissions.granted,
       };
     }
+    if (cachedOnly)
+      return {
+        notificationsEnabled: alertsEnabled,
+        pushToken: lastNativePushToken,
+        notificationPermissionGranted: permissions.granted,
+      };
     const rotationsBeforeLookup = nativePushTokenRotations;
     const token = yield* Effect.tryPromise({
       try: () => Notifications.getDevicePushTokenAsync(),
@@ -333,6 +345,8 @@ const nativePushTokenRegistration = Effect.fn("remoteRegistration.nativePushToke
           cause,
         }),
     }).pipe(
+      Effect.timeoutOption("10 seconds"),
+      Effect.map(Option.getOrNull),
       Effect.tapError((error) =>
         Effect.sync(() => {
           logRegistrationError("native push token lookup failed", error);
@@ -395,6 +409,7 @@ function registrationSignature(body: RelayDeviceRegistrationRequest): string {
 const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWithRelay")(function* (
   body: RelayDeviceRegistrationRequest,
   expectedGeneration: number,
+  force: boolean,
 ): Effect.fn.Return<void, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> {
   if (expectedGeneration !== deviceRegistrationGeneration) {
     return;
@@ -432,8 +447,20 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
     // record or report the previous account's registration as current.
     return;
   }
-  const payload = body;
-  const signature = `${relayConfig.url}|${registrationSignature(payload)}`;
+  const client = yield* ManagedRelay.ManagedRelayClient;
+  const payload = body.preferences.iosAlertRouting
+    ? scopeRelayIosAlertRouting(
+        body,
+        new Set(
+          (yield* client.listEnvironments({ clerkToken: token })).map(
+            (entry) => entry.environmentId,
+          ),
+        ),
+      )
+    : body;
+  if (expectedGeneration !== deviceRegistrationGeneration) return;
+  const scopedRouting = payload.preferences.iosAlertRouting !== undefined;
+  const signature = `${relayConfig.url}|${registrationSignature(payload)}${scopedRouting ? "|routing-ack" : ""}`;
   // Android registration also silently replays the current card. Collapse
   // foreground bursts, but repair missed pushes on cold start or a return
   // after time away, just like re-registering an iOS activity token.
@@ -446,14 +473,14 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
     persisted &&
     persisted.identity === identity &&
     persisted.signature === signature &&
-    !needsAndroidReplay
+    !needsAndroidReplay &&
+    !force
   ) {
     setRegistrationStatus("registered", Boolean(payload.pushToken));
     return;
   }
 
-  const client = yield* ManagedRelay.ManagedRelayClient;
-  yield* client.registerDevice({
+  const response = yield* client.registerDevice({
     clerkToken: token,
     payload,
   });
@@ -465,13 +492,21 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
   }
   if (body.platform === "android") androidDeviceReplayedAt = yield* Clock.currentTimeMillis;
   setRegistrationStatus("registered", Boolean(payload.pushToken));
-  yield* storage.saveAgentAwarenessRegistrationRecord({ identity, signature }).pipe(
-    Effect.catch((error) =>
-      Effect.sync(() => {
-        logRegistrationError("persist registration record failed", error);
-      }),
-    ),
-  );
+  yield* storage
+    .saveAgentAwarenessRegistrationRecord({
+      identity,
+      signature:
+        scopedRouting && response.iosAlertRoutingApplied !== true
+          ? `${signature}|legacy`
+          : signature,
+    })
+    .pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          logRegistrationError("persist registration record failed", error);
+        }),
+      ),
+    );
 });
 
 const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDeviceWithRelay")(
@@ -758,7 +793,10 @@ const registerDeviceEffect = Effect.fn("remoteRegistration.registerDeviceEffect"
       preferences.liveActivitiesEnabled !== false,
     );
   }
-  const pushTokenRegistration = yield* nativePushTokenRegistration(input?.observedPushToken);
+  const pushTokenRegistration = yield* nativePushTokenRegistration(
+    input.observedPushToken,
+    input.routingChange === true,
+  );
   const androidBundleId = Constants.expoConfig?.android?.package?.trim();
   yield* registerDeviceWithRelay(
     makeRelayDeviceRegistrationRequest({
@@ -781,19 +819,38 @@ const registerDeviceEffect = Effect.fn("remoteRegistration.registerDeviceEffect"
       preferences,
     }),
     expectedGeneration,
+    input.routingChange === true,
   );
 });
 
 function registerDevice(input?: RegisterDeviceInput, expectedGeneration?: number) {
   const operation = registerDeviceEffect(input, expectedGeneration);
-  return Platform.OS === "ios" ? deviceRegistrationLock.withPermit(operation) : operation;
+  return Platform.OS === "ios"
+    ? deviceRegistrationLock.withPermit(operation).pipe(
+        Effect.timeoutOrElse({
+          duration: "20 seconds",
+          orElse: () =>
+            Effect.fail(
+              new AgentAwarenessOperationError({
+                operation: "sync-device-registration",
+                cause: "iOS relay registration timed out.",
+              }),
+            ),
+        }),
+      )
+    : operation;
 }
 
 // Direct APNs must wait for the existing relay alert registration to stop
 // delivering for this host. ActivityKit tokens are registered separately.
-export async function syncRelayIosAlertRouting(): Promise<void> {
+export async function syncRelayIosAlertRouting(nativeToken?: string): Promise<void> {
   if (relayTokenProvider && hasCloudPublicConfig()) {
-    await runtime.runPromise(registerDevice());
+    await runtime.runPromise(
+      registerDevice({
+        routingChange: true,
+        ...(nativeToken ? { observedPushToken: nativeToken } : {}),
+      }),
+    );
   }
 }
 

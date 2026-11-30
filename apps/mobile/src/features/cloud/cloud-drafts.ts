@@ -28,6 +28,34 @@ export class CloudDraftArchiveError extends Schema.TaggedError<CloudDraftArchive
   }
 }
 
+class CloudIosPushCleanupError extends Schema.TaggedError<CloudIosPushCleanupError>()(
+  "CloudIosPushCleanupError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Could not stop direct iOS alerts for outgoing cloud environments.";
+  }
+}
+
+export const stopCloudEnvironmentAlerts = createRuntimeCommand(connectionAtomRuntime, {
+  label: "cloud:remove-direct-ios-alerts",
+  execute: Effect.fn("stopCloudEnvironmentAlerts")(function* () {
+    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    const entries = yield* SubscriptionRef.get(registry.entries);
+    const environmentIds = [...entries.values()]
+      .filter(removedWithRelay)
+      .map((entry) => entry.target.environmentId);
+    yield* Effect.tryPromise({
+      try: () =>
+        stopDirectIosPushForDisconnect(environmentIds, {
+          discardCredentials: true,
+          usePreparedAuthorization: true,
+        }),
+      catch: (cause) => new CloudIosPushCleanupError({ cause }),
+    });
+  }),
+});
+
 export const removeCloudEnvironments = createRuntimeCommand(connectionAtomRuntime, {
   label: "cloud:preserve-drafts-and-remove-environments",
   execute: Effect.fn("removeCloudEnvironments")(function* (accountId: string | null) {
@@ -45,15 +73,6 @@ export const removeCloudEnvironments = createRuntimeCommand(connectionAtomRuntim
           environmentIds,
           [...entries.values()].map((entry) => entry.target.environmentId),
         ),
-      catch: (cause) =>
-        new CloudDraftArchiveError({
-          environmentCount: environmentIds.size,
-          hasAccountId: accountId !== null,
-          cause,
-        }),
-    });
-    yield* Effect.tryPromise({
-      try: () => stopDirectIosPushForDisconnect(environmentIds),
       catch: (cause) =>
         new CloudDraftArchiveError({
           environmentCount: environmentIds.size,

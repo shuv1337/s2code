@@ -65,8 +65,10 @@ export function planCloudAccountStep(
 }
 
 export interface CloudAccountHandlers<S extends CloudAccountSource> {
-  /** Synchronously drops every credential so nothing reads the old account during cleanup. */
+  /** Drops every credential before the general account cleanup. */
   readonly deactivate: () => void;
+  /** Optional best-effort teardown that needs the outgoing prepared host sessions. */
+  readonly beforeDeactivate?: (accountId: string | null) => Promise<void>;
   readonly cleanUp: (input: {
     readonly source: S;
     readonly accountId: string | null;
@@ -122,6 +124,7 @@ export function createCloudAccountService<S extends CloudAccountSource>(
   let state: CloudAccountState = { _tag: "Unobserved" };
   // Bumped on every account change so a superseded activation never applies.
   let generation = 0;
+  let attachmentEpoch = 0;
   let tail: Promise<void> = Promise.resolve();
 
   const enqueue = (label: string, operation: () => Promise<void>) => {
@@ -144,14 +147,31 @@ export function createCloudAccountService<S extends CloudAccountSource>(
     }
   };
 
+  const beginDeactivation = (accountId: string | null) => {
+    const beforeDeactivate = handlers.beforeDeactivate;
+    if (!beforeDeactivate) {
+      handlers.deactivate();
+      return undefined;
+    }
+    const epoch = attachmentEpoch;
+    return async () => {
+      if (epoch !== attachmentEpoch) return;
+      const result = await settlePromise(() => beforeDeactivate(accountId));
+      if (epoch === attachmentEpoch) handlers.deactivate();
+      reportAtomCommandResult(result, { label: "cloud account teardown" });
+    };
+  };
+
   const activate = (source: S, step: CloudAccountSignIn, wasActive: boolean) => {
     const activation = generation;
     const isCurrent = () => activation === generation;
     state = { _tag: "Activating", accountId: step.accountId };
-    if (step.switchFromAccountId !== null) handlers.deactivate();
+    const deactivate =
+      step.switchFromAccountId === null ? undefined : beginDeactivation(step.switchFromAccountId);
     enqueue("cloud account activation", async () => {
       try {
         if (step.switchFromAccountId !== null) {
+          await deactivate?.();
           await handlers.cleanUp({ source, accountId: step.switchFromAccountId, wasActive });
         }
         if (!isCurrent()) return;
@@ -185,10 +205,11 @@ export function createCloudAccountService<S extends CloudAccountSource>(
     if (step._tag === "SignOut") {
       state = { _tag: "SignedOut" };
       if (step.isAccountTransition) handlers.onSignOutTransition?.();
-      handlers.deactivate();
-      enqueue("cloud account cleanup", () =>
-        handlers.cleanUp({ source, accountId: step.previousAccountId, wasActive }),
-      );
+      const deactivate = beginDeactivation(step.previousAccountId);
+      enqueue("cloud account cleanup", async () => {
+        await deactivate?.();
+        await handlers.cleanUp({ source, accountId: step.previousAccountId, wasActive });
+      });
       return;
     }
 
@@ -199,6 +220,7 @@ export function createCloudAccountService<S extends CloudAccountSource>(
     if (!attached) return;
     attached.unsubscribe();
     attached = null;
+    attachmentEpoch += 1;
     generation += 1;
     state = { _tag: "Unobserved" };
     handlers.detach();

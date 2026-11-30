@@ -16,10 +16,14 @@ only if you're comfortable with titles appearing on the Lock Screen.
 Tap an alert to open its conversation on the host that sent it. While you have that exact
 conversation open on your phone, alerts for it are quiet. Alerts for other threads still appear.
 
-If you turn off direct alerts while the host is unreachable, the phone sends the removal when it
-can connect again. If you removed the environment from the phone, pair it again to let the phone
-retry. To stop delivery immediately, revoke the phone's session under **Settings → Sharing &
-access → Authorized clients** on the host.
+If you turn off direct alerts while the host is unreachable, the phone retries the removal when it
+reconnects with the same session. To stop delivery immediately, revoke the phone's session under
+**Settings → Sharing & access → Authorized clients** on the host.
+
+If you removed the environment offline, signed out, or changed which session the phone uses, you may
+see a removal notice in mobile **Settings → Notifications**. Revoke the **original** device session
+on the host; pairing again does not remove the old registration. After revoking it, choose
+**Clear alert removal notice → I revoked the session** on the phone.
 
 ## S2 Connect alerts and live updates
 
@@ -27,8 +31,10 @@ access → Authorized clients** on the host.
   activity** in **Settings → Sharing & access** on the host, and enable **Relay alerts** (iOS) or
   **Device Notifications** (Android) on the phone. Android requires Android 7.0+ and Google Play
   services.
-- On iOS, a host using direct alerts is excluded from relay alerts for that phone. Older relays
-  pause relay alerts on that phone while direct alerts are enabled or their removal is pending.
+- On iOS, a host linked to your S2 Connect account is excluded from relay alerts on that phone
+  while using direct alerts. LAN-only hosts do not affect relay alerts. Older relays pause relay
+  alerts for that phone while a linked host has a direct registration or pending removal. After a
+  relay upgrade, opening the app restores relay alerts for other hosts automatically.
   Live Activity and widget updates are separate and still use S2 Connect in supported builds.
 - For live progress, enable **Live Activity Updates** (iOS), **Agent Live Updates** (Android 16+;
   check **Live Update Settings** if missing), or **Ongoing Agent Activity** (older Android).

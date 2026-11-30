@@ -5,6 +5,7 @@ import type { IosPushPreference } from "../../persistence/mobile-preferences";
 import {
   createDirectIosPushRegistration,
   defaultIosPushPreference,
+  excludesRelayAlerts,
 } from "./directIosPushRegistration";
 
 const home = EnvironmentId.make("home");
@@ -31,13 +32,17 @@ function setup() {
     register: vi.fn<Dependencies["register"]>(async (id, payload) => {
       expect(relayExclusions.has(id)).toBe(true);
       registered.set(id, payload);
+      return "accepted";
     }),
     unregister: vi.fn<Dependencies["unregister"]>(async (id) => {
       registered.delete(id);
+      return "removed";
     }),
     syncRelay: vi.fn<Dependencies["syncRelay"]>(async () => {
       relayExclusions.clear();
-      for (const id of saved.keys()) relayExclusions.add(id);
+      for (const [id, preference] of saved) {
+        if (excludesRelayAlerts(preference)) relayExclusions.add(id);
+      }
     }),
     report: vi.fn<Dependencies["report"]>(),
   } satisfies Dependencies;
@@ -67,11 +72,15 @@ describe("direct iOS push registration", () => {
   it("reconciles preference changes and token rotation on the same registration", async () => {
     const { client, deps, registered } = setup();
     await client.update(home, () => defaultIosPushPreference);
-    await client.update(home, () => ({
-      ...defaultIosPushPreference,
-      triggers: { ...defaultIosPushPreference.triggers, failure: false },
-      preview: "title",
-    }));
+    await client.update(home, (current) =>
+      current?.state === "enabled"
+        ? {
+            ...current,
+            triggers: { ...current.triggers, failure: false },
+            preview: "title",
+          }
+        : current,
+    );
     deps.readNativeRegistration.mockResolvedValue({ ...native, token: "ccee" });
     await client.sync(home);
     expect(registered.get(home)).toMatchObject({
@@ -79,6 +88,7 @@ describe("direct iOS push registration", () => {
       preview: "title",
       triggers: { failure: false },
     });
+    expect(deps.syncRelay).toHaveBeenCalledOnce();
   });
 
   it.each(["permission", "unavailable"] as const)(
@@ -109,9 +119,24 @@ describe("direct iOS push registration", () => {
   });
 
   it("serializes disable behind a registration and removes it before restoring relay alerts", async () => {
-    const { client, registered, relayExclusions } = setup();
+    const { client, deps, saved, registered, relayExclusions } = setup();
+    const putStarted = Promise.withResolvers<void>();
+    const durableOptOut = Promise.withResolvers<void>();
+    const releasePut = Promise.withResolvers<"accepted">();
+    deps.report.mockImplementation((_, status) => {
+      if (status === "pending-unregister") durableOptOut.resolve();
+    });
+    deps.register.mockImplementationOnce(async () => {
+      putStarted.resolve();
+      return releasePut.promise;
+    });
     const enable = client.update(home, () => defaultIosPushPreference);
+    await putStarted.promise;
     const disable = client.disable(home);
+    await durableOptOut.promise;
+    expect(saved.get(home)).toMatchObject({ state: "pending-unregister" });
+    expect(deps.unregister).not.toHaveBeenCalled();
+    releasePut.resolve("accepted");
     expect(await enable).toBe("registered");
     expect(await disable).toBe("off");
     expect(registered.has(home)).toBe(false);
@@ -124,7 +149,7 @@ describe("direct iOS push registration", () => {
     await client.update(work, () => defaultIosPushPreference);
     deps.connection.mockReturnValue("offline");
     expect(await client.disable(home)).toBe("pending-unregister");
-    expect(saved.get(home)).toEqual({ state: "pending-unregister" });
+    expect(saved.get(home)).toMatchObject({ state: "pending-unregister" });
     expect(relayExclusions.has(home)).toBe(true);
     expect(deps.unregister).not.toHaveBeenCalled();
 
@@ -138,5 +163,133 @@ describe("direct iOS push registration", () => {
     expect(registered.has(home)).toBe(false);
     expect(registered.has(work)).toBe(true);
     expect([...relayExclusions]).toEqual([work]);
+  });
+
+  it.each(["credential discarded", "DELETE forbidden"] as const)(
+    "surfaces %s as a durable revocation notice that can be cleared once revoked",
+    async (reason) => {
+      const { client, deps, saved, relayExclusions } = setup();
+      await client.update(home, () => defaultIosPushPreference);
+      if (reason === "credential discarded") deps.connection.mockReturnValue("offline");
+      else deps.unregister.mockResolvedValueOnce("forbidden");
+      expect(
+        await client.disable(home, {
+          discardCredentials: reason === "credential discarded",
+          label: "Home",
+        }),
+      ).toBe("revoke-needed");
+      expect(saved.get(home)).toMatchObject({ state: "revoke-needed", label: "Home" });
+      const relaunched = createDirectIosPushRegistration(deps);
+      deps.connection.mockReturnValue("ready");
+      deps.unregister.mockClear();
+      expect(await relaunched.sync(home)).toBe("revoke-needed");
+      expect(deps.unregister).not.toHaveBeenCalled();
+      expect(await relaunched.confirmRevoked(home)).toBe("off");
+      expect(relayExclusions.has(home)).toBe(false);
+    },
+  );
+
+  it("does not block opt-out on hung relay handoff or restoration", async () => {
+    const { client, deps, saved } = setup();
+    const handoffStarted = Promise.withResolvers<void>();
+    const relay = Promise.withResolvers<void>();
+    deps.syncRelay.mockImplementation(() => {
+      handoffStarted.resolve();
+      return relay.promise;
+    });
+    const enabling = client.update(home, () => defaultIosPushPreference);
+    await handoffStarted.promise;
+    expect(await client.disable(home)).toBe("off");
+    expect(saved.has(home)).toBe(false);
+    expect(deps.unregister).toHaveBeenCalledWith(home, false);
+    relay.resolve();
+    await enabling;
+    expect(deps.register).not.toHaveBeenCalled();
+  });
+
+  it("updates privacy without asking the relay to resync unchanged exclusions", async () => {
+    const { client, deps, registered } = setup();
+    await client.update(home, () => ({ ...defaultIosPushPreference, preview: "title" }));
+    const blockedRelay = Promise.withResolvers<void>();
+    deps.syncRelay.mockImplementation(() => blockedRelay.promise);
+    expect(
+      await client.update(home, (current) =>
+        current?.state === "enabled" ? { ...current, preview: "generic" } : current,
+      ),
+    ).toBe("registered");
+    expect(registered.get(home)?.preview).toBe("generic");
+    expect(deps.syncRelay).toHaveBeenCalledOnce();
+  });
+
+  it("replays a token rotation signaled while a background PUT is in flight", async () => {
+    const { client, deps, registered } = setup();
+    await client.update(home, () => defaultIosPushPreference);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<"accepted">();
+    deps.register.mockImplementationOnce(async () => {
+      started.resolve();
+      return release.promise;
+    });
+    const refresh = client.sync(home);
+    await started.promise;
+    deps.readNativeRegistration.mockResolvedValue({ ...native, token: "ccee" });
+    const rotation = client.sync(home);
+    release.resolve("accepted");
+    await Promise.all([refresh, rotation]);
+    expect(registered.get(home)?.token).toBe("ccee");
+    expect(deps.syncRelay).toHaveBeenCalledOnce();
+  });
+
+  it("does not let an obsolete relay handoff register after opt-out and re-enable", async () => {
+    const { client, deps, relayExclusions } = setup();
+    const old = Promise.withResolvers<void>();
+    const fresh = Promise.withResolvers<void>();
+    const oldStarted = Promise.withResolvers<void>();
+    const freshStarted = Promise.withResolvers<void>();
+    deps.syncRelay.mockImplementationOnce(() => {
+      oldStarted.resolve();
+      return old.promise;
+    });
+    const first = client.update(home, () => defaultIosPushPreference);
+    await oldStarted.promise;
+    expect(await client.disable(home)).toBe("off");
+    deps.syncRelay.mockImplementationOnce(async () => {
+      freshStarted.resolve();
+      await fresh.promise;
+      relayExclusions.add(home);
+    });
+    const second = client.update(home, () => defaultIosPushPreference);
+    await freshStarted.promise;
+    old.resolve();
+    await first;
+    expect(deps.register).not.toHaveBeenCalled();
+    fresh.resolve();
+    expect(await second).toBe("registered");
+  });
+
+  it("restores relay routing on a definitive first PUT rejection and keeps the actionable status after restart", async () => {
+    const { client, deps, saved, relayExclusions } = setup();
+    deps.register.mockResolvedValueOnce("rejected");
+    expect(await client.update(home, () => defaultIosPushPreference)).toBe("rejected");
+    expect(saved.get(home)).toMatchObject({ registration: "rejected" });
+    expect(relayExclusions.has(home)).toBe(false);
+    expect(deps.report).toHaveBeenLastCalledWith(home, "rejected");
+    const relaunched = createDirectIosPushRegistration(deps);
+    expect(await relaunched.sync(home)).toBe("rejected");
+    expect(deps.register).toHaveBeenCalledOnce();
+    deps.connection.mockReturnValue("offline");
+    expect(await relaunched.disable(home, { discardCredentials: true })).toBe("off");
+    expect(saved.has(home)).toBe(false);
+    expect(deps.unregister).not.toHaveBeenCalled();
+  });
+
+  it("keeps relay excluded when PUT may have succeeded despite an ambiguous response", async () => {
+    const { client, deps, saved, relayExclusions } = setup();
+    deps.register.mockRejectedValueOnce(new Error("response lost"));
+    expect(await client.update(home, () => defaultIosPushPreference)).toBe("waiting");
+    expect(saved.get(home)).toMatchObject({ registration: "attempting" });
+    deps.register.mockResolvedValueOnce("rejected");
+    expect(await createDirectIosPushRegistration(deps).sync(home)).toBe("rejected");
+    expect(relayExclusions.has(home)).toBe(true);
   });
 });

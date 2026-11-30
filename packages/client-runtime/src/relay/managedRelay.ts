@@ -21,6 +21,7 @@ import {
   type RelayLiveActivityRegistrationRequest,
   RelayMobileRegistrationScope,
   type RelayOkResponse,
+  type RelayRegisterDeviceResponse,
   type RelayPublicClientId,
   type RelayT3ChatLinkRequestResponse,
   type RelayT3ChatLinkResponse,
@@ -420,7 +421,7 @@ export class ManagedRelayClient extends Context.Service<
     readonly registerDevice: (input: {
       readonly clerkToken: string;
       readonly payload: RelayDeviceRegistrationRequest;
-    }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
+    }) => Effect.Effect<RelayRegisterDeviceResponse, ManagedRelayClientError>;
     readonly unregisterDevice: (input: {
       readonly clerkToken: string;
       readonly deviceId: string;

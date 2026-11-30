@@ -11,6 +11,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
+import { Platform } from "react-native";
 
 import { runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -23,7 +24,7 @@ import {
   setAgentAwarenessRelayTokenProvider,
   unregisterAgentAwarenessDeviceForCurrentUser,
 } from "../agent-awareness/remoteRegistration";
-import { removeCloudEnvironments } from "./cloud-drafts";
+import { removeCloudEnvironments, stopCloudEnvironmentAlerts } from "./cloud-drafts";
 import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
 import { resolveRelayClerkTokenOptions } from "./publicConfig";
 import { refreshDirectIosPush } from "../agent-awareness/directIosPush";
@@ -50,8 +51,8 @@ export function activateCloudRelayAccount(
 }
 
 function clerkTokenReader(clerk: ClerkInstance): () => Promise<string | null> {
-  return async () =>
-    clerk.session ? await clerk.session.getToken(resolveRelayClerkTokenOptions()) : null;
+  const session = clerk.session;
+  return async () => (session ? await session.getToken(resolveRelayClerkTokenOptions()) : null);
 }
 
 const cleanUpCloudAccount = async (
@@ -87,6 +88,13 @@ const cleanUpCloudAccount = async (
 
 export const cloudAccountService = createCloudAccountService<ClerkInstance>({
   deactivate: deactivateCloudRelayAccount,
+  ...(Platform.OS === "ios"
+    ? {
+        beforeDeactivate: async () => {
+          await runAtomCommand(appAtomRegistry, stopCloudEnvironmentAlerts, undefined);
+        },
+      }
+    : {}),
   // Detaching is not a sign-out: the user is usually still signed in, so keep
   // lock-screen activities and the persisted registration for the next attach.
   detach: () => {

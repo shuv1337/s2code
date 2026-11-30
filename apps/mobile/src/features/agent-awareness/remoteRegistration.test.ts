@@ -11,11 +11,15 @@ import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import { Cookies, FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
+import type {
+  RelayAgentActivityAggregateState,
+  RelayDeviceRegistrationRequest,
+} from "@t3tools/contracts/relay";
 import { verifyDpopProof } from "@t3tools/shared/dpop";
 import * as Dpop from "../cloud/dpop";
 import * as ManagedRelayLayer from "../cloud/managedRelayLayer";
@@ -34,7 +38,10 @@ import {
 } from "../../persistence/mobile-preferences";
 import { MobileSecureStorageError } from "../../persistence/mobile-secure-storage";
 import * as MobileStorage from "../../persistence/mobile-storage";
-import { makeRelayDeviceRegistrationRequest } from "./registrationPayload";
+import {
+  makeRelayDeviceRegistrationRequest,
+  scopeRelayIosAlertRouting,
+} from "./registrationPayload";
 import {
   __resetAgentAwarenessRemoteRegistrationForTest,
   agentAwarenessNotificationsReady,
@@ -412,6 +419,101 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       },
     });
   });
+
+  it.effect(
+    "keeps LAN IDs local and re-sends unchanged exclusions after an old relay upgrades",
+    () =>
+      Effect.gen(function* () {
+        const linked = "linked-host" as EnvironmentId;
+        const unrelated = "unrelated-cloud-host" as EnvironmentId;
+        const requests: RelayDeviceRegistrationRequest[] = [];
+        let upgraded = false;
+        Constants.expoConfig!.extra = {
+          relay: { url: "https://relay.example.test/" },
+          widgetPushEnabled: false,
+        };
+        vi.mocked(loadPreferences).mockResolvedValue({
+          iosPushByEnvironment: {
+            [linked]: { state: "pending-unregister" },
+            "local-only": { state: "pending-unregister" },
+          },
+        });
+        const client = Layer.mock(ManagedRelay.ManagedRelayClient)({
+          relayUrl: "https://relay.example.test",
+          listEnvironments: () =>
+            Effect.succeed(
+              [linked, unrelated].map((environmentId) => ({
+                environmentId,
+                label: environmentId,
+                endpoint: {
+                  providerKind: "manual" as const,
+                  httpBaseUrl: "https://host.test",
+                  wsBaseUrl: "wss://host.test",
+                },
+                linkedAt: "2026-01-01",
+              })),
+            ),
+          registerDevice: ({ payload }) =>
+            Effect.sync(() => {
+              requests.push(payload);
+              return { ok: true, ...(upgraded ? { iosAlertRoutingApplied: true } : {}) };
+            }),
+        }).pipe(Layer.merge(layerPersistenceTest));
+
+        yield* Effect.gen(function* () {
+          setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token"), "user-a");
+          yield* runBackgroundOperations();
+          expect(requests).toHaveLength(1);
+          expect(requests[0]?.preferences).toMatchObject({
+            notificationsEnabled: false,
+            iosAlertRouting: { excludedEnvironments: [linked], notificationsEnabled: true },
+          });
+          expect(
+            scopeRelayIosAlertRouting(requests[0]!, new Set([unrelated])).preferences,
+          ).toMatchObject({ notificationsEnabled: true });
+          expect(
+            scopeRelayIosAlertRouting(requests[0]!, new Set([unrelated])).preferences,
+          ).not.toHaveProperty("iosAlertRouting");
+          upgraded = true;
+          releaseAgentAwarenessRelayTokenProvider();
+          setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token"), "user-a");
+          yield* runBackgroundOperations();
+          yield* refreshAgentAwarenessRegistration();
+          expect(requests).toHaveLength(2);
+          expect(requests[1]).toEqual(requests[0]);
+        }).pipe(Effect.provide(client));
+      }),
+  );
+
+  it.effect("times out a native iOS token lookup so the relay registration lane is released", () =>
+    Effect.gen(function* () {
+      Constants.expoConfig!.extra = {
+        relay: { url: "https://relay.example.test/" },
+        widgetPushEnabled: false,
+      };
+      const started = Promise.withResolvers<void>();
+      const hung = Promise.withResolvers<never>();
+      vi.mocked(Notifications.getDevicePushTokenAsync).mockImplementationOnce(() => {
+        started.resolve();
+        return hung.promise;
+      });
+      const registerDevice = vi.fn(() => Effect.succeed({ ok: true }));
+      const client = Layer.mock(ManagedRelay.ManagedRelayClient)({
+        relayUrl: "https://relay.example.test",
+        registerDevice,
+      }).pipe(Layer.merge(layerPersistenceTest));
+      yield* Effect.gen(function* () {
+        setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token"), "user-a");
+        const first = yield* Effect.forkChild(runBackgroundOperations());
+        yield* Effect.promise(() => started.promise);
+        yield* TestClock.adjust("10 seconds");
+        yield* Fiber.join(first);
+        yield* refreshAgentAwarenessRegistration();
+        expect(registerDevice).toHaveBeenCalledTimes(2);
+        expect(Notifications.getDevicePushTokenAsync).toHaveBeenCalledTimes(2);
+      }).pipe(Effect.provide(client));
+    }),
+  );
 
   it.effect("registers one push-token listener per Live Activity across wrappers", () => {
     const addPushTokenListener = vi.fn();

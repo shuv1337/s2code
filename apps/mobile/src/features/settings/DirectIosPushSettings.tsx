@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
 import { Linking } from "react-native";
+import { EnvironmentId } from "@t3tools/contracts";
 
 import * as Dialog from "../../components/ui/Dialog";
 import type { Preferences } from "../../persistence/mobile-preferences";
@@ -14,6 +14,7 @@ import {
   directIosPushBuildAvailableAtom,
   directIosPushStatusAtom,
   pendingIosPushUnregisterMessage,
+  revokeIosPushSessionMessage,
 } from "../agent-awareness/directIosPush";
 import { defaultIosPushPreference } from "../agent-awareness/directIosPushRegistration";
 import { reconcileIosAgentNotifications } from "../agent-awareness/notificationBadge";
@@ -35,31 +36,100 @@ export function DirectIosPushSettings() {
   const build = useAtomValue(directIosPushBuildAvailableAtom);
   const preferences = useAtomValue(mobilePreferencesAtom);
   if (!isReady || !AsyncResult.isSuccess(build) || !AsyncResult.isSuccess(preferences)) return null;
+  const byEnvironment = preferences.value.iosPushByEnvironment ?? {};
+  const savedIds = new Set<string>(environments.map((environment) => environment.environmentId));
+  const removals = Object.entries(byEnvironment).flatMap(([environmentId, preference]) =>
+    (preference.state === "revoke-needed" && (!savedIds.has(environmentId) || !build.value)) ||
+    (preference.state === "pending-unregister" && !savedIds.has(environmentId))
+      ? [
+          <RevokeIosPushSession
+            key={environmentId}
+            id={EnvironmentId.make(environmentId)}
+            label={preference.label ?? environmentId}
+            discardedPending={preference.state === "pending-unregister"}
+          />,
+        ]
+      : [],
+  );
   if (!build.value) {
     return (
-      <SettingsSection
-        title={gt("Direct iOS alerts")}
-        footer={gt("This iOS build cannot receive push notifications.")}
-        children={null}
-      />
+      <>
+        <SettingsSection
+          title={gt("Direct iOS alerts")}
+          footer={gt("This iOS build cannot receive push notifications.")}
+          children={null}
+        />
+        {removals}
+      </>
     );
   }
   if (environments.length === 0) {
     return (
-      <SettingsSection
-        title={gt("Direct iOS alerts")}
-        footer={gt("Pair with an environment to set up direct alerts.")}
-        children={null}
-      />
+      <>
+        <SettingsSection
+          title={gt("Direct iOS alerts")}
+          footer={gt("Pair with an environment to set up direct alerts.")}
+          children={null}
+        />
+        {removals}
+      </>
     );
   }
-  return environments.map((environment) => (
-    <EnvironmentIosPushSettings
-      key={environment.environmentId}
-      environment={environment}
-      preference={preferences.value.iosPushByEnvironment?.[environment.environmentId]}
-    />
-  ));
+  return (
+    <>
+      {environments.map((environment) => {
+        const preference = byEnvironment[environment.environmentId];
+        return preference?.state === "revoke-needed" ? (
+          <RevokeIosPushSession
+            key={environment.environmentId}
+            id={environment.environmentId}
+            label={environment.label}
+          />
+        ) : (
+          <EnvironmentIosPushSettings
+            key={environment.environmentId}
+            environment={environment}
+            preference={preference}
+          />
+        );
+      })}
+      {removals}
+    </>
+  );
+}
+
+function RevokeIosPushSession(props: {
+  readonly id: EnvironmentId;
+  readonly label: string;
+  readonly discardedPending?: boolean;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const confirm = () => {
+    Dialog.alert(gt("Clear alert removal notice?"), m(revokeIosPushSessionMessage), [
+      { text: gt("Cancel"), style: "cancel" },
+      {
+        text: gt("I revoked the session"),
+        onPress: () => {
+          void (async () => {
+            if (props.discardedPending)
+              await directIosPush.disable(props.id, { discardCredentials: true });
+            await directIosPush.confirmRevoked(props.id);
+          })().catch(() =>
+            Dialog.alert(
+              gt("Notifications unavailable"),
+              gt("Could not save notification settings."),
+            ),
+          );
+        },
+      },
+    ]);
+  };
+  return (
+    <SettingsSection title={props.label} footer={m(revokeIosPushSessionMessage)}>
+      <SettingsRow icon="bell.badge" label={gt("Clear alert removal notice")} onPress={confirm} />
+    </SettingsSection>
+  );
 }
 
 function EnvironmentIosPushSettings(props: {
@@ -71,12 +141,14 @@ function EnvironmentIosPushSettings(props: {
   const { environment, preference } = props;
   const id = environment.environmentId;
   const status = useAtomValue(directIosPushStatusAtom(id));
-  const [saving, setSaving] = useState(false);
   const enabled = preference?.state === "enabled";
   const pending = preference?.state === "pending-unregister";
   const capability = environment.serverConfig?.environment.capabilities.iosPushV1 === true;
   const connected = environment.connection.phase === "connected";
   const subtitle = (() => {
+    if (enabled && (preference.registration === "rejected" || status === "rejected")) {
+      return gt("The host rejected direct alerts. Check its APNs setup and try again.");
+    }
     if (!capability && environment.serverConfig) {
       return gt("This host has not enabled direct iOS alerts.");
     }
@@ -92,19 +164,17 @@ function EnvironmentIosPushSettings(props: {
     void Linking.openSettings();
   };
   const save = async (write: () => Promise<unknown>) => {
-    setSaving(true);
     try {
       await write();
     } catch {
       Dialog.alert(gt("Notifications unavailable"), gt("Could not save notification settings."));
     }
-    setSaving(false);
   };
   const setEnabled = (next: boolean) =>
     save(async () => {
       if (!next) {
-        await directIosPush.disable(id);
         reconcileIosAgentNotifications({ environmentId: id, transport: "direct" });
+        await directIosPush.disable(id, { label: environment.label });
         return;
       }
       const permission = await runtime.runPromise(requestAgentNotificationPermission);
@@ -132,11 +202,26 @@ function EnvironmentIosPushSettings(props: {
         label={gt("Direct iOS alerts")}
         subtitle={subtitle}
         value={enabled}
-        disabled={saving || pending || (!enabled && !capability)}
+        disabled={pending || (!enabled && !capability)}
         onValueChange={(enabled) => void setEnabled(enabled)}
       />
       {enabled ? (
         <>
+          {connected && (preference.registration === "rejected" || status === "rejected") ? (
+            <SettingsRow
+              icon="arrow.clockwise"
+              label={gt("Try again")}
+              onPress={() =>
+                void save(() =>
+                  directIosPush.update(id, (current) =>
+                    current?.state === "enabled" && current.registration === "rejected"
+                      ? { ...current, registration: "new" }
+                      : current,
+                  ),
+                )
+              }
+            />
+          ) : null}
           {status === "permission" ? (
             <SettingsRow
               icon="gearshape"
@@ -149,7 +234,6 @@ function EnvironmentIosPushSettings(props: {
               key={trigger}
               label={m(label)}
               value={preference.triggers[trigger]}
-              disabled={saving}
               onValueChange={(value) =>
                 void save(() =>
                   directIosPush.update(id, (current) =>
@@ -165,7 +249,6 @@ function EnvironmentIosPushSettings(props: {
             label={gt("Show thread titles")}
             subtitle={gt("Show thread titles in alerts, including on the Lock Screen.")}
             value={preference.preview === "title"}
-            disabled={saving}
             onValueChange={(value) =>
               void save(() =>
                 directIosPush.update(id, (current) =>

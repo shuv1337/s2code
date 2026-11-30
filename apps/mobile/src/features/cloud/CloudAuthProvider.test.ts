@@ -1,5 +1,8 @@
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as Exit from "effect/Exit";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
@@ -23,9 +26,10 @@ vi.mock("@clerk/expo/token-cache", () => ({
 
 vi.mock("../../lib/runtime", () => ({
   runtime: {
-    runPromiseExit: vi.fn(),
+    runPromiseExit: vi.fn(async () => Exit.void),
   },
 }));
+vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 
 vi.mock("../../connection/catalog", () => ({
   environmentCatalog: {
@@ -33,7 +37,29 @@ vi.mock("../../connection/catalog", () => ({
   },
 }));
 
-vi.mock("./cloud-drafts", () => ({ removeCloudEnvironments: {} }));
+const teardown = vi.hoisted(() => ({
+  removeAlerts: vi.fn<() => Promise<void>>(),
+  removeEnvironments: vi.fn(),
+}));
+class TestCloudCleanupError extends Schema.TaggedError<TestCloudCleanupError>()(
+  "TestCloudCleanupError",
+  { cause: Schema.Defect() },
+) {}
+
+vi.mock("./cloud-drafts", () => ({
+  stopCloudEnvironmentAlerts: {
+    label: "test:remove-direct-ios-alerts",
+    run: () =>
+      Effect.tryPromise({
+        try: () => teardown.removeAlerts(),
+        catch: (cause) => new TestCloudCleanupError({ cause }),
+      }),
+  },
+  removeCloudEnvironments: {
+    label: "test:remove-cloud-environments",
+    run: () => Effect.sync(() => teardown.removeEnvironments()),
+  },
+}));
 vi.mock("./connectOnboarding", () => ({
   clearConnectOnboardingRequest: vi.fn(),
   requestConnectOnboarding: vi.fn(),
@@ -100,6 +126,30 @@ describe("CloudAuthProvider relay account isolation", () => {
 });
 
 describe("cloudAccountService", () => {
+  it.each([false, true])(
+    "attempts DELETE with the outgoing relay-only session before teardown (failure: %s)",
+    async (fail) => {
+      const { clerk, emit } = fakeClerk();
+      const removed = Promise.withResolvers<void>();
+      teardown.removeEnvironments.mockImplementationOnce(() => {
+        expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
+        removed.resolve();
+      });
+      teardown.removeAlerts.mockImplementationOnce(async () => {
+        expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1");
+        if (fail) throw new Error("Host unreachable");
+      });
+      using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };
+      emit("account-1");
+      await vi.waitFor(() =>
+        expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1"),
+      );
+      emit(null);
+      await removed.promise;
+      expect(teardown.removeAlerts).toHaveBeenCalledOnce();
+    },
+  );
+
   it("activates the signed-in account once its drafts are restored", async () => {
     const { clerk, emit } = fakeClerk();
     using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };

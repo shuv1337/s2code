@@ -40,7 +40,8 @@ const register = createEnvironmentCommand(connectionAtomRuntime, {
 });
 const unregister = createEnvironmentCommand(connectionAtomRuntime, {
   label: "iosPush.unregister",
-  execute: unregisterIosPushDevice,
+  execute: (input: { installationId: string; usePreparedAuthorization: boolean }) =>
+    unregisterIosPushDevice(input.installationId, input.usePreparedAuthorization),
 });
 
 export const directIosPushStatusAtom = Atom.family((id: EnvironmentId) =>
@@ -119,27 +120,34 @@ export const directIosPush = createDirectIosPushRegistration({
   },
   register: async (environmentId, payload) => {
     const installationId = await loadOrCreateAgentAwarenessDeviceId();
+    const refreshed = { ...payload, token: observedToken ?? payload.token };
     const result = await runAtomCommand(
       appAtomRegistry,
       register,
       {
         environmentId,
-        input: { installationId, payload },
+        input: { installationId, payload: isRegistration(refreshed) ? refreshed : payload },
       },
       commandOptions,
     );
     if (result._tag === "Failure") throw Cause.squash(result.cause);
+    if (result.value === 204) return "accepted";
+    if ([400, 403, 422, 503].includes(result.value)) return "rejected";
+    throw new Error("The host did not confirm iOS push registration.");
   },
-  unregister: async (environmentId) => {
+  unregister: async (environmentId, usePreparedAuthorization) => {
     const installationId = await loadOrCreateAgentAwarenessDeviceId();
     const result = await runAtomCommand(
       appAtomRegistry,
       unregister,
-      { environmentId, input: installationId },
+      { environmentId, input: { installationId, usePreparedAuthorization } },
       commandOptions,
     );
     if (result._tag === "Failure") throw Cause.squash(result.cause);
+    if (result.value === 403) return "forbidden";
+    if (result.value !== 204) throw new Error("The host did not confirm iOS push removal.");
     reconcileIosAgentNotifications({ environmentId, transport: "direct" });
+    return "removed";
   },
   syncRelay: syncRelayIosAlertRouting,
   report: (id, status) => appAtomRegistry.set(directIosPushStatusAtom(id), status),
@@ -253,18 +261,32 @@ export function installDirectIosPush(): () => void {
 export const pendingIosPushUnregisterMessage = msg(
   "Alerts may still arrive until this device reconnects. To stop them now, revoke this device under Sharing & access on the host.",
 );
+export const revokeIosPushSessionMessage = msg(
+  "Revoke the original device session in Sharing & access on the host. Pairing again does not remove it.",
+);
 
 export async function stopDirectIosPushForDisconnect(
   environmentIds: Iterable<EnvironmentId>,
+  options: {
+    readonly discardCredentials?: boolean;
+    readonly usePreparedAuthorization?: boolean;
+  } = {},
 ): Promise<void> {
   if (Platform.OS !== "ios") return;
-  let pending = false;
-  for (const id of environmentIds) {
-    const status = await directIosPush.disable(id);
-    pending ||= status === "pending-unregister";
-    reconcileIosAgentNotifications({ environmentId: id });
-  }
-  if (pending) {
+  const results = await Promise.allSettled(
+    [...environmentIds].map((id) => {
+      reconcileIosAgentNotifications({ environmentId: id });
+      const environment = appAtomRegistry.get(environmentPresentations.presentationAtom(id));
+      return directIosPush.disable(id, { ...options, label: environment?.entry.target.label });
+    }),
+  );
+  if (results.some((result) => result.status === "fulfilled" && result.value === "revoke-needed")) {
+    Dialog.alert(m(msg("Alert removal pending")), m(revokeIosPushSessionMessage));
+  } else if (
+    results.some((result) => result.status === "fulfilled" && result.value === "pending-unregister")
+  ) {
     Dialog.alert(m(msg("Alert removal pending")), m(pendingIosPushUnregisterMessage));
   }
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
 }

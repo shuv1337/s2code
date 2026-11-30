@@ -3,6 +3,24 @@ import { EnvironmentId } from "@t3tools/contracts";
 
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { supportsAgentAwarenessPush, supportsIosLiveActivityPush } from "./capabilities";
+import { excludesRelayAlerts } from "./directIosPushRegistration";
+
+export function scopeRelayIosAlertRouting(
+  request: RelayDeviceRegistrationRequest,
+  relayEnvironments: ReadonlySet<EnvironmentId>,
+): RelayDeviceRegistrationRequest {
+  const { iosAlertRouting, ...preferences } = request.preferences;
+  if (!iosAlertRouting) return request;
+  const excludedEnvironments = iosAlertRouting.excludedEnvironments.filter((id) =>
+    relayEnvironments.has(id),
+  );
+  return {
+    ...request,
+    preferences: excludedEnvironments.length
+      ? { ...preferences, iosAlertRouting: { ...iosAlertRouting, excludedEnvironments } }
+      : { ...preferences, notificationsEnabled: iosAlertRouting.notificationsEnabled },
+  };
+}
 
 export function makeRelayDeviceRegistrationRequest(
   input: {
@@ -34,7 +52,9 @@ export function makeRelayDeviceRegistrationRequest(
   const excludedEnvironments =
     input.platform === "android"
       ? []
-      : Object.keys(input.preferences.iosPushByEnvironment ?? {})
+      : Object.entries(input.preferences.iosPushByEnvironment ?? {})
+          .filter(([, preference]) => excludesRelayAlerts(preference))
+          .map(([id]) => id)
           .sort()
           .map((id) => EnvironmentId.make(id));
   const notificationsEnabled = pushAvailable && input.notificationsEnabled;

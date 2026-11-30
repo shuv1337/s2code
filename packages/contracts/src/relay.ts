@@ -974,6 +974,12 @@ export const RelayOkResponse = Schema.Struct({
 });
 export type RelayOkResponse = typeof RelayOkResponse.Type;
 
+const RelayRegisterDeviceResponse = Schema.Struct({
+  ...RelayOkResponse.fields,
+  iosAlertRoutingApplied: Schema.optionalKey(Schema.Boolean),
+});
+export type RelayRegisterDeviceResponse = typeof RelayRegisterDeviceResponse.Type;
+
 export const RelayT3ChatPlan = Schema.Literals(["free", "pro", "premier"]);
 export type RelayT3ChatPlan = typeof RelayT3ChatPlan.Type;
 
@@ -1040,7 +1046,7 @@ export const RelayRegisterDeviceEndpoint = HttpApiEndpoint.post(
   {
     headers: RelayDpopRequestHeaders,
     payload: RelayDeviceRegistrationRequest,
-    success: RelayOkResponse,
+    success: RelayRegisterDeviceResponse,
     error: RelayAuthAndInternalErrors,
   },
 ).annotate(OpenApi.Summary, "Register or update a mobile device");

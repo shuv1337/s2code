@@ -36,11 +36,11 @@ function setup() {
 }
 
 describe("binary iOS agent badge", () => {
-  it("removes notifications for the exact open thread and clears the badge after the last agent alert", async () => {
+  it("clears the badge when the last direct alert is dismissed, even if a relay alert remains", async () => {
     const { api, remaining } = setup();
     await reconcileDeliveredAgentNotifications(api, { environmentId, threadId });
     expect([...remaining.keys()]).toEqual(["relay", "unrelated"]);
-    expect(api.setBadgeCountAsync).not.toHaveBeenCalled();
+    expect(api.setBadgeCountAsync).toHaveBeenCalledWith(0);
     await reconcileDeliveredAgentNotifications(api, {
       environmentId: EnvironmentId.make("work"),
       threadId,

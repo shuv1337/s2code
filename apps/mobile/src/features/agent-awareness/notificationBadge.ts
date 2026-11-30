@@ -33,7 +33,11 @@ export async function reconcileDeliveredAgentNotifications(
   });
   await Promise.all(ids.map((id) => api.dismissNotificationAsync(id)));
   const remaining = ids.length ? await api.getPresentedNotificationsAsync() : delivered;
-  if (!remaining.some((notification) => extractAgentNotificationTarget({ notification }))) {
+  if (
+    !remaining.some(
+      (notification) => extractAgentNotificationTarget({ notification })?.transport === "direct",
+    )
+  ) {
     await api.setBadgeCountAsync(0);
   }
 }

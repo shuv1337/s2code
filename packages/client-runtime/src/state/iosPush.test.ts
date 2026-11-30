@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts";
+import { ManagedRelayDpopSigner } from "../relay/managedRelay.ts";
 import type { IosPushRegistration } from "@t3tools/contracts/iosPush";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -8,6 +9,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import {
   AVAILABLE_CONNECTION_STATE,
   BearerConnectionTarget,
+  RelayConnectionTarget,
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
@@ -49,18 +51,18 @@ it.effect(
         preview: "generic",
       };
       const requests: Request[] = [];
+      const rejections = [400, 403, 422, 503];
       const http = layerRemoteHttpClient(async (input, init) => {
         requests.push(new Request(input, init));
-        return new Response(null, { status: 204 });
+        return new Response(null, { status: rejections[requests.length - 3] ?? 204 });
       });
+      const layer = Layer.merge(
+        http,
+        Layer.mock(EnvironmentSupervisor)({ target, state, session, prepared }),
+      );
       yield* registerIosPushDevice("install_1", registration).pipe(
         Effect.andThen(removeIosPushDevice("install_1")),
-        Effect.provide(
-          Layer.merge(
-            http,
-            Layer.mock(EnvironmentSupervisor)({ target, state, session, prepared }),
-          ),
-        ),
+        Effect.provide(layer),
       );
       expect(
         requests.map((request) => [
@@ -84,5 +86,65 @@ it.effect(
         ],
       ]);
       expect(yield* Effect.promise(() => requests[0]!.json())).toEqual(registration);
+      const rejected = yield* Effect.forEach(rejections, () =>
+        registerIosPushDevice("install_1", registration),
+      ).pipe(Effect.provide(layer));
+      expect(rejected).toEqual(rejections);
+    }),
+);
+
+it.effect(
+  "signs sign-out DELETE with the outgoing host credential without renewing it through Clerk",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("relay-only-host");
+      const target = new RelayConnectionTarget({ environmentId, label: "Relay only" });
+      const state = yield* SubscriptionRef.make<SupervisorConnectionState>({
+        ...AVAILABLE_CONNECTION_STATE,
+        phase: "connected",
+      });
+      const session = yield* SubscriptionRef.make(Option.none<RpcSession>());
+      const prepared = yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+        Option.some({
+          environmentId,
+          target,
+          label: target.label,
+          httpBaseUrl: "https://relay-host.example",
+          socketUrl: "wss://relay-host.example/ws",
+          httpAuthorization: {
+            _tag: "Dpop",
+            accessToken: "outgoing-host-token",
+            expiresAtEpochMs: 10000,
+          },
+        }),
+      );
+      const requests: Request[] = [];
+      const http = layerRemoteHttpClient(async (input, init) => {
+        requests.push(new Request(input, init));
+        return new Response(null, { status: 204 });
+      });
+      const signer = Layer.mock(ManagedRelayDpopSigner)({
+        createProof: ({ method, url, accessToken }) =>
+          Effect.sync(() => {
+            expect({ method, url, accessToken }).toEqual({
+              method: "DELETE",
+              url: "https://relay-host.example/api/mobile/ios-push/v1/devices/install_1",
+              accessToken: "outgoing-host-token",
+            });
+            return "delete-proof";
+          }),
+      });
+      const status = yield* removeIosPushDevice("install_1", true).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            http,
+            signer,
+            Layer.mock(EnvironmentSupervisor)({ target, state, session, prepared }),
+          ),
+        ),
+      );
+      expect(status).toBe(204);
+      expect(requests[0]?.headers.get("authorization")).toBe("DPoP outgoing-host-token");
+      expect(requests[0]?.headers.get("dpop")).toBe("delete-proof");
     }),
 );

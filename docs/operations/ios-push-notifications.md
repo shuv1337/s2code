@@ -43,10 +43,13 @@ inbound public route is required.
    continue delivering alerts for other hosts. An older relay pauses its alerts for the phone until
    direct registrations are removed.
 4. Turn direct alerts off and trigger another event. Repeat while the phone cannot reach the host;
-   Settings should show removal pending until the phone reconnects. To stop delivery before it
-   reconnects, revoke the phone's session on the host under **Sharing & access → Authorized
-   clients**.
+   Settings should show removal pending until the same session reconnects. Removing an
+   environment offline can discard its credential. In that case, revoke the original session on
+   the host under **Sharing & access → Authorized clients**, then clear the notice on the phone.
+   A host still accepts authenticated removal after its APNs configuration is turned off.
 
 If the host advertises the capability but delivery fails, confirm that the key's team, topic, and
-APNs environment match the installed app. Use the host's APNs status and reason for diagnosis
+APNs environment match the installed app. If the phone says the host rejected direct alerts, check
+the topic allowlist and the device's session permissions before retrying. A rejected first
+registration leaves relay alerts available for linked hosts. Use the host's APNs status and reason for diagnosis
 without copying the private key or device token into logs.

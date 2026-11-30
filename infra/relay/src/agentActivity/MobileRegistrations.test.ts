@@ -2,6 +2,7 @@ import type {
   RelayAgentActivityState,
   RelayDeviceRegistrationRequest,
 } from "@t3tools/contracts/relay";
+import { EnvironmentId } from "@t3tools/contracts";
 import type { SignedApnsDeliveryJob } from "./apnsDeliveryJobs.ts";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
@@ -281,17 +282,25 @@ describe("MobileRegistrations", () => {
 
       return Effect.gen(function* () {
         const registrations = yield* MobileRegistrations.MobileRegistrations;
+        const iosAlertRouting = {
+          excludedEnvironments: [EnvironmentId.make("direct-host")],
+          notificationsEnabled: true,
+        };
         const result = yield* registrations.registerDevice({
           userId: "dev:julius",
           payload: {
             ...device,
             pushToken: "apns-device-token",
             pushToStartToken: "push-to-start-token",
+            preferences: { ...device.preferences, notificationsEnabled: false, iosAlertRouting },
           },
         });
 
-        expect(result).toEqual({ ok: true });
+        expect(result).toEqual({ ok: true, iosAlertRoutingApplied: true });
         expect(registeredDevices).toHaveLength(1);
+        expect(registeredDevices[0]?.registration.preferences.iosAlertRouting).toEqual(
+          iosAlertRouting,
+        );
         expect(queuedJobs).toEqual([]);
       }).pipe(Effect.provide(layerRegistrationReplay({ devices, liveActivities, queuedJobs })));
     },

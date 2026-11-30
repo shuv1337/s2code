@@ -1,13 +1,55 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Layer from "effect/Layer";
 import { vi } from "vite-plus/test";
 
 const openDatabaseAsync = vi.hoisted(() => vi.fn());
 
 vi.mock("expo-sqlite", () => ({ openDatabaseAsync }));
+vi.mock("expo-secure-store", () => ({}));
+vi.mock("expo-crypto", () => ({ randomUUID: vi.fn() }));
 
 import * as MobileDatabase from "./mobile-database";
+import * as MobilePreferences from "./mobile-preferences";
+import { MobileSecureStorage } from "./mobile-secure-storage";
+
+it.effect("loads valid iOS push registrations and pending removals next to malformed entries", () =>
+  Effect.gen(function* () {
+    const enabled = {
+      state: "enabled",
+      preview: "generic",
+      triggers: { approval: true, input: true, completion: true, failure: true },
+    };
+    const pending = { state: "pending-unregister" };
+    const revoke = { state: "revoke-needed", label: "Host" };
+    const store = yield* MobilePreferences.MobilePreferencesStore.pipe(
+      Effect.provide(
+        MobilePreferences.layer.pipe(
+          Layer.provide(
+            Layer.merge(
+              Layer.mock(MobileDatabase.MobileDatabase)({
+                loadPreferencesJson: Effect.succeedSome({
+                  updatedAt: 1,
+                  payload: JSON.stringify({
+                    iosPushByEnvironment: {
+                      good: enabled,
+                      pending,
+                      revoke,
+                      bad: { ...enabled, preview: "invalid" },
+                    },
+                  }),
+                }),
+              }),
+              Layer.mock(MobileSecureStorage)({ getItem: () => Effect.succeed(null) }),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect((yield* store.load).iosPushByEnvironment).toEqual({ good: enabled, pending, revoke });
+  }),
+);
 
 describe("offline pull request cache", () => {
   const environmentId = "cached-environment" as import("@t3tools/contracts").EnvironmentId;

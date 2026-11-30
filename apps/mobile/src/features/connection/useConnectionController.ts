@@ -87,9 +87,9 @@ export function useConnectionController() {
         }),
       }),
     );
-  const stopAlerts = async (environmentId: EnvironmentId) => {
+  const stopAlerts = async (environmentId: EnvironmentId, discardCredentials: boolean) => {
     try {
-      await stopDirectIosPushForDisconnect([environmentId]);
+      await stopDirectIosPushForDisconnect([environmentId], { discardCredentials });
       return true;
     } catch {
       Dialog.alert(gt("Notifications unavailable"), gt("Could not save notification settings."));
@@ -97,10 +97,10 @@ export function useConnectionController() {
     }
   };
   const removeEnvironment = async (environmentId: EnvironmentId) => {
-    if (await stopAlerts(environmentId)) return removeEnvironmentMutation(environmentId);
+    if (await stopAlerts(environmentId, true)) return removeEnvironmentMutation(environmentId);
   };
   const setEnvironmentEnabled = async (environmentId: EnvironmentId, enabled: boolean) => {
-    if (enabled || (await stopAlerts(environmentId))) {
+    if (enabled || (await stopAlerts(environmentId, false))) {
       return setEnvironmentEnabledMutation({ environmentId, enabled });
     }
   };

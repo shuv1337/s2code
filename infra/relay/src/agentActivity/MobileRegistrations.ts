@@ -2,6 +2,7 @@ import { makeAggregateState } from "./agentActivityAggregate.ts";
 import type {
   RelayAgentActivitySnapshotResponse,
   RelayDeviceRegistrationRequest,
+  RelayRegisterDeviceResponse,
   RelayLiveActivityRegistrationRequest,
 } from "@t3tools/contracts/relay";
 import * as DateTime from "effect/DateTime";
@@ -26,7 +27,7 @@ export class MobileRegistrations extends Context.Service<
     readonly registerDevice: (input: {
       readonly userId: string;
       readonly payload: RelayDeviceRegistrationRequest;
-    }) => Effect.Effect<{ readonly ok: true }, MobileRegistrationError>;
+    }) => Effect.Effect<RelayRegisterDeviceResponse, MobileRegistrationError>;
     readonly registerLiveActivity: (input: {
       readonly userId: string;
       readonly payload: RelayLiveActivityRegistrationRequest;
@@ -67,7 +68,10 @@ const make = Effect.gen(function* () {
           ),
           Effect.ignore,
         );
-      return { ok: true as const };
+      return {
+        ok: true,
+        ...(input.payload.preferences.iosAlertRouting ? { iosAlertRoutingApplied: true } : {}),
+      };
     }),
     registerLiveActivity: Effect.fn("relay.mobile_registrations.register_live_activity")(
       function* (input) {

@@ -56,6 +56,7 @@ import * as ApnsClient from "./ApnsClient.ts";
 import * as IosPush from "./IosPush.ts";
 import * as IosPushConfig from "./config.ts";
 import * as IosPushHttp from "./http.ts";
+import * as IosPushStore from "./Store.ts";
 
 const topic = "dev.s2code.mobile";
 const decodeAlertData = Schema.decodeUnknownSync(IosPushAlertData);
@@ -274,7 +275,29 @@ it.live("requires explicit APNs configuration and fails closed on upstream topic
       const { session } = yield* issuePhone();
       const headers = { authorization: `Bearer ${session.token}` };
       expect((yield* send("PUT", headers)).status).toBe(503);
-      expect((yield* send("DELETE", headers)).status).toBe(503);
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* IosPushStore.make;
+      const now = "2026-01-01T00:00:00.000Z";
+      const threadId = ThreadId.make("queued-before-apns-disabled");
+      yield* store.register("test-install", session.sessionId, registration, now);
+      yield* store.enqueue({
+        threadId,
+        kind: "completion",
+        subjectId: "run",
+        confirming: true,
+        data: { v: 1, notificationId: "a".repeat(64), environmentId, threadId },
+        occurredAt: now,
+        nextAttemptAt: now,
+        expiresAt: now,
+        now,
+      });
+      const { session: other } = yield* issuePhone();
+      expect((yield* send("DELETE")).status).toBe(401);
+      expect((yield* send("DELETE", { authorization: `Bearer ${other.token}` })).status).toBe(403);
+      expect((yield* send("DELETE", headers)).status).toBe(204);
+      expect(yield* store.readDevice("test-install")).toBeUndefined();
+      expect(yield* sql`SELECT state FROM ios_push_outbox`).toEqual([{ state: "cancelled" }]);
+      expect((yield* send("DELETE", headers)).status).toBe(204);
     }),
   ).pipe(
     Effect.scoped,
