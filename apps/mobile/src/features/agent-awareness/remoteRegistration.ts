@@ -31,6 +31,7 @@ import { runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { MobilePreferencesStore, type Preferences } from "../../persistence/mobile-preferences";
+import type { MobileSecureStorageError } from "../../persistence/mobile-secure-storage";
 import * as MobileStorage from "../../persistence/mobile-storage";
 import {
   clearAgentAwarenessRegistrationRecord,
@@ -90,6 +91,7 @@ export class AgentAwarenessOperationError extends Schema.TaggedError<AgentAwaren
 
 export type AgentAwarenessRegistrationError =
   | AgentAwarenessOperationError
+  | MobileSecureStorageError
   | ManagedRelay.ManagedRelayClientError;
 
 export type AgentAwarenessRegistrationServices =
@@ -480,10 +482,14 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
     return;
   }
 
-  const response = yield* client.registerDevice({
-    clerkToken: token,
-    payload,
-  });
+  // A lost reply must invalidate even a previously confirmed relay-enabled signature.
+  if (scopedRouting) {
+    yield* storage.clearAgentAwarenessRegistrationRecord;
+    if (expectedGeneration !== deviceRegistrationGeneration) return;
+  }
+  const response = yield* client
+    .registerDevice({ clerkToken: token, payload })
+    .pipe(Effect.uninterruptible);
   if (expectedGeneration !== deviceRegistrationGeneration) {
     // Signed out while the request was in flight: the sign-out path already
     // reset the status and cleared the record for the next account, so a
@@ -533,9 +539,11 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
           cause,
         }),
     }).pipe(Effect.timeoutOption("10 seconds"), Effect.map(Option.getOrNull));
-    if (!token) {
-      return;
-    }
+    if (!token)
+      return yield* new AgentAwarenessOperationError({
+        operation: "read-device-unregistration-relay-token",
+        cause: "Outgoing relay session is unavailable.",
+      });
 
     const client = yield* ManagedRelay.ManagedRelayClient;
     yield* client.unregisterDevice({
@@ -834,7 +842,7 @@ const registerDeviceEffect = Effect.fn("remoteRegistration.registerDeviceEffect"
   );
 });
 
-function registerDevice(input?: RegisterDeviceInput, expectedGeneration?: number) {
+export function registerDevice(input?: RegisterDeviceInput, expectedGeneration?: number) {
   const operation = registerDeviceEffect(input, expectedGeneration);
   return Platform.OS === "ios"
     ? deviceRegistrationLock.withPermit(operation).pipe(
@@ -1003,9 +1011,7 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
   widgetSnapshotReads = 0;
 }
 
-export const unregisterAgentAwarenessDeviceForCurrentUser: (
-  tokenProvider: () => Promise<string | null>,
-) => Effect.Effect<void, never, AgentAwarenessRegistrationServices> = Effect.fn(
+export const unregisterAgentAwarenessDeviceForCurrentUser = Effect.fn(
   "remoteRegistration.unregisterAgentAwarenessDeviceForCurrentUser",
 )(
   function* (tokenProvider: () => Promise<string | null>) {
@@ -1024,11 +1030,7 @@ export const unregisterAgentAwarenessDeviceForCurrentUser: (
     }
     yield* unregisterDeviceWithRelay({ deviceId, tokenProvider });
   },
-  Effect.catch((error) =>
-    Effect.sync(() => {
-      logRegistrationError("device unregistration failed", error);
-    }),
-  ),
+  (remove) => (Platform.OS === "ios" ? deviceRegistrationLock.withPermit(remove) : remove),
 );
 
 export const registerLiveActivityPushToken = Effect.fn(

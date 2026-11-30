@@ -52,6 +52,8 @@ import {
   releaseAgentAwarenessRelayTokenProvider,
   setAgentAwarenessRelayTokenProvider,
   subscribeAgentAwarenessRegistrationStatus,
+  registerDevice,
+  unregisterAgentAwarenessDeviceForCurrentUser,
   updateAgentAwarenessRegistrationPreferences,
   type AgentAwarenessRegistrationError,
   type AgentAwarenessRegistrationServices,
@@ -278,7 +280,9 @@ const layerPersistenceTest = Layer.merge(
           try: () => saveAgentAwarenessRegistrationRecord(record),
           catch: storageFailure,
         }),
-      clearAgentAwarenessRegistrationRecord: unexpectedStorage(),
+      clearAgentAwarenessRegistrationRecord: Effect.promise(() =>
+        clearAgentAwarenessRegistrationRecord(),
+      ),
       loadRecentThreadShortcuts: unexpectedStorage(),
       saveRecentThreadShortcuts: unexpectedStorage,
     }),
@@ -429,8 +433,48 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     });
   });
 
+  it.effect.each([false, true])(
+    "orders DELETE after the deferred register (register first: %s)",
+    (registerFirst) =>
+      Effect.gen(function* () {
+        Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
+        const sent = yield* Deferred.make<void>();
+        const reply = yield* Deferred.make<void>();
+        const requests: string[] = [];
+        const relay = Layer.mock(ManagedRelay.ManagedRelayClient)({
+          relayUrl: "https://relay.example.test",
+          registerDevice: () =>
+            Deferred.succeed(sent, undefined).pipe(
+              Effect.andThen(Deferred.await(reply)),
+              Effect.tap(() => Effect.sync(() => requests.push("register"))),
+              Effect.as({ ok: true }),
+            ),
+          unregisterDevice: () =>
+            Effect.sync(() => requests.push("delete")).pipe(Effect.as({ ok: true })),
+        }).pipe(Layer.merge(layerPersistenceTest));
+        yield* Effect.gen(function* () {
+          const token = async () => "outgoing-token";
+          setAgentAwarenessRelayTokenProvider(token, "account-a");
+          const registration = yield* Effect.forkChild(registerDevice({ routingChange: true }));
+          yield* Deferred.await(sent);
+          setAgentAwarenessRelayTokenProvider(null);
+          if (registerFirst) yield* Deferred.succeed(reply, undefined);
+          vi.mocked(loadAgentAwarenessDeviceId).mockImplementationOnce(async () => {
+            expect(requests).toEqual(["register"]);
+            return "device-1";
+          });
+          const remove = unregisterAgentAwarenessDeviceForCurrentUser(token);
+          const removal = yield* Effect.forkChild(remove, { startImmediately: true });
+          yield* Deferred.succeed(reply, undefined);
+          yield* Fiber.join(registration);
+          yield* Fiber.join(removal);
+          expect(requests).toEqual(["register", "delete"]);
+        }).pipe(Effect.provide(relay));
+      }),
+  );
+
   it.effect(
-    "keeps LAN IDs local and re-sends unchanged exclusions after an old relay upgrades",
+    "keeps LAN IDs local and restores relay routing after an upgrade or a lost handoff reply",
     () =>
       Effect.gen(function* () {
         const linked = "linked-host" as EnvironmentId;
@@ -442,12 +486,16 @@ describe("makeRelayDeviceRegistrationRequest", () => {
           relay: { url: "https://relay.example.test/" },
           widgetPushEnabled: false,
         };
-        vi.mocked(loadPreferences).mockResolvedValue({
+        const scoped: Preferences = {
           iosPushByEnvironment: {
             [linked]: { state: "pending-unregister", sessionExpiresAt: expiry },
             "local-only": { state: "pending-unregister", sessionExpiresAt: expiry },
           },
-        });
+        };
+        vi.mocked(loadPreferences).mockResolvedValue(scoped);
+        let loseReply = false;
+        const sent = yield* Deferred.make<void>();
+        const reply = yield* Deferred.make<void, ManagedRelay.ManagedRelayClientError>();
         const client = Layer.mock(ManagedRelay.ManagedRelayClient)({
           relayUrl: "https://relay.example.test",
           listEnvironments: () =>
@@ -464,8 +512,12 @@ describe("makeRelayDeviceRegistrationRequest", () => {
               })),
             ),
           registerDevice: ({ payload }) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
               requests.push(payload);
+              if (loseReply) {
+                yield* Deferred.succeed(sent, undefined);
+                yield* Deferred.await(reply);
+              }
               return {
                 ok: true,
                 iosAlertRoutingApplied: true,
@@ -476,7 +528,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
 
         yield* Effect.gen(function* () {
           setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token"), "user-a");
-          yield* runBackgroundOperations();
+          yield* registerDevice();
           expect(requests).toHaveLength(1);
           expect(requests[0]?.preferences).toMatchObject({
             notificationsEnabled: true,
@@ -495,10 +547,28 @@ describe("makeRelayDeviceRegistrationRequest", () => {
           upgraded = true;
           releaseAgentAwarenessRelayTokenProvider();
           setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token"), "user-a");
-          yield* runBackgroundOperations();
           yield* refreshAgentAwarenessRegistration();
           expect(requests).toHaveLength(2);
           expect(requests[1]).toEqual(requests[0]);
+          const normal = { liveActivitiesEnabled: false };
+          vi.mocked(loadPreferences).mockResolvedValue(normal);
+          yield* registerDevice({ routingChange: true });
+          vi.mocked(loadPreferences).mockResolvedValue(scoped);
+          loseReply = true;
+          const handoff = yield* Effect.forkChild(
+            Effect.flip(registerDevice({ routingChange: true })),
+          );
+          yield* Deferred.await(sent);
+          yield* Deferred.fail(
+            reply,
+            new ManagedRelay.ManagedRelayUrlInvalidError({ relayUrl: "lost-reply" }),
+          );
+          yield* Fiber.join(handoff);
+          loseReply = false;
+          vi.mocked(loadPreferences).mockResolvedValue(normal);
+          yield* registerDevice({ routingChange: true });
+          expect(requests).toHaveLength(5);
+          expect(requests[4]).toEqual(requests[2]);
         }).pipe(Effect.provide(client));
       }),
   );

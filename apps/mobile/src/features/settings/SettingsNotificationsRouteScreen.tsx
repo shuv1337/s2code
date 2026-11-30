@@ -589,7 +589,12 @@ function ConfiguredSettingsNotificationsRouteScreen() {
               notificationStatus === "checking" ||
               notificationStatus === "unsupported"
             }
-            subtitle={agentAwarenessSubtitle}
+            subtitle={
+              AsyncResult.isSuccess(preferencesResult) &&
+              preferencesResult.value.relayAlertCleanupPending
+                ? gt("Alert removal pending")
+                : agentAwarenessSubtitle
+            }
             value={
               agentAwarenessPushAvailable && notificationStatus === "enabled" && notificationsReady
             }

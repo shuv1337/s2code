@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import { FetchHttpClient } from "effect/http";
 
 import { appAtomRegistry } from "../../state/atom-registry";
+import { runtime } from "../../lib/runtime";
 import {
   activateCloudRelayAccount,
   cloudAccountService,
@@ -50,6 +51,10 @@ vi.mock("../../connection/catalog", () => ({
 const teardown = vi.hoisted(() => ({
   removeAlerts: vi.fn<() => Promise<void>>(),
   removeEnvironments: vi.fn<(accountId: string | null) => void>(),
+  persistNotice: vi.fn((_registry: unknown, _patch: unknown) => Effect.void),
+}));
+vi.mock("../../state/preferences", () => ({
+  saveMobilePreferences: { label: "cleanup notice", run: teardown.persistNotice },
 }));
 class TestCloudCleanupError extends Schema.TaggedError<TestCloudCleanupError>()(
   "TestCloudCleanupError",
@@ -100,9 +105,9 @@ vi.mock("../agent-awareness/notificationBadge", () => ({
 
 type ClerkListener = (resources: { readonly user: { readonly id: string } | null }) => void;
 
-function clerkJwt(accountId: string, sessionId: string) {
+function clerkJwt(accountId: string, sessionId: string, exp?: number) {
   const encode = (value: object) => btoa(JSON.stringify(value)).replace(/=+$/, "");
-  return `${encode({ alg: "HS256" })}.${encode({ sub: accountId, sid: sessionId })}.dGVzdA`;
+  return `${encode({ alg: "HS256" })}.${encode({ sub: accountId, sid: sessionId, exp })}.dGVzdA`;
 }
 
 function fakeClerk() {
@@ -130,7 +135,7 @@ function fakeClerk() {
       : null;
     for (const listener of listeners) listener({ user: userId === null ? null : { id: userId } });
   };
-  return { clerk, emit };
+  return { clerk, emit, source };
 }
 
 afterEach(() => {
@@ -155,6 +160,49 @@ describe("CloudAuthProvider relay account isolation", () => {
 });
 
 describe("cloudAccountService", () => {
+  it.each([false, true])(
+    "records failed cleanup and prefers a fresh outgoing token (%s)",
+    async (fresh) => {
+      const expired = clerkJwt("account-1", "session-account-1", 1);
+      const valid = clerkJwt("account-1", "session-account-1");
+      const { clerk, emit, source } = fakeClerk();
+      const active = Promise.withResolvers<() => Promise<string | null>>();
+      const finished = Promise.withResolvers<void>();
+      vi.mocked(setAgentAwarenessRelayTokenProvider).mockImplementationOnce((read) =>
+        active.resolve(read!),
+      );
+      using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };
+      emit("account-1");
+      vi.spyOn(source.session!, "getToken")
+        .mockResolvedValueOnce(expired)
+        .mockResolvedValue(fresh ? valid : null);
+      expect(await (await active.promise)()).toBe(expired);
+      let outgoing = Promise.resolve<string | null>(null);
+      vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mockImplementationOnce((read) => {
+        outgoing = read();
+        return Effect.void;
+      });
+      vi.mocked(runtime.runPromiseExit)
+        .mockImplementationOnce(async () =>
+          (await outgoing) === valid
+            ? Exit.void
+            : Exit.fail(
+                new TestCloudCleanupError({ cause: "Relay token exchange rejected expired token" }),
+              ),
+        )
+        .mockImplementationOnce(async () => {
+          finished.resolve();
+          return Exit.void;
+        });
+      emit(null);
+      await finished.promise;
+      expect(await outgoing).toBe(fresh ? valid : expired);
+      expect(teardown.persistNotice.mock.calls.map(([, patch]) => patch)).toEqual(
+        fresh ? [] : [{ relayAlertCleanupPending: true }],
+      );
+    },
+  );
+
   effectIt.effect.each([null, "account-2"])(
     "sends a relay DELETE with the outgoing account's authorization on transition to %s",
     (next) =>
@@ -261,7 +309,9 @@ describe("cloudAccountService", () => {
     );
     expect(teardown.removeEnvironments).toHaveBeenCalledWith("old-cold-account");
     expect(teardown.removeAlerts).not.toHaveBeenCalled();
-    expect(unregisterAgentAwarenessDeviceForCurrentUser).not.toHaveBeenCalled();
+    expect(
+      await vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mock.lastCall?.[0](),
+    ).toBeNull();
   });
 
   it.each([false, true])(

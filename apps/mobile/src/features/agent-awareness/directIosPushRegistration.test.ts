@@ -65,6 +65,7 @@ describe("direct iOS push registration", () => {
     expect(await client.update(home, () => defaultIosPushPreference)).toBe("registered");
     expect(registered.get(home)).toEqual({
       ...native,
+      deliveryExpiresAt: "1970-01-01T00:05:00.000Z",
       triggers: { approval: true, input: true, completion: true, failure: true },
       preview: "generic",
     });
@@ -315,22 +316,29 @@ describe("direct iOS push registration", () => {
     },
   );
 
-  it("sends a five-minute handoff, then refreshes relay routing from the host session expiry", async () => {
-    const { client, deps, saved } = setup();
+  it("keeps host delivery bounded after a lost full-deadline ack and retries before reporting registered", async () => {
+    const { client, deps, saved, relayExclusions } = setup();
     const deadlines: Array<string | undefined> = [];
     deps.syncRelay.mockImplementation(async () => {
       const preference = saved.get(home);
       deadlines.push(preference && relayAlertExclusionExpiry(preference));
+      if (deadlines.length === 2) throw new Error("Full deadline was not acknowledged");
+      relayExclusions.add(home);
     });
     const first = "1970-01-01T01:00:00.000Z";
     const renewed = "1970-01-01T02:00:00.000Z";
     deps.register.mockResolvedValueOnce({ sessionExpiresAt: first });
-    expect(await client.update(home, () => defaultIosPushPreference)).toBe("registered");
+    expect(await client.update(home, () => defaultIosPushPreference)).toBe("waiting");
     expect(deadlines).toEqual(["1970-01-01T00:05:00.000Z", first]);
+    expect(deps.register.mock.calls.map(([, payload]) => payload.deliveryExpiresAt)).toEqual([
+      "1970-01-01T00:05:00.000Z",
+    ]);
+    expect(await client.sync(home)).toBe("registered");
+    expect(deps.register.mock.lastCall?.[1].deliveryExpiresAt).toBe(first);
     deps.register.mockResolvedValueOnce({ sessionExpiresAt: renewed });
     expect(await client.sync(home)).toBe("registered");
     expect(saved.get(home)).toMatchObject({ sessionExpiresAt: renewed });
-    expect(deadlines).toEqual(["1970-01-01T00:05:00.000Z", first, renewed]);
+    expect(deadlines).toEqual(["1970-01-01T00:05:00.000Z", first, first, renewed]);
     deps.now.mockReturnValue(7_200_000);
     const next = "1970-01-01T03:00:00.000Z";
     deps.register.mockResolvedValueOnce({ sessionExpiresAt: next });

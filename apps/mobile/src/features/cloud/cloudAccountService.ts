@@ -17,6 +17,7 @@ import { decodeRelayJwt } from "@t3tools/shared/relayJwt";
 
 import { runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { saveMobilePreferences } from "../../state/preferences";
 import {
   getComposerCloudAccountId,
   restoreCloudComposerDrafts,
@@ -61,9 +62,9 @@ function pinClerkSession(clerk: ClerkInstance, accountId: string) {
   const session = clerk.session;
   const sessionId = session?.id;
   let lastToken: string | null = null;
-  const read = async () => {
+  const read = async (skipCache = false) => {
     if (!session || session.user?.id !== accountId || session.id !== sessionId) return null;
-    const token = await session.getToken(resolveRelayClerkTokenOptions());
+    const token = await session.getToken({ ...resolveRelayClerkTokenOptions(), skipCache });
     if (!token) return null;
     // This only prevents mixing account/session credentials locally; the relay verifies the JWT.
     const claims = Effect.runSync(decodeRelayJwt(token).pipe(Effect.orElseSucceed(() => null)));
@@ -76,7 +77,13 @@ function pinClerkSession(clerk: ClerkInstance, accountId: string) {
     read,
     // Even after Clerk ends the session, a previously read subject token can locate the
     // outgoing account's cached relay DPoP credential. The relay still checks the credential.
-    readForTeardown: async () => lastToken ?? (await read()),
+    readForTeardown: async () =>
+      (await Effect.runPromise(
+        Effect.promise(() => read(true).catch(() => null)).pipe(
+          Effect.timeoutOption("5 seconds"),
+          Effect.map((result) => result.valueOrUndefined),
+        ),
+      )) ?? lastToken,
   };
 }
 
@@ -91,11 +98,16 @@ const cleanUpCloudAccount = async (accountId: string | null) => {
     reportFailure: false,
     reportDefect: false,
   });
-  if (outgoingToken) {
+  if (outgoingToken || accountId !== null) {
     const result = await settleAsyncResult(() =>
-      runtime.runPromiseExit(unregisterAgentAwarenessDeviceForCurrentUser(outgoingToken)),
+      runtime.runPromiseExit(
+        unregisterAgentAwarenessDeviceForCurrentUser(outgoingToken ?? (async () => null)),
+      ),
     );
-    reportAtomCommandResult(result, { label: "relay device cleanup" });
+    if (result._tag === "Failure")
+      await runAtomCommand(appAtomRegistry, saveMobilePreferences, {
+        relayAlertCleanupPending: true,
+      });
   }
   const reset = await settleAsyncResult(() =>
     runtime.runPromiseExit(

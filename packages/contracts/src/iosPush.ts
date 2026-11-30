@@ -23,6 +23,7 @@ export const IosPushRegistration = Schema.Struct({
   topic: IosPushTopic,
   apsEnvironment: Schema.Literals(["sandbox", "production"]),
   triggers: IosPushTriggers,
+  deliveryExpiresAt: Schema.optionalKey(Schema.String),
   preview: Schema.Literals(["generic", "title"]),
 });
 export type IosPushRegistration = typeof IosPushRegistration.Type;

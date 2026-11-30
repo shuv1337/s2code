@@ -770,7 +770,7 @@ it.effect(
     }),
 );
 
-it.effect("cancels pending work for revoked and expired sessions before a send", () =>
+it.effect("cancels pending work at the delivery deadline and for revoked or expired sessions", () =>
   Effect.gen(function* () {
     const attempted = yield* Queue.unbounded<string>();
     const transport = {
@@ -787,6 +787,11 @@ it.effect("cancels pending work for revoked and expired sessions before a send",
       yield* push.register(expired.principal, "expires", registration);
       yield* push.register(revoked.principal, "revokes-first", registration);
       yield* push.register(revoked.principal, "revokes-second", registration);
+      const active = yield* issuePhone();
+      yield* push.register(active.principal, "bounded", {
+        ...registration,
+        deliveryExpiresAt: DateTime.formatIso(DateTime.makeUnsafe(2_000)),
+      });
       yield* push.start();
       yield* TestClock.adjust("1 second");
       const thread = ThreadId.make("terminal-on-revocation");
@@ -801,14 +806,16 @@ it.effect("cancels pending work for revoked and expired sessions before a send",
       yield* TestClock.adjust("0 millis");
       expect(
         yield* sql`SELECT COUNT(*) AS count FROM ios_push_outbox WHERE state = 'pending'`,
-      ).toEqual([{ count: 3 }]);
+      ).toEqual([{ count: 4 }]);
       yield* sessions.revoke(revoked.session.sessionId);
       yield* TestClock.adjust("5 seconds");
       expect(yield* Queue.size(attempted)).toBe(0);
-      expect(yield* sql`SELECT installation_id FROM ios_push_devices`).toEqual([]);
+      expect(yield* sql`SELECT installation_id FROM ios_push_devices`).toEqual([
+        { installation_id: "bounded" },
+      ]);
       expect(
         yield* sql`SELECT COUNT(*) AS count FROM ios_push_outbox WHERE state = 'cancelled'`,
-      ).toEqual([{ count: 3 }]);
+      ).toEqual([{ count: 4 }]);
     }).pipe(Effect.provide(fixture(transport)));
   }),
 );

@@ -503,10 +503,11 @@ const make = Effect.gen(function* () {
     if (!(yield* hasActiveSession(device.session_id))) {
       return yield* store.pruneSession(device.session_id, iso(now));
     }
-    if (
-      !config?.topics.has(device.topic) ||
-      !Store.decodeTriggers(device.triggers_json).valueOrUndefined?.[job.kind]
-    ) {
+    const triggers = Store.decodeTriggers(device.triggers_json).valueOrUndefined;
+    const deliveryExpiry = triggers?.deliveryExpiresAt
+      ? Math.min(expiresAt, Date.parse(triggers.deliveryExpiresAt))
+      : expiresAt;
+    if (!config?.topics.has(device.topic) || !triggers?.[job.kind] || now >= deliveryExpiry) {
       return yield* update("cancelled");
     }
 
@@ -515,7 +516,7 @@ const make = Effect.gen(function* () {
       topic: device.topic,
       apsEnvironment: device.aps_environment,
       notificationId: data.body.notificationId,
-      expiresAt,
+      expiresAt: deliveryExpiry,
       payload: yield* encodeAlert({
         aps: {
           alert: {

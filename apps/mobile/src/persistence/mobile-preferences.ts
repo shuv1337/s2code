@@ -168,6 +168,7 @@ export interface Preferences {
   readonly pullRequestActivityVisibility?: PullRequestActivityVisibility;
   readonly pullRequestMergeMethod?: PullRequestMergeMethod;
   readonly liveActivitiesEnabled?: boolean;
+  readonly relayAlertCleanupPending?: boolean;
   readonly iosPushByEnvironment?: Readonly<Record<string, IosPushPreference>>;
   readonly themeId?: MobileThemeId;
   readonly lightThemeId?: MobileThemeId;
@@ -270,6 +271,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     pullRequestActivityVisibility?: PullRequestActivityVisibility;
     pullRequestMergeMethod?: PullRequestMergeMethod;
     liveActivitiesEnabled?: boolean;
+    relayAlertCleanupPending?: boolean;
     iosPushByEnvironment?: Preferences["iosPushByEnvironment"];
     themeId?: MobileThemeId;
     lightThemeId?: MobileThemeId;
@@ -343,6 +345,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.liveActivitiesEnabled === "boolean") {
     preferences.liveActivitiesEnabled = parsed.liveActivitiesEnabled;
   }
+  if (parsed.relayAlertCleanupPending === true) preferences.relayAlertCleanupPending = true;
   if (
     parsed.iosPushByEnvironment &&
     typeof parsed.iosPushByEnvironment === "object" &&

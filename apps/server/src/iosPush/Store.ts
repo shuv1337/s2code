@@ -1,6 +1,7 @@
 import type { AuthSessionId, RunId, ThreadId } from "@t3tools/contracts";
 import {
   IosPushAlertData,
+  IosPushSessionExpiry,
   IosPushTriggers,
   type IosPushRegistration,
 } from "@t3tools/contracts/iosPush";
@@ -8,7 +9,12 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-const TriggersJson = Schema.fromJsonString(IosPushTriggers);
+const TriggersJson = Schema.fromJsonString(
+  IosPushTriggers.mapFields((fields) => ({
+    ...fields,
+    deliveryExpiresAt: Schema.optional(IosPushSessionExpiry),
+  })),
+);
 const StoredPayloadJson = Schema.fromJsonString(Schema.Struct({ body: IosPushAlertData }));
 const encodeTriggers = Schema.encodeEffect(TriggersJson);
 const encodePayload = Schema.encodeEffect(StoredPayloadJson);
@@ -77,7 +83,10 @@ export const make = Effect.gen(function* () {
     input: IosPushRegistration,
     now: string,
   ) {
-    const triggersJson = yield* encodeTriggers(input.triggers);
+    const triggersJson = yield* encodeTriggers({
+      ...input.triggers,
+      deliveryExpiresAt: input.deliveryExpiresAt,
+    });
     const rows = yield* sql`
       INSERT INTO ios_push_devices (
         installation_id, session_id, token, topic, aps_environment, triggers_json,

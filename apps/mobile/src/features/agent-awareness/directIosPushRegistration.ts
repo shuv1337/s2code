@@ -134,6 +134,7 @@ export function createDirectIosPushRegistration(deps: RegistrationDependencies) 
   const register = async (
     id: EnvironmentId,
     preference: EnabledPreference,
+    extend = true,
   ): Promise<DirectIosPushStatus> => {
     if (preference.registration === "rejected") return "rejected";
     const connection = deps.connection(id);
@@ -164,7 +165,9 @@ export function createDirectIosPushRegistration(deps: RegistrationDependencies) 
             : current,
         );
       }
-      if (prepared?.state === "enabled" && prepared.handoffExpiresAt) {
+      if (prepared?.state !== "enabled") return savedStatus(prepared);
+      const relayExpiry = relayAlertExclusionExpiry(prepared);
+      if (prepared.handoffExpiresAt || prepared.registration === "attempting") {
         const existing = relayHandoffs.get(id);
         if (existing && existing.optOut === optOut) {
           await existing.run;
@@ -177,7 +180,8 @@ export function createDirectIosPushRegistration(deps: RegistrationDependencies) 
         }
       }
 
-      return await onHost(id, async () => {
+      let retry = false;
+      const status = await onHost(id, async () => {
         let current = await deps.load(id);
         if (
           current?.state !== "enabled" ||
@@ -196,17 +200,26 @@ export function createDirectIosPushRegistration(deps: RegistrationDependencies) 
           );
           if (current?.state !== "enabled") return savedStatus(current);
         }
+        if (
+          relayAlertExclusionExpiry(current) !== relayExpiry ||
+          !relayExpiry ||
+          Date.parse(relayExpiry) <= deps.now()
+        )
+          return "waiting";
         const answer = await deps.register(id, {
           ...native,
           triggers: current.triggers,
           preview: current.preview,
+          deliveryExpiresAt: relayExpiry,
         });
         if (answer === "rejected" && !firstPut) return "rejected";
-        const registration = answer === "rejected" ? "rejected" : "registered";
         const sessionExpiresAt =
           answer === "rejected"
             ? undefined
             : (answer.sessionExpiresAt ?? current.handoffExpiresAt ?? current.sessionExpiresAt);
+        retry = answer !== "rejected" && sessionExpiresAt !== relayExpiry;
+        const registration =
+          answer === "rejected" ? "rejected" : retry ? "attempting" : "registered";
         if (
           current.registration !== registration ||
           current.handoffExpiresAt ||
@@ -221,21 +234,13 @@ export function createDirectIosPushRegistration(deps: RegistrationDependencies) 
                 registration,
                 ...(sessionExpiresAt === undefined ? {} : { sessionExpiresAt }),
               };
-            if (latest?.state === "pending-unregister" && sessionExpiresAt) {
-              const { handoffExpiresAt: _, ...removal } = latest;
-              return { ...removal, sessionExpiresAt };
-            }
             return latest;
           });
-          if (
-            registration === "rejected" ||
-            sessionExpiresAt !== relayAlertExclusionExpiry(current)
-          ) {
-            syncRelayInBackground();
-          }
+          if (registration === "rejected") syncRelayInBackground();
         }
-        return registration;
+        return registration === "attempting" ? "waiting" : registration;
       });
+      return retry && extend ? await register(id, preference, false) : status;
     } catch {
       return "waiting";
     }
