@@ -1608,6 +1608,58 @@ it.effect(
           aps: { alert: { body: "An agent finished its run." } },
           body: { environmentId, threadId: thread },
         });
+
+        // Awaited monitor updates must not delay a failed run's confirmation.
+        const failed = ThreadId.make("failed-with-monitor");
+        const failedPt = ProviderThreadId.make("failed-with-monitor-pt");
+        const f0 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            threadCreated(failed, f0),
+            runEvent(failed, 1, "running", f0),
+            runEvent(failed, 1, "failed", f0),
+          ],
+        });
+        yield* TestClock.adjust("1 second");
+        const f1 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("failed-thread-monitor-update"),
+              type: "provider-thread.updated",
+              threadId: failed,
+              occurredAt: f1,
+              payload: {
+                id: failedPt,
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: provider,
+                providerSessionId: null,
+                appThreadId: failed,
+                ownerNodeId: null,
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                pendingBackgroundTasks: [
+                  { taskId: "watch-failed", kind: "monitor", awaited: true },
+                ],
+                createdAt: f1,
+                updatedAt: f1,
+              },
+            },
+          ],
+        });
+        expect(
+          yield* sql`SELECT confirming FROM ios_push_outbox WHERE thread_id = ${failed}`,
+        ).toEqual([{ confirming: 1 }]);
+        yield* TestClock.adjust("4 seconds");
+        expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
+          aps: { alert: { body: "An agent run failed." } },
+          body: { environmentId, threadId: failed },
+        });
       }).pipe(Effect.provide(layer));
     }),
 );

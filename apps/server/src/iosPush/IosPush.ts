@@ -336,10 +336,11 @@ const make = Effect.gen(function* () {
         })());
     if (
       waitChanged ||
-      (source.id !== target.id && event.type === "run.updated" && subagentAwaitsUser(source)) ||
-      listedHold
+      (source.id !== target.id && event.type === "run.updated" && subagentAwaitsUser(source))
     ) {
       yield* store.resetConfirmation(target.id, iso(now));
+    } else if (listedHold) {
+      yield* store.resetConfirmation(target.id, iso(now), "completion");
     }
     if (run === null && !waitChanged) return;
 

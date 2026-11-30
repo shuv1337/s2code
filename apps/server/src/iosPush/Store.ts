@@ -199,7 +199,18 @@ export const make = Effect.gen(function* () {
   const resetConfirmation = Effect.fn("IosPushStore.resetConfirmation")(function* (
     threadId: ThreadId,
     now: string,
+    kind?: "completion",
   ) {
+    if (kind === "completion") {
+      yield* sql`
+        UPDATE ios_push_outbox SET confirming = 0, updated_at = ${now}
+        WHERE thread_id = ${threadId}
+          AND kind = 'completion'
+          AND state = 'pending'
+          AND confirming = 1
+      `;
+      return;
+    }
     yield* sql`
       UPDATE ios_push_outbox SET confirming = 0, updated_at = ${now}
       WHERE thread_id = ${threadId}
