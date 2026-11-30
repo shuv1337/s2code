@@ -64,6 +64,20 @@ function alertAllowedForPhase(
   }
 }
 
+export function relayNotificationsEnabled(preferences: RelayAgentAwarenessPreferences | null) {
+  return (
+    (preferences?.iosAlertRouting?.notificationsEnabled ?? preferences?.notificationsEnabled) ===
+    true
+  );
+}
+
+export function usesRelayAlerts(
+  preferences: RelayAgentAwarenessPreferences | null,
+  environmentId: string,
+): boolean {
+  return !preferences?.iosAlertRouting?.excludedEnvironments.some((id) => id === environmentId);
+}
+
 // A missing baseline is a replay, not a transition that should buzz the phone.
 export function attentionTransitionRows(input: TransitionInput) {
   if (input.previousAggregate === null) return [];
@@ -74,6 +88,7 @@ export function attentionTransitionRows(input: TransitionInput) {
     (row) =>
       isAttentionPhase(row.phase) &&
       !previouslyAttention.has(rowKey(row)) &&
+      usesRelayAlerts(input.preferences, row.environmentId) &&
       alertAllowedForPhase(input.preferences, row.phase),
   );
 }
@@ -107,6 +122,7 @@ export function terminalTransitionRows(
     input.includeUnobserved,
   ).filter((row) => {
     return (
+      usesRelayAlerts(input.preferences, row.environmentId) &&
       alertAllowedForPhase(input.preferences, row.phase) &&
       isFreshTerminalNotification(row.updatedAt, input.nowMs)
     );
@@ -143,17 +159,22 @@ export function alertForTerminalAggregate(input: {
 }): AgentActivityAlert | null {
   const row = input.aggregate?.activities[0];
   if (!row || (row.phase !== "completed" && row.phase !== "failed")) return null;
-  return alertAllowedForPhase(input.preferences, row.phase) ? alertForActivityRows([row]) : null;
+  return usesRelayAlerts(input.preferences, row.environmentId) &&
+    alertAllowedForPhase(input.preferences, row.phase)
+    ? alertForActivityRows([row])
+    : null;
 }
 
 export function shouldAlertForActivity(input: {
+  readonly environmentId: string;
   readonly phase: RelayAgentActivityAggregateRow["phase"];
   readonly updatedAt: string;
   readonly preferences: RelayAgentAwarenessPreferences | null;
   readonly nowMs: number;
 }): boolean {
   return (
-    input.preferences?.notificationsEnabled === true &&
+    relayNotificationsEnabled(input.preferences) &&
+    usesRelayAlerts(input.preferences, input.environmentId) &&
     alertAllowedForPhase(input.preferences, input.phase) &&
     ((input.phase !== "completed" && input.phase !== "failed") ||
       isFreshTerminalNotification(input.updatedAt, input.nowMs))

@@ -24,6 +24,8 @@ const SETTINGS_SEARCH_TERMS = {
     "mcp servers",
   ],
   SettingsNotifications: [
+    msg("Direct iOS alerts"),
+    msg("Show thread titles"),
     msg("push", { $context: "settings search keyword" }),
     msg("alerts", { $context: "settings search keyword" }),
     msg("live activity", { $context: "settings search keyword" }),

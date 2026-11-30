@@ -40,6 +40,13 @@ export const RelayAgentAwarenessPreferences = Schema.Struct({
   notifyOnInput: Schema.Boolean,
   notifyOnCompletion: Schema.Boolean,
   notifyOnFailure: Schema.Boolean,
+  // Older relays honor notificationsEnabled=false and leave Live Activities enabled.
+  iosAlertRouting: Schema.optionalKey(
+    Schema.Struct({
+      excludedEnvironments: Schema.Array(EnvironmentId),
+      notificationsEnabled: Schema.Boolean,
+    }),
+  ),
 });
 export type RelayAgentAwarenessPreferences = typeof RelayAgentAwarenessPreferences.Type;
 

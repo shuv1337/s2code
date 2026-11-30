@@ -52,6 +52,8 @@ import {
   alertForTerminalAggregate,
   rowPhasesChanged,
   shouldAlertForActivity,
+  relayNotificationsEnabled,
+  usesRelayAlerts,
 } from "./agentActivityAlerts.ts";
 const MIN_LIVE_ACTIVITY_UPDATE_INTERVAL_MS = 15_000;
 const FRESHLY_ARMED_GRACE_MS = 2 * 60 * 1_000;
@@ -692,7 +694,7 @@ const make = Effect.gen(function* () {
       const preferences = parsePreferences(currentTarget.preferences_json);
       const previousAggregate = parseAggregate(currentTarget.last_aggregate_json);
       alert =
-        !preferences?.notificationsEnabled || !aggregate
+        !relayNotificationsEnabled(preferences) || !aggregate
           ? null
           : (alertForAttentionTransition({
               previousAggregate,
@@ -880,7 +882,8 @@ const make = Effect.gen(function* () {
             preferences,
             nowMs: now.epochMilliseconds,
           })
-        : preferences?.notificationsEnabled === true;
+        : relayNotificationsEnabled(preferences) &&
+          usesRelayAlerts(preferences, notification.environmentId);
     if (!alertAllowed) {
       yield* attempts.completeSourceJob({
         sourceJobId: input.sourceJobId,

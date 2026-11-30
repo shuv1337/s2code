@@ -380,6 +380,39 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     });
   });
 
+  it("excludes both direct and pending removal environments while keeping independent Live Activities", () => {
+    const request = makeRelayDeviceRegistrationRequest({
+      deviceId: "device-1",
+      label: "iPhone",
+      iosMajorVersion: 18,
+      pushToken: "apns-token",
+      notificationsEnabled: true,
+      preferences: {
+        iosPushByEnvironment: {
+          "direct-host": {
+            state: "enabled",
+            preview: "generic",
+            triggers: {
+              approval: true,
+              input: true,
+              completion: true,
+              failure: true,
+            },
+          },
+          "offline-host": { state: "pending-unregister" },
+        },
+      },
+    });
+    expect(request.preferences).toMatchObject({
+      liveActivitiesEnabled: true,
+      notificationsEnabled: false,
+      iosAlertRouting: {
+        excludedEnvironments: ["direct-host", "offline-host"],
+        notificationsEnabled: true,
+      },
+    });
+  });
+
   it.effect("registers one push-token listener per Live Activity across wrappers", () => {
     const addPushTokenListener = vi.fn();
     // getInstances() returns a new wrapper for the same native activity each call.

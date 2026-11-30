@@ -26,12 +26,15 @@ import {
 import { removeCloudEnvironments } from "./cloud-drafts";
 import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
 import { resolveRelayClerkTokenOptions } from "./publicConfig";
+import { refreshDirectIosPush } from "../agent-awareness/directIosPush";
+import { reconcileIosAgentNotifications } from "../agent-awareness/notificationBadge";
 
 type ClerkInstance = ReturnType<typeof getClerkInstance>;
 
 export function deactivateCloudRelayAccount(): void {
   setAgentAwarenessRelayTokenProvider(null);
   setManagedRelaySession(appAtomRegistry, null);
+  reconcileIosAgentNotifications({ transport: "relay" });
 }
 
 export function activateCloudRelayAccount(
@@ -43,6 +46,7 @@ export function activateCloudRelayAccount(
     accountId,
     readClerkToken: tokenProvider,
   });
+  refreshDirectIosPush();
 }
 
 function clerkTokenReader(clerk: ClerkInstance): () => Promise<string | null> {

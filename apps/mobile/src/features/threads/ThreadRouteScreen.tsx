@@ -9,6 +9,7 @@ import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setu
 import { AppBar } from "../../components/ui/AppBar";
 import {
   StackActions,
+  useIsFocused,
   useNavigation,
   useRoute,
   type StaticScreenProps,
@@ -34,6 +35,7 @@ import {
   MessageId,
   ThreadId,
   type ProjectScript,
+  type RunId,
 } from "@t3tools/contracts";
 import {
   projectScriptCwd,
@@ -134,6 +136,8 @@ import { useStartSideChat } from "./useStartSideChat";
 import { useThreadStatusAnnouncements } from "./useThreadStatusAnnouncements";
 import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspector-navigation";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { showAgentNotificationThread } from "../agent-awareness/notificationNavigation";
+import { requestThreadMessageJump } from "./threadMessageJump";
 
 function firstRouteParam(value: string | string[] | undefined): string | null {
   const first = Array.isArray(value) ? value[0] : value;
@@ -177,6 +181,10 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
   readonly draft?: NewTaskDraftRouteParams;
   readonly inspector?: ThreadInspectorTarget;
   readonly prompt?: string | string[];
+  readonly notification?: {
+    readonly notificationId: string | undefined;
+    readonly runId: RunId | undefined;
+  };
 }>;
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
@@ -303,7 +311,14 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     return withInspectorHeader(<OpeningThreadLoadingScreen />);
   }
 
-  if (selectedThread !== null && selectedThreadKey === routeThreadKey) {
+  if (
+    selectedThread !== null &&
+    selectedThreadKey === routeThreadKey &&
+    !(
+      params.notification &&
+      (routeEnvironmentRuntime === null || selectedThreadDetailState.status === "deleted")
+    )
+  ) {
     // ThreadRouteContent draws its own inspector header so it can show the sync status.
     return (
       <InspectorHeaderShownContext value={props.inspectorPresentation !== undefined}>
@@ -339,6 +354,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     threadRouteOpensDraft({
       connectionState: routeConnectionState,
       detailStatus: selectedThreadDetailState.status,
+      fromNotification: Boolean(params.notification),
     })
   ) {
     return <UnavailableThreadDraftRedirect environmentId={environmentId} />;
@@ -392,6 +408,21 @@ function ThreadRouteContent(
   );
   const selectedThreadDetailState = props.selectedThreadDetailState;
   const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
+  const notification = props.route.params?.notification;
+  const focused = useIsFocused();
+  const visibleEnvironmentId = selectedThread?.environmentId;
+  const visibleThreadId = selectedThread?.id;
+  const threadContentVisible =
+    focused && selectedThreadDetail !== null && selectedThreadDetailState.status !== "deleted";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the visible conversation to the native notification handler
+  useEffect(() => {
+    if (threadContentVisible && visibleEnvironmentId && visibleThreadId) {
+      return showAgentNotificationThread({
+        environmentId: visibleEnvironmentId,
+        threadId: visibleThreadId,
+      });
+    }
+  }, [threadContentVisible, visibleEnvironmentId, visibleThreadId]);
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const startSideChat = useStartSideChat();
   const composer = useThreadComposerState({ startSideChat });
@@ -463,6 +494,43 @@ function ThreadRouteContent(
       },
     };
   })();
+  const runMessageId =
+    notification?.runId === undefined
+      ? undefined
+      : selectedThreadDetail?.runs.find((run) => run.id === notification.runId)?.userMessageId;
+  const completedNotificationJump = useRef<typeof notification>(undefined);
+  const loadHistoryForNotification = useEffectEvent(() => historyControls?.onLoadEarlier());
+  const history = selectedThreadDetailState.history;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves the notified run's message as soon as the conversation and any older history arrive
+  useEffect(() => {
+    if (
+      !threadContentVisible ||
+      !visibleEnvironmentId ||
+      !visibleThreadId ||
+      !notification?.runId ||
+      completedNotificationJump.current === notification
+    )
+      return;
+    if (runMessageId) {
+      completedNotificationJump.current = notification;
+      requestThreadMessageJump(
+        scopedThreadKey(visibleEnvironmentId, visibleThreadId),
+        runMessageId,
+      );
+    } else if (history.hasMoreHistory && !history.loading && history.error === null) {
+      loadHistoryForNotification();
+    }
+  }, [
+    threadContentVisible,
+    visibleEnvironmentId,
+    visibleThreadId,
+    notification,
+    runMessageId,
+    completedNotificationJump,
+    history.hasMoreHistory,
+    history.loading,
+    history.error,
+  ]);
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const openPullRequest = useOpenPullRequest();

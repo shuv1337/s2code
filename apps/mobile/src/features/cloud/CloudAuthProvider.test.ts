@@ -8,6 +8,7 @@ import {
   deactivateCloudRelayAccount,
 } from "./cloudAccountService";
 import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRegistration";
+import { reconcileIosAgentNotifications } from "../agent-awareness/notificationBadge";
 import { requestConnectOnboarding } from "./connectOnboarding";
 import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
 
@@ -55,6 +56,10 @@ vi.mock("../agent-awareness/remoteRegistration", () => ({
   setAgentAwarenessRelayTokenProvider: vi.fn(),
   unregisterAgentAwarenessDeviceForCurrentUser: vi.fn(),
 }));
+vi.mock("../agent-awareness/directIosPush", () => ({ refreshDirectIosPush: vi.fn() }));
+vi.mock("../agent-awareness/notificationBadge", () => ({
+  reconcileIosAgentNotifications: vi.fn(),
+}));
 
 type ClerkListener = (resources: { readonly user: { readonly id: string } | null }) => void;
 
@@ -89,6 +94,7 @@ describe("CloudAuthProvider relay account isolation", () => {
 
     expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
     expect(vi.mocked(setAgentAwarenessRelayTokenProvider)).toHaveBeenLastCalledWith(null);
+    expect(reconcileIosAgentNotifications).toHaveBeenLastCalledWith({ transport: "relay" });
     await cleanup;
   });
 });

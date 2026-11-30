@@ -46,7 +46,7 @@ import {
   getAgentLiveActivities,
   startAgentLiveActivity,
 } from "./agentLiveActivity";
-import { resolveCloudPublicConfig } from "../cloud/publicConfig";
+import { hasCloudPublicConfig, resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { supportsAgentAwarenessPush, supportsIosLiveActivityPush } from "./capabilities";
 import { resolveIosPushIdentity } from "./iosPushIdentity";
 import { makeRelayDeviceRegistrationRequest } from "./registrationPayload";
@@ -107,6 +107,7 @@ let androidDeviceReplayedAt: number | null = null;
 let lastNativePushToken: string | null = null;
 let registeredWithPushToken = false;
 let nativePushTokenRotations = 0;
+const deviceRegistrationLock = Semaphore.makeUnsafe(1);
 let pushTokenSubscription: { remove: () => void } | null = null;
 let appStateSubscription: { remove: () => void } | null = null;
 
@@ -387,6 +388,7 @@ function registrationSignature(body: RelayDeviceRegistrationRequest): string {
     body.preferences.notifyOnInput,
     body.preferences.notifyOnCompletion,
     body.preferences.notifyOnFailure,
+    JSON.stringify(body.preferences.iosAlertRouting ?? null),
   ].join("|");
 }
 
@@ -408,6 +410,12 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
   }
   if (!token) {
     setRegistrationStatus("unknown");
+    if (body.preferences.iosAlertRouting) {
+      return yield* new AgentAwarenessOperationError({
+        operation: "read-device-registration-relay-token",
+        cause: "Relay session is not ready to update its iOS alert routing.",
+      });
+    }
     return;
   }
 
@@ -697,7 +705,7 @@ function enqueueDeviceRegistration(input: DeviceRegistrationInput, context: stri
   startPendingDeviceRegistration();
 }
 
-const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* (
+const registerDeviceEffect = Effect.fn("remoteRegistration.registerDeviceEffect")(function* (
   input: RegisterDeviceInput = {},
   expectedGeneration = deviceRegistrationGeneration,
 ): Effect.fn.Return<void, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> {
@@ -775,6 +783,19 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
     expectedGeneration,
   );
 });
+
+function registerDevice(input?: RegisterDeviceInput, expectedGeneration?: number) {
+  const operation = registerDeviceEffect(input, expectedGeneration);
+  return Platform.OS === "ios" ? deviceRegistrationLock.withPermit(operation) : operation;
+}
+
+// Direct APNs must wait for the existing relay alert registration to stop
+// delivering for this host. ActivityKit tokens are registered separately.
+export async function syncRelayIosAlertRouting(): Promise<void> {
+  if (relayTokenProvider && hasCloudPublicConfig()) {
+    await runtime.runPromise(registerDevice());
+  }
+}
 
 function ensurePushTokenListener(): void {
   if (pushTokenSubscription || !canRegisterPushNotifications()) {

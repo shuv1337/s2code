@@ -1,4 +1,5 @@
 import type { RelayDeviceRegistrationRequest } from "@t3tools/contracts/relay";
+import { EnvironmentId } from "@t3tools/contracts";
 
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { supportsAgentAwarenessPush, supportsIosLiveActivityPush } from "./capabilities";
@@ -30,6 +31,13 @@ export function makeRelayDeviceRegistrationRequest(
     (input.platform === "android"
       ? input.notificationPermissionGranted && Boolean(input.pushToken)
       : supportsIosLiveActivityPush());
+  const excludedEnvironments =
+    input.platform === "android"
+      ? []
+      : Object.keys(input.preferences.iosPushByEnvironment ?? {})
+          .sort()
+          .map((id) => EnvironmentId.make(id));
+  const notificationsEnabled = pushAvailable && input.notificationsEnabled;
   return {
     deviceId: input.deviceId,
     label: input.label,
@@ -44,7 +52,10 @@ export function makeRelayDeviceRegistrationRequest(
     ...(input.pushToStartToken ? { pushToStartToken: input.pushToStartToken } : {}),
     preferences: {
       liveActivitiesEnabled,
-      notificationsEnabled: pushAvailable && input.notificationsEnabled,
+      notificationsEnabled: excludedEnvironments.length === 0 && notificationsEnabled,
+      ...(excludedEnvironments.length > 0
+        ? { iosAlertRouting: { excludedEnvironments, notificationsEnabled } }
+        : {}),
       notifyOnApproval: true,
       notifyOnInput: true,
       notifyOnCompletion: true,

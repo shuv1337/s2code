@@ -242,7 +242,10 @@ const make = Effect.gen(function* () {
         appVersion: row.appVersion,
         notifications: {
           // Clients keep the preference on while the device has no token; nothing is delivered then.
-          enabled: row.preferences.notificationsEnabled && row.pushToken !== null,
+          enabled:
+            (row.preferences.iosAlertRouting?.notificationsEnabled ??
+              row.preferences.notificationsEnabled) &&
+            row.pushToken !== null,
           notifyOnApproval: row.preferences.notifyOnApproval,
           notifyOnInput: row.preferences.notifyOnInput,
           notifyOnCompletion: row.preferences.notifyOnCompletion,

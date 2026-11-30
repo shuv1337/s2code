@@ -102,4 +102,25 @@ describe("shared agent activity policy", () => {
     ).toBe(false);
     expect(shouldAlertForActivity({ ...input, nowMs: 180_000 })).toBe(false);
   });
+
+  it("excludes direct environments from both relay banners and Live Activity alerts", () => {
+    const other = { ...state, environmentId: EnvironmentId.make("other") };
+    const routed = {
+      ...preferences,
+      notificationsEnabled: false,
+      iosAlertRouting: { excludedEnvironments: [state.environmentId], notificationsEnabled: true },
+    };
+    const phase = "waiting_for_input" as const;
+    const previousAggregate = aggregate([state, other]);
+    const nextAggregate = aggregate([
+      { ...state, phase },
+      { ...other, phase },
+    ]);
+    expect(
+      attentionTransitionRows({ previousAggregate, nextAggregate, preferences: routed }),
+    ).toMatchObject([{ environmentId: other.environmentId }]);
+    expect(shouldAlertForActivity({ ...state, phase, preferences: routed, nowMs: 0 })).toBe(false);
+    expect(shouldAlertForActivity({ ...other, phase, preferences: routed, nowMs: 0 })).toBe(true);
+    expect(nextAggregate.activities).toHaveLength(2);
+  });
 });

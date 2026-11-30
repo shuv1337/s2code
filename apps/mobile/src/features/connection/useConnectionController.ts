@@ -9,7 +9,7 @@ import type {
   RelayEnvironmentStatusResponse,
 } from "@t3tools/contracts/relay";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { useMessages } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import * as Option from "effect/Option";
 import { useMemo } from "react";
 
@@ -22,6 +22,8 @@ import { useWorkspaceEnvironments } from "../../state/workspace";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { relayManagedEnvironmentIds } from "./environmentSections";
+import { stopDirectIosPushForDisconnect } from "../agent-awareness/directIosPush";
+import * as Dialog from "../../components/ui/Dialog";
 
 export interface RelayEnvironmentView {
   readonly environment: RelayClientEnvironmentRecord;
@@ -33,6 +35,7 @@ export interface RelayEnvironmentView {
 
 export function useConnectionController() {
   const messages = useMessages();
+  const gt = useGT();
   const connectedEnvironments = useWorkspaceEnvironments();
   const discovery = useAtomValue(relayEnvironmentDiscovery.stateValueAtom);
   const connectPairingUrlMutation = useAtomCommand(connectPairingUrlAtom, {
@@ -84,10 +87,23 @@ export function useConnectionController() {
         }),
       }),
     );
-  const removeEnvironment = (environmentId: EnvironmentId) =>
-    removeEnvironmentMutation(environmentId);
-  const setEnvironmentEnabled = (environmentId: EnvironmentId, enabled: boolean) =>
-    setEnvironmentEnabledMutation({ environmentId, enabled });
+  const stopAlerts = async (environmentId: EnvironmentId) => {
+    try {
+      await stopDirectIosPushForDisconnect([environmentId]);
+      return true;
+    } catch {
+      Dialog.alert(gt("Notifications unavailable"), gt("Could not save notification settings."));
+      return false;
+    }
+  };
+  const removeEnvironment = async (environmentId: EnvironmentId) => {
+    if (await stopAlerts(environmentId)) return removeEnvironmentMutation(environmentId);
+  };
+  const setEnvironmentEnabled = async (environmentId: EnvironmentId, enabled: boolean) => {
+    if (enabled || (await stopAlerts(environmentId))) {
+      return setEnvironmentEnabledMutation({ environmentId, enabled });
+    }
+  };
   const updateEnvironment = (
     environmentId: EnvironmentId,
     updates: { readonly label: string; readonly displayUrl: string },

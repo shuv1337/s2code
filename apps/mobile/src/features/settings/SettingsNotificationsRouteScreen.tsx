@@ -70,6 +70,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { resolveAgentAwarenessPlatformPresentation } from "./SettingsRouteScreen.logic";
+import { DirectIosPushSettings } from "./DirectIosPushSettings";
 
 const updateLiveActivityPreference = createEnvironmentCommand(connectionAtomRuntime, {
   label: "updateLiveActivityPreference",
@@ -197,10 +198,15 @@ export function SettingsNotificationsRouteScreen() {
       <SettingsScreen title={gt("Notifications")}>
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
-          contentContainerClassName="px-5 pt-4"
+          contentContainerClassName="gap-6 px-5 pt-4 pb-8"
         >
+          {Platform.OS === "ios" ? <DirectIosPushSettings /> : null}
           <Text className="text-base text-foreground-muted">
-            {gt("Notifications require {product} in this app build.", { product: "S2 Connect" })}
+            {Platform.OS === "ios"
+              ? gt("Relay alerts and Live Activity updates require {product}.", {
+                  product: "S2 Connect",
+                })
+              : gt("Notifications require {product} in this app build.", { product: "S2 Connect" })}
           </Text>
         </ScrollView>
       </SettingsScreen>
@@ -572,10 +578,11 @@ function ConfiguredSettingsNotificationsRouteScreen() {
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
       >
+        {Platform.OS === "ios" ? <DirectIosPushSettings /> : null}
         <SettingsSection title={gt("Agent activity")}>
           <SettingsSwitchRow
             icon="bell.badge"
-            label={gt("Device Notifications")}
+            label={Platform.OS === "ios" ? gt("Relay alerts") : gt("Device Notifications")}
             disabled={
               !agentAwarenessPlatform.supported ||
               !agentAwarenessPushAvailable ||

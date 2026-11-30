@@ -8,6 +8,7 @@ import { msg } from "gt-react-native";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
 import { archiveCloudComposerDrafts } from "../../state/use-composer-drafts";
+import { stopDirectIosPushForDisconnect } from "../agent-awareness/directIosPush";
 
 export class CloudDraftArchiveError extends Schema.TaggedError<CloudDraftArchiveError>()(
   "CloudDraftArchiveError",
@@ -44,6 +45,15 @@ export const removeCloudEnvironments = createRuntimeCommand(connectionAtomRuntim
           environmentIds,
           [...entries.values()].map((entry) => entry.target.environmentId),
         ),
+      catch: (cause) =>
+        new CloudDraftArchiveError({
+          environmentCount: environmentIds.size,
+          hasAccountId: accountId !== null,
+          cause,
+        }),
+    });
+    yield* Effect.tryPromise({
+      try: () => stopDirectIosPushForDisconnect(environmentIds),
       catch: (cause) =>
         new CloudDraftArchiveError({
           environmentCount: environmentIds.size,

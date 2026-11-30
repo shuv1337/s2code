@@ -19,6 +19,7 @@ import {
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
 import { ToolCallVisibility } from "@t3tools/contracts/settings";
+import { IosPushTriggers } from "@t3tools/contracts/iosPush";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
@@ -134,6 +135,17 @@ const ThreadProject = Schema.Struct({
 });
 const isThreadProject = Schema.is(ThreadProject);
 
+const IosPushPreference = Schema.Union([
+  Schema.Struct({
+    state: Schema.Literal("enabled"),
+    triggers: IosPushTriggers,
+    preview: Schema.Literals(["generic", "title"]),
+  }),
+  Schema.Struct({ state: Schema.Literal("pending-unregister") }),
+]);
+export type IosPushPreference = typeof IosPushPreference.Type;
+const isIosPushPreferences = Schema.is(Schema.Record(EnvironmentId, IosPushPreference));
+
 export interface Preferences {
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
@@ -144,6 +156,7 @@ export interface Preferences {
   readonly pullRequestActivityVisibility?: PullRequestActivityVisibility;
   readonly pullRequestMergeMethod?: PullRequestMergeMethod;
   readonly liveActivitiesEnabled?: boolean;
+  readonly iosPushByEnvironment?: Readonly<Record<string, IosPushPreference>>;
   readonly themeId?: MobileThemeId;
   readonly lightThemeId?: MobileThemeId;
   readonly darkThemeId?: MobileThemeId;
@@ -245,6 +258,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     pullRequestActivityVisibility?: PullRequestActivityVisibility;
     pullRequestMergeMethod?: PullRequestMergeMethod;
     liveActivitiesEnabled?: boolean;
+    iosPushByEnvironment?: Preferences["iosPushByEnvironment"];
     themeId?: MobileThemeId;
     lightThemeId?: MobileThemeId;
     darkThemeId?: MobileThemeId;
@@ -316,6 +330,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
 
   if (typeof parsed.liveActivitiesEnabled === "boolean") {
     preferences.liveActivitiesEnabled = parsed.liveActivitiesEnabled;
+  }
+  if (isIosPushPreferences(parsed.iosPushByEnvironment)) {
+    preferences.iosPushByEnvironment = parsed.iosPushByEnvironment;
   }
   if (
     typeof parsed.themeId === "string" &&
