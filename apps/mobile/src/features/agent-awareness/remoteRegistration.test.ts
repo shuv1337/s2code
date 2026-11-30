@@ -90,13 +90,23 @@ const registrationRecordStore = vi.hoisted(() => ({
   } | null,
 }));
 
+const iosPushIdentity = vi.hoisted(() => ({
+  readProfileEnvironment: vi.fn<() => Promise<"development" | "production" | null>>(),
+}));
+
 vi.mock("expo-constants", () => ({
   default: {
     expoConfig: {
       version: "1.0.0",
+      ios: { bundleIdentifier: "dev.example.ota" },
       extra: {},
     },
   },
+}));
+
+vi.mock("expo-application", () => ({
+  applicationId: "dev.shuv.shuv2code.nightly",
+  getIosPushNotificationServiceEnvironmentAsync: iosPushIdentity.readProfileEnvironment,
 }));
 
 vi.mock("expo-widgets", () => ({
@@ -155,7 +165,7 @@ vi.mock("expo-crypto", () => ({
 vi.mock("expo", async () => {
   const { createNodeDpopKeysModule } = await import("../cloud/dpop.testing");
   const dpopKeys = createNodeDpopKeysModule();
-  return { requireNativeModule: () => dpopKeys };
+  return { requireNativeModule: () => dpopKeys, requireOptionalNativeModule: () => null };
 });
 
 vi.mock("expo-secure-store", () => ({
@@ -313,6 +323,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       type: "ios",
       data: "apns-token",
     });
+    iosPushIdentity.readProfileEnvironment.mockReset().mockResolvedValue("production");
     vi.mocked(Notifications.getPermissionsAsync).mockReset();
     vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue({
       granted: true,
@@ -619,6 +630,8 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     Constants.expoConfig!.extra = {
+      appVariant: "development",
+      widgetPushEnabled: false,
       relay: {
         url: "https://relay.example.test/",
       },
@@ -639,6 +652,14 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       const url = requestUrl(request);
       const method = request instanceof Request ? request.method : init?.method;
       const headers = request instanceof Request ? request.headers : new Headers(init?.headers);
+      const body = yield* Effect.promise(() => new Request(request as Request, init).json());
+      expect(body).toMatchObject({
+        bundleId: "dev.shuv.shuv2code.nightly",
+        apsEnvironment: "production",
+        pushToken: "apns-token",
+        preferences: { notificationsEnabled: true, liveActivitiesEnabled: false },
+      });
+      expect(widgetMocks.getInstances).not.toHaveBeenCalled();
       const dpop = headers.get("dpop");
       expect(url).toBe("https://relay.example.test/v1/mobile/devices");
       expect(method).toBe("POST");
@@ -657,6 +678,27 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         }),
       ).toMatchObject({ ok: true });
       expect(getAgentAwarenessRegistrationStatus()).toBe("registered");
+    }).pipe(Effect.provide(layerRelayTest));
+  });
+
+  it.effect("refuses iOS registration when the signed push identity is unresolved", () => {
+    const fetchMock = vi.fn((_request: Request) => Promise.resolve(Response.json({ ok: true })));
+    vi.stubGlobal("fetch", fetchMock);
+    Constants.expoConfig!.extra = {
+      appVariant: "preview",
+      relay: { url: "https://relay.example.test/" },
+    };
+    iosPushIdentity.readProfileEnvironment.mockResolvedValue(null);
+    setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token-user-a"));
+
+    return Effect.gen(function* () {
+      yield* runBackgroundOperations();
+      expect(getAgentAwarenessRegistrationStatus()).toBe("failed");
+      expect(
+        fetchMock.mock.calls.some(([request]) => request.url.endsWith("/v1/mobile/devices")),
+      ).toBe(false);
+      expect(Notifications.getPermissionsAsync).not.toHaveBeenCalled();
+      expect(saveAgentAwarenessRegistrationRecord).not.toHaveBeenCalled();
     }).pipe(Effect.provide(layerRelayTest));
   });
 

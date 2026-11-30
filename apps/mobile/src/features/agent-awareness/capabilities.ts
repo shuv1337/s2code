@@ -10,3 +10,11 @@ export function supportsAgentAwarenessPush() {
     ? supportsAndroidAgentNotifications()
     : Platform.OS === "ios" && Constants.expoConfig?.extra?.iosPersonalTeamBuild !== true;
 }
+
+export function supportsIosLiveActivityPush() {
+  return (
+    Platform.OS === "ios" &&
+    supportsAgentAwarenessPush() &&
+    Constants.expoConfig?.extra?.widgetPushEnabled !== false
+  );
+}

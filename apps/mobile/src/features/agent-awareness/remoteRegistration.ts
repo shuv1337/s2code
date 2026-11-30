@@ -47,12 +47,14 @@ import {
   startAgentLiveActivity,
 } from "./agentLiveActivity";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
-import { supportsAgentAwarenessPush } from "./capabilities";
-import { makeRelayDeviceRegistrationRequest, resolveApsEnvironment } from "./registrationPayload";
+import { supportsAgentAwarenessPush, supportsIosLiveActivityPush } from "./capabilities";
+import { resolveIosPushIdentity } from "./iosPushIdentity";
+import { makeRelayDeviceRegistrationRequest } from "./registrationPayload";
 
 const REMOTE_ACTIVITY_REGISTRATION_RETRY_MS = 15_000;
 
 const AgentAwarenessOperation = Schema.Literals([
+  "resolve-ios-push-identity",
   "read-notification-permissions",
   "read-native-push-token",
   "read-device-registration-relay-token",
@@ -179,15 +181,14 @@ function readRelayConfig(): { readonly url: string } | null {
   return { url: relayUrl };
 }
 
-function canRegisterRemoteLiveActivities(): boolean {
-  return Platform.OS === "ios" && Constants.expoConfig?.extra?.pushEnabled !== false;
+function canSyncAgentActivityWidget(): boolean {
+  return Platform.OS === "ios" && supportsAgentAwarenessPush();
 }
 
 function canRegisterPushNotifications(): boolean {
-  return (
-    Constants.expoConfig?.extra?.pushEnabled !== false &&
-    (Platform.OS === "ios" || Platform.OS === "android")
-  );
+  return Platform.OS === "ios"
+    ? supportsAgentAwarenessPush()
+    : Platform.OS === "android" && Constants.expoConfig?.extra?.pushEnabled !== false;
 }
 
 function shouldRegisterAgentAwarenessDeviceForProvider(
@@ -503,7 +504,7 @@ export function armAgentAwarenessLiveActivityForLocalWork(input: {
   readonly threadTitle: string;
   readonly projectTitle: string;
 }): void {
-  if (!canRegisterRemoteLiveActivities() || !relayTokenProvider) {
+  if (!supportsIosLiveActivityPush() || !relayTokenProvider) {
     return;
   }
   if (!environmentPublishesAgentActivity(input.environmentId)) {
@@ -704,6 +705,17 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
     return;
   }
 
+  const isIos = Platform.OS === "ios";
+  const pushIdentity = isIos ? yield* Effect.promise(resolveIosPushIdentity) : undefined;
+  if (isIos && !pushIdentity) {
+    if (expectedGeneration !== deviceRegistrationGeneration) return;
+    setRegistrationStatus("failed", false);
+    return yield* new AgentAwarenessOperationError({
+      operation: "resolve-ios-push-identity",
+      cause: "The signed iOS app has no consistent APNs identity.",
+    });
+  }
+
   const storage = yield* MobileStorage.MobileStorage;
   const preferencesStore = yield* MobilePreferencesStore;
   const [deviceId, storedPreferences] = yield* Effect.all([
@@ -739,10 +751,7 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
     );
   }
   const pushTokenRegistration = yield* nativePushTokenRegistration(input?.observedPushToken);
-  const bundleId =
-    Platform.OS === "android"
-      ? Constants.expoConfig?.android?.package?.trim()
-      : Constants.expoConfig?.ios?.bundleIdentifier?.trim();
+  const androidBundleId = Constants.expoConfig?.android?.package?.trim();
   yield* registerDeviceWithRelay(
     makeRelayDeviceRegistrationRequest({
       deviceId,
@@ -755,13 +764,10 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
             platform: "android" as const,
             androidApiLevel: Number(Platform.Version),
             notificationPermissionGranted: pushTokenRegistration.notificationPermissionGranted,
+            ...(androidBundleId ? { bundleId: androidBundleId } : {}),
           }
-        : { platform: "ios" as const, iosMajorVersion: iosMajorVersion() }),
+        : { platform: "ios" as const, iosMajorVersion: iosMajorVersion(), ...pushIdentity }),
       appVersion: Constants.expoConfig?.version,
-      ...(bundleId ? { bundleId } : {}),
-      ...(Platform.OS === "ios"
-        ? { apsEnvironment: resolveApsEnvironment(Constants.expoConfig?.extra?.appVariant) }
-        : {}),
       ...(pushTokenRegistration.pushToken ? { pushToken: pushTokenRegistration.pushToken } : {}),
       notificationsEnabled: pushTokenRegistration.notificationsEnabled,
       preferences,
@@ -807,7 +813,7 @@ function ensureAppStateListener(): void {
 }
 
 function publishWidget(source: AgentActivityWidgetSource): void {
-  if (!canRegisterRemoteLiveActivities()) {
+  if (!canSyncAgentActivityWidget()) {
     return;
   }
   publishAgentActivityWidget(source).catch((error: unknown) => {
@@ -825,7 +831,7 @@ function dismissEndedLocalLiveActivities(): void {
 }
 
 function endLocalLiveActivities(context: string): void {
-  if (!canRegisterRemoteLiveActivities()) {
+  if (!canSyncAgentActivityWidget()) {
     return;
   }
   dismissEndedLocalLiveActivities();
@@ -936,7 +942,7 @@ export const registerLiveActivityPushToken = Effect.fn(
 )(function* (input: {
   readonly activity: LiveActivity<AgentActivityProps>;
 }): Effect.fn.Return<boolean, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> {
-  if (!canRegisterRemoteLiveActivities()) {
+  if (!supportsIosLiveActivityPush()) {
     return false;
   }
 
@@ -1028,7 +1034,7 @@ function scheduleActiveLiveActivityRegistrationRetry(): void {
 export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
   "remoteRegistration.refreshActiveLiveActivityRemoteRegistration",
 )(function* (): Effect.fn.Return<void, never, AgentAwarenessRegistrationServices> {
-  if (!canRegisterRemoteLiveActivities() || !relayTokenProvider) {
+  if (!canSyncAgentActivityWidget() || !relayTokenProvider) {
     return;
   }
 
@@ -1058,6 +1064,11 @@ export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
     }
     return { snapshot };
   });
+
+  if (!supportsIosLiveActivityPush()) {
+    yield* refreshWidget;
+    return;
+  }
 
   dismissEndedLocalLiveActivities();
   let activities = yield* Effect.try({

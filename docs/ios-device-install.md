@@ -177,3 +177,85 @@ After the upload exits 0, set `SQIM_URL` to the printed HTTPS install link
 
 Signing needs a macOS desktop (Aqua) session: over plain SSH, codesign fails with
 `errSecInternalComponent` or "User interaction is not allowed".
+
+## Build a push-enabled Nightly IPA for Sqim
+
+Keep `APP_VARIANT=preview`, bundle ID `dev.shuv.shuv2code.nightly`, and the
+`Release` Xcode configuration for either signing method. The Nightly main-app
+App ID and provisioning profile must have Push Notifications enabled. Use
+matching signing profiles for the widget, share, and watch targets. Those
+targets do not need push for ordinary alerts; leave `MOBILE_WIDGET_PUSH_ENABLED`
+unset or set it to `0` so remotely updated Live Activities are off.
+
+| Signing for the Sqim IPA    | `MOBILE_IOS_APS_ENVIRONMENT` | Signed `aps-environment` | APNs gateway |
+| --------------------------- | ---------------------------- | ------------------------ | ------------ |
+| Apple Development           | `development`                | `development`            | Sandbox      |
+| Ad Hoc (Apple Distribution) | `production`                 | `production`             | Production   |
+
+From the fresh checkout in `apps/mobile`, select the signing method **before**
+running a clean prebuild. Keep the same exports through the Xcode build:
+
+```bash
+export APP_VARIANT=preview APPLE_TEAM_ID=7H54B326YZ
+export MOBILE_RELEASE_PLATFORM=ios MOBILE_PUSH_ENABLED=1 MOBILE_WIDGET_PUSH_ENABLED=0
+export MOBILE_IOS_APS_ENVIRONMENT=development  # Use production for an Ad Hoc IPA.
+CI=1 EXPO_NO_GIT_STATUS=1 vp exec expo prebuild --clean --platform ios
+```
+
+For a **Development-signed IPA**, use the `xcodebuild … build` command above
+with the installed Apple Development identity and the push-enabled Development
+profile. Use the resulting `Release-iphoneos/S2CodeNightly.app` as `APP`.
+
+For an **Ad Hoc-signed IPA**, set `MOBILE_IOS_APS_ENVIRONMENT=production` and
+prebuild again. Archive and export with a `release-testing` export options plist
+for team `7H54B326YZ`. For manual export signing, set `signingStyle` to `manual`
+and map each of `dev.shuv.shuv2code.nightly`, `.widgets`, `.sharing`, and
+`.watchkitapp` (with the full bundle ID as each key) to its installed Ad Hoc
+profile in `provisioningProfiles`. If Xcode selects a Development profile for
+the archive and rejects the production entitlement, select Apple Distribution
+and the installed Ad Hoc profiles per target in Xcode's Signing & Capabilities
+before archiving. The recipient device must be listed on the device profiles.
+
+```bash
+xcodebuild \
+  -workspace ios/S2CodeNightly.xcworkspace \
+  -scheme S2CodeNightly \
+  -configuration Release \
+  -destination 'generic/platform=iOS' \
+  -derivedDataPath "$DERIVED" \
+  -archivePath "$DERIVED/S2CodeNightly.xcarchive" \
+  DEVELOPMENT_TEAM="$APPLE_TEAM_ID" archive
+
+xcodebuild -exportArchive \
+  -archivePath "$DERIVED/S2CodeNightly.xcarchive" \
+  -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
+  -exportPath "$DERIVED/adhoc"
+EXPORTED_IPA=$(find "$DERIVED/adhoc" -maxdepth 1 -name '*.ipa' -print -quit)
+unzip -q "$EXPORTED_IPA" -d "$DERIVED/adhoc-unpacked"
+APP="$DERIVED/adhoc-unpacked/Payload/S2CodeNightly.app"
+```
+
+For either method, verify the **final** signed `.app` before packaging it. This
+replaces the push-off entitlement comparison in the device install steps:
+
+```bash
+codesign --verify --deep --strict "$APP"
+test -s "$APP/embedded.mobileprovision"
+test -s "$APP/main.jsbundle"
+test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" \
+  = dev.shuv.shuv2code.nightly
+test "$(/usr/libexec/PlistBuddy -c 'Print S2CodeApsEnvironment' "$APP/Info.plist")" \
+  = "$MOBILE_IOS_APS_ENVIRONMENT"
+SIGNED_APS_ENVIRONMENT=$(codesign -d --entitlements :- "$APP" 2>/dev/null |
+  plutil -extract aps-environment raw -o - -)
+printf 'Signed aps-environment: %s\n' "$SIGNED_APS_ENVIRONMENT"
+test "$SIGNED_APS_ENVIRONMENT" = "$MOBILE_IOS_APS_ENVIRONMENT"
+PROFILE_APS_ENVIRONMENT=$(security cms -D -i "$APP/embedded.mobileprovision" |
+  plutil -extract Entitlements.aps-environment raw -o - -)
+test "$PROFILE_APS_ENVIRONMENT" = "$SIGNED_APS_ENVIRONMENT"
+```
+
+Package `APP` using the [Sqim commands above](#share-an-install-link-with-sqim)
+for both methods, including after Ad Hoc export. The main app's `Info.plist`
+and `embedded.mobileprovision` must be the first two ZIP entries; uploading
+Xcode's exported IPA directly can select the watch bundle in Sqim.
