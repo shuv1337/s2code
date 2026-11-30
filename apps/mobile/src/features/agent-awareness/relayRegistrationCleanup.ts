@@ -21,6 +21,7 @@ const registrationTarget = Schema.Struct({
 const persistedOwner = Schema.Struct({
   ...registrationTarget.fields,
   signatureHash: Schema.optionalKey(Schema.String),
+  repairAt: Schema.optional(Schema.Number),
 });
 const uncertainWrite = Schema.Struct({
   owner: registrationTarget,
@@ -77,6 +78,7 @@ let dirty = false;
 let currentAccount: RelayRegistrationAccount | null | undefined;
 let activeTarget: Owner | null = null;
 let accountGeneration = 0;
+const scheduledRepairs = new WeakMap<RelayRegistrationAccount, number>();
 const outgoingReaders = new Map<string, RelayRegistrationAccount["readClerkToken"]>();
 const registering = new Map<string, number>();
 const deleting = new Map<string, { readonly done: Promise<void>; repeat: boolean }>();
@@ -148,7 +150,14 @@ const commit = (change: (current: State) => State) =>
   localCommit.withPermit(
     Effect.gen(function* () {
       const current = state ?? emptyState;
-      const next = change(current);
+      const now = yield* Clock.currentTimeMillis;
+      let next = change(current);
+      const writes = next.uncertainWrites?.filter(
+        ({ registerAt, deleteAt }) =>
+          !hasPassedGrace(Math.max(registerAt ?? 0, deleteAt ?? 0), now),
+      );
+      if (writes && writes.length !== next.uncertainWrites?.length)
+        next = { ...next, uncertainWrites: writes };
       if (next !== state) {
         dirty = true;
         publish(next);
@@ -183,15 +192,18 @@ function markUncertain(
   current: State,
   owner: Owner,
   field: "registerAt" | "deleteAt",
-  at: number,
+  at: number | undefined,
 ): State {
   const mark = findUncertain(current, owner);
+  const next = { ...mark, owner };
+  if (at === undefined) delete next[field];
+  else next[field] = at;
   const entries = current.uncertainWrites ?? [];
   return {
     ...current,
     uncertainWrites: [
       ...entries.filter((entry) => entry !== mark),
-      { ...mark, owner, [field]: Math.max(at, mark?.[field] ?? at) },
+      ...(next.registerAt !== undefined || next.deleteAt !== undefined ? [next] : []),
     ],
   };
 }
@@ -206,7 +218,7 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
   const key = ownerKey(owner);
   yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
-      let dispatchedAt: number | undefined;
+      const previousDelete = findUncertain(state, owner)?.deleteAt;
       let safeToClear = false;
       const result = yield* Effect.exit(
         restore(
@@ -231,10 +243,10 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
                 relayUrl: owner.relayUrl,
                 canDispatch: () => canClean(owner),
                 onDispatch: (at) => {
-                  dispatchedAt = at;
                   safeToClear =
                     !registering.has(key) &&
                     hasPassedGrace(findUncertain(state, owner)?.registerAt, at);
+                  return commit((current) => markUncertain(current, owner, "deleteAt", at));
                 },
               })
               .pipe(Effect.timeout("10 seconds"));
@@ -244,10 +256,9 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
       const confirmed = Exit.isSuccess(result) && result.value;
       const clear = confirmed && safeToClear;
       yield* commit((current) => {
-        const next =
-          !confirmed && dispatchedAt !== undefined
-            ? markUncertain(current, owner, "deleteAt", dispatchedAt)
-            : current;
+        const next = confirmed
+          ? markUncertain(current, owner, "deleteAt", previousDelete)
+          : current;
         const entry = next.pendingCleanup.find((candidate) =>
           ownsRegistration(candidate.owner, owner),
         );
@@ -365,15 +376,6 @@ const clearReturningTarget = Effect.fn("RelayRegistrationCleanup.clearReturningT
         owner.deviceId === deviceId &&
         (!currentAccount?.relayUrl || owner.relayUrl === currentAccount.relayUrl),
     )?.owner ?? null;
-  yield* commit((current) => {
-    if (accountGeneration !== generation) return current;
-    const pendingCleanup = current.pendingCleanup.filter(
-      (entry) => !activeTarget || !ownsRegistration(entry.owner, activeTarget),
-    );
-    return pendingCleanup.length === current.pendingCleanup.length
-      ? current
-      : { ...current, pendingCleanup };
-  });
 });
 
 const reconcileAccount = Effect.fn("RelayRegistrationCleanup.reconcile")(function* (
@@ -382,6 +384,7 @@ const reconcileAccount = Effect.fn("RelayRegistrationCleanup.reconcile")(functio
 ) {
   yield* prepareAccount(accountId, generation);
   if (accountGeneration !== generation) return;
+  yield* repairIncomingRegistration();
   yield* Effect.all(
     [
       clearReturningTarget(accountId, generation),
@@ -441,7 +444,7 @@ export const registerForRelayAccount = Effect.fn("RelayRegistrationCleanup.regis
   owner: Owner,
   isCurrent: () => boolean,
   request: (
-    onDispatch: (at: number) => void,
+    onDispatch: (at: number) => Effect.Effect<boolean>,
   ) => Effect.Effect<{ readonly ok: boolean } | undefined, E>,
   signature?: { readonly hash: string; readonly force: boolean },
 ) {
@@ -459,17 +462,20 @@ export const registerForRelayAccount = Effect.fn("RelayRegistrationCleanup.regis
   if (uncertainDelete !== undefined) {
     const now = yield* Clock.currentTimeMillis;
     const remaining = uncertainDelete + UNCERTAIN_RELAY_WRITE_GRACE_MS - now;
+    // Wait out a DELETE that may still reach the relay before re-registering its tuple.
     if (remaining > 0) yield* Effect.sleep(remaining);
   }
   let ready = false;
   let unchanged = false;
   let retired: Owner | null = null;
+  const startedAt = yield* Clock.currentTimeMillis;
   yield* commit((current) => {
     if (!isCurrent()) return current;
     ready = true;
     const sameOwner = ownsRegistration(current.owner, owner);
     unchanged = Boolean(
       sameOwner &&
+      (current.owner?.repairAt ?? Infinity) > startedAt &&
       uncertainDelete === undefined &&
       !signature?.force &&
       signature &&
@@ -478,9 +484,14 @@ export const registerForRelayAccount = Effect.fn("RelayRegistrationCleanup.regis
     if (sameOwner) return current;
     retired = current.owner;
     const entries = retired ? retire(current, retired) : current.pendingCleanup;
+    let repairAt = startedAt;
+    for (const { owner: other, registerAt } of current.uncertainWrites ?? []) {
+      if (other.deviceId !== owner.deviceId || other.accountId === owner.accountId) continue;
+      repairAt = Math.max(repairAt, (registerAt ?? -Infinity) + UNCERTAIN_RELAY_WRITE_GRACE_MS);
+    }
     return {
       ...current,
-      owner,
+      owner: repairAt > startedAt ? { ...owner, repairAt } : owner,
       pendingCleanup: entries.filter((entry) => !ownsRegistration(entry.owner, owner)),
     };
   });
@@ -492,24 +503,33 @@ export const registerForRelayAccount = Effect.fn("RelayRegistrationCleanup.regis
   return yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       let dispatchedAt: number | undefined;
+      let previousRegister: number | undefined;
       const result = yield* Effect.exit(
         restore(
           request((at) => {
             if (dispatchedAt === undefined) registering.set(key, (registering.get(key) ?? 0) + 1);
-            dispatchedAt = at;
+            if (dispatchedAt === undefined)
+              previousRegister = findUncertain(state, owner)?.registerAt;
+            dispatchedAt = Math.max(at, (previousRegister ?? -Infinity) + 1);
+            return commit((current) =>
+              markUncertain(current, owner, "registerAt", dispatchedAt),
+            ).pipe(Effect.map(() => !dirty));
           }),
         ),
       );
-      const uncertainAt = Exit.isFailure(result) ? dispatchedAt : undefined;
-      if (uncertainAt !== undefined)
-        yield* commit((current) => markUncertain(current, owner, "registerAt", uncertainAt));
       if (dispatchedAt !== undefined) {
+        if (Exit.isSuccess(result))
+          yield* commit((current) =>
+            dispatchedAt === findUncertain(current, owner)?.registerAt
+              ? markUncertain(current, owner, "registerAt", previousRegister)
+              : current,
+          );
         const count = registering.get(key) ?? 1;
         if (count === 1) registering.delete(key);
         else registering.set(key, count - 1);
       }
-      if (signature && dispatchedAt !== undefined)
-        yield* repairIncomingRegistration(owner, uncertainAt);
+      if (signature && dispatchedAt !== undefined && Exit.isSuccess(result))
+        yield* repairIncomingRegistration(owner);
       if (canClean(owner)) {
         const cleanup = requestCleanup(owner, true);
         if (Exit.isFailure(result)) yield* Effect.forkDetach(Effect.interruptible(cleanup));
@@ -518,13 +538,13 @@ export const registerForRelayAccount = Effect.fn("RelayRegistrationCleanup.regis
       const response = yield* result;
       if (!response?.ok || !isCurrent()) return false;
       if (signature) {
+        const deadline = state?.owner?.repairAt;
+        const repairAt = (deadline ?? 0) > startedAt ? deadline : undefined;
         yield* commit((current) =>
-          isCurrent() &&
-          ownsRegistration(current.owner, owner) &&
-          (current.owner?.signatureHash !== signature.hash || uncertainDelete !== undefined)
+          isCurrent() && ownsRegistration(current.owner, owner)
             ? {
                 ...current,
-                owner: { ...owner, signatureHash: signature.hash },
+                owner: { ...owner, signatureHash: signature.hash, repairAt },
                 ...(current.uncertainWrites && {
                   uncertainWrites: current.uncertainWrites.flatMap((entry) =>
                     !ownsRegistration(entry.owner, owner) ||
@@ -539,27 +559,29 @@ export const registerForRelayAccount = Effect.fn("RelayRegistrationCleanup.regis
               }
             : current,
         );
+        yield* repairIncomingRegistration();
       }
       return isCurrent() ? ("registered" as const) : false;
     }),
   );
 });
 
-const repairIncomingRegistration = Effect.fnUntraced(function* (
-  owner: Owner,
-  uncertainAt: number | undefined,
-) {
+const repairIncomingRegistration = Effect.fnUntraced(function* (owner?: Owner) {
   const incoming = currentAccount;
-  if (!incoming?.repairRegistration || incoming.accountId === owner.accountId) return;
+  if (!incoming?.repairRegistration || incoming.accountId === owner?.accountId) return;
+  const uncertainAt = state?.owner?.repairAt;
   const repair = Effect.sync(() => {
-    if (currentAccount === incoming) incoming.repairRegistration?.();
+    if (currentAccount === incoming && (owner || state?.owner?.repairAt === uncertainAt))
+      incoming.repairRegistration?.();
   });
-  if (uncertainAt === undefined) {
+  if (owner) {
     yield* repair;
     return;
   }
+  if (uncertainAt === undefined || scheduledRepairs.get(incoming) === uncertainAt) return;
+  scheduledRepairs.set(incoming, uncertainAt);
   const now = yield* Clock.currentTimeMillis;
-  const remaining = Math.max(0, uncertainAt + UNCERTAIN_RELAY_WRITE_GRACE_MS - now);
+  const remaining = Math.max(0, uncertainAt - now);
   yield* Effect.forkDetach(
     Effect.sleep(remaining).pipe(Effect.andThen(repair), Effect.interruptible),
   );

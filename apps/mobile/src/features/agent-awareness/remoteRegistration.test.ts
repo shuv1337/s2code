@@ -911,8 +911,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
           accountId: "user-a",
           readClerkToken: async () => null,
         });
-        expect(hasPendingRelayRegistrationCleanup()).toBe(false);
-        expect(JSON.parse(relayRegistrationStore.current!).pendingCleanup).toEqual([]);
+        expect(JSON.parse(relayRegistrationStore.current!).pendingCleanup).toHaveLength(1);
       }).pipe(
         Effect.provide(layerRelayTest),
         Effect.provideService(FetchHttpClient.Fetch, unexpectedFetch),
@@ -1031,6 +1030,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         setAgentAwarenessRelayTokenProvider(jwt);
         const registration = yield* Effect.forkChild(refreshAgentAwarenessRegistration());
         yield* Effect.promise(() => started.promise);
+        const beforeExit = relayRegistrationStore.current;
         if (outcome === "is interrupted") yield* Fiber.interrupt(registration);
         yield* TestClock.adjust("10 seconds");
         if (outcome === "times out") yield* Fiber.join(registration);
@@ -1043,10 +1043,13 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         release.resolve();
         yield* Effect.promise(() => landed.promise);
         expect(registered).toBe(true);
+        if (outcome === "times out") relayRegistrationStore.current = beforeExit;
         resetRelayRegistrationCleanupForTest();
         yield* observeRelayRegistrationAccount(null);
         expect(hasPendingRelayRegistrationCleanup()).toBe(true);
         yield* TestClock.adjust("110 seconds");
+        yield* dismissRelayRegistrationCleanupNotice;
+        expect(JSON.parse(relayRegistrationStore.current!).uncertainWrites ?? []).toEqual([]);
         yield* retryRelayRegistrationCleanup;
         expect(operations.at(-1)).toBe("DELETE");
         expect(registered).toBe(false);
@@ -1068,10 +1071,12 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       const returning = Promise.withResolvers<void>();
       const jwt = () => Promise.resolve(outgoingJwt("account-a"));
       const operations: string[] = [];
+      let deletes = 0;
       const fetchRelay: typeof fetch = async (input, init) => {
         const request = new Request(input, init);
         if (request.url.endsWith("/v1/client/dpop-token")) return exchangeResponse("device-a");
         if (request.method === "DELETE") {
+          if (++deletes > 1) return Response.json({ ok: true });
           started.resolve();
           await release.promise;
           operations.push("DELETE");
@@ -1104,6 +1109,9 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         yield* Effect.promise(() => returning.promise);
         yield* TestClock.adjust("100 seconds");
         expect(operations).toEqual(["POST"]);
+        yield* observeRelayRegistrationAccount(null);
+        expect(deletes).toBe(2);
+        yield* observeRelayRegistrationAccount(account);
         release.resolve();
         yield* Effect.promise(() => landed.promise);
         yield* TestClock.adjust("10 seconds");
@@ -1117,7 +1125,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     },
   );
 
-  it.effect("restores the incoming account's token after the outgoing POST lands last", () => {
+  it.effect.each(["ok", "timeout", "restart"])("repairs push token (%s)", (outcome) => {
     Constants.expoConfig!.extra = { relay: { url: relayUrl }, widgetPushEnabled: false };
     const aStarted = Promise.withResolvers<void>();
     const releaseA = Promise.withResolvers<void>();
@@ -1149,17 +1157,28 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       yield* Effect.promise(() => aStarted.promise);
 
       setAgentAwarenessRelayTokenProvider(null);
-      yield* observeRelayRegistrationAccount({
+      if (outcome !== "ok") {
+        yield* observeRelayRegistrationAccount(null);
+        yield* TestClock.adjust("10 seconds");
+        yield* Fiber.join(registerA);
+      }
+      const accountB = {
         accountId: "user-b",
         readClerkToken: incoming,
         repairRegistration: () => requestAgentAwarenessRegistrationRepair("user-b"),
-      });
+      };
+      yield* observeRelayRegistrationAccount(accountB);
       setAgentAwarenessRelayTokenProvider(incoming, "user-b");
-      yield* refreshAgentAwarenessRegistration();
+      yield* runBackgroundOperations();
       expect(tokenOwner).toBe("b");
+      if (outcome === "restart") {
+        resetRelayRegistrationCleanupForTest();
+        yield* observeRelayRegistrationAccount({ ...accountB });
+      }
 
       releaseA.resolve();
       yield* Fiber.join(registerA);
+      if (outcome !== "ok") yield* TestClock.adjust("110 seconds");
       yield* runBackgroundOperations();
       expect(registrations).toEqual(["b", "a", "b"]);
       expect(tokenOwner).toBe("b");

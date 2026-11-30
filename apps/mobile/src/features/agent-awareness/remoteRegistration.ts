@@ -574,10 +574,7 @@ const registerLiveActivityWithRelay = Effect.fn("remoteRegistration.registerLive
             clerkToken: token,
             payload: body,
             canDispatch,
-            onDispatch: (at) => {
-              onDispatch(at);
-              onRequest();
-            },
+            onDispatch: (at) => onDispatch(at).pipe(Effect.tap(() => Effect.sync(onRequest))),
           });
         }),
     ).pipe(

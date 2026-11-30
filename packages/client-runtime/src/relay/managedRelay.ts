@@ -422,7 +422,7 @@ export class ManagedRelayClient extends Context.Service<
       readonly clerkToken: string;
       readonly payload: RelayDeviceRegistrationRequest;
       readonly canDispatch?: () => boolean;
-      readonly onDispatch?: (at: number) => void;
+      readonly onDispatch?: (at: number) => Effect.Effect<boolean | void>;
     }) => Effect.Effect<RelayOkResponse | undefined, ManagedRelayClientError>;
     readonly unregisterDevice: (input: {
       readonly accountId: string;
@@ -430,13 +430,13 @@ export class ManagedRelayClient extends Context.Service<
       readonly deviceId: string;
       readonly relayUrl: string;
       readonly canDispatch: () => boolean;
-      readonly onDispatch?: (at: number) => void;
+      readonly onDispatch?: (at: number) => Effect.Effect<boolean | void>;
     }) => Effect.Effect<boolean, ManagedRelayClientError>;
     readonly registerLiveActivity: (input: {
       readonly clerkToken: string;
       readonly payload: RelayLiveActivityRegistrationRequest;
       readonly canDispatch?: () => boolean;
-      readonly onDispatch?: (at: number) => void;
+      readonly onDispatch?: (at: number) => Effect.Effect<boolean | void>;
     }) => Effect.Effect<RelayOkResponse | undefined, ManagedRelayClientError>;
     readonly getAgentActivitySnapshot: (input: {
       readonly clerkToken: string;
@@ -858,12 +858,16 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     );
 
   const dispatchMobileWrite = Effect.fnUntraced(function* <A, E>(
-    input: { readonly canDispatch?: () => boolean; readonly onDispatch?: (at: number) => void },
+    input: {
+      readonly canDispatch?: () => boolean;
+      readonly onDispatch?: (at: number) => Effect.Effect<boolean | void>;
+    },
     request: Effect.Effect<A, E>,
   ) {
     const at = yield* Clock.currentTimeMillis;
     if (input.canDispatch?.() === false) return undefined;
-    input.onDispatch?.(at);
+    if (input.onDispatch && (yield* input.onDispatch(at)) === false) return undefined;
+    if (input.canDispatch?.() === false) return undefined;
     return yield* request;
   });
 
