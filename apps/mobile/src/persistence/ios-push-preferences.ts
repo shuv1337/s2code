@@ -44,6 +44,10 @@ const decode = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
 const decodeEntry = Schema.decodeUnknownOption(Schema.Tuple([EnvironmentId, IosPushPreference]));
+const owners = Schema.NonEmptyArray(IosPushOwner);
+const decodeOwner = Schema.decodeUnknownOption(
+  Schema.Tuple([EnvironmentId, Schema.Struct({ owners, installationId: record.installationId })]),
+);
 const encode = Schema.encodeEffect(payloadSchema);
 
 export class IosPushPreferencesStore extends Context.Service<
@@ -67,7 +71,14 @@ export const layer = Layer.effect(
       Effect.map((entries) =>
         Object.fromEntries(
           Object.entries(entries).flatMap((entry) =>
-            Option.toArray(decodeEntry(entry)).map(([id, preference]) => [
+            Option.toArray(
+              Option.orElse(decodeEntry(entry), () =>
+                Option.map(
+                  decodeOwner(entry),
+                  ([id, value]) => [id, { ...value, state: "revoke-needed" }] as const,
+                ),
+              ),
+            ).map(([id, preference]) => [
               id,
               preference.state === "enabled" &&
               preference.registration === "registered" &&

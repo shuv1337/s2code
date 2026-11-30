@@ -177,11 +177,14 @@ it.effect(
         JSON.stringify({
           [host]: registered,
           corrupt: { state: false },
+          salvage: { ...registered, preview: "unknown" },
           ownerless: { ...defaultIosPushPreference, registration: "registered" },
         }),
       );
       const loaded = yield* Effect.option(pushPreferences.load);
       expect(loaded.valueOrUndefined?.[host]).toEqual(registered);
+      const salvaged = { state: "revoke-needed", owners: [owner], installationId: "phone" };
+      expect(loaded.valueOrUndefined?.salvage).toEqual(salvaged);
       const updated = yield* pushPreferences.update(host, () => ({ ...registered, label: "Home" }));
       expect(updated[host]?.label).toBe("Home");
       const busy = yield* appPreferences.load.pipe(Effect.forkChild);
@@ -205,7 +208,10 @@ it.effect(
         accountId: "b",
       });
       expect(requests).toEqual(["DELETE linked-host/phone", "remove outgoing environment"]);
-      expect(yield* pushPreferences.load).toEqual({ ownerless: { state: "revoke-needed" } });
+      expect(yield* pushPreferences.load).toEqual({
+        ownerless: { state: "revoke-needed" },
+        salvage: salvaged,
+      });
       expect(notices.size).toBe(0);
       expect(busy.pollUnsafe()).toBeUndefined();
       yield* Fiber.interrupt(busy);

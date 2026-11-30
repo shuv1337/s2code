@@ -41,6 +41,7 @@ import { environmentSession, sessionHasScope } from "../../state/session";
 import { supportsAgentAwarenessPush } from "./capabilities";
 import { supportsDirectIosPush } from "./directIosPush";
 import {
+  canDiscardIosPushCredentials,
   createDirectIosPushRegistration,
   defaultIosPushPreference,
   readNativeIosPushRegistration,
@@ -416,7 +417,7 @@ export function stopOutgoingDirectIosPush(
       },
     );
     return disconnectIosPushTargets(targets, (known) =>
-      runDisconnect(known).then(reportDisconnect),
+      runDisconnect(known).then((results) => void reportDisconnect(results)),
     );
   });
 }
@@ -424,7 +425,7 @@ export function stopOutgoingDirectIosPush(
 const runDisconnect = (targets: Parameters<typeof registration.disableMany>[0]) =>
   Effect.runPromise(registration.disableMany(targets));
 
-function reportDisconnect(results: Awaited<ReturnType<typeof runDisconnect>>): void {
+function reportDisconnect(results: Awaited<ReturnType<typeof runDisconnect>>): boolean {
   if (results.some((result) => Exit.isSuccess(result) && result.value === "revoke-needed")) {
     Dialog.alert(m(msg("Alert removal pending")), m(revokeIosPushSessionMessage));
   } else if (
@@ -434,6 +435,7 @@ function reportDisconnect(results: Awaited<ReturnType<typeof runDisconnect>>): v
   }
   const failed = results.find(Exit.isFailure);
   if (failed) throw Cause.squash(failed.cause);
+  return canDiscardIosPushCredentials(results);
 }
 
 export async function stopDirectIosPushForDisconnect(
@@ -441,9 +443,9 @@ export async function stopDirectIosPushForDisconnect(
   options: {
     readonly discardCredentials?: boolean;
   } = {},
-): Promise<void> {
-  if (Platform.OS !== "ios") return;
-  reportDisconnect(
+): Promise<boolean> {
+  if (Platform.OS !== "ios") return true;
+  const canDiscard = reportDisconnect(
     await runDisconnect(
       [...environmentIds].map((id) => {
         reconcileIosAgentNotifications({ environmentId: id });
@@ -458,4 +460,5 @@ export async function stopDirectIosPushForDisconnect(
       }),
     ),
   );
+  return !options.discardCredentials || canDiscard;
 }

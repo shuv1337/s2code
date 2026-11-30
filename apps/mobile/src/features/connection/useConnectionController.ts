@@ -89,8 +89,7 @@ export function useConnectionController() {
     );
   const stopAlerts = async (environmentId: EnvironmentId, discardCredentials: boolean) => {
     try {
-      await stopDirectIosPushForDisconnect([environmentId], { discardCredentials });
-      return true;
+      return await stopDirectIosPushForDisconnect([environmentId], { discardCredentials });
     } catch {
       Dialog.alert(gt("Notifications unavailable"), gt("Could not save notification settings."));
       return false;

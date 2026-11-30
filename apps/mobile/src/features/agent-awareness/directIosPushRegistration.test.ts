@@ -8,6 +8,7 @@ import * as TestClock from "effect/testing/TestClock";
 import type { IosPushOwner, IosPushPreference } from "../../persistence/ios-push-preferences";
 import { supportsDirectIosPush } from "./directIosPush";
 import {
+  canDiscardIosPushCredentials,
   createDirectIosPushRegistration,
   defaultIosPushPreference,
   readNativeIosPushRegistration,
@@ -33,6 +34,7 @@ function setup(
     readonly applyDelete?: (id: EnvironmentId) => Promise<void>;
     readonly write?: (next: IosPushPreference | undefined) => Promise<void>;
     readonly keychainId?: () => string;
+    readonly read?: () => Promise<never>;
     readonly deleteStatus?: number;
     readonly putReply?: () => { readonly status: number; readonly owner: IosPushOwner };
   } = {},
@@ -49,7 +51,7 @@ function setup(
   const firstDelete = new Map([home, work].map((id) => [id, Promise.withResolvers<void>()]));
   const cleared = Promise.withResolvers<void>();
   const controller = createDirectIosPushRegistration({
-    load: async (id) => preference.get(id),
+    load: async (id) => (options.read ? options.read() : preference.get(id)),
     save: async (id, change) => {
       const next = change(preference.get(id));
       await options.write?.(next);
@@ -284,6 +286,15 @@ it.effect("keeps a recovery notice and the original owner when teardown persiste
     ).toBe("revoke-needed");
     expect(fixture.recoveries.get(home)).toMatchObject({ state: "revoke-needed", owners: [owner] });
     expect(fixture.preference.get(home)).toMatchObject({ state: "enabled", owners: [owner] });
+  }),
+);
+
+it.effect("blocks credential discard when the removal preference read rejects", () =>
+  Effect.gen(function* () {
+    const fixture = setup({ read: () => Promise.reject(new Error("read failed")) });
+    const results = yield* fixture.controller.disableMany([[home, { discardCredentials: true }]]);
+    expect(results).toEqual([Exit.succeed("revoke-needed")]);
+    expect(canDiscardIosPushCredentials(results)).toBe(false);
   }),
 );
 

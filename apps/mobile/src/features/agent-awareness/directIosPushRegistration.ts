@@ -1,6 +1,7 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { IosPushRegistration } from "@t3tools/contracts/iosPush";
 import * as Effect from "effect/Effect";
+import type { Exit } from "effect/Exit";
 import type {
   IosPushOwner,
   IosPushPreference,
@@ -70,6 +71,9 @@ export const readNativeIosPushRegistration = (read: Dependencies["readNativeRegi
     Effect.map((result) => result.valueOrUndefined ?? "unavailable"),
   );
 
+export const canDiscardIosPushCredentials = (results: readonly Exit<DirectIosPushStatus>[]) =>
+  results.every((result) => result._tag === "Success" && result.value === "off");
+
 export function createDirectIosPushRegistration(deps: Dependencies) {
   const generations = new Map<EnvironmentId, symbol>();
   const puts = new Map<EnvironmentId, Promise<void>>();
@@ -116,7 +120,7 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
       } satisfies IosPushPreference;
     };
     const showRecovery = () => {
-      if (!prior) return "off" as const;
+      if (!prior) return "revoke-needed" as const;
       if (canDispatch()) {
         recover(id, marker("revoke-needed"));
         deps.report(id, "revoke-needed");
@@ -178,7 +182,7 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     );
     return (
       result.valueOrUndefined ??
-      (options.discardCredentials ? showRecovery() : "pending-unregister")
+      (options.discardCredentials || !prior ? showRecovery() : "pending-unregister")
     );
   });
 
