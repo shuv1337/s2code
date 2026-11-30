@@ -1,0 +1,762 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Generate temporary P-256 PEM files for APNs configuration tests.
+import * as NodeCrypto from "node:crypto";
+import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  AuthOrchestrationReadScope,
+  AuthFilesystemReadScope,
+  EnvironmentHttpApi,
+  EnvironmentId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts";
+import { IosPushAlertData, type IosPushRegistration } from "@t3tools/contracts/iosPush";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as Etag from "effect/http/Etag";
+import * as HttpPlatform from "effect/http/HttpPlatform";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { resolveReusableDevAuth } from "../auth/ReusableDevAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import * as AuthHttp from "../auth/http.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ApnsClient from "./ApnsClient.ts";
+import * as IosPush from "./IosPush.ts";
+import * as IosPushConfig from "./config.ts";
+import * as IosPushHttp from "./http.ts";
+
+const topic = "dev.s2code.mobile";
+const decodeAlertData = Schema.decodeUnknownSync(IosPushAlertData);
+const environmentId = EnvironmentId.make("push-test-owner");
+const devToken = "test-reusable-dev-token-for-ios-push";
+const registration: IosPushRegistration = {
+  token: "a1".repeat(32),
+  topic,
+  apsEnvironment: "sandbox",
+  triggers: { approval: true, input: true, completion: true, failure: true },
+  preview: "generic",
+};
+const node = Layer.merge(NodeServices.layer, NodePlatformCrypto.layer);
+const serverConfig = Layer.effect(
+  ServerConfig.ServerConfig,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    return {
+      ...config,
+      mode: "web" as const,
+      devUrl: new URL("http://127.0.0.1:5173"),
+      devAuthToken: Redacted.make(devToken),
+    };
+  }),
+).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "s2-ios-push-test-" })));
+
+class PushTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.iosPush) {}
+
+const fixture = (transport: ApnsClient.ApnsTransport["Service"], enabled = true) => {
+  const apnsConfig = enabled
+    ? {
+        key: NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey,
+        keyId: "TESTKEY123",
+        teamId: "TESTTEAM12",
+        topics: new Set([topic]),
+      }
+    : null;
+  const auth = EnvironmentAuth.layer.pipe(
+    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provide(ServerSecretStore.layer),
+    Layer.provide(
+      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(environmentId),
+      }),
+    ),
+  );
+  return IosPush.layer.pipe(
+    Layer.provide(ApnsClient.layerWithTransport(transport)),
+    Layer.provide(Layer.succeed(IosPushConfig.IosPushConfig, apnsConfig)),
+    Layer.provide(
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(environmentId),
+      }),
+    ),
+    Layer.provideMerge(
+      EventSink.layer.pipe(
+        Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+      ),
+    ),
+    Layer.provideMerge(auth),
+    Layer.provideMerge(Sqlite.layerMemory),
+    Layer.provideMerge(serverConfig),
+    Layer.provideMerge(node),
+  );
+};
+
+const issuePhone = Effect.fnUntraced(function* (ttl = Duration.days(1)) {
+  const sessions = yield* SessionStore.SessionStore;
+  const session = yield* sessions.issue({
+    method: "bearer-access-token",
+    scopes: [AuthOrchestrationReadScope],
+    ttl,
+    client: { deviceType: "mobile", os: "iOS" },
+  });
+  return {
+    session,
+    principal: { ...session, subject: "browser", scopes: new Set(session.scopes) },
+  };
+});
+
+const withRoutes = <A, E, R>(
+  use: (
+    send: (
+      method: "PUT" | "DELETE",
+      headers?: Record<string, string>,
+      body?: IosPushRegistration,
+      installationId?: string,
+    ) => Effect.Effect<Response>,
+  ) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const push = yield* IosPush.IosPush;
+    const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    const routes = HttpApiBuilder.layer(PushTestApi).pipe(
+      Layer.provide(IosPushHttp.layer),
+      Layer.provide(AuthHttp.layerAuthenticatedAuth),
+      Layer.provide(Layer.succeed(IosPush.IosPush, push)),
+      Layer.provide(Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth)),
+      Layer.provide(HttpPlatform.layer),
+      Layer.provide(Etag.layerWeak),
+      Layer.provide(node),
+    );
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
+      ({ handler }) =>
+        use((method, headers = {}, body = registration, installationId = "test-install") =>
+          Effect.promise(() =>
+            handler(
+              new Request(`http://127.0.0.1/api/mobile/ios-push/v1/devices/${installationId}`, {
+                method,
+                headers: { "content-type": "application/json", ...headers },
+                ...(method === "PUT" ? { body: JSON.stringify(body) } : {}),
+              }),
+            ),
+          ),
+        ),
+      ({ dispose }) => Effect.promise(() => dispose()),
+    );
+  });
+
+it.live(
+  "authenticates real phone sessions, rejects restricted principals and protects ownership",
+  () =>
+    withRoutes((send) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const sessions = yield* SessionStore.SessionStore;
+        const config = yield* ServerConfig.ServerConfig;
+        const { session: owner } = yield* issuePhone();
+        const { session: other } = yield* issuePhone();
+        const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+        const first = bearer(owner.token);
+        const second = bearer(other.token);
+        const mcp = yield* sessions.issue({
+          method: "bearer-access-token",
+          subject: "mcp-client",
+          scopes: [AuthOrchestrationReadScope],
+        });
+        const peer = yield* sessions.issue({
+          method: "bearer-access-token",
+          subject: "mcp-client",
+          scopes: [AuthOrchestrationReadScope],
+          peerLink: true,
+        });
+        const noRead = yield* sessions.issue({
+          method: "bearer-access-token",
+          scopes: [AuthFilesystemReadScope],
+        });
+        expect((yield* send("PUT")).status).toBe(401);
+        expect((yield* send("PUT", bearer("guest-v1.test-signature"))).status).toBe(401);
+        expect((yield* send("PUT", bearer(mcp.token))).status).toBe(401);
+        expect((yield* send("PUT", bearer(peer.token))).status).toBe(401);
+        expect((yield* send("PUT", bearer(noRead.token))).status).toBe(403);
+        expect((yield* send("PUT", bearer(devToken))).status).toBe(403);
+        const dev = resolveReusableDevAuth(config)!;
+        expect((yield* send("PUT", { cookie: `${dev.cookieName}=${devToken}` })).status).toBe(403);
+        expect(
+          (yield* send("PUT", first, { ...registration, topic: "other.example.mobile" })).status,
+        ).toBe(403);
+        expect(
+          (yield* send("PUT", first, { ...registration, topic: "com.t3tools.mobile" })).status,
+        ).toBe(400);
+        const badToken = "invalid-token-do-not-echo";
+        const invalid = yield* send("PUT", first, { ...registration, token: badToken });
+        expect(invalid.status).toBe(400);
+        expect(yield* Effect.promise(() => invalid.text())).not.toContain(badToken);
+        expect((yield* send("PUT", first, registration, "invalid%20id")).status).toBe(400);
+        expect((yield* send("PUT", first)).status).toBe(204);
+        expect((yield* send("PUT", second)).status).toBe(403);
+        expect((yield* send("DELETE", second)).status).toBe(403);
+        const rotated = {
+          ...registration,
+          token: "b2".repeat(32),
+          apsEnvironment: "production",
+        } as const;
+        expect((yield* send("PUT", first, rotated)).status).toBe(204);
+        expect(yield* sql`SELECT session_id, token, aps_environment FROM ios_push_devices`).toEqual(
+          [{ session_id: owner.sessionId, token: rotated.token, aps_environment: "production" }],
+        );
+        expect((yield* send("DELETE", first)).status).toBe(204);
+        expect((yield* send("DELETE", first)).status).toBe(204);
+        expect(yield* sql`SELECT installation_id FROM ios_push_devices`).toEqual([]);
+      }),
+    ).pipe(Effect.provide(fixture({ request: () => Effect.die("No APNs in registration test") }))),
+);
+
+it.live("requires explicit APNs configuration and fails closed on upstream topics", () =>
+  withRoutes((send) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      expect(yield* IosPushConfig.load({})).toBeNull();
+      const keyPath = yield* fs.makeTempFileScoped();
+      const key = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey;
+      yield* fs.writeFileString(keyPath, key.export({ format: "pem", type: "pkcs8" }).toString());
+      const env = {
+        S2CODE_IOS_APNS_KEY_PATH: keyPath,
+        S2CODE_IOS_APNS_KEY_ID: "TESTKEY123",
+        S2CODE_IOS_APNS_TEAM_ID: "TESTTEAM12",
+        S2CODE_IOS_APNS_TOPICS: topic,
+      };
+      expect((yield* IosPushConfig.load(env))?.topics).toEqual(new Set([topic]));
+      expect(
+        yield* IosPushConfig.load({
+          ...env,
+          S2CODE_IOS_APNS_TOPICS: `${topic},COM.T3TOOLS.mobile`,
+        }),
+      ).toBeNull();
+      const { session } = yield* issuePhone();
+      const headers = { authorization: `Bearer ${session.token}` };
+      expect((yield* send("PUT", headers)).status).toBe(503);
+      expect((yield* send("DELETE", headers)).status).toBe(503);
+    }),
+  ).pipe(
+    Effect.scoped,
+    Effect.provide(fixture({ request: () => Effect.die("APNs is disabled") }, false)),
+  ),
+);
+
+const provider = ProviderInstanceId.make("codex");
+const modelSelection = { instanceId: provider, model: "fixture-model" };
+
+const threadCreated = (
+  threadId: ThreadId,
+  now: DateTime.Utc,
+): Extract<OrchestrationV2DomainEvent, { type: "thread.created" }> => ({
+  id: EventId.make(`${threadId}-created`),
+  type: "thread.created",
+  threadId,
+  occurredAt: now,
+  payload: {
+    id: threadId,
+    projectId: ProjectId.make("fixture-project"),
+    title: "Private thread title",
+    createdBy: "user",
+    creationSource: "web",
+    providerInstanceId: provider,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    forkedFrom: null,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+    deletedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: null,
+    lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+  },
+});
+
+const runEvent = (
+  threadId: ThreadId,
+  ordinal: number,
+  status: "running" | "completed" | "failed",
+  now: DateTime.Utc,
+  suffix = status,
+): OrchestrationV2DomainEvent => {
+  const runId = RunId.make(`${threadId}-run-${ordinal}`);
+  const payload: OrchestrationV2Run = {
+    id: runId,
+    threadId,
+    ordinal,
+    status,
+    providerInstanceId: provider,
+    modelSelection,
+    providerThreadId: null,
+    userMessageId: MessageId.make(`${runId}-user`),
+    rootNodeId: null,
+    activeAttemptId: null,
+    requestedAt: now,
+    startedAt: now,
+    completedAt: status === "running" ? null : now,
+    checkpointId: null,
+    contextHandoffId: null,
+  };
+  return {
+    id: EventId.make(`${runId}-${suffix}`),
+    type: status === "running" ? "run.created" : "run.updated",
+    threadId,
+    runId,
+    occurredAt: now,
+    payload,
+  };
+};
+
+const requestEvent = (
+  threadId: ThreadId,
+  name: string,
+  kind: "command" | "user_input",
+  now: DateTime.Utc,
+  status: "pending" | "resolved" = "pending",
+): OrchestrationV2DomainEvent => ({
+  id: EventId.make(`${name}-${status}`),
+  type: "runtime-request.updated",
+  threadId,
+  occurredAt: now,
+  payload: {
+    id: RuntimeRequestId.make(name),
+    nodeId: NodeId.make(`${name}-node`),
+    providerTurnId: null,
+    nativeRequestRef: null,
+    kind,
+    status,
+    // Message requests can wait without having a live provider session.
+    responseCapability: { type: "message" },
+    createdAt: now,
+    resolvedAt: status === "resolved" ? now : null,
+  },
+});
+
+const backgroundEvent = (
+  threadId: ThreadId,
+  now: DateTime.Utc,
+  status: "running" | "completed",
+): OrchestrationV2DomainEvent => ({
+  id: EventId.make(`background-${status}`),
+  type: "turn-item.updated",
+  threadId,
+  occurredAt: now,
+  payload: {
+    id: TurnItemId.make("background-tool"),
+    threadId,
+    type: "dynamic_tool",
+    toolName: "watch",
+    runId: RunId.make(`${threadId}-run-1`),
+    nodeId: NodeId.make("background-node"),
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    title: null,
+    startedAt: now,
+    completedAt: status === "completed" ? now : null,
+    updatedAt: now,
+    status,
+    input: { command: "secret-command", diff: "secret-diff" },
+  },
+});
+
+it.effect(
+  "uses the owning environment and holds a parent completion for an actionable child wait",
+  () =>
+    Effect.gen(function* () {
+      const received = yield* Queue.unbounded<string>();
+      const transport = {
+        request: ({ body }: Parameters<ApnsClient.ApnsTransport["Service"]["request"]>[0]) =>
+          Queue.offer(received, body).pipe(Effect.as({ status: 200, body: "" })),
+      };
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const { principal } = yield* issuePhone();
+        yield* push.register(principal, "install", registration);
+        yield* push.start();
+        yield* TestClock.adjust("1 second");
+
+        const at = yield* DateTime.now;
+        const parent = ThreadId.make("local-delegated-run");
+        const child = ThreadId.make("local-child");
+        const parentCreated = threadCreated(parent, at);
+        const childCreated = threadCreated(child, at);
+        const task = NodeId.make("child-task");
+        yield* sink.write({
+          events: [
+            {
+              ...parentCreated,
+              payload: {
+                ...parentCreated.payload,
+                delegatedFrom: {
+                  environmentId: EnvironmentId.make("remote-delegator"),
+                  threadId: ThreadId.make("remote-thread"),
+                  title: "Remote delegator",
+                },
+              },
+            },
+            {
+              ...childCreated,
+              payload: {
+                ...childCreated.payload,
+                lineage: {
+                  rootThreadId: parent,
+                  parentThreadId: parent,
+                  relationshipToParent: "subagent",
+                },
+              },
+            },
+            runEvent(parent, 1, "running", at),
+            runEvent(child, 1, "running", at),
+            {
+              id: EventId.make("child-task-started"),
+              type: "subagent.updated",
+              threadId: parent,
+              occurredAt: at,
+              payload: {
+                id: task,
+                threadId: parent,
+                runId: RunId.make(`${parent}-run-1`),
+                parentNodeId: task,
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: provider,
+                providerThreadId: null,
+                childThreadId: child,
+                nativeTaskRef: null,
+                prompt: "private delegation prompt",
+                title: null,
+                model: null,
+                status: "running",
+                result: null,
+                startedAt: at,
+                completedAt: null,
+                updatedAt: at,
+              },
+            },
+            requestEvent(child, "child-approval", "command", at),
+          ],
+        });
+        const approval = yield* Queue.take(received);
+        expect(approval).not.toContain("private delegation prompt");
+        expect(JSON.parse(approval)).toMatchObject({
+          aps: { alert: { body: "An agent needs your approval." } },
+          body: { environmentId, threadId: parent },
+        });
+        expect(JSON.parse(approval).body).not.toHaveProperty("runId");
+        yield* sink.write({ events: [runEvent(parent, 1, "completed", at)] });
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* Queue.size(received)).toBe(0);
+        yield* sink.write({
+          events: [requestEvent(child, "child-approval", "command", at, "resolved")],
+        });
+        yield* TestClock.adjust("5 seconds");
+        expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
+          aps: { alert: { body: "An agent finished its run." } },
+          body: { environmentId, threadId: parent, runId: `${parent}-run-1` },
+        });
+      }).pipe(Effect.provide(fixture(transport)));
+    }),
+);
+
+it.effect(
+  "observes committed waits and final runs, suppresses startup/continuation and projects safe previews",
+  () =>
+    Effect.gen(function* () {
+      const received = yield* Queue.unbounded<string>();
+      const transport = {
+        request: ({ body }: Parameters<ApnsClient.ApnsTransport["Service"]["request"]>[0]) =>
+          Queue.offer(received, body).pipe(Effect.as({ status: 200, body: "" })),
+      };
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const { principal } = yield* issuePhone();
+        yield* push.register(principal, "generic", registration);
+        yield* push.register(principal, "title", { ...registration, preview: "title" });
+        const old = ThreadId.make("startup-existing");
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [threadCreated(old, now), runEvent(old, 1, "completed", now)],
+        });
+        yield* push.start();
+        yield* TestClock.adjust("1 second");
+        expect(yield* sql`SELECT * FROM ios_push_outbox`).toEqual([]);
+
+        const thread = ThreadId.make("thread-live");
+        const at = yield* DateTime.now;
+        const approval = requestEvent(thread, "approval", "command", at);
+        yield* sink.write({
+          events: [threadCreated(thread, at), runEvent(thread, 1, "running", at), approval],
+        });
+        const readPair = Effect.gen(function* () {
+          const first = yield* Queue.take(received);
+          const second = yield* Queue.take(received);
+          expect(first + second).not.toMatch(
+            /secret-command|secret-diff|raw run error|question text/,
+          );
+          const pair = [first, second].map((body) => JSON.parse(body));
+          expect(pair.map((payload) => payload.aps.alert.title).sort()).toEqual([
+            "Private thread title",
+            "S2Code",
+          ]);
+          for (const payload of pair) {
+            expect(payload.aps.badge).toBe(1);
+            expect(decodeAlertData(payload.body)).toMatchObject({
+              v: 1,
+              environmentId,
+              threadId: thread,
+            });
+          }
+          expect(pair[0].body.notificationId).toBe(pair[1].body.notificationId);
+          return pair[0].aps.alert.body;
+        });
+        expect(yield* readPair).toBe("An agent needs your approval.");
+        yield* sink.write({
+          events: [{ ...approval, id: EventId.make("approval-repeated-commit") }],
+        });
+        yield* sink.write({
+          events: [
+            requestEvent(thread, "approval", "command", at, "resolved"),
+            requestEvent(thread, "input", "user_input", at),
+          ],
+        });
+        expect(yield* readPair).toBe("An agent is waiting for your input.");
+        yield* sink.write({
+          events: [
+            requestEvent(thread, "input", "user_input", at, "resolved"),
+            backgroundEvent(thread, at, "running"),
+            runEvent(thread, 1, "completed", at),
+          ],
+        });
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* Queue.size(received)).toBe(0);
+        expect(yield* sql`SELECT attempts FROM ios_push_outbox WHERE kind = 'completion'`).toEqual([
+          { attempts: 0 },
+          { attempts: 0 },
+        ]);
+
+        const continuedAt = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            backgroundEvent(thread, continuedAt, "completed"),
+            runEvent(thread, 2, "running", continuedAt),
+          ],
+        });
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* Queue.size(received)).toBe(0);
+        expect(yield* sql`SELECT state FROM ios_push_outbox WHERE kind = 'completion'`).toEqual([
+          { state: "cancelled" },
+          { state: "cancelled" },
+        ]);
+        const failedAt = yield* DateTime.now;
+        yield* sink.write({ events: [runEvent(thread, 2, "failed", failedAt)] });
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* readPair).toBe("An agent run failed.");
+        const doneAt = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            runEvent(thread, 3, "running", doneAt),
+            runEvent(thread, 3, "completed", doneAt),
+          ],
+        });
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* readPair).toBe("An agent finished its run.");
+        expect(yield* sql`SELECT COUNT(*) AS count FROM ios_push_outbox`).toEqual([{ count: 10 }]);
+        yield* Effect.flip(sql`INSERT INTO ios_push_outbox SELECT
+        'duplicate', installation_id, notification_id, thread_id, kind, subject_id, run_id,
+        payload_json, state, attempts, next_attempt_at, expires_at, created_at, updated_at
+        FROM ios_push_outbox LIMIT 1`);
+      }).pipe(Effect.provide(fixture(transport)));
+    }),
+);
+
+it.effect(
+  "retries within the expiry, drops stale waits, and prunes only the invalid registration",
+  () =>
+    Effect.gen(function* () {
+      type Request = Parameters<ApnsClient.ApnsTransport["Service"]["request"]>[0];
+      type Response = { status: number; body: string };
+      const received = yield* Queue.unbounded<{
+        request: Request;
+        reply: Deferred.Deferred<Response>;
+      }>();
+      const transport = {
+        request: (request: Request) =>
+          Effect.gen(function* () {
+            const reply = yield* Deferred.make<Response>();
+            yield* Queue.offer(received, { request, reply });
+            return yield* Deferred.await(reply);
+          }),
+      };
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const { principal } = yield* issuePhone();
+        yield* push.register(principal, "install", registration);
+        yield* push.start();
+        yield* TestClock.adjust("1 second");
+        const thread = ThreadId.make("retry-thread");
+        const at = yield* DateTime.now;
+        yield* sink.write({ events: [threadCreated(thread, at)] });
+        const ask = Effect.fnUntraced(function* (name: string) {
+          const askedAt = yield* DateTime.now;
+          yield* sink.write({ events: [requestEvent(thread, name, "user_input", askedAt)] });
+          return yield* Queue.take(received);
+        });
+        const answer = Effect.fnUntraced(function* (name: string) {
+          yield* sink.write({
+            events: [requestEvent(thread, name, "user_input", yield* DateTime.now, "resolved")],
+          });
+        });
+        const respond = Effect.fnUntraced(function* (
+          message: { reply: Deferred.Deferred<Response> },
+          status: number,
+          body = "",
+        ) {
+          yield* Deferred.succeed(message.reply, { status, body });
+          yield* TestClock.adjust("0 millis");
+        });
+        const unavailable = (timestamp: number) =>
+          JSON.stringify({ reason: "Unregistered", timestamp });
+        const getJob = (subject: string) => sql<{ state: string; attempts: number }>`
+        SELECT state, attempts FROM ios_push_outbox WHERE subject_id = ${subject}
+      `;
+        const devices = sql<{ token: string }>`SELECT token FROM ios_push_devices`;
+
+        const first = yield* ask("retry");
+        expect(first.request.headers["apns-expiration"]).toBe("901");
+        yield* respond(first, 429);
+        yield* TestClock.adjust("999 millis");
+        expect(yield* Queue.size(received)).toBe(0);
+        yield* TestClock.adjust("1 millis");
+        yield* respond(yield* Queue.take(received), 503);
+        yield* TestClock.adjust("2 seconds");
+        yield* respond(yield* Queue.take(received), 200);
+        expect(yield* getJob("retry")).toEqual([{ state: "delivered", attempts: 3 }]);
+        yield* answer("retry");
+
+        yield* respond(yield* ask("stale-wait"), 429);
+        yield* answer("stale-wait");
+        yield* TestClock.adjust("1 second");
+        expect(yield* getJob("stale-wait")).toEqual([{ state: "cancelled", attempts: 1 }]);
+        expect(yield* Queue.size(received)).toBe(0);
+
+        const rotated = { ...registration, token: "b2".repeat(32) };
+        const oldAttempt = yield* ask("rotated-token");
+        yield* TestClock.adjust("1 second");
+        yield* push.register(principal, "install", rotated);
+        const refreshTime = (yield* DateTime.now).epochMilliseconds;
+        yield* respond(oldAttempt, 410, unavailable(refreshTime));
+        expect(yield* devices).toEqual([{ token: rotated.token }]);
+        yield* answer("rotated-token");
+
+        yield* respond(yield* ask("stale-timestamp"), 410, unavailable(refreshTime - 1));
+        expect(yield* devices).toEqual([{ token: rotated.token }]);
+        yield* answer("stale-timestamp");
+
+        yield* respond(yield* ask("no-apple-timestamp"), 400, '{"reason":"BadDeviceToken"}');
+        expect(yield* devices).toEqual([{ token: rotated.token }]);
+        yield* answer("no-apple-timestamp");
+
+        const shortLived = yield* ask("expiring");
+        const expiresAt = DateTime.formatIso(
+          DateTime.add(yield* DateTime.now, { milliseconds: 500 }),
+        );
+        yield* sql`UPDATE ios_push_outbox SET expires_at = ${expiresAt} WHERE subject_id = 'expiring'`;
+        yield* respond(shortLived, 429);
+        yield* TestClock.adjust("1 second");
+        expect(yield* getJob("expiring")).toEqual([{ state: "cancelled", attempts: 1 }]);
+        expect(yield* Queue.size(received)).toBe(0);
+        yield* answer("expiring");
+
+        yield* respond(yield* ask("unregistered"), 410, unavailable(refreshTime));
+        expect(yield* devices).toEqual([]);
+      }).pipe(Effect.provide(fixture(transport)));
+    }),
+);
+
+it.effect("cancels pending work for revoked and expired sessions before a send", () =>
+  Effect.gen(function* () {
+    const attempted = yield* Queue.unbounded<string>();
+    const transport = {
+      request: ({ body }: Parameters<ApnsClient.ApnsTransport["Service"]["request"]>[0]) =>
+        Queue.offer(attempted, body).pipe(Effect.as({ status: 200, body: "" })),
+    };
+    yield* Effect.gen(function* () {
+      const push = yield* IosPush.IosPush;
+      const sink = yield* EventSink.EventSinkV2;
+      const sessions = yield* SessionStore.SessionStore;
+      const sql = yield* SqlClient.SqlClient;
+      const expired = yield* issuePhone(Duration.seconds(2));
+      const revoked = yield* issuePhone();
+      yield* push.register(expired.principal, "expires", registration);
+      yield* push.register(revoked.principal, "revokes-first", registration);
+      yield* push.register(revoked.principal, "revokes-second", registration);
+      yield* push.start();
+      yield* TestClock.adjust("1 second");
+      const thread = ThreadId.make("terminal-on-revocation");
+      const at = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          threadCreated(thread, at),
+          runEvent(thread, 1, "running", at),
+          runEvent(thread, 1, "completed", at),
+        ],
+      });
+      yield* TestClock.adjust("0 millis");
+      expect(
+        yield* sql`SELECT COUNT(*) AS count FROM ios_push_outbox WHERE state = 'pending'`,
+      ).toEqual([{ count: 3 }]);
+      yield* sessions.revoke(revoked.session.sessionId);
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* Queue.size(attempted)).toBe(0);
+      expect(yield* sql`SELECT installation_id FROM ios_push_devices`).toEqual([]);
+      expect(
+        yield* sql`SELECT COUNT(*) AS count FROM ios_push_outbox WHERE state = 'cancelled'`,
+      ).toEqual([{ count: 3 }]);
+    }).pipe(Effect.provide(fixture(transport)));
+  }),
+);

@@ -16,6 +16,7 @@ import ForkMigration0004 from "./ForkMigrations/0004_PeerLinkFence.ts";
 import ForkMigration0005 from "./ForkMigrations/0005_PeerLinkPublicKey.ts";
 import ForkMigration0006 from "./ForkMigrations/0006_ProviderAccountUsageLimits.ts";
 import ForkMigration0007 from "./ForkMigrations/0007_ProviderAccountUsageLimitResetAt.ts";
+import ForkMigration0008 from "./ForkMigrations/0008_IosPush.ts";
 
 export const FORK_MIGRATIONS_TABLE = "shuv_fork_sql_migrations";
 
@@ -27,6 +28,7 @@ export const forkMigrationEntries = [
   [5, "PeerLinkPublicKey", ForkMigration0005],
   [6, "ProviderAccountUsageLimits", ForkMigration0006],
   [7, "ProviderAccountUsageLimitResetAt", ForkMigration0007],
+  [8, "IosPush", ForkMigration0008],
 ] as const;
 
 export const forkMigrationManifest = forkMigrationEntries.map(([id, name]) => [id, name] as const);

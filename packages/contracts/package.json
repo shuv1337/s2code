@@ -18,6 +18,10 @@
     "./relay": {
       "types": "./src/relay.ts",
       "import": "./src/relay.ts"
+    },
+    "./iosPush": {
+      "types": "./src/iosPush.ts",
+      "import": "./src/iosPush.ts"
     }
   },
   "scripts": {
