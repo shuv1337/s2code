@@ -65,6 +65,10 @@ export function planCloudAccountStep(
 }
 
 export interface CloudAccountHandlers<S extends CloudAccountSource> {
+  readonly onAccountObserved?: (input: {
+    readonly source: S;
+    readonly accountId: string | null;
+  }) => void;
   /** Synchronously drops every credential so nothing reads the old account during cleanup. */
   readonly deactivate: () => void;
   readonly cleanUp: (input: {
@@ -181,6 +185,7 @@ export function createCloudAccountService<S extends CloudAccountSource>(
     if (step._tag === "None") return;
     generation += 1;
     const wasActive = previousState._tag === "Active";
+    handlers.onAccountObserved?.({ source, accountId: next });
 
     if (step._tag === "SignOut") {
       state = { _tag: "SignedOut" };

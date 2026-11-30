@@ -43,6 +43,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpMethod from "effect/http/HttpMethod";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
@@ -420,15 +421,23 @@ export class ManagedRelayClient extends Context.Service<
     readonly registerDevice: (input: {
       readonly clerkToken: string;
       readonly payload: RelayDeviceRegistrationRequest;
-    }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
+      readonly canDispatch?: () => boolean;
+      readonly onDispatch?: (at: number) => Effect.Effect<boolean | void>;
+    }) => Effect.Effect<RelayOkResponse | undefined, ManagedRelayClientError>;
     readonly unregisterDevice: (input: {
-      readonly clerkToken: string;
+      readonly accountId: string;
+      readonly clerkToken: string | null;
       readonly deviceId: string;
-    }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
+      readonly relayUrl: string;
+      readonly canDispatch: () => boolean;
+      readonly onDispatch?: (at: number) => Effect.Effect<boolean | void>;
+    }) => Effect.Effect<boolean, ManagedRelayClientError>;
     readonly registerLiveActivity: (input: {
       readonly clerkToken: string;
       readonly payload: RelayLiveActivityRegistrationRequest;
-    }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
+      readonly canDispatch?: () => boolean;
+      readonly onDispatch?: (at: number) => Effect.Effect<boolean | void>;
+    }) => Effect.Effect<RelayOkResponse | undefined, ManagedRelayClientError>;
     readonly getAgentActivitySnapshot: (input: {
       readonly clerkToken: string;
     }) => Effect.Effect<RelayAgentActivitySnapshotResponse, ManagedRelayClientError>;
@@ -537,7 +546,7 @@ function bearerHeaders(clerkToken: string) {
   return { authorization: `Bearer ${clerkToken}` };
 }
 
-function dpopHeaders(authorization: ManagedRelayAuthorization) {
+function dpopHeaders(authorization: Pick<ManagedRelayAuthorization, "accessToken" | "proof">) {
   return {
     authorization: `DPoP ${authorization.accessToken}`,
     dpop: authorization.proof,
@@ -582,6 +591,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     return disabledManagedRelayClient(options.relayUrl);
   }
   const signer = yield* ManagedRelayDpopSigner;
+  const httpClient = yield* HttpClient.HttpClient;
   const client = yield* HttpApiClient.make(RelayApi, { baseUrl: relayUrl });
   const initialTokens = options.accessTokenStore ? yield* options.accessTokenStore.load : [];
   const cachedTokens = yield* SynchronizedRef.make<
@@ -610,10 +620,6 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     registerDevice: (): DpopProofTarget => ({
       method: RelayRegisterDeviceEndpoint.method,
       url: urlBuilder.mobile.registerDevice(),
-    }),
-    unregisterDevice: (deviceId: string): DpopProofTarget => ({
-      method: RelayUnregisterDeviceEndpoint.method,
-      url: urlBuilder.mobile.unregisterDevice({ params: { deviceId } }),
     }),
     getAgentActivitySnapshot: (): DpopProofTarget => ({
       method: RelayAgentActivitySnapshotEndpoint.method,
@@ -851,6 +857,20 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       request,
     );
 
+  const dispatchMobileWrite = Effect.fnUntraced(function* <A, E>(
+    input: {
+      readonly canDispatch?: () => boolean;
+      readonly onDispatch?: (at: number) => Effect.Effect<boolean | void>;
+    },
+    request: Effect.Effect<A, E>,
+  ) {
+    const at = yield* Clock.currentTimeMillis;
+    if (input.canDispatch?.() === false) return undefined;
+    if (input.onDispatch && (yield* input.onDispatch(at)) === false) return undefined;
+    if (input.canDispatch?.() === false) return undefined;
+    return yield* request;
+  });
+
   return ManagedRelayClient.of({
     relayUrl,
     listEnvironments: Effect.fnUntraced(
@@ -1028,15 +1048,18 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
             target: dpopProofTargets.registerDevice(),
           },
           (authorization) =>
-            client.mobile
-              .registerDevice({
-                headers: dpopHeaders(authorization),
-                payload: input.payload,
-              })
-              .pipe(
-                Effect.mapError(relayRequestError("register relay mobile device")),
-                timeoutRelayRequest("Relay mobile device registration"),
-              ),
+            dispatchMobileWrite(
+              input,
+              client.mobile
+                .registerDevice({
+                  headers: dpopHeaders(authorization),
+                  payload: input.payload,
+                })
+                .pipe(
+                  Effect.mapError(relayRequestError("register relay mobile device")),
+                  timeoutRelayRequest("Relay mobile device registration"),
+                ),
+            ),
         );
       },
       Effect.withSpan("clientRuntime.managedRelay.registerDevice"),
@@ -1044,22 +1067,72 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     ),
     unregisterDevice: Effect.fnUntraced(
       function* (input) {
-        return yield* mobileRegistrationRequest(
-          {
-            clerkToken: input.clerkToken,
-            target: dpopProofTargets.unregisterDevice(input.deviceId),
-          },
-          (authorization) =>
-            client.mobile
+        const cleanupUrl = normalizeSecureRelayUrl(input.relayUrl);
+        if (!cleanupUrl || !input.canDispatch()) return false;
+        const scopes = [RelayMobileRegistrationScope];
+        const params = { deviceId: input.deviceId };
+        const target = {
+          method: RelayUnregisterDeviceEndpoint.method,
+          url: HttpApiClient.urlBuilder(RelayApi, { baseUrl: cleanupUrl }).mobile.unregisterDevice({
+            params,
+          }),
+        };
+        const cleanupClient =
+          cleanupUrl === relayUrl
+            ? client
+            : yield* HttpApiClient.makeWith(RelayApi, { baseUrl: cleanupUrl, httpClient });
+        const remove = Effect.fnUntraced(function* (accessToken: string) {
+          const proof = yield* signer
+            .createProof({ ...target, accessToken })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new ManagedRelayRequestProofCreationError(proofCreationErrorFields(error)),
+              ),
+            );
+          const response = yield* dispatchMobileWrite(
+            input,
+            cleanupClient.mobile
               .unregisterDevice({
-                headers: dpopHeaders(authorization),
-                params: { deviceId: input.deviceId },
+                headers: dpopHeaders({ accessToken, proof }),
+                params,
               })
               .pipe(
                 Effect.mapError(relayRequestError("unregister relay mobile device")),
                 timeoutRelayRequest("Relay mobile device unregistration"),
               ),
+          );
+          return response?.ok === true;
+        });
+
+        // Teardown must not queue behind an exchange or SecureStore write for registration.
+        if (input.clerkToken && cleanupUrl === relayUrl) {
+          const subject = yield* relayAccountId(input.clerkToken);
+          if (Option.contains(subject, input.accountId)) {
+            const fresh = yield* exchangeAccessToken({ clerkToken: input.clerkToken, scopes }).pipe(
+              Effect.timeout("5 seconds"),
+              Effect.orElseSucceed(() => null),
+            );
+            if (fresh) return yield* remove(fresh.access_token);
+          }
+        }
+        const candidates = (yield* SynchronizedRef.get(cachedTokens)).filter(
+          (token) => token.accountId === input.accountId && token.relayUrl === cleanupUrl,
         );
+        if (candidates.length === 0) return false;
+        const thumbprint = yield* signer.thumbprint;
+        const nowMillis = yield* Clock.currentTimeMillis;
+        const cached = candidates.find((token) =>
+          tokenMatches(token, {
+            accountId: input.accountId,
+            clientId: options.clientId,
+            relayUrl: cleanupUrl,
+            thumbprint,
+            scopes,
+            nowMillis,
+          }),
+        );
+        return cached ? yield* remove(cached.accessToken) : false;
       },
       Effect.withSpan("clientRuntime.managedRelay.unregisterDevice"),
       withRelayClientTracing,
@@ -1093,15 +1166,18 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
             target: dpopProofTargets.registerLiveActivity(),
           },
           (authorization) =>
-            client.mobile
-              .registerLiveActivity({
-                headers: dpopHeaders(authorization),
-                payload: input.payload,
-              })
-              .pipe(
-                Effect.mapError(relayRequestError("register relay live activity")),
-                timeoutRelayRequest("Relay Live Activity registration"),
-              ),
+            dispatchMobileWrite(
+              input,
+              client.mobile
+                .registerLiveActivity({
+                  headers: dpopHeaders(authorization),
+                  payload: input.payload,
+                })
+                .pipe(
+                  Effect.mapError(relayRequestError("register relay live activity")),
+                  timeoutRelayRequest("Relay Live Activity registration"),
+                ),
+            ),
         );
       },
       Effect.withSpan("clientRuntime.managedRelay.registerLiveActivity"),

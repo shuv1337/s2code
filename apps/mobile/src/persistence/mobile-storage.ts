@@ -47,10 +47,9 @@ export class MobileDeviceIdGenerationError extends Schema.TaggedError<MobileDevi
   }
 }
 
-export interface AgentAwarenessRegistrationRecord {
+interface AgentAwarenessRegistrationRecord {
   readonly identity: string;
   readonly signature: string;
-  readonly pushToStartToken?: string;
 }
 
 export interface RecentThreadShortcut {
@@ -78,12 +77,6 @@ export class MobileStorage extends Context.Service<
     readonly loadAgentAwarenessRegistrationRecord: Effect.Effect<
       AgentAwarenessRegistrationRecord | null,
       MobileSecureStorage.MobileSecureStorageError
-    >;
-    readonly saveAgentAwarenessRegistrationRecord: (
-      record: AgentAwarenessRegistrationRecord,
-    ) => Effect.Effect<
-      void,
-      MobileSecureStorage.MobileSecureStorageError | MobileStorageEncodeError
     >;
     readonly clearAgentAwarenessRegistrationRecord: Effect.Effect<
       void,
@@ -164,9 +157,6 @@ export const make = Effect.fn("MobileStorage.make")(function* () {
       return {
         identity: parsed.identity,
         signature: parsed.signature,
-        ...(typeof parsed.pushToStartToken === "string" && parsed.pushToStartToken
-          ? { pushToStartToken: parsed.pushToStartToken }
-          : {}),
       };
     }),
   );
@@ -194,9 +184,6 @@ export const make = Effect.fn("MobileStorage.make")(function* () {
     loadOrCreateAnalyticsDeviceId: loadOrCreateRandomId(ANALYTICS_DEVICE_ID_KEY),
     loadAgentAwarenessDeviceId,
     loadAgentAwarenessRegistrationRecord,
-    saveAgentAwarenessRegistrationRecord: Effect.fn(
-      "MobileStorage.saveAgentAwarenessRegistrationRecord",
-    )((record) => writeJson(AGENT_AWARENESS_REGISTRATION_KEY, record)),
     clearAgentAwarenessRegistrationRecord: secureStorage.setItem(
       AGENT_AWARENESS_REGISTRATION_KEY,
       "",
