@@ -261,11 +261,18 @@ export const RelayManagedEndpointRecoveryProofPayload = Schema.Union([
 export type RelayManagedEndpointRecoveryProofPayload =
   typeof RelayManagedEndpointRecoveryProofPayload.Type;
 
+export const MAX_DIRECT_IOS_PUSH_CLAIMS = 16;
+
 export const RelayAgentActivityPublishProofPayload = Schema.Struct({
   ...RelaySignedJwtRegisteredClaims,
   environmentId: EnvironmentId,
   threadId: ThreadId,
   state: Schema.NullOr(RelayAgentActivityState),
+  directIosPush: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))).check(
+      Schema.isMaxLength(MAX_DIRECT_IOS_PUSH_CLAIMS),
+    ),
+  ),
 });
 export type RelayAgentActivityPublishProofPayload =
   typeof RelayAgentActivityPublishProofPayload.Type;

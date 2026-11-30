@@ -136,22 +136,25 @@ function harness() {
       listForUser: () =>
         Effect.sync(() =>
           current.linked
-            ? [...(current.state ? [current.state] : []), ...current.otherStates].filter(
-                (row) =>
-                  !current.revokedEnvironments.includes(row.environmentId) &&
-                  !current.notificationOnlyEnvironments.includes(row.environmentId),
-              )
+            ? [...(current.state ? [current.state] : []), ...current.otherStates]
+                .filter(
+                  (row) =>
+                    !current.revokedEnvironments.includes(row.environmentId) &&
+                    !current.notificationOnlyEnvironments.includes(row.environmentId),
+                )
+                .map((state) => ({ state, directIosPush: null }))
             : [],
         ),
       getForUserThread: (input) =>
-        Effect.sync(() =>
-          current.linked
-            ? ([current.state, ...current.otherStates].find(
+        Effect.sync(() => {
+          const state = current.linked
+            ? [current.state, ...current.otherStates].find(
                 (row) =>
                   row?.environmentId === input.environmentId && row.threadId === input.threadId,
-              ) ?? null)
-            : null,
-        ),
+              )
+            : null;
+          return state ? { state, directIosPush: null } : null;
+        }),
     }),
     Layer.succeed(EnvironmentLinks.EnvironmentLinks, {
       upsert: () => Effect.void,

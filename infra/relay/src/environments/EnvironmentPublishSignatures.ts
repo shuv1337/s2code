@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as DpopProofs from "../auth/DpopProofs.ts";
@@ -70,7 +71,7 @@ export class EnvironmentPublishSignatures extends Context.Service<
       readonly environmentPublicKey: string;
       readonly threadId: string;
       readonly request: RelayAgentActivityPublishRequest;
-    }) => Effect.Effect<void, EnvironmentPublishSignatureError>;
+    }) => Effect.Effect<RelayAgentActivityPublishProofPayload, EnvironmentPublishSignatureError>;
   }
 >()("t3code-relay/environments/EnvironmentPublishSignatures") {}
 
@@ -110,7 +111,7 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               reason: "invalid_signature_or_payload",
               stage: "decode_token",
-              cause,
+              cause: Redacted.make(cause),
             }),
         ),
       );
@@ -139,7 +140,7 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               reason: "invalid_signature_or_payload",
               stage: "verify_proof",
-              cause,
+              cause: Redacted.make(cause),
             }),
         ),
       );
@@ -203,6 +204,7 @@ const make = Effect.gen(function* () {
           stage: "consume_nonce",
         });
       }
+      return proof;
     }),
   });
 });

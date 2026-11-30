@@ -174,14 +174,27 @@ export const makeNodeTransport = (options?: {
 const layerTransport = makeNodeTransport();
 
 type ApnsResult =
-  | { readonly kind: "delivered" | "retry" | "permanent" }
+  | { readonly kind: "delivered" | "retry" | "permanent" | "discarded" | "device-rejected" }
   | {
       readonly kind: "unregistered" | "bad-device-token";
       readonly invalidatedAt: number | undefined;
     }
   | { readonly kind: "topic-rejected" | "invalid-provider-token" };
 
-interface Delivery extends Pick<IosPushRegistration, "token" | "topic" | "apsEnvironment"> {
+const terminalProviderReasons = new Set([
+  "InvalidProviderToken",
+  "MissingProviderToken",
+  "BadCertificate",
+  "BadCertificateEnvironment",
+  "Forbidden",
+]);
+const terminalTopicReasons = new Set(["TopicDisallowed", "BadTopic", "MissingTopic"]);
+const failuresBeforeWithdrawingClaims = 3;
+
+type Route = Pick<IosPushRegistration, "topic" | "apsEnvironment">;
+const routeKey = (route: Route) => `${route.apsEnvironment}:${route.topic}`;
+
+interface Delivery extends Route, Pick<IosPushRegistration, "token"> {
   readonly notificationId: string;
   readonly expiresAt: number;
   readonly payload: string;
@@ -189,7 +202,10 @@ interface Delivery extends Pick<IosPushRegistration, "token" | "topic" | "apsEnv
 
 export class ApnsClient extends Context.Service<
   ApnsClient,
-  { readonly send: (input: Delivery) => Effect.Effect<ApnsResult> }
+  {
+    readonly send: (input: Delivery) => Effect.Effect<ApnsResult>;
+    readonly canClaim: (route: Route) => boolean;
+  }
 >()("t3/iosPush/ApnsClient") {}
 
 const decodeFailure = Schema.decodeUnknownOption(
@@ -207,76 +223,104 @@ const layerClient = Layer.effect(
     const config = yield* IosPushConfig;
     const transport = yield* ApnsTransport;
     let cached: { token: string; issuedAt: number } | undefined;
+    const failuresByRoute = new Map<string, number>();
+    const canClaim = (route: Route) =>
+      config?.topics.has(route.topic) === true &&
+      (failuresByRoute.get(routeKey(route)) ?? 0) < failuresBeforeWithdrawingClaims;
 
-    const send = Effect.fn("ApnsClient.send")(function* (
-      input: Delivery,
-    ): Effect.fn.Return<ApnsResult> {
-      if (!config?.topics.has(input.topic)) return { kind: "topic-rejected" };
-      const now = yield* Clock.currentTimeMillis;
-      const issuedAt = Math.floor(now / 1000);
-      const expiration = Math.floor(input.expiresAt / 1000);
-      if (issuedAt >= expiration || Buffer.byteLength(input.payload) > 4096)
+    const send = Effect.fn("ApnsClient.send")(
+      function* (input: Delivery): Effect.fn.Return<ApnsResult> {
+        if (!config?.topics.has(input.topic)) return { kind: "topic-rejected" };
+        const now = yield* Clock.currentTimeMillis;
+        const issuedAt = Math.floor(now / 1000);
+        const expiration = Math.floor(input.expiresAt / 1000);
+        if (issuedAt >= expiration || Buffer.byteLength(input.payload) > 4096)
+          return { kind: "discarded" };
+
+        if (!cached || issuedAt < cached.issuedAt || issuedAt - cached.issuedAt >= 45 * 60) {
+          const encode = (value: object) =>
+            Buffer.from(JSON.stringify(value)).toString("base64url");
+          const header = encode({ alg: "ES256", kid: config.keyId });
+          const claims = encode({ iss: config.teamId, iat: issuedAt });
+          const unsigned = `${header}.${claims}`;
+          const signature = NodeCrypto.sign("sha256", Buffer.from(unsigned), {
+            key: config.key,
+            dsaEncoding: "ieee-p1363",
+          });
+          cached = { token: `${unsigned}.${signature.toString("base64url")}`, issuedAt };
+        }
+        const sentToken = cached;
+        const response = yield* transport
+          .request({
+            gateway: gateways[input.apsEnvironment],
+            headers: {
+              ":method": "POST",
+              ":path": `/3/device/${input.token}`,
+              authorization: `bearer ${sentToken.token}`,
+              "content-type": "application/json",
+              "apns-topic": input.topic,
+              "apns-priority": "10",
+              "apns-push-type": "alert",
+              "apns-expiration": String(expiration),
+              "apns-collapse-id": input.notificationId,
+              [NodeHttp2.sensitiveHeaders]: [":path", "authorization"],
+            },
+            body: input.payload,
+          })
+          .pipe(
+            Effect.timeout("10 seconds"),
+            Effect.orElseSucceed(() => null),
+          );
+        if (response === null || response.status === 429 || response.status >= 500)
+          return { kind: "retry" };
+        if (response.status === 200) return { kind: "delivered" };
+        const failure = decodeFailure(response.body).valueOrUndefined;
+        if (response.status === 410 && failure?.reason === "Unregistered") {
+          return { kind: "unregistered", invalidatedAt: failure.timestamp };
+        }
+        if (response.status === 400 && failure?.reason === "BadDeviceToken") {
+          return { kind: "bad-device-token", invalidatedAt: failure.timestamp };
+        }
+        const reason = failure?.reason;
+        if (reason !== undefined && terminalTopicReasons.has(reason)) {
+          return { kind: "topic-rejected" };
+        }
+        if (reason === "DeviceTokenNotForTopic") {
+          return { kind: "device-rejected" };
+        }
+        if (reason !== undefined && terminalProviderReasons.has(reason)) {
+          return { kind: "invalid-provider-token" };
+        }
+        if (response.status === 403 && failure?.reason === "ExpiredProviderToken") {
+          if (cached === sentToken) cached = undefined;
+          return { kind: "retry" };
+        }
         return { kind: "permanent" };
-
-      if (!cached || issuedAt < cached.issuedAt || issuedAt - cached.issuedAt >= 45 * 60) {
-        const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
-        const header = encode({ alg: "ES256", kid: config.keyId });
-        const claims = encode({ iss: config.teamId, iat: issuedAt });
-        const unsigned = `${header}.${claims}`;
-        const signature = NodeCrypto.sign("sha256", Buffer.from(unsigned), {
-          key: config.key,
-          dsaEncoding: "ieee-p1363",
-        });
-        cached = { token: `${unsigned}.${signature.toString("base64url")}`, issuedAt };
-      }
-      const sentToken = cached;
-      const response = yield* transport
-        .request({
-          gateway: gateways[input.apsEnvironment],
-          headers: {
-            ":method": "POST",
-            ":path": `/3/device/${input.token}`,
-            authorization: `bearer ${sentToken.token}`,
-            "content-type": "application/json",
-            "apns-topic": input.topic,
-            "apns-priority": "10",
-            "apns-push-type": "alert",
-            "apns-expiration": String(expiration),
-            "apns-collapse-id": input.notificationId,
-            [NodeHttp2.sensitiveHeaders]: [":path", "authorization"],
-          },
-          body: input.payload,
-        })
-        .pipe(
-          Effect.timeout("10 seconds"),
-          Effect.orElseSucceed(() => null),
-        );
-      if (response === null || response.status === 429 || response.status >= 500)
-        return { kind: "retry" };
-      if (response.status === 200) return { kind: "delivered" };
-      const failure = decodeFailure(response.body).valueOrUndefined;
-      if (response.status === 410 && failure?.reason === "Unregistered") {
-        return { kind: "unregistered", invalidatedAt: failure.timestamp };
-      }
-      if (response.status === 400 && failure?.reason === "BadDeviceToken") {
-        return { kind: "bad-device-token", invalidatedAt: failure.timestamp };
-      }
-      if (
-        response.status === 400 &&
-        (failure?.reason === "TopicDisallowed" || failure?.reason === "DeviceTokenNotForTopic")
-      ) {
-        return { kind: "topic-rejected" };
-      }
-      if (response.status === 403 && failure?.reason === "InvalidProviderToken") {
-        return { kind: "invalid-provider-token" };
-      }
-      if (response.status === 403 && failure?.reason === "ExpiredProviderToken") {
-        if (cached === sentToken) cached = undefined;
-        return { kind: "retry" };
-      }
-      return { kind: "permanent" };
-    });
-    return ApnsClient.of({ send });
+      },
+      (send, input) =>
+        send.pipe(
+          Effect.tap((result) =>
+            Effect.sync(() => {
+              if (!config?.topics.has(input.topic) || result.kind === "discarded") return;
+              const key = routeKey(input);
+              if (result.kind === "delivered") {
+                failuresByRoute.delete(key);
+                return;
+              }
+              const terminal =
+                result.kind === "invalid-provider-token" || result.kind === "topic-rejected";
+              const failures = (failuresByRoute.get(key) ?? 0) + 1;
+              failuresByRoute.set(
+                key,
+                terminal
+                  ? failuresBeforeWithdrawingClaims
+                  : Math.min(failures, failuresBeforeWithdrawingClaims),
+              );
+            }),
+          ),
+        ),
+    );
+    return ApnsClient.of({ send, canClaim });
   }),
 );
 

@@ -1224,7 +1224,7 @@ export const layerServerApi = HttpApiBuilder.group(
           if (principal.environmentId !== params.environmentId) {
             return yield* new HttpApiError.Unauthorized({});
           }
-          yield* publishSignatures.verify({
+          const proof = yield* publishSignatures.verify({
             environmentId: params.environmentId,
             environmentPublicKey: principal.environmentPublicKey,
             threadId: params.threadId,
@@ -1234,7 +1234,8 @@ export const layerServerApi = HttpApiBuilder.group(
             environmentId: params.environmentId,
             environmentPublicKey: principal.environmentPublicKey,
             threadId: params.threadId,
-            state: payload.state,
+            state: proof.state,
+            directIosPush: proof.directIosPush ?? null,
           });
         },
         mapErrorTags({

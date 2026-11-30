@@ -4,7 +4,10 @@ import type {
   RelayAgentActivityAggregateState,
   RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
+import { PGlite } from "@electric-sql/pglite";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as PgClient from "@effect/sql-pg/PgClient";
 import { describe, expect, it } from "@effect/vitest";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
@@ -12,10 +15,13 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import type * as Statement from "effect/sql/Statement";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as PgDrizzle from "drizzle-orm/effect-postgres";
 
 import {
   makeApnsDeliveryJobPayload,
@@ -30,6 +36,8 @@ import * as AgentActivityRows from "./AgentActivityRows.ts";
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";
 import * as ApnsClient from "./ApnsClient.ts";
 import * as ApnsProviderTokens from "./ApnsProviderTokens.ts";
+import * as RelayDb from "../db.ts";
+import { readDrizzlePostgresMigrations } from "../postgresMigrations.ts";
 
 const config = RelayConfiguration.RelayConfiguration.of({
   relayIssuer: "https://relay.example.test",
@@ -157,6 +165,7 @@ function layerFor(input: {
   readonly activityStates?: ReadonlyArray<RelayAgentActivityState>;
   readonly currentActivityStates?: ReadonlyArray<RelayAgentActivityState>;
   readonly activityRecheckFails?: boolean;
+  readonly activityRowsLayer?: Layer.Layer<AgentActivityRows.AgentActivityRows>;
   readonly execute?: (
     request: HttpClientRequest.HttpClientRequest,
   ) => Effect.Effect<HttpClientResponse.HttpClientResponse>;
@@ -168,29 +177,34 @@ function layerFor(input: {
     Layer.provide(ApnsDeliveryQueue.layer.pipe(Layer.provide(NodeCryptoLayer.layer))),
     Layer.provide(
       Layer.mergeAll(
-        Layer.succeed(AgentActivityRows.AgentActivityRows, {
-          upsert: () => Effect.void,
-          remove: () => Effect.void,
-          pruneTerminal: () => Effect.void,
-          listForUser: () =>
-            input.activityStates !== undefined
-              ? Effect.succeed([...input.activityStates])
-              : Effect.succeed([state]),
-          getForUserThread: ({ userId, environmentId, threadId }) =>
-            input.activityRecheckFails
-              ? Effect.fail(
-                  new AgentActivityRows.AgentActivityRowListPersistenceError({
-                    userId,
-                    cause: new Error("database unavailable"),
+        input.activityRowsLayer ??
+          Layer.succeed(AgentActivityRows.AgentActivityRows, {
+            upsert: () => Effect.void,
+            remove: () => Effect.void,
+            pruneTerminal: () => Effect.void,
+            listForUser: () =>
+              Effect.succeed(
+                (input.activityStates ?? [state]).map((state) => ({ state, directIosPush: null })),
+              ),
+            getForUserThread: ({ userId, environmentId, threadId }) =>
+              input.activityRecheckFails
+                ? Effect.fail(
+                    new AgentActivityRows.AgentActivityRowListPersistenceError({
+                      userId,
+                      cause: new Error("database unavailable"),
+                    }),
+                  )
+                : Effect.sync(() => {
+                    const current = (
+                      input.currentActivityStates ??
+                      input.activityStates ?? [state]
+                    ).find(
+                      (current) =>
+                        current.environmentId === environmentId && current.threadId === threadId,
+                    );
+                    return current ? { state: current, directIosPush: null } : null;
                   }),
-                )
-              : Effect.succeed(
-                  (input.currentActivityStates ?? input.activityStates ?? [state]).find(
-                    (current) =>
-                      current.environmentId === environmentId && current.threadId === threadId,
-                  ) ?? null,
-                ),
-        } satisfies AgentActivityRows.AgentActivityRows["Service"]),
+          } satisfies AgentActivityRows.AgentActivityRows["Service"]),
         Layer.succeed(ApnsDeliveryQueue.ApnsDeliveryQueueSender, {
           send: (body) =>
             Effect.sync(() => {
@@ -240,7 +254,267 @@ function layerFor(input: {
   );
 }
 
+const postgresActivityRows = Effect.gen(function* () {
+  const database = yield* Effect.acquireRelease(
+    Effect.promise(() => PGlite.create()),
+    (pg) => Effect.promise(() => pg.close()),
+  );
+  const path = yield* Path.Path;
+  const directory = yield* path.fromFileUrl(new URL("../../migrations/postgres/", import.meta.url));
+  const migrations = yield* readDrizzlePostgresMigrations(directory);
+  yield* Effect.promise(() =>
+    database.exec(migrations.flatMap((migration) => migration.statements).join(";\n")),
+  );
+  const unsafe: PgClient.PgClient["unsafe"] = <A extends object>(
+    sql: string,
+    params: ReadonlyArray<unknown> = [],
+  ) =>
+    // Drizzle only reads these three properties from a statement; PGlite executes the SQL.
+    ({
+      raw: Effect.promise(() => database.query<A>(sql, [...params])),
+      withoutTransform: Effect.promise(
+        async () => (await database.query<A>(sql, [...params])).rows,
+      ),
+      values: Effect.promise(
+        async () =>
+          (await database.query<ReadonlyArray<unknown>>(sql, [...params], { rowMode: "array" }))
+            .rows,
+      ),
+    }) as unknown as Statement.Statement<A>;
+  const relayDb = yield* PgDrizzle.makeWithDefaults().pipe(
+    // This fixture runs nontransactional Drizzle queries, which only call unsafe on PgClient.
+    Effect.provideService(PgClient.PgClient, { unsafe } as (typeof PgClient.PgClient)["Service"]),
+  );
+  for (const environment of ["env", "other"]) {
+    yield* Effect.promise(() =>
+      database.query(
+        `INSERT INTO relay_environment_links (
+           user_id, environment_id, environment_public_key, endpoint_http_base_url,
+           endpoint_ws_base_url, endpoint_provider_kind, live_activities_enabled, created_at, updated_at
+         ) VALUES ($1, $2, 'key', 'https://env.test', 'wss://env.test', 'cloudflare_tunnel', true, $3, $3)`,
+        [target.user_id, environment, state.updatedAt],
+      ),
+    );
+  }
+  return AgentActivityRows.layer.pipe(Layer.provide(Layer.succeed(RelayDb.RelayDb, relayDb)));
+}).pipe(Effect.provide(NodeServices.layer));
+
 describe("ApnsDeliveries", () => {
+  it.effect(
+    "filters claimed iOS alerts per current row without changing Live Activity content",
+    () =>
+      Effect.gen(function* () {
+        const activityRowsLayer = yield* postgresActivityRows;
+        const phoneToken = "aB".repeat(32);
+        const claims = [
+          NodeCrypto.createHash("sha256")
+            .update(`ios-push-claim:v1:${phoneToken.toLowerCase()}`)
+            .digest("hex"),
+        ];
+        const cases = [
+          { label: "target claimed", initial: claims, final: claims, rings: false },
+          { label: "other token", initial: ["b".repeat(64)], final: ["b".repeat(64)], rings: true },
+          { label: "no claim", initial: null, final: null, rings: true },
+          { label: "claim is exactly one hour old", initial: claims, final: claims, rings: true },
+          { label: "new publish adds a claim", initial: null, final: claims, rings: false },
+          { label: "new publish removes a claim", initial: claims, final: null, rings: true },
+        ];
+        const paths = [
+          { label: "notification", phase: "waiting_for_approval" },
+          { label: "attention transition", phase: "waiting_for_approval" },
+          { label: "terminal transition", phase: "completed" },
+          { label: "terminal notification with card end", phase: "completed" },
+        ] as const;
+        const updatedAt = "1970-01-01T01:00:00.000Z";
+        const alertState = (path: (typeof paths)[number], index: number) => ({
+          ...state,
+          threadId: ThreadId.make(`${path.label}-${index}`),
+          phase: path.phase,
+          updatedAt,
+        });
+        const seedStaleClaims = Effect.gen(function* () {
+          const rows = yield* AgentActivityRows.AgentActivityRows;
+          for (const path of paths) {
+            yield* rows.upsert({
+              environmentPublicKey: "key",
+              state: alertState(path, 3),
+              directIosPush: claims,
+            });
+          }
+        });
+        yield* seedStaleClaims.pipe(Effect.provide(activityRowsLayer));
+        yield* TestClock.adjust("60 minutes");
+
+        for (const path of paths) {
+          for (const [index, scenario] of cases.entries()) {
+            const endsCard = path.label === "terminal notification with card end";
+            const next = alertState(path, index);
+            const priorRow = { ...aggregate.activities[0]!, threadId: next.threadId };
+            const nextRow = { ...priorRow, phase: next.phase, status: "Ready", updatedAt };
+            const previous = { ...aggregate, activities: [priorRow] };
+            const nextAggregate = { ...aggregate, updatedAt, activities: [nextRow] };
+            const device = {
+              ...target,
+              push_token: phoneToken,
+              activity_push_token:
+                path.label === "notification" ? null : target.activity_push_token,
+              preferences_json: endsCard ? disabledPreferences : enabledPreferences,
+              last_aggregate_json: JSON.stringify(previous),
+            };
+            const requests: HttpClientRequest.HttpClientRequest[] = [];
+            const jobs: SignedApnsDeliveryJob[] = [];
+            yield* Effect.gen(function* () {
+              const rows = yield* AgentActivityRows.AgentActivityRows;
+              const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+              const publish = (directIosPush: ReadonlyArray<string> | null) =>
+                rows.upsert({ environmentPublicKey: "key", state: next, directIosPush });
+              if (index !== 3) yield* publish(scenario.initial);
+              yield* deliveries.sendForTarget({
+                target: device,
+                state: next,
+                aggregate: nextAggregate,
+                nowMs: 3_600_000,
+              });
+              expect(jobs.map(({ payload }) => payload.kind)).toEqual(
+                endsCard
+                  ? ["live_activity_end", "push_notification"]
+                  : [path.label === "notification" ? "push_notification" : "live_activity_update"],
+              );
+              if (endsCard) {
+                expect(jobs[0]?.payload.aggregate).toBeNull();
+                expect(jobs[0]?.payload.alert).toBeUndefined();
+              }
+              if (scenario.initial !== scenario.final) yield* publish(scenario.final);
+              for (const job of jobs) yield* deliveries.processSignedJob(job);
+            }).pipe(
+              Effect.provide(
+                layerFor({
+                  attempts: [],
+                  currentTargets: [device],
+                  queuedJobs: jobs,
+                  activityRowsLayer,
+                  config: signingConfig,
+                  execute: (request) =>
+                    Effect.sync(() => {
+                      requests.push(request);
+                      return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
+                    }),
+                }).pipe(Layer.provideMerge(activityRowsLayer)),
+              ),
+            );
+            const label = `${path.label}: ${scenario.label}`;
+            if (endsCard) {
+              expect.soft(requests, label).toHaveLength(scenario.rings ? 2 : 1);
+              const body = requests[0]?.body;
+              expect(body?._tag).toBe("Uint8Array");
+              if (body?._tag !== "Uint8Array") return yield* Effect.die("Expected APNs JSON body");
+              const { aps } = JSON.parse(new TextDecoder().decode(body.body));
+              expect(aps.event).toBe("end");
+              expect(aps.alert).toBeUndefined();
+              expect(aps["content-state"]).toBeUndefined();
+            } else if (path.label === "notification") {
+              expect.soft(requests, label).toHaveLength(scenario.rings ? 1 : 0);
+            } else {
+              expect(requests, label).toHaveLength(1);
+              const body = requests[0]?.body;
+              expect(body?._tag).toBe("Uint8Array");
+              if (body?._tag !== "Uint8Array") return yield* Effect.die("Expected APNs JSON body");
+              const { aps } = JSON.parse(new TextDecoder().decode(body.body));
+              expect(JSON.parse(aps["content-state"].props).activities, label).toMatchObject([
+                nextRow,
+              ]);
+              expect
+                .soft(aps.alert ?? null, label)
+                .toEqual(
+                  scenario.rings
+                    ? { title: "Thread", body: "Ready: Project", sound: "default" }
+                    : null,
+                );
+            }
+          }
+        }
+
+        const first = { ...alertState(paths[1], 0), threadTitle: "Direct delivery" };
+        const second = {
+          ...first,
+          environmentId: EnvironmentId.make("other"),
+          threadTitle: "Relay delivery",
+        };
+        const nextActivities = [first, second].map((row) => ({
+          ...aggregate.activities[0]!,
+          environmentId: row.environmentId,
+          threadId: row.threadId,
+          threadTitle: row.threadTitle,
+          phase: row.phase,
+          updatedAt,
+          status: "Approval",
+        }));
+        const previous = {
+          ...aggregate,
+          activities: nextActivities.map((row) => ({
+            ...row,
+            phase: "running" as const,
+            status: "Working",
+          })),
+        };
+        const nextAggregate = {
+          ...aggregate,
+          updatedAt,
+          activities: nextActivities,
+        };
+        const device = {
+          ...target,
+          push_token: phoneToken,
+          last_aggregate_json: JSON.stringify(previous),
+        };
+        const jobs: SignedApnsDeliveryJob[] = [];
+        const bodies: Array<{ readonly alert: unknown; readonly activities: unknown }> = [];
+        yield* Effect.gen(function* () {
+          const rows = yield* AgentActivityRows.AgentActivityRows;
+          yield* rows.upsert({ environmentPublicKey: "key", state: first, directIosPush: claims });
+          yield* rows.upsert({ environmentPublicKey: "key", state: second, directIosPush: null });
+          const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+          yield* deliveries.sendForTarget({
+            target: device,
+            state: first,
+            aggregate: nextAggregate,
+            nowMs: 3_600_000,
+          });
+          yield* deliveries.processSignedJob(jobs[0]!);
+        }).pipe(
+          Effect.provide(
+            layerFor({
+              attempts: [],
+              currentTargets: [device],
+              queuedJobs: jobs,
+              activityRowsLayer,
+              config: signingConfig,
+              execute: (request) =>
+                Effect.sync(() => {
+                  const body = request.body;
+                  if (body._tag !== "Uint8Array") throw new Error("Expected APNs JSON body");
+                  const { aps } = JSON.parse(new TextDecoder().decode(body.body));
+                  bodies.push({
+                    alert: aps.alert,
+                    activities: JSON.parse(aps["content-state"].props).activities,
+                  });
+                  return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
+                }),
+            }).pipe(Layer.provideMerge(activityRowsLayer)),
+          ),
+        );
+        expect(bodies).toMatchObject([
+          {
+            alert: { title: "Relay delivery", body: "Approval: Project" },
+            activities: [
+              { environmentId: first.environmentId, threadTitle: first.threadTitle },
+              { environmentId: second.environmentId, threadTitle: second.threadTitle },
+            ],
+          },
+        ]);
+      }),
+  );
+
   it.effect("queues bounded Live Activity aggregate payloads", () => {
     const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
     const queuedJobs: Array<SignedApnsDeliveryJob> = [];

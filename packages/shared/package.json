@@ -99,6 +99,10 @@
       "types": "./src/agentAwareness.ts",
       "import": "./src/agentAwareness.ts"
     },
+    "./iosPushClaim": {
+      "types": "./src/iosPushClaim.ts",
+      "import": "./src/iosPushClaim.ts"
+    },
     "./git": {
       "types": "./src/git.ts",
       "import": "./src/git.ts"

@@ -94,7 +94,7 @@ function makeAgentActivityRows(
         updatedAt: "1970-01-01T00:00:10.000Z",
         deepLink: "/env-1/thread-1",
       };
-      return Effect.succeed([activeState]);
+      return Effect.succeed([{ state: activeState, directIosPush: null }]);
     },
     getForUserThread: () => Effect.succeed(null),
     ...overrides,

@@ -63,12 +63,12 @@ it.effect(
           kind: "bad-device-token",
           invalidatedAt: undefined,
         });
-        expect(yield* client.send(delivery)).toEqual({ kind: "topic-rejected" });
+        expect(yield* client.send(delivery)).toEqual({ kind: "device-rejected" });
         expect(yield* client.send(delivery)).toEqual({ kind: "invalid-provider-token" });
         yield* TestClock.adjust("45 minutes");
         expect(yield* client.send(delivery)).toEqual({ kind: "retry" });
         yield* TestClock.adjust("15 minutes");
-        expect(yield* client.send(delivery)).toEqual({ kind: "permanent" });
+        expect(yield* client.send(delivery)).toEqual({ kind: "discarded" });
 
         expect(requests).toHaveLength(9);
         expect(requests[0]).toMatchObject({

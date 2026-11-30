@@ -17,7 +17,7 @@ export const decodePayload = Schema.decodeUnknownOption(StoredPayloadJson);
 
 export type Kind = keyof IosPushRegistration["triggers"];
 
-interface Device {
+export interface Device {
   readonly installation_id: string;
   readonly session_id: AuthSessionId;
   readonly token: string;
@@ -27,6 +27,7 @@ interface Device {
   readonly preview: IosPushRegistration["preview"];
   readonly subscribed_at: string;
   readonly registered_at: string;
+  readonly updated_at: string;
 }
 
 interface Candidate {
@@ -56,6 +57,17 @@ interface Job {
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const subscribedBy = (occurredAt: string) => sql`subscribed_at <= ${occurredAt}`;
+  const listSubscribedDevices = Effect.fn("IosPushStore.listSubscribedDevices")(function* (
+    occurredAt: string,
+  ) {
+    return yield* sql<Device>`
+      SELECT * FROM ios_push_devices
+      WHERE ${subscribedBy(occurredAt)}
+      ORDER BY subscribed_at, installation_id
+    `;
+  });
+
   const readDevice = Effect.fn("IosPushStore.readDevice")(function* (installationId: string) {
     const rows =
       yield* sql<Device>`SELECT * FROM ios_push_devices WHERE installation_id = ${installationId}`;
@@ -129,6 +141,7 @@ export const make = Effect.gen(function* () {
       DELETE FROM ios_push_devices WHERE session_id = ${sessionId} RETURNING installation_id
     `;
     for (const device of devices) yield* cancel(device.installation_id, now);
+    return devices;
   }, sql.withTransaction);
 
   const pruneToken = Effect.fn("IosPushStore.pruneToken")(function* (
@@ -146,6 +159,7 @@ export const make = Effect.gen(function* () {
       RETURNING installation_id
     `;
     if (removed.length > 0) yield* cancel(device.installation_id, now);
+    return removed.length > 0;
   }, sql.withTransaction);
 
   const enqueue = Effect.fn("IosPushStore.enqueue")(function* (input: Candidate) {
@@ -161,7 +175,7 @@ export const make = Effect.gen(function* () {
         ${input.expiresAt}, ${input.now}, ${input.now}
       FROM ios_push_devices
       WHERE json_extract(triggers_json, ${`$.${input.kind}`}) = 1
-        AND subscribed_at <= ${input.occurredAt}
+         AND ${subscribedBy(input.occurredAt)}
       ON CONFLICT (installation_id, notification_id) DO NOTHING
       RETURNING id
     `;
@@ -226,6 +240,7 @@ export const make = Effect.gen(function* () {
 
   return {
     readDevice,
+    listSubscribedDevices,
     readPendingDevice,
     register,
     remove,

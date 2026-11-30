@@ -15,7 +15,12 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
-import { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import {
+  RelayAgentActivityPublishProofPayload,
+  RelayAgentActivityPublishRequest,
+  type RelayAgentActivityState,
+} from "@t3tools/contracts/relay";
+import { decodeRelayJwt } from "@t3tools/shared/relayJwt";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -38,6 +43,9 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ApnsClient from "../iosPush/ApnsClient.ts";
+import * as IosPush from "../iosPush/IosPush.ts";
+import { fixture as iosPushFixture, issuePhone, registration } from "../iosPush/IosPush.testkit.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -119,9 +127,12 @@ function waitingChild(
   });
 }
 
-const PublishPayload = Schema.Struct({ state: Schema.NullOr(RelayAgentActivityState) });
-const decodePublishPayload = Schema.decodeUnknownSync(Schema.fromJsonString(PublishPayload));
+const decodePublishPayload = Schema.decodeUnknownSync(
+  Schema.fromJsonString(RelayAgentActivityPublishRequest),
+);
+const decodePublishProof = Schema.decodeUnknownEffect(RelayAgentActivityPublishProofPayload);
 const unused = () => Effect.die("Unexpected test dependency call");
+const fixtureClaim = "b1fa8f96808603ec1208c33ee73bda5b4182ab4f31e60c8e321bab80d4181bba";
 
 describe("startup agent activity", () => {
   it("publishes active work and only terminal runs completed after startup", () => {
@@ -172,6 +183,8 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    readonly claimFor?: IosPush.IosPush["Service"]["claimFor"];
+    readonly iosPush?: IosPush.IosPush["Service"];
   } = {},
 ) {
   const values = new Map<string, Uint8Array>(
@@ -276,6 +289,8 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly url: string;
     readonly authorization: string | null;
     readonly state: RelayAgentActivityState | null;
+    readonly proof: string;
+    readonly bodyKeys: ReadonlyArray<string>;
   }> = [];
   const fetch: typeof globalThis.fetch = Object.assign(
     (
@@ -293,6 +308,10 @@ const makeTestRelay = Effect.fnUntraced(function* (
         url: String(input),
         authorization: new Headers(init?.headers).get("authorization"),
         state: payload.state,
+        proof: payload.proof,
+        bodyKeys: Object.keys(
+          JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body)),
+        ),
       });
       try {
         return Promise.resolve(
@@ -317,6 +336,13 @@ const makeTestRelay = Effect.fnUntraced(function* (
   const relay = yield* AgentAwarenessRelay.make.pipe(
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
+    Effect.provide(
+      options.iosPush
+        ? Layer.succeed(IosPush.IosPush, options.iosPush)
+        : Layer.mock(IosPush.IosPush)({
+            claimFor: options.claimFor ?? (() => Effect.succeed([])),
+          }),
+    ),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
     Effect.provideService(ServerEnvironment.ServerEnvironment, {
       getEnvironmentId: Effect.succeed(EnvironmentId.make("relay-environment")),
@@ -352,13 +378,30 @@ describe("AgentAwarenessRelay", () => {
       );
       const setShell = (next: OrchestrationV2ThreadShell) =>
         Ref.update(shells, (current) => new Map(current).set(next.id, next));
+      const requestedAt = DateTime.makeUnsafe("2026-09-04T11:59:00.000Z");
+      const hash = "a".repeat(64);
       const { relay, publications } = yield* makeTestRelay({
         readShell: (threadId) =>
           Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+        claimFor: (event) =>
+          Effect.succeed(
+            event?.kind === "approval" &&
+              event.occurredAt.epochMilliseconds === requestedAt.epochMilliseconds
+              ? [hash]
+              : [],
+          ),
       });
       yield* relay.publishThread(THREAD_ID);
       yield* setShell(shell({ status: "completed" }));
-      yield* setShell(waitingChild());
+      yield* setShell(
+        waitingChild({
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("child-request"),
+            kind: "command",
+            createdAt: requestedAt,
+          },
+        }),
+      );
       yield* relay.publishThread(CHILD_THREAD_ID);
       assert.equal(publications.length, 2);
       assert.isTrue(publications[1]?.url.includes(`/threads/${THREAD_ID}/`) ?? false);
@@ -376,6 +419,12 @@ describe("AgentAwarenessRelay", () => {
       assert.equal(publications.length, 3);
       assert.equal(publications[2]?.state?.threadTitle, "Renamed thread");
       assert.equal(publications[2]?.state?.updatedAt, publications[1]?.state?.updatedAt);
+      for (const publication of publications.slice(1)) {
+        const proof = yield* decodeRelayJwt(publication.proof).pipe(
+          Effect.flatMap(decodePublishProof),
+        );
+        assert.deepEqual(proof.directIosPush, [hash]);
+      }
 
       yield* setShell(waitingChild({ pendingRuntimeRequest: null }));
       yield* relay.publishThread(CHILD_THREAD_ID);
@@ -948,18 +997,28 @@ describe("AgentAwarenessRelay", () => {
 
   it.effect("retries a failed completion even after the thread settles", () =>
     Effect.gen(function* () {
+      const hash = "a".repeat(64);
+      const claims = yield* Ref.make<ReadonlyArray<string>>([hash]);
+      const occurredAt = yield* DateTime.now;
+      yield* TestClock.adjust("1 second");
       const { relay, currentShell, publications } = yield* makeTestRelay({
+        claimFor: (event) =>
+          event?.kind === "completion" &&
+          event.occurredAt.epochMilliseconds === occurredAt.epochMilliseconds
+            ? Ref.get(claims)
+            : Effect.succeed([]),
         respond: (attempt) =>
           attempt === 2
             ? new Response("unavailable", { status: 503 })
             : Response.json({ ok: true, deliveries: [] }),
       });
       yield* relay.publishThread(THREAD_ID);
-      const completed = shell({ status: "completed" });
+      const completed = shell({ status: "completed", latestRunCompletedAt: occurredAt });
       yield* Ref.set(currentShell, completed);
       yield* relay.publishThread(THREAD_ID);
       yield* TestClock.adjust("5 seconds");
       yield* relay.drain;
+      yield* Ref.set(claims, []);
       yield* Ref.set(currentShell, {
         ...completed,
         settledOverride: "settled",
@@ -972,11 +1031,153 @@ describe("AgentAwarenessRelay", () => {
         publications.map((publication) => publication.state?.phase ?? null),
         ["running", "completed", "completed"],
       );
+      const signedClaims = yield* Effect.forEach(publications, (publication) =>
+        decodeRelayJwt(publication.proof).pipe(
+          Effect.flatMap(decodePublishProof),
+          Effect.map((proof) => proof.directIosPush),
+        ),
+      );
+      assert.deepEqual(signedClaims, [undefined, [hash], undefined]);
+      assert.isTrue(
+        publications.every(
+          ({ bodyKeys }) => bodyKeys.length === 2 && !bodyKeys.includes("directIosPush"),
+        ),
+      );
 
       yield* TestClock.adjust("5 seconds");
       yield* relay.drain;
       assert.equal(publications.at(-1)?.state ?? null, null);
     }),
+  );
+
+  it.effect("never looks up direct push claims when relay publishing is disabled", () =>
+    Effect.gen(function* () {
+      let claimLookups = 0;
+      const { relay, currentShell, secrets, publications } = yield* makeTestRelay({
+        claimFor: () =>
+          Effect.sync(() => {
+            claimLookups += 1;
+            return ["a".repeat(64)];
+          }),
+      });
+      yield* Ref.set(
+        currentShell,
+        shell({ pendingRuntimeRequest: waitingChild().pendingRuntimeRequest }),
+      );
+      yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(claimLookups, 0);
+      assert.lengthOf(publications, 0);
+    }),
+  );
+
+  it.effect(
+    "withdraws signed claims after three APNs failures and restores them after delivery",
+    () => {
+      const replies = [
+        Effect.fail(new ApnsClient.ApnsTransportError({ cause: "offline" })),
+        Effect.succeed({ status: 429, body: "" }),
+        Effect.succeed({ status: 503, body: "" }),
+        Effect.succeed({ status: 200, body: "" }),
+      ];
+      return Effect.gen(function* () {
+        const iosPush = yield* IosPush.IosPush;
+        const apns = yield* ApnsClient.ApnsClient;
+        const { principal } = yield* issuePhone();
+        yield* iosPush.register(principal, "phone", registration);
+        yield* iosPush.start();
+        const occurredAt = yield* DateTime.now;
+        const { relay, currentShell, publications } = yield* makeTestRelay({ iosPush });
+        const push = {
+          ...registration,
+          notificationId: "1".repeat(64),
+          payload: "{}",
+          expiresAt: occurredAt.epochMilliseconds + 60_000,
+        };
+        const request = {
+          id: RuntimeRequestId.make("outage"),
+          kind: "command",
+          createdAt: occurredAt,
+        } as const;
+        for (const title of [
+          "Healthy",
+          "First failure",
+          "Second failure",
+          "Third failure",
+          "Recovered",
+        ]) {
+          if (title !== "Healthy") yield* apns.send(push);
+          yield* Ref.set(currentShell, shell({ title, pendingRuntimeRequest: request }));
+          yield* relay.publishThread(THREAD_ID);
+        }
+        const proofs = yield* Effect.forEach(publications, ({ proof }) =>
+          decodeRelayJwt(proof).pipe(Effect.flatMap(decodePublishProof)),
+        );
+        assert.deepEqual(
+          proofs.map(({ directIosPush }) => directIosPush),
+          [[fixtureClaim], [fixtureClaim], [fixtureClaim], undefined, [fixtureClaim]],
+        );
+      }).pipe(
+        Effect.provide(
+          iosPushFixture({
+            request: () =>
+              Effect.suspend(() => replies.shift() ?? Effect.die("Unexpected APNs request")),
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect("publishes a restored wait and an expired wait without a host claim", () =>
+    Effect.gen(function* () {
+      const iosPush = yield* IosPush.IosPush;
+      const { principal } = yield* issuePhone();
+      yield* iosPush.register(principal, "persisted-phone", registration);
+      const staleRequest = {
+        id: RuntimeRequestId.make("pre-startup-request"),
+        kind: "command",
+        createdAt: yield* DateTime.now,
+      } as const;
+      const restored = shell({ pendingRuntimeRequest: staleRequest });
+      yield* TestClock.adjust("1 second");
+      yield* iosPush.start();
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        iosPush,
+        catchUpThreads: [restored],
+      });
+      yield* Ref.set(currentShell, restored);
+      yield* relay.start();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+
+      const live = shell({
+        title: "Fresh request",
+        pendingRuntimeRequest: {
+          ...staleRequest,
+          id: RuntimeRequestId.make("live-request"),
+          createdAt: yield* DateTime.now,
+        },
+      });
+      yield* Ref.set(currentShell, live);
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("15 minutes");
+      yield* Ref.set(currentShell, { ...live, title: "Expired request" });
+      yield* relay.publishThread(THREAD_ID);
+
+      const proofs = yield* Effect.forEach(publications, ({ proof }) =>
+        decodeRelayJwt(proof).pipe(Effect.flatMap(decodePublishProof)),
+      );
+      assert.deepEqual(
+        proofs.map(({ state, directIosPush }) => [state?.phase, directIosPush]),
+        [
+          ["waiting_for_approval", undefined],
+          ["waiting_for_approval", [fixtureClaim]],
+          ["waiting_for_approval", undefined],
+        ],
+      );
+    }).pipe(
+      Effect.provide(iosPushFixture({ request: () => Effect.die("Unexpected APNs request") })),
+    ),
   );
 
   it.effect("delivers a completion once the network returns after the retry budget runs out", () =>

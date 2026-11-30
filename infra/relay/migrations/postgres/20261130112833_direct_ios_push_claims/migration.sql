@@ -1,0 +1,1 @@
+ALTER TABLE "relay_agent_activity_rows" ADD COLUMN "direct_ios_push" jsonb;

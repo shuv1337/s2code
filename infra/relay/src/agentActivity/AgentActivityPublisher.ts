@@ -39,6 +39,7 @@ export class AgentActivityPublisher extends Context.Service<
       readonly environmentPublicKey: string;
       readonly threadId: string;
       readonly state: RelayAgentActivityState | null;
+      readonly directIosPush?: ReadonlyArray<string> | null;
     }) => Effect.Effect<RelayPublishResponse, AgentActivityPublishError>;
     readonly replayForLiveActivityRegistration: (input: {
       readonly userId: string;
@@ -70,7 +71,9 @@ const make = Effect.gen(function* () {
       input.deliveryUser.liveActivitiesEnabled &&
       targets.some((target) => target.platform !== "android" && target.activity_push_token)
         ? makeAggregateState({
-            activeStates: yield* rows.listForUser({ userId: input.deliveryUser.userId }),
+            activeStates: (yield* rows.listForUser({ userId: input.deliveryUser.userId })).map(
+              (row) => row.state,
+            ),
             terminalState: input.state && isTerminalPhase(input.state) ? input.state : null,
             nowMs: input.nowMs,
           })
@@ -116,7 +119,7 @@ const make = Effect.gen(function* () {
       }
       const now = yield* DateTime.now;
       const aggregate = makeAggregateState({
-        activeStates,
+        activeStates: activeStates.map((row) => row.state),
         terminalState: null,
         nowMs: now.epochMilliseconds,
       });
@@ -142,7 +145,7 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const activeStates = yield* rows.listForUser({ userId });
             const aggregate = makeAggregateState({
-              activeStates,
+              activeStates: activeStates.map((row) => row.state),
               terminalState: null,
               nowMs: now.epochMilliseconds,
             });
@@ -191,6 +194,7 @@ const make = Effect.gen(function* () {
         yield* rows.upsert({
           environmentPublicKey: input.environmentPublicKey,
           state: input.state,
+          directIosPush: input.directIosPush ?? null,
         });
       } else {
         yield* rows.remove({

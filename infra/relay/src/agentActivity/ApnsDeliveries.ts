@@ -10,6 +10,7 @@ import {
   RelayAgentAwarenessPreferences as RelayAgentAwarenessPreferencesSchema,
   RelayDeliveryKind as RelayDeliveryKindSchema,
 } from "@t3tools/contracts/relay";
+import { hashIosPushClaim } from "@t3tools/shared/iosPushClaim";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -49,12 +50,12 @@ import { withSpanAttributes } from "../observability.ts";
 import {
   alertForAttentionTransition,
   alertForNewlyTerminal,
-  alertForTerminalAggregate,
   rowPhasesChanged,
   shouldAlertForActivity,
 } from "./agentActivityAlerts.ts";
 const MIN_LIVE_ACTIVITY_UPDATE_INTERVAL_MS = 15_000;
 const FRESHLY_ARMED_GRACE_MS = 2 * 60 * 1_000;
+const DIRECT_IOS_PUSH_CLAIM_TTL_MS = 60 * 60_000;
 const PERMANENT_APNS_TOKEN_REASONS = new Set([
   "BadDeviceToken",
   "DeviceTokenNotForTopic",
@@ -76,8 +77,8 @@ type ChosenLiveActivityDelivery =
   | {
       readonly kind: "live_activity_end";
       readonly token: string;
-      readonly aggregate: RelayAgentActivityAggregateState | null;
-      readonly alert: ApnsLiveActivityAlert | null;
+      readonly aggregate: null;
+      readonly alert: null;
     };
 
 type ChosenPushNotificationDelivery = {
@@ -145,6 +146,20 @@ function parseAggregate(value: string | null): RelayAgentActivityAggregateState 
 
 function parsePreferences(value: string): RelayAgentAwarenessPreferences | null {
   return Option.getOrNull(decodeRelayAgentAwarenessPreferencesJson(value));
+}
+
+function isDirectIosPushClaimed(
+  claim: AgentActivityRows.PublishedActivityRow["directIosPush"],
+  targetHash: string | null,
+  nowMs: number,
+): boolean {
+  if (claim === null || targetHash === null) return false;
+  const age = nowMs - claim.writtenAtMs;
+  return age >= 0 && age < DIRECT_IOS_PUSH_CLAIM_TTL_MS && claim.hashes.includes(targetHash);
+}
+
+function activityThreadKey(row: { readonly environmentId: string; readonly threadId: string }) {
+  return `${row.environmentId}\u0000${row.threadId}`;
 }
 
 function aggregateNeedsAttention(aggregate: RelayAgentActivityAggregateState): boolean {
@@ -520,7 +535,7 @@ const make = Effect.gen(function* () {
       Effect.map(
         (activeStates) =>
           makeAggregateState({
-            activeStates,
+            activeStates: activeStates.map((row) => row.state),
             terminalState: null,
             nowMs: now.epochMilliseconds,
           }) !== null,
@@ -534,7 +549,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const stateIdentityIsCurrent = Effect.fnUntraced(function* (input: {
+  const currentActivityRow = Effect.fnUntraced(function* (input: {
     readonly userId: string;
     readonly environmentId: string;
     readonly threadId: string;
@@ -548,11 +563,12 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
       })
       .pipe(
-        Effect.map(
-          (current) =>
-            current !== null &&
-            current.phase === input.phase &&
-            current.updatedAt === input.updatedAt,
+        Effect.map((current) =>
+          current !== null &&
+          current.state.phase === input.phase &&
+          current.state.updatedAt === input.updatedAt
+            ? current
+            : null,
         ),
         // Fail closed: this recheck is what stops a transferred environment's
         // content from reaching the previous owner's devices.
@@ -561,55 +577,37 @@ const make = Effect.gen(function* () {
             cause,
             environmentId: input.environmentId,
             threadId: input.threadId,
-          }).pipe(Effect.as(false)),
+          }).pipe(Effect.as(null)),
         ),
       );
   });
 
-  const aggregateRowsAreCurrent = Effect.fnUntraced(function* (input: {
+  const currentAggregateRows = Effect.fnUntraced(function* (input: {
     readonly userId: string;
     readonly aggregate: RelayAgentActivityAggregateState;
   }) {
     return yield* activityRows.listForUser({ userId: input.userId }).pipe(
-      Effect.map((currentStates) => {
+      Effect.map((currentRows) => {
         const currentByThread = new Map(
-          currentStates.map((current) => [
-            `${current.environmentId}\u0000${current.threadId}`,
-            current,
-          ]),
+          currentRows.map((row) => [activityThreadKey(row.state), row]),
         );
-        return input.aggregate.activities.every((row) => {
-          const current = currentByThread.get(`${row.environmentId}\u0000${row.threadId}`);
+        const isCurrent = input.aggregate.activities.every((row) => {
+          const current = currentByThread.get(activityThreadKey(row))?.state;
           return (
             current !== undefined &&
             current.phase === row.phase &&
             current.updatedAt === row.updatedAt
           );
         });
+        return isCurrent ? currentByThread : null;
       }),
       Effect.catchCause((cause) =>
         Effect.logWarning("agent-activity aggregate recheck failed; skipping queued delivery", {
           cause,
           userId: input.userId,
-        }).pipe(Effect.as(false)),
+        }).pipe(Effect.as(null)),
       ),
     );
-  });
-
-  const notificationStateIsCurrent = Effect.fnUntraced(function* (input: {
-    readonly userId: string;
-    readonly notification: ApnsNotificationPayload;
-  }) {
-    if (input.notification.phase === undefined || input.notification.updatedAt === undefined) {
-      return true;
-    }
-    return yield* stateIdentityIsCurrent({
-      userId: input.userId,
-      environmentId: input.notification.environmentId,
-      threadId: input.notification.threadId,
-      phase: input.notification.phase,
-      updatedAt: input.notification.updatedAt,
-    });
   });
 
   const currentSignedJobTarget = Effect.fnUntraced(function* (input: {
@@ -688,37 +686,42 @@ const make = Effect.gen(function* () {
       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
     }
     deliveryTarget = currentTarget;
-    if (alert) {
-      const preferences = parsePreferences(currentTarget.preferences_json);
-      const previousAggregate = parseAggregate(currentTarget.last_aggregate_json);
-      alert =
-        !preferences?.notificationsEnabled || !aggregate
-          ? null
-          : (alertForAttentionTransition({
-              previousAggregate,
-              nextAggregate: aggregate,
-              preferences,
-            }) ??
-            alertForNewlyTerminal({
-              previousAggregate,
-              nextAggregate: aggregate,
-              preferences,
-              nowMs: now.epochMilliseconds,
-              includeUnobserved: true,
-            }));
-    }
-    if (
-      aggregate !== null &&
-      !(yield* aggregateRowsAreCurrent({
-        userId: input.target.user_id,
-        aggregate,
-      }))
-    ) {
+    const currentRows =
+      aggregate === null
+        ? null
+        : yield* currentAggregateRows({ userId: input.target.user_id, aggregate });
+    if (aggregate !== null && currentRows === null) {
       yield* attempts.completeSourceJob({
         sourceJobId: input.sourceJobId,
         apnsReason: "Stale agent activity state skipped.",
       });
       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
+    }
+    if (alert && aggregate !== null) {
+      const preferences = parsePreferences(currentTarget.preferences_json);
+      const targetHash = currentTarget.push_token && hashIosPushClaim(currentTarget.push_token);
+      const rowAllowed = (row: (typeof aggregate.activities)[number]) =>
+        !isDirectIosPushClaimed(
+          currentRows?.get(activityThreadKey(row))?.directIosPush ?? null,
+          targetHash,
+          now.epochMilliseconds,
+        );
+      const transition = {
+        previousAggregate: parseAggregate(currentTarget.last_aggregate_json),
+        nextAggregate: aggregate,
+        preferences,
+        rowAllowed,
+      };
+      alert = !preferences?.notificationsEnabled
+        ? null
+        : (alertForAttentionTransition(transition) ??
+          alertForNewlyTerminal({
+            ...transition,
+            nowMs: now.epochMilliseconds,
+            includeUnobserved: true,
+          }));
+    } else {
+      alert = null;
     }
     // A contentless end must not retire a card that newer work now owns. An
     // end for a device that turned Live Activities off still goes out.
@@ -854,12 +857,17 @@ const make = Effect.gen(function* () {
         kind: "push_notification",
       });
     }
-    if (
-      !(yield* notificationStateIsCurrent({
-        userId: input.target.user_id,
-        notification,
-      }))
-    ) {
+    const hasIdentity = notification.phase !== undefined && notification.updatedAt !== undefined;
+    const current = hasIdentity
+      ? yield* currentActivityRow({
+          userId: input.target.user_id,
+          environmentId: notification.environmentId,
+          threadId: notification.threadId,
+          phase: notification.phase,
+          updatedAt: notification.updatedAt,
+        })
+      : null;
+    if (hasIdentity && current === null) {
       yield* attempts.completeSourceJob({
         sourceJobId: input.sourceJobId,
         apnsReason: "Stale agent activity state skipped.",
@@ -868,6 +876,19 @@ const make = Effect.gen(function* () {
         deviceId: input.target.device_id,
         kind: "push_notification",
       });
+    }
+    if (
+      isDirectIosPushClaimed(
+        current?.directIosPush ?? null,
+        current?.directIosPush ? hashIosPushClaim(input.token) : null,
+        now.epochMilliseconds,
+      )
+    ) {
+      yield* attempts.completeSourceJob({
+        sourceJobId: input.sourceJobId,
+        apnsReason: "Host claimed direct iOS delivery.",
+      });
+      return staleJobResult({ deviceId: input.target.device_id, kind: "push_notification" });
     }
     deliveryTarget = currentTarget;
     const preferences = parsePreferences(currentTarget.preferences_json);
@@ -1044,6 +1065,7 @@ const make = Effect.gen(function* () {
     processBatch,
     sendForTarget: Effect.fnUntraced(function* (input) {
       if (!config.apns) return null;
+      // Queue alert candidates: the current signed row decides whether they ring when APNs runs.
       const delivery = chooseDelivery(input);
       if (!delivery) {
         return null;
@@ -1060,17 +1082,6 @@ const make = Effect.gen(function* () {
         return result;
       }
       const notification = input.replay ? null : notificationForState(input);
-      // Use the end alert only when no companion notification will ring, preserving feedback for Live-Activity-only users.
-      const alert = input.replay
-        ? null
-        : delivery.kind === "live_activity_end"
-          ? notification && input.target.push_token
-            ? null
-            : alertForTerminalAggregate({
-                aggregate: delivery.aggregate,
-                preferences: parsePreferences(input.target.preferences_json),
-              })
-          : delivery.alert;
       const result = yield* deliveryQueue.enqueueLiveActivity({
         userId: input.target.user_id,
         deviceId: input.target.device_id,
@@ -1079,7 +1090,7 @@ const make = Effect.gen(function* () {
         bundleId: input.target.bundle_id,
         apsEnvironment: input.target.aps_environment,
         aggregate: delivery.aggregate,
-        alert,
+        alert: delivery.alert,
       });
       if (delivery.kind === "live_activity_end" && notification && input.target.push_token) {
         yield* deliveryQueue.enqueuePushNotification({
