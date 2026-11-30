@@ -67,6 +67,19 @@ public final class T3NativeControlsModule: Module {
       try T3DpopKeys.sign(privateKey: privateKey, signingInput: signingInput)
     }
 
+    Function("readIosPushIdentityConfig") { () -> [String: Any]? in
+      #if targetEnvironment(simulator)
+      return nil
+      #else
+      let bundle = Bundle.main
+      var config: [String: Any] = [
+        "hasEmbeddedProfile": bundle.url(forResource: "embedded", withExtension: "mobileprovision") != nil,
+      ]
+      config["apsEnvironment"] = bundle.object(forInfoDictionaryKey: "S2CodeApsEnvironment")
+      return config
+      #endif
+    }
+
     AsyncFunction("presentVideo") { (url: URL, title: String, sourceIdentifier: String, identifier: String, promise: Promise) in
       try self.presentVideo(
         url: url,

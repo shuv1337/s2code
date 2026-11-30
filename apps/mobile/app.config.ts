@@ -36,6 +36,14 @@ if (repoEnv.MOBILE_RELEASE_INTENT === "1") assertEnabledMobileFeatures(repoEnv, 
 if (repoEnv.MOBILE_UPDATES_ENABLED === "1" && !expoIdentity.projectId)
   throw new Error("EXPO_PROJECT_ID and EXPO_OWNER are required when opting into fork OTA updates.");
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
+const iosPushEnabled = pushEnabled && !isIosPersonalTeamBuild;
+const widgetPushEnabled = iosPushEnabled && repoEnv.MOBILE_WIDGET_PUSH_ENABLED === "1";
+const configuredIosApsEnvironment = repoEnv.MOBILE_IOS_APS_ENVIRONMENT?.trim();
+const iosApsEnvironment =
+  configuredIosApsEnvironment || (APP_VARIANT === "development" ? "development" : "production");
+if (iosApsEnvironment !== "development" && iosApsEnvironment !== "production") {
+  throw new Error("MOBILE_IOS_APS_ENVIRONMENT must be development or production.");
+}
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
@@ -168,7 +176,7 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
   {
     bundleIdentifier: `${iosBundleIdentifier}.widgets`,
     groupIdentifier: `group.${iosBundleIdentifier}`,
-    enablePushNotifications: pushEnabled,
+    enablePushNotifications: widgetPushEnabled,
     // Frequent updates need the iOS entitlement to avoid early throttling.
     frequentUpdates: true,
     enableAndroid: true,
@@ -298,9 +306,11 @@ const config: ExpoConfig = {
     associatedDomains: mobileAuthDomains(repoEnv),
     entitlements: {
       "keychain-access-groups": [`$(AppIdentifierPrefix)${iosBundleIdentifier}`],
+      ...(iosPushEnabled ? { "aps-environment": iosApsEnvironment } : {}),
     },
     infoPlist: {
       CFBundleDisplayName: variant.displayName,
+      ...(iosPushEnabled ? { S2CodeApsEnvironment: iosApsEnvironment } : {}),
       UISupportedInterfaceOrientations: [
         "UIInterfaceOrientationPortrait",
         "UIInterfaceOrientationLandscapeLeft",
@@ -414,7 +424,8 @@ const config: ExpoConfig = {
             {
               icon: variant.assets.androidNotificationIcon,
               color: variant.assets.androidNotificationColor,
-              mode: APP_VARIANT === "development" ? "development" : "production",
+              mode: iosApsEnvironment,
+              enableRemoteNotifications: iosPushEnabled,
             },
           ] as NonNullable<ExpoConfig["plugins"]>[number],
         ]
@@ -539,6 +550,7 @@ const config: ExpoConfig = {
     appVariant: APP_VARIANT,
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     pushEnabled,
+    widgetPushEnabled,
     relay: {
       url: relayOrigin,
     },
