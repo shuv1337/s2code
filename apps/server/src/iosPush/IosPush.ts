@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import {
   AuthOrchestrationReadScope,
   isListedThreadLineage,
+  isOrchestrationV2WorkActive,
   type EnvironmentSessionPrincipalShape,
   type OrchestrationV2DomainEvent,
   type ThreadId,
@@ -13,6 +14,11 @@ import {
   subagentAwaitsUser,
   turnItemCanChangeUserWait,
 } from "@t3tools/shared/agentAwareness";
+import {
+  backgroundWorkHoldsCompletion,
+  derivePendingBackgroundWork,
+  monitorHoldsWakeCompletion,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -112,6 +118,45 @@ function isPushPrincipal(sessionId: string, subject: string) {
 
 function isVisible(shell: AgentAwarenessThread | null): shell is AgentAwarenessThread {
   return shell !== null && shell.archivedAt === null;
+}
+
+function eventHoldsCompletion(
+  event: OrchestrationV2DomainEvent,
+  source: AgentAwarenessThread,
+): boolean {
+  if (event.type === "subagent.updated") {
+    return isOrchestrationV2WorkActive(event.payload.status);
+  }
+  if (source.latestRunId === null) return false;
+  const latestRun = { id: source.latestRunId, ordinal: 1, status: "completed" as const };
+  const tasks =
+    event.type === "provider-thread.updated"
+      ? derivePendingBackgroundWork({
+          latestRun,
+          providerThreads: [event.payload],
+          turnItems: [],
+        })
+      : event.type === "thread.pull-request-synced"
+        ? derivePendingBackgroundWork({
+            latestRun,
+            providerThreads: [],
+            turnItems: [],
+            pullRequests: event.payload.pullRequests,
+          })
+        : event.type === "turn-item.updated"
+          ? derivePendingBackgroundWork({
+              latestRun,
+              providerThreads: [],
+              turnItems: [event.payload],
+            })
+          : [];
+  return (
+    backgroundWorkHoldsCompletion(tasks) ||
+    monitorHoldsWakeCompletion({
+      latestRunBackgroundWake: source.latestRunBackgroundWake,
+      pendingBackgroundTasks: tasks,
+    })
+  );
 }
 
 const make = Effect.gen(function* () {
@@ -278,16 +323,17 @@ const make = Effect.gen(function* () {
     const listedHold =
       source.id === target.id &&
       holdChanged &&
-      (() => {
-        const awareness = projectThreadAwarenessV2({
-          environmentId,
-          project: { title: "" },
-          thread: { ...source, settledOverride: null },
-        });
-        return (
-          awareness !== null && awareness.phase !== "completed" && awareness.phase !== "failed"
-        );
-      })();
+      (eventHoldsCompletion(event, source) ||
+        (() => {
+          const awareness = projectThreadAwarenessV2({
+            environmentId,
+            project: { title: "" },
+            thread: { ...source, settledOverride: null },
+          });
+          return (
+            awareness !== null && awareness.phase !== "completed" && awareness.phase !== "failed"
+          );
+        })());
     if (
       waitChanged ||
       (source.id !== target.id && event.type === "run.updated" && subagentAwaitsUser(source)) ||

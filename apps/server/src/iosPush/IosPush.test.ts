@@ -1456,3 +1456,158 @@ it.effect(
       }).pipe(Effect.provide(fixture(transport)));
     }),
 );
+
+it.effect(
+  "resets confirmation when a delayed observer processes a provider hold after it already cleared",
+  () =>
+    Effect.gen(function* () {
+      const received = yield* Queue.unbounded<string>();
+      const transport = {
+        request: (request: { readonly body: string }) =>
+          Queue.offer(received, request.body).pipe(Effect.as({ status: 200, body: "" })),
+      };
+      const releaseHoldEvent = yield* Deferred.make<void>();
+      let pausedHoldEvent = false;
+      const deps = baseDeps();
+      const delayedEvents = Layer.effect(
+        EventSink.EventSinkV2,
+        Effect.gen(function* () {
+          const real = yield* EventSink.EventSinkV2;
+          return EventSink.EventSinkV2.of({
+            ...real,
+            stream: (input) =>
+              real.stream(input).pipe(
+                Stream.mapEffect((entry) =>
+                  entry.event.id === EventId.make("delayed-provider-hold-add")
+                    ? Effect.sync(() => {
+                        pausedHoldEvent = true;
+                      }).pipe(Effect.andThen(Deferred.await(releaseHoldEvent)), Effect.as(entry))
+                    : Effect.succeed(entry),
+                ),
+              ),
+          });
+        }),
+      );
+      const layer = IosPush.layer.pipe(
+        Layer.provide(ApnsClient.layerWithTransport(transport)),
+        Layer.provide(
+          Layer.succeed(IosPushConfig.IosPushConfig, {
+            key: NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey,
+            keyId: "TESTKEY123",
+            teamId: "TESTTEAM12",
+            topics: new Set([topic]),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(environmentId),
+          }),
+        ),
+        Layer.provide(delayedEvents),
+        Layer.provideMerge(deps),
+      );
+
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const { principal } = yield* issuePhone();
+        yield* push.register(principal, "delayed-observer-phone", registration);
+        yield* push.start();
+        yield* TestClock.adjust("1 second");
+
+        const thread = ThreadId.make("delayed-hold-thread");
+        const providerThreadId = ProviderThreadId.make("delayed-hold-pt");
+        const t0 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            threadCreated(thread, t0),
+            runEvent(thread, 1, "running", t0),
+            runEvent(thread, 1, "completed", t0),
+          ],
+        });
+
+        // t=1s: provider hold starts; observer pauses before reading it.
+        yield* TestClock.adjust("1 second");
+        const t1 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("delayed-provider-hold-add"),
+              type: "provider-thread.updated",
+              threadId: thread,
+              occurredAt: t1,
+              payload: {
+                id: providerThreadId,
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: provider,
+                providerSessionId: null,
+                appThreadId: thread,
+                ownerNodeId: null,
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                pendingBackgroundTasks: [
+                  { taskId: "watch-delayed", kind: "monitor", awaited: true },
+                ],
+                createdAt: t1,
+                updatedAt: t1,
+              },
+            },
+          ],
+        });
+
+        // t=4s: provider hold clears in ProjectionStore before observer processes the start event.
+        yield* TestClock.adjust("3 seconds");
+        const t4 = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("delayed-provider-hold-clear"),
+              type: "provider-thread.updated",
+              threadId: thread,
+              occurredAt: t4,
+              payload: {
+                id: providerThreadId,
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: provider,
+                providerSessionId: null,
+                appThreadId: thread,
+                ownerNodeId: null,
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                pendingBackgroundTasks: [],
+                createdAt: t1,
+                updatedAt: t4,
+              },
+            },
+          ],
+        });
+
+        // t=4.5s: observer finally resumes and processes start + clear against the cleared snapshot.
+        yield* TestClock.adjust("500 millis");
+        expect(pausedHoldEvent).toBe(true);
+        yield* Deferred.succeed(releaseHoldEvent, undefined);
+        yield* TestClock.adjust("500 millis");
+        expect(yield* Queue.size(received)).toBe(0);
+        expect(
+          yield* sql`SELECT state, confirming FROM ios_push_outbox WHERE thread_id = ${thread}`,
+        ).toEqual([{ state: "pending", confirming: 1 }]);
+
+        yield* TestClock.adjust("5 seconds");
+        expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
+          aps: { alert: { body: "An agent finished its run." } },
+          body: { environmentId, threadId: thread },
+        });
+      }).pipe(Effect.provide(layer));
+    }),
+);
