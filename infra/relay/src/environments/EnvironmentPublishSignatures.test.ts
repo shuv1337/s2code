@@ -2,10 +2,11 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
+import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts";
+import type {
   RelayAgentActivityPublishProofPayload,
-  type RelayAgentActivityPublishRequest,
-  type RelayAgentActivityState,
+  RelayAgentActivityPublishRequest,
+  RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
 import { RELAY_ACTIVITY_PUBLISH_TYP, verifyRelayJwt } from "@t3tools/shared/relayJwt";
 import { stableStringify } from "@t3tools/shared/relaySigning";
@@ -57,6 +58,39 @@ const state: RelayAgentActivityState = {
 const isEnvironmentPublishSignatureInvalid = Schema.is(
   EnvironmentPublishSignatures.EnvironmentPublishSignatureInvalid,
 );
+
+const LegacyPublishProof = Schema.Struct({
+  iss: TrimmedNonEmptyString,
+  aud: TrimmedNonEmptyString,
+  sub: TrimmedNonEmptyString,
+  jti: TrimmedNonEmptyString,
+  iat: Schema.Int,
+  exp: Schema.Int,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  state: Schema.NullOr(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      projectTitle: TrimmedNonEmptyString,
+      threadTitle: TrimmedNonEmptyString,
+      phase: Schema.Literals([
+        "starting",
+        "running",
+        "waiting_for_approval",
+        "waiting_for_input",
+        "completed",
+        "failed",
+        "stale",
+      ]),
+      headline: TrimmedNonEmptyString,
+      detail: Schema.optional(TrimmedNonEmptyString),
+      modelTitle: TrimmedNonEmptyString,
+      updatedAt: TrimmedNonEmptyString,
+      deepLink: TrimmedNonEmptyString,
+    }),
+  ),
+});
 
 function signTestJwt(payload: object, privateKey: string): string {
   const header = Buffer.from(
@@ -142,9 +176,8 @@ describe("EnvironmentPublishSignatures", () => {
 
   it.effect("lets an old relay verify a signed claim and ignore the new field", () =>
     Effect.gen(function* () {
-      const { directIosPush: _claim, ...oldFields } = RelayAgentActivityPublishProofPayload.fields;
       const { proof } = yield* freshRequest(["a".repeat(64)]);
-      const decoded = yield* verifyRelayJwt(Schema.Struct(oldFields), {
+      const decoded = yield* verifyRelayJwt(LegacyPublishProof, {
         publicKey: keyPair.publicKey,
         token: proof,
         typ: RELAY_ACTIVITY_PUBLISH_TYP,

@@ -140,18 +140,6 @@ export function alertForNewlyTerminal(
   return alertForActivityRows(terminalTransitionRows(input));
 }
 
-export function alertForTerminalAggregate(input: {
-  readonly aggregate: RelayAgentActivityAggregateState | null;
-  readonly preferences: RelayAgentAwarenessPreferences | null;
-  readonly rowAllowed?: (row: RelayAgentActivityAggregateRow) => boolean;
-}): AgentActivityAlert | null {
-  const row = input.aggregate?.activities[0];
-  if (!row || (row.phase !== "completed" && row.phase !== "failed")) return null;
-  return alertAllowedForPhase(input.preferences, row.phase) && (input.rowAllowed?.(row) ?? true)
-    ? alertForActivityRows([row])
-    : null;
-}
-
 export function shouldAlertForActivity(input: {
   readonly phase: RelayAgentActivityAggregateRow["phase"];
   readonly updatedAt: string;

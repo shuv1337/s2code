@@ -380,18 +380,24 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   };
 }
 
-function alertOccurredAt(
+function claimEventFor(
   state: RelayAgentActivityState | null,
   thread: AgentAwarenessThread | undefined,
   subagentWait: PendingSubagentRequest | null,
-): DateTime.Utc | null {
+): IosPush.ClaimEvent | null {
   switch (state?.phase) {
     case "waiting_for_input":
-    case "waiting_for_approval":
-      return subagentWait?.createdAt ?? thread?.pendingRuntimeRequest?.createdAt ?? null;
+    case "waiting_for_approval": {
+      const occurredAt = subagentWait?.createdAt ?? thread?.pendingRuntimeRequest?.createdAt;
+      const kind = state.phase === "waiting_for_input" ? "input" : "approval";
+      return occurredAt === undefined ? null : { kind, occurredAt };
+    }
     case "completed":
-    case "failed":
-      return thread?.latestRunCompletedAt ?? null;
+    case "failed": {
+      const occurredAt = thread?.latestRunCompletedAt;
+      const kind = state.phase === "completed" ? "completion" : "failure";
+      return occurredAt == null ? null : { kind, occurredAt };
+    }
     default:
       return null;
   }
@@ -560,7 +566,7 @@ export const make = Effect.gen(function* () {
     const publishState = Effect.fn("relay.agent_activity.publish")(function* (input: {
       readonly projectId: string | null;
       readonly state: RelayAgentActivityState | null;
-      readonly occurredAt: DateTime.Utc | null;
+      readonly claimEvent: IosPush.ClaimEvent | null;
       readonly reason: string;
     }) {
       if (cachedRelayClient === undefined) {
@@ -572,7 +578,7 @@ export const make = Effect.gen(function* () {
         environmentId,
         threadId,
         state: input.state,
-        directIosPush: yield* iosPush.claimFor(input.occurredAt),
+        directIosPush: yield* iosPush.claimFor(input.claimEvent),
         jti: yield* random.uuidV4(),
       }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey));
 
@@ -703,7 +709,7 @@ export const make = Effect.gen(function* () {
         yield* publishState({
           projectId: unsettled.projectId,
           state: completion,
-          occurredAt: alertOccurredAt(completion, thread.valueOrUndefined, null),
+          claimEvent: claimEventFor(completion, thread.valueOrUndefined, null),
           reason: unsettled.reason,
         }).pipe(withRelayClientTracing);
         heldCompletions.delete(threadId);
@@ -743,7 +749,7 @@ export const make = Effect.gen(function* () {
     yield* publishState({
       projectId: snapshot.projectId,
       state,
-      occurredAt: alertOccurredAt(state, thread.valueOrUndefined, snapshot.subagentWait),
+      claimEvent: claimEventFor(state, thread.valueOrUndefined, snapshot.subagentWait),
       reason: snapshot.reason,
     }).pipe(withRelayClientTracing);
     if (state !== null && childRequestId !== undefined) {

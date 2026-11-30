@@ -17,7 +17,7 @@ export const decodePayload = Schema.decodeUnknownOption(StoredPayloadJson);
 
 export type Kind = keyof IosPushRegistration["triggers"];
 
-interface Device {
+export interface Device {
   readonly installation_id: string;
   readonly session_id: AuthSessionId;
   readonly token: string;
@@ -27,6 +27,7 @@ interface Device {
   readonly preview: IosPushRegistration["preview"];
   readonly subscribed_at: string;
   readonly registered_at: string;
+  readonly updated_at: string;
 }
 
 interface Candidate {
@@ -60,8 +61,8 @@ export const make = Effect.gen(function* () {
   const listSubscribedDevices = Effect.fn("IosPushStore.listSubscribedDevices")(function* (
     occurredAt: string,
   ) {
-    return yield* sql<Pick<Device, "session_id" | "token" | "topic">>`
-      SELECT session_id, token, topic FROM ios_push_devices
+    return yield* sql<Device>`
+      SELECT * FROM ios_push_devices
       WHERE ${subscribedBy(occurredAt)}
       ORDER BY subscribed_at, installation_id
     `;
@@ -140,6 +141,7 @@ export const make = Effect.gen(function* () {
       DELETE FROM ios_push_devices WHERE session_id = ${sessionId} RETURNING installation_id
     `;
     for (const device of devices) yield* cancel(device.installation_id, now);
+    return devices;
   }, sql.withTransaction);
 
   const pruneToken = Effect.fn("IosPushStore.pruneToken")(function* (
@@ -157,6 +159,7 @@ export const make = Effect.gen(function* () {
       RETURNING installation_id
     `;
     if (removed.length > 0) yield* cancel(device.installation_id, now);
+    return removed.length > 0;
   }, sql.withTransaction);
 
   const enqueue = Effect.fn("IosPushStore.enqueue")(function* (input: Candidate) {

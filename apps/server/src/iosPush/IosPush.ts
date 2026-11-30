@@ -92,6 +92,30 @@ class IosPushStorageError extends Schema.TaggedError<IosPushStorageError>()("Ios
 type RegistrationError = IosPushForbidden | IosPushUnavailable | IosPushStorageError;
 const mapStorageError = Effect.mapError((cause: unknown) => new IosPushStorageError({ cause }));
 
+export interface ClaimEvent {
+  readonly kind: Store.Kind;
+  readonly occurredAt: DateTime.Utc;
+}
+
+function eligibleAlertExpiry(kind: Store.Kind, occurredAt: number, startedAt: number, now: number) {
+  const expiresAt = occurredAt + (kind === "approval" || kind === "input" ? waitTtlMs : runTtlMs);
+  return occurredAt >= startedAt && expiresAt > now ? expiresAt : null;
+}
+
+function deviceRoute(device: Store.Device) {
+  return { topic: device.topic, apsEnvironment: device.aps_environment };
+}
+
+function registrationKey(device: Store.Device) {
+  return JSON.stringify([
+    device.session_id,
+    device.token,
+    device.topic,
+    device.aps_environment,
+    device.updated_at,
+  ]);
+}
+
 export class IosPush extends Context.Service<
   IosPush,
   {
@@ -105,7 +129,7 @@ export class IosPush extends Context.Service<
       installationId: string,
     ) => Effect.Effect<void, RegistrationError>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
-    readonly claimFor: (occurredAt: DateTime.Utc | null) => Effect.Effect<ReadonlyArray<string>>;
+    readonly claimFor: (event: ClaimEvent | null) => Effect.Effect<ReadonlyArray<string>>;
   }
 >()("t3/iosPush/IosPush") {}
 
@@ -173,6 +197,8 @@ const make = Effect.gen(function* () {
   const events = yield* EventSink.EventSinkV2;
   const wake = yield* Queue.dropping<void>(1);
   const environmentId = yield* environment.getEnvironmentId;
+  const rejectedRegistrations = new Map<string, string>();
+  let observerStartedAt: number | undefined;
 
   // Use SessionStore's persisted rows: its connected-client view can include expired websocket sessions.
   const hasActiveSession = Effect.fn("IosPush.hasActiveSession")(function* (
@@ -188,19 +214,29 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const deviceCanClaim = (device: Store.Device) =>
+    apns.canClaim(deviceRoute(device)) &&
+    rejectedRegistrations.get(device.installation_id) !== registrationKey(device);
+
   const claimFor = Effect.fn("IosPush.claimFor")(
-    function* (occurredAt: DateTime.Utc | null) {
-      if (occurredAt === null || config === null || !(yield* apns.canClaim)) return [];
-      const devices = yield* store.listSubscribedDevices(DateTime.formatIso(occurredAt));
-      const hashes = new Set<string>();
+    function* (event: ClaimEvent | null) {
+      if (event === null || config === null || observerStartedAt === undefined) return [];
+      const expiresAt = eligibleAlertExpiry(
+        event.kind,
+        event.occurredAt.epochMilliseconds,
+        observerStartedAt,
+        yield* Clock.currentTimeMillis,
+      );
+      if (expiresAt === null) return [];
+      const devices = yield* store.listSubscribedDevices(DateTime.formatIso(event.occurredAt));
+      const candidates = new Map<string, Store.Device>();
       for (const device of devices) {
-        if (!config.topics.has(device.topic) || !(yield* hasActiveSession(device.session_id))) {
-          continue;
-        }
-        hashes.add(hashIosPushClaim(device.token));
-        if (hashes.size === MAX_DIRECT_IOS_PUSH_CLAIMS) break;
+        if (!deviceCanClaim(device) || !(yield* hasActiveSession(device.session_id))) continue;
+        candidates.set(hashIosPushClaim(device.token), device);
+        if (candidates.size === MAX_DIRECT_IOS_PUSH_CLAIMS) break;
       }
-      return (yield* apns.canClaim) ? [...hashes] : [];
+      if (expiresAt <= (yield* Clock.currentTimeMillis)) return [];
+      return [...candidates].flatMap(([hash, device]) => (deviceCanClaim(device) ? [hash] : []));
     },
     Effect.orElseSucceed(() => []),
   );
@@ -217,6 +253,14 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const pruneSession = Effect.fn("IosPush.pruneSession")(function* (
+    sessionId: EnvironmentSessionPrincipalShape["sessionId"],
+    now: string,
+  ) {
+    const removed = yield* store.pruneSession(sessionId, now);
+    for (const device of removed) rejectedRegistrations.delete(device.installation_id);
+  });
+
   const reclaimInactiveOwner = Effect.fn("IosPush.reclaimInactiveOwner")(function* (
     installationId: string,
     callerSessionId: EnvironmentSessionPrincipalShape["sessionId"],
@@ -225,7 +269,7 @@ const make = Effect.gen(function* () {
     const existing = yield* store.readDevice(installationId).pipe(mapStorageError);
     if (existing === undefined || existing.session_id === callerSessionId) return true;
     if (yield* hasActiveSession(existing.session_id).pipe(mapStorageError)) return false;
-    yield* store.pruneSession(existing.session_id, now).pipe(mapStorageError);
+    yield* pruneSession(existing.session_id, now).pipe(mapStorageError);
     return true;
   });
 
@@ -241,14 +285,16 @@ const make = Effect.gen(function* () {
     const registered = yield* store
       .register(installationId, principal.sessionId, input, now)
       .pipe(mapStorageError);
-    if (registered) return;
     if (
-      (yield* reclaimInactiveOwner(installationId, principal.sessionId, now)) &&
-      (yield* store.register(installationId, principal.sessionId, input, now).pipe(mapStorageError))
+      !registered &&
+      (!(yield* reclaimInactiveOwner(installationId, principal.sessionId, now)) ||
+        !(yield* store
+          .register(installationId, principal.sessionId, input, now)
+          .pipe(mapStorageError)))
     ) {
-      return;
+      return yield* new IosPushForbidden({ reason: "installation" });
     }
-    return yield* new IosPushForbidden({ reason: "installation" });
+    rejectedRegistrations.delete(installationId);
   });
 
   const remove = Effect.fn("IosPush.remove")(function* (
@@ -261,14 +307,14 @@ const make = Effect.gen(function* () {
     const removed = yield* store
       .remove(installationId, principal.sessionId, now)
       .pipe(mapStorageError);
-    if (removed) return;
     if (
-      (yield* reclaimInactiveOwner(installationId, principal.sessionId, now)) &&
-      (yield* store.remove(installationId, principal.sessionId, now).pipe(mapStorageError))
+      !removed &&
+      (!(yield* reclaimInactiveOwner(installationId, principal.sessionId, now)) ||
+        !(yield* store.remove(installationId, principal.sessionId, now).pipe(mapStorageError)))
     ) {
-      return;
+      return yield* new IosPushForbidden({ reason: "installation" });
     }
-    return yield* new IosPushForbidden({ reason: "installation" });
+    rejectedRegistrations.delete(installationId);
   });
 
   const readShell = Effect.fn("IosPush.readShell")(function* (id: ThreadId) {
@@ -392,8 +438,8 @@ const make = Effect.gen(function* () {
     }
     const runId =
       run?.id ?? (source.id === target.id ? (source.activeRunId ?? undefined) : undefined);
-    const expiresAt = occurredAt + (run === null ? waitTtlMs : runTtlMs);
-    if (occurredAt < startedAt || expiresAt <= now) return;
+    const expiresAt = eligibleAlertExpiry(kind, occurredAt, startedAt, now);
+    if (expiresAt === null) return;
 
     const identity = yield* encodeIdentity([
       environmentId,
@@ -513,7 +559,7 @@ const make = Effect.gen(function* () {
     const device = yield* store.readPendingDevice(job);
     if (device === undefined) return yield* update("cancelled");
     if (!(yield* hasActiveSession(device.session_id))) {
-      return yield* store.pruneSession(device.session_id, iso(now));
+      return yield* pruneSession(device.session_id, iso(now));
     }
     if (
       !config?.topics.has(device.topic) ||
@@ -524,8 +570,7 @@ const make = Effect.gen(function* () {
 
     const result = yield* apns.send({
       token: device.token,
-      topic: device.topic,
-      apsEnvironment: device.aps_environment,
+      ...deviceRoute(device),
       notificationId: data.body.notificationId,
       expiresAt,
       payload: yield* encodeAlert({
@@ -547,12 +592,24 @@ const make = Effect.gen(function* () {
       result.invalidatedAt !== undefined &&
       result.invalidatedAt <= 8.64e15
     ) {
-      return yield* store.pruneToken(
+      const removed = yield* store.pruneToken(
         job,
         device,
         iso(result.invalidatedAt),
         iso(yield* Clock.currentTimeMillis),
       );
+      if (removed) rejectedRegistrations.delete(device.installation_id);
+      return;
+    }
+    if (result.kind === "delivered") {
+      rejectedRegistrations.delete(device.installation_id);
+    } else if (
+      result.kind === "unregistered" ||
+      result.kind === "bad-device-token" ||
+      result.kind === "device-rejected" ||
+      result.kind === "permanent"
+    ) {
+      rejectedRegistrations.set(device.installation_id, registrationKey(device));
     }
     const attempts = job.attempts + 1;
     if (result.kind === "retry")
@@ -620,6 +677,7 @@ const make = Effect.gen(function* () {
         ),
       );
     yield* forkParked(keepRunning(observeLive, "iOS push observer will retry."));
+    observerStartedAt = startedAt;
     yield* forkParked(keepRunning(drain(), "iOS push delivery worker will retry."));
     yield* forkParked(
       keepRunning(
@@ -627,7 +685,7 @@ const make = Effect.gen(function* () {
           change.type === "clientRemoved"
             ? Effect.gen(function* () {
                 if (!(yield* hasActiveSession(change.sessionId))) {
-                  yield* store.pruneSession(change.sessionId, iso(yield* Clock.currentTimeMillis));
+                  yield* pruneSession(change.sessionId, iso(yield* Clock.currentTimeMillis));
                 }
               })
             : Effect.void,

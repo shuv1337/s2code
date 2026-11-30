@@ -43,7 +43,9 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ApnsClient from "../iosPush/ApnsClient.ts";
 import * as IosPush from "../iosPush/IosPush.ts";
+import { fixture as iosPushFixture, issuePhone, registration } from "../iosPush/IosPush.testkit.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -130,6 +132,7 @@ const decodePublishPayload = Schema.decodeUnknownSync(
 );
 const decodePublishProof = Schema.decodeUnknownEffect(RelayAgentActivityPublishProofPayload);
 const unused = () => Effect.die("Unexpected test dependency call");
+const fixtureClaim = "b1fa8f96808603ec1208c33ee73bda5b4182ab4f31e60c8e321bab80d4181bba";
 
 describe("startup agent activity", () => {
   it("publishes active work and only terminal runs completed after startup", () => {
@@ -181,6 +184,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly claimFor?: IosPush.IosPush["Service"]["claimFor"];
+    readonly iosPush?: IosPush.IosPush["Service"];
   } = {},
 ) {
   const values = new Map<string, Uint8Array>(
@@ -333,9 +337,11 @@ const makeTestRelay = Effect.fnUntraced(function* (
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provide(
-      Layer.mock(IosPush.IosPush)({
-        claimFor: options.claimFor ?? (() => Effect.succeed([])),
-      }),
+      options.iosPush
+        ? Layer.succeed(IosPush.IosPush, options.iosPush)
+        : Layer.mock(IosPush.IosPush)({
+            claimFor: options.claimFor ?? (() => Effect.succeed([])),
+          }),
     ),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
     Effect.provideService(ServerEnvironment.ServerEnvironment, {
@@ -377,9 +383,12 @@ describe("AgentAwarenessRelay", () => {
       const { relay, publications } = yield* makeTestRelay({
         readShell: (threadId) =>
           Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
-        claimFor: (occurredAt) =>
+        claimFor: (event) =>
           Effect.succeed(
-            occurredAt?.epochMilliseconds === requestedAt.epochMilliseconds ? [hash] : [],
+            event?.kind === "approval" &&
+              event.occurredAt.epochMilliseconds === requestedAt.epochMilliseconds
+              ? [hash]
+              : [],
           ),
       });
       yield* relay.publishThread(THREAD_ID);
@@ -993,8 +1002,9 @@ describe("AgentAwarenessRelay", () => {
       const occurredAt = yield* DateTime.now;
       yield* TestClock.adjust("1 second");
       const { relay, currentShell, publications } = yield* makeTestRelay({
-        claimFor: (at) =>
-          at?.epochMilliseconds === occurredAt.epochMilliseconds
+        claimFor: (event) =>
+          event?.kind === "completion" &&
+          event.occurredAt.epochMilliseconds === occurredAt.epochMilliseconds
             ? Ref.get(claims)
             : Effect.succeed([]),
         respond: (attempt) =>
@@ -1059,6 +1069,115 @@ describe("AgentAwarenessRelay", () => {
       assert.equal(claimLookups, 0);
       assert.lengthOf(publications, 0);
     }),
+  );
+
+  it.effect(
+    "withdraws signed claims after three APNs failures and restores them after delivery",
+    () => {
+      const replies = [
+        Effect.fail(new ApnsClient.ApnsTransportError({ cause: "offline" })),
+        Effect.succeed({ status: 429, body: "" }),
+        Effect.succeed({ status: 503, body: "" }),
+        Effect.succeed({ status: 200, body: "" }),
+      ];
+      return Effect.gen(function* () {
+        const iosPush = yield* IosPush.IosPush;
+        const apns = yield* ApnsClient.ApnsClient;
+        const { principal } = yield* issuePhone();
+        yield* iosPush.register(principal, "phone", registration);
+        yield* iosPush.start();
+        const occurredAt = yield* DateTime.now;
+        const { relay, currentShell, publications } = yield* makeTestRelay({ iosPush });
+        const push = {
+          ...registration,
+          notificationId: "1".repeat(64),
+          payload: "{}",
+          expiresAt: occurredAt.epochMilliseconds + 60_000,
+        };
+        const request = {
+          id: RuntimeRequestId.make("outage"),
+          kind: "command",
+          createdAt: occurredAt,
+        } as const;
+        for (const title of [
+          "Healthy",
+          "First failure",
+          "Second failure",
+          "Third failure",
+          "Recovered",
+        ]) {
+          if (title !== "Healthy") yield* apns.send(push);
+          yield* Ref.set(currentShell, shell({ title, pendingRuntimeRequest: request }));
+          yield* relay.publishThread(THREAD_ID);
+        }
+        const proofs = yield* Effect.forEach(publications, ({ proof }) =>
+          decodeRelayJwt(proof).pipe(Effect.flatMap(decodePublishProof)),
+        );
+        assert.deepEqual(
+          proofs.map(({ directIosPush }) => directIosPush),
+          [[fixtureClaim], [fixtureClaim], [fixtureClaim], undefined, [fixtureClaim]],
+        );
+      }).pipe(
+        Effect.provide(
+          iosPushFixture({
+            request: () =>
+              Effect.suspend(() => replies.shift() ?? Effect.die("Unexpected APNs request")),
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect("publishes a restored wait and an expired wait without a host claim", () =>
+    Effect.gen(function* () {
+      const iosPush = yield* IosPush.IosPush;
+      const { principal } = yield* issuePhone();
+      yield* iosPush.register(principal, "persisted-phone", registration);
+      const staleRequest = {
+        id: RuntimeRequestId.make("pre-startup-request"),
+        kind: "command",
+        createdAt: yield* DateTime.now,
+      } as const;
+      const restored = shell({ pendingRuntimeRequest: staleRequest });
+      yield* TestClock.adjust("1 second");
+      yield* iosPush.start();
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        iosPush,
+        catchUpThreads: [restored],
+      });
+      yield* Ref.set(currentShell, restored);
+      yield* relay.start();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+
+      const live = shell({
+        title: "Fresh request",
+        pendingRuntimeRequest: {
+          ...staleRequest,
+          id: RuntimeRequestId.make("live-request"),
+          createdAt: yield* DateTime.now,
+        },
+      });
+      yield* Ref.set(currentShell, live);
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("15 minutes");
+      yield* Ref.set(currentShell, { ...live, title: "Expired request" });
+      yield* relay.publishThread(THREAD_ID);
+
+      const proofs = yield* Effect.forEach(publications, ({ proof }) =>
+        decodeRelayJwt(proof).pipe(Effect.flatMap(decodePublishProof)),
+      );
+      assert.deepEqual(
+        proofs.map(({ state, directIosPush }) => [state?.phase, directIosPush]),
+        [
+          ["waiting_for_approval", undefined],
+          ["waiting_for_approval", [fixtureClaim]],
+          ["waiting_for_approval", undefined],
+        ],
+      );
+    }).pipe(
+      Effect.provide(iosPushFixture({ request: () => Effect.die("Unexpected APNs request") })),
+    ),
   );
 
   it.effect("delivers a completion once the network returns after the retry budget runs out", () =>

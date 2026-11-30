@@ -50,7 +50,6 @@ import { withSpanAttributes } from "../observability.ts";
 import {
   alertForAttentionTransition,
   alertForNewlyTerminal,
-  alertForTerminalAggregate,
   rowPhasesChanged,
   shouldAlertForActivity,
 } from "./agentActivityAlerts.ts";
@@ -78,8 +77,8 @@ type ChosenLiveActivityDelivery =
   | {
       readonly kind: "live_activity_end";
       readonly token: string;
-      readonly aggregate: RelayAgentActivityAggregateState | null;
-      readonly alert: ApnsLiveActivityAlert | null;
+      readonly aggregate: null;
+      readonly alert: null;
     };
 
 type ChosenPushNotificationDelivery = {
@@ -715,14 +714,12 @@ const make = Effect.gen(function* () {
       };
       alert = !preferences?.notificationsEnabled
         ? null
-        : input.kind === "live_activity_end"
-          ? alertForTerminalAggregate({ aggregate, preferences, rowAllowed })
-          : (alertForAttentionTransition(transition) ??
-            alertForNewlyTerminal({
-              ...transition,
-              nowMs: now.epochMilliseconds,
-              includeUnobserved: true,
-            }));
+        : (alertForAttentionTransition(transition) ??
+          alertForNewlyTerminal({
+            ...transition,
+            nowMs: now.epochMilliseconds,
+            includeUnobserved: true,
+          }));
     } else {
       alert = null;
     }
@@ -1085,17 +1082,6 @@ const make = Effect.gen(function* () {
         return result;
       }
       const notification = input.replay ? null : notificationForState(input);
-      // Use the end alert only when no companion notification will ring, preserving feedback for Live-Activity-only users.
-      const alert = input.replay
-        ? null
-        : delivery.kind === "live_activity_end"
-          ? notification && input.target.push_token
-            ? null
-            : alertForTerminalAggregate({
-                aggregate: delivery.aggregate,
-                preferences: parsePreferences(input.target.preferences_json),
-              })
-          : delivery.alert;
       const result = yield* deliveryQueue.enqueueLiveActivity({
         userId: input.target.user_id,
         deviceId: input.target.device_id,
@@ -1104,7 +1090,7 @@ const make = Effect.gen(function* () {
         bundleId: input.target.bundle_id,
         apsEnvironment: input.target.aps_environment,
         aggregate: delivery.aggregate,
-        alert,
+        alert: delivery.alert,
       });
       if (delivery.kind === "live_activity_end" && notification && input.target.push_token) {
         yield* deliveryQueue.enqueuePushNotification({

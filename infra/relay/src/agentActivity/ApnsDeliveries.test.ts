@@ -269,6 +269,7 @@ const postgresActivityRows = Effect.gen(function* () {
     sql: string,
     params: ReadonlyArray<unknown> = [],
   ) =>
+    // Drizzle only reads these three properties from a statement; PGlite executes the SQL.
     ({
       raw: Effect.promise(() => database.query<A>(sql, [...params])),
       withoutTransform: Effect.promise(
@@ -281,7 +282,7 @@ const postgresActivityRows = Effect.gen(function* () {
       ),
     }) as unknown as Statement.Statement<A>;
   const relayDb = yield* PgDrizzle.makeWithDefaults().pipe(
-    // Drizzle executes these nontransactional queries through unsafe's three result modes.
+    // This fixture runs nontransactional Drizzle queries, which only call unsafe on PgClient.
     Effect.provideService(PgClient.PgClient, { unsafe } as (typeof PgClient.PgClient)["Service"]),
   );
   for (const environment of ["env", "other"]) {
@@ -322,7 +323,7 @@ describe("ApnsDeliveries", () => {
           { label: "notification", phase: "waiting_for_approval" },
           { label: "attention transition", phase: "waiting_for_approval" },
           { label: "terminal transition", phase: "completed" },
-          { label: "terminal aggregate", phase: "completed" },
+          { label: "terminal notification with card end", phase: "completed" },
         ] as const;
         const updatedAt = "1970-01-01T01:00:00.000Z";
         const alertState = (path: (typeof paths)[number], index: number) => ({
@@ -346,6 +347,7 @@ describe("ApnsDeliveries", () => {
 
         for (const path of paths) {
           for (const [index, scenario] of cases.entries()) {
+            const endsCard = path.label === "terminal notification with card end";
             const next = alertState(path, index);
             const priorRow = { ...aggregate.activities[0]!, threadId: next.threadId };
             const nextRow = { ...priorRow, phase: next.phase, status: "Ready", updatedAt };
@@ -356,6 +358,7 @@ describe("ApnsDeliveries", () => {
               push_token: phoneToken,
               activity_push_token:
                 path.label === "notification" ? null : target.activity_push_token,
+              preferences_json: endsCard ? disabledPreferences : enabledPreferences,
               last_aggregate_json: JSON.stringify(previous),
             };
             const requests: HttpClientRequest.HttpClientRequest[] = [];
@@ -366,34 +369,23 @@ describe("ApnsDeliveries", () => {
               const publish = (directIosPush: ReadonlyArray<string> | null) =>
                 rows.upsert({ environmentPublicKey: "key", state: next, directIosPush });
               if (index !== 3) yield* publish(scenario.initial);
-              if (path.label === "terminal aggregate") {
-                jobs.push(
-                  yield* signApnsDeliveryJob({
-                    secret: config.apnsDeliveryJobSigningSecret,
-                    payload: makeApnsDeliveryJobPayload({
-                      kind: "live_activity_end",
-                      userId: device.user_id,
-                      deviceId: device.device_id,
-                      token: "activity-token",
-                      aggregate: nextAggregate,
-                      alert: { title: "Thread", body: "Ready: Project" },
-                      createdAt: updatedAt,
-                      expiresAt: "1970-01-01T01:10:00.000Z",
-                      jobId: `end-${index}`,
-                    }),
-                  }),
-                );
-              } else {
-                yield* deliveries.sendForTarget({
-                  target: device,
-                  state: next,
-                  aggregate: nextAggregate,
-                  nowMs: 3_600_000,
-                });
+              yield* deliveries.sendForTarget({
+                target: device,
+                state: next,
+                aggregate: nextAggregate,
+                nowMs: 3_600_000,
+              });
+              expect(jobs.map(({ payload }) => payload.kind)).toEqual(
+                endsCard
+                  ? ["live_activity_end", "push_notification"]
+                  : [path.label === "notification" ? "push_notification" : "live_activity_update"],
+              );
+              if (endsCard) {
+                expect(jobs[0]?.payload.aggregate).toBeNull();
+                expect(jobs[0]?.payload.alert).toBeUndefined();
               }
-              expect(jobs, `${path.label}: ${scenario.label}`).toHaveLength(1);
               if (scenario.initial !== scenario.final) yield* publish(scenario.final);
-              yield* deliveries.processSignedJob(jobs[0]!);
+              for (const job of jobs) yield* deliveries.processSignedJob(job);
             }).pipe(
               Effect.provide(
                 layerFor({
@@ -411,7 +403,16 @@ describe("ApnsDeliveries", () => {
               ),
             );
             const label = `${path.label}: ${scenario.label}`;
-            if (path.label === "notification") {
+            if (endsCard) {
+              expect.soft(requests, label).toHaveLength(scenario.rings ? 2 : 1);
+              const body = requests[0]?.body;
+              expect(body?._tag).toBe("Uint8Array");
+              if (body?._tag !== "Uint8Array") return yield* Effect.die("Expected APNs JSON body");
+              const { aps } = JSON.parse(new TextDecoder().decode(body.body));
+              expect(aps.event).toBe("end");
+              expect(aps.alert).toBeUndefined();
+              expect(aps["content-state"]).toBeUndefined();
+            } else if (path.label === "notification") {
               expect.soft(requests, label).toHaveLength(scenario.rings ? 1 : 0);
             } else {
               expect(requests, label).toHaveLength(1);
