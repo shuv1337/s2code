@@ -11,6 +11,7 @@ const requestTarget = "/oauth/token?client=example";
 const makeRequest = (
   forwardedHost: string,
   options?: {
+    readonly host?: string;
     readonly peer?: string;
     readonly socketPeer?: string;
     readonly forwardedProto?: "http" | "https";
@@ -23,7 +24,7 @@ const makeRequest = (
   return HttpServerRequest.fromWeb(source).modify({
     remoteAddress: Option.fromUndefinedOr(options?.peer),
     headers: Headers.fromInput({
-      host: internalHost,
+      host: options?.host ?? internalHost,
       "x-forwarded-for": "127.0.0.1",
       "x-forwarded-host": forwardedHost,
       "x-forwarded-proto": options?.forwardedProto ?? "https",
@@ -44,7 +45,26 @@ describe("requestUrl", () => {
   );
 
   it.each([
-    ["  Proxy.Example  , ignored.example", "https", "https://proxy.example"],
+    "127.0.0.1",
+    "127.0.0.1:3773",
+    "localhost:3773",
+    "[::1]:3773",
+    "[::ffff:127.0.0.1]:3773",
+  ])("uses the forwarded origin when a loopback proxy rewrites Host to %s", (host) => {
+    const request = makeRequest("proxy.example", { host, peer: "127.0.0.1" });
+    expect(href(request)).toBe(`https://proxy.example${requestTarget}`);
+  });
+
+  it.each(["env.t3connect.dev", "box.tail1234.ts.net", "192.0.2.10:3773", "[2001:db8::1]:3773"])(
+    "preserves non-loopback Host %s even over a loopback proxy connection",
+    (host) => {
+      const request = makeRequest("spoofed.example", { host, peer: "127.0.0.1" });
+      expect(href(request)).toBe(`https://${host}${requestTarget}`);
+    },
+  );
+
+  it.each([
+    ["  Proxy.Example  ", "https", "https://proxy.example"],
     ["proxy.example:443", "https", "https://proxy.example"],
     ["proxy.example:80", "http", "http://proxy.example"],
     ["proxy.example:80", "https", "https://proxy.example:80"],
@@ -87,7 +107,10 @@ describe("requestUrl", () => {
 
   it.each([
     "",
+    "proxy.example, ignored.example",
     " , proxy.example",
+    "proxy.example,",
+    "\u00a0proxy.example",
     "proxy.example\r\n",
     "pro\r\nxy.example",
     "proxy.\texample",

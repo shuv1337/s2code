@@ -168,7 +168,7 @@ function readRemoteAddressFromSource(source: unknown): string | undefined {
   return candidate.socket?.remoteAddress ?? candidate.remoteAddress ?? undefined;
 }
 
-function isLoopbackIpAddress(address: string): boolean {
+export function isLoopbackIpAddress(address: string): boolean {
   const parsed = NetAddress.ipFromString(address);
   return Result.isSuccess(parsed) && NetAddress.isLoopback(NetAddress.toCanonical(parsed.success));
 }

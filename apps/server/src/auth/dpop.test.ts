@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Fetch forbids custom Host headers; node:http sends explicit Host over loopback.
+import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { describe, expect, it } from "@effect/vitest";
@@ -6,7 +8,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
-import * as HttpClient from "effect/http/HttpClient";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -15,6 +16,34 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import { checkRequestDpopProof, mapDpopReplayStoreError } from "./dpop.ts";
+
+const postLoopback = (
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+): Effect.Effect<{ readonly status: number; readonly body: string }> =>
+  Effect.callback((resume) => {
+    const req = NodeHttp.request(
+      { host: "127.0.0.1", port, method: "POST", path, headers },
+      (res) => {
+        const chunks: Array<Buffer> = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resume(
+            Effect.succeed({
+              status: res.statusCode ?? 0,
+              body: Buffer.concat(chunks).toString("utf8"),
+            }),
+          ),
+        );
+      },
+    );
+    req.on("error", (error) => resume(Effect.die(error)));
+    req.end();
+    return Effect.sync(() => {
+      req.destroy();
+    });
+  });
 
 const storeFailure = (tag: "AlreadyExists" | "PermissionDenied") =>
   new ServerSecretStore.SecretStorePersistError({
@@ -66,16 +95,45 @@ it.live("checks the public token endpoint URL only with a valid host from a loop
         );
       }),
     );
-    const client = yield* HttpClient.HttpClient;
-    const proxied = yield* client.post(path, { headers });
-    expect(proxied.status).toBe(200);
-    expect(yield* proxied.text).toBe(key.thumbprint);
+    const server = yield* HttpServer.HttpServer;
+    if (server.address._tag === "UnixPathAddress") {
+      return yield* Effect.die("Expected TCP test server address.");
+    }
+    const { port } = server.address;
+    const proxied = yield* postLoopback(port, path, headers);
+    expect(proxied).toEqual({ status: 200, body: key.thumbprint });
 
-    const malformed = yield* client.post(path, {
-      headers: { ...headers, "x-forwarded-host": `${publicHost}/` },
+    const malformed = yield* postLoopback(port, path, {
+      ...headers,
+      "x-forwarded-host": `${publicHost}/`,
     });
-    expect(malformed.status).toBe(401);
-    expect(yield* malformed.text).toBe("request_mismatch");
+    expect(malformed).toEqual({ status: 401, body: "request_mismatch" });
+
+    const list = yield* postLoopback(port, path, {
+      ...headers,
+      "x-forwarded-host": `${publicHost}, ignored.example`,
+    });
+    expect(list).toEqual({ status: 401, body: "request_mismatch" });
+
+    const preservedHost = "env.t3connect.dev";
+    const spoofedOverTunnel = yield* postLoopback(port, path, {
+      ...headers,
+      host: preservedHost,
+    });
+    expect(spoofedOverTunnel).toEqual({ status: 401, body: "request_mismatch" });
+
+    const matchingPreservedHost = yield* postLoopback(port, path, {
+      host: preservedHost,
+      "x-forwarded-proto": "https",
+      "x-forwarded-host": publicHost,
+      dpop: key.sign({
+        method: "POST",
+        url: `https://${preservedHost}${path}`,
+        token: "",
+        iat,
+      }),
+    });
+    expect(matchingPreservedHost).toEqual({ status: 200, body: key.thumbprint });
 
     const direct = HttpServerRequest.fromWeb(
       new Request(`http://${internalHost}${path}`, { method: "POST", headers }),
