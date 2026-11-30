@@ -158,7 +158,7 @@ const make = Effect.gen(function* () {
     now: string,
   ) {
     const existing = yield* store.readDevice(installationId).pipe(mapStorageError);
-    if (existing === undefined || existing.session_id === callerSessionId) return false;
+    if (existing === undefined || existing.session_id === callerSessionId) return true;
     if (yield* hasActiveSession(existing.session_id).pipe(mapStorageError)) return false;
     yield* store.pruneSession(existing.session_id, now).pipe(mapStorageError);
     return true;
@@ -245,6 +245,7 @@ const make = Effect.gen(function* () {
     event: OrchestrationV2DomainEvent,
     startedAt: number,
   ) {
+    if (event.occurredAt.epochMilliseconds < startedAt) return;
     const run =
       event.type === "run.updated" &&
       (event.payload.status === "completed" || event.payload.status === "failed")
@@ -255,10 +256,29 @@ const make = Effect.gen(function* () {
       (event.type === "turn-item.updated" &&
         event.payload.nodeId !== null &&
         turnItemCanChangeUserWait(event.payload));
-    if (run === null && !waitChanged) return;
+    const backgroundChanged =
+      event.type === "turn-item.updated" &&
+      (event.payload.type === "command_execution" ||
+        event.payload.type === "dynamic_tool" ||
+        event.payload.type === "subagent");
+    if (run === null && !waitChanged && !backgroundChanged && event.type !== "run.updated") return;
 
     const source = yield* readShell(event.threadId);
     if (!isVisible(source)) return;
+    const target = yield* listedParent(source);
+    if (target === null) return;
+    const now = yield* Clock.currentTimeMillis;
+    if (
+      waitChanged ||
+      (source.id !== target.id && event.type === "run.updated" && subagentAwaitsUser(source)) ||
+      (source.id === target.id &&
+        backgroundChanged &&
+        (source.pendingBackgroundTasks?.length ?? 0) > 0)
+    ) {
+      yield* store.resetConfirmation(target.id, iso(now));
+    }
+    if (run === null && !waitChanged) return;
+
     let kind: Store.Kind;
     let subjectId: string;
     let occurredAt: number;
@@ -285,11 +305,8 @@ const make = Effect.gen(function* () {
       subjectId = pending.id;
       occurredAt = pending.createdAt.epochMilliseconds;
     }
-    const target = yield* listedParent(source);
-    if (target === null) return;
     const runId =
       run?.id ?? (source.id === target.id ? (source.activeRunId ?? undefined) : undefined);
-    const now = yield* Clock.currentTimeMillis;
     const expiresAt = occurredAt + (run === null ? waitTtlMs : runTtlMs);
     if (occurredAt < startedAt || expiresAt <= now) return;
 
@@ -480,13 +497,22 @@ const make = Effect.gen(function* () {
   const start = Effect.fn("IosPush.start")(function* () {
     if (config === null) return;
     const startedAt = yield* Clock.currentTimeMillis;
-    // Startup imports/recovery ran already. Acquire the baseline inside the retry loop.
-    let cursor: number | undefined;
-    const observeLive = Effect.gen(function* () {
-      if (cursor === undefined) {
-        cursor = yield* events.latestSequence();
-      }
-      yield* Stream.runForEach(events.stream({ afterSequence: cursor }), ({ event, sequence }) =>
+    // Startup imports/recovery ran already. Capture the post-recovery boundary once without
+    // failing startup; if that read fails, catch up from sequence 0 filtered by startedAt.
+    let cursor = yield* events
+      .latestSequence()
+      .pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning(
+                "iOS push observer could not read initial sequence; catching up from startup time.",
+                { reason: cause.reasons[0]?._tag ?? "unknown" },
+              ).pipe(Effect.as(0)),
+        ),
+      );
+    const observeLive = Effect.suspend(() =>
+      Stream.runForEach(events.stream({ afterSequence: cursor }), ({ event, sequence }) =>
         observe(event, startedAt).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
@@ -494,8 +520,8 @@ const make = Effect.gen(function* () {
             }),
           ),
         ),
-      );
-    });
+      ),
+    );
     const keepRunning = <E, R>(work: Effect.Effect<void, E, R>, message: string) =>
       Effect.forever(
         work.pipe(

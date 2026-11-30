@@ -188,6 +188,19 @@ export const make = Effect.gen(function* () {
     `;
   });
 
+  const resetConfirmation = Effect.fn("IosPushStore.resetConfirmation")(function* (
+    threadId: ThreadId,
+    now: string,
+  ) {
+    yield* sql`
+      UPDATE ios_push_outbox SET confirming = 0, updated_at = ${now}
+      WHERE thread_id = ${threadId}
+        AND kind IN ('completion', 'failure')
+        AND state = 'pending'
+        AND confirming = 1
+    `;
+  });
+
   const sweepExpired = Effect.fn("IosPushStore.sweepExpired")(function* (now: string) {
     yield* sql`DELETE FROM ios_push_outbox WHERE expires_at <= ${now}`;
   });
@@ -202,6 +215,7 @@ export const make = Effect.gen(function* () {
     enqueue,
     next,
     update,
+    resetConfirmation,
     sweepExpired,
   };
 });

@@ -31,6 +31,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -82,15 +83,7 @@ const serverConfig = Layer.effect(
 
 class PushTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.iosPush) {}
 
-const fixture = (transport: ApnsClient.ApnsTransport["Service"], enabled = true) => {
-  const apnsConfig = enabled
-    ? {
-        key: NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey,
-        keyId: "TESTKEY123",
-        teamId: "TESTTEAM12",
-        topics: new Set([topic]),
-      }
-    : null;
+const baseDeps = () => {
   const auth = EnvironmentAuth.layer.pipe(
     Layer.provide(ManagedPolicy.layerTest()),
     Layer.provide(ServerSecretStore.layer),
@@ -100,6 +93,24 @@ const fixture = (transport: ApnsClient.ApnsTransport["Service"], enabled = true)
       }),
     ),
   );
+  return EventSink.layer.pipe(
+    Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+    Layer.provideMerge(auth),
+    Layer.provideMerge(Sqlite.layerMemory),
+    Layer.provideMerge(serverConfig),
+    Layer.provideMerge(node),
+  );
+};
+
+const fixture = (transport: ApnsClient.ApnsTransport["Service"], enabled = true) => {
+  const apnsConfig = enabled
+    ? {
+        key: NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey,
+        keyId: "TESTKEY123",
+        teamId: "TESTTEAM12",
+        topics: new Set([topic]),
+      }
+    : null;
   return IosPush.layer.pipe(
     Layer.provide(ApnsClient.layerWithTransport(transport)),
     Layer.provide(Layer.succeed(IosPushConfig.IosPushConfig, apnsConfig)),
@@ -108,15 +119,7 @@ const fixture = (transport: ApnsClient.ApnsTransport["Service"], enabled = true)
         getEnvironmentId: Effect.succeed(environmentId),
       }),
     ),
-    Layer.provideMerge(
-      EventSink.layer.pipe(
-        Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
-      ),
-    ),
-    Layer.provideMerge(auth),
-    Layer.provideMerge(Sqlite.layerMemory),
-    Layer.provideMerge(serverConfig),
-    Layer.provideMerge(node),
+    Layer.provideMerge(baseDeps()),
   );
 };
 
@@ -612,10 +615,19 @@ it.effect(
         yield* TestClock.adjust("5 seconds");
         expect(yield* readPair).toBe("An agent finished its run.");
         expect(yield* sql`SELECT COUNT(*) AS count FROM ios_push_outbox`).toEqual([{ count: 10 }]);
-        yield* Effect.flip(sql`INSERT INTO ios_push_outbox SELECT
-        'duplicate', installation_id, notification_id, thread_id, kind, subject_id, run_id,
-        payload_json, state, attempts, next_attempt_at, expires_at, created_at, updated_at
-        FROM ios_push_outbox LIMIT 1`);
+        const duplicateError = yield* Effect.flip(sql`
+          INSERT INTO ios_push_outbox (
+            id, installation_id, notification_id, thread_id, kind, subject_id, run_id,
+            payload_json, state, confirming, attempts, next_attempt_at, expires_at,
+            created_at, updated_at
+          )
+          SELECT
+            'duplicate', installation_id, notification_id, thread_id, kind, subject_id, run_id,
+            payload_json, state, confirming, attempts, next_attempt_at, expires_at,
+            created_at, updated_at
+          FROM ios_push_outbox LIMIT 1
+        `);
+        expect(duplicateError.reason._tag).toBe("UniqueViolation");
       }).pipe(Effect.provide(fixture(transport)));
     }),
 );
@@ -934,5 +946,273 @@ it.effect(
           { state: "cancelled" },
         ]);
       }).pipe(Effect.provide(fixture(transport)));
+    }),
+);
+
+it.effect(
+  "restarts parent completion confirmation when a child wait starts and clears mid-window",
+  () =>
+    Effect.gen(function* () {
+      const received = yield* Queue.unbounded<string>();
+      const transport = {
+        request: (request: { readonly body: string }) =>
+          Queue.offer(received, request.body).pipe(Effect.as({ status: 200, body: "" })),
+      };
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const { principal } = yield* issuePhone();
+        yield* push.register(principal, "mid-window-phone", registration);
+        yield* push.start();
+        yield* TestClock.adjust("1 second");
+
+        const parent = ThreadId.make("mid-window-parent");
+        const child = ThreadId.make("mid-window-child");
+        const t0 = yield* DateTime.now;
+        const childCreated = threadCreated(child, t0);
+        yield* sink.write({
+          events: [
+            threadCreated(parent, t0),
+            {
+              ...childCreated,
+              payload: {
+                ...childCreated.payload,
+                lineage: {
+                  rootThreadId: parent,
+                  parentThreadId: parent,
+                  relationshipToParent: "subagent",
+                },
+              },
+            },
+            runEvent(parent, 1, "running", t0),
+            runEvent(child, 1, "running", t0),
+            runEvent(parent, 1, "completed", t0),
+          ],
+        });
+        // t=1s: child asks for approval during parent's 5s confirmation window.
+        yield* TestClock.adjust("1 second");
+        yield* sink.write({
+          events: [
+            requestEvent(child, "mid-window-child-approval", "command", yield* DateTime.now),
+          ],
+        });
+        expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
+          aps: { alert: { body: "An agent needs your approval." } },
+          body: { environmentId, threadId: parent },
+        });
+        expect(
+          yield* sql`SELECT confirming FROM ios_push_outbox WHERE thread_id = ${parent} AND kind = 'completion'`,
+        ).toEqual([{ confirming: 0 }]);
+
+        // t=4s: user resolves child wait before t=5s parent due time.
+        yield* TestClock.adjust("3 seconds");
+        yield* sink.write({
+          events: [
+            requestEvent(
+              child,
+              "mid-window-child-approval",
+              "command",
+              yield* DateTime.now,
+              "resolved",
+            ),
+          ],
+        });
+
+        // t=5s: parent must restart a fresh 5s confirmation window instead of sending immediately.
+        yield* TestClock.adjust("1 second");
+        expect(yield* Queue.size(received)).toBe(0);
+        expect(
+          yield* sql`SELECT state, confirming FROM ios_push_outbox WHERE thread_id = ${parent} AND kind = 'completion'`,
+        ).toEqual([{ state: "pending", confirming: 1 }]);
+
+        // t=6s: continuation starts during the restarted window -> cancels parent completion.
+        yield* TestClock.adjust("1 second");
+        yield* sink.write({ events: [runEvent(parent, 2, "running", yield* DateTime.now)] });
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* Queue.size(received)).toBe(0);
+        expect(
+          yield* sql`SELECT state FROM ios_push_outbox WHERE thread_id = ${parent} AND kind = 'completion'`,
+        ).toEqual([{ state: "cancelled" }]);
+      }).pipe(Effect.provide(fixture(transport)));
+    }),
+);
+
+it.effect(
+  "catches up live events committed after an initial latestSequence failure without replaying history",
+  () =>
+    Effect.gen(function* () {
+      const received = yield* Queue.unbounded<string>();
+      const transport = {
+        request: (request: { readonly body: string }) =>
+          Queue.offer(received, request.body).pipe(Effect.as({ status: 200, body: "" })),
+      };
+      const deps = baseDeps();
+      let failLatest = true;
+      let failStream = true;
+      const flakyEvents = Layer.effect(
+        EventSink.EventSinkV2,
+        Effect.gen(function* () {
+          const real = yield* EventSink.EventSinkV2;
+          return EventSink.EventSinkV2.of({
+            ...real,
+            latestSequence: (input) => {
+              if (failLatest) {
+                failLatest = false;
+                return Effect.fail(new EventSink.EventSinkStreamError({}));
+              }
+              return real.latestSequence(input);
+            },
+            stream: (input) => {
+              if (failStream) {
+                failStream = false;
+                return Stream.fail(new EventSink.EventSinkStreamError({}));
+              }
+              return real.stream(input);
+            },
+          });
+        }),
+      );
+      const layer = IosPush.layer.pipe(
+        Layer.provide(ApnsClient.layerWithTransport(transport)),
+        Layer.provide(
+          Layer.succeed(IosPushConfig.IosPushConfig, {
+            key: NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey,
+            keyId: "TESTKEY123",
+            teamId: "TESTTEAM12",
+            topics: new Set([topic]),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(environmentId),
+          }),
+        ),
+        Layer.provide(flakyEvents),
+        Layer.provideMerge(deps),
+      );
+
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const { principal } = yield* issuePhone();
+        yield* push.register(principal, "recovery-phone", registration);
+
+        // Historical event before push.start() must not replay on sequence-0 catch-up.
+        const historical = ThreadId.make("historical-before-start");
+        const before = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            threadCreated(historical, before),
+            runEvent(historical, 1, "running", before),
+            requestEvent(historical, "old-approval", "command", before),
+          ],
+        });
+
+        yield* TestClock.adjust("1 second");
+        yield* push.start();
+        expect(failLatest).toBe(false);
+
+        // Live event committed during the 5s retry backoff after initial latestSequence + stream failure.
+        yield* TestClock.adjust("2 seconds");
+        expect(failStream).toBe(false);
+        const live = ThreadId.make("live-during-backoff");
+        const liveAt = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            threadCreated(live, liveAt),
+            runEvent(live, 1, "running", liveAt),
+            requestEvent(live, "live-approval", "command", liveAt),
+          ],
+        });
+
+        yield* TestClock.adjust("5 seconds");
+        expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
+          aps: { alert: { body: "An agent needs your approval." } },
+          body: { environmentId, threadId: live },
+        });
+        expect(yield* Queue.size(received)).toBe(0);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "retries register and remove cleanly when a conflicting device row disappears concurrently",
+  () =>
+    Effect.gen(function* () {
+      const transport = {
+        request: () => Effect.succeed({ status: 200, body: "" }),
+      };
+      const deps = baseDeps();
+      let dropOnReadCount = 0;
+      let targetInstallation = "";
+      const racingSql = Layer.effect(
+        SqlClient.SqlClient,
+        Effect.gen(function* () {
+          const real = yield* SqlClient.SqlClient;
+          return new Proxy(real, {
+            apply(target, thisArg, argArray) {
+              const strings = argArray[0] as TemplateStringsArray | undefined;
+              if (
+                dropOnReadCount > 0 &&
+                strings?.[0]?.includes("SELECT * FROM ios_push_devices WHERE installation_id =")
+              ) {
+                dropOnReadCount -= 1;
+                if (dropOnReadCount === 0) {
+                  return real`DELETE FROM ios_push_devices WHERE installation_id = ${targetInstallation}`.pipe(
+                    Effect.andThen(real(strings, ...argArray.slice(1))),
+                  );
+                }
+              }
+              return Reflect.apply(target, thisArg, argArray);
+            },
+          });
+        }),
+      );
+      const layer = IosPush.layer.pipe(
+        Layer.provide(ApnsClient.layerWithTransport(transport)),
+        Layer.provide(
+          Layer.succeed(IosPushConfig.IosPushConfig, {
+            key: NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey,
+            keyId: "TESTKEY123",
+            teamId: "TESTTEAM12",
+            topics: new Set([topic]),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(environmentId),
+          }),
+        ),
+        Layer.provide(racingSql),
+        Layer.provideMerge(deps),
+      );
+
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sql = yield* SqlClient.SqlClient;
+        const owner = yield* issuePhone();
+        const caller = yield* issuePhone();
+
+        // Register race: conflicting owner is cleaned up between initial conflict and reclaim read.
+        targetInstallation = "race-register-phone";
+        yield* push.register(owner.principal, targetInstallation, registration);
+        dropOnReadCount = 1;
+        yield* push.register(caller.principal, targetInstallation, registration);
+        expect(dropOnReadCount).toBe(0);
+        expect(
+          yield* sql`SELECT session_id FROM ios_push_devices WHERE installation_id = ${targetInstallation}`,
+        ).toEqual([{ session_id: caller.principal.sessionId }]);
+
+        // Remove race: conflicting owner is cleaned up between store.remove's read and reclaim read.
+        targetInstallation = "race-remove-phone";
+        yield* push.register(owner.principal, targetInstallation, registration);
+        dropOnReadCount = 2;
+        yield* push.remove(caller.principal, targetInstallation);
+        expect(dropOnReadCount).toBe(0);
+        expect(
+          yield* sql`SELECT session_id FROM ios_push_devices WHERE installation_id = ${targetInstallation}`,
+        ).toEqual([]);
+      }).pipe(Effect.provide(layer));
     }),
 );
