@@ -12,6 +12,7 @@ import {
   createDirectIosPushRegistration,
   defaultIosPushPreference,
   readNativeIosPushRegistration,
+  removeAfterIosPushCleanup,
   type DirectIosPushStatus,
 } from "./directIosPushRegistration";
 
@@ -27,6 +28,7 @@ const owner = { accountId: "a", sessionId: AuthSessionId.make("session-a") };
 function setup(
   options: {
     readonly oldHost?: boolean;
+    readonly connection?: "offline";
     readonly nativeGate?: Promise<void>;
     readonly signingGate?: Promise<void>;
     readonly applyPut?: () => Promise<void>;
@@ -67,7 +69,7 @@ function setup(
           ...(!options.oldHost && { iosPushClaimsV1: true }),
         },
       })
-        ? "ready"
+        ? (options.connection ?? "ready")
         : "unsupported",
     readNativeRegistration: async () => {
       nativeStarted.resolve();
@@ -289,12 +291,19 @@ it.effect("keeps a recovery notice and the original owner when teardown persiste
   }),
 );
 
-it.effect("blocks credential discard when the removal preference read rejects", () =>
+it.effect.each([false, true])("removes an offline host unless reading fails (%s)", (fails) =>
   Effect.gen(function* () {
-    const fixture = setup({ read: () => Promise.reject(new Error("read failed")) });
+    const read = () => Promise.reject(new Error("read failed"));
+    const fixture = setup({ connection: "offline", ...(fails && { read }) });
+    const known = { installationId: "phone", owners: [owner] };
+    fixture.preference.set(home, { ...defaultIosPushPreference, ...known });
     const results = yield* fixture.controller.disableMany([[home, { discardCredentials: true }]]);
-    expect(results).toEqual([Exit.succeed("revoke-needed")]);
-    expect(canDiscardIosPushCredentials(results)).toBe(false);
+    expect(results).toEqual([Exit.succeed(fails ? "read-failed" : "revoke-needed")]);
+    const paired = new Map([[home, "credential"]]);
+    const ready = Promise.resolve(canDiscardIosPushCredentials(results));
+    yield* Effect.promise(() => removeAfterIosPushCleanup(ready, () => paired.delete(home)));
+    expect(paired.has(home)).toBe(fails);
+    if (!fails) expect(fixture.preference.get(home)).toEqual({ ...known, state: "revoke-needed" });
   }),
 );
 

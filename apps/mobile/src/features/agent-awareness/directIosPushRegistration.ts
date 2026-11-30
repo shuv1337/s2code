@@ -71,8 +71,11 @@ export const readNativeIosPushRegistration = (read: Dependencies["readNativeRegi
     Effect.map((result) => result.valueOrUndefined ?? "unavailable"),
   );
 
-export const canDiscardIosPushCredentials = (results: readonly Exit<DirectIosPushStatus>[]) =>
-  results.every((result) => result._tag === "Success" && result.value === "off");
+type RemovalStatus = DirectIosPushStatus | "read-failed";
+export const canDiscardIosPushCredentials = (results: readonly Exit<RemovalStatus>[]) =>
+  results.every((result) => result._tag === "Success" && result.value !== "read-failed");
+export const removeAfterIosPushCleanup = <A>(ready: Promise<boolean>, remove: () => A) =>
+  ready.then((canRemove) => (canRemove ? remove() : undefined));
 
 export function createDirectIosPushRegistration(deps: Dependencies) {
   const generations = new Map<EnvironmentId, symbol>();
@@ -107,7 +110,7 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     options: DisableOptions,
   ) {
     const canDispatch = () => isCurrent(id, generation);
-    let prior = options.known;
+    let prior: IosPushPreference | null | undefined = options.known ?? null;
     const marker = (state: "pending-unregister" | "revoke-needed", preference = prior) => {
       const label = options.label ?? preference?.label;
       return {
@@ -120,7 +123,7 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
       } satisfies IosPushPreference;
     };
     const showRecovery = () => {
-      if (!prior) return "revoke-needed" as const;
+      if (!prior) return prior === null ? ("read-failed" as const) : ("off" as const);
       if (canDispatch()) {
         recover(id, marker("revoke-needed"));
         deps.report(id, "revoke-needed");
@@ -182,7 +185,7 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     );
     return (
       result.valueOrUndefined ??
-      (options.discardCredentials || !prior ? showRecovery() : "pending-unregister")
+      (options.discardCredentials || prior === null ? showRecovery() : "pending-unregister")
     );
   });
 

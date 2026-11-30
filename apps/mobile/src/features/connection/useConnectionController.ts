@@ -23,6 +23,7 @@ import { relayEnvironmentDiscovery } from "../../state/relay";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { relayManagedEnvironmentIds } from "./environmentSections";
 import { stopDirectIosPushForDisconnect } from "../agent-awareness/directIosPushRuntime";
+import { removeAfterIosPushCleanup } from "../agent-awareness/directIosPushRegistration";
 import * as Dialog from "../../components/ui/Dialog";
 
 export interface RelayEnvironmentView {
@@ -95,9 +96,10 @@ export function useConnectionController() {
       return false;
     }
   };
-  const removeEnvironment = async (environmentId: EnvironmentId) => {
-    if (await stopAlerts(environmentId, true)) return removeEnvironmentMutation(environmentId);
-  };
+  const removeEnvironment = (environmentId: EnvironmentId) =>
+    removeAfterIosPushCleanup(stopAlerts(environmentId, true), () =>
+      removeEnvironmentMutation(environmentId),
+    );
   const setEnvironmentEnabled = async (environmentId: EnvironmentId, enabled: boolean) => {
     if (enabled || (await stopAlerts(environmentId, false))) {
       return setEnvironmentEnabledMutation({ environmentId, enabled });
