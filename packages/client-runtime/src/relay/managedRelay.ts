@@ -422,6 +422,7 @@ export class ManagedRelayClient extends Context.Service<
       readonly clerkToken: string;
       readonly payload: RelayDeviceRegistrationRequest;
       readonly canDispatch?: () => boolean;
+      readonly onDispatch?: (at: number) => void;
     }) => Effect.Effect<RelayOkResponse | undefined, ManagedRelayClientError>;
     readonly unregisterDevice: (input: {
       readonly accountId: string;
@@ -429,11 +430,13 @@ export class ManagedRelayClient extends Context.Service<
       readonly deviceId: string;
       readonly relayUrl: string;
       readonly canDispatch: () => boolean;
+      readonly onDispatch?: (at: number) => void;
     }) => Effect.Effect<boolean, ManagedRelayClientError>;
     readonly registerLiveActivity: (input: {
       readonly clerkToken: string;
       readonly payload: RelayLiveActivityRegistrationRequest;
       readonly canDispatch?: () => boolean;
+      readonly onDispatch?: (at: number) => void;
     }) => Effect.Effect<RelayOkResponse | undefined, ManagedRelayClientError>;
     readonly getAgentActivitySnapshot: (input: {
       readonly clerkToken: string;
@@ -854,6 +857,16 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       request,
     );
 
+  const dispatchMobileWrite = Effect.fnUntraced(function* <A, E>(
+    input: { readonly canDispatch?: () => boolean; readonly onDispatch?: (at: number) => void },
+    request: Effect.Effect<A, E>,
+  ) {
+    const at = yield* Clock.currentTimeMillis;
+    if (input.canDispatch?.() === false) return undefined;
+    input.onDispatch?.(at);
+    return yield* request;
+  });
+
   return ManagedRelayClient.of({
     relayUrl,
     listEnvironments: Effect.fnUntraced(
@@ -1031,18 +1044,17 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
             target: dpopProofTargets.registerDevice(),
           },
           (authorization) =>
-            Effect.suspend(() =>
-              input.canDispatch?.() === false
-                ? Effect.undefined
-                : client.mobile
-                    .registerDevice({
-                      headers: dpopHeaders(authorization),
-                      payload: input.payload,
-                    })
-                    .pipe(
-                      Effect.mapError(relayRequestError("register relay mobile device")),
-                      timeoutRelayRequest("Relay mobile device registration"),
-                    ),
+            dispatchMobileWrite(
+              input,
+              client.mobile
+                .registerDevice({
+                  headers: dpopHeaders(authorization),
+                  payload: input.payload,
+                })
+                .pipe(
+                  Effect.mapError(relayRequestError("register relay mobile device")),
+                  timeoutRelayRequest("Relay mobile device registration"),
+                ),
             ),
         );
       },
@@ -1074,17 +1086,19 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
                   new ManagedRelayRequestProofCreationError(proofCreationErrorFields(error)),
               ),
             );
-          if (!input.canDispatch()) return false;
-          const response = yield* cleanupClient.mobile
-            .unregisterDevice({
-              headers: dpopHeaders({ accessToken, proof }),
-              params,
-            })
-            .pipe(
-              Effect.mapError(relayRequestError("unregister relay mobile device")),
-              timeoutRelayRequest("Relay mobile device unregistration"),
-            );
-          return response.ok;
+          const response = yield* dispatchMobileWrite(
+            input,
+            cleanupClient.mobile
+              .unregisterDevice({
+                headers: dpopHeaders({ accessToken, proof }),
+                params,
+              })
+              .pipe(
+                Effect.mapError(relayRequestError("unregister relay mobile device")),
+                timeoutRelayRequest("Relay mobile device unregistration"),
+              ),
+          );
+          return response?.ok === true;
         });
 
         // Teardown must not queue behind an exchange or SecureStore write for registration.
@@ -1093,10 +1107,9 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
           if (Option.contains(subject, input.accountId)) {
             const fresh = yield* exchangeAccessToken({ clerkToken: input.clerkToken, scopes }).pipe(
               Effect.timeout("5 seconds"),
-              Effect.flatMap((token) => remove(token.access_token)),
-              Effect.orElseSucceed(() => false),
+              Effect.orElseSucceed(() => null),
             );
-            if (fresh) return true;
+            if (fresh) return yield* remove(fresh.access_token);
           }
         }
         const candidates = (yield* SynchronizedRef.get(cachedTokens)).filter(
@@ -1149,18 +1162,17 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
             target: dpopProofTargets.registerLiveActivity(),
           },
           (authorization) =>
-            Effect.suspend(() =>
-              input.canDispatch?.() === false
-                ? Effect.undefined
-                : client.mobile
-                    .registerLiveActivity({
-                      headers: dpopHeaders(authorization),
-                      payload: input.payload,
-                    })
-                    .pipe(
-                      Effect.mapError(relayRequestError("register relay live activity")),
-                      timeoutRelayRequest("Relay Live Activity registration"),
-                    ),
+            dispatchMobileWrite(
+              input,
+              client.mobile
+                .registerLiveActivity({
+                  headers: dpopHeaders(authorization),
+                  payload: input.payload,
+                })
+                .pipe(
+                  Effect.mapError(relayRequestError("register relay live activity")),
+                  timeoutRelayRequest("Relay Live Activity registration"),
+                ),
             ),
         );
       },

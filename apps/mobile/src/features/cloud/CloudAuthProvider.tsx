@@ -1,11 +1,13 @@
 import { ClerkProvider, getClerkInstance } from "@clerk/expo";
 import { tokenCache } from "@clerk/expo/token-cache";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
+import { AppState } from "react-native";
 
 import {
   cloudAccountService,
   deactivateCloudRelayAccount,
   observeMobileCloudAccount,
+  retryMobileRelayRegistrationCleanup,
 } from "./cloudAccountService";
 import { resolveCloudPublicConfig } from "./publicConfig";
 
@@ -25,6 +27,13 @@ if (publishableKey) {
 }
 
 export function CloudAuthProvider(props: { readonly children: ReactNode }) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retries pending relay cleanup when the native app returns to the foreground
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") retryMobileRelayRegistrationCleanup();
+    });
+    return () => subscription.remove();
+  }, []);
   if (!publishableKey) {
     return props.children;
   }

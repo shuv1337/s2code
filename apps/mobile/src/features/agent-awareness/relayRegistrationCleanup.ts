@@ -1,6 +1,8 @@
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -9,24 +11,43 @@ import * as ExpoCrypto from "expo-crypto";
 import { MobileStorage } from "../../persistence/mobile-storage";
 
 const storageKey = "t3code.agent-awareness.relay-registration";
-const persistedOwner = Schema.Struct({
+// Mobile-only grace for writes we can't confirm. Strict ordering requires relay support.
+const UNCERTAIN_RELAY_WRITE_GRACE_MS = 120_000;
+const registrationTarget = Schema.Struct({
   accountId: Schema.NonEmptyString,
   deviceId: Schema.NonEmptyString,
   relayUrl: Schema.NonEmptyString,
+});
+const persistedOwner = Schema.Struct({
+  ...registrationTarget.fields,
   signatureHash: Schema.optionalKey(Schema.String),
+});
+const uncertainWrite = Schema.Struct({
+  owner: registrationTarget,
+  registerAt: Schema.optionalKey(Schema.Number),
+  deleteAt: Schema.optionalKey(Schema.Number),
 });
 const persistedState = Schema.Struct({
   owner: Schema.NullOr(persistedOwner),
-  pendingCleanup: Schema.Array(Schema.Struct({ owner: persistedOwner, attempted: Schema.Boolean })),
+  pendingCleanup: Schema.Array(
+    Schema.Struct({
+      owner: registrationTarget,
+      attempted: Schema.Boolean,
+      dismissed: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  uncertainWrites: Schema.optionalKey(Schema.Array(uncertainWrite)),
 });
-type Owner = typeof persistedOwner.Type;
+type Owner = typeof registrationTarget.Type;
 type State = typeof persistedState.Type;
-type PendingCleanup = State["pendingCleanup"][number];
 const stateJson = Schema.fromJsonString(persistedState);
+const emptyState: State = { owner: null, pendingCleanup: [] };
 
 export type RelayRegistrationAccount = {
   readonly accountId: string;
   readonly readClerkToken: () => Promise<string | null>;
+  readonly relayUrl?: string | undefined;
+  readonly repairRegistration?: () => void;
 };
 
 export class RelayRegistrationStorageError extends Schema.TaggedError<
@@ -41,30 +62,39 @@ const loadState = Effect.tryPromise({
   Effect.flatMap(
     Effect.fnUntraced(function* (json) {
       if (json === null) return null;
-      return yield* Schema.decodeEffect(stateJson)(json).pipe(
-        Effect.mapError(() => new RelayRegistrationStorageError()),
-      );
+      const decoded = yield* Effect.result(Schema.decodeEffect(stateJson)(json));
+      if (decoded._tag === "Success") return decoded.success;
+      reportStorageError(new RelayRegistrationStorageError());
+      return emptyState;
     }),
   ),
 );
 
 const localCommit = Semaphore.makeUnsafe(1);
+const cleanupSlots = Semaphore.makeUnsafe(2);
 let state: State | null = null;
-let currentAccount: RelayRegistrationAccount | null = null;
+let dirty = false;
+let currentAccount: RelayRegistrationAccount | null | undefined;
+let activeTarget: Owner | null = null;
 let accountGeneration = 0;
 const outgoingReaders = new Map<string, RelayRegistrationAccount["readClerkToken"]>();
 const registering = new Map<string, number>();
-const deleting = new Map<string, Set<Promise<void>>>();
+const deleting = new Map<string, { readonly done: Promise<void>; repeat: boolean }>();
 const listeners = new Set<() => void>();
 
 export const hasPendingRelayRegistrationCleanup = () =>
-  state?.pendingCleanup.some(({ attempted }) => attempted) ?? false;
+  state?.pendingCleanup.some(({ attempted, dismissed }) => attempted && !dismissed) ?? false;
 
 export function subscribeToRelayRegistrationCleanup(listener: () => void) {
   listeners.add(listener);
+  void Effect.runPromise(hydrate.pipe(Effect.ignore));
   return () => {
     listeners.delete(listener);
   };
+}
+
+function reportStorageError(error: RelayRegistrationStorageError) {
+  if (__DEV__) console.warn("[agent-awareness]", error.name);
 }
 
 function publish(next: State) {
@@ -75,6 +105,14 @@ function publish(next: State) {
   }
 }
 
+const hydrate = Effect.gen(function* () {
+  if (state) return;
+  const stored = yield* loadState.pipe(
+    Effect.tapError((error) => Effect.sync(() => reportStorageError(error))),
+  );
+  if (stored && !state) publish(stored);
+});
+
 const persist = Effect.fn("RelayRegistrationCleanup.persist")(function* (next: State) {
   const encoded = yield* Schema.encodeEffect(stateJson)(next).pipe(
     Effect.mapError(() => new RelayRegistrationStorageError()),
@@ -84,17 +122,11 @@ const persist = Effect.fn("RelayRegistrationCleanup.persist")(function* (next: S
       (await import("expo-sqlite/kv-store")).default.setItemAsync(storageKey, encoded),
     catch: () => new RelayRegistrationStorageError(),
   });
-  publish(next);
 });
 
 const initialize = Effect.fn("RelayRegistrationCleanup.initialize")(function* () {
+  yield* hydrate;
   if (state) return;
-  const stored = yield* loadState;
-  if (state) return;
-  if (stored) {
-    publish(stored);
-    return;
-  }
 
   // Upgrade the old keychain record before using the new store. These reads
   // run outside the commit semaphore, so they cannot block a known owner.
@@ -102,93 +134,198 @@ const initialize = Effect.fn("RelayRegistrationCleanup.initialize")(function* ()
   const legacy = yield* storage.loadAgentAwarenessRegistrationRecord;
   const relayUrl = legacy && normalizeSecureRelayUrl(legacy.signature.split("|")[0] ?? "");
   const deviceId = legacy?.identity && relayUrl ? yield* storage.loadAgentAwarenessDeviceId : null;
-  yield* localCommit.withPermit(
-    Effect.suspend(() =>
-      state
-        ? Effect.void
-        : persist({
-            owner:
-              legacy?.identity && deviceId && relayUrl
-                ? { accountId: legacy.identity, relayUrl, deviceId }
-                : null,
-            pendingCleanup: [],
-          }),
-    ).pipe(Effect.uninterruptible),
+  yield* commit((current) =>
+    current === emptyState && legacy?.identity && deviceId && relayUrl
+      ? { ...current, owner: { accountId: legacy.identity, relayUrl, deviceId } }
+      : current,
   );
-  if (legacy) {
+  if (legacy && !dirty) {
     yield* Effect.forkDetach(storage.clearAgentAwarenessRegistrationRecord.pipe(Effect.ignore));
   }
 });
 
 const commit = (change: (current: State) => State) =>
   localCommit.withPermit(
-    Effect.suspend(() => {
-      const current = state;
-      if (!current) return Effect.die("Relay registration state was not loaded.");
+    Effect.gen(function* () {
+      const current = state ?? emptyState;
       const next = change(current);
-      return next === current ? Effect.void : persist(next).pipe(Effect.uninterruptible);
-    }),
+      if (next !== state) {
+        dirty = true;
+        publish(next);
+      }
+      if (!dirty) return;
+      const saved = yield* Effect.result(persist(next));
+      if (saved._tag === "Success") dirty = false;
+      else reportStorageError(saved.failure);
+    }).pipe(Effect.uninterruptible),
   );
 
-const cleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (entry: PendingCleanup) {
-  const { owner } = entry;
-  const { accountId } = owner;
-  const isPending = () =>
-    currentAccount?.accountId !== accountId &&
-    state?.pendingCleanup.some((candidate) => candidate.owner === owner);
-  if (!isPending()) return;
+function ownerKey(owner: Owner): string {
+  return JSON.stringify([owner.accountId, owner.deviceId, owner.relayUrl]);
+}
 
-  const done = Promise.withResolvers<void>();
-  const requests = deleting.get(accountId) ?? new Set<Promise<void>>();
-  requests.add(done.promise);
-  deleting.set(accountId, requests);
-  yield* Effect.gen(function* () {
-    const read = outgoingReaders.get(accountId);
-    const clerkToken = read
-      ? yield* Effect.tryPromise({ try: read, catch: () => null }).pipe(
-          Effect.timeoutOption("5 seconds"),
-          Effect.map(Option.getOrNull),
-          Effect.orElseSucceed(() => null),
-        )
-      : null;
-    const client = yield* ManagedRelay.ManagedRelayClient;
-    let noRegistrationInFlight = false;
-    const confirmed = yield* client
-      .unregisterDevice({
-        accountId,
-        clerkToken,
-        deviceId: owner.deviceId,
-        relayUrl: owner.relayUrl,
-        canDispatch: () => {
-          noRegistrationInFlight = !registering.has(accountId);
-          return Boolean(isPending());
-        },
-      })
-      .pipe(
-        Effect.timeout("10 seconds"),
-        Effect.orElseSucceed(() => false),
+function canClean(owner: Owner): boolean {
+  return (
+    currentAccount !== undefined &&
+    (currentAccount?.accountId !== owner.accountId ||
+      (activeTarget
+        ? !ownsRegistration(activeTarget, owner)
+        : Boolean(currentAccount.relayUrl && currentAccount.relayUrl !== owner.relayUrl))) &&
+    (state?.pendingCleanup.some((entry) => ownsRegistration(entry.owner, owner)) ?? false)
+  );
+}
+
+function findUncertain(current: State | null, owner: Owner) {
+  return current?.uncertainWrites?.find((entry) => ownsRegistration(entry.owner, owner));
+}
+
+function markUncertain(
+  current: State,
+  owner: Owner,
+  field: "registerAt" | "deleteAt",
+  at: number,
+): State {
+  const mark = findUncertain(current, owner);
+  const entries = current.uncertainWrites ?? [];
+  return {
+    ...current,
+    uncertainWrites: [
+      ...entries.filter((entry) => entry !== mark),
+      { ...mark, owner, [field]: Math.max(at, mark?.[field] ?? at) },
+    ],
+  };
+}
+
+function hasPassedGrace(start: number | undefined, at: number) {
+  return start === undefined || at >= start + UNCERTAIN_RELAY_WRITE_GRACE_MS;
+}
+
+const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (owner: Owner) {
+  if (!canClean(owner)) return;
+  const { accountId } = owner;
+  const key = ownerKey(owner);
+  yield* Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      let dispatchedAt: number | undefined;
+      let safeToClear = false;
+      const result = yield* Effect.exit(
+        restore(
+          Effect.gen(function* () {
+            const read =
+              currentAccount?.accountId === accountId && currentAccount.relayUrl === owner.relayUrl
+                ? currentAccount.readClerkToken
+                : outgoingReaders.get(accountId);
+            const clerkToken = read
+              ? yield* Effect.tryPromise({ try: read, catch: () => null }).pipe(
+                  Effect.timeoutOption("5 seconds"),
+                  Effect.map(Option.getOrNull),
+                  Effect.orElseSucceed(() => null),
+                )
+              : null;
+            const client = yield* ManagedRelay.ManagedRelayClient;
+            return yield* client
+              .unregisterDevice({
+                accountId,
+                clerkToken,
+                deviceId: owner.deviceId,
+                relayUrl: owner.relayUrl,
+                canDispatch: () => canClean(owner),
+                onDispatch: (at) => {
+                  dispatchedAt = at;
+                  safeToClear =
+                    !registering.has(key) &&
+                    hasPassedGrace(findUncertain(state, owner)?.registerAt, at);
+                },
+              })
+              .pipe(Effect.timeout("10 seconds"));
+          }),
+        ),
       );
-    const clear = confirmed && noRegistrationInFlight;
-    yield* commit((current) => {
-      if (!isPending()) return current;
-      const pendingCleanup = clear
-        ? current.pendingCleanup.filter((candidate) => candidate.owner !== owner)
-        : current.pendingCleanup.map((candidate) =>
-            candidate.owner === owner ? { owner, attempted: true } : candidate,
-          );
-      return { ...current, pendingCleanup };
-    });
-    if (clear && !isPending()) outgoingReaders.delete(accountId);
+      const confirmed = Exit.isSuccess(result) && result.value;
+      const clear = confirmed && safeToClear;
+      yield* commit((current) => {
+        const next =
+          !confirmed && dispatchedAt !== undefined
+            ? markUncertain(current, owner, "deleteAt", dispatchedAt)
+            : current;
+        const entry = next.pendingCleanup.find((candidate) =>
+          ownsRegistration(candidate.owner, owner),
+        );
+        if (!entry) return next;
+        if (clear)
+          return {
+            ...next,
+            pendingCleanup: next.pendingCleanup.filter((candidate) => candidate !== entry),
+            ...(next.uncertainWrites && {
+              uncertainWrites: next.uncertainWrites.flatMap((write) =>
+                !ownsRegistration(write.owner, owner)
+                  ? [write]
+                  : write.deleteAt === undefined
+                    ? []
+                    : [{ owner, deleteAt: write.deleteAt }],
+              ),
+            }),
+          };
+        if (entry.attempted) return next;
+        return {
+          ...next,
+          pendingCleanup: next.pendingCleanup.map((candidate) =>
+            candidate === entry ? { ...entry, attempted: true } : candidate,
+          ),
+        };
+      });
+      if (clear && !state?.pendingCleanup.some((entry) => entry.owner.accountId === accountId))
+        outgoingReaders.delete(accountId);
+    }),
+  );
+});
+
+const requestCleanup = Effect.fn("RelayRegistrationCleanup.queue")(function* (
+  owner: Owner,
+  repeatAfterRunning = false,
+) {
+  if (!canClean(owner)) return;
+  const key = ownerKey(owner);
+  const existing = deleting.get(key);
+  if (existing) {
+    existing.repeat ||= repeatAfterRunning;
+    return;
+  }
+  const done = Promise.withResolvers<void>();
+  const attempt = { done: done.promise, repeat: false };
+  deleting.set(key, attempt);
+  yield* Effect.gen(function* () {
+    do {
+      attempt.repeat = false;
+      yield* cleanupSlots.withPermit(attemptCleanup(owner));
+    } while (attempt.repeat);
   }).pipe(
     Effect.ensuring(
       Effect.sync(() => {
-        requests.delete(done.promise);
-        if (requests.size === 0) deleting.delete(accountId);
+        deleting.delete(key);
         done.resolve();
       }),
     ),
   );
 });
+
+export const dismissRelayRegistrationCleanupNotice = commit((current) => ({
+  ...current,
+  pendingCleanup: current.pendingCleanup.map((entry) =>
+    entry.attempted ? { ...entry, dismissed: true } : entry,
+  ),
+}));
+
+function retire(current: State, owner: Owner) {
+  if (current.pendingCleanup.some((entry) => ownsRegistration(entry.owner, owner))) {
+    return current.pendingCleanup;
+  }
+  const { accountId, deviceId, relayUrl } = owner;
+  return [
+    ...current.pendingCleanup,
+    { owner: { accountId, deviceId, relayUrl }, attempted: false },
+  ];
+}
 
 const prepareAccount = Effect.fn("RelayRegistrationCleanup.accountChanged")(function* (
   accountId: string | undefined,
@@ -198,15 +335,44 @@ const prepareAccount = Effect.fn("RelayRegistrationCleanup.accountChanged")(func
   yield* commit((current) => {
     if (accountGeneration !== generation) return current;
     const owner = current.owner;
-    const pendingCleanup = current.pendingCleanup.filter(
-      (entry) => entry.owner.accountId !== accountId,
-    );
-    if (owner && owner.accountId !== accountId) {
-      return { owner: null, pendingCleanup: [...pendingCleanup, { owner, attempted: false }] };
+    if (
+      owner &&
+      (owner.accountId !== accountId ||
+        (currentAccount?.relayUrl && owner.relayUrl !== currentAccount.relayUrl))
+    ) {
+      return { ...current, owner: null, pendingCleanup: retire(current, owner) };
     }
-    return pendingCleanup.length < current.pendingCleanup.length
-      ? { owner, pendingCleanup }
-      : current;
+    return current;
+  });
+});
+
+const clearReturningTarget = Effect.fn("RelayRegistrationCleanup.clearReturningTarget")(function* (
+  accountId: string | undefined,
+  generation: number,
+) {
+  if (!state?.pendingCleanup.some(({ owner }) => owner.accountId === accountId)) return;
+  const storage = yield* MobileStorage;
+  const deviceId = yield* storage.loadAgentAwarenessDeviceId.pipe(
+    Effect.orElseSucceed(() => null),
+    Effect.timeoutOption("5 seconds"),
+    Effect.map(Option.getOrNull),
+  );
+  if (accountGeneration !== generation || !deviceId || !accountId) return;
+  activeTarget ??=
+    state.pendingCleanup.find(
+      ({ owner }) =>
+        owner.accountId === accountId &&
+        owner.deviceId === deviceId &&
+        (!currentAccount?.relayUrl || owner.relayUrl === currentAccount.relayUrl),
+    )?.owner ?? null;
+  yield* commit((current) => {
+    if (accountGeneration !== generation) return current;
+    const pendingCleanup = current.pendingCleanup.filter(
+      (entry) => !activeTarget || !ownsRegistration(entry.owner, activeTarget),
+    );
+    return pendingCleanup.length === current.pendingCleanup.length
+      ? current
+      : { ...current, pendingCleanup };
   });
 });
 
@@ -216,19 +382,46 @@ const reconcileAccount = Effect.fn("RelayRegistrationCleanup.reconcile")(functio
 ) {
   yield* prepareAccount(accountId, generation);
   if (accountGeneration !== generation) return;
-  yield* Effect.forEach(state?.pendingCleanup ?? [], cleanup, { concurrency: "unbounded" });
+  yield* Effect.all(
+    [
+      clearReturningTarget(accountId, generation),
+      Effect.forEach(state?.pendingCleanup ?? [], ({ owner }) => requestCleanup(owner), {
+        concurrency: "unbounded",
+      }),
+    ],
+    { concurrency: "unbounded", discard: true },
+  );
 });
 
-export function observeRelayRegistrationAccount(next: RelayRegistrationAccount | null) {
+function rememberAccount(next: RelayRegistrationAccount | null) {
   const outgoing = currentAccount;
   currentAccount = next;
   if (outgoing && outgoing.accountId !== next?.accountId) {
     outgoingReaders.set(outgoing.accountId, outgoing.readClerkToken);
   }
   if (next) outgoingReaders.delete(next.accountId);
+  for (const accountId of outgoingReaders.keys()) {
+    if (
+      state &&
+      state.owner?.accountId !== accountId &&
+      !state.pendingCleanup.some(({ owner }) => owner.accountId === accountId)
+    ) {
+      outgoingReaders.delete(accountId);
+    }
+  }
+  activeTarget = null;
 
-  return reconcileAccount(next?.accountId, ++accountGeneration);
+  return ++accountGeneration;
 }
+
+export const observeRelayRegistrationAccount = (next: RelayRegistrationAccount | null) =>
+  reconcileAccount(next?.accountId, rememberAccount(next));
+
+export const retryRelayRegistrationCleanup = Effect.suspend(() =>
+  currentAccount === undefined
+    ? hydrate
+    : reconcileAccount(currentAccount?.accountId, accountGeneration),
+);
 
 export const hashRelayRegistrationSignature = (signature: string) =>
   Effect.tryPromise({
@@ -247,7 +440,9 @@ function ownsRegistration(current: Owner | null | undefined, owner: Owner) {
 export const registerForRelayAccount = Effect.fn("RelayRegistrationCleanup.register")(function* <E>(
   owner: Owner,
   isCurrent: () => boolean,
-  request: Effect.Effect<{ readonly ok: boolean } | undefined, E>,
+  request: (
+    onDispatch: (at: number) => void,
+  ) => Effect.Effect<{ readonly ok: boolean } | undefined, E>,
   signature?: { readonly hash: string; readonly force: boolean },
 ) {
   if (currentAccount?.accountId === owner.accountId) {
@@ -255,43 +450,93 @@ export const registerForRelayAccount = Effect.fn("RelayRegistrationCleanup.regis
   } else {
     yield* initialize();
   }
-  // An already-sent DELETE for this same account must land before its next register.
-  const outstandingDeletes = deleting.get(owner.accountId);
-  if (outstandingDeletes) yield* Effect.promise(() => Promise.all(outstandingDeletes));
+  if (!isCurrent()) return false;
+  const key = ownerKey(owner);
+  if (currentAccount?.accountId === owner.accountId) activeTarget = owner;
+  const outstandingDelete = deleting.get(key);
+  if (outstandingDelete) yield* Effect.promise(() => outstandingDelete.done);
+  const uncertainDelete = findUncertain(state, owner)?.deleteAt;
+  if (uncertainDelete !== undefined) {
+    const now = yield* Clock.currentTimeMillis;
+    const remaining = uncertainDelete + UNCERTAIN_RELAY_WRITE_GRACE_MS - now;
+    if (remaining > 0) yield* Effect.sleep(remaining);
+  }
   let ready = false;
   let unchanged = false;
+  let retired: Owner | null = null;
   yield* commit((current) => {
-    if (!isCurrent() || (current.owner && !ownsRegistration(current.owner, owner))) {
-      return current;
-    }
+    if (!isCurrent()) return current;
     ready = true;
+    const sameOwner = ownsRegistration(current.owner, owner);
     unchanged = Boolean(
-      !signature?.force && signature && current.owner?.signatureHash === signature.hash,
+      sameOwner &&
+      uncertainDelete === undefined &&
+      !signature?.force &&
+      signature &&
+      current.owner?.signatureHash === signature.hash,
     );
-    return current.owner ? current : { ...current, owner };
+    if (sameOwner) return current;
+    retired = current.owner;
+    const entries = retired ? retire(current, retired) : current.pendingCleanup;
+    return {
+      ...current,
+      owner,
+      pendingCleanup: entries.filter((entry) => !ownsRegistration(entry.owner, owner)),
+    };
   });
+  if (retired) yield* Effect.forkDetach(requestCleanup(retired));
   if (!ready || !isCurrent()) return false;
+  if (dirty) return yield* new RelayRegistrationStorageError();
   if (unchanged) return "unchanged" as const;
 
   return yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
-      const { accountId } = owner;
-      registering.set(accountId, (registering.get(accountId) ?? 0) + 1);
-      const result = yield* Effect.exit(restore(request));
-      const count = registering.get(accountId) ?? 1;
-      if (count === 1) registering.delete(accountId);
-      else registering.set(accountId, count - 1);
-
-      const pending = state?.pendingCleanup.find((entry) => ownsRegistration(entry.owner, owner));
-      if (pending) yield* restore(cleanup(pending));
+      let dispatchedAt: number | undefined;
+      const result = yield* Effect.exit(
+        restore(
+          request((at) => {
+            if (dispatchedAt === undefined) registering.set(key, (registering.get(key) ?? 0) + 1);
+            dispatchedAt = at;
+          }),
+        ),
+      );
+      const uncertainAt = Exit.isFailure(result) ? dispatchedAt : undefined;
+      if (uncertainAt !== undefined)
+        yield* commit((current) => markUncertain(current, owner, "registerAt", uncertainAt));
+      if (dispatchedAt !== undefined) {
+        const count = registering.get(key) ?? 1;
+        if (count === 1) registering.delete(key);
+        else registering.set(key, count - 1);
+      }
+      if (signature && dispatchedAt !== undefined)
+        yield* repairIncomingRegistration(owner, uncertainAt);
+      if (canClean(owner)) {
+        const cleanup = requestCleanup(owner, true);
+        if (Exit.isFailure(result)) yield* Effect.forkDetach(Effect.interruptible(cleanup));
+        else yield* restore(cleanup);
+      }
       const response = yield* result;
       if (!response?.ok || !isCurrent()) return false;
       if (signature) {
         yield* commit((current) =>
           isCurrent() &&
           ownsRegistration(current.owner, owner) &&
-          current.owner?.signatureHash !== signature.hash
-            ? { ...current, owner: { ...owner, signatureHash: signature.hash } }
+          (current.owner?.signatureHash !== signature.hash || uncertainDelete !== undefined)
+            ? {
+                ...current,
+                owner: { ...owner, signatureHash: signature.hash },
+                ...(current.uncertainWrites && {
+                  uncertainWrites: current.uncertainWrites.flatMap((entry) =>
+                    !ownsRegistration(entry.owner, owner) ||
+                    entry.deleteAt === undefined ||
+                    entry.deleteAt !== uncertainDelete
+                      ? [entry]
+                      : entry.registerAt === undefined
+                        ? []
+                        : [{ owner, registerAt: entry.registerAt }],
+                  ),
+                }),
+              }
             : current,
         );
       }
@@ -300,9 +545,31 @@ export const registerForRelayAccount = Effect.fn("RelayRegistrationCleanup.regis
   );
 });
 
+const repairIncomingRegistration = Effect.fnUntraced(function* (
+  owner: Owner,
+  uncertainAt: number | undefined,
+) {
+  const incoming = currentAccount;
+  if (!incoming?.repairRegistration || incoming.accountId === owner.accountId) return;
+  const repair = Effect.sync(() => {
+    if (currentAccount === incoming) incoming.repairRegistration?.();
+  });
+  if (uncertainAt === undefined) {
+    yield* repair;
+    return;
+  }
+  const now = yield* Clock.currentTimeMillis;
+  const remaining = Math.max(0, uncertainAt + UNCERTAIN_RELAY_WRITE_GRACE_MS - now);
+  yield* Effect.forkDetach(
+    Effect.sleep(remaining).pipe(Effect.andThen(repair), Effect.interruptible),
+  );
+});
+
 export function resetRelayRegistrationCleanupForTest() {
   state = null;
-  currentAccount = null;
+  dirty = false;
+  currentAccount = undefined;
+  activeTarget = null;
   accountGeneration++;
   outgoingReaders.clear();
   registering.clear();

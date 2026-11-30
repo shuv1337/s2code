@@ -6,6 +6,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { decodeRelayJwt } from "@t3tools/shared/relayJwt";
+import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Effect from "effect/Effect";
 
 import { runtime } from "../../lib/runtime";
@@ -16,15 +17,17 @@ import {
 } from "../../state/use-composer-drafts";
 import {
   releaseAgentAwarenessRelayTokenProvider,
+  requestAgentAwarenessRegistrationRepair,
   setAgentAwarenessRelayTokenProvider,
 } from "../agent-awareness/remoteRegistration";
 import {
   observeRelayRegistrationAccount,
+  retryRelayRegistrationCleanup,
   type RelayRegistrationAccount,
 } from "../agent-awareness/relayRegistrationCleanup";
 import { removeCloudEnvironments } from "./cloud-drafts";
 import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
-import { resolveRelayClerkTokenOptions } from "./publicConfig";
+import { resolveCloudPublicConfig, resolveRelayClerkTokenOptions } from "./publicConfig";
 
 type ClerkInstance = ReturnType<typeof getClerkInstance>;
 let observedAccount: ReturnType<typeof pinClerkAccount> | null = null;
@@ -58,7 +61,9 @@ function pinClerkAccount(source: ClerkInstance, accountId: string) {
   };
   const account = {
     accountId,
+    relayUrl: normalizeSecureRelayUrl(resolveCloudPublicConfig().relay.url ?? "") ?? undefined,
     readClerkToken: () => read(outgoingSession),
+    repairRegistration: () => requestAgentAwarenessRegistrationRepair(accountId),
     readActiveToken: () => {
       const current = source.session;
       if (current?.user?.id === accountId) outgoingSession = current;
@@ -70,7 +75,14 @@ function pinClerkAccount(source: ClerkInstance, accountId: string) {
 
 export function observeMobileCloudAccount(account: typeof observedAccount) {
   observedAccount = account;
-  const reconciliation = observeRelayRegistrationAccount(account);
+  runRelayRegistrationReconciliation(observeRelayRegistrationAccount(account));
+}
+
+export function retryMobileRelayRegistrationCleanup() {
+  runRelayRegistrationReconciliation(retryRelayRegistrationCleanup);
+}
+
+function runRelayRegistrationReconciliation(reconciliation: typeof retryRelayRegistrationCleanup) {
   void settleAsyncResult(() => runtime.runPromiseExit(reconciliation)).then((result) => {
     if (result._tag === "Failure" && __DEV__) {
       console.warn("[agent-awareness] could not reconcile relay device registration");

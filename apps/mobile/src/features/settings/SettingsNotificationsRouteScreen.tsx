@@ -48,6 +48,7 @@ import {
 } from "../agent-awareness/liveActivityPreferences";
 import { requestAgentNotificationPermission } from "../agent-awareness/notificationPermissions";
 import {
+  dismissRelayRegistrationCleanupNotice,
   hasPendingRelayRegistrationCleanup,
   subscribeToRelayRegistrationCleanup,
 } from "../agent-awareness/relayRegistrationCleanup";
@@ -227,10 +228,20 @@ function RelayAlertCleanupNotice() {
     <SettingsSection title={gt("Alert removal pending")}>
       <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
         {gt(
-          "This device may still receive alerts from a previous account. To stop them now, turn off notifications for {product} in system Settings.",
+          "This device may still receive relay alerts. To stop them on this device, turn off notifications for {product} in system Settings.",
           { product: "S2Code" },
         )}
       </Text>
+      <Text textRole="footnote" className="px-4 pb-3 text-foreground-muted">
+        {gt(
+          "On the host, open Settings → Sharing & access. Turn off Publish agent activity to stop relay alerts from that host. Revoke this device’s session there to remove its access.",
+        )}
+      </Text>
+      <SettingsRow
+        icon="xmark"
+        label={gt("Dismiss notice")}
+        onPress={() => void Effect.runPromise(dismissRelayRegistrationCleanupNotice)}
+      />
     </SettingsSection>
   );
 }
