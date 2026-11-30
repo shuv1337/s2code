@@ -1,6 +1,6 @@
 import type { IosPushRegistration } from "@t3tools/contracts/iosPush";
 import * as Effect from "effect/Effect";
-import type { PreparedConnection } from "../connection/model.ts";
+import type { PreparedConnection, PreparedHttpAuthorization } from "../connection/model.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
@@ -16,6 +16,7 @@ export const registerIosPushDevice = (
   installationId: string,
   payload: IosPushRegistration,
   canDispatch: () => boolean = () => true,
+  prepareDispatch?: (authorization: PreparedHttpAuthorization | null) => Promise<boolean>,
 ) =>
   executeConnectedEnvironmentHttpRequest<"iosPush", number, unknown, never>({
     group: "iosPush",
@@ -24,24 +25,29 @@ export const registerIosPushDevice = (
     timeoutMs,
     requestInit,
     isUnauthorizedResponse: (status) => status === 401,
-    request: ({ client, headers }) =>
-      Effect.suspend(() =>
-        canDispatch()
-          ? client
-              .register({
-                params: { installationId },
-                headers,
-                payload,
-                responseMode: "response-only",
-              })
-              .pipe(Effect.map((response) => response.status))
-          : Effect.succeed(0),
+    request: ({ client, headers, authorization }) =>
+      (prepareDispatch
+        ? Effect.promise(() => prepareDispatch(authorization))
+        : Effect.succeed(true)
+      ).pipe(
+        Effect.flatMap((prepared) =>
+          prepared && canDispatch()
+            ? client
+                .register({
+                  params: { installationId },
+                  headers,
+                  payload,
+                  responseMode: "response-only",
+                })
+                .pipe(Effect.map((response) => response.status))
+            : Effect.succeed(0),
+        ),
       ),
   });
 
 const removalRequest = (
   installationId: string,
-  canDispatch: () => boolean,
+  canDispatch: (authorization: PreparedHttpAuthorization | null) => boolean,
 ): Parameters<
   typeof executeConnectedEnvironmentHttpRequest<"iosPush", number, unknown, never>
 >[0] => ({
@@ -51,9 +57,9 @@ const removalRequest = (
   timeoutMs,
   requestInit,
   isUnauthorizedResponse: (status) => status === 401,
-  request: ({ client, headers }) =>
+  request: ({ client, headers, authorization }) =>
     Effect.suspend(() =>
-      canDispatch()
+      canDispatch(authorization)
         ? client
             .remove({ params: { installationId }, headers, responseMode: "response-only" })
             .pipe(Effect.map((response) => response.status))
@@ -64,12 +70,16 @@ const removalRequest = (
 /** @public */
 export const removeIosPushDevice = (
   installationId: string,
-  canDispatch: () => boolean = () => true,
+  canDispatch: (authorization: PreparedHttpAuthorization | null) => boolean = () => true,
 ) => executeConnectedEnvironmentHttpRequest(removalRequest(installationId, canDispatch));
 
 /** Removes a registration with the outgoing host authorization without minting a new token. */
 export const removePreparedIosPushDevice = Effect.fn("iosPush.removePreparedIosPushDevice")(
-  function* (installationId: string, prepared: PreparedConnection, canDispatch: () => boolean) {
+  function* (
+    installationId: string,
+    prepared: PreparedConnection,
+    canDispatch: (authorization: PreparedHttpAuthorization | null) => boolean,
+  ) {
     return yield* executeAuthenticatedEnvironmentHttpRequest({
       ...removalRequest(installationId, canDispatch),
       prepared,

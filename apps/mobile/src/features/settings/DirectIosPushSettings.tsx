@@ -5,19 +5,20 @@ import { Linking } from "react-native";
 import { EnvironmentId } from "@t3tools/contracts";
 
 import * as Dialog from "../../components/ui/Dialog";
-import type { Preferences } from "../../persistence/mobile-preferences";
+import type { IosPushPreference } from "../../persistence/ios-push-preferences";
 import { runtime } from "../../lib/runtime";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
-import { mobilePreferencesAtom } from "../../state/preferences";
 import {
   directIosPush,
   directIosPushBuildAvailableAtom,
   directIosPushStatusAtom,
-  pendingIosPushUnregisterMessage,
-  revokeIosPushSessionMessage,
+  iosPushPreferencesAtom,
 } from "../agent-awareness/directIosPushRuntime";
+import {
+  iosPushSettingsFooter,
+  revokeIosPushSessionMessage,
+} from "../agent-awareness/directIosPushSettingsCopy";
 import { supportsDirectIosPush } from "../agent-awareness/directIosPush";
-import { defaultIosPushPreference } from "../agent-awareness/directIosPushRegistration";
 import { reconcileIosAgentNotifications } from "../agent-awareness/notificationBadge";
 import { requestAgentNotificationPermission } from "../agent-awareness/notificationPermissions";
 import { SettingsRow } from "./components/SettingsRow";
@@ -35,24 +36,25 @@ export function DirectIosPushSettings() {
   const gt = useGT();
   const { environments, isReady } = useEnvironments();
   const build = useAtomValue(directIosPushBuildAvailableAtom);
-  const preferences = useAtomValue(mobilePreferencesAtom);
-  if (!isReady || !AsyncResult.isSuccess(build) || !AsyncResult.isSuccess(preferences)) return null;
-  const byEnvironment = preferences.value.iosPushByEnvironment ?? {};
+  const byEnvironment = useAtomValue(iosPushPreferencesAtom);
+  if (!isReady) return null;
+  const buildAvailable = AsyncResult.isSuccess(build) && build.value;
   const savedIds = new Set<string>(environments.map((environment) => environment.environmentId));
   const removals = Object.entries(byEnvironment).flatMap(([environmentId, preference]) =>
-    (preference.state === "revoke-needed" && (!savedIds.has(environmentId) || !build.value)) ||
-    (preference.state === "pending-unregister" && !savedIds.has(environmentId))
+    (preference.state === "revoke-needed" && (!savedIds.has(environmentId) || !buildAvailable)) ||
+    (!savedIds.has(environmentId) && Boolean(preference.owners?.length))
       ? [
           <RevokeIosPushSession
             key={environmentId}
             id={EnvironmentId.make(environmentId)}
             label={preference.label ?? environmentId}
-            discardedPending={preference.state === "pending-unregister"}
+            orphaned={!savedIds.has(environmentId)}
           />,
         ]
       : [],
   );
-  if (!build.value) {
+  if (!AsyncResult.isSuccess(build)) return <>{removals}</>;
+  if (!buildAvailable) {
     return (
       <>
         <SettingsSection
@@ -104,7 +106,7 @@ export function DirectIosPushSettings() {
 function RevokeIosPushSession(props: {
   readonly id: EnvironmentId;
   readonly label: string;
-  readonly discardedPending?: boolean;
+  readonly orphaned?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -114,16 +116,14 @@ function RevokeIosPushSession(props: {
       {
         text: gt("I revoked the session"),
         onPress: () => {
-          void (async () => {
-            if (props.discardedPending)
-              await directIosPush.disable(props.id, { discardCredentials: true });
-            await directIosPush.confirmRevoked(props.id);
-          })().catch(() =>
-            Dialog.alert(
-              gt("Notifications unavailable"),
-              gt("Could not save notification settings."),
-            ),
-          );
+          void directIosPush
+            .confirmRevoked(props.id, props.orphaned)
+            .catch(() =>
+              Dialog.alert(
+                gt("Notifications unavailable"),
+                gt("Could not save notification settings."),
+              ),
+            );
         },
       },
     ]);
@@ -137,7 +137,7 @@ function RevokeIosPushSession(props: {
 
 function EnvironmentIosPushSettings(props: {
   readonly environment: EnvironmentPresentation;
-  readonly preference: NonNullable<Preferences["iosPushByEnvironment"]>[string] | undefined;
+  readonly preference: IosPushPreference | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -146,10 +146,11 @@ function EnvironmentIosPushSettings(props: {
   const status = useAtomValue(directIosPushStatusAtom(id));
   const enabled = preference?.state === "enabled";
   const pending = preference?.state === "pending-unregister";
+  const rejected = enabled && (preference.registration === "rejected" || status === "rejected");
   const capability = supportsDirectIosPush(environment.serverConfig?.environment);
   const connected = environment.connection.phase === "connected";
   const subtitle = (() => {
-    if (enabled && (preference.registration === "rejected" || status === "rejected")) {
+    if (rejected) {
       return gt("The host rejected direct alerts. Check its APNs setup and try again.");
     }
     if (!capability && environment.serverConfig) {
@@ -180,8 +181,9 @@ function EnvironmentIosPushSettings(props: {
         await directIosPush.disable(id, { label: environment.label });
         return;
       }
-      const permission = await runtime.runPromise(requestAgentNotificationPermission);
-      if (permission.type !== "granted") {
+      await directIosPush.enable(id, async () => {
+        const permission = await runtime.runPromise(requestAgentNotificationPermission);
+        if (permission.type === "granted") return true;
         Dialog.alert(
           gt("Notification permission needed"),
           gt("Notifications were denied for this app. Open Settings to enable them."),
@@ -190,15 +192,17 @@ function EnvironmentIosPushSettings(props: {
             { text: gt("Open Settings"), onPress: openNotificationSettings },
           ],
         );
-        return;
-      }
-      await directIosPush.update(id, () => defaultIosPushPreference);
+        return false;
+      });
     });
 
   return (
     <SettingsSection
       title={environment.label}
-      footer={pending ? m(pendingIosPushUnregisterMessage) : undefined}
+      footer={iosPushSettingsFooter(
+        m,
+        pending ? "pending-unregister" : rejected ? "rejected" : null,
+      )}
     >
       <SettingsSwitchRow
         icon="bell.badge"
@@ -210,7 +214,7 @@ function EnvironmentIosPushSettings(props: {
       />
       {enabled ? (
         <>
-          {connected && (preference.registration === "rejected" || status === "rejected") ? (
+          {connected && rejected ? (
             <SettingsRow
               icon="arrow.clockwise"
               label={gt("Try again")}

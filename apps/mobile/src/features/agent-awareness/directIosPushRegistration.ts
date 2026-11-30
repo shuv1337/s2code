@@ -1,7 +1,12 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { IosPushRegistration } from "@t3tools/contracts/iosPush";
 import * as Effect from "effect/Effect";
-import type { IosPushPreference } from "../../persistence/mobile-preferences";
+import type {
+  IosPushOwner,
+  IosPushPreference,
+  IosPushPreferenceChange,
+} from "../../persistence/ios-push-preferences";
+import { sameIosPushOwner } from "./directIosPushOwner";
 
 export const defaultIosPushPreference = {
   state: "enabled",
@@ -20,12 +25,18 @@ export type DirectIosPushStatus =
   | "pending-unregister"
   | "revoke-needed";
 
-type Change = (current: IosPushPreference | undefined) => IosPushPreference | undefined;
-type Remove = (canDispatch: () => boolean) => Promise<number>;
+type Change = IosPushPreferenceChange;
+type Remove = (
+  installationId: string,
+  canDispatch: () => boolean,
+  owners: readonly IosPushOwner[],
+) => Promise<number>;
 interface DisableOptions {
   readonly discardCredentials?: boolean;
   readonly remove?: Remove | null;
   readonly label?: string | undefined;
+  readonly known?: IosPushPreference;
+  readonly timeoutMs?: number;
 }
 
 interface Dependencies {
@@ -35,19 +46,36 @@ interface Dependencies {
   readonly readNativeRegistration: () => Promise<
     Pick<IosPushRegistration, "token" | "topic" | "apsEnvironment"> | "permission" | "unavailable"
   >;
+  readonly loadInstallationId: () => Promise<string | null>;
+  readonly loadOrCreateInstallationId: () => Promise<string>;
   readonly register: (
     id: EnvironmentId,
+    installationId: string,
     payload: IosPushRegistration,
     begin: () => boolean,
+    prepare: (owner: IosPushOwner) => Promise<boolean>,
+  ) => Promise<number | { readonly status: number; readonly owner: IosPushOwner }>;
+  readonly unregister: (
+    id: EnvironmentId,
+    installationId: string,
+    canDispatch: () => boolean,
+    owners: readonly IosPushOwner[],
   ) => Promise<number>;
-  readonly unregister: (id: EnvironmentId, canDispatch: () => boolean) => Promise<number>;
   readonly report: (id: EnvironmentId, status: DirectIosPushStatus) => void;
+  readonly recover: (id: EnvironmentId, notice: IosPushPreference | undefined) => void;
 }
+
+export const readNativeIosPushRegistration = (read: Dependencies["readNativeRegistration"]) =>
+  Effect.promise(() => read().catch(() => "unavailable" as const)).pipe(
+    Effect.timeoutOption("10 seconds"),
+    Effect.map((result) => result.valueOrUndefined ?? "unavailable"),
+  );
 
 export function createDirectIosPushRegistration(deps: Dependencies) {
   const generations = new Map<EnvironmentId, symbol>();
   const puts = new Map<EnvironmentId, Promise<void>>();
   const syncs = new Map<EnvironmentId, { generation: symbol | undefined; job: Promise<void> }>();
+  const recoveries = new Map<EnvironmentId, IosPushPreference>();
   const nextGeneration = (id: EnvironmentId) => {
     const generation = Symbol();
     generations.set(id, generation);
@@ -64,56 +92,90 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
   ) => {
     if (isCurrent(id, generation)) deps.report(id, status);
   };
+  const recover = (id: EnvironmentId, notice: IosPushPreference | undefined) => {
+    if (notice) recoveries.set(id, notice);
+    else recoveries.delete(id);
+    deps.recover(id, notice);
+  };
 
   const remove = Effect.fn("DirectIosPushRegistration.remove")(function* (
     id: EnvironmentId,
     generation: symbol | undefined,
     options: DisableOptions,
   ) {
-    const request =
-      options.remove === undefined
-        ? (canDispatch: () => boolean) =>
-            deps.connection(id) === "offline"
-              ? Promise.resolve(0)
-              : deps.unregister(id, canDispatch)
-        : options.remove;
     const canDispatch = () => isCurrent(id, generation);
-    const finish = async (next: "off" | "pending-unregister" | "revoke-needed") => {
-      const saved = await save(id, generation, (current) => {
-        if (
-          current?.state === "pending-unregister" ||
-          (current?.state === "revoke-needed" && next === "off")
-        ) {
-          return next === "off" ? undefined : { ...current, state: next };
-        }
-        return current;
-      });
-      if (saved === undefined && canDispatch()) {
-        nextGeneration(id);
-        deps.report(id, "off");
-      } else if (saved?.state !== "enabled") {
-        report(id, generation, saved?.state ?? "off");
-      }
-      return saved?.state === "revoke-needed" ? "revoke-needed" : next;
+    let prior = options.known;
+    const marker = (state: "pending-unregister" | "revoke-needed", preference = prior) => {
+      const label = options.label ?? preference?.label;
+      return {
+        state,
+        ...(label === undefined ? {} : { label }),
+        ...(preference?.owners === undefined ? {} : { owners: preference.owners }),
+      } satisfies IosPushPreference;
     };
-    const attempt = async () => {
-      if (!request || !isCurrent(id, generation)) return 0;
+    const showRecovery = () => {
+      if (canDispatch()) {
+        recover(id, marker("revoke-needed"));
+        deps.report(id, "revoke-needed");
+      }
+      return "revoke-needed" as const;
+    };
+    const attempt = async (owners: readonly IosPushOwner[]) => {
+      if (owners.length === 0) return "off";
+      const remove =
+        options.remove === undefined
+          ? deps.connection(id) === "offline"
+            ? null
+            : deps.unregister.bind(undefined, id)
+          : options.remove;
+      if (!remove || !canDispatch())
+        return options.discardCredentials ? "revoke-needed" : "pending-unregister";
+      const installationId = await deps.loadInstallationId().catch(() => null);
+      if (!installationId) return "revoke-needed";
+      const request = () => remove(installationId, canDispatch, owners).catch(() => 0);
       const put = puts.get(id);
-      let status = await request(canDispatch).catch(() => 0);
+      let status = canDispatch() ? await request() : 0;
       // A DELETE that raced a dispatched PUT cannot confirm removal until after that PUT settles.
       if (put) {
         await put;
-        if (!canDispatch()) return 0;
-        status = await request(canDispatch).catch(() => 0);
+        if (canDispatch()) status = await request();
       }
-      if (status === 204) await finish("off");
-      return status;
+      return status === 204 || status === 404
+        ? "off"
+        : status === 403 || options.discardCredentials
+          ? "revoke-needed"
+          : "pending-unregister";
     };
-    const result = yield* Effect.promise(attempt).pipe(Effect.timeoutOption("10 seconds"));
-    const status = result.valueOrUndefined;
-    if (status === 204) return "off";
-    return yield* Effect.promise(() =>
-      finish(status === 403 || options.discardCredentials ? "revoke-needed" : "pending-unregister"),
+    const work = async () => {
+      // Start the DELETE and the intent write independently. A failed commit must not prevent cleanup.
+      const intent = save(id, generation, (current) =>
+        !current || current.state !== "enabled" ? current : marker("pending-unregister", current),
+      ).catch(() => undefined);
+      try {
+        prior ??= await deps.load(id);
+        if (prior?.state === "revoke-needed") return "revoke-needed";
+        const next = await attempt(prior?.owners ?? []);
+        await intent;
+        await save(id, generation, (current) =>
+          next === "off" ? undefined : marker(next, current ?? prior),
+        );
+        if (canDispatch()) {
+          if (next === "off") nextGeneration(id);
+          recover(id, undefined);
+          deps.report(id, next);
+        }
+        return next;
+      } catch {
+        return showRecovery();
+      }
+    };
+    report(id, generation, "pending-unregister");
+    const result = yield* Effect.promise(work).pipe(
+      Effect.timeoutOption(options.timeoutMs ?? 10_000),
+    );
+    return (
+      result.valueOrUndefined ??
+      (options.discardCredentials ? showRecovery() : "pending-unregister")
     );
   });
 
@@ -121,10 +183,11 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     id: EnvironmentId,
     generation: symbol | undefined,
     preference: IosPushPreference | undefined,
+    ownerIsCurrent?: () => boolean,
   ): Promise<void> => {
-    if (!isCurrent(id, generation)) return;
+    if (!isCurrent(id, generation) || recoveries.has(id) || ownerIsCurrent?.() === false) return;
     if (preference?.state === "pending-unregister") {
-      await Effect.runPromise(remove(id, generation, {}));
+      await Effect.runPromise(remove(id, generation, { known: preference }));
       return;
     }
     if (preference?.state !== "enabled") return report(id, generation, preference?.state ?? "off");
@@ -137,27 +200,64 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     if (typeof native === "string") return report(id, generation, native);
     const payload = { ...native, triggers: preference.triggers, preview: preference.preview };
     await puts.get(id);
-    const canDispatch = () => isCurrent(id, generation) && deps.connection(id) === "ready";
+    const canDispatch = () =>
+      isCurrent(id, generation) && deps.connection(id) === "ready" && ownerIsCurrent?.() !== false;
     if (!canDispatch()) return;
+    const installationId = await deps.loadOrCreateInstallationId().catch(() => null);
+    if (!installationId || !canDispatch()) return;
     const put = Promise.withResolvers<void>();
-    const status = await deps
-      .register(id, payload, () => {
-        if (!canDispatch()) return false;
-        puts.set(id, put.promise);
-        return true;
-      })
+    const newOwners: IosPushOwner[] = [];
+    const reply = await deps
+      .register(
+        id,
+        installationId,
+        payload,
+        () => {
+          if (!canDispatch()) return false;
+          puts.set(id, put.promise);
+          return true;
+        },
+        async (owner) => {
+          if (!canDispatch()) return false;
+          const saved = await save(id, generation, (current) => {
+            if (
+              current?.state !== "enabled" ||
+              current.owners?.some((prior) => sameIosPushOwner(prior, owner))
+            )
+              return current;
+            newOwners.push(owner);
+            return { ...current, owners: [...(current.owners ?? []), owner] };
+          });
+          return canDispatch() && saved?.state === "enabled";
+        },
+      )
       .catch(() => 0);
     if (puts.get(id) === put.promise) puts.delete(id);
     put.resolve();
+    const status = typeof reply === "number" ? reply : reply.status;
     const registration =
       status === 204
         ? "registered"
         : [400, 403, 422, 503].includes(status)
           ? "rejected"
           : undefined;
-    if (registration && registration !== preference.registration) {
+    if (registration) {
       await save(id, generation, (current) =>
-        current?.state === "enabled" ? { ...current, registration } : current,
+        current?.state === "enabled"
+          ? {
+              ...current,
+              registration,
+              ...(status === 204 && typeof reply !== "number"
+                ? { owners: [reply.owner] }
+                : current.owners
+                  ? {
+                      owners: current.owners.filter(
+                        (owner) => !newOwners.some((added) => sameIosPushOwner(added, owner)),
+                      ),
+                    }
+                  : {}),
+            }
+          : current,
       );
     }
     report(id, generation, registration ?? "waiting");
@@ -167,9 +267,10 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     id: EnvironmentId,
     generation: symbol | undefined,
     preference: ReturnType<Dependencies["load"]>,
+    ownerIsCurrent?: () => boolean,
   ) => {
     const job = preference
-      .then((saved) => reconcile(id, generation, saved))
+      .then((saved) => reconcile(id, generation, saved, ownerIsCurrent))
       .finally(() => {
         if (syncs.get(id)?.job === job) syncs.delete(id);
       });
@@ -190,35 +291,52 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     id: EnvironmentId,
     options: DisableOptions = {},
   ) {
-    const generation = nextGeneration(id);
-    const saved = yield* Effect.promise(() =>
-      deps.save(id, (latest) => {
-        if (!latest || latest.state === "revoke-needed") return latest;
-        const label =
-          options.label ?? (latest.state === "pending-unregister" ? latest.label : undefined);
-        return { state: "pending-unregister", ...(label === undefined ? {} : { label }) };
-      }),
-    );
-    if (saved?.state !== "pending-unregister") return saved?.state ?? "off";
-    report(id, generation, saved.state);
-    return yield* remove(id, generation, options);
+    return yield* remove(id, nextGeneration(id), options);
   });
 
   return {
     sync,
     update: (id: EnvironmentId, change: Change) =>
       startSync(id, nextGeneration(id), deps.save(id, change)),
+    async enable(
+      id: EnvironmentId,
+      requestPermission: () => Promise<boolean>,
+      ownerIsCurrent: () => boolean,
+      label?: string,
+      intentAccountId?: string,
+    ) {
+      const generation = generations.get(id);
+      if (!(await requestPermission()) || !isCurrent(id, generation) || !ownerIsCurrent()) return;
+      const next = nextGeneration(id);
+      await startSync(
+        id,
+        next,
+        save(id, next, (current) =>
+          !current && ownerIsCurrent()
+            ? {
+                ...defaultIosPushPreference,
+                ...(label === undefined ? {} : { label }),
+                ...(intentAccountId === undefined ? {} : { intentAccountId }),
+              }
+            : current,
+        ),
+        ownerIsCurrent,
+      );
+    },
     disable,
     disableMany: (targets: Iterable<readonly [EnvironmentId, DisableOptions]>) =>
       Effect.forEach(targets, ([id, options]) => Effect.exit(disable(id, options)), {
         concurrency: "unbounded",
       }),
-    async confirmRevoked(id: EnvironmentId) {
+    async confirmRevoked(id: EnvironmentId, orphaned = false) {
       const generation = nextGeneration(id);
       const saved = await save(id, generation, (current) =>
-        current?.state === "revoke-needed" ? undefined : current,
+        current?.state === "revoke-needed" || recoveries.has(id) || orphaned ? undefined : current,
       );
-      if (!saved) report(id, generation, "off");
+      if (!saved && isCurrent(id, generation)) {
+        recover(id, undefined);
+        deps.report(id, "off");
+      }
     },
   };
 }

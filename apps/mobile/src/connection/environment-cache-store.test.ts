@@ -286,6 +286,8 @@ function makeDatabase() {
     inspectCaches: Effect.succeed([]),
     loadPreferencesJson: Effect.succeedNone,
     savePreferencesJson: () => Effect.void,
+    loadIosPushPreferencesJson: Effect.succeed(null),
+    saveIosPushPreferencesJson: () => Effect.void,
   });
   return { database, removed, schemaVersions, values };
 }

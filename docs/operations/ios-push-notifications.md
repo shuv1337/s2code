@@ -51,6 +51,7 @@ inbound public route is required.
 
 If the host advertises the capability but delivery fails, confirm that the key's team, topic, and
 APNs environment match the installed app. If the phone says the host rejected direct alerts, check
-the topic allowlist and the device's session permissions before retrying. A rejected first
+the topic allowlist and the device's session permissions before retrying. If the phone was paired
+again, revoke its older session in **Sharing & access → Authorized clients**, then retry. A rejected first
 registration leaves relay alerts available for linked hosts. Use the host's APNs status and reason for diagnosis
 without copying the private key or device token into logs.

@@ -18,7 +18,6 @@ import {
   PullRequestMergeMethod,
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
-import { IosPushTriggers } from "@t3tools/contracts/iosPush";
 import { ToolCallVisibility } from "@t3tools/contracts/settings";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
@@ -135,22 +134,6 @@ const ThreadProject = Schema.Struct({
 });
 const isThreadProject = Schema.is(ThreadProject);
 
-const IosPushPreference = Schema.Union([
-  Schema.Struct({
-    state: Schema.Literal("enabled"),
-    triggers: IosPushTriggers,
-    preview: Schema.Literals(["generic", "title"]),
-    registration: Schema.Literals(["new", "registered", "rejected"]),
-  }),
-  Schema.Struct({
-    state: Schema.Literals(["pending-unregister", "revoke-needed"]),
-    label: Schema.optionalKey(Schema.String),
-  }),
-]);
-export type IosPushPreference = typeof IosPushPreference.Type;
-const isIosPushPreference = Schema.is(IosPushPreference);
-const isEnvironmentId = Schema.is(EnvironmentId);
-
 export interface Preferences {
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
@@ -161,7 +144,6 @@ export interface Preferences {
   readonly pullRequestActivityVisibility?: PullRequestActivityVisibility;
   readonly pullRequestMergeMethod?: PullRequestMergeMethod;
   readonly liveActivitiesEnabled?: boolean;
-  readonly iosPushByEnvironment?: Readonly<Record<string, IosPushPreference>>;
   readonly themeId?: MobileThemeId;
   readonly lightThemeId?: MobileThemeId;
   readonly darkThemeId?: MobileThemeId;
@@ -263,7 +245,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     pullRequestActivityVisibility?: PullRequestActivityVisibility;
     pullRequestMergeMethod?: PullRequestMergeMethod;
     liveActivitiesEnabled?: boolean;
-    iosPushByEnvironment?: Preferences["iosPushByEnvironment"];
     themeId?: MobileThemeId;
     lightThemeId?: MobileThemeId;
     darkThemeId?: MobileThemeId;
@@ -335,17 +316,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
 
   if (typeof parsed.liveActivitiesEnabled === "boolean") {
     preferences.liveActivitiesEnabled = parsed.liveActivitiesEnabled;
-  }
-  if (
-    parsed.iosPushByEnvironment &&
-    typeof parsed.iosPushByEnvironment === "object" &&
-    !Array.isArray(parsed.iosPushByEnvironment)
-  ) {
-    preferences.iosPushByEnvironment = Object.fromEntries(
-      Object.entries(parsed.iosPushByEnvironment).filter(
-        ([id, preference]) => isEnvironmentId(id) && isIosPushPreference(preference),
-      ),
-    );
   }
   if (
     typeof parsed.themeId === "string" &&

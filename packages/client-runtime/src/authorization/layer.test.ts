@@ -103,6 +103,7 @@ const authInvalid = () =>
 const persistedToken = (
   input: {
     readonly environmentId?: EnvironmentId;
+    readonly accountId?: string;
     readonly accessToken?: string;
     readonly expiresAtEpochMs?: number;
     readonly dpopThumbprint?: string;
@@ -110,7 +111,7 @@ const persistedToken = (
 ) =>
   new TokenStore.RemoteDpopAccessToken({
     environmentId: input.environmentId ?? ENVIRONMENT_ID,
-    accountId: "account-1",
+    accountId: input.accountId ?? "account-1",
     label: DESCRIPTOR.label,
     endpoint: ENDPOINT,
     accessToken: input.accessToken ?? "cached-access-token",
@@ -308,6 +309,30 @@ const prepareDirectBearer = Effect.fn("TestRemoteAuthorization.prepareDirectBear
 });
 
 describe("RemoteEnvironmentAuthorization", () => {
+  it.effect.each([
+    { name: "a different account", cached: { accountId: "incoming" }, expected: "prepared" },
+    { name: "an older credential", cached: { expiresAtEpochMs: 1 }, expected: "prepared" },
+    { name: "an expired credential", cached: { expiresAtEpochMs: 150 }, expected: "prepared" },
+    { name: "a different proof key", cached: { dpopThumbprint: "other" }, expected: "prepared" },
+    { name: "the outgoing account and proof key", cached: {}, expected: "cached-access-token" },
+  ])("selects the pinned token correctly for $name", ({ cached, expected }) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(200);
+      const harness = yield* makeHarness({ initialToken: persistedToken(cached), responses: [] });
+      const authorization =
+        yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization.pipe(
+          Effect.provide(harness.layer),
+        );
+      const selected = yield* authorization.readCachedDpopHttp!(ENVIRONMENT_ID, {
+        _tag: "Dpop",
+        accessToken: "prepared",
+        expiresAtEpochMs: 100,
+        relayAccountId: "account-1",
+      });
+      expect(selected.accessToken).toBe(expected);
+      expect(harness.fetch.calls).toEqual([]);
+    }),
+  );
   it.effect("prepares a cold direct bearer connection with one descriptor request", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({

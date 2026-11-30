@@ -1,0 +1,83 @@
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
+import { IosPushTriggers } from "@t3tools/contracts/iosPush";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import { MobileDatabase, type MobileDatabaseError } from "./mobile-database";
+
+export const IosPushOwner = Schema.Struct({
+  accountId: Schema.NullOr(Schema.NonEmptyString),
+  sessionId: AuthSessionId,
+});
+export type IosPushOwner = typeof IosPushOwner.Type;
+
+const record = {
+  owners: Schema.optionalKey(Schema.Array(IosPushOwner)),
+  label: Schema.optionalKey(Schema.String),
+};
+const IosPushPreference = Schema.Union([
+  Schema.Struct({
+    ...record,
+    state: Schema.Literal("enabled"),
+    triggers: IosPushTriggers,
+    preview: Schema.Literals(["generic", "title"]),
+    registration: Schema.Literals(["new", "registered", "rejected"]),
+    intentAccountId: Schema.optionalKey(Schema.NonEmptyString),
+  }),
+  Schema.Struct({
+    ...record,
+    state: Schema.Literals(["pending-unregister", "revoke-needed"]),
+  }),
+]);
+export type IosPushPreference = typeof IosPushPreference.Type;
+export type IosPushPreferences = Readonly<Record<string, IosPushPreference>>;
+export type IosPushPreferenceChange = (
+  current: IosPushPreference | undefined,
+) => IosPushPreference | undefined;
+
+const payloadSchema = Schema.fromJsonString(Schema.Record(EnvironmentId, IosPushPreference));
+const decode = Schema.decodeUnknownEffect(payloadSchema);
+const encode = Schema.encodeEffect(payloadSchema);
+
+export class IosPushPreferencesStore extends Context.Service<
+  IosPushPreferencesStore,
+  {
+    readonly load: Effect.Effect<IosPushPreferences, MobileDatabaseError | Schema.SchemaError>;
+    readonly update: (
+      id: EnvironmentId,
+      change: IosPushPreferenceChange,
+    ) => Effect.Effect<IosPushPreferences, MobileDatabaseError | Schema.SchemaError>;
+  }
+>()("@t3tools/mobile/persistence/ios-push-preferences/IosPushPreferencesStore") {}
+
+export const layer = Layer.effect(
+  IosPushPreferencesStore,
+  Effect.gen(function* () {
+    const database = yield* MobileDatabase;
+    const commits = yield* Semaphore.make(1);
+    const load = database.loadIosPushPreferencesJson.pipe(
+      Effect.flatMap((payload) =>
+        payload === null ? Effect.succeed<IosPushPreferences>({}) : decode(payload),
+      ),
+    );
+    return IosPushPreferencesStore.of({
+      load,
+      update: Effect.fn("IosPushPreferencesStore.update")((id, change) =>
+        commits.withPermits(1)(
+          Effect.gen(function* () {
+            const current = yield* load;
+            const preference = change(current[id]);
+            if (preference === current[id]) return current;
+            const next = { ...current };
+            if (preference) next[id] = preference;
+            else delete next[id];
+            yield* encode(next).pipe(Effect.flatMap(database.saveIosPushPreferencesJson));
+            return next;
+          }),
+        ),
+      ),
+    });
+  }),
+);

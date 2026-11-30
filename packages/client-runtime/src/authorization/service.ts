@@ -793,7 +793,8 @@ export const make = Effect.gen(function* () {
         Option.isNone(cached) ||
         cached.value.environmentId !== environmentId ||
         cached.value.accountId !== prepared.relayAccountId ||
-        cached.value.expiresAtEpochMs < prepared.expiresAtEpochMs
+        cached.value.expiresAtEpochMs < prepared.expiresAtEpochMs ||
+        cached.value.expiresAtEpochMs <= (yield* Clock.currentTimeMillis)
       )
         return prepared;
       const thumbprint = yield* signer.thumbprint.pipe(Effect.option);

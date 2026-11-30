@@ -72,7 +72,7 @@ export interface CloudAccountHandlers<S extends CloudAccountSource> {
   /** Synchronously drops every credential so nothing reads the old account during cleanup. */
   readonly deactivate: () => void;
   /** Starts host teardown while the outgoing prepared sessions can still be captured. */
-  readonly beforeDeactivate?: () => Promise<void>;
+  readonly beforeDeactivate?: (accountId: string | null) => Promise<void>;
   readonly cleanUp: (input: {
     readonly source: S;
     readonly accountId: string | null;
@@ -84,6 +84,7 @@ export interface CloudAccountHandlers<S extends CloudAccountSource> {
     readonly source: S;
     readonly accountId: string;
     readonly isCurrent: () => boolean;
+    readonly isAccountTransition: boolean;
   }) => Promise<void>;
   readonly activate: (input: {
     readonly source: S;
@@ -150,8 +151,9 @@ export function createCloudAccountService<S extends CloudAccountSource>(
     }
   };
 
-  const deactivate = () => {
-    const teardown = handlers.beforeDeactivate && settlePromise(handlers.beforeDeactivate);
+  const deactivate = (accountId: string | null) => {
+    const beforeDeactivate = handlers.beforeDeactivate;
+    const teardown = beforeDeactivate && settlePromise(() => beforeDeactivate(accountId));
     handlers.deactivate();
     return teardown?.then((result) =>
       reportAtomCommandResult(result, { label: "cloud account host teardown" }),
@@ -162,7 +164,8 @@ export function createCloudAccountService<S extends CloudAccountSource>(
     const activation = generation;
     const isCurrent = () => activation === generation;
     state = { _tag: "Activating", accountId: step.accountId };
-    const teardown = step.switchFromAccountId === null ? undefined : deactivate();
+    const teardown =
+      step.switchFromAccountId === null ? undefined : deactivate(step.switchFromAccountId);
     enqueue("cloud account activation", async () => {
       try {
         if (step.switchFromAccountId !== null) {
@@ -170,7 +173,12 @@ export function createCloudAccountService<S extends CloudAccountSource>(
           await handlers.cleanUp({ source, accountId: step.switchFromAccountId, wasActive });
         }
         if (!isCurrent()) return;
-        await handlers.prepare?.({ source, accountId: step.accountId, isCurrent });
+        await handlers.prepare?.({
+          source,
+          accountId: step.accountId,
+          isCurrent,
+          isAccountTransition: step.isAccountTransition,
+        });
       } catch (error) {
         if (isCurrent()) state = { _tag: "Failed", accountId: step.accountId, step, wasActive };
         throw error;
@@ -201,7 +209,7 @@ export function createCloudAccountService<S extends CloudAccountSource>(
     if (step._tag === "SignOut") {
       state = { _tag: "SignedOut" };
       if (step.isAccountTransition) handlers.onSignOutTransition?.();
-      const teardown = deactivate();
+      const teardown = deactivate(step.previousAccountId);
       enqueue("cloud account cleanup", async () => {
         if (teardown) await teardown;
         await handlers.cleanUp({ source, accountId: step.previousAccountId, wasActive });

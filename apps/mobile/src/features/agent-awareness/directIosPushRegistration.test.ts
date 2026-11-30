@@ -1,15 +1,16 @@
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId } from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
-import type { IosPushPreference } from "../../persistence/mobile-preferences";
+import type { IosPushOwner, IosPushPreference } from "../../persistence/ios-push-preferences";
 import { supportsDirectIosPush } from "./directIosPush";
 import {
   createDirectIosPushRegistration,
   defaultIosPushPreference,
+  readNativeIosPushRegistration,
   type DirectIosPushStatus,
 } from "./directIosPushRegistration";
 
@@ -20,7 +21,7 @@ const native = {
   topic: "dev.s2code.mobile",
   apsEnvironment: "sandbox",
 } as const;
-const installationId = "phone";
+const owner = { accountId: "a", sessionId: AuthSessionId.make("session-a") };
 
 function setup(
   options: {
@@ -30,12 +31,19 @@ function setup(
     readonly applyPut?: () => Promise<void>;
     readonly afterPut?: () => void;
     readonly applyDelete?: (id: EnvironmentId) => Promise<void>;
+    readonly write?: (next: IosPushPreference | undefined) => Promise<void>;
+    readonly existingId?: () => string | null;
+    readonly deleteStatus?: number;
+    readonly putReply?: () => { readonly status: number; readonly owner: IosPushOwner };
   } = {},
 ) {
   const preference = new Map<EnvironmentId, IosPushPreference>();
   const rows = new Map<string, unknown>();
   const requests: string[] = [];
   const reports = new Map<EnvironmentId, DirectIosPushStatus>();
+  const recoveries = new Map<EnvironmentId, IosPushPreference>();
+  const putInstallations: string[] = [];
+  let storedInstallationId: string | null = null;
   const nativeStarted = Promise.withResolvers<void>();
   const signingStarted = Promise.withResolvers<void>();
   const putStarted = Promise.withResolvers<void>();
@@ -45,6 +53,7 @@ function setup(
     load: async (id) => preference.get(id),
     save: async (id, change) => {
       const next = change(preference.get(id));
+      await options.write?.(next);
       if (next) preference.set(id, next);
       else preference.delete(id);
       return next;
@@ -64,24 +73,33 @@ function setup(
       await options.nativeGate;
       return native;
     },
-    register: async (id, payload, begin) => {
+    loadInstallationId: async () =>
+      options.existingId ? options.existingId() : storedInstallationId,
+    loadOrCreateInstallationId: async () => (storedInstallationId ??= "phone"),
+    register: async (id, installationId, payload, begin, prepare) => {
       signingStarted.resolve();
       await options.signingGate;
-      if (!begin()) return 0;
+      const reply = options.putReply?.() ?? { status: 204, owner };
+      if (!(await prepare(reply.owner)) || !begin()) return 0;
+      putInstallations.push(installationId);
       requests.push(`PUT ${id}/${installationId}`);
       putStarted.resolve();
       await options.applyPut?.();
-      rows.set(`${id}/${installationId}`, payload);
+      if (reply.status === 204) rows.set(`${id}/${installationId}`, payload);
       options.afterPut?.();
-      return 204;
+      return reply;
     },
-    unregister: async (id, canDispatch) => {
+    unregister: async (id, installationId, canDispatch) => {
       if (!canDispatch()) return 0;
       requests.push(`DELETE ${id}/${installationId}`);
       firstDelete.get(id)?.resolve();
       await options.applyDelete?.(id);
       rows.delete(`${id}/${installationId}`);
-      return 204;
+      return options.deleteStatus ?? 204;
+    },
+    recover: (id, notice) => {
+      if (notice) recoveries.set(id, notice);
+      else recoveries.delete(id);
     },
     report: (id, status) => {
       reports.set(id, status);
@@ -94,6 +112,8 @@ function setup(
     rows,
     requests,
     reports,
+    recoveries,
+    putInstallations,
     nativeStarted: nativeStarted.promise,
     signingStarted: signingStarted.promise,
     putStarted: putStarted.promise,
@@ -118,6 +138,7 @@ it("retries a lost 204 using the same installation and records one registration"
   expect(fixture.rows.size).toBe(1);
   await fixture.controller.sync(home);
   expect(fixture.requests).toEqual(["PUT home/phone", "PUT home/phone"]);
+  expect(fixture.putInstallations).toEqual(["phone", "phone"]);
   expect(fixture.rows.size).toBe(1);
   expect(fixture.preference.get(home)).toMatchObject({ registration: "registered" });
 });
@@ -185,7 +206,11 @@ it.effect(
         Exit.succeed("revoke-needed"),
         Exit.succeed("off"),
       ]);
-      expect(fixture.preference.get(home)).toEqual({ state: "revoke-needed", label: "home" });
+      expect(fixture.recoveries.get(home)).toEqual({
+        state: "revoke-needed",
+        label: "home",
+        owners: [owner],
+      });
       expect(fixture.preference.has(work)).toBe(false);
       slow.resolve();
       yield* Effect.promise(() => fixture.cleared);
@@ -218,7 +243,144 @@ it.effect.each(["native token", "native proof"] as const)(
       gate.resolve();
       yield* Effect.promise(() => Promise.all([homeEnable, workEnable]));
       expect(disabled.valueOrUndefined).toEqual(["off", "off"]);
-      expect([...fixture.requests].sort()).toEqual(["DELETE home/phone", "DELETE work/phone"]);
+      expect(fixture.requests).toEqual([]);
       expect(fixture.preference.size).toBe(0);
     }),
+);
+
+it.effect(
+  "dispatches DELETE and publishes recovery at ten seconds even while the intent write is stuck",
+  () =>
+    Effect.gen(function* () {
+      const writing = Promise.withResolvers<void>();
+      const fixture = setup({
+        write: (next) => {
+          if (next?.state !== "pending-unregister") return Promise.resolve();
+          writing.resolve();
+          return new Promise(() => {});
+        },
+      });
+      yield* Effect.promise(() => fixture.enable(home));
+      const teardown = yield* fixture.controller
+        .disable(home, { discardCredentials: true })
+        .pipe(Effect.forkChild);
+      yield* Effect.promise(() => writing.promise);
+      yield* TestClock.adjust("10 seconds");
+      expect(yield* Fiber.join(teardown)).toBe("revoke-needed");
+      expect(fixture.requests).toEqual(["PUT home/phone", "DELETE home/phone"]);
+      expect(fixture.recoveries.get(home)?.state).toBe("revoke-needed");
+    }),
+);
+
+it.effect("keeps a recovery notice and the original owner when teardown persistence fails", () =>
+  Effect.gen(function* () {
+    const fixture = setup({
+      write: async (next) => {
+        if (next?.state === "pending-unregister" || next?.state === "revoke-needed")
+          throw new Error("disk busy");
+      },
+    });
+    yield* Effect.promise(() => fixture.enable(home));
+    expect(
+      yield* fixture.controller.disable(home, { discardCredentials: true, remove: null }),
+    ).toBe("revoke-needed");
+    expect(fixture.recoveries.get(home)).toEqual({ state: "revoke-needed", owners: [owner] });
+    expect(fixture.preference.get(home)).toMatchObject({ state: "enabled", owners: [owner] });
+  }),
+);
+
+it.effect.each([false, true])(
+  "does not claim a host removal when the installation ID is missing (PUT=%s)",
+  (dispatched) =>
+    Effect.gen(function* () {
+      const fixture = setup({ existingId: () => null });
+      if (dispatched) yield* Effect.promise(() => fixture.enable(home));
+      else fixture.preference.set(home, defaultIosPushPreference);
+      expect(yield* fixture.controller.disable(home)).toBe(dispatched ? "revoke-needed" : "off");
+      expect(fixture.requests).toEqual(dispatched ? ["PUT home/phone"] : []);
+      expect(fixture.preference.get(home)?.state).toBe(dispatched ? "revoke-needed" : undefined);
+    }),
+);
+
+it.effect.each(["opt-out", "account switch"] as const)(
+  "ignores an iOS permission granted after %s",
+  (departure) =>
+    Effect.gen(function* () {
+      const fixture = setup();
+      const permission = Promise.withResolvers<boolean>();
+      let ownerIsCurrent = true;
+      const enabling = fixture.controller.enable(
+        home,
+        () => permission.promise,
+        () => ownerIsCurrent,
+      );
+      if (departure === "opt-out") yield* fixture.controller.disable(home);
+      else ownerIsCurrent = false;
+      permission.resolve(true);
+      yield* Effect.promise(() => enabling);
+      expect(fixture.preference.has(home)).toBe(false);
+      expect(fixture.requests).toEqual([]);
+    }),
+);
+
+it("does not dispatch an enabled tap under a replacement session while signing", async () => {
+  const signing = Promise.withResolvers<void>();
+  const fixture = setup({ signingGate: signing.promise });
+  let ownerIsCurrent = true;
+  const enabling = fixture.controller.enable(
+    home,
+    async () => true,
+    () => ownerIsCurrent,
+    "Home",
+    "a",
+  );
+  await fixture.signingStarted;
+  ownerIsCurrent = false;
+  signing.resolve();
+  await enabling;
+  expect(fixture.requests).toEqual([]);
+  expect(fixture.preference.get(home)).toMatchObject({ intentAccountId: "a" });
+});
+
+it.effect("times out the entire native registration read and retries it on the next sync", () =>
+  Effect.gen(function* () {
+    const entered = Promise.withResolvers<void>();
+    let calls = 0;
+    const read = readNativeIosPushRegistration(async () => {
+      if (++calls === 1) {
+        entered.resolve();
+        return new Promise(() => {});
+      }
+      return native;
+    });
+    const first = yield* read.pipe(Effect.forkChild);
+    yield* Effect.promise(() => entered.promise);
+    yield* TestClock.adjust("10 seconds");
+    expect(first.pollUnsafe()).toEqual(Exit.succeed("unavailable"));
+    expect(yield* read).toEqual(native);
+  }),
+);
+
+it("retains the independent LAN owner when a relay registration is rejected", async () => {
+  const lan = { accountId: null, sessionId: AuthSessionId.make("lan-session") };
+  let reply: { status: number; owner: IosPushOwner } = { status: 204, owner: lan };
+  const fixture = setup({ putReply: () => reply });
+  await fixture.enable(home);
+  reply = { status: 403, owner };
+  await fixture.controller.sync(home);
+  expect(fixture.preference.get(home)).toMatchObject({
+    state: "enabled",
+    registration: "rejected",
+    owners: [lan],
+  });
+});
+
+it.effect("clears a host registration after a DELETE 404 from a downgraded host", () =>
+  Effect.gen(function* () {
+    const fixture = setup({ deleteStatus: 404 });
+    yield* Effect.promise(() => fixture.enable(home));
+    expect(yield* fixture.controller.disable(home)).toBe("off");
+    expect(fixture.requests).toEqual(["PUT home/phone", "DELETE home/phone"]);
+    expect(fixture.preference.has(home)).toBe(false);
+  }),
 );

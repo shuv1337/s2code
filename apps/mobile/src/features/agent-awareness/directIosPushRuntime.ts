@@ -1,6 +1,7 @@
 import { AuthOrchestrationReadScope, type EnvironmentId } from "@t3tools/contracts";
 import { IosPushRegistration, IosPushTopic } from "@t3tools/contracts/iosPush";
-import { removedWithRelay } from "@t3tools/client-runtime/connection";
+import { hasRelayRoute, type PreparedConnection } from "@t3tools/client-runtime/connection";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import {
   registerIosPushDevice,
   removeIosPushDevice,
@@ -29,10 +30,15 @@ import { m } from "../../i18n/messages";
 import {
   loadAgentAwarenessDeviceId,
   loadOrCreateAgentAwarenessDeviceId,
-  loadPreferences,
 } from "../../persistence/imperative";
+import {
+  IosPushPreferencesStore,
+  type IosPushOwner,
+  type IosPushPreference,
+  type IosPushPreferences,
+} from "../../persistence/ios-push-preferences";
+import { layer as mobileRuntimeLayer, runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { environmentPresentations } from "../../state/presentation";
 import { environmentSession, sessionHasScope } from "../../state/session";
 import { supportsAgentAwarenessPush } from "./capabilities";
@@ -40,10 +46,21 @@ import { supportsDirectIosPush } from "./directIosPush";
 import {
   createDirectIosPushRegistration,
   defaultIosPushPreference,
+  readNativeIosPushRegistration,
   type DirectIosPushStatus,
 } from "./directIosPushRegistration";
 import { resolveIosPushIdentity } from "./iosPushIdentity";
 import { reconcileIosAgentNotifications } from "./notificationBadge";
+import {
+  pendingIosPushUnregisterMessage,
+  revokeIosPushSessionMessage,
+} from "./directIosPushSettingsCopy";
+import {
+  iosPushAuthorizationOwner,
+  outgoingIosPushAuthorization,
+  outgoingIosPushPreferences,
+  sameIosPushOwner,
+} from "./directIosPushOwner";
 
 const register = createEnvironmentCommand(connectionAtomRuntime, {
   label: "iosPush.register",
@@ -72,120 +89,203 @@ export const directIosPushBuildAvailableAtom = Atom.make<AsyncResult.AsyncResult
 const isTopic = Schema.is(IosPushTopic);
 const isRegistration = Schema.is(IosPushRegistration);
 const commandOptions = { reportFailure: false, reportDefect: false };
-let signedIdentity: ReturnType<typeof resolveIosPushIdentity> | undefined;
+let signedIdentity: Awaited<ReturnType<typeof resolveIosPushIdentity>>;
 let observedToken: string | undefined;
 
-function pushIdentity() {
-  signedIdentity ??= resolveIosPushIdentity().then((identity) =>
-    identity && isTopic(identity.bundleId) ? identity : undefined,
-  );
-  return signedIdentity;
+async function pushIdentity() {
+  if (signedIdentity) return signedIdentity;
+  const identity = await resolveIosPushIdentity();
+  if (identity && isTopic(identity.bundleId)) signedIdentity = identity;
+  return identity && isTopic(identity.bundleId) ? identity : undefined;
 }
 
 async function removeDevice(
   environmentId: EnvironmentId,
+  installationId: string,
   canDispatch: () => boolean,
-  prepared?: Parameters<typeof removePreparedIosPushDevice>[1],
+  owners: readonly IosPushOwner[],
+  prepared?: PreparedConnection,
 ) {
-  // If creation is still in flight, opt-out invalidates its PUT before it can dispatch.
-  const installationId = await loadAgentAwarenessDeviceId();
-  if (!installationId) return 204;
+  const authorize: NonNullable<Parameters<typeof removeIosPushDevice>[1]> = (authorization) => {
+    const owner = iosPushAuthorizationOwner(authorization);
+    return (
+      canDispatch() &&
+      owner !== null &&
+      owners.some((candidate) => sameIosPushOwner(candidate, owner))
+    );
+  };
   const result = prepared
     ? await runAtomCommand(
         appAtomRegistry,
         unregisterPrepared,
-        [installationId, prepared, canDispatch],
+        [installationId, prepared, authorize],
         commandOptions,
       )
     : await runAtomCommand(
         appAtomRegistry,
         unregister,
-        { environmentId, input: [installationId, canDispatch] },
+        { environmentId, input: [installationId, authorize] },
         commandOptions,
       );
   if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-  if (result.value === 204) reconcileIosAgentNotifications({ environmentId, transport: "direct" });
-  return result.value;
+  if (result.value === 204 || result.value === 404) {
+    reconcileIosAgentNotifications({ environmentId, transport: "direct" });
+  }
+  return result.value === 0 && canDispatch() ? 403 : result.value;
 }
 
+const preferencesRuntime = Atom.runtime(mobileRuntimeLayer);
+const loadPreferences = IosPushPreferencesStore.use((store) => store.load);
+const storedPreferences = preferencesRuntime.atom(loadPreferences).pipe(Atom.keepAlive);
+const savedPreferences = Atom.make<Record<string, IosPushPreference | undefined>>({}).pipe(
+  Atom.keepAlive,
+);
+const recoveryPreferences = Atom.make<IosPushPreferences>({}).pipe(Atom.keepAlive);
+
+export const iosPushPreferencesAtom = Atom.make((get) => {
+  const stored = get(storedPreferences);
+  const saved = get(savedPreferences);
+  const recovery = get(recoveryPreferences);
+  return Object.fromEntries(
+    Object.entries({
+      ...AsyncResult.getOrElse(stored, () => ({})),
+      ...saved,
+      ...recovery,
+    }).filter((entry): entry is [string, IosPushPreference] => entry[1] !== undefined),
+  );
+});
+
 const registration = createDirectIosPushRegistration({
-  load: async (id) => (await loadPreferences()).iosPushByEnvironment?.[id],
-  save: async (id, change) => {
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      saveMobilePreferences,
-      {
-        transform: (current) => {
-          const previous = current.iosPushByEnvironment?.[id];
-          const preference = change(previous);
-          if (previous === preference) return {};
-          const next = { ...current.iosPushByEnvironment };
-          if (preference) next[id] = preference;
-          else delete next[id];
-          return { iosPushByEnvironment: next };
-        },
-      },
-      commandOptions,
-    );
-    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-    return result.value.iosPushByEnvironment?.[id];
-  },
+  load: (id) => runtime.runPromise(Effect.map(loadPreferences, (preferences) => preferences[id])),
+  save: (id, change) =>
+    runtime.runPromise(
+      IosPushPreferencesStore.use((store) => store.update(id, change)).pipe(
+        Effect.map((preferences) => preferences[id]),
+        Effect.tap((preference) =>
+          Effect.sync(() => {
+            appAtomRegistry.set(savedPreferences, {
+              ...appAtomRegistry.get(savedPreferences),
+              [id]: preference,
+            });
+          }),
+        ),
+      ),
+    ),
   connection: (id) => {
     const environment = appAtomRegistry.get(environmentPresentations.presentationAtom(id));
     if (environment?.connection.phase !== "connected") return "offline";
     return supportsDirectIosPush(environment.serverConfig?.environment) ? "ready" : "unsupported";
   },
-  readNativeRegistration: async () => {
-    if (!supportsAgentAwarenessPush()) return "unavailable";
-    const identity = await pushIdentity();
-    if (!identity) return "unavailable";
-    if (!(await Notifications.getPermissionsAsync()).granted) return "permission";
-    const lookedUp = observedToken
-      ? null
-      : await Effect.runPromise(
-          Effect.promise(() => Notifications.getDevicePushTokenAsync().catch(() => null)).pipe(
-            Effect.timeoutOption("10 seconds"),
-            Effect.map(Option.getOrNull),
-          ),
-        );
-    const token = observedToken ?? (lookedUp?.type === "ios" ? lookedUp.data : undefined);
-    const payload = { token, topic: identity.bundleId, apsEnvironment: identity.apsEnvironment };
-    return typeof token === "string" && isRegistration({ ...defaultIosPushPreference, ...payload })
-      ? { ...payload, token }
-      : "unavailable";
-  },
-  register: async (environmentId, payload, canDispatch) => {
-    const installationId = await loadOrCreateAgentAwarenessDeviceId();
+  readNativeRegistration: () =>
+    Effect.runPromise(
+      readNativeIosPushRegistration(async () => {
+        if (!supportsAgentAwarenessPush()) return "unavailable";
+        const identity = await pushIdentity();
+        if (!identity) return "unavailable";
+        if (!(await Notifications.getPermissionsAsync()).granted) return "permission";
+        const lookedUp = observedToken ? null : await Notifications.getDevicePushTokenAsync();
+        const token = observedToken ?? (lookedUp?.type === "ios" ? lookedUp.data : undefined);
+        const payload = {
+          token,
+          topic: identity.bundleId,
+          apsEnvironment: identity.apsEnvironment,
+        };
+        return typeof token === "string" &&
+          isRegistration({ ...defaultIosPushPreference, ...payload })
+          ? { ...payload, token }
+          : "unavailable";
+      }),
+    ),
+  loadInstallationId: loadAgentAwarenessDeviceId,
+  loadOrCreateInstallationId: loadOrCreateAgentAwarenessDeviceId,
+  register: async (environmentId, installationId, payload, canDispatch, prepare) => {
     const refreshed = { ...payload, token: observedToken ?? payload.token };
+    let owner: IosPushOwner | undefined;
     const result = await runAtomCommand(
       appAtomRegistry,
       register,
       {
         environmentId,
-        input: [installationId, isRegistration(refreshed) ? refreshed : payload, canDispatch],
+        input: [
+          installationId,
+          isRegistration(refreshed) ? refreshed : payload,
+          () => canDispatch() && (owner?.accountId == null || owner.accountId === relayAccountId()),
+          async (authorization) => {
+            const candidate = iosPushAuthorizationOwner(authorization);
+            if (
+              !candidate ||
+              (candidate.accountId !== null && candidate.accountId !== relayAccountId())
+            )
+              return false;
+            owner = candidate;
+            return prepare(candidate);
+          },
+        ],
       },
       commandOptions,
     );
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-    return result.value;
+    return owner ? { status: result.value, owner } : result.value;
   },
   unregister: removeDevice,
   report: (id, status) => appAtomRegistry.set(directIosPushStatusAtom(id), status),
+  recover: (id, preference) => {
+    const next = { ...appAtomRegistry.get(recoveryPreferences) };
+    if (preference) next[id] = preference;
+    else delete next[id];
+    appAtomRegistry.set(recoveryPreferences, next);
+  },
 });
+
+function preparedConnection(id: EnvironmentId) {
+  return Option.getOrUndefined(
+    appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(id)),
+  );
+}
+
+function relayAccountId() {
+  return appAtomRegistry.get(managedRelaySessionAtom)?.accountId ?? null;
+}
 
 export const directIosPush = {
   update: registration.update,
+  async enable(id: EnvironmentId, requestPermission: () => Promise<boolean>) {
+    const catalog = () => appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.get(id);
+    const entry = catalog();
+    if (!entry?.enabled) return;
+    const prepared = preparedConnection(id);
+    const owner = iosPushAuthorizationOwner(prepared?.httpAuthorization ?? null);
+    const tracksCloud = owner ? owner.accountId !== null : hasRelayRoute(entry);
+    const cloud = relayAccountId();
+    await registration.enable(
+      id,
+      requestPermission,
+      () => {
+        if (catalog() !== entry || (tracksCloud && cloud !== relayAccountId())) return false;
+        const current = iosPushAuthorizationOwner(
+          preparedConnection(id)?.httpAuthorization ?? null,
+        );
+        return owner === null || (current !== null && sameIosPushOwner(owner, current));
+      },
+      entry.target.label,
+      tracksCloud ? (cloud ?? undefined) : undefined,
+    );
+  },
   disable: (...args: Parameters<typeof registration.disable>) =>
     Effect.runPromise(registration.disable(...args)),
-  confirmRevoked: registration.confirmRevoked,
+  confirmRevoked: (id: EnvironmentId, orphaned = false) =>
+    registration.confirmRevoked(
+      id,
+      orphaned && !appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.has(id),
+    ),
 };
 
 const directIosPushInputsAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
-  const preferences = AsyncResult.getOrElse(get(mobilePreferencesAtom), () => null);
+  const preferences = get(iosPushPreferencesAtom);
   return new Map(
     [...catalog.entries.keys()].flatMap((id) => {
-      const preference = preferences?.iosPushByEnvironment?.[id];
+      const preference = preferences[id];
       if (!preference || preference.state === "revoke-needed") return [];
       const environment = get(environmentPresentations.presentationAtom(id));
       const ready = environment?.connection.phase === "connected";
@@ -223,15 +323,20 @@ export function installDirectIosPush(): () => void {
   if (Platform.OS !== "ios") return () => {};
   let active = true;
   const supportsPush = supportsAgentAwarenessPush();
-  if (supportsPush) {
-    void pushIdentity().then((identity) => {
-      if (active)
+  function refreshBuild() {
+    void Effect.runPromise(
+      Effect.promise(pushIdentity).pipe(Effect.timeoutOption("10 seconds")),
+    ).then((identity) => {
+      if (active) {
         appAtomRegistry.set(
           directIosPushBuildAvailableAtom,
-          AsyncResult.success(Boolean(identity)),
+          AsyncResult.success(Boolean(identity.valueOrUndefined)),
         );
+      }
     });
-  } else {
+  }
+  if (supportsPush) refreshBuild();
+  else {
     appAtomRegistry.set(directIosPushBuildAvailableAtom, AsyncResult.success(false));
   }
   let previous = appAtomRegistry.get(directIosPushInputsAtom);
@@ -264,7 +369,10 @@ export function installDirectIosPush(): () => void {
       })
     : null;
   const appState = AppState.addEventListener("change", (state) => {
-    if (state === "active") refreshDirectIosPush();
+    if (state === "active") {
+      if (supportsPush && !signedIdentity) refreshBuild();
+      refreshDirectIosPush();
+    }
   });
   return () => {
     active = false;
@@ -274,85 +382,84 @@ export function installDirectIosPush(): () => void {
   };
 }
 
-export const pendingIosPushUnregisterMessage = msg(
-  "Alerts may still arrive until this device reconnects. To stop them now, revoke this device under Sharing & access on the host.",
-);
-export const revokeIosPushSessionMessage = msg(
-  "Revoke the original device session in Sharing & access on the host. Pairing again does not remove it.",
-);
-
-export function stopOutgoingDirectIosPush(accountId: string): Promise<void> {
+export function stopOutgoingDirectIosPush(
+  accountId: string | null,
+  keepAccountId?: string,
+): Promise<void> {
   if (Platform.OS !== "ios") return Promise.resolve();
   const entries = appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries;
-  const ids = [...entries]
-    .filter(([id, entry]) => {
-      if (removedWithRelay(entry)) return true;
-      const prepared = Option.getOrUndefined(
-        appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(id)),
-      );
-      const auth = prepared?.httpAuthorization;
-      return auth?._tag === "Dpop" && auth.relayAccountId === accountId;
-    })
-    .map(([id]) => id);
-  return stopDirectIosPushForDisconnect(ids, {
-    discardCredentials: true,
-    usePreparedAuthorization: true,
-    outgoingAccountId: accountId,
+  const prepared = new Map([...entries.keys()].map((id) => [id, preparedConnection(id)]));
+  const leaves = (owner: string) =>
+    owner !== keepAccountId && (accountId === null || accountId === owner);
+  const deadline = Date.now() + 10_000;
+  return Effect.runPromise(
+    Effect.promise(() => runtime.runPromise(loadPreferences).catch(() => null)).pipe(
+      Effect.timeoutOption("10 seconds"),
+    ),
+  ).then(async (loaded) => {
+    const preferences = loaded.valueOrUndefined ?? appAtomRegistry.get(iosPushPreferencesAtom);
+    const targets = outgoingIosPushPreferences(preferences, leaves).map(
+      ({ id, owners, preference }) => {
+        reconcileIosAgentNotifications({ environmentId: id, transport: "direct" });
+        const pinned = prepared.get(id);
+        return [
+          id,
+          {
+            known: preference,
+            discardCredentials: true,
+            label: entries.get(id)?.target.label,
+            timeoutMs: Math.max(0, deadline - Date.now()),
+            remove:
+              pinned && outgoingIosPushAuthorization(pinned.httpAuthorization, owners)
+                ? (installationId: string, canDispatch: () => boolean) =>
+                    removeDevice(id, installationId, canDispatch, owners, pinned)
+                : null,
+          },
+        ] as const;
+      },
+    );
+    if (!loaded.valueOrUndefined && targets.length === 0) {
+      Dialog.alert(m(msg("Alert removal pending")), m(revokeIosPushSessionMessage));
+    }
+    reportDisconnect(await runDisconnect(targets));
   });
+}
+
+const runDisconnect = (targets: Parameters<typeof registration.disableMany>[0]) =>
+  Effect.runPromise(registration.disableMany(targets));
+
+function reportDisconnect(results: Awaited<ReturnType<typeof runDisconnect>>): void {
+  if (results.some((result) => Exit.isSuccess(result) && result.value === "revoke-needed")) {
+    Dialog.alert(m(msg("Alert removal pending")), m(revokeIosPushSessionMessage));
+  } else if (
+    results.some((result) => Exit.isSuccess(result) && result.value === "pending-unregister")
+  ) {
+    Dialog.alert(m(msg("Alert removal pending")), m(pendingIosPushUnregisterMessage));
+  }
+  const failed = results.find(Exit.isFailure);
+  if (failed) throw Cause.squash(failed.cause);
 }
 
 export async function stopDirectIosPushForDisconnect(
   environmentIds: Iterable<EnvironmentId>,
   options: {
     readonly discardCredentials?: boolean;
-    readonly usePreparedAuthorization?: boolean;
-    readonly outgoingAccountId?: string;
-    readonly skipHostRequest?: boolean;
   } = {},
 ): Promise<void> {
   if (Platform.OS !== "ios") return;
-  const results = await Effect.runPromise(
-    registration.disableMany(
+  reportDisconnect(
+    await runDisconnect(
       [...environmentIds].map((id) => {
         reconcileIosAgentNotifications({ environmentId: id });
         const environment = appAtomRegistry.get(environmentPresentations.presentationAtom(id));
-        const prepared = options.usePreparedAuthorization
-          ? Option.getOrUndefined(
-              appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(id)),
-            )
-          : undefined;
-        const auth = prepared?.httpAuthorization;
-        const pinned =
-          prepared &&
-          (options.outgoingAccountId === undefined ||
-            (auth?._tag === "Dpop" && auth.relayAccountId === options.outgoingAccountId))
-            ? prepared
-            : undefined;
-        const remove = pinned
-          ? (canDispatch: () => boolean) => removeDevice(id, canDispatch, pinned)
-          : options.skipHostRequest || options.usePreparedAuthorization
-            ? null
-            : undefined;
         return [
           id,
           {
             discardCredentials: options.discardCredentials ?? false,
-            ...(remove === undefined ? {} : { remove }),
             label: environment?.entry.target.label,
           },
         ] as const;
       }),
     ),
   );
-  if (!options.skipHostRequest) {
-    if (results.some((result) => Exit.isSuccess(result) && result.value === "revoke-needed")) {
-      Dialog.alert(m(msg("Alert removal pending")), m(revokeIosPushSessionMessage));
-    } else if (
-      results.some((result) => Exit.isSuccess(result) && result.value === "pending-unregister")
-    ) {
-      Dialog.alert(m(msg("Alert removal pending")), m(pendingIosPushUnregisterMessage));
-    }
-  }
-  const failed = results.find(Exit.isFailure);
-  if (failed) throw Cause.squash(failed.cause);
 }

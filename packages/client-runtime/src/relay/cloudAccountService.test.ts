@@ -23,7 +23,7 @@ function makeSource() {
   return { source, emit, isSubscribed: () => listener !== null };
 }
 
-function makeService() {
+function makeService(beforeDeactivate?: (accountId: string | null) => Promise<void>) {
   const log: string[] = [];
   const activated: Array<PromiseWithResolvers<void>> = [];
   const cleanedUp: Array<PromiseWithResolvers<void>> = [];
@@ -32,6 +32,7 @@ function makeService() {
     { readonly started: PromiseWithResolvers<void>; readonly release: PromiseWithResolvers<void> }
   >();
   const service = createCloudAccountService<CloudAccountSource>({
+    ...(beforeDeactivate && { beforeDeactivate }),
     deactivate: () => log.push("deactivate"),
     detach: () => log.push("detach"),
     onSignOutTransition: () => log.push("signOutTransition"),
@@ -99,6 +100,34 @@ describe("planCloudAccountStep", () => {
 });
 
 describe("createCloudAccountService", () => {
+  it("captures outgoing host sessions before deactivation and finishes teardown before cleanup", async () => {
+    const finish = Promise.withResolvers<void>();
+    const { service, log, nextActivation } = makeService(async (accountId) => {
+      log.push(`capture:${accountId}`);
+      await finish.promise;
+      log.push("teardown finished");
+    });
+    const { source, emit } = makeSource();
+    service.attach(source);
+    const first = nextActivation();
+    emit({ id: "a" });
+    await first;
+    log.length = 0;
+
+    const second = nextActivation();
+    emit({ id: "b" });
+    expect(log).toEqual(["capture:a", "deactivate"]);
+    finish.resolve();
+    await second;
+    expect(log).toEqual([
+      "capture:a",
+      "deactivate",
+      "teardown finished",
+      "cleanUp:a:true",
+      "prepare:b",
+      "activate:b:true",
+    ]);
+  });
   it("activates once per account however often Clerk emits", async () => {
     const { service, log, nextActivation } = makeService();
     const { source, emit } = makeSource();
