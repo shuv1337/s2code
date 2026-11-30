@@ -679,6 +679,10 @@
       "types": "./src/state/voice.ts",
       "default": "./src/state/voice.ts"
     },
+    "./state/ios-push": {
+      "types": "./src/state/iosPush.ts",
+      "default": "./src/state/iosPush.ts"
+    },
     "./provider-instance-ids": {
       "types": "./src/providerInstanceIds.ts",
       "default": "./src/providerInstanceIds.ts"

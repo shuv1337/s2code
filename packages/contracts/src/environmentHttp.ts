@@ -3,11 +3,14 @@ import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
+import * as HttpApiError from "effect/http-api/HttpApiError";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+
+import { IosPushInstallationId, IosPushRegistration } from "./iosPush.ts";
 
 import {
   AuthAccessTokenResult,
@@ -1236,12 +1239,42 @@ class EnvironmentWebhooksHttpApi extends HttpApiGroup.make("webhooks")
   .add(HttpApiEndpoint.get("webhookGet", WEBHOOK_PATH, webhookEndpoint))
   .annotate(HttpApi.RedactedNames, { params: ["token"] }) {}
 
+const iosPushDevice = {
+  params: { installationId: IosPushInstallationId },
+  headers: OptionalBearerHeaders,
+  success: HttpApiSchema.NoContent,
+  error: [
+    EnvironmentScopeRequiredError,
+    EnvironmentHttpForbiddenError,
+    EnvironmentHttpInternalServerError,
+    HttpApiError.ServiceUnavailableNoContent,
+  ],
+};
+
+class EnvironmentIosPushHttpApi extends HttpApiGroup.make("iosPush")
+  .add(
+    HttpApiEndpoint.put("register", "/api/mobile/ios-push/v1/devices/:installationId", {
+      ...iosPushDevice,
+      payload: IosPushRegistration,
+      error: [...iosPushDevice.error, EnvironmentHttpBadRequestError],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.delete(
+      "remove",
+      "/api/mobile/ios-push/v1/devices/:installationId",
+      iosPushDevice,
+    ),
+  )
+  .middleware(EnvironmentAuthenticatedAuth) {}
+
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
   .add(EnvironmentAuthHttpApi)
   .add(EnvironmentMcpOAuthHttpApi)
   .add(EnvironmentOrchestrationHttpApi)
   .add(EnvironmentWatchHttpApi)
+  .add(EnvironmentIosPushHttpApi)
   .add(EnvironmentPullRequestsHttpApi)
   .add(EnvironmentProjectsHttpApi)
   .add(EnvironmentVoiceHttpApi)
