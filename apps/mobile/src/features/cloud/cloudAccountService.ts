@@ -1,5 +1,9 @@
 import type { getClerkInstance } from "@clerk/expo";
-import { createCloudAccountService, setManagedRelaySession } from "@t3tools/client-runtime/relay";
+import {
+  createCloudAccountService,
+  managedRelaySessionAtom,
+  setManagedRelaySession,
+} from "@t3tools/client-runtime/relay";
 import {
   runAtomCommand,
   settleAsyncResult,
@@ -28,6 +32,8 @@ import {
 import { removeCloudEnvironments } from "./cloud-drafts";
 import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
 import { resolveCloudPublicConfig, resolveRelayClerkTokenOptions } from "./publicConfig";
+import { stopOutgoingDirectIosPush } from "../agent-awareness/directIosPushRuntime";
+import { reconcileIosAgentNotifications } from "../agent-awareness/notificationBadge";
 
 type ClerkInstance = ReturnType<typeof getClerkInstance>;
 let observedAccount: ReturnType<typeof pinClerkAccount> | null = null;
@@ -35,6 +41,7 @@ let observedAccount: ReturnType<typeof pinClerkAccount> | null = null;
 export function deactivateCloudRelayAccount(): void {
   setAgentAwarenessRelayTokenProvider(null);
   setManagedRelaySession(appAtomRegistry, null);
+  reconcileIosAgentNotifications({ transport: "relay" });
 }
 
 export function activateCloudRelayAccount(
@@ -90,11 +97,16 @@ function runRelayRegistrationReconciliation(reconciliation: typeof retryRelayReg
   });
 }
 
-const cleanUpCloudAccount = async (accountId: string | null) => {
-  const removal = await runAtomCommand(appAtomRegistry, removeCloudEnvironments, accountId, {
-    reportFailure: false,
-    reportDefect: false,
-  });
+const cleanUpCloudAccount = async (accountId: string | null, wasActive = false) => {
+  const removal = await runAtomCommand(
+    appAtomRegistry,
+    removeCloudEnvironments,
+    { accountId, wasActive },
+    {
+      reportFailure: false,
+      reportDefect: false,
+    },
+  );
   if (removal._tag !== "Success") throw squashAtomCommandFailure(removal);
 };
 
@@ -102,6 +114,10 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
   onAccountObserved: ({ source, accountId }) =>
     observeMobileCloudAccount(accountId === null ? null : pinClerkAccount(source, accountId)),
   deactivate: deactivateCloudRelayAccount,
+  beforeDeactivate: async () => {
+    const accountId = appAtomRegistry.get(managedRelaySessionAtom)?.accountId;
+    if (accountId) await stopOutgoingDirectIosPush(accountId);
+  },
   // Detaching is not a sign-out: the user is usually still signed in, so keep
   // lock-screen activities and the persisted registration for the next attach.
   detach: () => {
@@ -110,7 +126,7 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
   },
   // A not-yet-presented onboarding request belongs to the account that left.
   onSignOutTransition: clearConnectOnboardingRequest,
-  cleanUp: ({ accountId }) => cleanUpCloudAccount(accountId),
+  cleanUp: ({ accountId, wasActive }) => cleanUpCloudAccount(accountId, wasActive),
   prepare: async ({ accountId, isCurrent }) => {
     const storedAccount = await getComposerCloudAccountId();
     if (storedAccount !== null && storedAccount !== accountId) {

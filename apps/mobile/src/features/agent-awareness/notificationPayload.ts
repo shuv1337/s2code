@@ -1,73 +1,47 @@
-function dataFromNotificationResponse(response: unknown): Record<string, unknown> | null {
-  if (typeof response !== "object" || response === null) {
-    return null;
-  }
-  const notification = (response as { readonly notification?: unknown }).notification;
-  if (typeof notification !== "object" || notification === null) {
-    return null;
-  }
-  const request = (notification as { readonly request?: unknown }).request;
-  if (typeof request !== "object" || request === null) {
-    return null;
-  }
-  const content = (request as { readonly content?: unknown }).content;
-  if (typeof content !== "object" || content === null) {
-    return null;
-  }
-  const data = (content as { readonly data?: unknown }).data;
-  return typeof data === "object" && data !== null ? (data as Record<string, unknown>) : null;
+import { EnvironmentId, ThreadId, type RunId } from "@t3tools/contracts";
+import { IosPushAlertData } from "@t3tools/contracts/iosPush";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+export interface AgentNotificationThread {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
 }
 
-function identifierFromNotificationResponse(response: unknown): string | null {
-  if (typeof response !== "object" || response === null) {
-    return null;
-  }
-  const notification = (response as { readonly notification?: unknown }).notification;
-  if (typeof notification !== "object" || notification === null) {
-    return null;
-  }
-  const request = (notification as { readonly request?: unknown }).request;
-  if (typeof request !== "object" || request === null) {
-    return null;
-  }
-  const identifier = (request as { readonly identifier?: unknown }).identifier;
-  return typeof identifier === "string" ? identifier : null;
+export interface AgentNotificationTarget extends AgentNotificationThread {
+  readonly transport: "direct" | "relay";
+  readonly notificationId?: string;
+  readonly runId?: RunId;
 }
 
-function encodeThreadDeepLink(input: {
-  readonly environmentId: string;
-  readonly threadId: string;
-}): string | null {
-  if (input.environmentId.length === 0 || input.threadId.length === 0) {
-    return null;
-  }
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function notificationRequest(response: unknown) {
+  return record(record(record(response)?.notification)?.request);
+}
+
+function threadTarget(environmentId: unknown, threadId: unknown): AgentNotificationThread | null {
+  if (typeof environmentId !== "string" || typeof threadId !== "string") return null;
+  if (!environmentId.trim() || !threadId.trim()) return null;
   try {
-    return `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`;
+    // Relay targets also feed the existing Android URL-based suppression.
+    encodeURIComponent(environmentId);
+    encodeURIComponent(threadId);
+    return { environmentId: EnvironmentId.make(environmentId), threadId: ThreadId.make(threadId) };
   } catch {
     return null;
   }
 }
 
-function normalizeThreadDeepLink(value: string): string | null {
-  if (
-    value.trim() !== value ||
-    value.startsWith("//") ||
-    value.includes("?") ||
-    value.includes("#")
-  ) {
-    return null;
-  }
-
-  const parts = value.split("/");
-  if (parts.length !== 4 || parts[0] !== "" || parts[1] !== "threads") {
-    return null;
-  }
-
+function threadFromDeepLink(value: string): AgentNotificationThread | null {
+  const parts = /^\/threads\/([^/?#]+)\/([^/?#]+)$/.exec(value);
+  if (!parts || value.trim() !== value) return null;
   try {
-    return encodeThreadDeepLink({
-      environmentId: decodeURIComponent(parts[2] ?? ""),
-      threadId: decodeURIComponent(parts[3] ?? ""),
-    });
+    return threadTarget(decodeURIComponent(parts[1]!), decodeURIComponent(parts[2]!));
   } catch {
     return null;
   }
@@ -75,44 +49,43 @@ function normalizeThreadDeepLink(value: string): string | null {
 
 export function threadDeepLinkOnScreen(pathname: string): string | null {
   const match = /^\/threads\/([^/]+)\/([^/]+)(?:\/|$)/.exec(pathname);
-  if (!match?.[1] || !match[2]) {
-    return null;
-  }
-  return `/threads/${match[1]}/${match[2]}`;
+  return match?.[1] && match[2] ? `/threads/${match[1]}/${match[2]}` : null;
 }
 
-export function extractAgentNotificationDeepLink(response: unknown): string | null {
-  const data = dataFromNotificationResponse(response);
-  const deepLink = data?.deepLink;
-  if (typeof deepLink === "string") {
-    const normalizedDeepLink = normalizeThreadDeepLink(deepLink);
-    if (normalizedDeepLink) {
-      return normalizedDeepLink;
-    }
+export function sameNotificationThread(a: AgentNotificationThread, b: AgentNotificationThread) {
+  return a.environmentId === b.environmentId && a.threadId === b.threadId;
+}
+
+const decodeDirectAlert = Schema.decodeUnknownOption(IosPushAlertData);
+
+export function extractAgentNotificationTarget(response: unknown): AgentNotificationTarget | null {
+  const data = record(record(notificationRequest(response)?.content)?.data);
+  if (!data) return null;
+  if ("v" in data) {
+    // A malformed or unknown version must never be reinterpreted as relay data.
+    const direct = Option.getOrNull(decodeDirectAlert(data));
+    return direct && { ...direct, transport: "direct" };
   }
 
-  const environmentId = data?.environmentId;
-  const threadId = data?.threadId;
-  if (typeof environmentId === "string" && typeof threadId === "string") {
-    return encodeThreadDeepLink({ environmentId, threadId });
-  }
-  return null;
+  const explicit = typeof data.deepLink === "string" ? threadFromDeepLink(data.deepLink) : null;
+  const thread = explicit ?? threadTarget(data.environmentId, data.threadId);
+  return thread && { ...thread, transport: "relay" };
 }
 
 export function routeAgentNotificationResponseOnce(input: {
   readonly handledResponseIds: Set<string>;
   readonly response: unknown;
-  readonly navigate: (deepLink: string) => void;
+  readonly navigate: (target: AgentNotificationTarget) => void;
 }): void {
-  const responseId = identifierFromNotificationResponse(input.response);
-  if (responseId && input.handledResponseIds.has(responseId)) {
-    return;
-  }
-  const deepLink = extractAgentNotificationDeepLink(input.response);
-  if (deepLink) {
-    input.navigate(deepLink);
-  }
-  if (responseId) {
-    input.handledResponseIds.add(responseId);
-  }
+  const target = extractAgentNotificationTarget(input.response);
+  const nativeId = notificationRequest(input.response)?.identifier;
+  const id = target?.notificationId
+    ? `direct:${target.notificationId}`
+    : typeof nativeId === "string"
+      ? `native:${nativeId}`
+      : null;
+  if (id && input.handledResponseIds.has(id)) return;
+  if (target)
+    input.navigate({ ...target, ...(target.notificationId || !id ? {} : { notificationId: id }) });
+  if (id) input.handledResponseIds.add(id);
 }

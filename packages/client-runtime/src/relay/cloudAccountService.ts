@@ -71,6 +71,8 @@ export interface CloudAccountHandlers<S extends CloudAccountSource> {
   }) => void;
   /** Synchronously drops every credential so nothing reads the old account during cleanup. */
   readonly deactivate: () => void;
+  /** Starts host teardown while the outgoing prepared sessions can still be captured. */
+  readonly beforeDeactivate?: () => Promise<void>;
   readonly cleanUp: (input: {
     readonly source: S;
     readonly accountId: string | null;
@@ -148,14 +150,23 @@ export function createCloudAccountService<S extends CloudAccountSource>(
     }
   };
 
+  const deactivate = () => {
+    const teardown = handlers.beforeDeactivate && settlePromise(handlers.beforeDeactivate);
+    handlers.deactivate();
+    return teardown?.then((result) =>
+      reportAtomCommandResult(result, { label: "cloud account host teardown" }),
+    );
+  };
+
   const activate = (source: S, step: CloudAccountSignIn, wasActive: boolean) => {
     const activation = generation;
     const isCurrent = () => activation === generation;
     state = { _tag: "Activating", accountId: step.accountId };
-    if (step.switchFromAccountId !== null) handlers.deactivate();
+    const teardown = step.switchFromAccountId === null ? undefined : deactivate();
     enqueue("cloud account activation", async () => {
       try {
         if (step.switchFromAccountId !== null) {
+          if (teardown) await teardown;
           await handlers.cleanUp({ source, accountId: step.switchFromAccountId, wasActive });
         }
         if (!isCurrent()) return;
@@ -190,10 +201,11 @@ export function createCloudAccountService<S extends CloudAccountSource>(
     if (step._tag === "SignOut") {
       state = { _tag: "SignedOut" };
       if (step.isAccountTransition) handlers.onSignOutTransition?.();
-      handlers.deactivate();
-      enqueue("cloud account cleanup", () =>
-        handlers.cleanUp({ source, accountId: step.previousAccountId, wasActive }),
-      );
+      const teardown = deactivate();
+      enqueue("cloud account cleanup", async () => {
+        if (teardown) await teardown;
+        await handlers.cleanUp({ source, accountId: step.previousAccountId, wasActive });
+      });
       return;
     }
 

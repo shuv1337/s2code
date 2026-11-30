@@ -134,15 +134,8 @@ function ConfiguredSettingsRouteScreen() {
           onPress: () => navigation.navigate("SettingsAuth"),
         },
         environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length),
-        ...(Constants.expoConfig?.extra?.pushEnabled !== false
-          ? [
-              {
-                id: "SettingsNotifications",
-                icon: "bell.badge",
-                label: gt("Notifications"),
-                target: "SettingsNotifications",
-              } satisfies SettingsListRow,
-            ]
+        ...(Platform.OS === "ios" || Constants.expoConfig?.extra?.pushEnabled !== false
+          ? [notificationsRow(gt("Notifications"))]
           : []),
       ]}
     />
@@ -154,9 +147,21 @@ function LocalSettingsRouteScreen() {
   const { savedConnectionsById } = useSavedRemoteConnections();
   return (
     <SettingsList
-      connections={[environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length)]}
+      connections={[
+        environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length),
+        ...(Platform.OS === "ios" ? [notificationsRow(gt("Notifications"))] : []),
+      ]}
     />
   );
+}
+
+function notificationsRow(label: string): SettingsListRow {
+  return {
+    id: "SettingsNotifications",
+    icon: "bell.badge",
+    label,
+    target: "SettingsNotifications",
+  };
 }
 
 function environmentsRow(label: string, count: number): SettingsListRow {

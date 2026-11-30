@@ -8,6 +8,16 @@ import { msg } from "gt-react-native";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
 import { archiveCloudComposerDrafts } from "../../state/use-composer-drafts";
+import { stopDirectIosPushForDisconnect } from "../agent-awareness/directIosPushRuntime";
+
+class CloudIosPushCleanupError extends Schema.TaggedError<CloudIosPushCleanupError>()(
+  "CloudIosPushCleanupError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return m(msg("Could not stop direct iOS alerts for outgoing cloud environments."));
+  }
+}
 
 export class CloudDraftArchiveError extends Schema.TaggedError<CloudDraftArchiveError>()(
   "CloudDraftArchiveError",
@@ -29,7 +39,13 @@ export class CloudDraftArchiveError extends Schema.TaggedError<CloudDraftArchive
 
 export const removeCloudEnvironments = createRuntimeCommand(connectionAtomRuntime, {
   label: "cloud:preserve-drafts-and-remove-environments",
-  execute: Effect.fn("removeCloudEnvironments")(function* (accountId: string | null) {
+  execute: Effect.fn("removeCloudEnvironments")(function* ({
+    accountId,
+    wasActive,
+  }: {
+    readonly accountId: string | null;
+    readonly wasActive: boolean;
+  }) {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     const entries = yield* SubscriptionRef.get(registry.entries);
     const environmentIds = new Set(
@@ -51,6 +67,17 @@ export const removeCloudEnvironments = createRuntimeCommand(connectionAtomRuntim
           cause,
         }),
     });
+    if (!wasActive) {
+      // A cold account transition can remove a saved host without a prepared session.
+      yield* Effect.tryPromise({
+        try: () =>
+          stopDirectIosPushForDisconnect(environmentIds, {
+            discardCredentials: true,
+            skipHostRequest: true,
+          }),
+        catch: (cause) => new CloudIosPushCleanupError({ cause }),
+      });
+    }
     yield* registry.removeRelayEnvironments();
   }),
 });

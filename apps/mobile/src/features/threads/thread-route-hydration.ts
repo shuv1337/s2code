@@ -51,7 +51,9 @@ export function threadRouteIsHydrating(input: {
 export function threadRouteOpensDraft(input: {
   readonly connectionState: EnvironmentConnectionPhase;
   readonly detailStatus: EnvironmentThreadStatus;
+  readonly fromNotification?: boolean;
 }): boolean {
+  if (input.fromNotification) return false;
   if (input.detailStatus === "deleted") {
     return true;
   }

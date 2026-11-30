@@ -1,16 +1,33 @@
 import * as Notifications from "expo-notifications";
+import { AppState } from "react-native";
 
 import { setAndroidThreadOnScreen } from "./androidNotifications";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
-import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
-import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
+import { refreshIosAgentBadge, reconcileIosAgentNotifications } from "./notificationBadge";
+import {
+  routeAgentNotificationResponseOnce,
+  threadDeepLinkOnScreen,
+  type AgentNotificationTarget,
+  type AgentNotificationThread,
+} from "./notificationPayload";
+import {
+  consumeAgentNotificationResponse,
+  consumeLastAgentNotificationResponse,
+} from "./notificationResponseConsumer";
 
-let deepLinkOnScreen: string | null = null;
+const visibleThreads = new Set<AgentNotificationThread>();
 
-/** Called with the workspace pathname on every root navigation state change. */
+/** Keep the native Android service's URL-based suppression in sync with navigation. */
 export function setAgentNotificationPathname(pathname: string): void {
-  deepLinkOnScreen = threadDeepLinkOnScreen(pathname);
-  setAndroidThreadOnScreen(deepLinkOnScreen);
+  setAndroidThreadOnScreen(threadDeepLinkOnScreen(pathname));
+}
+
+export function showAgentNotificationThread(thread: AgentNotificationThread): () => void {
+  visibleThreads.add(thread);
+  reconcileIosAgentNotifications(thread);
+  return () => {
+    visibleThreads.delete(thread);
+  };
 }
 
 /**
@@ -18,25 +35,39 @@ export function setAgentNotificationPathname(pathname: string): void {
  * thread already on screen, and taps (including the cold-start tap) open the
  * notification's deep link through `navigate`.
  */
-export function installAgentNotificationNavigation(navigate: (href: string) => void): () => void {
+export function installAgentNotificationNavigation(
+  navigate: (target: AgentNotificationTarget) => void,
+): () => void {
   const handledResponseIds = new Set<string>();
   Notifications.setNotificationHandler({
     handleNotification: (notification) =>
-      Promise.resolve(foregroundNotificationBehavior(notification, deepLinkOnScreen)),
+      Promise.resolve(foregroundNotificationBehavior(notification, visibleThreads)),
   });
 
   const handleResponse = (response: Notifications.NotificationResponse): void => {
     routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate });
   };
-  const subscription = Notifications.addNotificationResponseReceivedListener(handleResponse);
-  void consumeLastAgentNotificationResponse({
-    getLastResponse: () => Notifications.getLastNotificationResponseAsync(),
+  const responseHandlers = {
     clearLastResponse: () => Notifications.clearLastNotificationResponseAsync(),
     handleResponse,
+  };
+  const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+    void consumeAgentNotificationResponse({ ...responseHandlers, response });
+  });
+  const appState = AppState.addEventListener("change", (state) => {
+    if (state !== "active") return;
+    for (const thread of visibleThreads) reconcileIosAgentNotifications(thread);
+    refreshIosAgentBadge();
+  });
+  refreshIosAgentBadge();
+  void consumeLastAgentNotificationResponse({
+    getLastResponse: () => Notifications.getLastNotificationResponseAsync(),
+    ...responseHandlers,
   });
 
   return () => {
     subscription.remove();
+    appState.remove();
     Notifications.setNotificationHandler(null);
   };
 }

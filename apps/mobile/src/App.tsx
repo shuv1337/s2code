@@ -38,6 +38,7 @@ import {
   installAgentNotificationNavigation,
   setAgentNotificationPathname,
 } from "./features/agent-awareness/notificationNavigation";
+import { installDirectIosPush } from "./features/agent-awareness/directIosPushRuntime";
 import {
   installAppShortcuts,
   republishAppShortcuts,
@@ -99,13 +100,17 @@ import {
   recordWorkspaceSelections,
   settingsLinkPage,
 } from "./features/layout/workspace/workspace-selection-store";
-import { workspaceDetailLinkAction } from "./features/layout/workspace/workspace-detail-selection";
+import {
+  selectWorkspaceDetail,
+  workspaceDetailLinkAction,
+} from "./features/layout/workspace/workspace-detail-selection";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import {
   attachRootNavigation,
   flushRootNavigationQueue,
   linkToRootPath,
   rootNavigationRef,
+  whenRootNavigationReady,
 } from "./lib/rootNavigation";
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
@@ -219,7 +224,21 @@ const appServiceDisposers = [
   installThreadOutboxDelivery(),
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
-  installAgentNotificationNavigation(linkToAppPath),
+  installDirectIosPush(),
+  installAgentNotificationNavigation(({ environmentId, threadId, notificationId, runId }) => {
+    whenRootNavigationReady(() => {
+      rootNavigationRef.dispatch(
+        selectWorkspaceDetail({
+          name: "Thread",
+          params: {
+            environmentId,
+            threadId,
+            notification: { notificationId, runId },
+          },
+        }),
+      );
+    });
+  }),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),

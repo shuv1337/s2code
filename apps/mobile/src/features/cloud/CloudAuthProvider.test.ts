@@ -61,6 +61,14 @@ vi.mock("../agent-awareness/relayRegistrationCleanup", () => ({
   observeRelayRegistrationAccount: vi.fn(),
 }));
 
+vi.mock("../agent-awareness/directIosPushRuntime", () => ({
+  stopOutgoingDirectIosPush: vi.fn(async () => {}),
+}));
+
+vi.mock("../agent-awareness/notificationBadge", () => ({
+  reconcileIosAgentNotifications: vi.fn(),
+}));
+
 type ClerkListener = (resources: { readonly user: { readonly id: string } | null }) => void;
 
 function fakeClerk() {

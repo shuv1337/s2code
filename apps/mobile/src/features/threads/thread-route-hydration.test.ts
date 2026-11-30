@@ -119,6 +119,19 @@ describe("threadRouteOpensDraft", () => {
     ).toBe(true);
     expect(threadRouteOpensDraft({ connectionState: "offline", detailStatus: "empty" })).toBe(true);
   });
+
+  it("keeps the unavailable state for a notification target after a host or thread disappears", () => {
+    const missing = {
+      ...settled,
+      environmentRegistered: false,
+      connectionState: "offline" as const,
+    };
+    expect(threadRouteIsHydrating(missing)).toBe(false);
+    expect(threadRouteOpensDraft({ ...missing, fromNotification: true })).toBe(false);
+    const deleted = { ...settled, detailStatus: "deleted" as const };
+    expect(threadRouteIsHydrating(deleted)).toBe(false);
+    expect(threadRouteOpensDraft({ ...deleted, fromNotification: true })).toBe(false);
+  });
 });
 
 describe("threadDetailErrorIsCurrent", () => {

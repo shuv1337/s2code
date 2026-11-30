@@ -159,6 +159,7 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
   readonly remoteAuthorization?: Option.Option<
     RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]
   >;
+  readonly usePreparedAuthorization?: boolean;
   readonly method: HttpMethod.HttpMethod;
   /**
    * The URL to sign, from the group's contract URL builder. It encodes path
@@ -188,7 +189,14 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
     let rejectedAccessToken: string | undefined;
     for (;;) {
       let authorization = input.prepared.httpAuthorization;
-      if (authorization?._tag === "Dpop") {
+      if (authorization?._tag === "Dpop" && input.usePreparedAuthorization) {
+        const readCached = Option.getOrUndefined(
+          input.remoteAuthorization ?? Option.none(),
+        )?.readCachedDpopHttp;
+        if (readCached)
+          authorization = yield* readCached(input.prepared.environmentId, authorization);
+      }
+      if (authorization?._tag === "Dpop" && !input.usePreparedAuthorization) {
         const remote = input.remoteAuthorization;
         if (remote === undefined || Option.isNone(remote)) {
           return yield* new RemoteEnvironmentAuthFetchError({
@@ -244,6 +252,7 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
       if (Result.isFailure(result)) {
         if (
           authorization?._tag === "Dpop" &&
+          !input.usePreparedAuthorization &&
           rejectedAccessToken === undefined &&
           result.failure._tag === "EnvironmentAuthInvalidError" &&
           result.failure.reason === "invalid_credential"
@@ -256,6 +265,7 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
 
       if (
         authorization?._tag === "Dpop" &&
+        !input.usePreparedAuthorization &&
         input.isUnauthorizedResponse?.(result.success) === true
       ) {
         if (rejectedAccessToken === undefined) {
