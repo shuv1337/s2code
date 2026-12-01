@@ -182,7 +182,7 @@ once published, install them with `yay -S s2code-bin` or
 against an actual fork release.
 
 `brew install --cask t3-code`, `scoop install extras/t3code`, and
-`winget install T3Tools.T3Code` install **upstream S2Code**, not this fork. No fork
+`winget install T3Tools.T3Code` install **upstream T3 Code**, not this fork. No fork
 Homebrew, Scoop or Winget package is available.
 
 ### Linux
@@ -267,7 +267,8 @@ computer.
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
 | **Codex**        | Connect with ChatGPT in Settings, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. | [Codex](./providers-codex.md)             |
 | **Claude**       | Install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`.                               | [Claude](./providers-claude.md)           |
-| **Grok Build**   | Enable Grok Build and sign in in Settings, or set `CURSOR_API_KEY`.                                                      | [Grok Build](./providers-grok.md)         |
+| **Cursor**       | Sign in in Settings or set `CURSOR_API_KEY`.                                                                             | [Cursor](./cursor.md)                     |
+| **Grok Build**   | Install [Grok Build CLI](https://x.ai/cli) and run `grok login`, or set `XAI_API_KEY`.                                   | [Grok Build](./providers-grok.md)         |
 | **Antigravity**  | Install managed runtime and sign in with Google in Settings.                                                             | [Antigravity](./providers-antigravity.md) |
 | **OpenCode**     | Install [OpenCode](https://opencode.ai) and run `opencode auth login`.                                                   | [OpenCode](./providers-opencode.md)       |
 | **Kiro**         | Install [Kiro CLI](https://kiro.dev/docs/cli/) and run `kiro-cli login`.                                                 | [Kiro](./providers-kiro.md)               |

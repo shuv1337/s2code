@@ -119,7 +119,7 @@ budget across all of your fork environments, development servers, and release
 channels. Channels remain separate installations, but a runaway agent in one
 can cause an agent in another to be killed.
 
-This is not a host-wide memory reservation. Upstream S2Code has an independent
+This is not a host-wide memory reservation. Upstream T3 Code has an independent
 budget: on a 16 GiB machine, each product can allow up to 12 GiB of agents, so
 running both near their limits can exhaust the host before either reaches its
 own cap. Limit simultaneous work across the two products, or ask your host
@@ -163,8 +163,8 @@ You can hide the notice until the problem clears, for an hour, or until tomorrow
 lasts only on that device, and a different problem always shows. A notice hidden
 until the problem clears also shows again if the problem comes back later, or if
 no device was connected to that machine for a while. The thread warning icons
-stay. A machine running an older T3
-Code can't tell when a problem clears, so there only the timed choices are
+stay. A machine running an older S2Code
+version can't tell when a problem clears, so there only the timed choices are
 offered and a swipe hides the pill for an hour.
 
 ## Troubleshooting
