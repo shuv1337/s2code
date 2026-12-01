@@ -1,0 +1,119 @@
+{
+  "buckets": [
+    {
+      "name": "i18n catalogs (generated)",
+      "invariant": "Preserve fork strings, including relay notices and S2Code branding.",
+      "paths": [
+        "^apps/(web|mobile)/src/i18n/translations/[^/]+\\.json$",
+        "^apps/marketing/src/i18n/[^/]+\\.ts$"
+      ]
+    },
+    {
+      "name": "Lockfile / patches / binary",
+      "invariant": "Keep S2Code Android branding and retain fork-only SDK patch hunks.",
+      "paths": [
+        "^pnpm-lock\\.yaml$",
+        "^patches/",
+        "^packages/provider-cursor/package\\.json$",
+        "^apps/mobile/assets/android-icon-mark\\.png$",
+        "^scripts/export-android-icons\\.ts$"
+      ]
+    },
+    {
+      "name": "Agent context budget",
+      "invariant": "Keep the measured agent context budget and compact Antigravity MCP limits.",
+      "paths": [
+        "^apps/server/src/provider/agentContextBudget\\.json$",
+        "^apps/server/src/provider/AgentContextBudget\\.test\\.ts$"
+      ]
+    },
+    {
+      "name": "Workflows",
+      "invariant": "Keep fork CI and gated relay deploys; avoid upstream-only secrets.",
+      "paths": ["^\\.github/"]
+    },
+    {
+      "name": "Telemetry / privacy",
+      "invariant": "S2Code sends zero background telemetry.",
+      "paths": [
+        "^docs/internals/08_product-analytics\\.md$",
+        "^apps/marketing/src/pages/(privacy-policy\\.astro|llms\\.txt\\.ts)$",
+        "^apps/server/src/telemetry/"
+      ]
+    },
+    {
+      "name": "Relay",
+      "invariant": "Keep iOS push claim suppression, gated relay deploys, and a linear migration snapshot chain.",
+      "paths": ["^infra/relay/"]
+    },
+    {
+      "name": "Antigravity (#506)",
+      "invariant": "Keep compact Antigravity MCP tool exposure and schema budgets.",
+      "paths": [
+        "^apps/server/src/(provider/Drivers/Antigravity|orchestration-v2/Adapters/Antigravity)",
+        "^apps/server/src/mcp/McpToolExposure\\."
+      ]
+    },
+    {
+      "name": "MCP server / tools",
+      "invariant": "Keep fork toolkits, the PR review annotate field, and compact advertised schemas.",
+      "paths": [
+        "^apps/server/src/mcp/",
+        "^packages/shared/src/t3McpToolPresentation\\.",
+        "^packages/contracts/src/orchestratorMcp\\."
+      ]
+    },
+    {
+      "name": "Orchestration core",
+      "invariant": "Keep namedInstance, delegatedFrom, and fork peer delegation.",
+      "paths": ["^apps/server/src/(orchestration-v2|peer)/"]
+    },
+    {
+      "name": "CLI / service / update / uninstall",
+      "invariant": "Keep fork runtime paths, update channel, branding, network settings, and archive smoke coverage.",
+      "paths": [
+        "^apps/server/src/cli/",
+        "^apps/server/src/cloud/(serviceLauncherClient|pinnedRuntime)\\.",
+        "^scripts/(install\\.|smoke-cli-archive\\.)"
+      ]
+    },
+    {
+      "name": "Web UI",
+      "invariant": "Keep S2Code branding, fork providers, and fork Settings rows.",
+      "paths": ["^apps/web/"]
+    },
+    {
+      "name": "Mobile UI",
+      "invariant": "Keep Cursor Keychain access handling and relay registration cleanup.",
+      "paths": ["^apps/mobile/"]
+    },
+    {
+      "name": "Providers / runtime / contracts",
+      "invariant": "Keep forwarded public origin handling, fork settings keys, and fork providers.",
+      "paths": [
+        "^packages/(client-runtime|contracts|provider-[^/]+)/",
+        "^packages/shared/src/keybindings\\.",
+        "^apps/server/src/(provider|vcs|git|project|auth|feedback)/",
+        "^apps/server/src/(ws|requestUrl|serverSettings)\\."
+      ]
+    },
+    {
+      "name": "Docs",
+      "invariant": "Preserve fork-only guidance and S2Code branding.",
+      "paths": ["^docs/"]
+    },
+    {
+      "name": "Tests",
+      "invariant": "Keep fork tests and resolve them with their owning source.",
+      "paths": ["\\.(test|spec)\\.[^/]+$"]
+    }
+  ],
+  "mechanical": {
+    "catalog": "^apps/(web|mobile)/src/i18n/translations/[^/]+\\.json$",
+    "marketing": "^apps/marketing/src/i18n/[^/]+\\.ts$",
+    "docs": "^docs/(README\\.md$|user/[^/]+\\.md$)",
+    "lockfile": "pnpm-lock.yaml",
+    "budget": "apps/server/src/provider/agentContextBudget.json",
+    "keepOurs": ["apps/mobile/assets/android-icon-mark.png", "scripts/export-android-icons.ts"]
+  }
+}

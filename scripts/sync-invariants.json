@@ -1,0 +1,68 @@
+{
+  "telemetryAllowlist": [],
+  "brandingAllowlist": [],
+  "workflowSecretAllowlist": ["GITHUB_TOKEN"],
+  "requiredCiJobs": ["ci"],
+  "historicalRelaySnapshotLinks": {
+    "20261124174410_account_deletions": {
+      "id": "0538d0fe-4847-4c62-85fb-420aa62709b3",
+      "prevIds": ["4a3b409a-6315-41e4-bd97-a2659709bf35"]
+    },
+    "20261130112833_direct_ios_push_claims": {
+      "id": "8d4fac92-3b31-4607-8715-229e13aef8bd",
+      "prevIds": ["0a77840f-76b7-46b8-9df4-14f4a48beeec", "42acc258-a4fa-46fe-862a-a4a9260230bd"]
+    }
+  },
+  "requiredSymbols": [
+    {
+      "path": "apps/server/src/requestUrl.ts",
+      "pattern": "\\bexport\\s+(?:const|function)\\s+getPublicRequestUrl\\b",
+      "name": "getPublicRequestUrl (#517)"
+    },
+    {
+      "path": "apps/server/src/requestUrl.ts",
+      "pattern": "[\"']T3CODE_FORWARDED_PUBLIC_ORIGIN[\"']",
+      "name": "T3CODE_FORWARDED_PUBLIC_ORIGIN (#517)"
+    },
+    {
+      "path": "infra/relay/src/persistence/schema.ts",
+      "pattern": "\\bdirectIosPush:\\s*jsonb\\(",
+      "name": "directIosPush (#519)"
+    },
+    {
+      "path": "apps/server/src/environment/ServerEnvironment.ts",
+      "pattern": "\\biosPushClaimsV1:\\s*true\\b",
+      "name": "iosPushClaimsV1 (#519)"
+    },
+    {
+      "path": "apps/mobile/src/features/agent-awareness/remoteRegistration.ts",
+      "pattern": "\\bfrom\\s+[\"']\\./relayRegistrationCleanup[\"']",
+      "name": "relayRegistrationCleanup import (#518)"
+    },
+    {
+      "path": "apps/mobile/src/features/agent-awareness/relayRegistrationCleanup.ts",
+      "pattern": "\\bexport const retryRelayRegistrationCleanup\\b",
+      "name": "relayRegistrationCleanup implementation (#518)"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts",
+      "pattern": "\\bmcpToolExposure:\\s*[\"']compact[\"']",
+      "name": "Antigravity compact MCP exposure (#506)"
+    },
+    {
+      "path": "apps/server/src/mcp/McpToolExposure.ts",
+      "pattern": "\\bexport const COMPACT_EAGER_TOOLS\\b",
+      "name": "COMPACT_EAGER_TOOLS (#506)"
+    },
+    {
+      "path": "apps/server/src/persistence/Migrations.ts",
+      "pattern": "yield\\*\\s*runForkMigrations\\(\\)",
+      "name": "ForkMigrations runner registration"
+    },
+    {
+      "path": "apps/server/src/persistence/ForkMigrations.ts",
+      "pattern": "\\bexport const runForkMigrations\\b",
+      "name": "ForkMigrations runner implementation"
+    }
+  ]
+}
