@@ -119,7 +119,7 @@ budget across all of your fork environments, development servers, and release
 channels. Channels remain separate installations, but a runaway agent in one
 can cause an agent in another to be killed.
 
-This is not a host-wide memory reservation. Upstream T3 Code has an independent
+This is not a host-wide memory reservation. Upstream S2Code has an independent
 budget: on a 16 GiB machine, each product can allow up to 12 GiB of agents, so
 running both near their limits can exhaust the host before either reaches its
 own cap. Limit simultaneous work across the two products, or ask your host
@@ -148,6 +148,24 @@ also offers to protect them, so you can still reach the machine. Memory
 protection takes effect at once. The server's protection from the kernel's
 out-of-memory killer takes effect after `s2code service restart`. `s2code service status` reports whether
 the protection is in place, and `s2code service protect --undo` removes it.
+
+When the host is in trouble, the sidebar (or a pill at the bottom of the thread
+list on mobile) says so: **Memory is slowing agents down** (this can happen before
+memory runs out), **Almost out of disk space** (where S2Code keeps its data and
+worktrees), or **Machine overloaded** (work waiting for a CPU or for the disk).
+A machine that is merely busy shows nothing. With several machines in trouble,
+one notice covers them all. On Linux the warning names the agents using the most
+memory or CPU, and you can force stop one there to free the machine for the
+rest. Their threads also show a warning icon in the thread list.
+
+You can hide the notice until the problem clears, for an hour, or until tomorrow
+(on mobile, swipe the pill away to hide it until the problem clears). Hiding
+lasts only on that device, and a different problem always shows. A notice hidden
+until the problem clears also shows again if the problem comes back later, or if
+no device was connected to that machine for a while. The thread warning icons
+stay. A machine running an older T3
+Code can't tell when a problem clears, so there only the timed choices are
+offered and a swipe hides the pill for an hour.
 
 ## Troubleshooting
 

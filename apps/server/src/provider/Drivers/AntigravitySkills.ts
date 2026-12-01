@@ -117,6 +117,14 @@ interface ScanBudget {
   remainingEntries: number;
 }
 
+// A symlink loop (ELOOP, mapped to BadResource) resolves nowhere, like a dangling link.
+const isSymlinkLoop = ({ reason }: PlatformError.PlatformError) =>
+  reason._tag === "BadResource" &&
+  typeof reason.cause === "object" &&
+  reason.cause !== null &&
+  "code" in reason.cause &&
+  reason.cause.code === "ELOOP";
+
 const readIfPresent = <A, R>(
   effect: Effect.Effect<A, PlatformError.PlatformError, R>,
   path: string,
@@ -124,7 +132,7 @@ const readIfPresent = <A, R>(
   effect.pipe(
     Effect.catchTags({
       PlatformError: (cause) =>
-        cause.reason._tag === "NotFound"
+        cause.reason._tag === "NotFound" || isSymlinkLoop(cause)
           ? Effect.undefined
           : Effect.fail(
               new AntigravitySkillsProbeError({ reason: "filesystem-error", path, cause }),
@@ -609,17 +617,21 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
   yield* scanDirectory(cliSkills, "user", "directory");
 
   const declaredUserSkillPaths = new Set<string>();
-  const userGeminiConfig = path.join(input.userHome, ".gemini", "config");
-  yield* scanSkillsConfig(
-    path.join(userGeminiConfig, "skills.json"),
-    userGeminiConfig,
-    "user",
-    EMPTY_SKILL_FILTER,
-    new Set(),
-    0,
-    undefined,
-    declaredUserSkillPaths,
-  );
+  for (const configDir of [
+    path.join(input.profileDirectory, "config"),
+    path.join(input.userHome, ".gemini", "config"),
+  ]) {
+    yield* scanSkillsConfig(
+      path.join(configDir, "skills.json"),
+      configDir,
+      "user",
+      EMPTY_SKILL_FILTER,
+      new Set(),
+      0,
+      undefined,
+      declaredUserSkillPaths,
+    );
+  }
   for (const compatDir of antigravityCompatibilityUserSkillDirectories(path, input.userHome)) {
     const lexicalKey = normalizeSkillPathKey(path, compatDir);
     const canonicalKey = yield* canonicalSkillPathKey(fileSystem, path, compatDir);

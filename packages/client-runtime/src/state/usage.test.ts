@@ -22,6 +22,7 @@ import {
   refreshUsage,
   refreshUsageLimits,
   resetCreditFailureText,
+  environmentIdsKey,
 } from "./usage.ts";
 
 const input = {
@@ -206,6 +207,12 @@ describe("manual usage refresh", () => {
     expect(reads).toBe(2);
     unmount();
   });
+});
+
+it("keeps an environment id containing a comma apart from two environments", () => {
+  expect(environmentIdsKey([EnvironmentId.make("a,b")])).not.toBe(
+    environmentIdsKey([EnvironmentId.make("b"), EnvironmentId.make("a")]),
+  );
 });
 
 describe("limits refresh cooldown", () => {

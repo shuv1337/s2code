@@ -4,7 +4,7 @@
 
 No. A harness turns an LLM into an agent (tools, execution loop, and results)—like Claude Code's Agent SDK or Codex App Server. S2Code drives those harnesses through one fast interface; it does not work without at least one installed agent.
 
-Bring your own: Claude Code, Codex, Cursor, Grok Build, OpenCode, Google Antigravity, Kiro, Pi, Muse Code, fx, or any [ACP agent](./providers-acp.md). See [Provider setup](./install.md#providers). (Longer read: [What is a harness?](https://t3.gg/blog/post/what-is-a-harness))
+Bring your own: Claude Code, Codex, Grok Build, OpenCode, Google Antigravity, Kiro, Pi, Muse Code, fx, or any [ACP agent](./providers-acp.md). See [Provider setup](./install.md#providers). (Longer read: [What is a harness?](https://t3.gg/blog/post/what-is-a-harness))
 
 ## Why use S2Code instead of Claude Code or the Codex app?
 
@@ -23,7 +23,7 @@ S2Code is free. You pay your model providers directly. LAN, Tailscale, and deskt
 
 ## Can I fork or redistribute S2Code?
 
-Yes. The source code is available under the [MIT License](../../LICENSE). S2Code is an independent fork, not an official T3 Code build.
+Yes. The source code is available under the [MIT License](../../LICENSE). S2Code is an independent fork, not an official S2Code build.
 
 ## Why is my Claude 5-hour limit draining so fast?
 

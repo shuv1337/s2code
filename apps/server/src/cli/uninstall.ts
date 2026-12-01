@@ -46,6 +46,8 @@ export class CliUninstallError extends Schema.TaggedError<CliUninstallError>()(
 export interface UninstallPlan {
   readonly service: boolean;
   readonly otherHomeService: string | undefined;
+  /** The unit of an installed service whose T3 home could not be read. */
+  readonly unknownHomeService: string | undefined;
   readonly versionsDir: string;
   readonly launchers: ReadonlyArray<string>;
   readonly runtimeDir: string | undefined;
@@ -163,8 +165,10 @@ export const findRecordedLaunchers = Effect.fn("cli.uninstall.find_recorded_laun
 
 // cmd.exe needs verbatim quoting and literal paths, with delayed expansion disabled. The shell
 // starts in System32 and runs ping from there, whatever directory `t3 uninstall` was run in.
+// Detached, it has no console, so ping would open a window of its own without headless conhost.
 export function spawnWindowsRemoval(environment: NodeJS.ProcessEnv, dir: string) {
   const ping = windowsSystem32Path(environment, "ping.exe");
+  const conhost = windowsSystem32Path(environment, "conhost.exe");
   return NodeChildProcess.spawn(
     environment["ComSpec"] ?? environment["COMSPEC"] ?? windowsSystem32Path(environment, "cmd.exe"),
     [
@@ -172,11 +176,16 @@ export function spawnWindowsRemoval(environment: NodeJS.ProcessEnv, dir: string)
       "/v:off",
       "/s",
       "/c",
-      '""%T3_UNINSTALL_PING%" -n 3 127.0.0.1 >nul & rmdir /s /q "%T3_UNINSTALL_RUNTIME%""',
+      '"start "" /wait "%T3_UNINSTALL_CONHOST%" --headless "%T3_UNINSTALL_PING%" -n 3 127.0.0.1 >nul & rmdir /s /q "%T3_UNINSTALL_RUNTIME%""',
     ],
     {
       cwd: NodePath.win32.dirname(ping),
-      env: { ...process.env, T3_UNINSTALL_PING: ping, T3_UNINSTALL_RUNTIME: dir },
+      env: {
+        ...process.env,
+        T3_UNINSTALL_CONHOST: conhost,
+        T3_UNINSTALL_PING: ping,
+        T3_UNINSTALL_RUNTIME: dir,
+      },
       windowsVerbatimArguments: true,
       detached: true,
       stdio: "ignore",
@@ -231,6 +240,10 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
   const plan: UninstallPlan = {
     service: servesThisHome && ownsUnit,
     otherHomeService: servesThisHome || !ownsUnit ? undefined : installedBaseDir,
+    unknownHomeService:
+      status.supported && status.installed && ownsUnit && installedBaseDir === undefined
+        ? status.unitPath
+        : undefined,
     versionsDir,
     launchers: [...new Set([...launchers, ...(yield* findRecordedLaunchers(versionsDir))])],
     runtimeDir: (yield* fs.exists(runtimeDir).pipe(Effect.orElseSucceed(() => false)))
@@ -268,12 +281,16 @@ export const uninstallCommand = Command.make("uninstall", {
   ),
 );
 
-const logOtherHomeService = (plan: UninstallPlan) =>
-  plan.otherHomeService === undefined
-    ? Effect.void
-    : Console.log(
-        `The s2code service serves ${plan.otherHomeService}, so it was not removed. Pass \`${BootService.formatBootServiceBaseDirOption(plan.otherHomeService)}\` to remove it.`,
-      );
+const logLeftService = (plan: UninstallPlan) =>
+  plan.unknownHomeService !== undefined
+    ? Console.log(
+        `An S2Code service definition was found, but its S2Code home could not be determined, so it was not removed. Check ${plan.unknownHomeService}.`,
+      )
+    : plan.otherHomeService === undefined
+      ? Effect.void
+      : Console.log(
+          `The S2Code service serves ${plan.otherHomeService}, so it was not removed. Pass \`${BootService.formatBootServiceBaseDirOption(plan.otherHomeService)}\` to remove it.`,
+        );
 
 export const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
   readonly baseDir: string;
@@ -293,7 +310,7 @@ export const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
   ) {
     yield* Console.log(`Nothing to remove: s2code is not installed for ${input.baseDir}.`);
     yield* Console.log(`  ${yield* resolveUninstallGuidance}`);
-    yield* logOtherHomeService(plan);
+    yield* logLeftService(plan);
     return;
   }
 
@@ -395,5 +412,5 @@ export const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
     (yield* resolveServerInstallation)?.kind === "npm-global"
   )
     yield* Console.log(yield* resolveUninstallGuidance);
-  yield* logOtherHomeService(plan);
+  yield* logLeftService(plan);
 });

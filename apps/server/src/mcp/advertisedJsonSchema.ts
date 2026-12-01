@@ -92,6 +92,26 @@ const mergeTaggedObjects = (branches: ReadonlyArray<JsonObject>): JsonObject | u
   return { type: "object", properties, required: [tag.key, ...requiredByAll] };
 };
 
+const isObjectMap = (branch: Json): branch is JsonObject =>
+  Predicate.isObject(branch) &&
+  branch.type === "object" &&
+  (branch.properties === undefined ||
+    (Predicate.isObject(branch.properties) && Object.keys(branch.properties).length === 0));
+
+const isArrayOfObjects = (branch: Json) =>
+  Predicate.isObject(branch) &&
+  branch.type === "array" &&
+  Predicate.isObject(branch.items) &&
+  branch.items.type === "object";
+
+/** Cursor's CallDynamicTool strips or corrupts a nested array-or-object union. Advertise the object map. */
+const preferObjectMapOverItemArray = (branches: ReadonlyArray<Json>): JsonObject | undefined => {
+  if (branches.length !== 2) return undefined;
+  const objectMap = branches.find(isObjectMap);
+  const itemArray = branches.find(isArrayOfObjects);
+  return objectMap && itemArray ? objectMap : undefined;
+};
+
 const compact = (schema: Json, optional: boolean): Json => {
   if (Array.isArray(schema)) return schema.map((item) => compact(item, false));
   if (!Predicate.isObject(schema)) return schema;
@@ -123,7 +143,7 @@ const compact = (schema: Json, optional: boolean): Json => {
     if (branches.length > 1 && branches.every(Predicate.isObject)) {
       const scalars = mergeScalars(branches);
       if (scalars !== undefined) return { ...scalars, ...rest };
-      const tagged = mergeTaggedObjects(branches);
+      const tagged = mergeTaggedObjects(branches) ?? preferObjectMapOverItemArray(branches);
       if (tagged !== undefined) return compact({ ...tagged, ...rest }, optional);
     }
     return { ...rest, anyOf: branches };
@@ -133,8 +153,8 @@ const compact = (schema: Json, optional: boolean): Json => {
 
 /**
  * Drops redundant JSON keywords, JSON-string fallbacks, and optional null branches from what T3
- * advertises. Merges compatible scalar and disjoint tagged object unions but keeps heterogeneous
- * and required nullable unions. Decoding still uses the full schema.
+ * advertises. Merges compatible scalars and tagged objects, and prefers the object in an
+ * array-or-object map union. Decoding still uses the full schema.
  */
 export const advertisedJsonSchema = (tool: Tool.Any) =>
   compact(Tool.getJsonSchema(tool), false) as ReturnType<typeof Tool.getJsonSchema>;

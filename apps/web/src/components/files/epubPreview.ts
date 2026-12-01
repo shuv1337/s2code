@@ -17,7 +17,7 @@ import type { EpubLocation, EpubNarrationCue, EpubPage } from "./officePreviewPr
 import { isPreviewError, PreviewError } from "./previewFailure";
 
 const htmlTags = new Set(
-  "a abbr address article aside audio b bdi bdo big blockquote canvas caption cite code col colgroup dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup i ins kbd li main mark nav ol p pre q rp rt ruby s samp section small span strong sub summary sup table tbody td tfoot th thead time tr u ul var video".split(
+  "a abbr acronym address article aside audio b bdi bdo big blockquote canvas caption center cite code col colgroup dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup i ins kbd li main mark nav ol p pre q rp rt ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead time tr tt u ul var video".split(
     " ",
   ),
 );
@@ -31,7 +31,8 @@ const staticControls = new Set(["button", "input", "select", "textarea"]);
 const svgTags = new Set(
   (
     "svg g a defs desc title path rect circle ellipse line polyline polygon text tspan image use symbol switch textPath clipPath mask pattern marker linearGradient radialGradient stop " +
-    "filter feGaussianBlur feColorMatrix feSpecularLighting feDistantLight feComposite feOffset feComponentTransfer feFuncA"
+    "filter feGaussianBlur feColorMatrix feSpecularLighting feDiffuseLighting feDistantLight fePointLight feSpotLight feComposite feOffset feComponentTransfer feFuncA feFuncR feFuncG feFuncB feFlood feBlend feMerge feMergeNode feDropShadow " +
+    "feMorphology feTurbulence feDisplacementMap feConvolveMatrix feTile"
   ).split(" "),
 );
 const mathTags = new Set(
@@ -114,8 +115,10 @@ const svgAttrs = (
   "gradientUnits gradientTransform spreadMethod fx fy fr offset stop-color stop-opacity clip-path " +
   "clip-rule clipPathUnits mask maskUnits maskContentUnits patternUnits patternContentUnits patternTransform startOffset " +
   "marker-start marker-mid marker-end markerWidth markerHeight markerUnits refX refY orient " +
-  "filter filterUnits primitiveUnits stdDeviation in in2 result type values color-interpolation-filters " +
-  "kernelUnitLength surfaceScale specularExponent specularConstant lighting-color azimuth elevation operator slope intercept"
+  "filter filterUnits primitiveUnits stdDeviation in in2 result type values color-interpolation-filters flood-color flood-opacity mode " +
+  "kernelUnitLength surfaceScale specularExponent specularConstant lighting-color azimuth elevation operator slope intercept tableValues amplitude exponent " +
+  "diffuseConstant z pointsAtX pointsAtY pointsAtZ limitingConeAngle k1 k2 k3 k4 " +
+  "radius baseFrequency numOctaves seed stitchTiles scale xChannelSelector yChannelSelector order kernelMatrix divisor bias targetX targetY edgeMode preserveAlpha"
 ).split(" ");
 const mathAttrs = (
   "display displaystyle mathvariant mathsize mathcolor mathbackground accent accentunder columnalign " +
@@ -215,7 +218,8 @@ async function readChapter(archive: JSZip, path: string, mime: string): Promise<
     if (!tree.isElementNode(node)) return [];
     return [
       {
-        name: node.tagName,
+        // parse5 8.0.1 omits feDropShadow from its SVG tag-name adjustment table.
+        name: node.tagName === "fedropshadow" ? "feDropShadow" : node.tagName,
         attrs: Object.fromEntries(
           node.attrs.map(({ name, prefix, value }) => [prefix ? `${prefix}:${name}` : name, value]),
         ),
@@ -232,6 +236,18 @@ async function readChapter(archive: JSZip, path: string, mime: string): Promise<
     ),
     text: "",
   };
+}
+
+function cssUnescape(value: string) {
+  return value.replace(
+    /\\(?:([\da-f]{1,6})(?:\r\n|[ \t\r\n\f])?|\r\n|[\r\n\f]|([\s\S]))/gi,
+    (_, hex: string | undefined, char: string | undefined) => {
+      if (!hex) return char ?? "";
+      const code = Number.parseInt(hex, 16);
+      const valid = code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+      return String.fromCodePoint(valid ? code : 0xfffd);
+    },
+  );
 }
 
 function localPath(archive: JSZip, base: string, href: string) {
@@ -601,8 +617,14 @@ export async function openEpub(archive: JSZip) {
       const bytes = await entry.async("uint8array");
       if (bytes.length > 1024 * 1024) return "";
       const type = media.get(target);
+      const ext = extension(target);
       let content;
-      if (type === "application/ttml+xml" || extension(target) === "ttml") {
+      if (
+        type === "application/ttml+xml" ||
+        type === "application/ttaf+xml" ||
+        ext === "ttml" ||
+        ext === "dfxp"
+      ) {
         try {
           content = ttmlCaptions(parseXml(officeXmlDecoder(bytes).decode(bytes)));
         } catch (cause) {
@@ -648,10 +670,12 @@ export async function openEpub(archive: JSZip) {
       let result = "";
       let end = 0;
       for (const match of css.matchAll(
-        /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)/gi,
+        /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\burl\(\s*(?:"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'|((?:\\(?:[\da-f]{6}|[\da-f]{1,5}(?![\da-f]))(?:\r\n|[ \t\r\n\f])?|\\[^\da-f]|[^\s()\\])*))\s*\)/gi,
       )) {
-        const href = match[1] ?? match[2] ?? match[3];
-        if (href === undefined || href.startsWith("#")) continue;
+        const raw = match[1] ?? match[2] ?? match[3];
+        if (raw === undefined) continue;
+        const href = /^data:/i.test(raw) ? raw : cssUnescape(raw);
+        if (href.startsWith("#")) continue;
         const data = /^data:/i.test(href)
           ? embeddedAsset(
               href.replace(/\\(?:\r\n|[\r\n\f])/g, ""),
@@ -673,12 +697,17 @@ export async function openEpub(archive: JSZip) {
       styleBytes += css.length;
       if (depth >= 8 || styleBytes > 1024 * 1024 || styles.length >= 64) return;
       css = css.replace(/^\uFEFF/, "").replace(/^\s*@charset\s+["'][^"']+["']\s*;/i, "");
+      // `(?=(x))\1` makes the target and the tail atomic; backtracking into them is quadratic.
       const prelude =
-        /^\s*(?:\/\*[\s\S]*?\*\/\s*)*@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^\s;)]+))\s*\)?\s*([^;]*);/i;
+        /^\s*(?:\/\*[\s\S]*?\*\/\s*)*@import\s+(?:url\(\s*)?(?:"(?=((?:\\[\s\S]|[^"\\])+))\1"|'(?=((?:\\[\s\S]|[^'\\])+))\2'|(?=((?:\\(?:[\da-f]{6}|[\da-f]{1,5}(?![\da-f]))(?:\r\n|[ \t\r\n\f])?|\\[^\da-f]|[^\s;)\\])+))\3)(?=(\s*\)?\s*([^;]*)))\4;/i;
       for (let match = prelude.exec(css); match; match = prelude.exec(css)) {
         css = css.slice(match[0].length);
-        const target = localPath(archive, base, match[1] ?? match[2] ?? match[3] ?? "");
-        const condition = match[4]?.trim() ?? "";
+        const target = localPath(
+          archive,
+          base,
+          cssUnescape(match[1] ?? match[2] ?? match[3] ?? ""),
+        );
+        const condition = match[5]?.trim() ?? "";
         if (target && !stylePaths.has(target)) {
           stylePaths.add(target);
           const imported = await archive.file(target)!.async("string");
@@ -762,7 +791,10 @@ export async function openEpub(archive: JSZip) {
       if (formTag && staticControls.has(tag) && node.attrs.disabled === undefined)
         props += " disabled";
       if (tag === "svg")
-        props += ' xmlns="http://www.w3.org/2000/svg"' + attr("xml:space", node.attrs["xml:space"]);
+        props +=
+          ' xmlns="http://www.w3.org/2000/svg"' +
+          (svgDepth ? ' xmlns:epub="http://www.idpf.org/2007/ops"' : "") +
+          attr("xml:space", node.attrs["xml:space"]);
       if (tag === "math") props += ' xmlns="http://www.w3.org/1998/Math/MathML"';
       if (tag === "table" && node.children.some((child) => tagName(child) === "tr"))
         props += ' data-epub-direct-rows=""';

@@ -694,6 +694,10 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                     providerVersion?.replace(/^v/, "") !== targetVersion)
                 );
               });
+            const startupFailure = verifiedProviders.find(
+              (verifiedProvider) =>
+                verifiedProvider.status === "error" && verifiedProvider.message?.trim(),
+            )?.message;
             const stillOutdated =
               installedVersionMismatch ||
               (installedVersion === undefined &&
@@ -705,7 +709,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 startedAt,
                 finishedAt,
                 message: couldNotVerify
-                  ? "Update command completed, but S2Code could not verify the provider version."
+                  ? startupFailure
+                    ? `Update command completed, but the provider cannot start: ${startupFailure.trim()}`
+                    : "Update command completed, but S2Code could not verify the provider version."
                   : stillOutdated
                     ? "Update command completed, but S2Code still detects an outdated provider version."
                     : needsOpenCodeServerRestart(verifiedProviders)

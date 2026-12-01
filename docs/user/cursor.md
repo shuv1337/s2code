@@ -1,4 +1,4 @@
-# Cursor
+# Grok Build
 
 Run Cursor's local agent in S2Code using your paid Cursor account or `CURSOR_API_KEY`.
 

@@ -47,6 +47,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { usageAxisDayLabel, usageAxisHourLabel } from "./usageAxisLabels";
+import { UsageAccessCard, type UsageAccessPrompt } from "./UsageAccessCard";
 import { UsageDailyChart } from "./UsageDailyChart";
 import { toggleUsageEnvironment } from "./usageEnvironmentSelection";
 import { useRefreshLimits } from "./UsageLimitsSection";
@@ -157,6 +158,13 @@ function UsageScreen(props: {
   const canReadDiagnostics = selectedEnvironments.some(
     (environment) => environment.canReadDiagnostics,
   );
+  const accessPrompts: UsageAccessPrompt[] = selectedEnvironments.flatMap((environment) =>
+    environment.accessRequests.map((request) => ({
+      ...request,
+      environmentId: environment.environmentId,
+      environmentLabel: environment.label,
+    })),
+  );
 
   const days = enumerateDays(window.sinceDay, window.untilDay);
   const chartDays =
@@ -231,14 +239,6 @@ function UsageScreen(props: {
   );
 
   const showEnvironmentFilter = environments.length > 0 || selectedEnvironmentIds !== null;
-  const selectEnvironment = (value: string) => {
-    if (value === "all") {
-      setSelectedEnvironmentIds(null);
-      return;
-    }
-    const id = EnvironmentId.make(value);
-    setSelectedEnvironmentIds((selected) => toggleUsageEnvironment(selected, environments, id));
-  };
   const environmentMenu = {
     title: gt("Filter usage environments"),
     icon:
@@ -250,15 +250,18 @@ function UsageScreen(props: {
         id: "all",
         title: gt("All environments"),
         selected: selectedEnvironmentIds === null,
-        onPress: () => selectEnvironment("all"),
+        onPress: () => setSelectedEnvironmentIds(null),
       },
       ...environments.map((environment) => ({
-        id: environment.environmentId,
+        id: `environment:${environment.environmentId}`,
         title: environment.label,
         subtitle: usageEnvironmentStatus(environment, refreshingUsage, m),
         selected:
           selectedEnvironmentIds === null || selectedEnvironmentIds.has(environment.environmentId),
-        onPress: () => selectEnvironment(environment.environmentId),
+        onPress: () =>
+          setSelectedEnvironmentIds((selected) =>
+            toggleUsageEnvironment(selected, environments, environment.environmentId),
+          ),
       })),
     ],
   };
@@ -322,7 +325,9 @@ function UsageScreen(props: {
               entering={FadeIn.duration(160).reduceMotion(ReduceMotion.System)}
               className="gap-6"
             >
-              {showingLimits ? (
+              {accessPrompts.length > 0 ? (
+                <UsageAccessCard prompts={accessPrompts} />
+              ) : showingLimits ? (
                 <UsageLimitsSection
                   now={limits.now}
                   failedLabels={limits.failedLabels}
@@ -791,7 +796,8 @@ function ProviderSection(props: {
             )}
             <Text className="text-sm text-foreground-muted">
               {metric === "cost"
-                ? gt("{share} of cost · {tokens} tokens", {
+                ? gt("{share} of cost · {tokens} {n, plural, one {token} other {tokens}}", {
+                    n: Math.round(provider.totalTokens),
                     share: formatPercent(share),
                     tokens: formatTokens(provider.totalTokens),
                   })
@@ -859,7 +865,10 @@ function TotalsSection(props: {
           columns={props.columns}
           label={gt("Uncached input")}
           value={formatTokens(merged.uncachedInputTokens)}
-          detail={gt("{tokens} cache writes", { tokens: formatTokens(merged.cacheCreationTokens) })}
+          detail={gt(
+            "{n, plural, one {{tokens} token written to cache} other {{tokens} tokens written to cache}}",
+            { n: merged.cacheCreationTokens, tokens: formatTokens(merged.cacheCreationTokens) },
+          )}
         />
         <MetricCell
           columns={props.columns}
@@ -1052,10 +1061,12 @@ function ModelsSection(props: {
                         cost: formatUsd(model.costUsd),
                       })
                   : isModelCostUnknown(model)
-                    ? gt("no known rates · {tokens} tokens", {
+                    ? gt("no known rates · {tokens} {n, plural, one {token} other {tokens}}", {
+                        n: Math.round(model.totalTokens),
                         tokens: formatTokens(model.totalTokens),
                       })
-                    : gt("{share} of cost · {tokens} tokens", {
+                    : gt("{share} of cost · {tokens} {n, plural, one {token} other {tokens}}", {
+                        n: Math.round(model.totalTokens),
                         share: formatPercent(model.costShare),
                         tokens: formatTokens(model.totalTokens),
                       })}
