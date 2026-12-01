@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { OrchestratorMcpDelegateTaskInput } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
 
@@ -140,24 +141,14 @@ it("does not mistake overlapping enums for a discriminator", () => {
   ]);
 });
 
-it("advertises both delegated option shapes with their description", () => {
-  expect(advertisedJsonSchema(OrchestratorToolkit.tools.delegate_task).properties).toHaveProperty(
-    "target.properties.options",
-    {
-      anyOf: [
-        expect.objectContaining({
-          type: "array",
-          items: expect.objectContaining({ type: "object", required: ["id", "value"] }),
-        }),
-        {
-          type: "object",
-          additionalProperties: { anyOf: [{ type: "string" }, { type: "boolean" }] },
-        },
-      ],
-      description:
-        "Ids vary by provider; see `orchestrator_capabilities`. Given values override inherited. [] or {} clears.",
-    },
-  );
+it("continues accepting both delegated option shapes on the wire", () => {
+  const decode = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskInput);
+  const selections = [{ id: "effort", value: "high" }];
+  for (const options of [selections, { effort: "high" }]) {
+    expect(decode({ task: "Check the work", target: { options } }).target?.options).toEqual(
+      selections,
+    );
+  }
 });
 
 it("advertises only string enum values, which Gemini requires", () => {

@@ -1,25 +1,26 @@
 # MCP servers and skills
 
-S2Code can add MCP servers to the agent sessions on an environment and hide skills from its
-agents. There's no settings page for this yet. Ask an agent to add a server: it asks you for any key
-in a private card, and S2Code keeps the key in its secret store, never in settings.json. You can also edit
-the environment's `<t3-home>/userdata/settings.json` (`~/.t3/userdata/settings.json` by default)
-yourself. S2Code reads the file as soon as it's saved. Agent sessions get the change when they
-next start.
+S2Code can add MCP servers to individual agent sessions and hide skills from agents. For servers
+managed through **Settings → MCP servers**, see [Shared MCP servers](./mcp-servers.md).
+
+Ask an agent to add a session server: it asks you for any key in a private card, and S2Code keeps
+the key in its secret store. You can also edit `<s2code-home>/userdata/settings.json` on the host
+(`~/.s2code-v2/userdata/settings.json` for a default stable install). S2Code reads the file as soon
+as it's saved. Agent sessions get the change when they next start.
 
 If the file isn't valid JSON or holds a value S2Code can't read, S2Code runs on default settings
 until the file is fixed. The server log says what it couldn't read.
 
 ## MCP servers
 
-Servers go under `mcpServers`, keyed by name. A name starts with a lowercase letter and uses only
-lowercase letters, digits, `-` and `_`, up to 48 characters. Otherwise the JSON from a server's docs
-works as written. Never put a key or token in this file. Name an environment variable instead, as
-`${NAME}`, `${NAME:-default}` or `${env:NAME}`:
+Environment-wide session servers go under `agentMcpServers`, keyed by name. A name starts with a
+lowercase letter and uses only lowercase letters, digits, `-` and `_`, up to 48 characters.
+Otherwise the JSON from a server's docs works as written. Never put a key or token in this file.
+Name an environment variable instead, as `${NAME}`, `${NAME:-default}` or `${env:NAME}`:
 
 ```json
 {
-  "mcpServers": {
+  "agentMcpServers": {
     "playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] },
     "github": {
       "url": "https://api.githubcopilot.com/mcp/",
@@ -46,7 +47,7 @@ saved by an agent like any other key:
 
 ```json
 {
-  "mcpServers": {
+  "agentMcpServers": {
     "gmail": {
       "url": "https://gmailmcp.googleapis.com/mcp/v1",
       "oauth": {
@@ -64,7 +65,7 @@ Set `"enabled": false` on a server to switch it off without removing it. The nam
 `t3-code-direct` are taken by S2Code's own servers.
 
 These servers come on top of the ones each agent loads from its own config, which S2Code never
-edits. Claude, Codex, Grok Build, OpenCode and the ACP agents (such as Kiro and Antigravity) get
+edits. Claude, Codex, Cursor, OpenCode and ACP agents (such as Grok Build, Kiro, and Antigravity) get
 them; an ACP agent that doesn't support URL servers gets only the command ones. OpenCode 1.x gets
 them only when S2Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
 supported yet.

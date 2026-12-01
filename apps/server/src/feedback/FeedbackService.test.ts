@@ -536,11 +536,10 @@ it.effect("names the failed call a report follows, and sends each problem once a
     yield* Effect.gen(function* () {
       const feedback = yield* Feedback.FeedbackService;
       const failures = yield* ToolFailures.ToolFailures;
-      const sentCodes = Ref.get(events).pipe(
-        Effect.map((rows) =>
-          rows.map(([, properties]) => (properties as { errorCode?: string }).errorCode),
-        ),
-      );
+      const sql = yield* SqlClient.SqlClient;
+      const sentCodes = sql<{ readonly error_code: string | null }>`
+        SELECT error_code FROM agent_feedback WHERE sent = 1 ORDER BY rowid
+      `.pipe(Effect.map((rows) => rows.map((row) => row.error_code)));
       const report = feedback
         .submit(input, fromThread)
         .pipe(Effect.map((stored) => "sent" in stored && stored.sent));
@@ -561,7 +560,7 @@ it.effect("names the failed call a report follows, and sends each problem once a
       // A failure too long ago is not what the report is about, and no failure is a problem too.
       yield* TestClock.adjust(ToolFailures.TOOL_FAILURE_REPORT_WINDOW_MS + 1);
       expect(yield* report).toBe(true);
-      expect(yield* sentCodes).toEqual(["thread_not_found", "invalid_request", undefined]);
+      expect(yield* sentCodes).toEqual(["thread_not_found", "invalid_request", null]);
       yield* Ref.set(runId, RunId.make("run:3"));
       expect(yield* report).toBe(false);
 
