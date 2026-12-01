@@ -1363,7 +1363,11 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       yield* runBackgroundOperations();
       expect(getAgentAwarenessRegistrationStatus()).toBe("failed");
       expect(
-        fetchMock.mock.calls.some(([request]) => request.url.endsWith("/v1/mobile/devices")),
+        fetchMock.mock.calls.some(([request]) =>
+          (request instanceof Request ? request.url : String(request)).endsWith(
+            "/v1/mobile/devices",
+          ),
+        ),
       ).toBe(false);
       expect(Notifications.getPermissionsAsync).not.toHaveBeenCalled();
       expect(relayRegistrationStore.save).not.toHaveBeenCalled();

@@ -82,6 +82,7 @@ function buildAgentAwarenessDeepLink(input: {
 }
 
 export interface ProjectThreadAwarenessV2Input {
+  readonly includeDelegatedOutcome?: boolean;
   readonly environmentId: EnvironmentId;
   readonly project: Pick<Project, "title">;
   readonly thread: Pick<
@@ -116,7 +117,11 @@ export function projectThreadAwarenessV2(
   }
   if (phase === "completed" && thread.latestRunStopRequested === true) return null;
   // Like a local subagent's, a linked environment's task outcome reaches the user through its parent.
-  if (thread.delegatedFrom != null && (phase === "completed" || phase === "failed")) {
+  if (
+    !input.includeDelegatedOutcome &&
+    thread.delegatedFrom != null &&
+    (phase === "completed" || phase === "failed")
+  ) {
     return null;
   }
   // Resolve the phase first so live or waiting work stays visible after settlement.
