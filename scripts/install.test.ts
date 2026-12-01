@@ -487,6 +487,29 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         await NodeFSP.rm(root, { recursive: true, force: true });
       }
     });
+
+    it("prints the launcher path when another s2code runs first", async () => {
+      const root = await NodeFSP.realpath(
+        await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "s2code-install-shadow-")),
+      );
+      try {
+        const otherBin = NodePath.join(root, "old-bin");
+        const binDir = NodePath.join(root, "new bin");
+        await NodeFSP.mkdir(otherBin);
+        await NodeFSP.writeFile(NodePath.join(otherBin, "s2code"), "#!/bin/sh\n", { mode: 0o755 });
+        const shadowed = await installOver({
+          root,
+          script: "install.sh",
+          home: NodePath.join(root, "home"),
+          binDir,
+          env: { PATH: `${otherBin}:/usr/bin:/bin` },
+        });
+        expect(shadowed.code, shadowed.output).toBe(0);
+        expect(shadowed.output).toContain(`so run '${binDir}/s2code' to use this one.`);
+      } finally {
+        await NodeFSP.rm(root, { recursive: true, force: true });
+      }
+    });
   },
 );
 

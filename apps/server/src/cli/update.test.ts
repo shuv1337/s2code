@@ -132,7 +132,7 @@ it.effect(
       );
       assert.equal(
         unauthenticated.message,
-        "No published preview release was found. If it's behind auth, run `t3 update --channel preview --github-token $(gh auth token)`.",
+        "No published preview release was found. If it's behind auth, run `s2code update --channel preview --github-token $(gh auth token)`.",
       );
 
       const rejected = yield* resolveNewestVersion("preview", "bad-token").pipe(
@@ -1243,7 +1243,7 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
       assert.match(
         output,
         new RegExp(
-          `Background service still running the version before ${version}\\. Run \`[^\`]+ service restart --base-dir ${baseDir}\` when you are ready to switch it to ${version}\\.`,
+          `Background service still running the version before ${version}\\. Run \`[^\`]+ service restart --base-dir '${baseDir}'\` when you are ready to switch it to ${version}\\.`,
         ),
       );
       // The home holds a space, so the printed command is quoted to paste into a shell.
@@ -1264,11 +1264,13 @@ it.layer(NodeServices.layer)("t3 update with a service whose home it cannot read
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
       const targetVersion = "99.0.0";
       const runtime = pinnedRuntimePaths(path, baseDir, targetVersion, "linux");
+      yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "s2code\n");
       yield* fs.makeDirectory(runtime.versionDir, { recursive: true });
       yield* fs.writeFileString(runtime.entryPath, "");
       yield* fs.writeFileString(runtime.sentinelPath, `${targetVersion}\n`);
+      yield* fs.writeFileString(path.join(runtime.versionDir, ".install-product"), "s2code\n");
       const unitPath = path.join(baseDir, "t3code.service");
-      // A unit that names no home T3 Code can read, such as a quoted Environment= line.
+      // A unit that names no home S2Code can read, such as a quoted Environment= line.
       const service = Layer.mock(BootService.BootService, {
         status: Effect.succeed<BootService.BootServiceStatus>({
           supported: true,
@@ -1321,10 +1323,10 @@ it.layer(NodeServices.layer)("t3 update with a service whose home it cannot read
         ),
       );
 
-      assert.notInclude(output, "another T3 home");
+      assert.notInclude(output, "another S2Code home");
       assert.include(
         output,
-        `A background service definition was found, but its T3 home could not be determined, so it was left unchanged. Check ${unitPath}.`,
+        `A background service definition was found, but its S2Code home could not be determined, so it was left unchanged. Check ${unitPath}.`,
       );
     }).pipe(
       Effect.provideService(HostProcess.Platform, "linux"),
@@ -1512,7 +1514,7 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
 
       assert.equal(
         error.message,
-        "No release archive was found for t3@99.0.0. If it's behind auth, run `t3 update 99.0.0 --yes --github-token $(gh auth token)`.",
+        "No release archive was found for s2code@99.0.0. If it's behind auth, run `s2code update 99.0.0 --yes --github-token $(gh auth token)`.",
       );
     }).pipe(
       Effect.provideService(HostProcess.Platform, "linux"),

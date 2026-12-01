@@ -45,6 +45,7 @@ const traceSummaryFixture = Effect.gen(function* () {
   const baseDir = yield* fs.makeTempDirectoryScoped();
   const traceFilePath = path.join(baseDir, "trace.ndjson");
   const rotatedPath = `${traceFilePath}.1`;
+  yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "s2code\n");
   yield* fs.makeDirectory(rotatedPath);
 
   const run = Command.runWith(traceCommand, { version: "0.0.0" })([

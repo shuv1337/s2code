@@ -479,7 +479,13 @@ launchers="${t3_home}/runtime/launchers"
 grep -qxF "$launcher" "$launchers" 2>/dev/null || printf '%s\n' "$launcher" >> "$launchers"
 if "$interactive"; then printf '\r\033[2K' >&2; fi
 printf '  %sInstalled s2code %s%s\n\n' "$green" "$version" "$reset" >&2
-case ":${PATH}:" in
-  *":${bin_dir}:"*) printf '  Run %s%s%s to use S2Code here, or %s%s up%s to use it from your other devices.\n\n' "$bold" "$command_name" "$reset" "$bold" "$command_name" "$reset" ;;
-  *) printf '  Add %s to your PATH, then run %s%s%s.\n\n' "$bin_dir" "$bold" "$command_name" "$reset" ;;
-esac
+first_command="$(command -v "$command_name" 2>/dev/null | tr -s / || true)"
+if [ -n "$first_command" ] && [ "$first_command" != "$launcher" ]; then
+  shown="$(printf '%sx' "$launcher" | sed "s/'/'\\\\''/g")"
+  printf "  Another %s at %s runs first, so run %s'%s'%s to use this one.\n\n" "$command_name" "$first_command" "$bold" "${shown%x}" "$reset"
+else
+  case ":${PATH}:" in
+    *":${bin_dir}:"*) printf '  Run %s%s%s to use S2Code here, or %s%s up%s to use it from your other devices.\n\n' "$bold" "$command_name" "$reset" "$bold" "$command_name" "$reset" ;;
+    *) printf '  Add %s to your PATH, then run %s%s%s.\n\n' "$bin_dir" "$bold" "$command_name" "$reset" ;;
+  esac
+fi
