@@ -2,7 +2,29 @@
   "telemetryAllowlist": [],
   "brandingAllowlist": [],
   "workflowSecretAllowlist": ["GITHUB_TOKEN"],
-  "requiredCiJobs": ["ci"],
+  "allowedCiJobs": ["ci"],
+  "requiredCiSteps": {
+    "ci": [
+      "vp test run packages/shared/src/channelIdentity.test.ts packages/shared/src/productIdentity.test.ts scripts/lib/fork-release.test.ts",
+      "vp test run --reporter=verbose --silent=passed-only apps/server/src/orchestration-v2/UsageLimitFailover.integration.test.ts"
+    ]
+  },
+  "requiredWorkflows": [
+    "ci-full.yml",
+    "deploy-relay.yml",
+    "encrypted-windows-build.yml",
+    "tvos.yml",
+    "windows-shim-check.yml",
+    "windows-signing-smoke.yml"
+  ],
+  "forbiddenWorkflows": [
+    "desktop-macos-preview",
+    "desktop-macos-preview-publish",
+    "mobile-eas-preview",
+    "mobile-eas-preview-build",
+    "mobile-eas-preview-fork",
+    "mobile-eas-production-build"
+  ],
   "historicalRelaySnapshotLinks": {
     "20261124174410_account_deletions": {
       "id": "0538d0fe-4847-4c62-85fb-420aa62709b3",

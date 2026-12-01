@@ -4,7 +4,7 @@
       "name": "i18n catalogs (generated)",
       "invariant": "Preserve fork strings, including relay notices and S2Code branding.",
       "paths": [
-        "^apps/(web|mobile)/src/i18n/translations/[^/]+\\.json$",
+        "^apps/(web|mobile|desktop)/src/i18n/translations/[^/]+\\.json$",
         "^apps/marketing/src/i18n/[^/]+\\.ts$"
       ]
     },
@@ -111,7 +111,6 @@
   "mechanical": {
     "catalog": "^apps/(web|mobile)/src/i18n/translations/[^/]+\\.json$",
     "marketing": "^apps/marketing/src/i18n/[^/]+\\.ts$",
-    "docs": "^docs/(README\\.md$|user/[^/]+\\.md$)",
     "lockfile": "pnpm-lock.yaml",
     "budget": "apps/server/src/provider/agentContextBudget.json",
     "keepOurs": ["apps/mobile/assets/android-icon-mark.png", "scripts/export-android-icons.ts"]

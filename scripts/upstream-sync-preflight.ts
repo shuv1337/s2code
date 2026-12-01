@@ -62,6 +62,16 @@ const revParse = (cwd: string, ref: string) =>
     Effect.map((output) => output.trim()),
   );
 
+const mergeHead = Effect.fn("upstreamSync.mergeHead")(function* (root: string) {
+  const result = yield* run(
+    root,
+    "git",
+    ["rev-parse", "--verify", "--quiet", "MERGE_HEAD^{commit}"],
+    { allowedExit: 1 },
+  );
+  return result.stdout.trim() || undefined;
+});
+
 const readGitFile = Effect.fn("upstreamSync.readGitFile")(function* (
   root: string,
   commit: string,
@@ -92,18 +102,6 @@ export const classifyPath = (path: string) =>
 
 const catalogPath = new RegExp(rules.mechanical.catalog, "u");
 const marketingLocalePath = new RegExp(rules.mechanical.marketing, "u");
-const docsPath = new RegExp(rules.mechanical.docs, "u");
-
-function unionDocInterstitials(source: string) {
-  const marker =
-    /^<<<<<<< ours — interstitial `(file_header|file_footer)`[^\n]*\n((?:(?!^(?:<{7}|={7}|>{7}))[^\n]*\n)*)^=======\n((?:(?!^(?:<{7}|={7}|>{7}))[^\n]*\n)*)^>>>>>>> theirs — interstitial `\1`[^\n]*\n?/gmu;
-  const merged = source.replaceAll(marker, (_match, _position, ours: string, theirs: string) => {
-    if (ours === theirs || !theirs.trim()) return ours;
-    if (!ours.trim()) return theirs;
-    return `${ours.trimEnd()}\n\n${theirs.trimStart()}`;
-  });
-  return merged !== source && !/^(?:<{7}|={7}|>{7})(?:\s|$)/mu.test(merged) ? merged : undefined;
-}
 
 const warningSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -155,7 +153,13 @@ const inventory = Effect.fn("upstreamSync.inventory")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const tagNamespace = "refs/upstream-sync/upstream-tags";
-  yield* git(root, ["fetch", "--no-tags", "upstream", `+refs/tags/*:${tagNamespace}/*`]);
+  yield* git(root, [
+    "fetch",
+    "--no-tags",
+    "upstream",
+    "+refs/heads/main:refs/remotes/upstream/main",
+    `+refs/tags/*:${tagNamespace}/*`,
+  ]);
   const base = yield* revParse(root, baseRef);
   const upstream = yield* revParse(root, targetRef);
   const mergeBase = (yield* git(root, ["merge-base", base, upstream])).trim();
@@ -205,28 +209,20 @@ const inventory = Effect.fn("upstreamSync.inventory")(function* (
   }
 
   const conflictSet = new Set(files);
-  const entries = yield* Effect.forEach(
-    [...new Set([...files, ...warningsByFile.keys()])].sort(),
-    Effect.fnUntraced(function* (file) {
-      const { name: bucket, invariant } = classifyPath(file);
-      const conflicted = conflictSet.has(file);
-      let mechanical = conflicted ? mechanicalAction(file) : null;
-      if (conflicted && docsPath.test(file) && sizes.has(file)) {
-        const source = yield* git(root, ["show", `${tree}:${file}`]);
-        if (unionDocInterstitials(source) !== undefined) mechanical = "union doc interstitials";
-      }
-      return {
-        file,
-        bucket,
-        invariant,
-        conflicted,
-        mechanical,
-        mergedBytes: sizes.get(file) ?? null,
-        entities: entities.get(file) ?? [],
-        warnings: warningsByFile.get(file) ?? [],
-      };
-    }),
-  );
+  const entries = [...new Set([...files, ...warningsByFile.keys()])].sort().map((file) => {
+    const { name: bucket, invariant } = classifyPath(file);
+    const conflicted = conflictSet.has(file);
+    return {
+      file,
+      bucket,
+      invariant,
+      conflicted,
+      mechanical: conflicted ? mechanicalAction(file) : null,
+      mergedBytes: sizes.get(file) ?? null,
+      entities: entities.get(file) ?? [],
+      warnings: warningsByFile.get(file) ?? [],
+    };
+  });
   const conflictsByBucket = Object.fromEntries(
     [
       ...Map.groupBy(
@@ -287,12 +283,24 @@ const inventory = Effect.fn("upstreamSync.inventory")(function* (
 });
 
 const analyticsDoc = "docs/internals/08_product-analytics.md";
-const ciPath = ".github/workflows/ci.yml";
-const deployPath = ".github/workflows/deploy-relay.yml";
+const workflowDir = ".github/workflows";
+const ciPath = `${workflowDir}/ci.yml`;
+const deployPath = `${workflowDir}/deploy-relay.yml`;
 const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
-const testFile = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
+const testFile =
+  /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|\.(?:test|spec)\.(?:sh|py)$|Test\.(?:kt|java)$)/u;
 const testCall = /(?<![\w$.])(?:it|test)(?:\.[a-zA-Z_$][\w$]*)*\s*\(/gu;
+function countTests(file: string, source: string) {
+  const pattern = file.endsWith(".sh")
+    ? /^\s*(?:assert_\w+|test_\w+)\s+/gmu
+    : file.endsWith(".py")
+      ? /^\s*def test_\w+\s*\(/gmu
+      : /\.(?:kt|java)$/u.test(file)
+        ? /@Test\b/gu
+        : testCall;
+  return source.match(pattern)?.length ?? 0;
+}
 const branding = /\bT3 Code\b/iu;
 const telemetry = [
   {
@@ -311,13 +319,20 @@ const telemetry = [
       /\b(?:ingest\.t3\.codes|api\.axiom\.co|(?:[a-z0-9-]+\.)+(?:posthog\.com|sentry\.io|segment\.io|mixpanel\.com|amplitude\.com|datadoghq\.com))\b/iu,
   },
 ];
+const nativeAnalytics =
+  /^\s*(?:@?import\s+|#import\s*[<"])(?:(?:Sentry|FirebaseAnalytics|PostHog|Mixpanel|Segment|AmplitudeSwift|Datadog\w*|OpenTelemetryProtocolExporter)\b|(?:io\.(?:sentry|opentelemetry\.exporter)|com\.(?:posthog|segment|mixpanel|amplitude|datadog|google\.firebase\.analytics))\b)|["'](?:io\.(?:sentry:|opentelemetry:opentelemetry-exporter-)|com\.(?:posthog|segment|mixpanel|amplitude|datadog):|com\.google\.firebase:firebase-analytics\b|Sentry["']|FirebaseAnalytics["'])/iu;
+const isMobileNativeSource = (file: string) =>
+  /^apps\/mobile\/.*\.(?:swift|m|mm|h|java|kt|kts|gradle|podspec|pbxproj)$/u.test(file);
 const isBrandSource = (file: string) =>
-  /^apps\/(?:(?:web|mobile|desktop)\/src\/i18n\/|marketing\/src\/)/u.test(file);
+  /^apps\/(?:web|mobile|desktop|marketing)\/src\/.+\.(?:[jt]sx?|json|astro|mdx?)$/u.test(file) ||
+  /^packages\/(?:shared|client-runtime)\/src\/.+\.[jt]sx?$/u.test(file) ||
+  /^docs\/(?:README\.md$|user\/.+\.mdx?$)/u.test(file);
 const isWorkflow = (file: string) => /^\.github\/workflows\/[^/]+\.ya?ml$/u.test(file);
 const isRuntimeSource = (file: string) =>
   !testFile.test(file) &&
   /^(?:apps|infra|packages)\//u.test(file) &&
-  /(?:\.[cm]?[jt]sx?|\.astro|\.svelte|\.vue|\/package\.json)$/u.test(file) &&
+  (/(?:\.[cm]?[jt]sx?|\.astro|\.svelte|\.vue|\/package\.json)$/u.test(file) ||
+    isMobileNativeSource(file)) &&
   !/\/(?:tests?|testkit|fixtures|__tests__)\//u.test(file);
 
 type AddedLine = { readonly file: string; readonly line: string };
@@ -332,7 +347,7 @@ const collectAddedLines = Effect.fn("upstreamSync.collectAddedLines")(function* 
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const scope = ["apps", "packages", "infra", ".github/workflows"];
+  const scope = ["apps", "packages", "infra", workflowDir, "docs/README.md", "docs/user"];
   const checked = (file: string) =>
     isRuntimeSource(file) || isBrandSource(file) || isWorkflow(file);
   const changed = yield* git(root, [
@@ -376,22 +391,85 @@ const collectAddedLines = Effect.fn("upstreamSync.collectAddedLines")(function* 
   return added;
 });
 
-const decodeJobs = Schema.decodeUnknownEffect(
+const decodeWorkflow = Schema.decodeUnknownEffect(
   fromYaml(
-    Schema.Struct({
-      jobs: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Json)),
-    }),
+    Schema.StructWithRest(
+      Schema.Struct({ jobs: Schema.Record(Schema.String, Schema.JsonObject) }),
+      [Schema.JsonObject],
+    ),
   ),
 );
 function secretReferences(value: Schema.Json): string[] {
   if (typeof value === "string") {
-    return Array.from(
+    const references = Array.from(
       value.matchAll(/\bsecrets\s*(?:\.\s*([a-z_]\w*)|\[\s*(?:['"]([a-z_]\w*)['"]\s*\])?)/giu),
       ([, dot, bracket]) => (dot ?? bracket)?.toUpperCase() ?? "(computed)",
     );
+    if (/\btoJSON\s*\(\s*secrets\s*\)/iu.test(value)) references.push("toJSON(secrets)");
+    return references;
   }
   return value && typeof value === "object" ? Object.values(value).flatMap(secretReferences) : [];
 }
+
+function stepCommands(job: Schema.JsonObject | undefined) {
+  if (!Array.isArray(job?.steps)) return [];
+  return job.steps.flatMap((step: Schema.Json) =>
+    step && typeof step === "object" && "run" in step && typeof step.run === "string"
+      ? step.run.split("\n").map((line) => line.trim())
+      : [],
+  );
+}
+
+const changeNames = (root: string, ...revisions: string[]) =>
+  git(root, ["diff", "--name-only", "-z", "--no-renames", ...revisions, "--"]).pipe(
+    Effect.map(paths),
+  );
+
+const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
+  root: string,
+  base: string,
+  upstream: string,
+  forkPoint: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const included = yield* run(root, "git", ["merge-base", "--is-ancestor", upstream, "HEAD"], {
+    allowedExit: 1,
+  });
+  const mergingTarget = included.code === 0 || (yield* mergeHead(root)) === upstream;
+  const baseline = paths(yield* git(root, ["ls-tree", "-r", "-z", "--name-only", base])).filter(
+    (file) => !file.startsWith(".repos/") && testFile.test(file),
+  );
+  const changed = new Set(yield* changeNames(root, base));
+  const incoming = new Set(mergingTarget ? yield* changeNames(root, forkPoint, upstream) : []);
+  const candidates = baseline.filter((file) => changed.has(file) || incoming.has(file));
+  const violations: string[] = [];
+  for (const file of candidates) {
+    const upstreamSource = mergingTarget ? yield* readGitFile(root, upstream, file) : undefined;
+    const original = yield* git(root, ["show", `${base}:${file}`]);
+    const originalCount = countTests(file, original);
+    const ancestor = incoming.has(file) ? yield* readGitFile(root, forkPoint, file) : undefined;
+    const additions =
+      incoming.has(file) && upstreamSource !== undefined
+        ? Math.max(0, countTests(file, upstreamSource) - countTests(file, ancestor ?? ""))
+        : 0;
+    const fullPath = path.join(root, file);
+    if (!(yield* fs.exists(fullPath))) {
+      if (!mergingTarget || upstreamSource !== undefined || original !== ancestor) {
+        violations.push(`${file}: deleted`);
+      }
+      continue;
+    }
+    const after = countTests(file, yield* fs.readFileString(fullPath));
+    const expected = originalCount + additions;
+    if (after < expected)
+      violations.push(`${file}: expected at least ${expected} tests, found ${after}`);
+  }
+  yield* Console.log(
+    `  Protected ${baseline.length} baseline test files; compared ${candidates.length} affected files${mergingTarget ? " with the pinned upstream target" : " (fork baseline audit)"}.`,
+  );
+  return violations;
+});
 const decodeSnapshot = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -432,11 +510,14 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
             (entry) =>
               isRuntimeSource(entry.file) && !isAllowed(invariants.telemetryAllowlist, entry),
           )
-          .flatMap(({ file, line }) =>
-            telemetry
+          .flatMap(({ file, line }) => [
+            ...telemetry
               .filter(({ pattern }) => pattern.test(line))
               .map(({ label }) => `${file}: new ${label}`),
-          );
+            ...(isMobileNativeSource(file) && nativeAnalytics.test(line)
+              ? [`${file}: new native analytics SDK`]
+              : []),
+          ]);
         const doc = yield* read(analyticsDoc);
         if (!/\bS2Code sends no background product analytics\b/iu.test(doc)) {
           violations.push(`${analyticsDoc}: missing the zero-telemetry rule`);
@@ -451,6 +532,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
           .filter(
             (entry) =>
               isBrandSource(entry.file) &&
+              !testFile.test(entry.file) &&
               branding.test(entry.line) &&
               !isAllowed(invariants.brandingAllowlist, entry),
           )
@@ -472,63 +554,66 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
         return violations;
       }),
     ],
-    [
-      "Fork tests",
-      Effect.gen(function* () {
-        const files = paths(
-          yield* git(root, [
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--diff-filter=A",
-            forkPoint,
-            base,
-          ]),
-        ).filter((file) => testFile.test(file));
-        const violations: string[] = [];
-        for (const file of files) {
-          if (!(yield* fs.exists(path.join(root, file)))) {
-            violations.push(`${file}: deleted`);
-            continue;
-          }
-          const before =
-            (yield* git(root, ["show", `${base}:${file}`])).match(testCall)?.length ?? 0;
-          const after = (yield* read(file)).match(testCall)?.length ?? 0;
-          if (after < before)
-            violations.push(`${file}: test count dropped from ${before} to ${after}`);
-        }
-        if (violations.length === 0)
-          yield* Console.log(`  Compared ${files.length} fork test files.`);
-        return violations;
-      }),
-    ],
+    ["Fork tests", checkForkTests(root, base, upstream, forkPoint)],
     [
       "Workflows",
       Effect.gen(function* () {
-        const { jobs } = yield* decodeJobs(yield* read(ciPath));
-        const violations = invariants.requiredCiJobs
-          .filter((job) => !Object.hasOwn(jobs, job))
-          .map((job) => `${ciPath}: missing fork job ${job}`);
-        if ((yield* git(root, ["show", `${base}:${deployPath}`])) !== (yield* read(deployPath))) {
+        const workflows = new Set(yield* fs.readDirectory(path.join(root, workflowDir)));
+        const violations = invariants.requiredWorkflows
+          .filter((file) => !workflows.has(file))
+          .map((file) => `${workflowDir}/${file}: missing required workflow`);
+        for (const file of workflows) {
+          if (
+            /\.ya?ml$/u.test(file) &&
+            invariants.forbiddenWorkflows.includes(file.replace(/\.ya?ml$/u, ""))
+          ) {
+            violations.push(`${workflowDir}/${file}: restored upstream-only workflow`);
+          }
+        }
+        const ci = yield* decodeWorkflow(yield* read(ciPath));
+        for (const job of Object.keys(ci.jobs)) {
+          if (!invariants.allowedCiJobs.includes(job)) {
+            violations.push(`${ciPath}: unexpected job ${job}`);
+          }
+        }
+        for (const [job, required] of Object.entries(invariants.requiredCiSteps)) {
+          if (!Object.hasOwn(ci.jobs, job)) {
+            violations.push(`${ciPath}: missing fork job ${job}`);
+            continue;
+          }
+          const commands = stepCommands(ci.jobs[job]);
+          for (const command of required) {
+            if (!commands.includes(command))
+              violations.push(`${ciPath}: ${job} is missing: ${command}`);
+          }
+        }
+        if (
+          workflows.has("deploy-relay.yml") &&
+          (yield* git(root, ["show", `${base}:${deployPath}`])) !== (yield* read(deployPath))
+        ) {
           violations.push(`${deployPath}: differs from ${baseRef}`);
         }
         const changedWorkflows = new Set(added.map(({ file }) => file).filter(isWorkflow));
         for (const file of changedWorkflows) {
           const before = yield* readGitFile(root, base, file);
-          const previous = before === undefined ? undefined : (yield* decodeJobs(before)).jobs;
-          const current = file === ciPath ? jobs : (yield* decodeJobs(yield* read(file))).jobs;
-          for (const [jobName, job] of Object.entries(current)) {
-            const oldJob = previous?.[jobName];
+          const { jobs: oldJobs, ...oldFields } =
+            before === undefined ? { jobs: undefined } : yield* decodeWorkflow(before);
+          const { jobs, ...fields } =
+            file === ciPath ? ci : yield* decodeWorkflow(yield* read(file));
+          const checkSecrets = (location: string, value: Schema.Json, oldValue: Schema.Json) => {
             const allowed = new Set([
               ...invariants.workflowSecretAllowlist,
-              ...secretReferences(oldJob ?? null),
+              ...secretReferences(oldValue),
             ]);
-            for (const secret of secretReferences(job)) {
-              if (!allowed.has(secret)) {
-                violations.push(`${file}: ${jobName} has disallowed secret reference ${secret}`);
-              }
+            for (const secret of secretReferences(value)) {
+              if (!allowed.has(secret))
+                violations.push(`${file}: ${location} has disallowed secret reference ${secret}`);
             }
+          };
+          checkSecrets("workflow", fields, oldFields);
+          for (const [jobName, job] of Object.entries(jobs)) {
+            const oldJob = oldJobs?.[jobName];
+            checkSecrets(jobName, job, oldJob ?? null);
             if (job.secrets === "inherit" && oldJob?.secrets !== "inherit") {
               violations.push(`${file}: ${jobName} adds secrets: inherit`);
             }
@@ -558,10 +643,20 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
     [
       "Relay migration snapshot chain",
       Effect.gen(function* () {
+        const isMigrationDir = (dir: string) => /^\d{14}_/u.test(dir);
+        const baseline = paths(
+          yield* git(root, ["ls-tree", "-z", "--name-only", `${base}:${relayMigrationsDir}`]),
+        ).filter(isMigrationDir);
         const dirs = (yield* fs.readDirectory(path.join(root, relayMigrationsDir)))
-          .filter((dir) => /^\d{14}_/u.test(dir))
+          .filter(isMigrationDir)
           .sort();
+        const current = new Set(dirs);
+        const baselineDirs = new Set(baseline);
         const violations: string[] = [];
+        for (const dir of baseline) {
+          if (!current.has(dir))
+            violations.push(`${relayMigrationsDir}/${dir}: deleted baseline migration`);
+        }
         let prevId = "00000000-0000-0000-0000-000000000000";
         const seen = new Set([prevId]);
         let knownLinks = 0;
@@ -569,6 +664,11 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
         for (const dir of dirs) {
           const file = `${relayMigrationsDir}/${dir}/snapshot.json`;
           const snapshot = yield* decodeSnapshot(yield* read(file));
+          if (baselineDirs.has(dir)) {
+            const original = yield* decodeSnapshot(yield* git(root, ["show", `${base}:${file}`]));
+            if (snapshot.id !== original.id)
+              violations.push(`${file}: changed baseline snapshot ID ${original.id}`);
+          }
           const historical = historicalRelayLinks[dir];
           const matchesHistory =
             historical?.id === snapshot.id &&
@@ -604,21 +704,63 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
 const catalogSchema = Schema.Record(Schema.String, Schema.Json);
 const decodeCatalog = Schema.decodeUnknownEffect(Schema.fromJsonString(catalogSchema));
 type Catalog = typeof catalogSchema.Type;
+const sameTranslation = Schema.toEquivalence(Schema.UndefinedOr(Schema.Json));
+const translation = (catalog: Catalog, key: string) =>
+  Object.hasOwn(catalog, key) ? catalog[key] : undefined;
 
 export function unionCatalog(
   ours: Catalog,
   theirs: Catalog,
+  ancestor: Catalog,
   baseEnglish: Catalog,
   theirEnglish: Catalog,
 ): Catalog {
-  const keepOurs = Object.entries(ours).filter(([key]) => {
-    const upstreamChangedEnglish =
-      Object.hasOwn(theirEnglish, key) &&
-      JSON.stringify(theirEnglish[key]) !== JSON.stringify(baseEnglish[key]);
-    return !Object.hasOwn(theirs, key) || !upstreamChangedEnglish;
-  });
-  return { ...theirs, ...Object.fromEntries(keepOurs) };
+  const keys = new Set([...Object.keys(ours), ...Object.keys(theirs)]);
+  return Object.fromEntries(
+    [...keys].flatMap((key) => {
+      const before = translation(ancestor, key);
+      const oursValue = translation(ours, key);
+      const theirsValue = translation(theirs, key);
+      const takeTheirs =
+        sameTranslation(oursValue, before) ||
+        (!sameTranslation(theirsValue, before) &&
+          !sameTranslation(translation(theirEnglish, key), translation(baseEnglish, key)));
+      const value = takeTheirs ? theirsValue : oursValue;
+      return value === undefined ? [] : [[key, value] as const];
+    }),
+  );
 }
+
+const readCatalogFiles = Effect.fn("upstreamSync.readCatalogFiles")(function* (
+  root: string,
+  dir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const catalogs = new Map<string, string>();
+  for (const name of (yield* fs.readDirectory(path.join(root, dir))).sort()) {
+    const file = `${dir}/${name}`;
+    if (catalogPath.test(file)) catalogs.set(file, yield* fs.readFileString(path.join(root, file)));
+  }
+  return catalogs;
+});
+
+const decodeBudget = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Number)),
+);
+
+const printBudget = Effect.fn("upstreamSync.printBudget")(function* (
+  before: string,
+  after: string,
+) {
+  const oldBudget = yield* decodeBudget(before);
+  const newBudget = yield* decodeBudget(after);
+  for (const metric of new Set([...Object.keys(oldBudget), ...Object.keys(newBudget)])) {
+    yield* Console.log(
+      `  ${metric}: ${oldBudget[metric] ?? "absent"} -> ${newBudget[metric] ?? "absent"} bytes`,
+    );
+  }
+});
 
 const unmergedFiles = (root: string) =>
   git(root, ["diff", "--name-only", "--diff-filter=U", "-z"]).pipe(Effect.map(paths));
@@ -639,33 +781,58 @@ const resolveCatalogs = Effect.fn("upstreamSync.resolveCatalogs")(function* (
   });
   const baseEnglish = yield* readAt(commits.ancestor, english);
   const theirEnglish = yield* readAt(commits.theirs, english);
-  for (const file of files) {
+  const forkFiles = paths(
+    yield* git(root, ["ls-tree", "-rz", "--name-only", commits.ours, "--", dir]),
+  );
+  const protectedKeys = new Map<string, string[]>();
+  for (const file of new Set([...forkFiles.filter((file) => catalogPath.test(file)), ...files])) {
     const ours = yield* readAt(commits.ours, file);
     const theirs = yield* readAt(commits.theirs, file);
-    yield* fs.writeFileString(
-      path.join(root, file),
-      writeJson(unionCatalog(ours, theirs, baseEnglish, theirEnglish)),
+    const ancestor = yield* readAt(commits.ancestor, file);
+    const forkOnly = Object.keys(ours).filter(
+      (key) => !Object.hasOwn(ancestor, key) && !Object.hasOwn(theirs, key),
     );
+    if (forkOnly.length) protectedKeys.set(file, forkOnly);
+    if (files.includes(file)) {
+      yield* fs.writeFileString(
+        path.join(root, file),
+        writeJson(unionCatalog(ours, theirs, ancestor, baseEnglish, theirEnglish)),
+      );
+    }
   }
+  const before = yield* readCatalogFiles(root, dir);
   yield* run(path.join(root, app), "vp", ["run", "i18n:generate"]);
-  yield* git(root, ["add", "--", dir]);
+  const after = yield* readCatalogFiles(root, dir);
+  const lost: string[] = [];
+  const forkEnglishKeys = protectedKeys.get(english) ?? [];
+  for (const file of new Set([...protectedKeys.keys(), ...after.keys()])) {
+    const keys = new Set([...forkEnglishKeys, ...(protectedKeys.get(file) ?? [])]);
+    if (!keys.size) continue;
+    const contents = after.get(file);
+    const generated = contents === undefined ? {} : yield* decodeCatalog(contents);
+    for (const key of keys) {
+      if (!Object.hasOwn(generated, key)) lost.push(`${file}: missing fork-only key ${key}`);
+    }
+  }
+  if (lost.length) {
+    for (const loss of lost) yield* Console.error(loss);
+    return yield* new SyncError({
+      message: `${app} catalog regeneration dropped fork-only keys. Verify intentional source removals before staging manually.`,
+    });
+  }
+  const generatedChanges = [...after.keys()].filter((file) => before.get(file) !== after.get(file));
+  yield* git(root, ["add", "--", ...new Set([...files, ...generatedChanges])]);
   yield* Console.log(`Staged ${app} catalogs (union and i18n:generate).`);
 });
 
 const resolveMechanical = Effect.fn("upstreamSync.resolveMechanical")(function* (root: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const mergeHead = yield* run(
-    root,
-    "git",
-    ["rev-parse", "--verify", "--quiet", "MERGE_HEAD^{commit}"],
-    { allowedExit: 1 },
-  );
-  if (mergeHead.code !== 0) {
+  const theirs = yield* mergeHead(root);
+  if (theirs === undefined) {
     return yield* new SyncError({ message: "resolve-mechanical requires a merge in progress." });
   }
   const ours = yield* revParse(root, "HEAD");
-  const theirs = mergeHead.stdout.trim();
   const ancestor = (yield* git(root, ["merge-base", ours, theirs])).trim();
   const files = yield* unmergedFiles(root);
   for (const file of files) {
@@ -675,14 +842,6 @@ const resolveMechanical = Effect.fn("upstreamSync.resolveMechanical")(function* 
       yield* Console.log(`Staged ${file} (kept ours).`);
     } else if (marketingLocalePath.test(file)) {
       yield* Console.log(`Manual: ${file} (marketing locale).`);
-    } else if (docsPath.test(file)) {
-      const fullPath = path.join(root, file);
-      if (!(yield* fs.exists(fullPath))) continue;
-      const merged = unionDocInterstitials(yield* fs.readFileString(fullPath));
-      if (merged === undefined) continue;
-      yield* fs.writeFileString(fullPath, merged);
-      yield* git(root, ["add", "--", file]);
-      yield* Console.log(`Staged ${file} (unioned doc interstitials).`);
     }
   }
 
@@ -694,7 +853,7 @@ const resolveMechanical = Effect.fn("upstreamSync.resolveMechanical")(function* 
       yield* Console.log(`Deferred ${lockfile}: resolve package manifests and patches first.`);
     } else {
       yield* git(root, ["checkout", "--theirs", "--", lockfile]);
-      yield* run(root, "vp", ["i", "--offline", "--no-frozen-lockfile"]);
+      yield* run(root, "vp", ["i", "--offline", "--no-frozen-lockfile", "--ignore-scripts"]);
       yield* git(root, ["add", "--", lockfile]);
       yield* Console.log(`Staged ${lockfile} (theirs, then offline install).`);
     }
@@ -727,6 +886,8 @@ const resolveMechanical = Effect.fn("upstreamSync.resolveMechanical")(function* 
       );
     } else {
       yield* git(root, ["checkout", "--ours", "--", budget]);
+      const budgetPath = path.join(root, budget);
+      const before = yield* fs.readFileString(budgetPath);
       yield* run(
         root,
         "vp",
@@ -740,6 +901,7 @@ const resolveMechanical = Effect.fn("upstreamSync.resolveMechanical")(function* 
         ],
         { env: { S2CODE_REGENERATE_AGENT_CONTEXT_BUDGET: "true" } },
       );
+      yield* printBudget(before, yield* fs.readFileString(budgetPath));
       yield* git(root, ["add", "--", budget]);
       yield* Console.log(`Staged ${budget} (measured agent context).`);
     }

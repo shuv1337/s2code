@@ -1,8 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { describe } from "vite-plus/test";
 
@@ -11,6 +13,7 @@ import { classifyPath, gate, unionCatalog } from "./upstream-sync-preflight.ts";
 describe("sync bucket priority", () => {
   it.each([
     ["apps/mobile/src/i18n/translations/sv.json", "i18n catalogs (generated)"],
+    ["apps/desktop/src/i18n/translations/en.json", "i18n catalogs (generated)"],
     ["apps/marketing/src/i18n/index.ts", "i18n catalogs (generated)"],
     ["packages/provider-cursor/package.json", "Lockfile / patches / binary"],
     ["apps/server/src/provider/agentContextBudget.json", "Agent context budget"],
@@ -27,33 +30,36 @@ describe("sync bucket priority", () => {
 });
 
 describe("catalog union", () => {
-  it("takes upstream translations for changed English and preserves fork edits to unchanged keys", () => {
-    const ancestor = { changed: ["Before", { name: "name" }], unchanged: "Shared" };
-    const theirEnglish = {
-      changed: ["After", { name: "name" }],
-      unchanged: "Shared",
-      upstream: "Upstream",
+  it("keeps unilateral locale edits and uses upstream English to break ties", () => {
+    const baseEnglish = { changed: ["Before", { name: "name" }], unchanged: "Shared" };
+    const theirEnglish = { ...baseEnglish, changed: ["After", { name: "name" }] };
+    const ancestor = {
+      changed: ["Avant", { name: "name" }],
+      unchanged: "Commun",
+      upstreamEdit: "Lancer",
+      forkEdit: "Ouvrir",
+      removed: "À retirer",
     };
     const ours = {
-      changed: ["Avant", { name: "name" }],
+      ...ancestor,
+      changed: ["Avant (fork)", { name: "name" }],
       unchanged: "Fork traduction",
+      forkEdit: "Ouvrez",
       fork: "Fork seul",
     };
     const theirs = {
       changed: ["Après", { name: "name" }],
       unchanged: "Autre traduction",
+      upstreamEdit: "Lire",
+      forkEdit: "Ouvrir",
       upstream: "Amont seul",
     };
 
-    expect(unionCatalog(ours, theirs, ancestor, theirEnglish)).toEqual({
+    expect(unionCatalog(ours, theirs, ancestor, baseEnglish, theirEnglish)).toEqual({
       changed: ["Après", { name: "name" }],
       unchanged: "Fork traduction",
-      fork: "Fork seul",
-      upstream: "Amont seul",
-    });
-    expect(unionCatalog(theirs, ours, ancestor, { ...ancestor, fork: "Fork" })).toEqual({
-      changed: ["Après", { name: "name" }],
-      unchanged: "Autre traduction",
+      upstreamEdit: "Lire",
+      forkEdit: "Ouvrez",
       fork: "Fork seul",
       upstream: "Amont seul",
     });
@@ -64,42 +70,97 @@ const analyticsDoc = "docs/internals/08_product-analytics.md";
 const ci = ".github/workflows/ci.yml";
 const deploy = ".github/workflows/deploy-relay.yml";
 const forkTest = "apps/server/src/fork.test.ts";
+const sharedTest = "apps/server/src/shared.test.ts";
+const shellTest = ".github/scripts/macos-stapler-validate.test.sh";
 const requestUrl = "apps/server/src/requestUrl.ts";
 const relay = "infra/relay/migrations/postgres";
+const directIosMigration = `${relay}/20261130112833_direct_ios_push_claims`;
 const server = "apps/server/src/persistence";
 const brand = "apps/mobile/src/i18n/translations/en.json";
 const snapshot = (id: string, prevIds: ReadonlyArray<string>) => JSON.stringify({ id, prevIds });
-const ciSource = "jobs:\n  ci:\n    runs-on: ubuntu-latest\n";
-const deploySource = `name: Deploy relay\n${ciSource}`;
+const minimalWorkflow = "jobs:\n  ci:\n    runs-on: ubuntu-latest\n";
+const identityStep =
+  "      - run: vp test run packages/shared/src/channelIdentity.test.ts packages/shared/src/productIdentity.test.ts scripts/lib/fork-release.test.ts\n";
+const failoverStep =
+  "      - run: vp test run --reporter=verbose --silent=passed-only apps/server/src/orchestration-v2/UsageLimitFailover.integration.test.ts\n";
+const ciSource = `${minimalWorkflow}    steps:\n${identityStep}${failoverStep}`;
+const deploySource = `name: Deploy relay\n${minimalWorkflow}`;
+const fixtureWorkflows = [
+  ".github/workflows/ci-full.yml",
+  ".github/workflows/encrypted-windows-build.yml",
+  ".github/workflows/tvos.yml",
+  ".github/workflows/windows-shim-check.yml",
+  ".github/workflows/windows-signing-smoke.yml",
+];
+const commonTest = 'it("upstream original", () => {});\n';
+const upstreamTest = 'it("upstream addition", () => {});\n';
+const forkAddition = 'it("fork addition", () => {});\n';
 
-const fixture = Effect.fn("upstreamSyncTest.fixture")(function* () {
+const makeRepo = Effect.fn("upstreamSyncTest.makeRepo")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "upstream-sync-gate-" });
-  const git = (args: ReadonlyArray<string>) =>
-    spawner.string(
-      ChildProcess.make("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: root }),
+  const run = Effect.fn("upstreamSyncTest.run")(function* (
+    command: string,
+    args: ReadonlyArray<string>,
+    env?: Record<string, string>,
+  ) {
+    const child = yield* spawner.spawn(
+      ChildProcess.make(command, args, { cwd: root, env, extendEnv: true }),
     );
+    const [output, code] = yield* Effect.all(
+      [Stream.mkString(Stream.decodeText(child.all)), child.exitCode],
+      { concurrency: "unbounded" },
+    );
+    return { output, code };
+  }, Effect.scoped);
+  const git = Effect.fn("upstreamSyncTest.git")(function* (
+    args: ReadonlyArray<string>,
+    expected = 0,
+  ) {
+    const result = yield* run("git", ["-c", "core.hooksPath=/dev/null", ...args]);
+    expect(result.code, result.output).toBe(expected);
+    return result.output.trim();
+  });
   const write = Effect.fn("upstreamSyncTest.write")(function* (file: string, source: string) {
     const full = path.join(root, file);
     yield* fs.makeDirectory(path.dirname(full), { recursive: true });
     yield* fs.writeFileString(full, source);
   });
 
-  yield* git(["init", "--quiet"]);
+  const script = yield* path.fromFileUrl(new URL("./upstream-sync-preflight.ts", import.meta.url));
+  yield* git(["init", "--quiet", "-b", "main"]);
   yield* git(["config", "user.name", "Sync fixture"]);
   yield* git(["config", "user.email", "fixture@example.invalid"]);
   yield* git(["config", "commit.gpgsign", "false"]);
+  return {
+    root,
+    git,
+    write,
+    cli: (args: ReadonlyArray<string>, env?: Record<string, string>) =>
+      run(process.execPath, [script, ...args], env),
+    remove: (file: string) => fs.remove(path.join(root, file), { recursive: true }),
+    read: (file: string) => fs.readFileString(path.join(root, file)),
+  };
+});
+
+const fixture = Effect.fn("upstreamSyncTest.fixture")(function* () {
+  const repo = yield* makeRepo();
+  const { write, git } = repo;
   yield* write("README.md", "Common ancestor");
+  yield* write(sharedTest, commonTest);
   yield* git(["add", "."]);
   yield* git(["commit", "--quiet", "-m", "Common ancestor"]);
   yield* git(["branch", "upstream"]);
+  for (const file of fixtureWorkflows) yield* write(file, minimalWorkflow);
   for (const [file, source] of Object.entries({
     [analyticsDoc]: "S2Code sends no background product analytics.",
     [ci]: ciSource,
     [deploy]: deploySource,
     [forkTest]: 'it("first", () => {});\nit.effect("second", () => {});\n',
+    [sharedTest]: commonTest + forkAddition,
+    [shellTest]: "assert_eq one one\nassert_eq two two\n",
     [requestUrl]: 'export const getPublicRequestUrl = () => "T3CODE_FORWARDED_PUBLIC_ORIGIN";\n',
     [brand]: '{"legacy": "Existing T3 Code copy", "normal": "S2Code"}\n',
     "infra/relay/src/persistence/schema.ts":
@@ -120,14 +181,65 @@ const fixture = Effect.fn("upstreamSyncTest.fixture")(function* () {
     [`${relay}/20260527044716_baseline/snapshot.json`]: snapshot("first", [
       "00000000-0000-0000-0000-000000000000",
     ]),
-    [`${relay}/20260601225421_next/snapshot.json`]: snapshot("second", ["first"]),
+    [`${directIosMigration}/snapshot.json`]: snapshot("second", ["first"]),
   })) {
     yield* write(file, `${source.trimEnd()}\n`);
   }
   yield* git(["add", "."]);
   yield* git(["commit", "--quiet", "-m", "Fork main"]);
   yield* git(["branch", "fork-main"]);
-  return { root, write, remove: (file: string) => fs.remove(path.join(root, file)) };
+  return repo;
+});
+
+type TestRepo = Effect.Success<ReturnType<typeof makeRepo>>;
+const createConflict = Effect.fn("upstreamSyncTest.createConflict")(function* (
+  { git, write }: TestRepo,
+  files: ReadonlyArray<readonly [string, string, string, string]>,
+) {
+  for (const [file, base] of files) yield* write(file, base);
+  yield* git(["add", "."]);
+  yield* git(["commit", "-m", "Common ancestor"]);
+  yield* git(["switch", "-c", "upstream"]);
+  for (const [file, , , theirs] of files) yield* write(file, theirs);
+  yield* git(["add", "."]);
+  yield* git(["commit", "-m", "Upstream changes"]);
+  yield* git(["switch", "main"]);
+  for (const [file, , ours] of files) yield* write(file, ours);
+  yield* git(["add", "."]);
+  yield* git(["commit", "-m", "Fork changes"]);
+  yield* git(["merge", "--no-commit", "upstream"], 1);
+});
+
+const stubVp = Effect.fn("upstreamSyncTest.stubVp")(function* (repo: TestRepo) {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const bin = path.join(repo.root, ".git", "fake-bin");
+  yield* repo.write(
+    ".git/fake-bin/vp",
+    `#!/bin/sh
+set -eu
+case "$*" in
+  'i --offline --no-frozen-lockfile --ignore-scripts')
+    test "$(cat pnpm-lock.yaml)" = theirs
+    ;;
+  'run i18n:generate')
+    if [ "\${DROP_FORK_KEY:-}" = 1 ]; then
+      printf '%s\\n' '{"changed":"Après"}' > src/i18n/translations/fr.json
+    fi
+    ;;
+  'test run apps/server/src/provider/AgentContextBudget.test.ts --maxWorkers=4 -t agent context matches the committed budget')
+    test "$S2CODE_REGENERATE_AGENT_CONTEXT_BUDGET" = true
+    printf '%s\\n' '{"mcpToolListJsonBytes":41}' > apps/server/src/provider/agentContextBudget.json
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+`,
+  );
+  yield* fs.chmod(path.join(bin, "vp"), 0o755);
+  const originalPath = yield* Config.String("PATH");
+  return { PATH: `${bin}:${originalPath}` };
 });
 
 it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
@@ -152,6 +264,18 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
         ],
         [
           "Zero telemetry",
+          "apps/mobile/modules/telemetry/ios/MobileTelemetry.swift",
+          null,
+          "import Sentry\n",
+        ],
+        [
+          "Zero telemetry",
+          "apps/mobile/modules/telemetry/android/MobileTelemetry.kt",
+          null,
+          "import com.google.firebase.analytics.FirebaseAnalytics\n",
+        ],
+        [
+          "Zero telemetry",
           analyticsDoc,
           "S2Code sends no background product analytics.\n",
           "Analytics is enabled by default.\n",
@@ -162,6 +286,14 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
           '{"legacy": "Existing T3 Code copy", "normal": "S2Code"}\n',
           '{"legacy": "Existing T3 Code copy", "normal": "Download T3 Code"}\n',
         ],
+        [
+          "Branding",
+          "apps/web/src/components/DownloadButton.tsx",
+          null,
+          'const label = gt("Download T3 Code");\n',
+        ],
+        ["Branding", "docs/README.md", null, "# Use T3 Code\n"],
+        ["Branding", "docs/user/clients.md", null, "Connect using T3 Code.\n"],
         [
           "Fork symbols and migration registration",
           requestUrl,
@@ -181,12 +313,22 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
           'it("first", () => {});\n',
         ],
         ["Fork tests", forkTest, 'it("first", () => {});\nit.effect("second", () => {});\n', null],
+        ["Fork tests", shellTest, "assert_eq one one\nassert_eq two two\n", "assert_eq one one\n"],
+        ["Fork tests", sharedTest, commonTest + forkAddition, commonTest],
         ["Workflows", ci, ciSource, "jobs:\n  upstream:\n    runs-on: ubuntu-latest\n"],
+        ["Workflows", ci, ciSource, ciSource.replace(identityStep, "")],
+        ["Workflows", ci, ciSource, ciSource.replace(failoverStep, "")],
+        ["Workflows", ci, ciSource, `${ciSource}  upstream:\n    runs-on: ubuntu-latest\n`],
+        ["Workflows", ".github/workflows/tvos.yml", minimalWorkflow, null],
+        ["Workflows", ".github/workflows/mobile-eas-preview-fork.yml", null, minimalWorkflow],
+        ["Workflows", ".github/workflows/desktop-macos-preview.yaml", null, minimalWorkflow],
+        ["Workflows", ci, ciSource, `env:\n  TOKEN: \${{ secrets.UPSTREAM_TOKEN }}\n${ciSource}`],
+        ["Workflows", ci, ciSource, `env:\n  ALL: \${{ toJSON(secrets) }}\n${ciSource}`],
         [
           "Workflows",
-          ci,
-          ciSource,
-          `${ciSource}  upstream:\n    if: >-\n      \${{ secrets\n        ['UPSTREAM_TOKEN'] }}\n`,
+          ".github/workflows/incoming.yml",
+          null,
+          "jobs:\n  upstream:\n    if: >-\n      ${{ secrets\n        ['UPSTREAM_TOKEN'] }}\n",
         ],
         ["Workflows", deploy, deploySource, `name: Changed deploy\n${ciSource}`],
         [
@@ -197,9 +339,15 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
         ],
         [
           "Relay migration snapshot chain",
-          `${relay}/20260601225421_next/snapshot.json`,
+          `${directIosMigration}/snapshot.json`,
           `${snapshot("second", ["first"])}\n`,
           snapshot("second", ["first", "other-parent"]),
+        ],
+        [
+          "Relay migration snapshot chain",
+          `${directIosMigration}/snapshot.json`,
+          `${snapshot("second", ["first"])}\n`,
+          snapshot("changed-id", ["first"]),
         ],
       ] as const) {
         if (planted === null) yield* remove(file);
@@ -209,8 +357,176 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
         else yield* write(file, original);
       }
 
-      yield* write(ci, `${ciSource}  upstream:\n    if: \${{ secrets.GITHUB_TOKEN }}\n`);
+      yield* write(ci, `env:\n  TOKEN: \${{ secrets.GITHUB_TOKEN }}\n${ciSource}`);
+      expect(yield* check()).toEqual([]);
+      yield* remove(directIosMigration);
+      expect(yield* check()).toEqual(["Relay migration snapshot chain"]);
+    }),
+  );
+
+  it.effect("requires the fork and upstream additions to a test file that predates the fork", () =>
+    Effect.gen(function* () {
+      const { root, git, write } = yield* fixture();
+      yield* git(["switch", "upstream"]);
+      yield* write(sharedTest, commonTest + upstreamTest);
+      yield* git(["add", sharedTest]);
+      yield* git(["commit", "-m", "Upstream adds a test"]);
+      yield* git(["switch", "main"]);
+      const check = () => gate(root, "fork-main", "upstream");
+      expect(yield* check()).toEqual([]);
+      yield* git(["merge", "--no-commit", "upstream"], 1);
+      yield* write(sharedTest, commonTest + upstreamTest);
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(sharedTest, commonTest + forkAddition);
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(sharedTest, commonTest + forkAddition + upstreamTest);
       expect(yield* check()).toEqual([]);
     }),
+  );
+});
+
+it.layer(NodeServices.layer)("preflight commands", (it) => {
+  it.effect("fetches and pins an untagged advance on upstream main", () =>
+    Effect.gen(function* () {
+      const remote = yield* makeRepo();
+      const local = yield* makeRepo();
+      yield* remote.write("upstream.txt", "Tagged revision\n");
+      yield* remote.git(["add", "."]);
+      yield* remote.git(["commit", "-m", "Initial upstream"]);
+      yield* remote.git(["tag", "v1.0.0"]);
+      yield* local.git(["remote", "add", "upstream", remote.root]);
+      yield* local.git(["fetch", "upstream"]);
+      yield* local.git(["switch", "-c", "fork", "upstream/main"]);
+      yield* local.git(["config", "merge.weave.driver", "true"]);
+      const stale = yield* local.git(["rev-parse", "upstream/main"]);
+      yield* remote.write("upstream.txt", "Untagged revision\n");
+      yield* remote.git(["add", "."]);
+      yield* remote.git(["commit", "-m", "Untagged advance"]);
+      const advance = yield* remote.git(["rev-parse", "HEAD"]);
+      expect(advance).not.toBe(stale);
+
+      const result = yield* local.cli(["inventory", "--base", "fork"]);
+      expect(result.code, result.output).toBe(0);
+      expect(yield* local.git(["rev-parse", "upstream/main"])).toBe(advance);
+      expect(result.output).toContain("1 behind, 0 ahead");
+      expect(yield* local.read(`.cache/sync/${advance}/inventory.json`)).toContain(
+        `"upstream": "${advance}"`,
+      );
+    }),
+  );
+
+  it.effect("defers blocked mechanics, keeps the fork asset, and leaves docs for the builder", () =>
+    Effect.gen(function* () {
+      const repo = yield* makeRepo();
+      const outside = yield* repo.cli(["resolve-mechanical"]);
+      expect(outside.code).toBe(1);
+      expect(outside.output).toContain("requires a merge in progress");
+      const asset = "apps/mobile/assets/android-icon-mark.png";
+      const lock = "pnpm-lock.yaml";
+      const manifest = "apps/web/package.json";
+      const patch = "patches/provider.patch";
+      const source = "apps/web/src/View.tsx";
+      const en = "apps/web/src/i18n/translations/en.json";
+      const budget = "apps/server/src/provider/agentContextBudget.json";
+      const doc = "docs/user/example.md";
+      const conflicts = [asset, lock, manifest, patch, source, en, budget, doc];
+      yield* createConflict(
+        repo,
+        conflicts.map((file) => [file, "before\n", "fork\n", "upstream\n"]),
+      );
+      const docConflict =
+        "<<<<<<< ours — interstitial `file_header` (test)\nfork\n=======\nupstream\n>>>>>>> theirs — interstitial `file_header` (test)\n";
+      yield* repo.write(doc, docConflict);
+      const vp = yield* stubVp(repo);
+      const result = yield* repo.cli(["resolve-mechanical"], vp);
+      expect(result.code, result.output).toBe(0);
+      expect(result.output).toContain(
+        `Deferred ${lock}: resolve package manifests and patches first.`,
+      );
+      expect(result.output).toContain(
+        "Deferred apps/web catalogs: resolve i18n source conflicts first.",
+      );
+      expect(result.output).toContain(`Deferred ${budget}: resolve the remaining conflicts`);
+      expect(yield* repo.git(["show", `:${asset}`])).toBe("fork");
+      expect(yield* repo.read(doc)).toBe(docConflict);
+      expect((yield* repo.git(["diff", "--name-only", "--diff-filter=U"])).split("\n")).toEqual(
+        [lock, manifest, patch, source, en, budget, doc].sort(),
+      );
+      yield* repo.git(["checkout", "--ours", "--", manifest]);
+      yield* repo.git(["add", "--", manifest]);
+      const patchBlocked = yield* repo.cli(["resolve-mechanical"], vp);
+      expect(patchBlocked.code, patchBlocked.output).toBe(0);
+      expect(patchBlocked.output).toContain(
+        `Deferred ${lock}: resolve package manifests and patches first.`,
+      );
+    }),
+  );
+
+  it.effect(
+    "stops on a dropped fork-only catalog key and stages only generated files on retry",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* makeRepo();
+        const en = "apps/web/src/i18n/translations/en.json";
+        const fr = "apps/web/src/i18n/translations/fr.json";
+        const unrelated = "apps/web/src/i18n/translations/notes.txt";
+        yield* createConflict(repo, [
+          [
+            en,
+            '{"changed":"Before"}\n',
+            '{"changed":"Fork","fork":"Fork only"}\n',
+            '{"changed":"After"}\n',
+          ],
+          [
+            fr,
+            '{"changed":"Avant"}\n',
+            '{"changed":"Avant fork","fork":"Gardez"}\n',
+            '{"changed":"Après"}\n',
+          ],
+        ]);
+        yield* repo.write(unrelated, "A local note.\n");
+        const vp = yield* stubVp(repo);
+        const failed = yield* repo.cli(["resolve-mechanical"], { ...vp, DROP_FORK_KEY: "1" });
+        expect(failed.code).toBe(1);
+        expect(failed.output).toContain(`${fr}: missing fork-only key fork`);
+        expect((yield* repo.git(["diff", "--name-only", "--diff-filter=U"])).split("\n")).toEqual([
+          en,
+          fr,
+        ]);
+
+        const result = yield* repo.cli(["resolve-mechanical"], vp);
+        expect(result.code, result.output).toBe(0);
+        expect(yield* repo.git(["diff", "--name-only", "--diff-filter=U"])).toBe("");
+        expect(yield* repo.git(["show", `:${fr}`])).toBe(
+          '{\n  "changed": "Après",\n  "fork": "Gardez"\n}',
+        );
+        expect(yield* repo.git(["ls-files", "--others", "--exclude-standard"])).toBe(unrelated);
+      }),
+  );
+
+  it.effect(
+    "installs the upstream lock offline without scripts and prints old and new budget values",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* makeRepo();
+        const lock = "pnpm-lock.yaml";
+        const budget = "apps/server/src/provider/agentContextBudget.json";
+        yield* createConflict(repo, [
+          [lock, "old\n", "ours\n", "theirs\n"],
+          [
+            budget,
+            '{"mcpToolListJsonBytes":43}\n',
+            '{"mcpToolListJsonBytes":42}\n',
+            '{"mcpToolListJsonBytes":44}\n',
+          ],
+        ]);
+        const vp = yield* stubVp(repo);
+        const result = yield* repo.cli(["resolve-mechanical"], vp);
+        expect(result.code, result.output).toBe(0);
+        expect(result.output).toContain("mcpToolListJsonBytes: 42 -> 41 bytes");
+        expect(yield* repo.git(["show", `:${lock}`])).toBe("theirs");
+        expect(yield* repo.git(["show", `:${budget}`])).toBe('{"mcpToolListJsonBytes":41}');
+        expect(yield* repo.git(["diff", "--name-only", "--diff-filter=U"])).toBe("");
+      }),
   );
 });
