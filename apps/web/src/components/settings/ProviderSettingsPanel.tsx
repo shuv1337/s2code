@@ -1469,7 +1469,7 @@ function ProviderInstanceRow({
           driver === "cursor" &&
           liveProvider?.setup?.canAuthenticate === false ? (
           <SettingsRow
-            title={gt("Grok Build account")}
+            title={gt("Cursor account")}
             description={gt(
               "Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.",
             )}

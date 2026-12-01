@@ -4646,20 +4646,19 @@ it.layer(
           assert.strictEqual(ghost?.availability, "unavailable");
           assert.strictEqual(Object.hasOwn(ghost ?? {}, "setup"), false);
           assert.match(ghost?.unavailableReason ?? "", /ghostDriver/);
-          assert.isFalse(providers.some((provider) => provider.instanceId === "grok"));
+          assert.isTrue(providers.some((provider) => provider.instanceId === "grok"));
           assert.include(
             providers.find((provider) => provider.instanceId === "grok_work"),
             {
               driver: ProviderDriverKind.make("grok"),
-              enabled: false,
-              availability: "unavailable",
+              enabled: true,
             },
           );
           assert.include(
             providers.find((provider) => provider.instanceId === "cursor"),
             {
               driver: ProviderDriverKind.make("cursor"),
-              displayName: "Grok Build",
+              displayName: "Cursor",
             },
           );
         }).pipe(Effect.provide(runtimeServices));

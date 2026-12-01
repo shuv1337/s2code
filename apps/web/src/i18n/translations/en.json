@@ -9971,7 +9971,7 @@
   "0e6c155d1fa85649": "Decrease provider health check interval",
   "aca42a9ff5f0242d": "Provider health check interval in seconds",
   "6d23b21d23259063": "Increase provider health check interval",
-  "83913345842665dd": "Grok Build account",
+  "8188ba79577edefb": "Cursor account",
   "bf587581b2a3d24d": "Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.",
   "b0481e41f335f1d2": "Reset {provider} provider settings to default",
   "1a0c999db1e9896a": "Add provider",

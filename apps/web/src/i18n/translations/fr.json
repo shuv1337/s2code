@@ -9963,7 +9963,7 @@
   "0e6c155d1fa85649": "Diminuer l’intervalle de vérification de l’état des fournisseurs",
   "aca42a9ff5f0242d": "Intervalle de vérification de l’état des fournisseurs en secondes",
   "6d23b21d23259063": "Augmenter l’intervalle de vérification de l’état des fournisseurs",
-  "83913345842665dd": "Compte Grok Build",
+  "8188ba79577edefb": "Compte Cursor",
   "bf587581b2a3d24d": "Utilise CURSOR_API_KEY. Retirez-la de l’environnement de ce fournisseur pour vous connecter via le navigateur.",
   "b0481e41f335f1d2": "Réinitialiser les paramètres du fournisseur {provider} à la valeur par défaut",
   "1a0c999db1e9896a": "Ajouter un fournisseur",

@@ -1213,8 +1213,8 @@ describe("CursorAdapterV2", () => {
         ).length;
         const sent = sentMessages.at(-1)!;
         return {
-          orchestration: sent.includes("## S2Code orchestration"),
-          devices: sent.includes("## S2Code devices"),
+          orchestration: sent.includes("## T3 Code orchestration"),
+          devices: sent.includes("## T3 Code devices"),
           runtime: sent.includes("<runtime_info>"),
         };
       });

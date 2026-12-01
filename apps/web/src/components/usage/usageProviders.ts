@@ -27,7 +27,7 @@ export const PROVIDER_PRESENTATION = {
     driverKind: ProviderDriverKind.make("grok"),
   },
   cursor: {
-    label: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("cursor")] ?? "Grok Build",
+    label: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("cursor")] ?? "Cursor",
     color: "#8b8b8b",
     driverKind: ProviderDriverKind.make("cursor"),
   },

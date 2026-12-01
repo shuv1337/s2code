@@ -9961,7 +9961,7 @@
   "0e6c155d1fa85649": "Reducir el intervalo de comprobación de estado de proveedores",
   "aca42a9ff5f0242d": "Intervalo de comprobación de estado de proveedores en segundos",
   "6d23b21d23259063": "Aumentar el intervalo de comprobación de estado de proveedores",
-  "83913345842665dd": "Cuenta de Grok Build",
+  "8188ba79577edefb": "Cuenta de Cursor",
   "bf587581b2a3d24d": "Usando CURSOR_API_KEY. Quítala del entorno de este proveedor para iniciar sesión en el navegador.",
   "b0481e41f335f1d2": "Restablecer los ajustes del proveedor {provider} al valor predeterminado",
   "1a0c999db1e9896a": "Añadir proveedor",

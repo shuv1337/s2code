@@ -9970,7 +9970,7 @@
   "0e6c155d1fa85649": "Minska intervall för leverantörens hälsokontroll",
   "aca42a9ff5f0242d": "Intervall för leverantörens hälsokontroll i sekunder",
   "6d23b21d23259063": "Öka intervall för leverantörens hälsokontroll",
-  "83913345842665dd": "Grok Build-konto",
+  "8188ba79577edefb": "Cursor-konto",
   "bf587581b2a3d24d": "Använder CURSOR_API_KEY. Ta bort den från leverantörens miljö för att logga in via webbläsaren.",
   "b0481e41f335f1d2": "Återställ leverantörsinställningar för {provider} till standard",
   "1a0c999db1e9896a": "Lägg till leverantör",
