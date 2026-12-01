@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Config from "effect/Config";
+import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -71,6 +72,9 @@ const ci = ".github/workflows/ci.yml";
 const deploy = ".github/workflows/deploy-relay.yml";
 const forkTest = "apps/server/src/fork.test.ts";
 const sharedTest = "apps/server/src/shared.test.ts";
+const retiredTest = "apps/server/src/retired.test.ts";
+const swiftTest = "packages/watch-native/Tests/T3WatchKitTests/RelayTests.swift";
+const swiftTests = "@Test func sendsRelay() {}\nfunc testLegacyRelay() {}\n";
 const shellTest = ".github/scripts/macos-stapler-validate.test.sh";
 const requestUrl = "apps/server/src/requestUrl.ts";
 const relay = "infra/relay/migrations/postgres";
@@ -79,11 +83,12 @@ const server = "apps/server/src/persistence";
 const brand = "apps/mobile/src/i18n/translations/en.json";
 const snapshot = (id: string, prevIds: ReadonlyArray<string>) => JSON.stringify({ id, prevIds });
 const minimalWorkflow = "jobs:\n  ci:\n    runs-on: ubuntu-latest\n";
+const retryStep = "      - run: node --test .github/scripts/macos-arm64-runner-retry.test.cjs\n";
 const identityStep =
   "      - run: vp test run packages/shared/src/channelIdentity.test.ts packages/shared/src/productIdentity.test.ts scripts/lib/fork-release.test.ts\n";
 const failoverStep =
   "      - run: vp test run --reporter=verbose --silent=passed-only apps/server/src/orchestration-v2/UsageLimitFailover.integration.test.ts\n";
-const ciSource = `${minimalWorkflow}    steps:\n${identityStep}${failoverStep}`;
+const ciSource = `${minimalWorkflow}    steps:\n${retryStep}${identityStep}${failoverStep}`;
 const deploySource = `name: Deploy relay\n${minimalWorkflow}`;
 const fixtureWorkflows = [
   ".github/workflows/ci-full.yml",
@@ -92,7 +97,8 @@ const fixtureWorkflows = [
   ".github/workflows/windows-shim-check.yml",
   ".github/workflows/windows-signing-smoke.yml",
 ];
-const commonTest = 'it("upstream original", () => {});\n';
+const survivingTest = 'it("upstream original", () => {});\n';
+const commonTest = `${survivingTest}it("upstream retires this case", () => {});\n`;
 const upstreamTest = 'it("upstream addition", () => {});\n';
 const forkAddition = 'it("fork addition", () => {});\n';
 
@@ -150,6 +156,7 @@ const fixture = Effect.fn("upstreamSyncTest.fixture")(function* () {
   const { write, git } = repo;
   yield* write("README.md", "Common ancestor");
   yield* write(sharedTest, commonTest);
+  yield* write(retiredTest, survivingTest);
   yield* git(["add", "."]);
   yield* git(["commit", "--quiet", "-m", "Common ancestor"]);
   yield* git(["branch", "upstream"]);
@@ -160,6 +167,8 @@ const fixture = Effect.fn("upstreamSyncTest.fixture")(function* () {
     [deploy]: deploySource,
     [forkTest]: 'it("first", () => {});\nit.effect("second", () => {});\n',
     [sharedTest]: commonTest + forkAddition,
+    [retiredTest]: survivingTest + forkAddition,
+    [swiftTest]: swiftTests,
     [shellTest]: "assert_eq one one\nassert_eq two two\n",
     [requestUrl]: 'export const getPublicRequestUrl = () => "T3CODE_FORWARDED_PUBLIC_ORIGIN";\n',
     [brand]: '{"legacy": "Existing T3 Code copy", "normal": "S2Code"}\n',
@@ -223,6 +232,7 @@ case "$*" in
     test "$(cat pnpm-lock.yaml)" = theirs
     ;;
   'run i18n:generate')
+    printf '%s\\n' '{"changed":"Después","fork":"Conservar"}' > src/i18n/translations/es.json
     if [ "\${DROP_FORK_KEY:-}" = 1 ]; then
       printf '%s\\n' '{"changed":"Après"}' > src/i18n/translations/fr.json
     fi
@@ -276,6 +286,12 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
         ],
         [
           "Zero telemetry",
+          "packages/watch-native/Sources/T3WatchKit/Tracker.swift",
+          null,
+          "import Sentry\n",
+        ],
+        [
+          "Zero telemetry",
           analyticsDoc,
           "S2Code sends no background product analytics.\n",
           "Analytics is enabled by default.\n",
@@ -315,8 +331,12 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
         ["Fork tests", forkTest, 'it("first", () => {});\nit.effect("second", () => {});\n', null],
         ["Fork tests", shellTest, "assert_eq one one\nassert_eq two two\n", "assert_eq one one\n"],
         ["Fork tests", sharedTest, commonTest + forkAddition, commonTest],
+        ["Fork tests", swiftTest, swiftTests, "@Test func sendsRelay() {}\n"],
+        ["Fork tests", swiftTest, swiftTests, "func testLegacyRelay() {}\n"],
+        ["Fork tests", swiftTest, swiftTests, null],
         ["Workflows", ci, ciSource, "jobs:\n  upstream:\n    runs-on: ubuntu-latest\n"],
         ["Workflows", ci, ciSource, ciSource.replace(identityStep, "")],
+        ["Workflows", ci, ciSource, ciSource.replace(retryStep, "")],
         ["Workflows", ci, ciSource, ciSource.replace(failoverStep, "")],
         ["Workflows", ci, ciSource, `${ciSource}  upstream:\n    runs-on: ubuntu-latest\n`],
         ["Workflows", ".github/workflows/tvos.yml", minimalWorkflow, null],
@@ -382,6 +402,42 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       yield* write(sharedTest, commonTest + forkAddition + upstreamTest);
       expect(yield* check()).toEqual([]);
     }),
+  );
+
+  it.effect(
+    "accepts a removed upstream case and only allows an explicitly retired fork suite",
+    () =>
+      Effect.gen(function* () {
+        const { root, git, write, remove } = yield* fixture();
+        yield* git(["switch", "upstream"]);
+        yield* git(["rm", retiredTest]);
+        yield* write(sharedTest, survivingTest);
+        yield* git(["add", sharedTest]);
+        yield* git(["commit", "-m", "Retire upstream suite and case"]);
+        yield* git(["switch", "main"]);
+        yield* git(["merge", "--no-commit", "upstream"], 1);
+        yield* remove(retiredTest);
+        yield* write(sharedTest, survivingTest + forkAddition);
+        expect(yield* gate(root, "fork-main", "upstream")).toEqual(["Fork tests"]);
+
+        const logs: string[] = [];
+        const console = yield* Console.Console;
+        const deletions = [
+          { path: retiredTest, reason: "Coverage moved to the replacement suite." },
+        ];
+        const check = gate(root, "fork-main", "upstream", deletions).pipe(
+          Effect.provideService(Console.Console, {
+            ...console,
+            log: (message) => logs.push(String(message)),
+          }),
+        );
+        expect(yield* check).toEqual([]);
+        expect(logs).toContain(
+          `  Allowed upstream deletion ${retiredTest}: Coverage moved to the replacement suite.`,
+        );
+        yield* write(sharedTest, survivingTest);
+        expect(yield* check).toEqual(["Fork tests"]);
+      }),
   );
 });
 
@@ -469,6 +525,8 @@ it.layer(NodeServices.layer)("preflight commands", (it) => {
         const repo = yield* makeRepo();
         const en = "apps/web/src/i18n/translations/en.json";
         const fr = "apps/web/src/i18n/translations/fr.json";
+        const es = "apps/web/src/i18n/translations/es.json";
+        const esBefore = '{"changed":"Antes","fork":"Conservar"}\n';
         const unrelated = "apps/web/src/i18n/translations/notes.txt";
         yield* createConflict(repo, [
           [
@@ -483,12 +541,14 @@ it.layer(NodeServices.layer)("preflight commands", (it) => {
             '{"changed":"Avant fork","fork":"Gardez"}\n',
             '{"changed":"Après"}\n',
           ],
+          [es, esBefore, esBefore, esBefore],
         ]);
         yield* repo.write(unrelated, "A local note.\n");
         const vp = yield* stubVp(repo);
         const failed = yield* repo.cli(["resolve-mechanical"], { ...vp, DROP_FORK_KEY: "1" });
         expect(failed.code).toBe(1);
         expect(failed.output).toContain(`${fr}: missing fork-only key fork`);
+        expect(yield* repo.read(es)).toBe(esBefore);
         expect((yield* repo.git(["diff", "--name-only", "--diff-filter=U"])).split("\n")).toEqual([
           en,
           fr,
@@ -497,6 +557,9 @@ it.layer(NodeServices.layer)("preflight commands", (it) => {
         const result = yield* repo.cli(["resolve-mechanical"], vp);
         expect(result.code, result.output).toBe(0);
         expect(yield* repo.git(["diff", "--name-only", "--diff-filter=U"])).toBe("");
+        expect(yield* repo.git(["show", `:${es}`])).toBe(
+          '{"changed":"Después","fork":"Conservar"}',
+        );
         expect(yield* repo.git(["show", `:${fr}`])).toBe(
           '{\n  "changed": "Après",\n  "fork": "Gardez"\n}',
         );

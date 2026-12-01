@@ -289,9 +289,16 @@ const deployPath = `${workflowDir}/deploy-relay.yml`;
 const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
 const testFile =
-  /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|\.(?:test|spec)\.(?:sh|py)$|Test\.(?:kt|java)$)/u;
+  /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|\.(?:test|spec)\.(?:sh|py)$|Test\.(?:kt|java)$|(?:^|\/)[Tt]ests\/.+\.swift$)/u;
 const testCall = /(?<![\w$.])(?:it|test)(?:\.[a-zA-Z_$][\w$]*)*\s*\(/gu;
 function countTests(file: string, source: string) {
+  if (file.endsWith(".swift")) {
+    return (
+      source.match(
+        /@Test\b(?:\s*(?:\([^()\n]*\)\s*)?(?:@\w+\s+)*func\s+test\w*\s*\()?|\bfunc\s+test\w*\s*\(/gu,
+      )?.length ?? 0
+    );
+  }
   const pattern = file.endsWith(".sh")
     ? /^\s*(?:assert_\w+|test_\w+)\s+/gmu
     : file.endsWith(".py")
@@ -321,8 +328,10 @@ const telemetry = [
 ];
 const nativeAnalytics =
   /^\s*(?:@?import\s+|#import\s*[<"])(?:(?:Sentry|FirebaseAnalytics|PostHog|Mixpanel|Segment|AmplitudeSwift|Datadog\w*|OpenTelemetryProtocolExporter)\b|(?:io\.(?:sentry|opentelemetry\.exporter)|com\.(?:posthog|segment|mixpanel|amplitude|datadog|google\.firebase\.analytics))\b)|["'](?:io\.(?:sentry:|opentelemetry:opentelemetry-exporter-)|com\.(?:posthog|segment|mixpanel|amplitude|datadog):|com\.google\.firebase:firebase-analytics\b|Sentry["']|FirebaseAnalytics["'])/iu;
-const isMobileNativeSource = (file: string) =>
-  /^apps\/mobile\/.*\.(?:swift|m|mm|h|java|kt|kts|gradle|podspec|pbxproj)$/u.test(file);
+const isNativeSource = (file: string) =>
+  /^(?:apps\/mobile\/|packages\/[^/]+-native\/Sources\/).*\.(?:swift|m|mm|h|java|kt|kts|gradle|podspec|pbxproj)$/u.test(
+    file,
+  );
 const isBrandSource = (file: string) =>
   /^apps\/(?:web|mobile|desktop|marketing)\/src\/.+\.(?:[jt]sx?|json|astro|mdx?)$/u.test(file) ||
   /^packages\/(?:shared|client-runtime)\/src\/.+\.[jt]sx?$/u.test(file) ||
@@ -332,7 +341,7 @@ const isRuntimeSource = (file: string) =>
   !testFile.test(file) &&
   /^(?:apps|infra|packages)\//u.test(file) &&
   (/(?:\.[cm]?[jt]sx?|\.astro|\.svelte|\.vue|\/package\.json)$/u.test(file) ||
-    isMobileNativeSource(file)) &&
+    isNativeSource(file)) &&
   !/\/(?:tests?|testkit|fixtures|__tests__)\//u.test(file);
 
 type AddedLine = { readonly file: string; readonly line: string };
@@ -425,11 +434,13 @@ const changeNames = (root: string, ...revisions: string[]) =>
     Effect.map(paths),
   );
 
+type TestDeletion = { readonly path: string; readonly reason: string };
 const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   root: string,
   base: string,
   upstream: string,
   forkPoint: string,
+  deletions: ReadonlyArray<TestDeletion>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -449,19 +460,24 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
     const original = yield* git(root, ["show", `${base}:${file}`]);
     const originalCount = countTests(file, original);
     const ancestor = incoming.has(file) ? yield* readGitFile(root, forkPoint, file) : undefined;
-    const additions =
-      incoming.has(file) && upstreamSource !== undefined
-        ? Math.max(0, countTests(file, upstreamSource) - countTests(file, ancestor ?? ""))
-        : 0;
     const fullPath = path.join(root, file);
     if (!(yield* fs.exists(fullPath))) {
-      if (!mergingTarget || upstreamSource !== undefined || original !== ancestor) {
-        violations.push(`${file}: deleted`);
+      if (incoming.has(file) && upstreamSource === undefined) {
+        if (original === ancestor) continue;
+        const exception = deletions.find(({ path }) => path === file);
+        if (exception) {
+          yield* Console.log(`  Allowed upstream deletion ${file}: ${exception.reason}`);
+          continue;
+        }
       }
+      violations.push(`${file}: deleted`);
       continue;
     }
     const after = countTests(file, yield* fs.readFileString(fullPath));
-    const expected = originalCount + additions;
+    const expected = incoming.has(file)
+      ? countTests(file, upstreamSource ?? "") +
+        Math.max(0, originalCount - countTests(file, ancestor ?? ""))
+      : originalCount;
     if (after < expected)
       violations.push(`${file}: expected at least ${expected} tests, found ${after}`);
   }
@@ -492,6 +508,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
   root: string,
   baseRef: string,
   targetRef: string,
+  deletions: ReadonlyArray<TestDeletion> = invariants.forkTestDeletions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -514,7 +531,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
             ...telemetry
               .filter(({ pattern }) => pattern.test(line))
               .map(({ label }) => `${file}: new ${label}`),
-            ...(isMobileNativeSource(file) && nativeAnalytics.test(line)
+            ...(isNativeSource(file) && nativeAnalytics.test(line)
               ? [`${file}: new native analytics SDK`]
               : []),
           ]);
@@ -554,7 +571,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
         return violations;
       }),
     ],
-    ["Fork tests", checkForkTests(root, base, upstream, forkPoint)],
+    ["Fork tests", checkForkTests(root, base, upstream, forkPoint, deletions)],
     [
       "Workflows",
       Effect.gen(function* () {
@@ -809,15 +826,29 @@ const resolveCatalogs = Effect.fn("upstreamSync.resolveCatalogs")(function* (
     const keys = new Set([...forkEnglishKeys, ...(protectedKeys.get(file) ?? [])]);
     if (!keys.size) continue;
     const contents = after.get(file);
-    const generated = contents === undefined ? {} : yield* decodeCatalog(contents);
+    const generated =
+      contents === undefined
+        ? {}
+        : yield* Effect.orElseSucceed(decodeCatalog(contents), () => undefined);
+    if (generated === undefined) {
+      lost.push(`${file}: invalid generated catalog`);
+      continue;
+    }
     for (const key of keys) {
       if (!Object.hasOwn(generated, key)) lost.push(`${file}: missing fork-only key ${key}`);
     }
   }
   if (lost.length) {
+    for (const file of new Set([...before.keys(), ...after.keys()])) {
+      const original = before.get(file);
+      if (original === after.get(file)) continue;
+      const fullPath = path.join(root, file);
+      if (original === undefined) yield* fs.remove(fullPath);
+      else yield* fs.writeFileString(fullPath, original);
+    }
     for (const loss of lost) yield* Console.error(loss);
     return yield* new SyncError({
-      message: `${app} catalog regeneration dropped fork-only keys. Verify intentional source removals before staging manually.`,
+      message: `${app} catalog regeneration failed validation. Verify intentional source removals before staging manually.`,
     });
   }
   const generatedChanges = [...after.keys()].filter((file) => before.get(file) !== after.get(file));

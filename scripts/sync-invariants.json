@@ -2,9 +2,11 @@
   "telemetryAllowlist": [],
   "brandingAllowlist": [],
   "workflowSecretAllowlist": ["GITHUB_TOKEN"],
+  "forkTestDeletions": [],
   "allowedCiJobs": ["ci"],
   "requiredCiSteps": {
     "ci": [
+      "node --test .github/scripts/macos-arm64-runner-retry.test.cjs",
       "vp test run packages/shared/src/channelIdentity.test.ts packages/shared/src/productIdentity.test.ts scripts/lib/fork-release.test.ts",
       "vp test run --reporter=verbose --silent=passed-only apps/server/src/orchestration-v2/UsageLimitFailover.integration.test.ts"
     ]
