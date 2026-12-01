@@ -193,6 +193,16 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
           displayName: "Other/project",
           locator: { remoteName, remoteUrl: "https://github.com/Other/project.git" },
         });
+        if (remoteName === "origin") {
+          yield* git(cwd, ["config", "--unset", "remote.origin.gh-resolved"]);
+          yield* git(cwd, ["remote", "add", "upstream", "https://github.com/Upstream/project.git"]);
+          const fork = yield* resolver.resolve(cwd, { refresh: true });
+          expect(fork?.origin).toEqual({
+            canonicalKey: "github.com/other/project",
+            displayName: "Other/project",
+            remoteUrl: "https://github.com/Other/project.git",
+          });
+        }
 
         const shorthandCwd = yield* fileSystem.makeTempDirectoryScoped({
           prefix: "t3-repository-identity-instead-of-shorthand-test-",
