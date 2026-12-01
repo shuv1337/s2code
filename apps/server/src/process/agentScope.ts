@@ -28,6 +28,7 @@ import * as ProviderProcesses from "./providerProcesses.ts";
  * The parent slice is product-scoped so it does not sit inside upstream's app-t3code.slice.
  */
 const AGENT_SLICE = `app-${PRODUCT_ID}-agents.slice`;
+const AGENT_SCOPE_NAME = new RegExp(`^${PRODUCT_ID}-(.+)-[0-9a-f]{8}\\.scope$`);
 // Owns every agent slice and competes with the server's unit or scope under app.slice.
 const AGENTS_PARENT_SLICE = `app-${PRODUCT_ID}.slice`;
 // Low weights yield CPU and disk to the server under contention, where the user manager
@@ -473,7 +474,7 @@ export const make = Effect.gen(function* () {
     return {
       slice: sliceControlGroup,
       scopes: entries.flatMap((unit) => {
-        const agent = /^t3code-(.+)-[0-9a-f]{8}\.scope$/.exec(unit)?.[1];
+        const agent = AGENT_SCOPE_NAME.exec(unit)?.[1];
         return agent === undefined
           ? []
           : [{ path: path.join(ownedControlGroup, unit), threadId: threadByUnit.get(unit), agent }];

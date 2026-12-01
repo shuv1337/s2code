@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { DEFAULT_HOME_DIRECTORY, PRODUCT_ID } from "@t3tools/shared/productIdentity";
@@ -2632,8 +2633,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop sc
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stop-zombie-" });
       const home = `${root}/home`;
       const target = { alias: "devbox", hostname: "devbox", username: null, port: null } as const;
-      const stateDir = `${home}/.t3/ssh-launch/${yield* remoteStateKey(target)}`;
+      const productHome = `${home}/${resolveChannelIdentity(ARCHIVE.archiveVersion).homeDirectory}`;
+      const stateDir = `${productHome}/ssh-launch/${yield* remoteStateKey(target)}`;
       yield* fs.makeDirectory(stateDir, { recursive: true });
+      yield* fs.writeFileString(`${productHome}/.product-identity`, `${PRODUCT_ID}\n`);
       // The shell starts the server, then becomes a sleep that never waits for it.
       const parent = yield* realSpawner.spawn(
         ChildProcess.make("/bin/sh", [

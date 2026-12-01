@@ -48,6 +48,12 @@ const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = 
   scopes.isBrowsePending = isBrowsePending;
   scopes.waitForProject.mockReset().mockResolvedValue(undefined);
 };
+const renderPalette = () =>
+  render(
+    <VoiceProvider>
+      <CommandPalette>{null}</CommandPalette>
+    </VoiceProvider>,
+  );
 const githubAvailable = {
   versionControlSystems: [],
   sourceControlProviders: [
@@ -223,7 +229,7 @@ it.each([
   "Tab with nothing to complete in the folder path: %j",
   async ({ isBrowsePending, leavesInput }) => {
     setup(undefined, undefined, isBrowsePending);
-    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await using _screen = await renderPalette();
     await act(() => openCommandPalette({ open: "add-project" }));
     await page.getByText("Local folder", { exact: true }).click();
     const input = page.getByRole("combobox");
@@ -364,7 +370,7 @@ it.each([
   { source: "Local folder", input: "/workspace/existing" },
 ])("keeps a reopened palette open when $source finishes late", async ({ source, input }) => {
   setup();
-  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await using _screen = await renderPalette();
   const finish = await startLateProjectAdd(source, input);
   const search = page.getByRole("combobox");
   await userEvent.keyboard("{Escape}");
@@ -379,7 +385,7 @@ it.each([
 
 it("keeps the view the user went back to when a folder add finishes late", async () => {
   setup();
-  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await using _screen = await renderPalette();
   const finish = await startLateProjectAdd("Local folder", "/workspace/existing");
   await page.getByRole("combobox").fill("");
   await expect.element(page.getByText("Git URL", { exact: true })).toBeVisible();
@@ -393,7 +399,7 @@ it.each(["/", "/?panel=files"])(
   "opens the added folder after navigation to the same page (%s)",
   async (to) => {
     setup();
-    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await using screen = await renderPalette();
     const finish = await startLateProjectAdd("Local folder", "/workspace/next");
 
     await act(() => screen.router!.navigate({ to }));
@@ -431,7 +437,7 @@ it.each([
   store.setPrompt(draftId, "Keep this draft");
   scopes.waitForProject.mockResolvedValue(project("added"));
   try {
-    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await using screen = await renderPalette();
     const finish = await startLateProjectAdd("Local folder", "/workspace/added", draftId);
     await userEvent.keyboard("{Escape}");
     await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
@@ -474,7 +480,7 @@ it.each([
     .mockReturnValueOnce(pending.older.promise)
     .mockReturnValueOnce(pending.newer.promise);
   try {
-    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await using _screen = await renderPalette();
     for (const name of ["older", "newer"]) {
       await submitProjectAdd("Local folder", `/workspace/${name}`, draftId);
       await userEvent.keyboard("{Escape}");
@@ -501,7 +507,7 @@ it("keeps a reopened palette open after a late folder pick", async () => {
     getWslState: async () => null,
     pickFolder,
   });
-  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await using _screen = await renderPalette();
   await act(() => openCommandPalette({ open: "add-project" }));
   await page.getByText("Local folder", { exact: true }).click();
   const search = page.getByRole("combobox");
@@ -570,7 +576,7 @@ it("looks up a corrected repository name after the pending reply for the old one
     .mockReset()
     .mockReturnValueOnce(lookup.promise)
     .mockReturnValueOnce(Promise.withResolvers<typeof repository>().promise);
-  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await using _screen = await renderPalette();
   await act(() => openCommandPalette({ open: "add-project" }));
   await page.getByRole("option", { name: /^GitHub repository/ }).click();
   const input = page.getByRole("combobox");

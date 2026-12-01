@@ -244,7 +244,24 @@ export function threadLinkCandidates(
   const written = { environmentId, threadId: link.threadId };
   if (link.hosted) return [written];
   const decodedId = percentDecodedThreadLinkId(link.threadId);
-  return decodedId === null ? [written] : [written, { environmentId, threadId: decodedId }];
+  const candidates: ScopedThreadRef[] = [written];
+  if (decodedId !== null) candidates.push({ environmentId, threadId: decodedId });
+  if (link.environmentId !== null && environmentId.includes("%")) {
+    try {
+      const decoded = decodeURIComponent(environmentId);
+      if (decoded.includes("/") || UNSAFE_HREF.test(decoded)) {
+        const decodedEnvironment = Option.getOrNull(decodeEnvironmentId(decoded));
+        if (decodedEnvironment !== null) {
+          candidates.push({ environmentId: decodedEnvironment, threadId: link.threadId });
+          if (decodedId !== null)
+            candidates.push({ environmentId: decodedEnvironment, threadId: decodedId });
+        }
+      }
+    } catch {
+      // A malformed percent escape is part of the literal ID.
+    }
+  }
+  return candidates;
 }
 
 /** A v1 link its message's environment lacks opens a unique match elsewhere; a v2 link never does. */
@@ -266,8 +283,7 @@ export function guessThreadLinkRef(
   return null;
 }
 
-// A Markdown destination cannot hold these verbatim. v2 ids are written unescaped, so those links
-// become hosted links, which escape; v1 ids may be escaped because their readers also try decoding.
+// A Markdown destination cannot hold these characters verbatim.
 const UNSAFE_HREF = /[\s<>\\\p{Cc}]/u;
 
 function threadLinkHref({ environmentId, threadId }: ThreadLink): string {
@@ -275,9 +291,14 @@ function threadLinkHref({ environmentId, threadId }: ThreadLink): string {
     return V1_PREFIX + (UNSAFE_HREF.test(threadId) ? encodeURIComponent(threadId) : threadId);
   }
   // A v2 link splits at its first slash, so an environment id holding one cannot be written there.
-  return environmentId.includes("/") || UNSAFE_HREF.test(environmentId + threadId)
-    ? hostedThreadLink({ environmentId, threadId })
-    : `${V2_PREFIX}${environmentId}/${threadId}`;
+  const unsafeEnvironment = environmentId.includes("/") || UNSAFE_HREF.test(environmentId);
+  const unsafeThread = UNSAFE_HREF.test(threadId);
+  if ((unsafeEnvironment || unsafeThread) && HOSTED_PREFIX !== null) {
+    return hostedThreadLink({ environmentId, threadId });
+  }
+  const environment = unsafeEnvironment ? encodeURIComponent(environmentId) : environmentId;
+  const thread = unsafeThread ? encodeURIComponent(threadId) : threadId;
+  return `${V2_PREFIX}${environment}/${thread}`;
 }
 
 const linkLabel = (label: string | undefined) =>

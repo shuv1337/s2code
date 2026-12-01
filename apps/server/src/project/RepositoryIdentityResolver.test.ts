@@ -198,11 +198,8 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
           prefix: "t3-repository-identity-instead-of-shorthand-test-",
         });
         yield* git(shorthandCwd, ["init"]);
-        for (const [prefix, target, provider, canonicalKey, keepConfigured] of [
-          ["gh:", "https://github.com/", "github", "github.com/t3tools/t3code", false],
-          ["github:", "https://github.com/", "github", "github.com/t3tools/t3code", false],
-          ["https://gitlab/", "https://github.com/", "gitlab", "gitlab/t3tools/t3code", true],
-        ] as const) {
+        for (const prefix of ["gh:", "github:", "https://gitlab/"]) {
+          const target = "https://github.com/";
           yield* git(shorthandCwd, ["config", `url.${target}.insteadOf`, prefix]);
           yield* git(shorthandCwd, [
             "remote",
@@ -215,11 +212,9 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
 
           const shorthandIdentity = yield* resolver.resolve(shorthandCwd, { refresh: true });
 
-          expect(shorthandIdentity?.canonicalKey).toBe(canonicalKey);
-          expect(shorthandIdentity?.provider).toBe(provider);
-          expect(shorthandIdentity?.locator.remoteUrl).toBe(
-            `${keepConfigured ? prefix : target}T3Tools/t3code.git`,
-          );
+          expect(shorthandIdentity?.canonicalKey).toBe("github.com/t3tools/t3code");
+          expect(shorthandIdentity?.provider).toBe("github");
+          expect(shorthandIdentity?.locator.remoteUrl).toBe(`${target}T3Tools/t3code.git`);
         }
       }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );

@@ -38,6 +38,7 @@ vi.mock("../../state/server", () => ({
       summaries.get(input.sinceDay),
     usageModelFilterAtom: () => Atom.make(undefined),
     configValueAtom: () => Atom.make(null),
+    providersValueAtom: () => Atom.make([]),
   },
 }));
 

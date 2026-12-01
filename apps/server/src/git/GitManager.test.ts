@@ -5944,6 +5944,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const remoteDir = yield* createBareRemote();
         yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
         yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        yield* configureHostedTestRemotes(repoDir, [
+          ["origin", "ssh://git@github.com/example/project.git", remoteDir],
+        ]);
         const siblingDir = NodePath.join(yield* makeTempDir("t3code-git-manager-sibling-"), "wt");
         yield* runGit(repoDir, ["worktree", "add", "-b", "feature/sibling", siblingDir]);
         NodeFS.writeFileSync(NodePath.join(siblingDir, "first.txt"), "first\n");

@@ -30,7 +30,7 @@ The tunnel is up, but S2Code didn't respond on `127.0.0.1` (crashed, starting up
 
 Restart S2Code on the host (`s2code-nightly service restart` for a background service) and run `s2code-nightly connect status`.
 
-## The T3 Connect address does not resolve or answer
+## The S2 Connect address does not resolve or answer
 
 The host's S2 Connect address failed DNS, TLS, connection, or timed out.
 
@@ -38,7 +38,7 @@ The host's S2 Connect address failed DNS, TLS, connection, or timed out.
 2. If only the host fails, check DNS/VPN/proxy (stale DNS caches clear in ~30 minutes).
 3. If the address no longer points to this host, re-link it: toggle **S2 Connect** off and on in **Settings → Sharing & access**, or run `s2code-nightly connect link` and restart the server.
 
-## This device can't reach T3 Connect
+## This device can't reach S2 Connect
 
 The issue is on the client device's network:
 
@@ -63,7 +63,7 @@ S2 Connect uses short-lived signed proofs. Enable automatic date and time on bot
 
 Update S2Code on the host machine ([Updating S2Code](./updating.md)).
 
-## T3 Connect returned an error
+## S2 Connect returned an error
 
 | Error                                            | Fix                                                                                                                           |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
