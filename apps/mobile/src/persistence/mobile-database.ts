@@ -55,6 +55,8 @@ const MobileDatabaseOperation = Schema.Literals([
   "inspect-caches",
   "load-preferences",
   "save-preferences",
+  "load-ios-push-preferences",
+  "save-ios-push-preferences",
 ]);
 
 export class MobileDatabaseError extends Schema.TaggedError<MobileDatabaseError>()(
@@ -116,6 +118,10 @@ export class MobileDatabase extends Context.Service<
       payload: string,
       updatedAt: number,
     ) => Effect.Effect<void, MobileDatabaseError>;
+    readonly loadIosPushPreferencesJson: Effect.Effect<string | null, MobileDatabaseError>;
+    readonly saveIosPushPreferencesJson: (
+      payload: string,
+    ) => Effect.Effect<void, MobileDatabaseError>;
   }
 >()("@t3tools/mobile/persistence/mobile-database/MobileDatabase") {}
 
@@ -160,6 +166,11 @@ const makeAvailable = Effect.gen(function* () {
                 singleton INTEGER PRIMARY KEY NOT NULL CHECK (singleton = 1),
                 payload TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
+              );
+
+              CREATE TABLE IF NOT EXISTS client_ios_push_preferences (
+                singleton INTEGER PRIMARY KEY NOT NULL CHECK (singleton = 1),
+                payload TEXT NOT NULL
               );
             `);
       });
@@ -333,6 +344,24 @@ const makeAvailable = Effect.gen(function* () {
         catch: databaseError("save-preferences"),
       }).pipe(Effect.asVoid),
     ),
+    loadIosPushPreferencesJson: Effect.tryPromise({
+      try: () =>
+        database.getFirstAsync<{ readonly payload: string }>(
+          "SELECT payload FROM client_ios_push_preferences WHERE singleton = 1",
+        ),
+      catch: databaseError("load-ios-push-preferences"),
+    }).pipe(Effect.map((row) => row?.payload ?? null)),
+    saveIosPushPreferencesJson: Effect.fn("MobileDatabase.saveIosPushPreferencesJson")((payload) =>
+      Effect.tryPromise({
+        try: () =>
+          database.runAsync(
+            `INSERT INTO client_ios_push_preferences (singleton, payload) VALUES (1, ?)
+           ON CONFLICT (singleton) DO UPDATE SET payload = excluded.payload`,
+            payload,
+          ),
+        catch: databaseError("save-ios-push-preferences"),
+      }).pipe(Effect.asVoid),
+    ),
   });
 });
 
@@ -349,6 +378,8 @@ function makeUnavailable(error: MobileDatabaseError): MobileDatabase["Service"] 
     inspectCaches: fail,
     loadPreferencesJson: fail,
     savePreferencesJson: Effect.fn("MobileDatabase.savePreferencesJson")(() => fail),
+    loadIosPushPreferencesJson: fail,
+    saveIosPushPreferencesJson: Effect.fn("MobileDatabase.saveIosPushPreferencesJson")(() => fail),
   });
 }
 

@@ -27,10 +27,15 @@ export async function consumeLastAgentNotificationResponse(input: {
     return;
   }
 
-  if (!response) {
-    return;
-  }
+  if (response) await consumeAgentNotificationResponse({ ...input, response });
+}
 
+export async function consumeAgentNotificationResponse(input: {
+  readonly response: NotificationResponse;
+  readonly clearLastResponse: () => Promise<void>;
+  readonly handleResponse: (response: NotificationResponse) => void;
+}): Promise<void> {
+  const { response } = input;
   try {
     input.handleResponse(response);
   } catch (cause) {

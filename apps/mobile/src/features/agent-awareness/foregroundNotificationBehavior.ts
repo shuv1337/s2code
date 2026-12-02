@@ -1,6 +1,10 @@
 import type { Notification, NotificationBehavior } from "expo-notifications";
 
-import { extractAgentNotificationDeepLink } from "./notificationPayload";
+import {
+  extractAgentNotificationTarget,
+  sameNotificationThread,
+  type AgentNotificationThread,
+} from "./notificationPayload";
 
 const SHOW: NotificationBehavior = {
   shouldShowBanner: true,
@@ -18,11 +22,13 @@ const SUPPRESS: NotificationBehavior = {
 
 export function foregroundNotificationBehavior(
   notification: Notification,
-  deepLinkOnScreen: string | null,
+  threadsOnScreen: Iterable<AgentNotificationThread>,
 ): NotificationBehavior {
-  const target = extractAgentNotificationDeepLink({ notification });
-  if (target !== null && target === deepLinkOnScreen) {
-    return SUPPRESS;
+  const target = extractAgentNotificationTarget({ notification });
+  if (target) {
+    for (const thread of threadsOnScreen) {
+      if (sameNotificationThread(target, thread)) return SUPPRESS;
+    }
   }
-  return SHOW;
+  return target?.transport === "direct" ? { ...SHOW, shouldSetBadge: true } : SHOW;
 }

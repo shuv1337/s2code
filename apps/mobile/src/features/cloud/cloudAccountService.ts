@@ -28,6 +28,8 @@ import {
 import { removeCloudEnvironments } from "./cloud-drafts";
 import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
 import { resolveCloudPublicConfig, resolveRelayClerkTokenOptions } from "./publicConfig";
+import { stopOutgoingDirectIosPush } from "../agent-awareness/directIosPushRuntime";
+import { reconcileIosAgentNotifications } from "../agent-awareness/notificationBadge";
 
 type ClerkInstance = ReturnType<typeof getClerkInstance>;
 let observedAccount: ReturnType<typeof pinClerkAccount> | null = null;
@@ -35,6 +37,7 @@ let observedAccount: ReturnType<typeof pinClerkAccount> | null = null;
 export function deactivateCloudRelayAccount(): void {
   setAgentAwarenessRelayTokenProvider(null);
   setManagedRelaySession(appAtomRegistry, null);
+  reconcileIosAgentNotifications({ transport: "relay" });
 }
 
 export function activateCloudRelayAccount(
@@ -102,6 +105,7 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
   onAccountObserved: ({ source, accountId }) =>
     observeMobileCloudAccount(accountId === null ? null : pinClerkAccount(source, accountId)),
   deactivate: deactivateCloudRelayAccount,
+  beforeDeactivate: stopOutgoingDirectIosPush,
   // Detaching is not a sign-out: the user is usually still signed in, so keep
   // lock-screen activities and the persisted registration for the next attach.
   detach: () => {
@@ -111,7 +115,9 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
   // A not-yet-presented onboarding request belongs to the account that left.
   onSignOutTransition: clearConnectOnboardingRequest,
   cleanUp: ({ accountId }) => cleanUpCloudAccount(accountId),
-  prepare: async ({ accountId, isCurrent }) => {
+  prepare: async ({ accountId, isCurrent, isAccountTransition }) => {
+    if (!isAccountTransition) await stopOutgoingDirectIosPush(null, accountId);
+    if (!isCurrent()) return;
     const storedAccount = await getComposerCloudAccountId();
     if (storedAccount !== null && storedAccount !== accountId) {
       await cleanUpCloudAccount(storedAccount);

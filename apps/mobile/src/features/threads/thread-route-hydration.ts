@@ -50,8 +50,9 @@ export function threadRouteIsHydrating(input: {
 export function threadRouteOpensDraft(input: {
   readonly detailStatus: EnvironmentThreadStatus;
   readonly threadWasShown: boolean;
+  readonly fromNotification?: boolean;
 }): boolean {
-  return input.detailStatus === "deleted" && input.threadWasShown;
+  return !input.fromNotification && input.detailStatus === "deleted" && input.threadWasShown;
 }
 
 /** Until its environment connects, a thread that hasn't arrived may still exist. */

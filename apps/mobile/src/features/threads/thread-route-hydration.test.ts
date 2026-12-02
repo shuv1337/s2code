@@ -103,6 +103,23 @@ describe("threadRouteOpensDraft", () => {
   it("opens a draft once a thread the route showed is deleted", () => {
     expect(threadRouteOpensDraft({ detailStatus: "deleted", threadWasShown: true })).toBe(true);
   });
+
+  it("keeps the unavailable state for a notification target after a host or thread disappears", () => {
+    const missing = {
+      ...settled,
+      environmentRegistered: false,
+      connectionState: "offline" as const,
+    };
+    expect(threadRouteIsHydrating(missing)).toBe(false);
+    expect(
+      threadRouteOpensDraft({ ...missing, threadWasShown: false, fromNotification: true }),
+    ).toBe(false);
+    const deleted = { ...settled, detailStatus: "deleted" as const };
+    expect(threadRouteIsHydrating(deleted)).toBe(false);
+    expect(
+      threadRouteOpensDraft({ ...deleted, threadWasShown: true, fromNotification: true }),
+    ).toBe(false);
+  });
 });
 
 describe("threadDetailErrorIsCurrent", () => {

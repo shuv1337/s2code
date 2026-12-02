@@ -1,20 +1,44 @@
 # Mobile notifications
 
-Get push alerts, Live Activities, and home-screen widgets on iOS and Android when agents finish, fail, or need your approval or input.
+Get alerts when an agent finishes, fails, or needs your approval or input.
 
-## Prerequisites
+## Direct iOS alerts
 
-- Sign in to **S2 Connect** on both your phone and host machine (direct/Tailscale connections alone do not deliver background push notifications).
-- Enable **Publish agent activity** in **Settings → Sharing & access** on the host.
-- Enable **Device Notifications** in **Settings → Notifications** on mobile (Android requires Android 7.0+ and Google Play services).
+A paired host can send alerts directly through Apple Push Notification service (APNs). A LAN or
+Tailscale connection works; you don't need an S2 Connect account or a relay. The host needs
+[APNs setup](../operations/ios-push-notifications.md), and the iOS app must be signed for push.
 
-## Live updates and widgets
+In mobile **Settings → Notifications**, turn on **Direct iOS alerts** for the host you want.
+Approval requests, input requests, completions, and failures are all enabled initially. You can
+turn each one off separately. Alerts use generic text by default. Turn on **Show thread titles**
+only if you're comfortable with titles appearing on the Lock Screen.
 
-- **Live progress**: Enable **Live Activity Updates** (iOS), **Agent Live Updates** (Android 16+, check **Live Update Settings** if missing), or **Ongoing Agent Activity** (older Android). Finished results stay visible for up to 15 minutes.
-- **Silent live updates (Android 8+)**: Keep **Ongoing agent activity** on and disable **Agent alerts** in Android system notification settings.
-- **iOS widget**: Add the **Agent Activity** widget to your Home Screen or Lock Screen (refreshes when you open T3; marks unfinished work stale after 10 minutes).
+Tap an alert to open its conversation on the host that sent it. While you have that exact
+conversation open on your phone, alerts for it are quiet. Alerts for other threads still appear.
 
-## Notes
+If you turn off direct alerts while the host is unreachable, the phone retries the removal when it
+reconnects with the same session. To stop delivery immediately, revoke the phone's session under
+**Settings → Sharing & access → Authorized clients** on the host.
 
-- Ordinary alerts are muted while the mobile app is in the foreground, though viewing a thread on another device does not silence your phone.
-- Force-stopping S2Code in Android system Settings pauses push delivery until you reopen the app.
+If you removed the environment offline, signed out, or changed which session the phone uses, you may
+see a removal notice in mobile **Settings → Notifications**. Revoke the **original** device session
+on the host; pairing again does not remove the old registration. After revoking it, choose
+**Clear alert removal notice → I revoked the session** on the phone.
+
+## S2 Connect alerts and live updates
+
+- For relay alerts, sign in to **S2 Connect** on the phone and the host, enable **Publish agent
+  activity** in **Settings → Sharing & access** on the host, and enable **Relay alerts** (iOS) or
+  **Device Notifications** (Android) on the phone. Android requires Android 7.0+ and Google Play
+  services.
+- On iOS, S2 Connect skips a relay alert when the linked host confirms it can send that event
+  directly to your phone. Older hosts continue to use relay alerts. Older relays can send a
+  duplicate alert from a host that also delivers directly.
+  Live Activity and widget updates are separate and still use S2 Connect in supported builds.
+- For live progress, enable **Live Activity Updates** (iOS), **Agent Live Updates** (Android 16+;
+  check **Live Update Settings** if missing), or **Ongoing Agent Activity** (older Android).
+  Finished results stay visible for up to 15 minutes.
+- For silent live updates on Android 8+, keep ongoing agent activity on and disable **Agent alerts**
+  in Android system notification settings. Force-stopping the app pauses delivery until you reopen it.
+- Add the **Agent Activity** widget to the iOS Home Screen or Lock Screen. It refreshes when you open
+  the app and marks unfinished work stale after 10 minutes.
