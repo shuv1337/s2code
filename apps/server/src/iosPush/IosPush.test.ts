@@ -666,8 +666,9 @@ it.effect(
         yield* answer("no-apple-timestamp");
 
         const shortLived = yield* ask("expiring");
+        // The 1 s retry lands in the alert's last fractional second, which APNs already treats as expired.
         const expiresAt = DateTime.formatIso(
-          DateTime.add(yield* DateTime.now, { milliseconds: 500 }),
+          DateTime.add(yield* DateTime.now, { milliseconds: 1_500 }),
         );
         yield* sql`UPDATE ios_push_outbox SET expires_at = ${expiresAt} WHERE subject_id = 'expiring'`;
         yield* respond(shortLived, 429);
@@ -981,49 +982,58 @@ it.effect.each([
   },
 );
 
-it.effect("keeps a healthy peer's claims when APNs rejects only other devices on its route", () => {
-  const replies = [
-    { status: 400, body: '{"reason":"BadDeviceToken"}' },
-    { status: 410, body: '{"reason":"Unregistered"}' },
-    { status: 400, body: '{"reason":"DeviceTokenNotForTopic"}' },
-    { status: 400, body: '{"reason":"BadCollapseId"}' },
-    { status: 503, body: "" },
-    { status: 503, body: "" },
-    { status: 503, body: "" },
-  ];
-  const transport = {
-    request: () =>
-      Effect.sync(() => {
-        const next = replies.shift();
-        if (!next) throw new Error("Unexpected APNs request");
-        return next;
-      }),
-  };
-  return Effect.gen(function* () {
-    const push = yield* IosPush.IosPush;
-    const apns = yield* ApnsClient.ApnsClient;
-    const { principal } = yield* issuePhone();
-    yield* push.register(principal, "healthy", registration);
-    yield* push.start();
-    const occurredAt = yield* DateTime.now;
-    const event = { kind: "input", occurredAt } as const;
-    const delivery = {
-      ...registration,
-      notificationId: "1".repeat(64),
-      expiresAt: occurredAt.epochMilliseconds + 60_000,
-      payload: "{}",
+it.effect(
+  "withdraws a route's claims for unexplained failures but not for rejected devices",
+  () => {
+    const replies = [
+      { status: 400, body: '{"reason":"BadDeviceToken"}' },
+      { status: 410, body: '{"reason":"Unregistered"}' },
+      { status: 400, body: '{"reason":"DeviceTokenNotForTopic"}' },
+      { status: 429, body: '{"reason":"TooManyRequests"}' },
+      { status: 400, body: '{"reason":"BadExpirationDate"}' },
+      { status: 405, body: "" },
+      { status: 408, body: "<html>Request Timeout</html>" },
+      { status: 200, body: "" },
+      { status: 403, body: "<html>Forbidden</html>" },
+    ];
+    const transport = {
+      request: () =>
+        Effect.sync(() => {
+          const next = replies.shift();
+          if (!next) throw new Error("Unexpected APNs request");
+          return next;
+        }),
     };
-    for (const token of ["b2", "c3", "d4", "e5"]) {
-      yield* apns.send({ ...delivery, token: token.repeat(32) });
-    }
-    expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
-    yield* apns.send(delivery);
-    yield* apns.send(delivery);
-    expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
-    yield* apns.send(delivery);
-    expect(yield* push.claimFor(event)).toEqual([]);
-  }).pipe(Effect.provide(fixture(transport)));
-});
+    return Effect.gen(function* () {
+      const push = yield* IosPush.IosPush;
+      const apns = yield* ApnsClient.ApnsClient;
+      const { principal } = yield* issuePhone();
+      yield* push.register(principal, "healthy", registration);
+      yield* push.start();
+      const occurredAt = yield* DateTime.now;
+      const event = { kind: "input", occurredAt } as const;
+      const delivery = {
+        ...registration,
+        notificationId: "1".repeat(64),
+        expiresAt: occurredAt.epochMilliseconds + 60_000,
+        payload: "{}",
+      };
+      for (const token of ["b2", "c3", "d4", "e5"]) {
+        yield* apns.send({ ...delivery, token: token.repeat(32) });
+      }
+      expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
+      yield* apns.send(delivery);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([]);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([]);
+    }).pipe(Effect.provide(fixture(transport)));
+  },
+);
 
 it.effect("stops claiming in the whole second where the sender discards the alert", () =>
   Effect.gen(function* () {

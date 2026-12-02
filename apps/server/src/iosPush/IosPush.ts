@@ -545,7 +545,11 @@ const make = Effect.gen(function* () {
         ),
       );
     const data = Store.decodePayload(job.payload_json).valueOrUndefined;
-    if (data === undefined || data.body.environmentId !== environmentId || now >= expiresAt) {
+    if (
+      data === undefined ||
+      data.body.environmentId !== environmentId ||
+      ApnsClient.isExpired(expiresAt, now)
+    ) {
       return yield* update("cancelled");
     }
 

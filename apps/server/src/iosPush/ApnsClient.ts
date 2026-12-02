@@ -197,7 +197,7 @@ type ReasonClass =
 // Every reason Apple documents, classified by what it blames:
 // https://developer.apple.com/documentation/usernotifications/handling-notification-responses-from-apns
 const reasonClasses: Readonly<Record<string, ReasonClass>> = {
-  // This request's shape. Held against the registration, never the route.
+  // The request this host built, so it counts toward the route like any unexplained failure.
   BadCollapseId: "permanent",
   BadExpirationDate: "permanent",
   BadMessageId: "permanent",
@@ -331,11 +331,14 @@ const layerClient = Layer.effect(
           reason !== undefined && Object.hasOwn(reasonClasses, reason)
             ? reasonClasses[reason]
             : undefined;
+        // Apple reserves 403 for credential errors, so a proxy page or an unlisted reason is one too.
+        if (response.status === 403 && reasonClass !== "expired-provider-token") {
+          return { kind: "invalid-provider-token" };
+        }
         switch (reasonClass) {
           case undefined:
-            // An unknown reason must not silently exclude a phone. Apple reserves 403 for credential
-            // errors; anything else is retried and counted so the relay takes over if it persists.
-            return { kind: response.status === 403 ? "invalid-provider-token" : "retry" };
+            // Never blame the phone for a reason we cannot read: retry, and count it toward the route.
+            return { kind: "retry" };
           case "expired-provider-token":
             if (cached === sentToken) cached = undefined;
             return { kind: "retry" };
@@ -356,10 +359,18 @@ const layerClient = Layer.effect(
                 failuresByRoute.delete(key);
                 return;
               }
+              // Only results that name one phone are exempt; anything unexplained counts so the
+              // route fails safe to the relay after repeated failures.
+              if (
+                result.kind === "unregistered" ||
+                result.kind === "bad-device-token" ||
+                result.kind === "device-rejected" ||
+                result.kind === "throttled"
+              ) {
+                return;
+              }
               const terminal =
                 result.kind === "invalid-provider-token" || result.kind === "topic-rejected";
-              // Everything else describes one device or request, not the route its peers share.
-              if (!terminal && result.kind !== "retry") return;
               const failures = (failuresByRoute.get(key) ?? 0) + 1;
               failuresByRoute.set(
                 key,
