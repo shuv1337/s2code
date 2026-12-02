@@ -126,30 +126,35 @@ describe("projectThreadAwarenessV2", () => {
     ).toBeNull();
   });
 
-  it("leaves a linked environment's task outcome to its parent", () => {
+  it("reports outcomes for a child delegated from a linked environment", () => {
     const delegatedFrom = {
       environmentId: "env-parent" as EnvironmentId,
       threadId: "parent" as ThreadId,
       title: "Parent",
     };
-    const phaseFor = (status: "running" | "completed" | "failed") =>
-      projectThreadAwarenessV2({
-        environmentId: "env-1" as EnvironmentId,
-        project,
-        thread: { ...v2Thread({ status }), delegatedFrom },
-      })?.phase ?? null;
+    const phaseFor = (status: "running" | "completed" | "failed") => {
+      const thread = { ...v2Thread({ status }), delegatedFrom };
+      return (
+        projectThreadAwarenessV2({
+          environmentId: "env-1" as EnvironmentId,
+          project,
+          thread,
+        })?.phase ?? null
+      );
+    };
     expect(phaseFor("running")).toBe("running");
-    expect(phaseFor("completed")).toBeNull();
-    expect(phaseFor("failed")).toBeNull();
+    expect(phaseFor("completed")).toBe("completed");
+    expect(phaseFor("failed")).toBe("failed");
   });
 
   it("still reports outcomes for threads stored with a null delegatedFrom", () => {
+    // MCP-launched threads store `delegatedFrom: null` at runtime.
+    const thread = { ...v2Thread({ status: "completed" }), delegatedFrom: null };
     expect(
       projectThreadAwarenessV2({
         environmentId: "env-1" as EnvironmentId,
         project,
-        // MCP-launched threads store `delegatedFrom: null` at runtime.
-        thread: { ...v2Thread({ status: "completed" }), delegatedFrom: null as never },
+        thread,
       })?.phase,
     ).toBe("completed");
   });

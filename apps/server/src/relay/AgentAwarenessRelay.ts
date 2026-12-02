@@ -363,7 +363,6 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     environmentId: input.environmentId,
     project: input.project.value,
     thread: input.thread.value,
-    includeDelegatedOutcome: true,
   };
   const state = projectThreadAwarenessV2({
     ...awarenessInput,
@@ -444,7 +443,6 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
         environmentId: input.environmentId,
         project,
         thread,
-        includeDelegatedOutcome: true,
       });
       return (
         state !== null &&

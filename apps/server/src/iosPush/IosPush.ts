@@ -395,7 +395,6 @@ const make = Effect.gen(function* () {
             environmentId,
             project: { title: "" },
             thread: { ...source, settledOverride: null },
-            includeDelegatedOutcome: true,
           });
           return (
             awareness !== null && awareness.phase !== "completed" && awareness.phase !== "failed"
@@ -424,7 +423,6 @@ const make = Effect.gen(function* () {
         environmentId,
         project: { title: "" },
         thread: source,
-        includeDelegatedOutcome: true,
       });
       if (awareness === null) return;
       confirming =
@@ -510,7 +508,6 @@ const make = Effect.gen(function* () {
     const awareness = projectThreadAwarenessV2({
       environmentId,
       project: { title: "" },
-      includeDelegatedOutcome: true,
       // Bypass settlement only for a completion already under confirmation; settling during a hold cancels it.
       thread:
         job.kind === "completion" && job.confirming === 1
