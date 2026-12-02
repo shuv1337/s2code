@@ -70,9 +70,9 @@ function recoveryHint(error: RelayProtectedError): string {
       if (error.reason === "environment_key_mismatch") {
         return "S2 Connect already has this environment linked with a different key. Unlink it in S2 Connect, then restart S2Code on this machine.";
       }
-      return "Check this machine's date and time, update T3 Code, then restart it.";
+      return "Check this machine's date and time, update S2Code, then restart it.";
     case "RelayEnvironmentLinkProofExpiredError":
-      return "Check this machine's date and time, update T3 Code, then restart it.";
+      return "Check this machine's date and time, update S2Code, then restart it.";
     default:
       return "Retry when the relay is available. If this continues, include the trace ID when reporting it.";
   }

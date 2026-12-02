@@ -215,8 +215,8 @@ function formatCloudStatus(
           : !status.desired
             ? `Run \`${commands.link}\` to enable S2 Connect.`
             : publishOnly
-              ? "Start T3 to provision the environment link."
-              : "Start T3 to provision the environment link and launch its managed tunnel.";
+              ? "Start S2Code to provision the environment link."
+              : "Start S2Code to provision the environment link and launch its managed tunnel.";
 
   return [
     "S2 Connect",
@@ -405,7 +405,7 @@ const logCloudDisconnectFailure = (
   clearAuthorization: boolean,
   cause: Cause.Cause<unknown>,
 ) =>
-  Effect.logWarning("T3 Connect disconnect operation failed.").pipe(
+  Effect.logWarning("S2 Connect disconnect operation failed.").pipe(
     Effect.annotateLogs({
       operation,
       clearAuthorization,
@@ -660,7 +660,7 @@ const connectLinkCommand = Command.make("link", {
           const next = Option.isSome(running)
             ? `An S2Code server is already running. Restart it to ${purpose}: run \`${yield* resolveHostCliHint("service restart", flags.baseDir)}\` for the background service, or stop the server and start it again.`
             : flags.publishOnly
-              ? `Start T3 to ${purpose}.`
+              ? `Start S2Code to ${purpose}.`
               : `Start the server with \`${yield* resolveHostCliHint("serve", flags.baseDir)}\` to ${purpose}.`;
           yield* Console.log(`✓ Authorized${connectedAs(linked.identity)}\n\nNext\n  ${next}`);
         }
@@ -799,7 +799,7 @@ const connectPublishCommand = Command.make("publish", {
         }
         yield* CliState.setCliDesiredCloudLink(true, "publish_only");
         yield* Console.log(
-          "Restart T3 to finish authorizing this environment to publish (no managed tunnel is created).",
+          "Restart S2Code to finish authorizing this environment to publish (no managed tunnel is created).",
         );
       }),
     ),

@@ -59,6 +59,7 @@ const makeTriage = (
   Effect.gen(function* () {
     const git = yield* GitVcsDriver.GitVcsDriver;
     const commands: string[] = [];
+    const invocations: ReadonlyArray<string>[] = [];
     const triage = yield* Layer.build(TriageService.layer).pipe(
       Effect.map(Context.get(TriageService.TriageService)),
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
@@ -66,6 +67,7 @@ const makeTriage = (
         execute: (input) => {
           const command = input.args[0] ?? "";
           commands.push(command);
+          invocations.push(input.args);
           return answer(command).pipe(
             Effect.map((stdout) => ({
               exitCode: ChildProcessSpawner.ExitCode(0),
@@ -78,7 +80,7 @@ const makeTriage = (
         },
       }),
     );
-    return { triage, commands };
+    return { triage, commands, invocations };
   });
 
 const readContext = Effect.gen(function* () {
@@ -107,6 +109,30 @@ it.effect("sessions started during a clone share it, and a release tag is looked
     assert.deepEqual(
       commands.filter((command) => command === "ls-remote" || command === "init"),
       ["ls-remote", "init"],
+    );
+  }).pipe(Effect.provide(TestLayer)),
+);
+
+it.effect("looks up and clones the fork's own source, not upstream's", () =>
+  Effect.gen(function* () {
+    const fetches = yield* Queue.unbounded<void>();
+    const { triage, invocations } = yield* makeTriage((command) =>
+      command === "fetch"
+        ? Queue.offer(fetches, undefined).pipe(Effect.andThen(Effect.never))
+        : Effect.succeed(
+            command === "ls-remote" ? `${RELEASE_COMMIT}\trefs/tags/v${packageJson.version}\n` : "",
+          ),
+    );
+
+    yield* triage.prepare({ client: {} });
+    yield* Queue.take(fetches);
+
+    const repository = "https://github.com/shuv1337/s2code";
+    assert.deepEqual(
+      invocations.flatMap((args) =>
+        args[0] === "ls-remote" ? [args[1]] : args[0] === "remote" ? [args[3]] : [],
+      ),
+      [repository, repository],
     );
   }).pipe(Effect.provide(TestLayer)),
 );

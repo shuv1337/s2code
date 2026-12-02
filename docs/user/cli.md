@@ -48,5 +48,5 @@ See [Install S2Code](./install.md#command-line) for the fork installer or run `n
 | `s2code doctor`        | Inspect database size and reclaim disk space (`--dry-run`, `--fix`).                                       |
 | `s2code browser setup` | One-time Linux host setup (AppArmor sandbox profile, libraries, fonts) for the headless preview browser.   |
 | `s2code trace summary` | Summarize local server trace latency and errors (`--since 30m`, `--limit 50`).                             |
-| `s2code triage`        | Launch Claude Code, Codex, or Antigravity in your terminal with the T3 triage playbook.                    |
+| `s2code triage`        | Launch Claude Code, Codex, or Antigravity in your terminal with the S2Code triage playbook.                |
 | `s2code feedback`      | Send or inspect agent feedback reports (`list [--json]`, `--kind`, `--subject`, `--expected`, `--actual`). |
