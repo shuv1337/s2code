@@ -174,25 +174,75 @@ export const makeNodeTransport = (options?: {
 const layerTransport = makeNodeTransport();
 
 type ApnsResult =
-  | { readonly kind: "delivered" | "retry" | "permanent" | "discarded" | "device-rejected" }
+  | {
+      readonly kind:
+        | "delivered"
+        | "retry"
+        | "throttled"
+        | "permanent"
+        | "discarded"
+        | "device-rejected"
+        | "topic-rejected"
+        | "invalid-provider-token";
+    }
   | {
       readonly kind: "unregistered" | "bad-device-token";
       readonly invalidatedAt: number | undefined;
-    }
-  | { readonly kind: "topic-rejected" | "invalid-provider-token" };
+    };
 
-const terminalProviderReasons = new Set([
-  "InvalidProviderToken",
-  "MissingProviderToken",
-  "BadCertificate",
-  "BadCertificateEnvironment",
-  "Forbidden",
-]);
-const terminalTopicReasons = new Set(["TopicDisallowed", "BadTopic", "MissingTopic"]);
+type ReasonClass =
+  | Exclude<ApnsResult["kind"], "delivered" | "discarded">
+  | "expired-provider-token";
+
+// Every reason Apple documents, classified by what it blames:
+// https://developer.apple.com/documentation/usernotifications/handling-notification-responses-from-apns
+const reasonClasses: Readonly<Record<string, ReasonClass>> = {
+  // The request this host built, so it counts toward the route like any unexplained failure.
+  BadCollapseId: "permanent",
+  BadExpirationDate: "permanent",
+  BadMessageId: "permanent",
+  BadPath: "permanent",
+  BadPriority: "permanent",
+  DuplicateHeaders: "permanent",
+  InvalidPushType: "permanent",
+  MethodNotAllowed: "permanent",
+  MissingDeviceToken: "permanent",
+  PayloadEmpty: "permanent",
+  PayloadTooLarge: "permanent",
+  // One phone; its peers on the route are unaffected.
+  BadDeviceToken: "bad-device-token",
+  DeviceTokenNotForTopic: "device-rejected",
+  ExpiredToken: "unregistered",
+  Unregistered: "unregistered",
+  TooManyRequests: "throttled",
+  // The route's topic.
+  BadTopic: "topic-rejected",
+  MissingTopic: "topic-rejected",
+  TopicDisallowed: "topic-rejected",
+  // The route's signing key or certificate.
+  BadCertificate: "invalid-provider-token",
+  BadCertificateEnvironment: "invalid-provider-token",
+  BadEnvironmentKeyIdInToken: "invalid-provider-token",
+  Forbidden: "invalid-provider-token",
+  InvalidProviderToken: "invalid-provider-token",
+  MissingProviderToken: "invalid-provider-token",
+  UnrelatedKeyIdInToken: "invalid-provider-token",
+  ExpiredProviderToken: "expired-provider-token",
+  // Transient on Apple's side or ours, and counted toward the route like a transport timeout.
+  IdleTimeout: "retry",
+  InternalServerError: "retry",
+  ServiceUnavailable: "retry",
+  Shutdown: "retry",
+  TooManyProviderTokenUpdates: "retry",
+};
 const failuresBeforeWithdrawingClaims = 3;
 
 type Route = Pick<IosPushRegistration, "topic" | "apsEnvironment">;
 const routeKey = (route: Route) => `${route.apsEnvironment}:${route.topic}`;
+
+// `apns-expiration` is whole seconds, so an alert is undeliverable once the clock reaches that second.
+export const isExpired = (expiresAt: number, now: number) =>
+  Math.floor(now / 1000) >= Math.floor(expiresAt / 1000);
 
 interface Delivery extends Route, Pick<IosPushRegistration, "token"> {
   readonly notificationId: string;
@@ -223,6 +273,8 @@ const layerClient = Layer.effect(
     const config = yield* IosPushConfig;
     const transport = yield* ApnsTransport;
     let cached: { token: string; issuedAt: number } | undefined;
+    // Health is per route, including InvalidProviderToken: an APNs key can be scoped to one topic
+    // or environment, so a rejection on one route says nothing about the others.
     const failuresByRoute = new Map<string, number>();
     const canClaim = (route: Route) =>
       config?.topics.has(route.topic) === true &&
@@ -234,7 +286,7 @@ const layerClient = Layer.effect(
         const now = yield* Clock.currentTimeMillis;
         const issuedAt = Math.floor(now / 1000);
         const expiration = Math.floor(input.expiresAt / 1000);
-        if (issuedAt >= expiration || Buffer.byteLength(input.payload) > 4096)
+        if (isExpired(input.expiresAt, now) || Buffer.byteLength(input.payload) > 4096)
           return { kind: "discarded" };
 
         if (!cached || issuedAt < cached.issuedAt || issuedAt - cached.issuedAt >= 45 * 60) {
@@ -271,31 +323,31 @@ const layerClient = Layer.effect(
             Effect.timeout("10 seconds"),
             Effect.orElseSucceed(() => null),
           );
-        if (response === null || response.status === 429 || response.status >= 500)
-          return { kind: "retry" };
+        if (response === null || response.status >= 500) return { kind: "retry" };
         if (response.status === 200) return { kind: "delivered" };
         const failure = decodeFailure(response.body).valueOrUndefined;
-        if (response.status === 410 && failure?.reason === "Unregistered") {
-          return { kind: "unregistered", invalidatedAt: failure.timestamp };
-        }
-        if (response.status === 400 && failure?.reason === "BadDeviceToken") {
-          return { kind: "bad-device-token", invalidatedAt: failure.timestamp };
-        }
         const reason = failure?.reason;
-        if (reason !== undefined && terminalTopicReasons.has(reason)) {
-          return { kind: "topic-rejected" };
-        }
-        if (reason === "DeviceTokenNotForTopic") {
-          return { kind: "device-rejected" };
-        }
-        if (reason !== undefined && terminalProviderReasons.has(reason)) {
+        const reasonClass =
+          reason !== undefined && Object.hasOwn(reasonClasses, reason)
+            ? reasonClasses[reason]
+            : undefined;
+        // Apple reserves 403 for credential errors, so a proxy page or an unlisted reason is one too.
+        if (response.status === 403 && reasonClass !== "expired-provider-token") {
           return { kind: "invalid-provider-token" };
         }
-        if (response.status === 403 && failure?.reason === "ExpiredProviderToken") {
-          if (cached === sentToken) cached = undefined;
-          return { kind: "retry" };
+        switch (reasonClass) {
+          case undefined:
+            // Never blame the phone for a reason we cannot read: retry, and count it toward the route.
+            return { kind: "retry" };
+          case "expired-provider-token":
+            if (cached === sentToken) cached = undefined;
+            return { kind: "retry" };
+          case "unregistered":
+          case "bad-device-token":
+            return { kind: reasonClass, invalidatedAt: failure?.timestamp };
+          default:
+            return { kind: reasonClass };
         }
-        return { kind: "permanent" };
       },
       (send, input) =>
         send.pipe(
@@ -305,6 +357,16 @@ const layerClient = Layer.effect(
               const key = routeKey(input);
               if (result.kind === "delivered") {
                 failuresByRoute.delete(key);
+                return;
+              }
+              // Only results that name one phone are exempt; anything unexplained counts so the
+              // route fails safe to the relay after repeated failures.
+              if (
+                result.kind === "unregistered" ||
+                result.kind === "bad-device-token" ||
+                result.kind === "device-rejected" ||
+                result.kind === "throttled"
+              ) {
                 return;
               }
               const terminal =

@@ -666,8 +666,9 @@ it.effect(
         yield* answer("no-apple-timestamp");
 
         const shortLived = yield* ask("expiring");
+        // The 1 s retry lands in the alert's last fractional second, which APNs already treats as expired.
         const expiresAt = DateTime.formatIso(
-          DateTime.add(yield* DateTime.now, { milliseconds: 500 }),
+          DateTime.add(yield* DateTime.now, { milliseconds: 1_500 }),
         );
         yield* sql`UPDATE ios_push_outbox SET expires_at = ${expiresAt} WHERE subject_id = 'expiring'`;
         yield* respond(shortLived, 429);
@@ -806,45 +807,122 @@ it.effect.each([
 
 it.effect.each([
   { status: 403, reason: "InvalidProviderToken" },
+  { status: 403, reason: "BadEnvironmentKeyIdInToken" },
+  { status: 403, reason: "NotYetDocumented" },
   { status: 400, reason: "BadTopic" },
   { status: 403, reason: "TopicDisallowed" },
-])("withholds claims after $reason until APNs accepts a send", ({ status, reason }) => {
-  const responses = [
-    { status, body: JSON.stringify({ reason }) },
-    { status: 503, body: "" },
-    { status: 200, body: "" },
-  ];
-  const transport = {
-    request: () =>
-      Effect.sync(() => {
-        const response = responses.shift();
-        if (!response) throw new Error("Unexpected APNs request");
-        return response;
-      }),
-  };
-  return Effect.gen(function* () {
-    const push = yield* IosPush.IosPush;
-    const apns = yield* ApnsClient.ApnsClient;
-    const { principal } = yield* issuePhone();
-    yield* push.register(principal, "phone", registration);
-    yield* push.start();
-    const occurredAt = yield* DateTime.now;
-    const event = { kind: "input", occurredAt } as const;
-    const delivery = {
-      ...registration,
-      notificationId: "1".repeat(64),
-      expiresAt: occurredAt.epochMilliseconds + 60_000,
-      payload: "{}",
+])(
+  "withholds a healthy peer's claim after one $reason until APNs accepts a send",
+  ({ status, reason }) => {
+    const responses = [
+      { status, body: JSON.stringify({ reason }) },
+      { status: 503, body: "" },
+      { status: 200, body: "" },
+    ];
+    const transport = {
+      request: () =>
+        Effect.sync(() => {
+          const response = responses.shift();
+          if (!response) throw new Error("Unexpected APNs request");
+          return response;
+        }),
     };
-    expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
-    yield* apns.send(delivery);
-    expect(yield* push.claimFor(event)).toEqual([]);
-    yield* apns.send(delivery);
-    expect(yield* push.claimFor(event)).toEqual([]);
-    yield* apns.send(delivery);
-    expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
-  }).pipe(Effect.provide(fixture(transport)));
-});
+    return Effect.gen(function* () {
+      const push = yield* IosPush.IosPush;
+      const apns = yield* ApnsClient.ApnsClient;
+      const { principal } = yield* issuePhone();
+      yield* push.register(principal, "first", registration);
+      yield* push.register(principal, "second", { ...registration, token: "b2".repeat(32) });
+      yield* push.start();
+      const occurredAt = yield* DateTime.now;
+      const event = { kind: "input", occurredAt } as const;
+      const delivery = {
+        ...registration,
+        notificationId: "1".repeat(64),
+        expiresAt: occurredAt.epochMilliseconds + 60_000,
+        payload: "{}",
+      };
+      const claims = [
+        registrationClaim,
+        "79423c9e74708ce212f85072f77a8240e170d63fb527df976abdfef114c81568",
+      ];
+      expect(yield* push.claimFor(event)).toEqual(claims);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([]);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([]);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual(claims);
+    }).pipe(Effect.provide(fixture(transport)));
+  },
+);
+
+it.effect(
+  "retries idle timeouts and device throttling without blaming the phone or its route",
+  () =>
+    Effect.gen(function* () {
+      type Response = { status: number; body: string };
+      const replies = yield* Queue.unbounded<Deferred.Deferred<Response>>();
+      const transport = {
+        request: () =>
+          Effect.gen(function* () {
+            const reply = yield* Deferred.make<Response>();
+            yield* Queue.offer(replies, reply);
+            return yield* Deferred.await(reply);
+          }),
+      };
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const { principal } = yield* issuePhone();
+        yield* push.register(principal, "first", registration);
+        yield* push.register(principal, "second", {
+          ...registration,
+          token: "b2".repeat(32),
+          triggers: { ...registration.triggers, input: false },
+        });
+        yield* push.start();
+        const occurredAt = yield* DateTime.now;
+        const event = { kind: "input", occurredAt } as const;
+        const claims = [
+          registrationClaim,
+          "79423c9e74708ce212f85072f77a8240e170d63fb527df976abdfef114c81568",
+        ];
+        const thread = ThreadId.make("transient-rejections");
+        yield* sink.write({
+          events: [
+            threadCreated(thread, occurredAt),
+            requestEvent(thread, "throttled", "user_input", occurredAt),
+          ],
+        });
+        const answerRetry = Effect.fnUntraced(function* (
+          backoffSeconds: number,
+          status: number,
+          reason: string,
+        ) {
+          yield* TestClock.adjust(Duration.seconds(backoffSeconds));
+          const body = JSON.stringify({ reason });
+          yield* Deferred.succeed(yield* Queue.take(replies), { status, body });
+          yield* TestClock.adjust("0 millis");
+        });
+
+        yield* answerRetry(0, 400, "IdleTimeout");
+        expect(yield* push.claimFor(event)).toEqual(claims);
+        yield* answerRetry(1, 429, "TooManyRequests");
+        yield* answerRetry(2, 429, "TooManyRequests");
+        yield* answerRetry(4, 429, "TooManyRequests");
+        expect(yield* push.claimFor(event)).toEqual(claims);
+        yield* answerRetry(8, 400, "NotYetDocumented");
+        expect(yield* push.claimFor(event)).toEqual(claims);
+        yield* answerRetry(16, 429, "TooManyProviderTokenUpdates");
+        expect(yield* push.claimFor(event)).toEqual([]);
+        yield* TestClock.adjust("32 seconds");
+        yield* Deferred.succeed(yield* Queue.take(replies), { status: 200, body: "" });
+        yield* TestClock.adjust("0 millis");
+        expect(yield* push.claimFor(event)).toEqual(claims);
+      }).pipe(Effect.provide(fixture(transport)));
+    }),
+);
 
 it.effect.each([
   {
@@ -902,6 +980,128 @@ it.effect.each([
       expect(yield* push.claimFor(event)).toEqual([otherClaim]);
     }).pipe(Effect.provide(fixture(transport, { topics: new Set([topic, otherTopic]) })));
   },
+);
+
+it.effect(
+  "withdraws a route's claims for unexplained failures but not for rejected devices",
+  () => {
+    const replies = [
+      { status: 400, body: '{"reason":"BadDeviceToken"}' },
+      { status: 410, body: '{"reason":"Unregistered"}' },
+      { status: 400, body: '{"reason":"DeviceTokenNotForTopic"}' },
+      { status: 429, body: '{"reason":"TooManyRequests"}' },
+      { status: 400, body: '{"reason":"BadExpirationDate"}' },
+      { status: 405, body: "" },
+      { status: 408, body: "<html>Request Timeout</html>" },
+      { status: 200, body: "" },
+      { status: 403, body: "<html>Forbidden</html>" },
+    ];
+    const transport = {
+      request: () =>
+        Effect.sync(() => {
+          const next = replies.shift();
+          if (!next) throw new Error("Unexpected APNs request");
+          return next;
+        }),
+    };
+    return Effect.gen(function* () {
+      const push = yield* IosPush.IosPush;
+      const apns = yield* ApnsClient.ApnsClient;
+      const { principal } = yield* issuePhone();
+      yield* push.register(principal, "healthy", registration);
+      yield* push.start();
+      const occurredAt = yield* DateTime.now;
+      const event = { kind: "input", occurredAt } as const;
+      const delivery = {
+        ...registration,
+        notificationId: "1".repeat(64),
+        expiresAt: occurredAt.epochMilliseconds + 60_000,
+        payload: "{}",
+      };
+      for (const token of ["b2", "c3", "d4", "e5"]) {
+        yield* apns.send({ ...delivery, token: token.repeat(32) });
+      }
+      expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
+      yield* apns.send(delivery);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([]);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([]);
+    }).pipe(Effect.provide(fixture(transport)));
+  },
+);
+
+it.effect("stops claiming in the whole second where the sender discards the alert", () =>
+  Effect.gen(function* () {
+    const push = yield* IosPush.IosPush;
+    const apns = yield* ApnsClient.ApnsClient;
+    const { principal } = yield* issuePhone();
+    yield* push.register(principal, "phone", registration);
+    yield* push.start();
+    yield* TestClock.adjust("500 millis");
+    const occurredAt = yield* DateTime.now;
+    const event = { kind: "input", occurredAt } as const;
+    const waitTtl = Duration.minutes(15);
+    const delivery = {
+      ...registration,
+      notificationId: "1".repeat(64),
+      expiresAt: occurredAt.epochMilliseconds + Duration.toMillis(waitTtl),
+      payload: "{}",
+    };
+    yield* TestClock.adjust(Duration.subtract(waitTtl, Duration.millis(501)));
+    expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
+    // 500 ms before the millisecond expiry, in the second APNs would already treat as expired.
+    yield* TestClock.adjust("1 millis");
+    expect(yield* apns.send(delivery)).toEqual({ kind: "discarded" });
+    expect(yield* push.claimFor(event)).toEqual([]);
+  }).pipe(Effect.provide(fixture({ request: () => Effect.die("Unexpected APNs call") }))),
+);
+
+it.effect("forgets a rejection that arrives after its registration was removed", () =>
+  Effect.gen(function* () {
+    type Response = { status: number; body: string };
+    const replies = yield* Queue.unbounded<Deferred.Deferred<Response>>();
+    const transport = {
+      request: () =>
+        Effect.gen(function* () {
+          const reply = yield* Deferred.make<Response>();
+          yield* Queue.offer(replies, reply);
+          return yield* Deferred.await(reply);
+        }),
+    };
+    yield* Effect.gen(function* () {
+      const push = yield* IosPush.IosPush;
+      const sink = yield* EventSink.EventSinkV2;
+      const store = yield* Store.make;
+      const { principal, session } = yield* issuePhone();
+      yield* push.register(principal, "phone", registration);
+      yield* push.start();
+      const occurredAt = yield* DateTime.now;
+      const thread = ThreadId.make("rejection-after-removal");
+      yield* sink.write({
+        events: [
+          threadCreated(thread, occurredAt),
+          requestEvent(thread, "in-flight", "user_input", occurredAt),
+        ],
+      });
+      const inFlight = yield* Queue.take(replies);
+      const removed = yield* store.readDevice("phone");
+      yield* push.remove(principal, "phone");
+      yield* Deferred.succeed(inFlight, {
+        status: 400,
+        body: '{"reason":"DeviceTokenNotForTopic"}',
+      });
+      yield* TestClock.adjust("0 millis");
+      // Only an identical row can reveal a remembered rejection, and the service never writes one
+      // without clearing it, so restore the row through the store.
+      yield* store.register("phone", session.sessionId, registration, removed!.updated_at);
+      expect(yield* push.claimFor({ kind: "input", occurredAt })).toEqual([registrationClaim]);
+    }).pipe(Effect.provide(fixture(transport)));
+  }),
 );
 
 it.effect("cancels pending work and stops claiming for revoked and expired sessions", () =>

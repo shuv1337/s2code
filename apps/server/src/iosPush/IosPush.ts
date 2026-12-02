@@ -99,7 +99,7 @@ export interface ClaimEvent {
 
 function eligibleAlertExpiry(kind: Store.Kind, occurredAt: number, startedAt: number, now: number) {
   const expiresAt = occurredAt + (kind === "approval" || kind === "input" ? waitTtlMs : runTtlMs);
-  return occurredAt >= startedAt && expiresAt > now ? expiresAt : null;
+  return occurredAt >= startedAt && !ApnsClient.isExpired(expiresAt, now) ? expiresAt : null;
 }
 
 function deviceRoute(device: Store.Device) {
@@ -235,7 +235,7 @@ const make = Effect.gen(function* () {
         candidates.set(hashIosPushClaim(device.token), device);
         if (candidates.size === MAX_DIRECT_IOS_PUSH_CLAIMS) break;
       }
-      if (expiresAt <= (yield* Clock.currentTimeMillis)) return [];
+      if (ApnsClient.isExpired(expiresAt, yield* Clock.currentTimeMillis)) return [];
       return [...candidates].flatMap(([hash, device]) => (deviceCanClaim(device) ? [hash] : []));
     },
     Effect.orElseSucceed(() => []),
@@ -545,7 +545,11 @@ const make = Effect.gen(function* () {
         ),
       );
     const data = Store.decodePayload(job.payload_json).valueOrUndefined;
-    if (data === undefined || data.body.environmentId !== environmentId || now >= expiresAt) {
+    if (
+      data === undefined ||
+      data.body.environmentId !== environmentId ||
+      ApnsClient.isExpired(expiresAt, now)
+    ) {
       return yield* update("cancelled");
     }
 
@@ -609,10 +613,15 @@ const make = Effect.gen(function* () {
       result.kind === "device-rejected" ||
       result.kind === "permanent"
     ) {
-      rejectedRegistrations.set(device.installation_id, registrationKey(device));
+      // The registration can be removed or replaced while the send is in flight.
+      const current = yield* store.readDevice(device.installation_id);
+      const key = registrationKey(device);
+      if (current !== undefined && registrationKey(current) === key) {
+        rejectedRegistrations.set(device.installation_id, key);
+      }
     }
     const attempts = job.attempts + 1;
-    if (result.kind === "retry")
+    if (result.kind === "retry" || result.kind === "throttled")
       return yield* update("pending", Math.min(1_000 * 2 ** job.attempts, idleMs), attempts);
     yield* update(result.kind === "delivered" ? "delivered" : "failed", 0, attempts);
   });
