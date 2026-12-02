@@ -1,8 +1,37 @@
+import { getProviderClient } from "@t3tools/client-runtime/provider-clients";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
-import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
+import "~/index.css";
+import { ProviderEnvironmentSection, ProviderInstanceCard } from "./ProviderInstanceCard";
+
+it("lets an admin enable the retained Grok provider", async () => {
+  const onUpdate = vi.fn(async () => true);
+  const instance = { driver: ProviderDriverKind.make("grok"), enabled: false, config: {} };
+  await using screen = await render(
+    <ProviderInstanceCard
+      instanceId={ProviderInstanceId.make("grok")}
+      instance={instance}
+      driverOption={getProviderClient("grok")}
+      liveProvider={undefined}
+      mode="list"
+      onUpdate={onUpdate}
+      hiddenModels={[]}
+      favoriteModels={[]}
+      modelOrder={[]}
+      onHiddenModelsChange={() => {}}
+      onFavoriteModelsChange={() => {}}
+      onToggleFavorite={() => {}}
+      onModelOrderChange={() => {}}
+    />,
+  );
+  const enable = screen.getByRole("switch", { name: "Enable Grok" });
+  await expect.element(enable).toBeEnabled();
+  await userEvent.click(enable);
+  expect(onUpdate).toHaveBeenCalledWith({ driver: "grok", enabled: true, config: {} });
+});
 
 const savedSecret = {
   name: "FAKE_API_KEY",

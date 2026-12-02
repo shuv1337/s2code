@@ -43,6 +43,15 @@
       ]
     },
     {
+      "driver": "grok",
+      "t3CodeRange": ">=0.0.42",
+      "recommendedRange": ">=1.0.13",
+      "ranges": [
+        { "range": ">=1.0.13", "status": "supported" },
+        { "range": "<1.0.13", "status": "broken" }
+      ]
+    },
+    {
       "driver": "opencode",
       "t3CodeRange": ">=0.0.42 <0.0.46",
       "recommendedRange": ">=1.14.19 <2.0.0",

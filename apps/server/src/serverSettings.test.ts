@@ -8,6 +8,7 @@ import {
   ModelSelection,
   ProjectId,
   ProjectScript,
+  PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ProviderInstanceEnvironment,
   ProviderInstanceId,
@@ -1064,13 +1065,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               config: { customModels: ["saved-sdk-model"] },
             },
             cursor_custom: { driver: "cursor", displayName: "Work account" },
-            grok_work: { driver: "grok", enabled: true, config: { binaryPath: "/opt/grok" } },
+            grok_work: { driver: "grok", displayName: "Grok", config: { binaryPath: "/opt/grok" } },
             opencode_unused: { driver: "opencode", config: {} },
           },
         }),
       );
       yield* recordProviderUsage("opencode");
       yield* recordProviderUsage("grok", null);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO provider_session_runtime (
+          thread_id, provider_name, provider_instance_id, adapter_key, status, last_seen_at
+        )
+        VALUES ('thread-grok_work', 'grok', 'grok_work', 'grok', 'ready', '2026-08-25T00:00:00.000Z')
+      `;
       yield* recordProviderUsage("cursor", "cursor_work");
 
       const settings = yield* serverSettings.getSettings;
@@ -1081,7 +1089,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         config: { serverUrl: "http://127.0.0.1:4096" },
       });
 
-      assert.isUndefined(settings.providerInstances[ProviderInstanceId.make("grok")]);
+      assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("grok")], {
+        driver: ProviderDriverKind.make("grok"),
+        enabled: true,
+        config: {},
+      });
       assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("cursor_work")], {
         driver: ProviderDriverKind.make("cursor"),
         displayName: "Cursor",
@@ -1095,9 +1107,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(settings.defaultModelSelection?.instanceId, "cursor_work");
       assert.equal(settings.defaultModelSelection?.model, "auto");
       assert.equal(settings.textGenerationModelSelection.instanceId, "grok_work");
+      assert.equal(PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("grok")], "Grok");
       const legacy = settings.providerInstances[ProviderInstanceId.make("grok_work")];
       assert.deepEqual(legacy, {
         driver: ProviderDriverKind.make("grok"),
+        displayName: "Grok",
         enabled: true,
         config: { binaryPath: "/opt/grok" },
       });
