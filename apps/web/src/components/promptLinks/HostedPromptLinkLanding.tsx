@@ -52,7 +52,7 @@ function summarize(
           ? {
               title: resolve(msg("Open this thread")),
               description: resolve(
-                msg("It opens in T3 Code if you're connected to the machine it runs on."),
+                msg("It opens in S2Code if you're connected to the machine it runs on."),
               ),
               prompt: null,
               details: [],

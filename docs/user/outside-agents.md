@@ -45,7 +45,7 @@ Tools that act as a running T3 thread (`delegate_task`, `create_threads`, `reque
 On the server machine itself, drive threads directly without OAuth:
 
 ```sh
-id=$(t3 thread start . "Find why the tests are slow")
+id=$(s2code thread start . "Find why the tests are slow")
 s2code thread send "$id" "Now fix it" --wait
 s2code thread show "$id"
 s2code thread list

@@ -85,7 +85,17 @@ export interface ResolvedPeerLink {
 }
 
 /** What a link's session is called in the peer's Connections, before this environment's label. */
-export const LINK_CLIENT_NAME_PREFIX = "T3 Code · ";
+export const LINK_CLIENT_NAME_PREFIX = "S2Code · ";
+// Links made before the rename, and upstream peers, keep this prefix in the peer's Connections.
+const LEGACY_LINK_CLIENT_NAME_PREFIX = "T3 Code · ";
+
+/** The linking environment's own label, from what its link's session is called. */
+export const linkClientEnvironmentLabel = (clientName: string) => {
+  const prefix = [LINK_CLIENT_NAME_PREFIX, LEGACY_LINK_CLIENT_NAME_PREFIX].find((candidate) =>
+    clientName.startsWith(candidate),
+  );
+  return prefix === undefined ? clientName : clientName.slice(prefix.length);
+};
 
 export const LINKED_ENVIRONMENTS_OFF =
   "Linked environments is off on this machine. Turn it on in Settings → Labs.";
@@ -230,7 +240,7 @@ const probeFailure = (
   }
   return new PeerLinkError({
     reason: "not_a_t3_environment",
-    message: `${origin} answered, but not as a T3 Code environment this version understands.`,
+    message: `${origin} answered, but not as an S2Code environment this version understands.`,
   });
 };
 
@@ -556,7 +566,7 @@ const make = Effect.gen(function* () {
     if (!linkLimitsHold(peer)) {
       return yield* new PeerLinkError({
         reason: "incompatible",
-        message: `${peer.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
+        message: `${peer.label} runs an S2Code version that cannot keep a linked agent's limits. Update it, then link again.`,
       });
     }
     const issued = yield* signIn(primary, input, `${LINK_CLIENT_NAME_PREFIX}${self.label}`);
@@ -783,7 +793,7 @@ const make = Effect.gen(function* () {
       if (!linkLimitsHold(peer)) {
         return yield* new PeerLinkError({
           reason: "incompatible",
-          message: `${link.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
+          message: `${link.label} runs an S2Code version that cannot keep a linked agent's limits. Update it, then link again.`,
         });
       }
       return {

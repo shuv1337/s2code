@@ -558,14 +558,14 @@ const mintPairingLink = Effect.fn("pair.mintPairingLink")(function* (input: {
           ...(input.threadIds.length ? { threadIds: input.threadIds } : {}),
           ...(input.projectIds.length ? { projectIds: input.projectIds } : {}),
         },
-        label: Option.getOrElse(input.label, () => "t3 pair --watch"),
+        label: Option.getOrElse(input.label, () => "s2code pair --watch"),
         ...(Option.isSome(input.ttl) ? { ttl: input.ttl.value } : {}),
       });
     }
     return yield* environmentAuth.createPairingLink({
       scopes: input.scopes,
       subject: "one-time-token",
-      label: Option.getOrElse(input.label, () => "t3 pair"),
+      label: Option.getOrElse(input.label, () => "s2code pair"),
       ...(Option.isSome(input.ttl) ? { ttl: input.ttl.value } : {}),
     });
   }).pipe(

@@ -21,12 +21,12 @@ Agent feedback lets agents report S2Code issues: a tool or `t3` command that did
 expected, a confusing instruction, or a missing capability. Choose a mode in **Agent feedback** in
 **Settings > Labs**:
 
-- **Off**, the default: agents do not see the feedback tools, and `t3 feedback` stops with a
+- **Off**, the default: agents do not see the feedback tools, and `s2code feedback` stops with a
   message pointing to Labs.
 - **When I ask**: agents send a report only when you ask them to, about anything in S2Code.
 - **Automatic**: agents also report S2Code problems they hit on their own, such as a tool that
   failed and made them find another way. These reports carry no outline and no message text, and
-  go out without asking you. `t3 feedback --kind bug --subject "t3 thread send" --expected "…" --actual "…"`
+  go out without asking you. `s2code feedback --kind bug --subject "t3 thread send" --expected "…" --actual "…"`
   sends one the same way, so it works only in this mode.
 
 When you ask your agent for a report, in either mode, S2Code shows it in the thread as a card
@@ -47,7 +47,7 @@ messages and the agent's replies in the turns the problem spans, up to 1,000 cha
 message and 16 KB in all, oldest text dropped first; the card shows that text before you send it.
 To change a report, such as the turns it covers, ask the agent in the chat: it shows a new card,
 and you can decline the old one. Tool inputs and outputs, files, and attachments are never sent. An agent can
-show you at most 3 report cards and send 3 reports on its own per turn, and `t3 feedback` can
+show you at most 3 report cards and send 3 reports on its own per turn, and `s2code feedback` can
 send at most 10 an hour.
 
 Before anything is saved, S2Code removes file paths (when text mentions one, the rest of that line
@@ -66,8 +66,8 @@ fields, metadata (including model ID, provider, version, channel, OS, architectu
 structural trace outline—never conversation turn text, environment IDs, IPs, or user IDs. Unlinked
 hosts, servers started with `S2CODE_TELEMETRY_ENABLED=false` (or `0`/`off`/`no`), or servers where
 [managed policy](./managed-policy.md#other-capabilities) disables `telemetry` keep saved reports
-locally without sending them. `t3 feedback list` shows recent reports, the thread each came from,
-and a line for each outline; `t3 feedback list --json` shows exactly what each one holds.
+locally without sending them. `s2code feedback list` shows recent reports, the thread each came from,
+and a line for each outline; `s2code feedback list --json` shows exactly what each one holds.
 
 ### Export diagnostics to your own receiver
 
