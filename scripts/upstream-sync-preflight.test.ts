@@ -445,7 +445,50 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       const check = () => gate(root, "fork-main", "upstream");
       yield* write(sharedTest, cases("A"));
       expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(sharedTest, cases("A", "C"));
+      expect(yield* check()).toEqual(["Fork tests"]);
       yield* write(sharedTest, cases("A", "F"));
+      expect(yield* check()).toEqual([]);
+    }),
+  );
+
+  it.effect.each([
+    {
+      label: "parameterized additions",
+      fork: 'it.each([1])("fork-each", () => {});\n',
+      upstream: 'it.each([2])("up-each", () => {});\n',
+    },
+    {
+      label: "tagged parameterized additions with modifiers",
+      fork: 'it.concurrent.each`value\\n${1}`("fork-tag", () => {});\n',
+      upstream: 'test.only.each`value\\n${2}`("up-tag", () => {});\n',
+    },
+    {
+      label: "identical titles under distinct nested describe blocks",
+      fork: 'describe("outer", () => describe("two", () => it("same", () => {})));\n',
+      upstream: 'describe("outer", () => describe("one", () => it("same", () => {})));\n',
+    },
+    {
+      label: "an upstream parameterized retirement",
+      ancestor: 'it.each([1])("old", () => {});\n',
+      fork: forkAddition,
+      upstream: "",
+    },
+  ])("checks test identities for $label", ({ ancestor = "", fork, upstream }) =>
+    Effect.gen(function* () {
+      const { root, git, write } = yield* fixture(survivingTest + ancestor);
+      yield* write(sharedTest, survivingTest + ancestor + fork);
+      yield* git(["commit", "-am", "Add fork coverage"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      yield* git(["switch", "upstream"]);
+      yield* write(sharedTest, survivingTest + upstream);
+      yield* git(["commit", "-am", "Change upstream coverage"]);
+      yield* git(["switch", "main"]);
+      yield* git(["merge", "--no-commit", "upstream"], 1);
+      const check = () => gate(root, "fork-main", "upstream");
+      yield* write(sharedTest, survivingTest + upstream);
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(sharedTest, survivingTest + upstream + fork);
       expect(yield* check()).toEqual([]);
     }),
   );
