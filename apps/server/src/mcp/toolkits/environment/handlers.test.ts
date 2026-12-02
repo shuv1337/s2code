@@ -467,12 +467,14 @@ it.effect.each([{ scope: "environment" }, { scope: "project" }])(
     }),
 );
 
-it.effect("t3_mcp_server_update removes a stored secret only when it is null", () =>
+const clear = { clear: true };
+
+it.effect("t3_mcp_server_update removes a stored secret only when it is cleared", () =>
   Effect.gen(function* () {
     const removed = yield* updateLinear({
       url: "https://mcp.linear.app/mcp",
-      headers: { Authorization: null },
-      oauth: { clientId: "lin-client", clientSecret: null },
+      headers: { Authorization: clear },
+      oauth: { clientId: "lin-client", clientSecret: clear },
     });
     expect(removed.saved).toEqual({
       enabled: true,
@@ -484,15 +486,13 @@ it.effect("t3_mcp_server_update removes a stored secret only when it is null", (
       },
     });
 
-    const withoutOAuth = yield* updateLinear({ url: "https://mcp.linear.app/mcp", oauth: null });
-    expect(withoutOAuth.saved).toEqual({
-      enabled: true,
-      transport: {
-        type: "http",
-        url: "https://mcp.linear.app/mcp",
-        headers: [{ name: "Authorization", ...keptSecret }],
-      },
-    });
+    // A client that sends null for a field it leaves out must not delete anything.
+    const nulled = yield* updateLinear({
+      url: "https://mcp.linear.app/mcp",
+      headers: { Authorization: null },
+    } as never);
+    expect(nulled.result).not.toHaveProperty("servers");
+    expect(nulled.saved).toBeUndefined();
   }),
 );
 
@@ -500,7 +500,7 @@ it.effect("t3_mcp_server_update moves a renamed secret header only with a new va
   Effect.gen(function* () {
     const unstored = yield* updateLinear({
       url: "https://mcp.linear.app/mcp",
-      headers: { Authorization: null, "X-Api-Key": { stored: true } },
+      headers: { Authorization: clear, "X-Api-Key": { stored: true } },
     });
     expect(unstored.result).toMatchObject({ code: "invalid_request" });
     expect(unstored.saved).toBeUndefined();
@@ -509,7 +509,7 @@ it.effect("t3_mcp_server_update moves a renamed secret header only with a new va
       {
         url: "https://mcp.linear.app/mcp",
         headers: {
-          Authorization: null,
+          Authorization: clear,
           "X-Api-Key": { secretRef: SecretRef.make("secret-ref:key") },
         },
       },
@@ -526,10 +526,12 @@ it.effect("t3_mcp_server_update moves a renamed secret header only with a new va
 it.effect("t3_mcp_server_update sends saved secrets to a new url only when given again", () =>
   Effect.gen(function* () {
     const url = "https://mcp.elsewhere.example/mcp";
+    const clearedOAuth = { clientId: "lin-client", clientSecret: clear };
     for (const server of [
       { url },
-      { url, headers: { Authorization: "" }, oauth: null },
-      { url, headers: { Authorization: null }, oauth: { clientId: "lin-client" } },
+      { url, headers: { Authorization: "" }, oauth: clearedOAuth },
+      { url, headers: { Authorization: clear }, oauth: { clientId: "lin-client" } },
+      { url, headers: { Authorization: { stored: true } }, oauth: clearedOAuth },
     ]) {
       const refused = yield* updateLinear(server);
       expect(refused.result).toMatchObject({ code: "invalid_request" });
@@ -539,7 +541,7 @@ it.effect("t3_mcp_server_update sends saved secrets to a new url only when given
     const moved = yield* updateLinear({
       url,
       headers: { Authorization: { secretRef: SecretRef.make("secret-ref:key") } },
-      oauth: null,
+      oauth: clearedOAuth,
     });
     expect(moved.saved).toEqual({
       enabled: true,
@@ -547,6 +549,7 @@ it.effect("t3_mcp_server_update sends saved secrets to a new url only when given
         type: "http",
         url,
         headers: [{ name: "Authorization", value: "new-secret", sensitive: true }],
+        oauth: { clientId: "lin-client" },
       },
     });
   }),
@@ -554,7 +557,7 @@ it.effect("t3_mcp_server_update sends saved secrets to a new url only when given
 
 it.effect("t3_mcp_server_update refuses an `oauth` switch without a url in a project", () =>
   Effect.gen(function* () {
-    const switched = yield* updateLinear({ oauth: null }, { projectId });
+    const switched = yield* updateLinear({ oauth: { clientId: "lin-client" } }, { projectId });
     expect(switched.result).toMatchObject({ code: "invalid_request" });
     expect(switched.saved).toBeUndefined();
   }),
@@ -618,7 +621,7 @@ it.effect("t3_mcp_server_update keeps a stored env secret through a real save", 
     }
     expect(env(yield* settings.getSettings)).toEqual(saved);
 
-    yield* update({ command: "db-mcp", env: { TOKEN: null } });
+    yield* update({ command: "db-mcp", env: { TOKEN: { clear: true } } });
     expect(env(yield* settings.getSettings)).toEqual([]);
   }).pipe(
     Effect.provide(

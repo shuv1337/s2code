@@ -8,6 +8,7 @@ import {
   type SecretRef,
   type ServerSettings,
 } from "@t3tools/contracts";
+import { sameMcpServerBinding } from "@t3tools/shared/serverSettings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
@@ -96,8 +97,12 @@ type McpValue =
   | { readonly stored: true };
 type McpValueInput =
   | string
-  | { readonly secretRef?: SecretRef; readonly prefix?: string; readonly stored?: boolean }
-  | null;
+  | {
+      readonly secretRef?: SecretRef;
+      readonly prefix?: string;
+      readonly stored?: boolean;
+      readonly clear?: boolean;
+    };
 interface McpServerInput {
   readonly enabled?: boolean;
   readonly command?: string;
@@ -105,12 +110,12 @@ interface McpServerInput {
   readonly env?: { readonly [name: string]: McpValueInput };
   readonly url?: string;
   readonly headers?: { readonly [name: string]: McpValueInput };
-  readonly oauth?: { readonly clientId: string; readonly clientSecret?: McpValueInput } | null;
+  readonly oauth?: { readonly clientId: string; readonly clientSecret?: McpValueInput };
 }
 
-/** An omitted or blank value keeps a stored secret; only `null` removes it. */
+/** An omitted or blank value keeps a stored secret; only `{ clear: true }` removes it. */
 function resolveValue(value: McpValueInput | undefined, stored: boolean): McpValue | undefined {
-  if (value === null) return undefined;
+  if (typeof value === "object" && value.clear === true) return undefined;
   if (typeof value === "string" && value !== "") return value;
   if (typeof value === "object" && value.secretRef !== undefined) {
     return value.prefix === undefined
@@ -137,7 +142,7 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   if (server.url !== undefined && (server.args !== undefined || server.env !== undefined)) {
     return yield* invalid("`args` and `env` go with `command`.");
   }
-  if (server.command !== undefined && server.oauth !== undefined && server.oauth !== null) {
+  if (server.command !== undefined && server.oauth !== undefined) {
     return yield* invalid("`oauth` goes with `url`.");
   }
   // Keys are stored per transport (env or header), so one survives only on the same transport.
@@ -177,7 +182,7 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   const requestedOAuth =
     server.oauth === undefined && storedOAuthSecret && savedOAuth !== undefined
       ? { clientId: savedOAuth.clientId }
-      : (server.oauth ?? undefined);
+      : server.oauth;
   const oauthSecret =
     requestedOAuth === undefined
       ? undefined
@@ -190,12 +195,15 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
       return yield* invalid("A `secretRef` can only be used from the thread that asked for it.");
     }
   }
-  // Like t3_mcp_server_set: a saved secret goes only to the URL or command line it was saved for.
+  // The shared servers' rule: a saved secret goes only to the URL or command line it was saved for.
   const sameDestination =
     transport?.type === "stdio"
       ? transport.command === server.command &&
-        transport.args.join("\0") === (server.args ?? []).join("\0")
-      : transport?.url === server.url;
+        transport.args.length === (server.args ?? []).length &&
+        transport.args.every((arg, index) => arg === server.args?.[index])
+      : transport !== undefined &&
+        server.url !== undefined &&
+        sameMcpServerBinding({ url: transport.url }, { url: server.url });
   const kept = [
     ...entries.flatMap(([name, value]) =>
       typeof value !== "string" && "stored" in value ? [name] : [],
@@ -206,7 +214,7 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   ];
   if (!sameDestination && kept.length > 0) {
     return yield* invalid(
-      `Saved secrets (${kept.join(", ")}) only go where they were saved. With a new ${server.url === undefined ? "command line" : "url"}, give each a new value or \`null\`.`,
+      `Saved secrets (${kept.join(", ")}) only go where they were saved. With a new ${server.url === undefined ? "command line" : "url"}, give each a new value or \`{ clear: true }\`.`,
     );
   }
   const secretRequests = yield* SecretRequests.SecretRequests;
