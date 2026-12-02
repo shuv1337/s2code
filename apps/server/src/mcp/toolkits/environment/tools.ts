@@ -100,7 +100,10 @@ const McpValueWrite = Schema.Union([
   Schema.String,
   Schema.Struct({ secretRef: SecretRef, prefix: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ stored: Schema.Literal(true) }),
+  Schema.Null,
 ]);
+const mcpOAuth = <Value extends Schema.Top>(value: Value) =>
+  Schema.Struct({ clientId: TrimmedNonEmptyString, clientSecret: Schema.optionalKey(value) });
 const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
   Schema.Struct({
     enabled: Schema.optionalKey(Schema.Boolean),
@@ -109,13 +112,12 @@ const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
     env: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
     url: Schema.optionalKey(TrimmedNonEmptyString),
     headers: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
-    oauth: Schema.optionalKey(
-      Schema.Struct({
-        clientId: TrimmedNonEmptyString,
-        clientSecret: Schema.optionalKey(value),
-      }),
-    ),
+    oauth: Schema.optionalKey(mcpOAuth(value)),
   });
+const McpServerWrite = Schema.Struct({
+  ...mcpServerFields(McpValueWrite).fields,
+  oauth: Schema.optionalKey(Schema.NullOr(mcpOAuth(McpValueWrite))),
+});
 const mcpShared = {
   ...shared,
   dependencies: [...shared.dependencies, SecretRequests.SecretRequests, Project.ProjectService],
@@ -137,12 +139,12 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
 const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
   ...mcpShared,
   description:
-    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered with a server that needs one, such as Google's). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project only; there `{ enabled }` alone switches the environment's server.",
+    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a user-registered client, e.g. Google). Values are saved as written; secrets: `${ENV_VAR}` or `{ secretRef, prefix? }` from `request_secret`. Omitted saved secrets stay; `null` drops one. With `projectId`, that project only; there `{ enabled }` alone toggles the environment's server.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
     name: McpServerName,
-    server: Schema.NullOr(mcpServerFields(McpValueWrite)),
+    server: Schema.NullOr(McpServerWrite),
   }),
   success: Schema.Struct({
     servers: Schema.Record(McpServerName, mcpServerFields(McpValueRead)),

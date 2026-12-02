@@ -98,11 +98,15 @@ interface McpServerInput {
   readonly enabled?: boolean;
   readonly command?: string;
   readonly args?: ReadonlyArray<string>;
-  readonly env?: { readonly [name: string]: McpValue };
+  readonly env?: { readonly [name: string]: McpValue | null };
   readonly url?: string;
-  readonly headers?: { readonly [name: string]: McpValue };
-  readonly oauth?: { readonly clientId: string; readonly clientSecret?: McpValue };
+  readonly headers?: { readonly [name: string]: McpValue | null };
+  readonly oauth?: { readonly clientId: string; readonly clientSecret?: McpValue | null } | null;
 }
+
+/** An omitted or blank value keeps a stored secret; only `null` removes it. */
+const keepStored = (value: McpValue | null | undefined, stored: boolean): McpValue | undefined =>
+  stored && (value === undefined || value === "") ? { stored: true } : (value ?? undefined);
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
@@ -120,12 +124,9 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   if (server.url !== undefined && (server.args !== undefined || server.env !== undefined)) {
     return yield* invalid("`args` and `env` go with `command`.");
   }
-  if (server.command !== undefined && server.oauth !== undefined) {
+  if (server.command !== undefined && server.oauth !== undefined && server.oauth !== null) {
     return yield* invalid("`oauth` goes with `url`.");
   }
-  const entries = Object.entries(
-    (server.command === undefined ? server.headers : server.env) ?? {},
-  );
   // Keys are stored per transport (env or header), so one survives only on the same transport.
   const transport = existing?.transport;
   const sameTransport =
@@ -135,6 +136,16 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
       (variable) => (variable.sensitive && variable.value !== "" ? [variable.name] : []),
     ),
   );
+  const given = (server.command === undefined ? server.headers : server.env) ?? {};
+  const entries = [
+    ...Object.entries(given),
+    ...[...stored]
+      .filter((name) => !Object.hasOwn(given, name))
+      .map((name) => [name, undefined] as const),
+  ].flatMap(([name, value]) => {
+    const kept = keepStored(value, stored.has(name));
+    return kept === undefined ? [] : [[name, kept] as const];
+  });
   // Checked before any secretRef is used: each one is good for a single save.
   for (const [name, value] of entries) {
     if (typeof value === "string") continue;
@@ -145,11 +156,19 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
       return yield* invalid("A `secretRef` can only be used from the thread that asked for it.");
     }
   }
-  const oauthSecret = server.oauth?.clientSecret;
+  const savedOAuth =
+    server.url !== undefined && transport?.type === "http" ? transport.oauth : undefined;
   const storedOAuthSecret =
-    transport?.type === "http" &&
-    transport.oauth?.clientSecret?.sensitive === true &&
-    transport.oauth.clientSecret.value !== "";
+    savedOAuth?.clientSecret?.sensitive === true && savedOAuth.clientSecret.value !== "";
+  // A stored client secret needs its client, so an omitted `oauth` keeps both.
+  const requestedOAuth =
+    server.oauth === undefined && storedOAuthSecret && savedOAuth !== undefined
+      ? { clientId: savedOAuth.clientId }
+      : (server.oauth ?? undefined);
+  const oauthSecret =
+    requestedOAuth === undefined
+      ? undefined
+      : keepStored(requestedOAuth.clientSecret, storedOAuthSecret);
   if (oauthSecret !== undefined && typeof oauthSecret !== "string") {
     if ("stored" in oauthSecret && !storedOAuthSecret) {
       return yield* invalid("No OAuth client secret is stored for this server.");
@@ -192,11 +211,11 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
                 })),
               );
   const oauth =
-    server.oauth === undefined
+    requestedOAuth === undefined
       ? {}
       : {
           oauth: {
-            clientId: server.oauth.clientId,
+            clientId: requestedOAuth.clientId,
             ...(clientSecret === undefined ? {} : { clientSecret }),
           },
         };
