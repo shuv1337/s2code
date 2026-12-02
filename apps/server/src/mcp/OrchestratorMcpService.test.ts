@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   ContextTransferId,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitCommandError,
   isLiveSubagentShell,
@@ -80,6 +81,7 @@ import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
+import { resolveAgentTools } from "./resolveAgentTools.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -5654,81 +5656,131 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
-  it.effect("a cross-project retry keeps the preparing run's worktree strategy", () =>
-    Effect.gen(function* () {
-      const strategy = {
-        type: "worktree",
-        baseRef: "original-target-head",
-        startFromOrigin: false,
-      } as const;
-      const child = {
-        ...childProjection,
-        thread: {
-          ...parentProjection([]).thread,
-          id: childThreadId,
-          projectId: ProjectId.make("other-project"),
-        },
-        runs: [
-          {
-            id: RunId.make("preparing-child"),
-            ordinal: 1,
-            status: "preparing",
-            workspacePreparation: strategy,
+  it.effect.each(["new launch", "retry"] as const)(
+    "inherits tool overrides and a one-line title on a cross-project %s",
+    (attempt) =>
+      Effect.gen(function* () {
+        const retry = attempt === "retry";
+        const strategy = {
+          type: "worktree",
+          baseRef: "original-target-head",
+          startFromOrigin: false,
+        } as const;
+        const child = {
+          ...childProjection,
+          thread: {
+            ...parentProjection([]).thread,
+            id: childThreadId,
+            projectId: ProjectId.make("other-project"),
           },
-        ],
-      } as unknown as OrchestrationV2ThreadProjection;
-      const task = {
-        id: taskId,
-        threadId: parentThreadId,
-        origin: "app_owned",
-        childThreadId: null,
-        remoteChild: { environmentId: scope.environmentId, threadId: childThreadId },
-        providerInstanceId: codexInstanceId,
-        model: "gpt-5.4",
-        status: "running",
-        result: null,
-      };
-      const dependencies = Layer.mergeAll(
-        NodeServices.layer,
-        NodeCrypto.layer,
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadRecords: (id) =>
-            Effect.succeed(id === parentThreadId ? parentProjection([task]) : child),
-          getThreadShell: () =>
-            Effect.succeed(child.thread as unknown as OrchestrationV2ThreadShell),
-        }),
-        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-          launch: (input) => {
-            assert.deepEqual(input.workspaceStrategy, strategy);
-            return Effect.succeed({ threadId: childThreadId, projection: child, resumed: true });
+          runs: [
+            {
+              id: RunId.make("preparing-child"),
+              ordinal: 1,
+              status: "preparing",
+              workspacePreparation: strategy,
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId: null,
+          remoteChild: { environmentId: scope.environmentId, threadId: childThreadId },
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+        };
+        const parent = parentProjection([task]);
+        const parentWithOverrides = {
+          ...parent,
+          thread: {
+            ...parent.thread,
+            toolOverrides: {
+              mcpServers: { docs: false },
+              skills: { "release-notes": false },
+            },
           },
-        }),
-        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
-        Layer.mock(ProjectService.ProjectService)({
-          getById: () => Effect.succeedSome({ title: "Other", workspaceRoot: "/other" } as never),
-        }),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({
-          record: () => Effect.succeed({ taskId }),
-          runStatus: () => Effect.succeed(null),
-        }),
-        providerRegistryLayer([]),
-        adapterRegistryLayer([]),
-        ServerSettings.layerTest(),
-        Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-      );
-      yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
-        Effect.flatMap((service) =>
-          service.delegateTask(scope, {
-            task: "Retry the worktree launch.",
-            target: { projectId: child.thread.projectId },
-            isolation: "worktree",
-            clientRequestId: "preparing-retry",
+        };
+        const settings = {
+          ...DEFAULT_SERVER_SETTINGS,
+          projectSettingsOverrides: {
+            [child.thread.projectId]: {
+              mcpServers: {
+                docs: {
+                  enabled: true,
+                  transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
+                },
+                search: {
+                  enabled: true,
+                  transport: { type: "stdio", command: "search-mcp", args: [], env: [] },
+                },
+              },
+            },
+          },
+        } as const;
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: (id) =>
+              Effect.succeed(id === parentThreadId ? parentWithOverrides : child),
+            getThreadShell: () =>
+              Effect.succeed(
+                retry ? (child.thread as unknown as OrchestrationV2ThreadShell) : null,
+              ),
           }),
-        ),
-        Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))),
-      );
-    }),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            launch: (input) => {
+              assert.deepEqual(input.workspaceStrategy, retry ? strategy : { type: "root" });
+              assert.equal(input.title, "Review notes");
+              const effective = resolveAgentTools(settings, input.projectId, input.toolOverrides);
+              assert.deepEqual(
+                effective.servers.map((server) => server.name),
+                ["search"],
+              );
+              assert.deepEqual(effective.disabledSkills, ["release-notes"]);
+              return Effect.succeed({ threadId: childThreadId, projection: child, resumed: retry });
+            },
+          }),
+          Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+          Layer.mock(ProjectService.ProjectService)({
+            getById: () => Effect.succeedSome({ title: "Other", workspaceRoot: "/other" } as never),
+          }),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({
+            record: (_scope, input) => {
+              assert.equal(input.title, "Review notes");
+              return Effect.succeed({ taskId });
+            },
+            runStatus: () => Effect.succeed(null),
+          }),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          ServerSettings.layerTest(),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.flatMap((service) =>
+            service.delegateTask(scope, {
+              task: "Retry the worktree launch.",
+              target: { projectId: child.thread.projectId },
+              title: "\n  Review notes \nIgnored subtitle",
+              ...(retry ? { isolation: "worktree" } : {}),
+              clientRequestId: "preparing-retry",
+            }),
+          ),
+          Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))),
+        );
+      }),
   );
 
   it.effect(

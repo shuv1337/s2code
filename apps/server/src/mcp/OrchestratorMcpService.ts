@@ -3335,7 +3335,7 @@ const make = Effect.gen(function* () {
             commandId,
             threadId: childThreadId,
             projectId,
-            title: input.title ?? parent.thread.title,
+            title: title ?? parent.thread.title,
             modelSelection: target.modelSelection,
             ...(existing !== null || namedInstance(input.target) === undefined
               ? {}
@@ -3350,6 +3350,9 @@ const make = Effect.gen(function* () {
             },
             createdBy: "agent",
             creationSource: "mcp",
+            ...(parent.thread.toolOverrides === undefined
+              ? {}
+              : { toolOverrides: parent.thread.toolOverrides }),
             ...(parent.thread.linkOrigin === undefined
               ? {}
               : { linkOrigin: parent.thread.linkOrigin }),
@@ -3363,6 +3366,7 @@ const make = Effect.gen(function* () {
         const run = launched.projection.runs[0];
         const { taskId } = yield* remoteDelegation.record(scope, {
           ...input,
+          title,
           clientRequestId: key,
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
