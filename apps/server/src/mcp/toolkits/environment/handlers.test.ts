@@ -317,7 +317,7 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
 
     expect(saved).toEqual({
       projectSettingsOverrides: {
-        [projectId]: { mcpServers: { linear, docs: { enabled: false } } },
+        [projectId]: { defaultAutoPull: false, mcpServers: { linear, docs: { enabled: false } } },
       },
     });
     expect(result.at(-1)?.result).toEqual({
@@ -704,6 +704,60 @@ it.effect(
         expect(refused.saved).toBeUndefined();
       }
     }),
+);
+
+it.effect(
+  "t3_mcp_server_update keeps a project's other overrides when it saves or removes a server",
+  () =>
+    Effect.gen(function* () {
+      const settings = yield* Settings.ServerSettingsService;
+      const toolkit = yield* EnvironmentToolkit;
+      const update = (
+        server: Tool.Parameters<typeof EnvironmentToolkit.tools.t3_mcp_server_update>["server"],
+      ) =>
+        toolkit
+          .handle("t3_mcp_server_update", { projectId, name: "docs", server })
+          .pipe(Stream.unwrap, Stream.runCollect);
+      const project = Effect.map(
+        settings.getSettings,
+        (current) => current.projectSettingsOverrides[projectId],
+      );
+      yield* settings.updateSettings({
+        projectSettingsOverrides: {
+          [projectId]: { enableAgentBrowserAccess: false, defaultAutoPull: false },
+        },
+      });
+
+      yield* update({ command: "docs-mcp" });
+      expect(yield* project).toEqual({
+        enableAgentBrowserAccess: false,
+        defaultAutoPull: false,
+        mcpServers: {
+          docs: {
+            enabled: true,
+            transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
+          },
+        },
+      });
+
+      yield* update(null);
+      expect(yield* project).toEqual({
+        enableAgentBrowserAccess: false,
+        defaultAutoPull: false,
+        mcpServers: {},
+      });
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+          Layer.provideMerge(
+            layerEnvironment({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+              settingsLayer: realSettingsLayer(),
+            }),
+          ),
+        ),
+      ),
+    ),
 );
 
 it.effect("t3_mcp_server_update keeps a stored env secret through a real save", () => {

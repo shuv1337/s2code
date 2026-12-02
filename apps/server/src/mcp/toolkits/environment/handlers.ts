@@ -418,8 +418,10 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
                       );
                 return { agentMcpServers: { [name]: config } };
               }
-              const servers = current.projectSettingsOverrides[projectId]?.mcpServers ?? {};
-              const { [name]: existing, ...others } = servers;
+              // The patch replaces the project's entry; the merge keeps an omitted providerInstances.
+              const { providerInstances: _kept, ...overrides } =
+                current.projectSettingsOverrides[projectId] ?? {};
+              const { [name]: existing, ...others } = overrides.mcpServers ?? {};
               const entry =
                 server === null
                   ? null
@@ -432,6 +434,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
               return {
                 projectSettingsOverrides: {
                   [projectId]: {
+                    ...overrides,
                     mcpServers: entry === null ? others : { ...others, [name]: entry },
                   },
                 },
