@@ -190,7 +190,8 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
       Effect.timeoutOption(options.timeoutMs ?? 10_000),
     );
     if (result.valueOrUndefined !== undefined) return result.valueOrUndefined;
-    if (prior === null && canDispatch()) nextGeneration(id);
+    // Only Remove keeps the environment and says so; a late read still finishes a disable.
+    if (prior === null && options.discardCredentials && canDispatch()) nextGeneration(id);
     return options.discardCredentials || prior === null ? showRecovery() : "pending-unregister";
   });
 

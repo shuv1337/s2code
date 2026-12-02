@@ -451,3 +451,20 @@ it.effect("abandons a removal whose preference read resolves after the timeout",
     expect(fixture.requests).toEqual(["DELETE home/phone"]);
   }),
 );
+
+it.effect("finishes a disable whose preference read resolves after the timeout", () =>
+  Effect.gen(function* () {
+    const read = Promise.withResolvers<IosPushPreference | undefined>();
+    const fixture = setup({ read: () => read.promise });
+    const known = { ...defaultIosPushPreference, installationId: "phone", owners: [owner] };
+    fixture.preference.set(home, known);
+    const disabling = yield* fixture.controller.disable(home).pipe(Effect.forkChild);
+    yield* TestClock.adjust("10 seconds");
+    expect(yield* Fiber.join(disabling)).toBe("read-failed");
+
+    read.resolve(known);
+    yield* Effect.promise(() => fixture.cleared);
+    expect(fixture.requests).toEqual(["DELETE home/phone"]);
+    expect(fixture.preference.has(home)).toBe(false);
+  }),
+);

@@ -1240,26 +1240,70 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     );
   });
 
-  it.effect("drops the DELETE mark when the account returns before the DELETE is sent", () => {
+  it.effect("sends the DELETE while its deleteAt save is pending, then persists the mark", () => {
     Constants.expoConfig!.extra = { relay: { url: relayUrl }, widgetPushEnabled: false };
-    const methods: string[] = [];
+    const deleteArrived = Promise.withResolvers<void>();
     const fetchRelay: typeof fetch = async (input, init) => {
       const request = new Request(input, init);
       if (request.url.endsWith("/v1/client/dpop-token")) return exchangeResponse("device-a");
-      methods.push(request.method);
-      return Response.json({ ok: true });
+      if (request.method !== "DELETE") return Response.json({ ok: true });
+      deleteArrived.resolve();
+      return Response.json({}, { status: 500 });
     };
-    const saving = Promise.withResolvers<void>();
+    const saving = Promise.withResolvers<string>();
     const release = Promise.withResolvers<void>();
     let held = false;
     relayRegistrationStore.save.mockImplementation(async (_key, json) => {
       if (!held && json.includes('"deleteAt"')) {
         held = true;
-        saving.resolve();
+        saving.resolve(json);
         await release.promise;
       }
       relayRegistrationStore.current = json;
     });
+    const jwt = async () => outgoingJwt("account-a");
+    return Effect.gen(function* () {
+      yield* observeRelayRegistrationAccount({
+        accountId: "user-a",
+        readClerkToken: jwt,
+        relayUrl,
+      });
+      setAgentAwarenessRelayTokenProvider(jwt);
+      yield* refreshAgentAwarenessRegistration();
+      setAgentAwarenessRelayTokenProvider(null);
+      const logout = yield* Effect.forkChild(observeRelayRegistrationAccount(null));
+      const heldJson = yield* Effect.promise(() => saving.promise);
+      yield* Effect.promise(() => deleteArrived.promise);
+
+      release.resolve();
+      yield* Fiber.join(logout);
+      const mark = [{ owner: deviceOwner, deleteAt: expect.any(Number) }];
+      expect(JSON.parse(heldJson).uncertainWrites).toMatchObject(mark);
+      expect(JSON.parse(relayRegistrationStore.current!).uncertainWrites).toMatchObject(mark);
+    }).pipe(
+      Effect.provide(layerRelayTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetchRelay),
+    );
+  });
+
+  it.effect("leaves no DELETE mark when the account returns before the DELETE is sent", () => {
+    Constants.expoConfig!.extra = { relay: { url: relayUrl }, widgetPushEnabled: false };
+    const methods: string[] = [];
+    const exchanging = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let signedOut = false;
+    const fetchRelay: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/v1/client/dpop-token")) {
+        if (signedOut) {
+          exchanging.resolve();
+          await release.promise;
+        }
+        return exchangeResponse("device-a");
+      }
+      methods.push(request.method);
+      return Response.json({ ok: true });
+    };
     const jwt = async () => outgoingJwt("account-a");
     const account = { accountId: "user-a", readClerkToken: jwt, relayUrl };
     return Effect.gen(function* () {
@@ -1267,9 +1311,11 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       setAgentAwarenessRelayTokenProvider(jwt);
       yield* refreshAgentAwarenessRegistration();
       setAgentAwarenessRelayTokenProvider(null);
+      signedOut = true;
       const logout = yield* Effect.forkChild(observeRelayRegistrationAccount(null));
-      yield* Effect.promise(() => saving.promise);
+      yield* Effect.promise(() => exchanging.promise);
 
+      signedOut = false;
       const returning = observeRelayRegistrationAccount(account);
       release.resolve();
       yield* Fiber.join(logout);

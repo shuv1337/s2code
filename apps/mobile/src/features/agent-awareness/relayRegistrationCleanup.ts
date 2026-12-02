@@ -156,8 +156,8 @@ const initialize = Effect.fn("RelayRegistrationCleanup.initialize")(function* ()
 const commit = (change: (current: State) => State) =>
   localCommit.withPermit(
     Effect.gen(function* () {
-      const current = state ?? emptyState;
       const now = yield* Clock.currentTimeMillis;
+      const current = state ?? emptyState;
       let next = change(current);
       const writes = next.uncertainWrites?.filter(
         ({ registerAt, deleteAt }) =>
@@ -255,22 +255,19 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
                 deviceId: owner.deviceId,
                 relayUrl: owner.relayUrl,
                 canDispatch: () => canClean(owner),
-                // A failed save must not hold back the DELETE; the mark stays in memory for the next commit.
+                // Outgoing credentials expire, so local storage never holds back the DELETE: the mark
+                // is recorded in memory and persisted on its own fiber.
                 onDispatch: Effect.fn("RelayRegistrationCleanup.markDelete")(function* (
                   at: number,
                 ) {
+                  if (!canClean(owner)) return false;
                   safeToClear =
                     !registering.has(key) &&
                     hasPassedGrace(findUncertain(state, owner)?.registerAt, at);
-                  yield* commit((current) => markUncertain(current, owner, "deleteAt", at));
-                  if (canClean(owner)) return true;
-                  // The tuple's account returned during the commit, so no DELETE is sent.
-                  yield* commit((current) =>
-                    findUncertain(current, owner)?.deleteAt === at
-                      ? markUncertain(current, owner, "deleteAt", previousDelete)
-                      : current,
-                  );
-                  return false;
+                  publish(markUncertain(state ?? emptyState, owner, "deleteAt", at));
+                  dirty = true;
+                  yield* Effect.forkDetach(commit((current) => current));
+                  return true;
                 }),
               })
               .pipe(Effect.timeout("10 seconds"));
