@@ -2878,7 +2878,7 @@ it.effect("SQL projection keeps background thread updates out of updatedAt", () 
   backgroundThreadUpdatesKeepTimestamp.pipe(Effect.provide(layerTest)),
 );
 
-it.effect("awareness snapshots leave a linked environment's finished task to its parent", () =>
+it.effect("awareness snapshots report a linked environment's finished task", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const now = yield* DateTime.now;
@@ -2943,12 +2943,13 @@ it.effect("awareness snapshots leave a linked environment's finished task to its
     });
     const [thread] = (yield* store.getAgentAwarenessSnapshot(threadId)).threads;
     assert.equal(thread?.status, "completed");
-    assert.isNull(
+    assert.equal(
       projectThreadAwarenessV2({
         environmentId: EnvironmentId.make("test"),
         project: { title: "Test" },
         thread: thread!,
-      }),
+      })?.phase,
+      "completed",
     );
   }).pipe(Effect.provide(layerTest)),
 );
