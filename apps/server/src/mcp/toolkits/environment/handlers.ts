@@ -1,6 +1,5 @@
 import {
   type AgentMcpServerConfig,
-  type McpServerName,
   type McpServerProjectOverride,
   type McpServerVariable,
   OrchestratorMcpFailure,
@@ -155,6 +154,15 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
     ),
   );
   const given = (server.command === undefined ? server.headers : server.env) ?? {};
+  const contradictory = [...Object.values(given), server.oauth?.clientSecret].some(
+    (value) =>
+      typeof value === "object" &&
+      ((value.clear === true && (value.secretRef !== undefined || value.stored !== undefined)) ||
+        (value.prefix !== undefined && value.secretRef === undefined)),
+  );
+  if (contradictory) {
+    return yield* invalid("Give `{ clear: true }` on its own, and `prefix` only with `secretRef`.");
+  }
   const entries = [
     ...Object.entries(given),
     ...[...stored]
@@ -214,7 +222,7 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   ];
   if (!sameDestination && kept.length > 0) {
     return yield* invalid(
-      `Saved secrets (${kept.join(", ")}) only go where they were saved. With a new ${server.url === undefined ? "command line" : "url"}, give each a new value or \`{ clear: true }\`.`,
+      `Saved secrets (${kept.join(", ")}) only go where they were saved. With a new ${server.url === undefined ? "command or args" : "url"}, give each a new value or \`{ clear: true }\`.`,
     );
   }
   const secretRequests = yield* SecretRequests.SecretRequests;
@@ -287,7 +295,8 @@ const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(fu
     server.args !== undefined ||
     server.env !== undefined ||
     server.headers !== undefined ||
-    server.oauth !== undefined
+    server.oauth !== undefined ||
+    server.enabled === undefined
   ) {
     return yield* invalid(
       "Give `command` or `url`, or only `enabled` to switch the environment's.",
@@ -296,7 +305,7 @@ const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(fu
   if (inherited === undefined) {
     return yield* invalid("The environment has no server by that name to switch.");
   }
-  return { enabled: server.enabled ?? true } satisfies McpServerProjectOverride;
+  return { enabled: server.enabled } satisfies McpServerProjectOverride;
 });
 
 const requireProject = Effect.fn("EnvironmentToolkit.requireProject")(function* (
@@ -393,33 +402,50 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
       const update = Effect.gen(function* () {
         const { caller } = yield* check;
         const { settings } = yield* access;
-        const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
+        if (projectId !== undefined) yield* requireProject(projectId);
+        // Checked and resolved on the snapshot being written, so a concurrent repoint can't take a kept secret.
+        const saved = yield* settings
+          .modifySettings((current) =>
+            Effect.gen(function* () {
+              if (projectId === undefined) {
+                const config =
+                  server === null
+                    ? null
+                    : yield* mcpServerConfig(
+                        server,
+                        current.agentMcpServers[name],
+                        caller?.projectId,
+                      );
+                return { agentMcpServers: { [name]: config } };
+              }
+              const servers = current.projectSettingsOverrides[projectId]?.mcpServers ?? {};
+              const { [name]: existing, ...others } = servers;
+              const entry =
+                server === null
+                  ? null
+                  : yield* projectServerEntry(
+                      server,
+                      existing,
+                      current.agentMcpServers[name],
+                      caller?.projectId,
+                    );
+              return {
+                projectSettingsOverrides: {
+                  [projectId]: {
+                    mcpServers: entry === null ? others : { ...others, [name]: entry },
+                  },
+                },
+              };
+            }),
+          )
+          .pipe(
+            Effect.mapError((error) =>
+              error._tag === "OrchestratorMcpFailure" ? error : unavailable(),
+            ),
+          );
         if (projectId !== undefined) {
-          yield* requireProject(projectId);
-          const entry =
-            server === null
-              ? null
-              : yield* projectServerEntry(
-                  server,
-                  current.projectSettingsOverrides[projectId]?.mcpServers?.[name],
-                  current.agentMcpServers[name],
-                  caller?.projectId,
-                );
-          const saved = yield* settings
-            .updateProjectMcpServer(projectId, name, entry)
-            .pipe(Effect.mapError(unavailable));
           return mcpServersView(saved.projectSettingsOverrides[projectId]?.mcpServers ?? {});
         }
-        const config =
-          server === null
-            ? null
-            : yield* mcpServerConfig(server, current.agentMcpServers[name], caller?.projectId);
-        const patch: { readonly [key in McpServerName]: AgentMcpServerConfig | null } = {
-          [name]: config,
-        };
-        const saved = yield* settings
-          .updateSettings({ agentMcpServers: patch })
-          .pipe(Effect.mapError(unavailable));
         return mcpServersView(saved.agentMcpServers);
       });
       return yield* scope.thread === undefined
