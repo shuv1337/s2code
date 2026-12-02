@@ -89,7 +89,7 @@ export function McpServerDialog({
             result:
               response._tag === "Success"
                 ? response.value
-                : { _tag: "Failed", message: gt("The test could not run. Try reconnecting.") },
+                : { _tag: "Failed", message: gt`The test could not run. Try reconnecting.` },
           }
         : previous,
     );
@@ -106,14 +106,11 @@ export function McpServerDialog({
         <DialogHeader>
           <DialogTitle>
             {existing
-              ? gt("Edit {id}", { id: existing.config.label ?? existing.id })
-              : gt("Add an MCP server")}
+              ? gt`Edit ${{ id: existing.config.label ?? existing.id }}`
+              : gt`Add an MCP server`}
           </DialogTitle>
           <DialogDescription>
-            {gt(
-              "Agents in Full access threads on {environment} get this server's tools. The token stays on that environment; agents call the server through it.",
-              { environment: environmentLabel },
-            )}
+            {gt`Agents in Full access threads on ${{ environment: environmentLabel }} get this server's tools. The token stays on that environment; agents call the server through it.`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -126,7 +123,7 @@ export function McpServerDialog({
             }}
           >
             <div className="grid gap-1.5">
-              <Label htmlFor="mcp-server-id">{gt("Name")}</Label>
+              <Label htmlFor="mcp-server-id">{gt`Name`}</Label>
               <Input
                 id="mcp-server-id"
                 placeholder="executor"
@@ -147,20 +144,16 @@ export function McpServerDialog({
               ) : (
                 <p id="mcp-server-id-hint" className="text-xs text-muted-foreground">
                   {existing
-                    ? gt("Agents see it as {value1}. The name can't be changed.", {
-                        value1: sharedMcpServerHarnessName(draft.id),
-                      })
-                    : gt(
-                        "Agents see it with a “shared-” prefix. Lowercase letters, digits, and hyphens; names starting with “t3” are reserved.",
-                      )}
+                    ? gt`Agents see it as ${{ value1: sharedMcpServerHarnessName(draft.id) }}. The name can't be changed.`
+                    : gt`Agents see it with a “shared-” prefix. Lowercase letters, digits, and hyphens; names starting with “t3” are reserved.`}
                 </p>
               )}
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="mcp-server-label">{gt("Label (optional)")}</Label>
+              <Label htmlFor="mcp-server-label">{gt`Label (optional)`}</Label>
               <Input
                 id="mcp-server-label"
-                placeholder={gt("Shown in settings instead of the name")}
+                placeholder={gt`Shown in settings instead of the name`}
                 value={draft.label}
                 onChange={(event) => update({ label: event.target.value })}
               />
@@ -185,14 +178,14 @@ export function McpServerDialog({
               ) : null}
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="mcp-server-token">{gt("Bearer token")}</Label>
+              <Label htmlFor="mcp-server-token">{gt`Bearer token`}</Label>
               <div className="flex items-center gap-2">
                 <SecretInput
                   id="mcp-server-token"
                   className="min-w-0 flex-1"
                   configured={draft.token.kind === "saved" && !tokenDropped}
                   value={draft.token.kind === "new" ? draft.token.value : ""}
-                  placeholder={gt("Optional")}
+                  placeholder={gt`Optional`}
                   onChange={(event) =>
                     update({ token: nextMcpServerToken(event.target.value, target) })
                   }
@@ -202,7 +195,7 @@ export function McpServerDialog({
                     type="button"
                     size="icon-sm"
                     variant="ghost-destructive"
-                    aria-label={gt("Clear bearer token")}
+                    aria-label={gt`Clear bearer token`}
                     onClick={() => update({ token: { kind: "cleared" } })}
                   >
                     <XIcon className="size-3.5" />
@@ -211,12 +204,10 @@ export function McpServerDialog({
               </div>
               <p className="text-xs text-muted-foreground">
                 {tokenDropped
-                  ? gt(
-                      "The saved token never goes to a new URL, so saving removes it. Enter it again to keep using one.",
-                    )
+                  ? gt`The saved token never goes to a new URL, so saving removes it. Enter it again to keep using one.`
                   : draft.token.kind === "cleared" && existing?.config.bearerToken
-                    ? gt("The saved token is removed when you save.")
-                    : gt("Sent as Authorization: Bearer on every call.")}
+                    ? gt`The saved token is removed when you save.`
+                    : gt`Sent as Authorization: Bearer on every call.`}
               </p>
             </div>
             <div className="grid gap-1.5">
@@ -230,7 +221,7 @@ export function McpServerDialog({
                   disabled={testInput === null || currentTest?.result === null}
                   onClick={() => void runTest()}
                 >
-                  {gt("Test")}
+                  {gt`Test`}
                 </Button>
               </div>
             </div>
@@ -238,14 +229,14 @@ export function McpServerDialog({
         </DialogPanel>
         <DialogFooter variant="bare">
           <Button variant="outline" onClick={onClose}>
-            {gt("Cancel")}
+            {gt`Cancel`}
           </Button>
           <Button
             type="submit"
             form="mcp-server-form"
             disabled={submitted && Result.isFailure(result)}
           >
-            {existing ? gt("Save changes") : gt("Add server")}
+            {existing ? gt`Save changes` : gt`Add server`}
           </Button>
         </DialogFooter>
       </DialogPopup>

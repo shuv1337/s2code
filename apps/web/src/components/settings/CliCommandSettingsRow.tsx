@@ -18,9 +18,9 @@ import { useSearchableSetting } from "./settingsSearch";
 
 const commandName = resolveChannelIdentity(APP_VERSION).executableName;
 const FAILURE_TITLES = {
-  install: msg("Could not install {command}", { command: commandName }),
-  uninstall: msg("Could not remove {command}", { command: commandName }),
-  addToPath: msg("Could not add {command} to PATH", { command: commandName }),
+  install: msg`Could not install ${{ command: commandName }}`,
+  uninstall: msg`Could not remove ${{ command: commandName }}`,
+  addToPath: msg`Could not add ${{ command: commandName }} to PATH`,
 } as const;
 
 /** The desktop `t3` command's state, and its actions with a toast on failure. */
@@ -65,46 +65,30 @@ export function CliCommandSettingsRow() {
   const installed = state.installedPath !== null;
   const description = state.shadowedBy
     ? resolve(
-        msg(
-          "Another {command} at {path} runs first in a new terminal. Remove it to use S2Code's.",
-          {
-            path: state.shadowedBy,
-            command: commandName,
-          },
-        ),
+        msg`Another ${{ command: commandName }} at ${{ path: state.shadowedBy }} runs first in a new terminal. Remove it to use S2Code's.`,
       )
     : !installed
-      ? resolve(msg("Run S2Code's CLI as `{command}` from any terminal.", { command: commandName }))
+      ? resolve(msg`Run S2Code's CLI as \`${{ command: commandName }}\` from any terminal.`)
       : state.onPath
         ? resolve(
-            msg("Installed at {path}. Open a new terminal to use it.", {
-              path: state.installedPath,
-            }),
+            msg`Installed at ${{ path: state.installedPath }}. Open a new terminal to use it.`,
           )
         : state.pathSetup?.added
           ? resolve(
-              msg(
-                "Installed at {path} and added to PATH in {file}. Open a new terminal to use it.",
-                { path: state.installedPath, file: state.pathSetup.file },
-              ),
+              msg`Installed at ${{ path: state.installedPath }} and added to PATH in ${{ file: state.pathSetup.file }}. Open a new terminal to use it.`,
             )
           : state.pathSetup
             ? resolve(
-                msg("Installed at {path}, which is not on your PATH yet.", {
-                  path: state.installedPath,
-                }),
+                msg`Installed at ${{ path: state.installedPath }}, which is not on your PATH yet.`,
               )
             : resolve(
-                msg(
-                  "Installed at {path}, which is not on your PATH yet. Add its folder to your PATH to run `{command}`.",
-                  { path: state.installedPath, command: commandName },
-                ),
+                msg`Installed at ${{ path: state.installedPath }}, which is not on your PATH yet. Add its folder to your PATH to run \`${{ command: commandName }}\`.`,
               );
 
   return (
     <SettingsRow
       {...searchableSetting("cli-command")}
-      title={resolve(msg("{command} command", { command: commandName }))}
+      title={resolve(msg`${{ command: commandName }} command`)}
       description={description}
       control={
         <div className="flex gap-2">
@@ -120,8 +104,8 @@ export function CliCommandSettingsRow() {
             onClick={() => run(installed ? "uninstall" : "install")}
           >
             {installed
-              ? resolve(msg("Remove", { $context: "verb, uninstalls the t3 command" }))
-              : resolve(msg("Install", { $context: "verb, installs the t3 command" }))}
+              ? resolve(msg({ context: "verb, uninstalls the t3 command" })`Remove`)
+              : resolve(msg({ context: "verb, installs the t3 command" })`Install`)}
           </Button>
         </div>
       }

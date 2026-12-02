@@ -102,8 +102,8 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
           commitRef.current = null;
           setDraftMessage(
             committed
-              ? gt("Added to your draft. Review it before sending.")
-              : gt("Your draft changed. Copy the transcript to keep it."),
+              ? gt`Added to your draft. Review it before sending.`
+              : gt`Your draft changed. Copy the transcript to keep it.`,
           );
         },
       }}

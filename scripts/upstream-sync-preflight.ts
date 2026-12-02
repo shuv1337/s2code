@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import ts from "typescript-legacy";
 
 import rules from "./sync-buckets.json" with { type: "json" };
 import invariants from "./sync-invariants.json" with { type: "json" };
@@ -290,23 +291,74 @@ const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
 const testFile =
   /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|\.(?:test|spec)\.(?:sh|py)$|Test\.(?:kt|java)$|(?:^|\/)[Tt]ests\/.+\.swift$)/u;
-const testCall = /(?<![\w$.])(?:it|test)(?:\.[a-zA-Z_$][\w$]*)*\s*\(/gu;
-function countTests(file: string, source: string) {
-  if (file.endsWith(".swift")) {
-    return (
-      source.match(
-        /@Test\b(?:\s*(?:\([^()\n]*\)\s*)?(?:@\w+\s+)*func\s+test\w*\s*\()?|\bfunc\s+test\w*\s*\(/gu,
-      )?.length ?? 0
-    );
+function callPath(callee: ts.Expression): string[] {
+  if (ts.isIdentifier(callee)) return [callee.text];
+  return ts.isPropertyAccessExpression(callee)
+    ? [...callPath(callee.expression), callee.name.text]
+    : [];
+}
+
+function scriptTestEntries(file: string, source: string) {
+  const entries: Array<string | undefined> = [];
+  function visit(node: ts.Node, scopes: readonly string[]) {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const factory = ts.isCallExpression(callee)
+        ? callee.expression
+        : ts.isTaggedTemplateExpression(callee)
+          ? callee.tag
+          : undefined;
+      const [name, ...modifiers] = callPath(factory ?? callee);
+      const title = node.arguments[0];
+      const literal = title && ts.isStringLiteralLike(title) ? title.text : undefined;
+      if ((factory !== undefined) === modifiers.includes("each") && !modifiers.includes("layer")) {
+        if (name === "describe" && literal !== undefined) scopes = [...scopes, literal];
+        if (name === "it" || name === "test") {
+          entries.push(literal === undefined ? undefined : JSON.stringify([...scopes, literal]));
+        }
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, scopes));
   }
+  visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest), []);
+  return entries;
+}
+
+function testEntries(file: string, source: string) {
+  if (/\.[cm]?[jt]sx?$/u.test(file)) return scriptTestEntries(file, source);
   const pattern = file.endsWith(".sh")
-    ? /^\s*(?:assert_\w+|test_\w+)\s+/gmu
+    ? /^\s*(?<name>(?:assert_\w+|test_\w+)[^\S\n]+[^\r\n]*)/gmu
     : file.endsWith(".py")
-      ? /^\s*def test_\w+\s*\(/gmu
-      : /\.(?:kt|java)$/u.test(file)
-        ? /@Test\b/gu
-        : testCall;
-  return source.match(pattern)?.length ?? 0;
+      ? /^\s*def (?<name>test_\w+)\s*\(/gmu
+      : file.endsWith(".swift")
+        ? /@Test\b(?:\s*(?:\([^()\n]*\)\s*)?(?:@\w+\s+)*func\s+(?<name>\w+)\s*\()?|\bfunc\s+(?<legacyName>test\w*)\s*\(/gu
+        : /@Test\b/gu;
+  return Array.from(source.matchAll(pattern), ({ groups }) => groups?.name ?? groups?.legacyName);
+}
+
+function requiredTests(
+  file: string,
+  original: string,
+  ancestor: string | undefined,
+  upstream: string | undefined,
+) {
+  const forkGroups = Map.groupBy(testEntries(file, original), (name) => name);
+  const ancestorGroups = Map.groupBy(testEntries(file, ancestor ?? ""), (name) => name);
+  const upstreamGroups = Map.groupBy(testEntries(file, upstream ?? ""), (name) => name);
+  const required = new Map<string | undefined, number>();
+  for (const name of new Set([...forkGroups.keys(), ...upstreamGroups.keys()])) {
+    const forkCount = forkGroups.get(name)?.length ?? 0;
+    const ancestorCount = ancestorGroups.get(name)?.length ?? 0;
+    const upstreamCount = upstreamGroups.get(name)?.length ?? 0;
+    const added = Math.max(0, upstreamCount - Math.max(forkCount, ancestorCount));
+    // Unnamed removals cannot be attributed to the same test in a diverged fork file.
+    const retired =
+      name !== undefined || original === ancestor
+        ? Math.max(0, Math.min(forkCount, ancestorCount) - upstreamCount)
+        : 0;
+    required.set(name, forkCount + added - retired);
+  }
+  return required;
 }
 const branding = /\bT3 Code\b/iu;
 const telemetry = [
@@ -349,6 +401,13 @@ type Allowlist = ReadonlyArray<{ readonly path: string; readonly pattern: string
 const decodeQuotedPath = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.String));
 const isAllowed = (allowlist: Allowlist, { file, line }: AddedLine) =>
   allowlist.some((entry) => entry.path === file && new RegExp(entry.pattern, "u").test(line));
+
+function hasDisallowedBranding({ file, line }: AddedLine) {
+  for (const entry of invariants.brandingAllowlist) {
+    if (entry.path === file) line = line.replace(new RegExp(entry.pattern, "gu"), " ");
+  }
+  return branding.test(line);
+}
 
 const collectAddedLines = Effect.fn("upstreamSync.collectAddedLines")(function* (
   root: string,
@@ -458,7 +517,6 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   for (const file of candidates) {
     const upstreamSource = mergingTarget ? yield* readGitFile(root, upstream, file) : undefined;
     const original = yield* git(root, ["show", `${base}:${file}`]);
-    const originalCount = countTests(file, original);
     const ancestor = incoming.has(file) ? yield* readGitFile(root, forkPoint, file) : undefined;
     const fullPath = path.join(root, file);
     if (!(yield* fs.exists(fullPath))) {
@@ -473,13 +531,22 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
       violations.push(`${file}: deleted`);
       continue;
     }
-    const after = countTests(file, yield* fs.readFileString(fullPath));
-    const expected = incoming.has(file)
-      ? countTests(file, upstreamSource ?? "") +
-        Math.max(0, originalCount - countTests(file, ancestor ?? ""))
-      : originalCount;
-    if (after < expected)
-      violations.push(`${file}: expected at least ${expected} tests, found ${after}`);
+    const candidate = Map.groupBy(
+      testEntries(file, yield* fs.readFileString(fullPath)),
+      (name) => name,
+    );
+    const required = requiredTests(
+      file,
+      original,
+      ancestor,
+      incoming.has(file) ? upstreamSource : undefined,
+    );
+    for (const [name, expected] of required) {
+      const found = candidate.get(name)?.length ?? 0;
+      if (found < expected) {
+        violations.push(`${file}: ${name ?? "(unnamed)"} expected ${expected}, found ${found}`);
+      }
+    }
   }
   yield* Console.log(
     `  Protected ${baseline.length} baseline test files; compared ${candidates.length} affected files${mergingTarget ? " with the pinned upstream target" : " (fork baseline audit)"}.`,
@@ -550,8 +617,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
             (entry) =>
               isBrandSource(entry.file) &&
               !testFile.test(entry.file) &&
-              branding.test(entry.line) &&
-              !isAllowed(invariants.brandingAllowlist, entry),
+              hasDisallowedBranding(entry),
           )
           .map(({ file }) => `${file}: new T3 Code copy`),
       ),

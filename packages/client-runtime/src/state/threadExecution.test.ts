@@ -19,6 +19,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { createModelCapabilities, createModelSelection } from "@t3tools/shared/model";
 import { usageLimitBlockedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import { mFallback, type M, type Msg } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
@@ -44,9 +45,6 @@ import {
   pendingProviderStartup,
   formatProviderSubagentStatus,
 } from "./threadExecution.ts";
-
-import { decodeOptions, mFallback } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
 
 const now = DateTime.makeUnsafe("2026-07-28T10:00:00.000Z");
 
@@ -1004,17 +1002,15 @@ describe("presentProviderGoal", () => {
   });
 });
 
-// A Japanese catalogue for the duration units only, keyed by source message like the real one.
-const JAPANESE_UNITS: Record<string, string> = {
-  "{minutes}m {seconds}s": "{minutes}分{seconds}秒",
-};
-const japaneseUnits = ((encodedMsg: string, options?: Parameters<MFunctionType>[1]) => {
-  const vars: Record<string, unknown> = { ...decodeOptions(encodedMsg), ...options };
-  const translated = JAPANESE_UNITS[String(vars.$_source)];
-  return translated === undefined
-    ? mFallback(encodedMsg, options)
-    : translated.replace(/\{(\w+)\}/g, (_, key: string) => String(vars[key]));
-}) as MFunctionType;
+// A Japanese translation of the minutes-and-seconds duration only.
+const MINUTES_AND_SECONDS = JSON.stringify([["minutes"], "m ", ["seconds"], "s"]);
+const japaneseUnits = ((message: string | Msg, values?: Parameters<M>[1]) => {
+  if (typeof message === "string" || JSON.stringify(message.tree) !== MINUTES_AND_SECONDS) {
+    return mFallback(message, values);
+  }
+  const { minutes, seconds } = { ...message.values, ...values };
+  return `${String(minutes)}分${String(seconds)}秒`;
+}) as M;
 
 describe("duration units follow the app language", () => {
   it("in the goal usage line", () => {

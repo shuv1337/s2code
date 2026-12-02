@@ -1,4 +1,4 @@
-import { msg } from "gt-react-native";
+import { msg, part, plural } from "gt-react-native";
 import { m } from "../../i18n/messages";
 import {
   isHttpMcpServer,
@@ -79,7 +79,7 @@ export function parseMcpServerId(
       error: m(msg("Use up to 24 lowercase letters, digits, or hyphens, starting with a letter.")),
     };
   if (isNew && trimmed in existing)
-    return { ok: false, error: m(msg("A server named {name} already exists.", { name: trimmed })) };
+    return { ok: false, error: m(msg`A server named ${{ name: trimmed }} already exists.`) };
   return { ok: true, value: decoded.value };
 }
 
@@ -155,17 +155,14 @@ export function describeMcpServerTest(result: McpServerTestResult): {
       if (count === 0)
         return {
           tone: "default",
-          message: m(msg("Connected to {name}. No tools listed.", { name })),
+          message: m(msg`Connected to ${{ name }}. No tools listed.`),
         };
       const shown = result.tools.slice(0, 8).join(", ");
-      const more = count > 8 ? m(msg(", and {count} more", { count: count - 8 })) : "";
+      const more = count > 8 ? m(msg`, and ${{ count: count - 8 }} more`) : "";
       return {
         tone: "default",
         message: m(
-          msg(
-            "Connected to {name}. {count, plural, one {{count} tool} other {{count} tools}}: {shown}{more}.",
-            { name, count, shown, more },
-          ),
+          msg`Connected to ${{ name }}. ${plural({ count }, { one: part`${{ count }} tool`, other: part`${{ count }} tools` })}: ${{ shown }}${{ more }}.`,
         ),
       };
     }
@@ -174,8 +171,8 @@ export function describeMcpServerTest(result: McpServerTestResult): {
         tone: "danger",
         message:
           result.status === 401 || result.status === 403
-            ? m(msg("The server rejected the token (HTTP {status}).", { status: result.status }))
-            : m(msg("The server responded with HTTP {status}.", { status: result.status })),
+            ? m(msg`The server rejected the token (HTTP ${{ status: result.status }}).`)
+            : m(msg`The server responded with HTTP ${{ status: result.status }}.`),
       };
     case "Unreachable":
       return {

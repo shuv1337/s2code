@@ -1,4 +1,4 @@
-import { msg } from "gt-react";
+import { msg, part, plural } from "gt-react";
 import { m } from "../../i18n/messages";
 import {
   McpServerId,
@@ -174,16 +174,12 @@ export function describeMcpServerTest(
         count === 0
           ? resolve(msg("no tools"))
           : resolve(
-              msg("{count, plural, one {{count} tool} other {{count} tools}}: {names}{more}", {
-                count,
-                names,
-                more,
-              }),
+              msg`${plural({ count }, { one: part`${{ count }} tool`, other: part`${{ count }} tools` })}: ${{ names }}${{ more }}`,
             );
       return {
         label: result.serverName
-          ? resolve(msg("Connected to {name} · {tools}", { name: result.serverName, tools }))
-          : resolve(msg("Connected · {tools}", { tools })),
+          ? resolve(msg`Connected to ${{ name: result.serverName }} · ${{ tools }}`)
+          : resolve(msg`Connected · ${{ tools }}`),
         ok: true,
       };
     }
@@ -191,8 +187,8 @@ export function describeMcpServerTest(
       return {
         label:
           result.status === 401 || result.status === 403
-            ? resolve(msg("Rejected (HTTP {status}): check the token", { status: result.status }))
-            : resolve(msg("Rejected (HTTP {status})", { status: result.status })),
+            ? resolve(msg`Rejected (HTTP ${{ status: result.status }}): check the token`)
+            : resolve(msg`Rejected (HTTP ${{ status: result.status }})`),
         ok: false,
       };
     case "Unreachable":

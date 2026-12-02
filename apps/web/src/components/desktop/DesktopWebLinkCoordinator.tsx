@@ -115,15 +115,15 @@ export function DesktopWebLinkCoordinator() {
 
   const reportFailure = (url: string, description = url) =>
     toastManager.add(
-      stackedThreadToast({ type: "error", title: gt("Could not open the link"), description }),
+      stackedThreadToast({ type: "error", title: gt`Could not open the link`, description }),
     );
 
   const reportPairingFailure = (error: unknown) =>
     toastManager.add(
       stackedThreadToast({
         type: "error",
-        title: gt("Could not add backend"),
-        description: thrownErrorMessage(error, m) ?? gt("Failed to add backend."),
+        title: gt`Could not add backend`,
+        description: thrownErrorMessage(error, m) ?? gt`Failed to add backend.`,
       }),
     );
 
@@ -139,8 +139,7 @@ export function DesktopWebLinkCoordinator() {
       reportPairingFailure(error);
       return;
     }
-    const confirmed =
-      (await requestConfirmDialog(gt("Add the backend at {origin}?", { origin }))) ?? false;
+    const confirmed = (await requestConfirmDialog(gt`Add the backend at ${{ origin }}?`)) ?? false;
     if (!confirmed) return;
     const result = await connectPairingEnvironment({ pairingUrl });
     if (result._tag === "Failure") {
@@ -150,8 +149,8 @@ export function DesktopWebLinkCoordinator() {
     pairedUrlsRef.current.add(pairingUrl);
     toastManager.add({
       type: "success",
-      title: gt("Backend added"),
-      description: gt("The environment is saved and will reconnect on app startup."),
+      title: gt`Backend added`,
+      description: gt`The environment is saved and will reconnect on app startup.`,
     });
   };
 
@@ -161,7 +160,7 @@ export function DesktopWebLinkCoordinator() {
       reportFailure(url);
       return null;
     }
-    const project = await openScratchProject(environmentId, gt("Could not open the link"));
+    const project = await openScratchProject(environmentId, gt`Could not open the link`);
     if (!project) return null;
     const opened = await openThread(scopeProjectRef(project.environmentId, project.id));
     if (!opened) {

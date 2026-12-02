@@ -151,11 +151,11 @@ const makeRepo = Effect.fn("upstreamSyncTest.makeRepo")(function* () {
   };
 });
 
-const fixture = Effect.fn("upstreamSyncTest.fixture")(function* () {
+const fixture = Effect.fn("upstreamSyncTest.fixture")(function* (ancestorTests = commonTest) {
   const repo = yield* makeRepo();
   const { write, git } = repo;
   yield* write("README.md", "Common ancestor");
-  yield* write(sharedTest, commonTest);
+  yield* write(sharedTest, ancestorTests);
   yield* write(retiredTest, survivingTest);
   yield* git(["add", "."]);
   yield* git(["commit", "--quiet", "-m", "Common ancestor"]);
@@ -401,6 +401,107 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       expect(yield* check()).toEqual(["Fork tests"]);
       yield* write(sharedTest, commonTest + forkAddition + upstreamTest);
       expect(yield* check()).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "requires upstream additions without restoring cases previously retired by the fork",
+    () =>
+      Effect.gen(function* () {
+        const { root, git, write } = yield* fixture();
+        yield* write(sharedTest, survivingTest);
+        yield* git(["add", sharedTest]);
+        yield* git(["commit", "-m", "Fork retired a case"]);
+        yield* git(["branch", "-f", "fork-main"]);
+        yield* git(["switch", "upstream"]);
+        yield* write(sharedTest, commonTest + upstreamTest);
+        yield* git(["add", sharedTest]);
+        yield* git(["commit", "-m", "Upstream adds a case"]);
+        yield* git(["switch", "main"]);
+        yield* git(["merge", "--no-commit", "upstream"], 1);
+        const check = () => gate(root, "fork-main", "upstream");
+        yield* write(sharedTest, survivingTest);
+        expect(yield* check()).toEqual(["Fork tests"]);
+        yield* write(sharedTest, survivingTest + upstreamTest);
+        expect(yield* check()).toEqual([]);
+      }),
+  );
+
+  it.effect("preserves the fork addition when both sides retire the same ancestor case", () =>
+    Effect.gen(function* () {
+      const cases = (...names: readonly string[]) =>
+        names.map((name) => `it("${name}", () => {});\n`).join("");
+      const { root, git, write } = yield* fixture(cases("A", "B", "C"));
+      yield* write(sharedTest, cases("A", "F"));
+      yield* git(["add", sharedTest]);
+      yield* git(["commit", "-m", "Fork retires B and C and adds F"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      yield* git(["switch", "upstream"]);
+      yield* write(sharedTest, cases("A", "C"));
+      yield* git(["add", sharedTest]);
+      yield* git(["commit", "-m", "Upstream retires B"]);
+      yield* git(["switch", "main"]);
+      yield* git(["merge", "--no-commit", "upstream"], 1);
+      const check = () => gate(root, "fork-main", "upstream");
+      yield* write(sharedTest, cases("A"));
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(sharedTest, cases("A", "C"));
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(sharedTest, cases("A", "F"));
+      expect(yield* check()).toEqual([]);
+    }),
+  );
+
+  it.effect.each([
+    {
+      label: "parameterized additions",
+      fork: 'it.each([1])("fork-each", () => {});\n',
+      upstream: 'it.each([2])("up-each", () => {});\n',
+    },
+    {
+      label: "tagged parameterized additions with modifiers",
+      fork: 'it.concurrent.each`value\\n${1}`("fork-tag", () => {});\n',
+      upstream: 'test.only.each`value\\n${2}`("up-tag", () => {});\n',
+    },
+    {
+      label: "identical titles under distinct nested describe blocks",
+      fork: 'describe("outer", () => describe("two", () => it("same", () => {})));\n',
+      upstream: 'describe("outer", () => describe("one", () => it("same", () => {})));\n',
+    },
+    {
+      label: "an upstream parameterized retirement",
+      ancestor: 'it.each([1])("old", () => {});\n',
+      fork: forkAddition,
+      upstream: "",
+    },
+  ])("checks test identities for $label", ({ ancestor = "", fork, upstream }) =>
+    Effect.gen(function* () {
+      const { root, git, write } = yield* fixture(survivingTest + ancestor);
+      yield* write(sharedTest, survivingTest + ancestor + fork);
+      yield* git(["commit", "-am", "Add fork coverage"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      yield* git(["switch", "upstream"]);
+      yield* write(sharedTest, survivingTest + upstream);
+      yield* git(["commit", "-am", "Change upstream coverage"]);
+      yield* git(["switch", "main"]);
+      yield* git(["merge", "--no-commit", "upstream"], 1);
+      const check = () => gate(root, "fork-main", "upstream");
+      yield* write(sharedTest, survivingTest + upstream);
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(sharedTest, survivingTest + upstream + fork);
+      expect(yield* check()).toEqual([]);
+    }),
+  );
+
+  it.effect("checks the rest of a line after allowing a compatibility name", () =>
+    Effect.gen(function* () {
+      const { root, write } = yield* fixture();
+      const file = "apps/web/src/components/settings/ThemeImportDialog.tsx";
+      const check = () => gate(root, "fork-main", "upstream");
+      yield* write(file, 'const copy = { upstreamName: "T3 Code", label: "Open in S2Code" };\n');
+      expect(yield* check()).toEqual([]);
+      yield* write(file, 'const copy = { upstreamName: "T3 Code", label: "Open in T3 Code" };\n');
+      expect(yield* check()).toEqual(["Branding"]);
     }),
   );
 

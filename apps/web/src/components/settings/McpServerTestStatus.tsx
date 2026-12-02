@@ -21,7 +21,7 @@ export function McpServerTestStatus({ test }: { readonly test: McpServerTestStat
           described === null ? "bg-warning" : described.ok ? "bg-success" : "bg-destructive"
         }
       />
-      <span className="min-w-0 wrap-anywhere">{described?.label ?? gt("Testing…")}</span>
+      <span className="min-w-0 wrap-anywhere">{described?.label ?? gt`Testing…`}</span>
     </span>
   );
 }

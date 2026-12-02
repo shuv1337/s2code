@@ -14,7 +14,7 @@ export function SettingsVoiceCallsRouteScreen() {
   const environmentMenu = useSettingsEnvironmentMenu();
   const insets = useSafeAreaInsets();
   return (
-    <SettingsScreen title={gt("Voice calls")} menus={[environmentMenu]}>
+    <SettingsScreen title={gt`Voice calls`} menus={[environmentMenu]}>
       <ScreenScrollView
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-6 px-5 pt-4"
@@ -27,7 +27,7 @@ export function SettingsVoiceCallsRouteScreen() {
             </SettingsSection>
           ))
         ) : (
-          <Text>{gt("Select a connected environment.")}</Text>
+          <Text>{gt`Select a connected environment.`}</Text>
         )}
       </ScreenScrollView>
     </SettingsScreen>

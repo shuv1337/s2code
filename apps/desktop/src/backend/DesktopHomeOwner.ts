@@ -101,45 +101,27 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>, cli = "s2code"
   Option.match(owner, {
     onNone: () =>
       m(
-        msg(
-          "Another S2Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `{cli} update`. If the older launcher cannot update, run `{cli} service uninstall` and optionally reinstall with `{cli} service install` from a current CLI. Use `npx shuv2code@latest` if `{cli}` is missing or outdated, and pass `--base-dir` with the service's S2Code home to each command. Then reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server.",
-        ),
-        { cli },
+        msg`Another S2Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try \`${{ cli }} update\`. If the older launcher cannot update, run \`${{ cli }} service uninstall\` and optionally reinstall with \`${{ cli }} service install\` from a current CLI. Use \`npx shuv2code@latest\` if \`${{ cli }}\` is missing or outdated, and pass \`--base-dir\` with the service's S2Code home to each command. Then reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
       ),
     onSome: (owner) => {
-      const variables = {
-        cli,
-        pid: String(owner.pid),
-        port: String(owner.port),
-        version: owner.serverVersion ?? "",
-      };
+      const pid = String(owner.pid);
+      const port = String(owner.port);
+      const version = owner.serverVersion;
       if (owner.serviceManaged) {
-        return owner.serverVersion
+        return version
           ? m(
-              msg(
-                "The S2Code background service is using this S2Code home (PID {pid}, port {port}, version {version}). Stop it with `{cli} service uninstall`, passing `--base-dir` with this S2Code home, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server.",
-              ),
-              variables,
+              msg`The S2Code background service is using this S2Code home (PID ${{ pid }}, port ${{ port }}, version ${{ version }}). Stop it with \`${{ cli }} service uninstall\`, passing \`--base-dir\` with this S2Code home, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
             )
           : m(
-              msg(
-                "The S2Code background service is using this S2Code home (PID {pid}, port {port}). Stop it with `{cli} service uninstall`, passing `--base-dir` with this S2Code home, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server.",
-              ),
-              variables,
+              msg`The S2Code background service is using this S2Code home (PID ${{ pid }}, port ${{ port }}). Stop it with \`${{ cli }} service uninstall\`, passing \`--base-dir\` with this S2Code home, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
             );
       }
-      return owner.serverVersion
+      return version
         ? m(
-            msg(
-              "Another S2Code server (for example `{cli} serve`, or one started over SSH) is using this S2Code home (PID {pid}, port {port}, version {version}). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server.",
-            ),
-            variables,
+            msg`Another S2Code server (for example \`${{ cli }} serve\`, or one started over SSH) is using this S2Code home (PID ${{ pid }}, port ${{ port }}, version ${{ version }}). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
           )
         : m(
-            msg(
-              "Another S2Code server (for example `{cli} serve`, or one started over SSH) is using this S2Code home (PID {pid}, port {port}). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server.",
-            ),
-            variables,
+            msg`Another S2Code server (for example \`${{ cli }} serve\`, or one started over SSH) is using this S2Code home (PID ${{ pid }}, port ${{ port }}). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
           );
     },
   });
