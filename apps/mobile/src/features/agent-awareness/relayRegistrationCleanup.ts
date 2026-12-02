@@ -255,12 +255,23 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
                 deviceId: owner.deviceId,
                 relayUrl: owner.relayUrl,
                 canDispatch: () => canClean(owner),
-                onDispatch: (at) => {
+                // A failed save must not hold back the DELETE; the mark stays in memory for the next commit.
+                onDispatch: Effect.fn("RelayRegistrationCleanup.markDelete")(function* (
+                  at: number,
+                ) {
                   safeToClear =
                     !registering.has(key) &&
                     hasPassedGrace(findUncertain(state, owner)?.registerAt, at);
-                  return commit((current) => markUncertain(current, owner, "deleteAt", at));
-                },
+                  yield* commit((current) => markUncertain(current, owner, "deleteAt", at));
+                  if (canClean(owner)) return true;
+                  // The tuple's account returned during the commit, so no DELETE is sent.
+                  yield* commit((current) =>
+                    findUncertain(current, owner)?.deleteAt === at
+                      ? markUncertain(current, owner, "deleteAt", previousDelete)
+                      : current,
+                  );
+                  return false;
+                }),
               })
               .pipe(Effect.timeout("10 seconds"));
           }),

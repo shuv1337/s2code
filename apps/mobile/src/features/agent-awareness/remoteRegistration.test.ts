@@ -1240,6 +1240,52 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     );
   });
 
+  it.effect("drops the DELETE mark when the account returns before the DELETE is sent", () => {
+    Constants.expoConfig!.extra = { relay: { url: relayUrl }, widgetPushEnabled: false };
+    const methods: string[] = [];
+    const fetchRelay: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/v1/client/dpop-token")) return exchangeResponse("device-a");
+      methods.push(request.method);
+      return Response.json({ ok: true });
+    };
+    const saving = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let held = false;
+    relayRegistrationStore.save.mockImplementation(async (_key, json) => {
+      if (!held && json.includes('"deleteAt"')) {
+        held = true;
+        saving.resolve();
+        await release.promise;
+      }
+      relayRegistrationStore.current = json;
+    });
+    const jwt = async () => outgoingJwt("account-a");
+    const account = { accountId: "user-a", readClerkToken: jwt, relayUrl };
+    return Effect.gen(function* () {
+      yield* observeRelayRegistrationAccount(account);
+      setAgentAwarenessRelayTokenProvider(jwt);
+      yield* refreshAgentAwarenessRegistration();
+      setAgentAwarenessRelayTokenProvider(null);
+      const logout = yield* Effect.forkChild(observeRelayRegistrationAccount(null));
+      yield* Effect.promise(() => saving.promise);
+
+      const returning = observeRelayRegistrationAccount(account);
+      release.resolve();
+      yield* Fiber.join(logout);
+      yield* returning;
+      expect(methods).toEqual(["POST"]);
+      expect(JSON.parse(relayRegistrationStore.current!).uncertainWrites ?? []).toEqual([]);
+
+      setAgentAwarenessRelayTokenProvider(jwt);
+      yield* refreshAgentAwarenessRegistration();
+      expect(methods).toEqual(["POST", "POST"]);
+    }).pipe(
+      Effect.provide(layerRelayTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetchRelay),
+    );
+  });
+
   it.effect("keeps cleanup visible and sends DELETE when a local write fails", () => {
     relayRegistrationStore.current = JSON.stringify({ owner: deviceOwner, pendingCleanup: [] });
     const deletions: string[] = [];

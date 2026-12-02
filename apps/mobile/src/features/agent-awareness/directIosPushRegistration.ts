@@ -156,13 +156,12 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
           ? "revoke-needed"
           : "pending-unregister";
     };
-    let abandoned = false;
     const work = async () => {
       try {
-        if (prior == null) {
+        if (prior === null) {
           const loaded = await deps.load(id);
-          // The caller already kept the environment when this read timed out.
-          if (abandoned) return "read-failed";
+          // A read that outlived the timeout was abandoned; the caller already kept the environment.
+          if (!canDispatch()) return "read-failed";
           prior = loaded;
         }
         if (prior?.state === "revoke-needed") return "revoke-needed";
@@ -191,7 +190,7 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
       Effect.timeoutOption(options.timeoutMs ?? 10_000),
     );
     if (result.valueOrUndefined !== undefined) return result.valueOrUndefined;
-    if (prior === null) abandoned = true;
+    if (prior === null && canDispatch()) nextGeneration(id);
     return options.discardCredentials || prior === null ? showRecovery() : "pending-unregister";
   });
 

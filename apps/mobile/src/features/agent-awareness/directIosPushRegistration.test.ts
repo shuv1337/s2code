@@ -446,5 +446,8 @@ it.effect("abandons a removal whose preference read resolves after the timeout",
     expect(fixture.reports.has(home)).toBe(false);
     expect(fixture.requests).toEqual([]);
     expect(fixture.preference.get(home)).toEqual(known);
+
+    expect(yield* fixture.controller.disable(home, { discardCredentials: true })).toBe("off");
+    expect(fixture.requests).toEqual(["DELETE home/phone"]);
   }),
 );
