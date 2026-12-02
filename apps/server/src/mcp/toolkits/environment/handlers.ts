@@ -157,11 +157,14 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   const contradictory = [...Object.values(given), server.oauth?.clientSecret].some(
     (value) =>
       typeof value === "object" &&
-      ((value.clear === true && (value.secretRef !== undefined || value.stored !== undefined)) ||
+      ((value.secretRef !== undefined && (value.clear === true || value.stored === true)) ||
+        (value.clear === true && value.stored !== undefined) ||
         (value.prefix !== undefined && value.secretRef === undefined)),
   );
   if (contradictory) {
-    return yield* invalid("Give `{ clear: true }` on its own, and `prefix` only with `secretRef`.");
+    return yield* invalid(
+      "Give `secretRef`, `{ stored: true }` or `{ clear: true }` alone, and `prefix` only with `secretRef`.",
+    );
   }
   const entries = [
     ...Object.entries(given),
@@ -402,53 +405,39 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
       const update = Effect.gen(function* () {
         const { caller } = yield* check;
         const { settings } = yield* access;
-        if (projectId !== undefined) yield* requireProject(projectId);
+        if (projectId !== undefined) {
+          yield* requireProject(projectId);
+          // Read just before the write, which changes only this server. Two concurrent saves of one
+          // project server can still interleave; environment saves below can't.
+          const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
+          const entry =
+            server === null
+              ? null
+              : yield* projectServerEntry(
+                  server,
+                  current.projectSettingsOverrides[projectId]?.mcpServers?.[name],
+                  current.agentMcpServers[name],
+                  caller?.projectId,
+                );
+          const saved = yield* settings
+            .updateProjectMcpServer(projectId, name, entry)
+            .pipe(Effect.mapError(unavailable));
+          return mcpServersView(saved.projectSettingsOverrides[projectId]?.mcpServers ?? {});
+        }
         // Checked and resolved on the snapshot being written, so a concurrent repoint can't take a kept secret.
         const saved = yield* settings
           .modifySettings((current) =>
-            Effect.gen(function* () {
-              if (projectId === undefined) {
-                const config =
-                  server === null
-                    ? null
-                    : yield* mcpServerConfig(
-                        server,
-                        current.agentMcpServers[name],
-                        caller?.projectId,
-                      );
-                return { agentMcpServers: { [name]: config } };
-              }
-              // The patch replaces the project's entry; the merge keeps an omitted providerInstances.
-              const { providerInstances: _kept, ...overrides } =
-                current.projectSettingsOverrides[projectId] ?? {};
-              const { [name]: existing, ...others } = overrides.mcpServers ?? {};
-              const entry =
-                server === null
-                  ? null
-                  : yield* projectServerEntry(
-                      server,
-                      existing,
-                      current.agentMcpServers[name],
-                      caller?.projectId,
-                    );
-              return {
-                projectSettingsOverrides: {
-                  [projectId]: {
-                    ...overrides,
-                    mcpServers: entry === null ? others : { ...others, [name]: entry },
-                  },
-                },
-              };
-            }),
+            server === null
+              ? Effect.succeed({ agentMcpServers: { [name]: null } })
+              : mcpServerConfig(server, current.agentMcpServers[name], caller?.projectId).pipe(
+                  Effect.map((config) => ({ agentMcpServers: { [name]: config } })),
+                ),
           )
           .pipe(
             Effect.mapError((error) =>
               error._tag === "OrchestratorMcpFailure" ? error : unavailable(),
             ),
           );
-        if (projectId !== undefined) {
-          return mcpServersView(saved.projectSettingsOverrides[projectId]?.mcpServers ?? {});
-        }
         return mcpServersView(saved.agentMcpServers);
       });
       return yield* scope.thread === undefined

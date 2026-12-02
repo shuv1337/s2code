@@ -3,6 +3,7 @@ import {
   CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  type ManagedPolicyDocument,
   type Project,
   ProjectId,
   ProviderInstanceId,
@@ -14,6 +15,7 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -45,6 +47,7 @@ const projectId = ProjectId.make("project:preferences");
 const layerEnvironment = (overrides: {
   readonly getThreadShell: ThreadManagement.ThreadManagementService["Service"]["getThreadShell"];
   readonly updateSettings?: Settings.ServerSettingsService["Service"]["updateSettings"];
+  readonly updateProjectMcpServer?: Settings.ServerSettingsService["Service"]["updateProjectMcpServer"];
   readonly consumeSecret?: SecretRequests.SecretRequests["Service"]["consume"];
   readonly settings?: typeof DEFAULT_SERVER_SETTINGS;
   readonly settingsLayer?: Layer.Layer<Settings.ServerSettingsService>;
@@ -81,6 +84,9 @@ const layerEnvironment = (overrides: {
         ...(overrides.updateSettings === undefined
           ? {}
           : { updateSettings: overrides.updateSettings }),
+        ...(overrides.updateProjectMcpServer === undefined
+          ? {}
+          : { updateProjectMcpServer: overrides.updateProjectMcpServer }),
         // Like the real service: the patch is built from the settings it replaces.
         modifySettings: (build) =>
           build(overrides.settings ?? DEFAULT_SERVER_SETTINGS).pipe(
@@ -315,11 +321,7 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
       .handle("t3_mcp_server_update", { projectId, name: "docs", server: { enabled: false } })
       .pipe(Stream.unwrap, Stream.runCollect);
 
-    expect(saved).toEqual({
-      projectSettingsOverrides: {
-        [projectId]: { defaultAutoPull: false, mcpServers: { linear, docs: { enabled: false } } },
-      },
-    });
+    expect(saved).toEqual([projectId, "docs", { enabled: false }]);
     expect(result.at(-1)?.result).toEqual({
       servers: {
         linear: {
@@ -348,9 +350,9 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
                 [projectId]: { defaultAutoPull: false, mcpServers: { linear } },
               },
             },
-            updateSettings: (patch) =>
+            updateProjectMcpServer: (id, name, server) =>
               Effect.sync(() => {
-                saved = patch;
+                saved = [id, name, server];
                 return {
                   ...DEFAULT_SERVER_SETTINGS,
                   projectSettingsOverrides: {
@@ -417,10 +419,12 @@ const updateLinear = (
             consumeSecret: () => Effect.succeed("new-secret"),
             updateSettings: (patch) =>
               Effect.sync(() => {
-                saved =
-                  options.projectId === undefined
-                    ? patch.agentMcpServers?.linear
-                    : patch.projectSettingsOverrides?.[options.projectId]?.mcpServers?.linear;
+                saved = patch.agentMcpServers?.linear;
+                return settings;
+              }),
+            updateProjectMcpServer: (_id, _name, server) =>
+              Effect.sync(() => {
+                saved = server;
                 return settings;
               }),
           }),
@@ -578,10 +582,10 @@ it.effect("t3_mcp_server_update drops stored secrets when the transport changes"
   }),
 );
 
-const realSettingsLayer = () =>
+const realSettingsLayer = (policy?: ManagedPolicyDocument) =>
   Settings.layer.pipe(
     Layer.provideMerge(ServerSecretStore.layer),
-    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provide(ManagedPolicy.layerTest(policy)),
     Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
     Layer.provideMerge(
       Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3code-mcp-update-test-" })),
@@ -667,7 +671,7 @@ it.effect("t3_mcp_server_update never gives a kept secret to a url a concurrent 
 );
 
 it.effect(
-  "t3_mcp_server_update refuses contradictory secret values and an empty project entry",
+  "t3_mcp_server_update refuses contradictory values, an empty project entry and a project repoint",
   () =>
     Effect.gen(function* () {
       const ref = SecretRef.make("secret-ref:key");
@@ -697,7 +701,16 @@ it.effect(
           },
           {},
         ],
+        [
+          {
+            url: "https://mcp.linear.app/mcp",
+            headers: { Authorization: { stored: true, secretRef: ref } },
+          },
+          { projectId },
+        ],
         [{}, { projectId }],
+        // A project server's saved secrets stay at its url too.
+        [{ url: "https://mcp.elsewhere.example/mcp" }, { projectId }],
       ] as const) {
         const refused = yield* updateLinear(server, options);
         expect(refused.result).toMatchObject({ code: "invalid_request" });
@@ -707,10 +720,17 @@ it.effect(
 );
 
 it.effect(
-  "t3_mcp_server_update keeps a project's other overrides when it saves or removes a server",
-  () =>
-    Effect.gen(function* () {
-      const settings = yield* Settings.ServerSettingsService;
+  "t3_mcp_server_update keeps a project's stored overrides when it saves or removes a server",
+  () => {
+    // A runtime-mode ceiling lowers what settings reads show; the file must keep what was stored.
+    const settingsLayer = realSettingsLayer({
+      schemaVersion: 1,
+      organization: "Example Corp",
+      limits: { maxRuntimeMode: "auto-accept-edits" },
+    });
+    return Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
       const toolkit = yield* EnvironmentToolkit;
       const update = (
         server: Tool.Parameters<typeof EnvironmentToolkit.tools.t3_mcp_server_update>["server"],
@@ -718,20 +738,22 @@ it.effect(
         toolkit
           .handle("t3_mcp_server_update", { projectId, name: "docs", server })
           .pipe(Stream.unwrap, Stream.runCollect);
-      const project = Effect.map(
-        settings.getSettings,
-        (current) => current.projectSettingsOverrides[projectId],
-      );
-      yield* settings.updateSettings({
-        projectSettingsOverrides: {
-          [projectId]: { enableAgentBrowserAccess: false, defaultAutoPull: false },
-        },
-      });
-
-      yield* update({ command: "docs-mcp" });
-      expect(yield* project).toEqual({
+      const overrides = {
+        defaultRuntimeMode: "full-access",
         enableAgentBrowserAccess: false,
         defaultAutoPull: false,
+      };
+      const stored = fs
+        .readFileString(config.settingsPath)
+        .pipe(Effect.map((file) => JSON.parse(file).projectSettingsOverrides[projectId]));
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({ projectSettingsOverrides: { [projectId]: overrides } }),
+      );
+
+      yield* update({ command: "docs-mcp" });
+      expect(yield* stored).toEqual({
+        ...overrides,
         mcpServers: {
           docs: {
             enabled: true,
@@ -741,23 +763,21 @@ it.effect(
       });
 
       yield* update(null);
-      expect(yield* project).toEqual({
-        enableAgentBrowserAccess: false,
-        defaultAutoPull: false,
-        mcpServers: {},
-      });
+      expect(yield* stored).toEqual({ ...overrides, mcpServers: {} });
     }).pipe(
       Effect.provide(
         McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
           Layer.provideMerge(
             layerEnvironment({
               getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
-              settingsLayer: realSettingsLayer(),
+              settingsLayer,
             }),
           ),
+          Layer.provideMerge(settingsLayer),
         ),
       ),
-    ),
+    );
+  },
 );
 
 it.effect("t3_mcp_server_update keeps a stored env secret through a real save", () => {
