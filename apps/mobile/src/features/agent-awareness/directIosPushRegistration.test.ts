@@ -36,7 +36,7 @@ function setup(
     readonly applyDelete?: (id: EnvironmentId) => Promise<void>;
     readonly write?: (next: IosPushPreference | undefined) => Promise<void>;
     readonly keychainId?: () => string;
-    readonly read?: () => Promise<never>;
+    readonly read?: () => Promise<IosPushPreference | undefined>;
     readonly deleteStatus?: number;
     readonly putReply?: () => { readonly status: number; readonly owner: IosPushOwner };
   } = {},
@@ -52,8 +52,13 @@ function setup(
   const putStarted = Promise.withResolvers<void>();
   const firstDelete = new Map([home, work].map((id) => [id, Promise.withResolvers<void>()]));
   const cleared = Promise.withResolvers<void>();
+  const loads: Promise<IosPushPreference | undefined>[] = [];
   const controller = createDirectIosPushRegistration({
-    load: async (id) => (options.read ? options.read() : preference.get(id)),
+    load: (id) => {
+      const load = options.read ? options.read() : Promise.resolve(preference.get(id));
+      loads.push(load);
+      return load;
+    },
     save: async (id, change) => {
       const next = change(preference.get(id));
       await options.write?.(next);
@@ -120,6 +125,7 @@ function setup(
     putStarted: putStarted.promise,
     firstDelete,
     cleared: cleared.promise,
+    loads,
     enable: (id: EnvironmentId) => controller.update(id, () => defaultIosPushPreference),
   };
 }
@@ -421,3 +427,24 @@ it("forgets only preferences no host can still hold once the host is removed", a
   await Promise.all([home, work, revoke].map((id) => fixture.controller.forgetRemoved(id)));
   expect([...fixture.preference.keys()]).toEqual([work, revoke]);
 });
+
+it.effect("abandons a removal whose preference read resolves after the timeout", () =>
+  Effect.gen(function* () {
+    const read = Promise.withResolvers<IosPushPreference | undefined>();
+    const fixture = setup({ read: () => read.promise });
+    const known = { ...defaultIosPushPreference, installationId: "phone", owners: [owner] };
+    fixture.preference.set(home, known);
+    const removal = yield* fixture.controller
+      .disable(home, { discardCredentials: true })
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("10 seconds");
+    expect(yield* Fiber.join(removal)).toBe("read-failed");
+
+    read.resolve(known);
+    // Removal awaited this read first, so its continuation has run once ours resumes.
+    yield* Effect.promise(() => fixture.loads[0]!);
+    expect(fixture.reports.has(home)).toBe(false);
+    expect(fixture.requests).toEqual([]);
+    expect(fixture.preference.get(home)).toEqual(known);
+  }),
+);

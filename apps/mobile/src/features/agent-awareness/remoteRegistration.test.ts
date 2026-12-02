@@ -1240,7 +1240,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     );
   });
 
-  it.effect("keeps cleanup visible and holds the DELETE until its local write is saved", () => {
+  it.effect("keeps cleanup visible and sends DELETE when a local write fails", () => {
     relayRegistrationStore.current = JSON.stringify({ owner: deviceOwner, pendingCleanup: [] });
     const deletions: string[] = [];
     const fetchRelay: typeof fetch = async (input, init) => {
@@ -1259,13 +1259,16 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       relayRegistrationStore.save.mockImplementation(async (_key, json) => {
         relayRegistrationStore.current = json;
       });
-      // An unsaved deleteAt would let a restart re-register this tuple without waiting out the DELETE.
-      expect(deletions).toEqual([]);
+      // Outgoing credentials may expire, so an unwritable store must not hold back the DELETE.
+      expect(deletions).toEqual(["DELETE"]);
       expect(hasPendingRelayRegistrationCleanup()).toBe(true);
       expect(JSON.parse(relayRegistrationStore.current!).owner).toEqual(deviceOwner);
       yield* retryRelayRegistrationCleanup;
-      expect(deletions).toEqual(["DELETE"]);
-      expect(JSON.parse(relayRegistrationStore.current!).pendingCleanup[0].attempted).toBe(true);
+      const saved = JSON.parse(relayRegistrationStore.current!);
+      expect(saved.pendingCleanup[0].attempted).toBe(true);
+      expect(saved.uncertainWrites).toMatchObject([
+        { owner: deviceOwner, deleteAt: expect.any(Number) },
+      ]);
     }).pipe(
       Effect.provide(layerRelayTest),
       Effect.provideService(FetchHttpClient.Fetch, fetchRelay),
@@ -1321,6 +1324,38 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       );
     },
   );
+
+  it.effect("dismisses only the notice entries it shows while an account holds its own", () => {
+    const otherOwner = { ...deviceOwner, accountId: "user-b" };
+    relayRegistrationStore.current = JSON.stringify({
+      owner: null,
+      pendingCleanup: [
+        { owner: deviceOwner, attempted: true },
+        { owner: otherOwner, attempted: true },
+      ],
+    });
+    const unexpectedFetch = vi.fn<typeof fetch>();
+    return Effect.gen(function* () {
+      yield* observeRelayRegistrationAccount({
+        accountId: "user-a",
+        readClerkToken: async () => null,
+      });
+      expect(hasPendingRelayRegistrationCleanup()).toBe(true);
+      yield* dismissRelayRegistrationCleanupNotice;
+      expect(hasPendingRelayRegistrationCleanup()).toBe(false);
+      expect(JSON.parse(relayRegistrationStore.current!).pendingCleanup).toEqual([
+        { owner: deviceOwner, attempted: true },
+        { owner: otherOwner, attempted: true, dismissed: true },
+      ]);
+
+      yield* observeRelayRegistrationAccount(null);
+      expect(hasPendingRelayRegistrationCleanup()).toBe(true);
+      expect(unexpectedFetch).not.toHaveBeenCalled();
+    }).pipe(
+      Effect.provide(layerRelayTest),
+      Effect.provideService(FetchHttpClient.Fetch, unexpectedFetch),
+    );
+  });
 
   it.effect("coalesces overlapping cleanup triggers and sends at most two DELETEs at once", () => {
     const owners = ["1", "2", "3"].map((id) => ({ ...deviceOwner, deviceId: id }));

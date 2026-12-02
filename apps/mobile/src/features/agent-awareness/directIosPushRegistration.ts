@@ -156,9 +156,15 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
           ? "revoke-needed"
           : "pending-unregister";
     };
+    let abandoned = false;
     const work = async () => {
       try {
-        prior ??= await deps.load(id);
+        if (prior == null) {
+          const loaded = await deps.load(id);
+          // The caller already kept the environment when this read timed out.
+          if (abandoned) return "read-failed";
+          prior = loaded;
+        }
         if (prior?.state === "revoke-needed") return "revoke-needed";
         // Mark removal only once it can start, so a failed read leaves nothing pending behind.
         report(id, generation, "pending-unregister");
@@ -184,10 +190,9 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     const result = yield* Effect.promise(work).pipe(
       Effect.timeoutOption(options.timeoutMs ?? 10_000),
     );
-    return (
-      result.valueOrUndefined ??
-      (options.discardCredentials || prior === null ? showRecovery() : "pending-unregister")
-    );
+    if (result.valueOrUndefined !== undefined) return result.valueOrUndefined;
+    if (prior === null) abandoned = true;
+    return options.discardCredentials || prior === null ? showRecovery() : "pending-unregister";
   });
 
   const reconcile = async (

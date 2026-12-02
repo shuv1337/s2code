@@ -259,9 +259,7 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
                   safeToClear =
                     !registering.has(key) &&
                     hasPassedGrace(findUncertain(state, owner)?.registerAt, at);
-                  return commit((current) => markUncertain(current, owner, "deleteAt", at)).pipe(
-                    Effect.map(() => !dirty),
-                  );
+                  return commit((current) => markUncertain(current, owner, "deleteAt", at));
                 },
               })
               .pipe(Effect.timeout("10 seconds"));
@@ -338,7 +336,7 @@ const requestCleanup = Effect.fn("RelayRegistrationCleanup.queue")(function* (
 export const dismissRelayRegistrationCleanupNotice = commit((current) => ({
   ...current,
   pendingCleanup: current.pendingCleanup.map((entry) =>
-    entry.attempted ? { ...entry, dismissed: true } : entry,
+    entry.attempted && !heldByCurrentAccount(entry.owner) ? { ...entry, dismissed: true } : entry,
   ),
 }));
 
