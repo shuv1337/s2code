@@ -151,11 +151,11 @@ const makeRepo = Effect.fn("upstreamSyncTest.makeRepo")(function* () {
   };
 });
 
-const fixture = Effect.fn("upstreamSyncTest.fixture")(function* () {
+const fixture = Effect.fn("upstreamSyncTest.fixture")(function* (ancestorTests = commonTest) {
   const repo = yield* makeRepo();
   const { write, git } = repo;
   yield* write("README.md", "Common ancestor");
-  yield* write(sharedTest, commonTest);
+  yield* write(sharedTest, ancestorTests);
   yield* write(retiredTest, survivingTest);
   yield* git(["add", "."]);
   yield* git(["commit", "--quiet", "-m", "Common ancestor"]);
@@ -425,6 +425,41 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
         yield* write(sharedTest, survivingTest + upstreamTest);
         expect(yield* check()).toEqual([]);
       }),
+  );
+
+  it.effect("preserves the fork addition when both sides retire the same ancestor case", () =>
+    Effect.gen(function* () {
+      const cases = (...names: readonly string[]) =>
+        names.map((name) => `it("${name}", () => {});\n`).join("");
+      const { root, git, write } = yield* fixture(cases("A", "B", "C"));
+      yield* write(sharedTest, cases("A", "F"));
+      yield* git(["add", sharedTest]);
+      yield* git(["commit", "-m", "Fork retires B and C and adds F"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      yield* git(["switch", "upstream"]);
+      yield* write(sharedTest, cases("A", "C"));
+      yield* git(["add", sharedTest]);
+      yield* git(["commit", "-m", "Upstream retires B"]);
+      yield* git(["switch", "main"]);
+      yield* git(["merge", "--no-commit", "upstream"], 1);
+      const check = () => gate(root, "fork-main", "upstream");
+      yield* write(sharedTest, cases("A"));
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(sharedTest, cases("A", "F"));
+      expect(yield* check()).toEqual([]);
+    }),
+  );
+
+  it.effect("checks the rest of a line after allowing a compatibility name", () =>
+    Effect.gen(function* () {
+      const { root, write } = yield* fixture();
+      const file = "apps/web/src/components/settings/ThemeImportDialog.tsx";
+      const check = () => gate(root, "fork-main", "upstream");
+      yield* write(file, 'const copy = { upstreamName: "T3 Code", label: "Open in S2Code" };\n');
+      expect(yield* check()).toEqual([]);
+      yield* write(file, 'const copy = { upstreamName: "T3 Code", label: "Open in T3 Code" };\n');
+      expect(yield* check()).toEqual(["Branding"]);
+    }),
   );
 
   it.effect(

@@ -290,23 +290,43 @@ const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
 const testFile =
   /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|\.(?:test|spec)\.(?:sh|py)$|Test\.(?:kt|java)$|(?:^|\/)[Tt]ests\/.+\.swift$)/u;
-const testCall = /(?<![\w$.])(?:it|test)(?:\.[a-zA-Z_$][\w$]*)*\s*\(/gu;
-function countTests(file: string, source: string) {
-  if (file.endsWith(".swift")) {
-    return (
-      source.match(
-        /@Test\b(?:\s*(?:\([^()\n]*\)\s*)?(?:@\w+\s+)*func\s+test\w*\s*\()?|\bfunc\s+test\w*\s*\(/gu,
-      )?.length ?? 0
-    );
-  }
+const testCall =
+  /(?<![\w$.])(?:it|test)(?:\.[a-zA-Z_$][\w$]*)*\s*\((?:\s*(["'`])(?<name>(?:\\.|(?!\1)[^\\\r\n])*)\1(?=\s*[),]))?/gu;
+function testEntries(file: string, source: string) {
   const pattern = file.endsWith(".sh")
-    ? /^\s*(?:assert_\w+|test_\w+)\s+/gmu
+    ? /^\s*(?<name>(?:assert_\w+|test_\w+)[^\S\n]+[^\r\n]*)/gmu
     : file.endsWith(".py")
-      ? /^\s*def test_\w+\s*\(/gmu
-      : /\.(?:kt|java)$/u.test(file)
-        ? /@Test\b/gu
-        : testCall;
-  return source.match(pattern)?.length ?? 0;
+      ? /^\s*def (?<name>test_\w+)\s*\(/gmu
+      : file.endsWith(".swift")
+        ? /@Test\b(?:\s*(?:\([^()\n]*\)\s*)?(?:@\w+\s+)*func\s+(?<name>\w+)\s*\()?|\bfunc\s+(?<legacyName>test\w*)\s*\(/gu
+        : /\.(?:kt|java)$/u.test(file)
+          ? /@Test\b/gu
+          : testCall;
+  return Array.from(source.matchAll(pattern), ({ groups }) => groups?.name ?? groups?.legacyName);
+}
+
+function incomingTestDelta(
+  file: string,
+  original: string,
+  originalEntries: ReturnType<typeof testEntries>,
+  ancestor: string | undefined,
+  upstream: string | undefined,
+) {
+  const forkGroups = Map.groupBy(originalEntries, (name) => name);
+  const ancestorGroups = Map.groupBy(testEntries(file, ancestor ?? ""), (name) => name);
+  const upstreamGroups = Map.groupBy(testEntries(file, upstream ?? ""), (name) => name);
+  let delta = 0;
+  for (const name of new Set([...ancestorGroups.keys(), ...upstreamGroups.keys()])) {
+    const forkCount = forkGroups.get(name)?.length ?? 0;
+    const ancestorCount = ancestorGroups.get(name)?.length ?? 0;
+    const upstreamCount = upstreamGroups.get(name)?.length ?? 0;
+    delta += Math.max(0, upstreamCount - Math.max(forkCount, ancestorCount));
+    // Unnamed removals cannot be attributed to the same test in a diverged fork file.
+    if (name !== undefined || original === ancestor) {
+      delta -= Math.max(0, Math.min(forkCount, ancestorCount) - upstreamCount);
+    }
+  }
+  return delta;
 }
 const branding = /\bT3 Code\b/iu;
 const telemetry = [
@@ -349,6 +369,13 @@ type Allowlist = ReadonlyArray<{ readonly path: string; readonly pattern: string
 const decodeQuotedPath = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.String));
 const isAllowed = (allowlist: Allowlist, { file, line }: AddedLine) =>
   allowlist.some((entry) => entry.path === file && new RegExp(entry.pattern, "u").test(line));
+
+function hasDisallowedBranding({ file, line }: AddedLine) {
+  for (const entry of invariants.brandingAllowlist) {
+    if (entry.path === file) line = line.replace(new RegExp(entry.pattern, "gu"), " ");
+  }
+  return branding.test(line);
+}
 
 const collectAddedLines = Effect.fn("upstreamSync.collectAddedLines")(function* (
   root: string,
@@ -458,7 +485,7 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   for (const file of candidates) {
     const upstreamSource = mergingTarget ? yield* readGitFile(root, upstream, file) : undefined;
     const original = yield* git(root, ["show", `${base}:${file}`]);
-    const originalCount = countTests(file, original);
+    const originalEntries = testEntries(file, original);
     const ancestor = incoming.has(file) ? yield* readGitFile(root, forkPoint, file) : undefined;
     const fullPath = path.join(root, file);
     if (!(yield* fs.exists(fullPath))) {
@@ -473,12 +500,12 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
       violations.push(`${file}: deleted`);
       continue;
     }
-    const after = countTests(file, yield* fs.readFileString(fullPath));
-    // A net fork deletion can be intentional (for example, tests for an unsupported update flow).
-    // Apply the incoming count delta to the fork baseline instead of requiring those cases back.
-    const expected = incoming.has(file)
-      ? originalCount + countTests(file, upstreamSource ?? "") - countTests(file, ancestor ?? "")
-      : originalCount;
+    const after = testEntries(file, yield* fs.readFileString(fullPath)).length;
+    const expected =
+      originalEntries.length +
+      (incoming.has(file)
+        ? incomingTestDelta(file, original, originalEntries, ancestor, upstreamSource)
+        : 0);
     if (after < expected)
       violations.push(`${file}: expected at least ${expected} tests, found ${after}`);
   }
@@ -551,8 +578,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
             (entry) =>
               isBrandSource(entry.file) &&
               !testFile.test(entry.file) &&
-              branding.test(entry.line) &&
-              !isAllowed(invariants.brandingAllowlist, entry),
+              hasDisallowedBranding(entry),
           )
           .map(({ file }) => `${file}: new T3 Code copy`),
       ),
