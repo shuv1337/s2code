@@ -13,6 +13,13 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 
+it("rejects Grok CLI releases before 1.0.13", () => {
+  const manifest = ModelManifest.BUNDLED_MODEL_MANIFEST;
+  const grok = ProviderDriverKind.make("grok");
+  assert.equal(ModelManifest.providerCompatibility(manifest, grok, "1.0.12")?.status, "broken");
+  assert.equal(ModelManifest.providerCompatibility(manifest, grok, "1.0.13")?.status, "supported");
+});
+
 describe("resolveProviderCatalog", () => {
   it.each([
     { releasedAt: "2026-01-01", now: "2026-01-01T00:00:00Z", badge: "new" },

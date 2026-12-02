@@ -20,6 +20,8 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, threadNotFound } from "./threadAccess.ts";
 
+import { firstLineTitle } from "./firstLineTitle.ts";
+
 export class ThreadMetadataMcpService extends Context.Service<
   ThreadMetadataMcpService,
   {
@@ -77,7 +79,7 @@ function metadataCommand(input: {
         type: "thread.metadata.update",
         commandId: input.commandId,
         threadId: input.threadId,
-        title: input.update.title!,
+        title: firstLineTitle(input.update.title) ?? input.update.title!,
       };
     case "regenerate_title":
       return {

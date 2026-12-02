@@ -19,6 +19,16 @@ const draft = (overrides: Partial<CustomModelDraft>): CustomModelDraft => ({
 });
 
 describe("customModelEditor.logic", () => {
+  it("writes the Grok ACP reasoningEffort option from its preset", () => {
+    const grok = ProviderDriverKind.make("grok");
+    const definition = definitionFromDraft(
+      draft({ descriptors: (DESCRIPTOR_PRESETS_BY_KIND[grok] ?? []).map(descriptorFromPreset) }),
+    );
+    expect(definition.capabilities?.optionDescriptors?.map(({ id, type }) => [id, type])).toEqual([
+      ["reasoningEffort", "select"],
+    ]);
+  });
+
   it("round-trips a definition through the draft, marking the current value as default", () => {
     const definition = definitionFromDraft(
       draft({

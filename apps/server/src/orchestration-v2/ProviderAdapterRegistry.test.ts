@@ -89,6 +89,14 @@ it.effect("routes two configured instances of the same driver independently", ()
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("reports a missing Grok adapter without claiming the provider was retired", () =>
+  Effect.gen(function* () {
+    const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+    const error = yield* Effect.flip(registry.get(ProviderInstanceId.make("grok")));
+    assert.equal(error.message, "No orchestration provider adapter is registered for grok.");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 const openOn = Effect.fn("openOn")(function* (instance: ProviderInstance) {
   const registry = yield* Effect.service(ProviderAdapterRegistry.ProviderAdapterRegistryV2).pipe(
     Effect.provide(

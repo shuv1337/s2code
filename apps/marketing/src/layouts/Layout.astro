@@ -3,6 +3,8 @@ import { getImage, Image } from "astro:assets";
 import appIcon from "../../../../assets/prod/black-universal-1024.png";
 import brandMark from "../../../../assets/brand/s2code-devil-terminal.svg";
 import "@fontsource-variable/inter";
+import { messagesFor } from "../i18n";
+import { DEFAULT_LOCALE } from "../i18n/locales";
 import {
   ANDROID_PLAY_STORE_URL,
   GITHUB_REPOSITORY_URL,
@@ -35,7 +37,7 @@ const socialImageAlt =
 const canonicalUrl = Astro.site ? new URL(Astro.url.pathname, Astro.site) : undefined;
 ---
 
-<html lang="en">
+<html lang={DEFAULT_LOCALE}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -65,7 +67,7 @@ const canonicalUrl = Astro.site ? new URL(Astro.url.pathname, Astro.site) : unde
     <div class:list={["page", pageClass]}>
       <nav class="nav">
         <div class="nav-inner">
-          <a href="/" class="nav-brand" aria-label="S2Code home">
+          <a href="/" class="nav-brand" aria-label={messagesFor(DEFAULT_LOCALE).layout.homeLabel}>
             <img src={brandMark.src} class="nav-brand-mark" width="28" height="28" alt="" />
             <span class="nav-brand-name">S2Code</span>
           </a>

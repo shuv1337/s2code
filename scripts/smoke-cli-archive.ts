@@ -266,8 +266,9 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
   });
   if (
     launcher.exitCode !== 1 ||
-    !launcher.stderr.includes("[service-launcher]") ||
-    !launcher.stderr.includes("service-state.json")
+    !launcher.stderr.includes(
+      "[service-launcher] Service state is missing and no installed runtime was found.",
+    )
   ) {
     return yield* new CliArchiveSmokeError({
       step: "running __service-launcher",
