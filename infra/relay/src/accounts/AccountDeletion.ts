@@ -72,6 +72,8 @@ const PENDING_BATCH_SIZE = 25;
 // A notice that keeps failing (for example, a dead address) stops being retried after this.
 const NOTICE_GIVE_UP = Duration.days(1);
 
+export const ENABLE_DELETION_NOTICES = false;
+
 const identityKey = (identity: {
   readonly environmentId: string;
   readonly environmentPublicKey: string;
@@ -97,13 +99,12 @@ export class AccountDeletion extends Context.Service<
   }
 >()("t3code-relay/accounts/AccountDeletion") {}
 
-const make = Effect.gen(function* () {
+const make = Effect.fnUntraced(function* (emails?: AccountEmails.AccountEmails["Service"]) {
   const db = yield* RelayDb.RelayDb;
   const transactions = yield* RelayDb.RelayTransactions;
   const config = yield* RelayConfiguration.RelayConfiguration;
   const t3Chat = yield* T3ChatAccounts.T3ChatAccounts;
   const inbox = yield* HookInbox.HookInbox;
-  const emails = yield* AccountEmails.AccountEmails;
   // unlinkEnvironmentRecord reads these from context; capture them once for the service.
   const unlinkContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof unlinkEnvironmentRecord>>>();
@@ -262,7 +263,11 @@ const make = Effect.gen(function* () {
     const now = DateTime.formatIso(yield* DateTime.now);
     yield* db
       .insert(relayAccountDeletions)
-      .values({ userId: input.userId, requestedAt: now, notifyEmail: input.notifyEmail ?? null })
+      .values({
+        userId: input.userId,
+        requestedAt: now,
+        notifyEmail: emails === undefined ? null : (input.notifyEmail ?? null),
+      })
       .onConflictDoNothing()
       .pipe(
         Effect.mapError(
@@ -312,6 +317,19 @@ const make = Effect.gen(function* () {
       }
     }
 
+    const noticesSent = emails === undefined ? 0 : yield* processNotices(emails);
+    yield* Effect.annotateCurrentSpan({
+      "relay.account_deletion.pending": pending.length,
+      "relay.account_deletion.completed": completed,
+      "relay.account_deletion.failed": failed,
+      "relay.account_deletion.notices_sent": noticesSent,
+    });
+    return { completed, failed };
+  }).pipe(Effect.withSpan("relay.account_deletion.process_pending"));
+
+  const processNotices = Effect.fnUntraced(function* (
+    emails: AccountEmails.AccountEmails["Service"],
+  ) {
     const giveUpBefore = DateTime.formatIso(
       DateTime.subtractDuration(yield* DateTime.now, NOTICE_GIVE_UP),
     );
@@ -375,19 +393,17 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError((cause) => new AccountDeletionQueueFailed({ cause })));
     }
 
-    yield* Effect.annotateCurrentSpan({
-      "relay.account_deletion.pending": pending.length,
-      "relay.account_deletion.completed": completed,
-      "relay.account_deletion.failed": failed,
-      "relay.account_deletion.notices_sent": noticesSent,
-    });
-    return { completed, failed };
-  }).pipe(Effect.withSpan("relay.account_deletion.process_pending"));
+    return noticesSent;
+  });
 
   return AccountDeletion.of({ request, deleteAccount, processPending });
 });
 
-export const layer = Layer.effect(AccountDeletion, make);
+export const layer = Layer.effect(AccountDeletion, make());
+export const layerWithNotices = Layer.effect(
+  AccountDeletion,
+  Effect.flatMap(AccountEmails.AccountEmails, (emails) => make(emails)),
+);
 
 // Svix, which signs Clerk webhooks, rejects timestamps more than five minutes off.
 const SVIX_TIMESTAMP_TOLERANCE_SECONDS = 5 * 60;
@@ -475,9 +491,11 @@ export const handleClerkWebhook = Effect.fn("relay.account_deletion.clerk_webhoo
     return HttpServerResponse.empty({ status: 400 });
   }
   const { id, user: deletedUser } = user.value;
-  const notifyEmail = deletedUser?.email_addresses?.find(
-    (address) => address.id === deletedUser.primary_email_address_id,
-  )?.email_address;
+  const notifyEmail = ENABLE_DELETION_NOTICES
+    ? deletedUser?.email_addresses?.find(
+        (address) => address.id === deletedUser.primary_email_address_id,
+      )?.email_address
+    : undefined;
   const accounts = yield* AccountDeletion;
   // Once recorded, the deletion is ours to retry. Clerk retries only if recording fails.
   return yield* accounts.request({ userId: id, notifyEmail }).pipe(

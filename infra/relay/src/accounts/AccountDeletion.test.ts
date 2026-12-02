@@ -93,7 +93,7 @@ describe("Clerk webhook", () => {
         },
       };
       expect(yield* respond(clerkRequest(withUser))).toBe(200);
-      expect(requested).toEqual(["user_1", "user_3 primary@example.com"]);
+      expect(requested).toEqual(["user_1", "user_3"]);
     }).pipe(
       Effect.provideService(RelayConfiguration.RelayConfiguration, config),
       Effect.provide(
@@ -111,8 +111,12 @@ describe("Clerk webhook", () => {
   });
 });
 
-const layerAccountDeletionTest = (fakeDb: RelayDb.RelayDb["Service"], calls: Array<string>) =>
-  AccountDeletion.layer.pipe(
+const layerAccountDeletionTest = (
+  fakeDb: RelayDb.RelayDb["Service"],
+  calls: Array<string>,
+  withNotices = false,
+) =>
+  (withNotices ? AccountDeletion.layerWithNotices : AccountDeletion.layer).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(AccountEmails.AccountEmails, {
@@ -249,27 +253,34 @@ describe("AccountDeletion", () => {
     },
   );
 
-  it.effect("keeps retrying a deletion until a pass succeeds after relay tokens expire", () => {
+  it.effect("completes a settled deletion without retaining an email or sending a notice", () => {
     const calls: Array<string> = [];
     const pending = [
-      { userId: "user_settled", requestedAt: "2026-11-24T11:00:00.000Z", attempts: 0 },
       { userId: "user_fresh", requestedAt: "2026-11-24T11:59:00.000Z", attempts: 0 },
       { userId: "user_broken", requestedAt: "2026-11-24T11:00:00.000Z", attempts: 2 },
     ];
-    // processPending selects the pending deletions, then the notices to send.
-    const selected = [pending, []];
     const fakeDb = {
-      select: () => {
-        const rows = selected.shift() ?? [];
-        return {
-          from: () => ({
-            where: () =>
-              Object.assign(Effect.succeed([]), {
-                orderBy: () => ({ limit: () => Effect.succeed(rows) }),
-              }),
-          }),
-        };
-      },
+      insert: () => ({
+        values: (values: { userId: string; requestedAt: string; notifyEmail: string | null }) => ({
+          onConflictDoNothing: () =>
+            Effect.sync(() => {
+              expect(values).toEqual({
+                userId: "user_settled",
+                requestedAt: "2026-11-24T11:00:00.000Z",
+                notifyEmail: null,
+              });
+              pending.unshift({ ...values, attempts: 0 });
+            }),
+        }),
+      }),
+      select: () => ({
+        from: () => ({
+          where: () =>
+            Object.assign(Effect.succeed([]), {
+              orderBy: () => ({ limit: () => Effect.succeed(pending) }),
+            }),
+        }),
+      }),
       update: (table: Table) => ({
         set: (values: Record<string, unknown>) => ({
           where: (condition: SQL | undefined) => {
@@ -277,7 +288,7 @@ describe("AccountDeletion", () => {
               const action = "completedAt" in values ? "complete" : "retry";
               calls.push(`${action} ${getTableName(table)} ${params(condition).join(",")}`);
             });
-            return Object.assign(done, { returning: () => Effect.succeed([]) });
+            return done;
           },
         }),
       }),
@@ -292,9 +303,12 @@ describe("AccountDeletion", () => {
     } as unknown as RelayDb.RelayDb["Service"];
 
     return Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse("2026-11-24T12:00:00.000Z"));
       const accounts = yield* AccountDeletion.AccountDeletion;
+      yield* TestClock.setTime(Date.parse("2026-11-24T11:00:00.000Z"));
+      yield* accounts.request({ userId: "user_settled", notifyEmail: "unused@example.com" });
+      yield* TestClock.setTime(Date.parse("2026-11-24T12:00:00.000Z"));
       expect(yield* accounts.processPending).toEqual({ completed: 1, failed: 1 });
+      expect(calls.some((call) => call.startsWith("notice "))).toBe(false);
       expect(calls).toContain("delete relay_mobile_devices user_fresh");
       expect(calls.filter((call) => call.includes("relay_account_deletions"))).toEqual([
         "complete relay_account_deletions user_settled",
@@ -363,7 +377,7 @@ describe("AccountDeletion", () => {
           "clear user_done",
           "failed user_bounce",
         ]);
-      }).pipe(Effect.provide(layerAccountDeletionTest(fakeDb, calls)));
+      }).pipe(Effect.provide(layerAccountDeletionTest(fakeDb, calls, true)));
     },
   );
 });

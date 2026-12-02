@@ -251,20 +251,34 @@ export const layer = Api.make(
 
     const alchemyRuntimeContext: Alchemy.BaseRuntimeContext = yield* Cloudflare.Worker;
 
-    // Every stage sends from the production subdomain; only production owns it.
-    const accountEmailSender = AccountEmails.accountEmailSender(relayApiZoneName);
-    if (stage === MANAGED_ENDPOINT_ZONE_OWNER_STAGE) {
-      yield* Cloudflare.Email.SendingSubdomain("AccountEmailDomain", {
-        zoneId: relayApiZone.zoneId,
-        name: accountEmailSender.domain,
-        previewEnabled: false,
-      });
+    let accountDeletionLayer = AccountDeletion.layer;
+    if (AccountDeletion.ENABLE_DELETION_NOTICES) {
+      // Every stage sends from the production subdomain; only production owns it.
+      const sender = AccountEmails.accountEmailSender(relayApiZoneName);
+      if (stage === MANAGED_ENDPOINT_ZONE_OWNER_STAGE) {
+        yield* Cloudflare.Email.SendingSubdomain("AccountEmailDomain", {
+          zoneId: relayApiZone.zoneId,
+          name: sender.domain,
+          previewEnabled: false,
+        });
+      }
+      const accountEmail = yield* Cloudflare.Email.Send(
+        yield* Cloudflare.Email.SendEmail("ACCOUNT_EMAIL", {
+          allowedSenderAddresses: [sender.address],
+        }),
+      );
+      accountDeletionLayer = AccountDeletion.layerWithNotices.pipe(
+        Layer.provide(
+          AccountEmails.layer({
+            from: sender.address,
+            send: (message) =>
+              accountEmail
+                .send(message)
+                .pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
+          }),
+        ),
+      );
     }
-    const accountEmail = yield* Cloudflare.Email.Send(
-      yield* Cloudflare.Email.SendEmail("ACCOUNT_EMAIL", {
-        allowedSenderAddresses: [accountEmailSender.address],
-      }),
-    );
 
     const loadSettings = Effect.gen(function* () {
       return RelayConfiguration.RelayConfiguration.of({
@@ -345,17 +359,7 @@ export const layer = Api.make(
           EnvironmentPublishSignatures.layer,
           ManagedEndpointReaper.layer,
           HeldHooks.layer,
-          AccountDeletion.layer.pipe(
-            Layer.provide(
-              AccountEmails.layer({
-                from: accountEmailSender.address,
-                send: (message) =>
-                  accountEmail
-                    .send(message)
-                    .pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
-              }),
-            ),
-          ),
+          accountDeletionLayer,
         ),
       ),
       Layer.provideMerge(
