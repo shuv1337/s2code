@@ -405,6 +405,29 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
   );
 
   it.effect(
+    "requires upstream additions without restoring cases previously retired by the fork",
+    () =>
+      Effect.gen(function* () {
+        const { root, git, write } = yield* fixture();
+        yield* write(sharedTest, survivingTest);
+        yield* git(["add", sharedTest]);
+        yield* git(["commit", "-m", "Fork retired a case"]);
+        yield* git(["branch", "-f", "fork-main"]);
+        yield* git(["switch", "upstream"]);
+        yield* write(sharedTest, commonTest + upstreamTest);
+        yield* git(["add", sharedTest]);
+        yield* git(["commit", "-m", "Upstream adds a case"]);
+        yield* git(["switch", "main"]);
+        yield* git(["merge", "--no-commit", "upstream"], 1);
+        const check = () => gate(root, "fork-main", "upstream");
+        yield* write(sharedTest, survivingTest);
+        expect(yield* check()).toEqual(["Fork tests"]);
+        yield* write(sharedTest, survivingTest + upstreamTest);
+        expect(yield* check()).toEqual([]);
+      }),
+  );
+
+  it.effect(
     "accepts a removed upstream case and only allows an explicitly retired fork suite",
     () =>
       Effect.gen(function* () {

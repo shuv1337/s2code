@@ -4,6 +4,7 @@ import { ProviderDriverKind, type ModelCapabilities } from "@t3tools/contracts";
 import {
   DESCRIPTOR_PRESETS_BY_KIND,
   descriptorFromPreset,
+  resolveDescriptorPreset,
   definitionFromDraft,
   descriptorsFromCapabilities,
   draftFromDefinition,
@@ -22,7 +23,11 @@ describe("customModelEditor.logic", () => {
   it("writes the Grok ACP reasoningEffort option from its preset", () => {
     const grok = ProviderDriverKind.make("grok");
     const definition = definitionFromDraft(
-      draft({ descriptors: (DESCRIPTOR_PRESETS_BY_KIND[grok] ?? []).map(descriptorFromPreset) }),
+      draft({
+        descriptors: (DESCRIPTOR_PRESETS_BY_KIND[grok] ?? []).map((preset) =>
+          descriptorFromPreset(resolveDescriptorPreset(preset)),
+        ),
+      }),
     );
     expect(definition.capabilities?.optionDescriptors?.map(({ id, type }) => [id, type])).toEqual([
       ["reasoningEffort", "select"],
@@ -145,7 +150,9 @@ describe("customModelEditor.logic", () => {
     expect(copied.capabilities?.optionDescriptors).toEqual([capabilities.optionDescriptors![1]]);
     const presets = definitionFromDraft(
       draft({
-        descriptors: (DESCRIPTOR_PRESETS_BY_KIND[claude] ?? []).map(descriptorFromPreset),
+        descriptors: (DESCRIPTOR_PRESETS_BY_KIND[claude] ?? []).map((preset) =>
+          descriptorFromPreset(resolveDescriptorPreset(preset)),
+        ),
       }),
     );
     expect(

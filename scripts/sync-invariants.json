@@ -1,6 +1,15 @@
 {
   "telemetryAllowlist": [],
-  "brandingAllowlist": [],
+  "brandingAllowlist": [
+    {
+      "path": "apps/web/src/components/settings/LinkedEnvironmentsSettings.tsx",
+      "pattern": "upstreamName: \"T3 Code\""
+    },
+    {
+      "path": "apps/web/src/components/settings/ThemeImportDialog.tsx",
+      "pattern": "upstreamName: \"T3 Code\""
+    }
+  ],
   "workflowSecretAllowlist": ["GITHUB_TOKEN"],
   "forkTestDeletions": [],
   "allowedCiJobs": ["ci"],

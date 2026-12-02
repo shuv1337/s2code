@@ -51,7 +51,7 @@ export function RemoveT3ConnectEnvironmentDialog({
       <T>S2 Connect settings</T>
     </InlineButton>
   ) : (
-    gt("S2 Connect settings")
+    gt`S2 Connect settings`
   );
 
   return (
@@ -79,7 +79,7 @@ export function RemoveT3ConnectEnvironmentDialog({
                   <Var>{accountPageLink}</Var> to free it.
                 </T>
               ) : shown.registration === "unregistered" ? (
-                gt("It's no longer on your S2 Connect account.")
+                gt`It's no longer on your S2 Connect account.`
               ) : (
                 <T>
                   This doesn't change your S2 Connect account. To deregister it there, use{" "}

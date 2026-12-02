@@ -72,8 +72,8 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     if (environmentId)
       controller.selectTarget({
         environmentId,
-        label: thread?.title ?? environment?.label ?? gt("Current environment"),
-        environmentLabel: environment?.label ?? gt("Current environment"),
+        label: thread?.title ?? environment?.label ?? gt`Current environment`,
+        environmentLabel: environment?.label ?? gt`Current environment`,
         ...(thread ? { threadId: thread.id, projectId: thread.projectId } : {}),
       });
     setOpen(true);
@@ -136,8 +136,8 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
           commitRef.current = null;
           setDraftMessage(
             committed
-              ? gt("Added to your draft. Review it before sending.")
-              : gt("Your draft changed. Copy the transcript below to keep it."),
+              ? gt`Added to your draft. Review it before sending.`
+              : gt`Your draft changed. Copy the transcript below to keep it.`,
           );
         },
       }}

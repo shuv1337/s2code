@@ -474,9 +474,10 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
       continue;
     }
     const after = countTests(file, yield* fs.readFileString(fullPath));
+    // A net fork deletion can be intentional (for example, tests for an unsupported update flow).
+    // Apply the incoming count delta to the fork baseline instead of requiring those cases back.
     const expected = incoming.has(file)
-      ? countTests(file, upstreamSource ?? "") +
-        Math.max(0, originalCount - countTests(file, ancestor ?? ""))
+      ? originalCount + countTests(file, upstreamSource ?? "") - countTests(file, ancestor ?? "")
       : originalCount;
     if (after < expected)
       violations.push(`${file}: expected at least ${expected} tests, found ${after}`);

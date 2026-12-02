@@ -92,7 +92,7 @@ export function useConnectionController() {
     try {
       return await stopDirectIosPushForDisconnect([environmentId], { discardCredentials });
     } catch {
-      Dialog.alert(gt("Notifications unavailable"), gt("Could not save notification settings."));
+      Dialog.alert(gt`Notifications unavailable`, gt`Could not save notification settings.`);
       return false;
     }
   };

@@ -11,11 +11,11 @@ function VoiceCallSettingsPanel() {
   const { environment } = useSettingsScope();
   return (
     <SettingsPageContainer>
-      <SettingsSection title={gt("Voice calls")}>
+      <SettingsSection title={gt`Voice calls`}>
         {environment ? (
           <VoiceSettings environmentId={environment.environmentId} />
         ) : (
-          <p>{gt("Select a connected environment to configure voice calls.")}</p>
+          <p>{gt`Select a connected environment to configure voice calls.`}</p>
         )}
       </SettingsSection>
     </SettingsPageContainer>

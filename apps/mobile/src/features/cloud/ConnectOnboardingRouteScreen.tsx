@@ -62,10 +62,10 @@ function ConfiguredConnectOnboardingRouteScreen() {
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <AppBar
-        title={gt("Set up {product}", { product: "S2 Connect" })}
+        title={gt`Set up ${{ product: "S2 Connect" }}`}
         onClose={handleClose}
         refresh={{
-          accessibilityLabel: gt("Refresh environments"),
+          accessibilityLabel: gt`Refresh environments`,
           disabled: isRefreshing,
           onPress: handleRefresh,
         }}
@@ -94,13 +94,13 @@ function ConfiguredConnectOnboardingRouteScreen() {
         ) : (
           <View collapsable={false} className="rounded-[24px] bg-grouped-card p-5">
             <Text className="text-sm leading-normal text-foreground-muted">
-              {gt("Sign in to your S2 account to set up {product}.", { product: "S2 Connect" })}
+              {gt`Sign in to your S2 account to set up ${{ product: "S2 Connect" }}.`}
             </Text>
           </View>
         )}
 
         {userId ? (
-          <Button label={gt("Don't show this again")} tone="text" onPress={handleDontShowAgain} />
+          <Button label={gt`Don't show this again`} tone="text" onPress={handleDontShowAgain} />
         ) : null}
       </ScrollView>
     </View>

@@ -58,8 +58,8 @@ export function DirectIosPushSettings() {
     return (
       <>
         <SettingsSection
-          title={gt("Direct iOS alerts")}
-          footer={gt("This iOS build cannot receive push notifications.")}
+          title={gt`Direct iOS alerts`}
+          footer={gt`This iOS build cannot receive push notifications.`}
         >
           {null}
         </SettingsSection>
@@ -71,8 +71,8 @@ export function DirectIosPushSettings() {
     return (
       <>
         <SettingsSection
-          title={gt("Direct iOS alerts")}
-          footer={gt("Pair with an environment to set up direct alerts.")}
+          title={gt`Direct iOS alerts`}
+          footer={gt`Pair with an environment to set up direct alerts.`}
         >
           {null}
         </SettingsSection>
@@ -111,17 +111,17 @@ function RevokeIosPushSession(props: {
   const gt = useGT();
   const m = useMessages();
   const confirm = () => {
-    Dialog.alert(gt("Clear alert removal notice?"), m(revokeIosPushSessionMessage), [
-      { text: gt("Cancel"), style: "cancel" },
+    Dialog.alert(gt`Clear alert removal notice?`, m(revokeIosPushSessionMessage), [
+      { text: gt`Cancel`, style: "cancel" },
       {
-        text: gt("I revoked the session"),
+        text: gt`I revoked the session`,
         onPress: () => {
           void directIosPush
             .confirmRevoked(props.id, props.orphaned)
             .catch(() =>
               Dialog.alert(
-                gt("Notifications unavailable"),
-                gt("Could not save notification settings."),
+                gt`Notifications unavailable`,
+                gt`Could not save notification settings.`,
               ),
             );
         },
@@ -130,7 +130,7 @@ function RevokeIosPushSession(props: {
   };
   return (
     <SettingsSection title={props.label} footer={m(revokeIosPushSessionMessage)}>
-      <SettingsRow icon="bell.badge" label={gt("Clear alert removal notice")} onPress={confirm} />
+      <SettingsRow icon="bell.badge" label={gt`Clear alert removal notice`} onPress={confirm} />
     </SettingsSection>
   );
 }
@@ -151,17 +151,17 @@ function EnvironmentIosPushSettings(props: {
   const connected = environment.connection.phase === "connected";
   const subtitle = (() => {
     if (rejected) {
-      return gt("The host rejected direct alerts. Check its APNs setup and try again.");
+      return gt`The host rejected direct alerts. Check its APNs setup and try again.`;
     }
     if (!capability && environment.serverConfig) {
-      return gt("This host has not enabled direct iOS alerts.");
+      return gt`This host has not enabled direct iOS alerts.`;
     }
-    if (!environment.serverConfig) return gt("Connect to check for direct iOS alerts.");
-    if (!enabled) return gt("Delivered by this host through Apple Push Notifications.");
-    if (status === "permission") return gt("Notification permission needed");
-    if (status === "unavailable") return gt("This device could not get an Apple push token.");
-    if (status !== "registered" || !connected) return gt("Waiting to sync with the host.");
-    return gt("Delivered by this host through Apple Push Notifications.");
+    if (!environment.serverConfig) return gt`Connect to check for direct iOS alerts.`;
+    if (!enabled) return gt`Delivered by this host through Apple Push Notifications.`;
+    if (status === "permission") return gt`Notification permission needed`;
+    if (status === "unavailable") return gt`This device could not get an Apple push token.`;
+    if (status !== "registered" || !connected) return gt`Waiting to sync with the host.`;
+    return gt`Delivered by this host through Apple Push Notifications.`;
   })();
 
   const openNotificationSettings = () => {
@@ -171,7 +171,7 @@ function EnvironmentIosPushSettings(props: {
     try {
       await write();
     } catch {
-      Dialog.alert(gt("Notifications unavailable"), gt("Could not save notification settings."));
+      Dialog.alert(gt`Notifications unavailable`, gt`Could not save notification settings.`);
     }
   };
   const setEnabled = (next: boolean) =>
@@ -185,11 +185,11 @@ function EnvironmentIosPushSettings(props: {
         const permission = await runtime.runPromise(requestAgentNotificationPermission);
         if (permission.type === "granted") return true;
         Dialog.alert(
-          gt("Notification permission needed"),
-          gt("Notifications were denied for this app. Open Settings to enable them."),
+          gt`Notification permission needed`,
+          gt`Notifications were denied for this app. Open Settings to enable them.`,
           [
-            { text: gt("Cancel"), style: "cancel" },
-            { text: gt("Open Settings"), onPress: openNotificationSettings },
+            { text: gt`Cancel`, style: "cancel" },
+            { text: gt`Open Settings`, onPress: openNotificationSettings },
           ],
         );
         return false;
@@ -206,7 +206,7 @@ function EnvironmentIosPushSettings(props: {
     >
       <SettingsSwitchRow
         icon="bell.badge"
-        label={gt("Direct iOS alerts")}
+        label={gt`Direct iOS alerts`}
         subtitle={subtitle}
         value={enabled}
         disabled={pending || (!enabled && !capability)}
@@ -217,7 +217,7 @@ function EnvironmentIosPushSettings(props: {
           {connected && rejected ? (
             <SettingsRow
               icon="arrow.clockwise"
-              label={gt("Try again")}
+              label={gt`Try again`}
               onPress={() =>
                 void save(() =>
                   directIosPush.update(id, (current) =>
@@ -232,7 +232,7 @@ function EnvironmentIosPushSettings(props: {
           {status === "permission" ? (
             <SettingsRow
               icon="gearshape"
-              label={gt("Open Settings")}
+              label={gt`Open Settings`}
               onPress={openNotificationSettings}
             />
           ) : null}
@@ -253,8 +253,8 @@ function EnvironmentIosPushSettings(props: {
             />
           ))}
           <SettingsSwitchRow
-            label={gt("Show thread titles")}
-            subtitle={gt("Show thread titles in alerts, including on the Lock Screen.")}
+            label={gt`Show thread titles`}
+            subtitle={gt`Show thread titles in alerts, including on the Lock Screen.`}
             value={preference.preview === "title"}
             onValueChange={(value) =>
               void save(() =>

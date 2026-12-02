@@ -115,7 +115,7 @@ function EnvironmentMcpServers({
               result:
                 response._tag === "Success"
                   ? response.value
-                  : { _tag: "Failed", message: gt("The test could not run. Try reconnecting.") },
+                  : { _tag: "Failed", message: gt`The test could not run. Try reconnecting.` },
             },
           }
         : previous,
@@ -141,15 +141,13 @@ function EnvironmentMcpServers({
             Tokens stay on this environment.
           </T>{" "}
           {projectScoped
-            ? gt("Environment-wide setting. Select an environment to change it.")
+            ? gt`Environment-wide setting. Select an environment to change it.`
             : !canManage
-              ? gt("This connection lacks permission to manage MCP servers on {environment}.", {
-                  environment: environment.label,
-                })
+              ? gt`This connection lacks permission to manage MCP servers on ${{ environment: environment.label }}.`
               : ""}
         </p>
         {entries.length === 0 ? (
-          <SettingsRow title={gt("No MCP servers configured.")} />
+          <SettingsRow title={gt`No MCP servers configured.`} />
         ) : (
           entries.map(([id, config]) => {
             const name = config.label ?? id;
@@ -202,7 +200,7 @@ function EnvironmentMcpServers({
                       </>
                     ) : null}
                     <Switch
-                      aria-label={gt("Enable {name}", { name })}
+                      aria-label={gt`Enable ${{ name }}`}
                       checked={config.enabled}
                       disabled={readOnly}
                       onCheckedChange={(enabled) =>
