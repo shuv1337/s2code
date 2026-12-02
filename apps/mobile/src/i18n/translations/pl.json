@@ -1885,6 +1885,8 @@
   "b6e901ff18c9870c": "Nie udało się wczytać tego wideo. Sprawdź połączenie i spróbuj ponownie.",
   "846a81c1af70b4d6": "Nie udało się otworzyć wideo",
   "3546993db5f4884d": "Nie udało się wczytać lub odtworzyć tego wideo. Sprawdź połączenie albo dotknij i przytrzymaj wideo, aby zapisać lub udostępnić oryginał.",
+  "f1bbf479b793d929": "Środowisko zachowane",
+  "16222e2d94a0547b": "Nie udało się odczytać ustawień alertów tego środowiska, więc nie zostało usunięte. Spróbuj usunąć je ponownie.",
   "83fc001153fecfc0": "Alert removal pending",
   "4581dc893e01730f": "Alerts may still arrive until this device reconnects. To stop them now, revoke this device under Sharing & access on the host.",
   "8e9fc78541e86866": "Revoke the original device session in Sharing & access on the host. Pairing again does not remove it.",

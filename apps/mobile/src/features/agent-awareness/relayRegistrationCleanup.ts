@@ -78,14 +78,18 @@ let dirty = false;
 let currentAccount: RelayRegistrationAccount | null | undefined;
 let activeTarget: Owner | null = null;
 let accountGeneration = 0;
-const scheduledRepairs = new WeakMap<RelayRegistrationAccount, number>();
+let scheduledRepairs = new WeakMap<RelayRegistrationAccount, number>();
 const outgoingReaders = new Map<string, RelayRegistrationAccount["readClerkToken"]>();
 const registering = new Map<string, number>();
 const deleting = new Map<string, { readonly done: Promise<void>; repeat: boolean }>();
 const listeners = new Set<() => void>();
+let shownNotice = false;
 
+// The signed-in account keeps its own retired tuple for a later sign-out; it is not pending removal.
 export const hasPendingRelayRegistrationCleanup = () =>
-  state?.pendingCleanup.some(({ attempted, dismissed }) => attempted && !dismissed) ?? false;
+  state?.pendingCleanup.some(
+    ({ owner, attempted, dismissed }) => attempted && !dismissed && !heldByCurrentAccount(owner),
+  ) ?? false;
 
 export function subscribeToRelayRegistrationCleanup(listener: () => void) {
   listeners.add(listener);
@@ -99,12 +103,15 @@ function reportStorageError(error: RelayRegistrationStorageError) {
   if (__DEV__) console.warn("[agent-awareness]", error.name);
 }
 
+function refreshNotice() {
+  if (shownNotice === hasPendingRelayRegistrationCleanup()) return;
+  shownNotice = !shownNotice;
+  for (const listener of listeners) listener();
+}
+
 function publish(next: State) {
-  const previousNotice = hasPendingRelayRegistrationCleanup();
   state = next;
-  if (previousNotice !== hasPendingRelayRegistrationCleanup()) {
-    for (const listener of listeners) listener();
-  }
+  refreshNotice();
 }
 
 const hydrate = Effect.gen(function* () {
@@ -173,13 +180,19 @@ function ownerKey(owner: Owner): string {
   return JSON.stringify([owner.accountId, owner.deviceId, owner.relayUrl]);
 }
 
+function heldByCurrentAccount(owner: Owner): boolean {
+  return (
+    currentAccount?.accountId === owner.accountId &&
+    (activeTarget
+      ? ownsRegistration(activeTarget, owner)
+      : !currentAccount.relayUrl || currentAccount.relayUrl === owner.relayUrl)
+  );
+}
+
 function canClean(owner: Owner): boolean {
   return (
     currentAccount !== undefined &&
-    (currentAccount?.accountId !== owner.accountId ||
-      (activeTarget
-        ? !ownsRegistration(activeTarget, owner)
-        : Boolean(currentAccount.relayUrl && currentAccount.relayUrl !== owner.relayUrl))) &&
+    !heldByCurrentAccount(owner) &&
     (state?.pendingCleanup.some((entry) => ownsRegistration(entry.owner, owner)) ?? false)
   );
 }
@@ -246,7 +259,9 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
                   safeToClear =
                     !registering.has(key) &&
                     hasPassedGrace(findUncertain(state, owner)?.registerAt, at);
-                  return commit((current) => markUncertain(current, owner, "deleteAt", at));
+                  return commit((current) => markUncertain(current, owner, "deleteAt", at)).pipe(
+                    Effect.map(() => !dirty),
+                  );
                 },
               })
               .pipe(Effect.timeout("10 seconds"));
@@ -376,6 +391,7 @@ const clearReturningTarget = Effect.fn("RelayRegistrationCleanup.clearReturningT
         owner.deviceId === deviceId &&
         (!currentAccount?.relayUrl || owner.relayUrl === currentAccount.relayUrl),
     )?.owner ?? null;
+  refreshNotice();
 });
 
 const reconcileAccount = Effect.fn("RelayRegistrationCleanup.reconcile")(function* (
@@ -413,6 +429,7 @@ function rememberAccount(next: RelayRegistrationAccount | null) {
     }
   }
   activeTarget = null;
+  refreshNotice();
 
   return ++accountGeneration;
 }
@@ -455,7 +472,10 @@ export const registerForRelayAccount = Effect.fn("RelayRegistrationCleanup.regis
   }
   if (!isCurrent()) return false;
   const key = ownerKey(owner);
-  if (currentAccount?.accountId === owner.accountId) activeTarget = owner;
+  if (currentAccount?.accountId === owner.accountId) {
+    activeTarget = owner;
+    refreshNotice();
+  }
   const outstandingDelete = deleting.get(key);
   if (outstandingDelete) yield* Effect.promise(() => outstandingDelete.done);
   const uncertainDelete = findUncertain(state, owner)?.deleteAt;
@@ -597,4 +617,6 @@ export function resetRelayRegistrationCleanupForTest() {
   registering.clear();
   deleting.clear();
   listeners.clear();
+  shownNotice = false;
+  scheduledRepairs = new WeakMap();
 }

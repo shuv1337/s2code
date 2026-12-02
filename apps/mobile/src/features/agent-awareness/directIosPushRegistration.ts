@@ -157,13 +157,15 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
           : "pending-unregister";
     };
     const work = async () => {
-      // Start the DELETE and the intent write independently. A failed commit must not prevent cleanup.
-      const intent = save(id, generation, (current) =>
-        !current || current.state !== "enabled" ? current : marker("pending-unregister", current),
-      ).catch(() => undefined);
       try {
         prior ??= await deps.load(id);
         if (prior?.state === "revoke-needed") return "revoke-needed";
+        // Mark removal only once it can start, so a failed read leaves nothing pending behind.
+        report(id, generation, "pending-unregister");
+        // Start the DELETE and the intent write independently. A failed commit must not prevent cleanup.
+        const intent = save(id, generation, (current) =>
+          !current || current.state !== "enabled" ? current : marker("pending-unregister", current),
+        ).catch(() => undefined);
         const next = await attempt(prior?.owners ?? []);
         await intent;
         await save(id, generation, (current) =>
@@ -179,7 +181,6 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
         return showRecovery();
       }
     };
-    report(id, generation, "pending-unregister");
     const result = yield* Effect.promise(work).pipe(
       Effect.timeoutOption(options.timeoutMs ?? 10_000),
     );
@@ -341,6 +342,10 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
       Effect.forEach(targets, ([id, options]) => Effect.exit(disable(id, options)), {
         concurrency: "unbounded",
       }),
+    forgetRemoved: (id: EnvironmentId) =>
+      save(id, generations.get(id), (current) =>
+        current?.owners?.length || current?.state === "revoke-needed" ? current : undefined,
+      ),
     async confirmRevoked(id: EnvironmentId, orphaned = false) {
       const generation = nextGeneration(id);
       const saved = await save(id, generation, (current) =>

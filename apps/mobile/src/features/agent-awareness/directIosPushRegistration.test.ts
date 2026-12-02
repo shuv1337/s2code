@@ -406,3 +406,18 @@ it.effect("clears a host registration after a DELETE 404 from a downgraded host"
     expect(fixture.preference.has(home)).toBe(false);
   }),
 );
+
+it("forgets only preferences no host can still hold once the host is removed", async () => {
+  const fixture = setup();
+  const revoke = EnvironmentId.make("revoke");
+  const intent = { ...defaultIosPushPreference, intentAccountId: "a" };
+  fixture.preference.set(home, intent);
+  fixture.preference.set(work, {
+    ...defaultIosPushPreference,
+    installationId: "phone",
+    owners: [owner],
+  });
+  fixture.preference.set(revoke, { state: "revoke-needed", label: "Old host" });
+  await Promise.all([home, work, revoke].map((id) => fixture.controller.forgetRemoved(id)));
+  expect([...fixture.preference.keys()]).toEqual([work, revoke]);
+});

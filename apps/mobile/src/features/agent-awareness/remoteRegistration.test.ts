@@ -912,12 +912,19 @@ describe("makeRelayDeviceRegistrationRequest", () => {
           pendingCleanup: [{ owner: deviceOwner, attempted: true }],
         });
         expect(unexpectedFetch).not.toHaveBeenCalled();
+        const noticeChanged = vi.fn();
+        subscribeToRelayRegistrationCleanup(noticeChanged);
 
         yield* observeRelayRegistrationAccount({
           accountId: "user-a",
           readClerkToken: async () => null,
         });
         expect(JSON.parse(relayRegistrationStore.current!).pendingCleanup).toHaveLength(1);
+        expect(hasPendingRelayRegistrationCleanup()).toBe(false);
+
+        yield* observeRelayRegistrationAccount(null);
+        expect(hasPendingRelayRegistrationCleanup()).toBe(true);
+        expect(noticeChanged).toHaveBeenCalledTimes(2);
       }).pipe(
         Effect.provide(layerRelayTest),
         Effect.provideService(FetchHttpClient.Fetch, unexpectedFetch),
@@ -1233,7 +1240,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     );
   });
 
-  it.effect("keeps cleanup visible and sends DELETE when a local write fails", () => {
+  it.effect("keeps cleanup visible and holds the DELETE until its local write is saved", () => {
     relayRegistrationStore.current = JSON.stringify({ owner: deviceOwner, pendingCleanup: [] });
     const deletions: string[] = [];
     const fetchRelay: typeof fetch = async (input, init) => {
@@ -1249,13 +1256,15 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       });
       relayRegistrationStore.save.mockRejectedValue(new Error("disk busy"));
       yield* observeRelayRegistrationAccount(null);
-      expect(deletions).toEqual(["DELETE"]);
-      expect(hasPendingRelayRegistrationCleanup()).toBe(true);
-      expect(JSON.parse(relayRegistrationStore.current!).owner).toEqual(deviceOwner);
       relayRegistrationStore.save.mockImplementation(async (_key, json) => {
         relayRegistrationStore.current = json;
       });
+      // An unsaved deleteAt would let a restart re-register this tuple without waiting out the DELETE.
+      expect(deletions).toEqual([]);
+      expect(hasPendingRelayRegistrationCleanup()).toBe(true);
+      expect(JSON.parse(relayRegistrationStore.current!).owner).toEqual(deviceOwner);
       yield* retryRelayRegistrationCleanup;
+      expect(deletions).toEqual(["DELETE"]);
       expect(JSON.parse(relayRegistrationStore.current!).pendingCleanup[0].attempted).toBe(true);
     }).pipe(
       Effect.provide(layerRelayTest),

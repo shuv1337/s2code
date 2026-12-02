@@ -1885,6 +1885,8 @@
   "b6e901ff18c9870c": "No se pudo cargar este vídeo. Revisa la conexión e inténtalo de nuevo.",
   "846a81c1af70b4d6": "No se pudo abrir el vídeo",
   "3546993db5f4884d": "No se pudo cargar ni reproducir este vídeo. Revisa la conexión o mantén pulsado el vídeo para guardar o compartir el original.",
+  "f1bbf479b793d929": "Entorno conservado",
+  "16222e2d94a0547b": "No se pudo leer la configuración de alertas de este entorno, así que no se quitó. Vuelve a intentar quitarlo.",
   "83fc001153fecfc0": "Desactivación de alertas pendiente",
   "4581dc893e01730f": "Es posible que sigas recibiendo alertas hasta que este dispositivo se vuelva a conectar. Para detenerlas ahora, revoca el acceso de este dispositivo en Compartir y acceso en el equipo anfitrión.",
   "8e9fc78541e86866": "Revoca la sesión original del dispositivo en Compartir y acceso en el equipo anfitrión. Volver a vincularlo no elimina esa sesión.",
