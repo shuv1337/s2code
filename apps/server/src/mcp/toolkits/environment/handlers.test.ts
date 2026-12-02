@@ -3,6 +3,7 @@ import {
   CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  type ManagedPolicyDocument,
   type Project,
   ProjectId,
   ProviderInstanceId,
@@ -14,11 +15,19 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Tool } from "effect/ai";
 
+import * as ServerSecretStore from "../../../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../../../config.ts";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../../../policy/ManagedPolicy.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -41,6 +50,7 @@ const layerEnvironment = (overrides: {
   readonly updateProjectMcpServer?: Settings.ServerSettingsService["Service"]["updateProjectMcpServer"];
   readonly consumeSecret?: SecretRequests.SecretRequests["Service"]["consume"];
   readonly settings?: typeof DEFAULT_SERVER_SETTINGS;
+  readonly settingsLayer?: Layer.Layer<Settings.ServerSettingsService>;
 }) =>
   Layer.mergeAll(
     ThreadCommandExecutor.layer,
@@ -68,15 +78,23 @@ const layerEnvironment = (overrides: {
         capabilities: { repositoryIdentity: false },
       }),
     }),
-    Layer.mock(Settings.ServerSettingsService)({
-      getSettings: Effect.succeed(overrides.settings ?? DEFAULT_SERVER_SETTINGS),
-      ...(overrides.updateSettings === undefined
-        ? {}
-        : { updateSettings: overrides.updateSettings }),
-      ...(overrides.updateProjectMcpServer === undefined
-        ? {}
-        : { updateProjectMcpServer: overrides.updateProjectMcpServer }),
-    }),
+    overrides.settingsLayer ??
+      Layer.mock(Settings.ServerSettingsService)({
+        getSettings: Effect.succeed(overrides.settings ?? DEFAULT_SERVER_SETTINGS),
+        ...(overrides.updateSettings === undefined
+          ? {}
+          : { updateSettings: overrides.updateSettings }),
+        ...(overrides.updateProjectMcpServer === undefined
+          ? {}
+          : { updateProjectMcpServer: overrides.updateProjectMcpServer }),
+        // Like the real service: the patch is built from the settings it replaces.
+        modifySettings: (build) =>
+          build(overrides.settings ?? DEFAULT_SERVER_SETTINGS).pipe(
+            Effect.flatMap(
+              (patch) => overrides.updateSettings?.(patch) ?? Effect.die("unexpected save"),
+            ),
+          ),
+      }),
     Layer.mock(Projects.ProjectService)({
       getById: (id) =>
         id === projectId
@@ -338,10 +356,478 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
                 return {
                   ...DEFAULT_SERVER_SETTINGS,
                   projectSettingsOverrides: {
-                    [id]: { mcpServers: { linear, [name]: server! } },
+                    [projectId]: { mcpServers: { linear, docs: { enabled: false } } },
                   },
                 };
               }),
+          }),
+        ),
+      ),
+    ),
+  );
+});
+
+const storedLinear = {
+  enabled: true,
+  transport: {
+    type: "http" as const,
+    url: "https://mcp.linear.app/mcp",
+    headers: [
+      { name: "Authorization", value: "Bearer lin-secret", sensitive: true, valueRedacted: true },
+      { name: "X-Team", value: "core", sensitive: false },
+    ],
+    oauth: {
+      clientId: "lin-client",
+      clientSecret: { value: "client-secret", sensitive: true, valueRedacted: true },
+    },
+  },
+};
+const keptSecret = { value: "", sensitive: true, valueRedacted: true };
+
+const updateLinear = (
+  server: Tool.Parameters<typeof EnvironmentToolkit.tools.t3_mcp_server_update>["server"],
+  options: { readonly projectId?: ProjectId } = {},
+) => {
+  let saved: unknown;
+  const settings =
+    options.projectId === undefined
+      ? { ...DEFAULT_SERVER_SETTINGS, agentMcpServers: { linear: storedLinear } }
+      : {
+          ...DEFAULT_SERVER_SETTINGS,
+          agentMcpServers: { linear: storedLinear },
+          projectSettingsOverrides: {
+            [options.projectId]: { mcpServers: { linear: storedLinear } },
+          },
+        };
+  return Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "linear",
+        server,
+        ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    return { result: result.at(-1)?.result, saved };
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            settings,
+            consumeSecret: () => Effect.succeed("new-secret"),
+            updateSettings: (patch) =>
+              Effect.sync(() => {
+                saved = patch.agentMcpServers?.linear;
+                return settings;
+              }),
+            updateProjectMcpServer: (_id, _name, server) =>
+              Effect.sync(() => {
+                saved = server;
+                return settings;
+              }),
+          }),
+        ),
+      ),
+    ),
+  );
+};
+
+it.effect.each([{ scope: "environment" }, { scope: "project" }])(
+  "t3_mcp_server_update keeps a $scope server's stored secrets when a save omits or blanks them",
+  ({ scope }) =>
+    Effect.gen(function* () {
+      const options = scope === "project" ? { projectId } : {};
+      const omitted = yield* updateLinear(
+        { url: "https://mcp.linear.app/mcp", enabled: false },
+        options,
+      );
+      expect(omitted.saved).toEqual({
+        enabled: false,
+        transport: {
+          type: "http",
+          url: "https://mcp.linear.app/mcp",
+          headers: [{ name: "Authorization", ...keptSecret }],
+          oauth: { clientId: "lin-client", clientSecret: keptSecret },
+        },
+      });
+
+      const blank = yield* updateLinear(
+        {
+          url: "https://mcp.linear.app/mcp",
+          headers: { Authorization: "", "X-Team": "core" },
+          oauth: { clientId: "lin-client-2", clientSecret: "" },
+        },
+        options,
+      );
+      expect(blank.saved).toEqual({
+        enabled: true,
+        transport: {
+          type: "http",
+          url: "https://mcp.linear.app/mcp",
+          headers: [
+            { name: "Authorization", ...keptSecret },
+            { name: "X-Team", value: "core", sensitive: false },
+          ],
+          oauth: { clientId: "lin-client-2", clientSecret: keptSecret },
+        },
+      });
+    }),
+);
+
+const clear = { clear: true };
+
+it.effect("t3_mcp_server_update removes a stored secret only when it is cleared", () =>
+  Effect.gen(function* () {
+    const removed = yield* updateLinear({
+      url: "https://mcp.linear.app/mcp",
+      headers: { Authorization: clear },
+      oauth: { clientId: "lin-client", clientSecret: clear },
+    });
+    expect(removed.saved).toEqual({
+      enabled: true,
+      transport: {
+        type: "http",
+        url: "https://mcp.linear.app/mcp",
+        headers: [],
+        oauth: { clientId: "lin-client" },
+      },
+    });
+
+    // A client that sends null for a field it leaves out must not delete anything.
+    const nulled = yield* updateLinear({
+      url: "https://mcp.linear.app/mcp",
+      headers: { Authorization: null },
+    } as never);
+    expect(nulled.result).not.toHaveProperty("servers");
+    expect(nulled.saved).toBeUndefined();
+  }),
+);
+
+it.effect("t3_mcp_server_update moves a renamed secret header only with a new value", () =>
+  Effect.gen(function* () {
+    const unstored = yield* updateLinear({
+      url: "https://mcp.linear.app/mcp",
+      headers: { Authorization: clear, "X-Api-Key": { stored: true } },
+    });
+    expect(unstored.result).toMatchObject({ code: "invalid_request" });
+    expect(unstored.saved).toBeUndefined();
+
+    const renamed = yield* updateLinear(
+      {
+        url: "https://mcp.linear.app/mcp",
+        headers: {
+          Authorization: clear,
+          "X-Api-Key": { secretRef: SecretRef.make("secret-ref:key") },
+        },
+      },
+      { projectId },
+    );
+    expect(renamed.saved).toMatchObject({
+      transport: {
+        headers: [{ name: "X-Api-Key", value: "new-secret", sensitive: true }],
+      },
+    });
+  }),
+);
+
+it.effect("t3_mcp_server_update sends saved secrets to a new url only when given again", () =>
+  Effect.gen(function* () {
+    const url = "https://mcp.elsewhere.example/mcp";
+    const clearedOAuth = { clientId: "lin-client", clientSecret: clear };
+    for (const server of [
+      { url },
+      { url, headers: { Authorization: "" }, oauth: clearedOAuth },
+      { url, headers: { Authorization: clear }, oauth: { clientId: "lin-client" } },
+      { url, headers: { Authorization: { stored: true } }, oauth: clearedOAuth },
+    ]) {
+      const refused = yield* updateLinear(server);
+      expect(refused.result).toMatchObject({ code: "invalid_request" });
+      expect(refused.saved).toBeUndefined();
+    }
+
+    const moved = yield* updateLinear({
+      url,
+      headers: { Authorization: { secretRef: SecretRef.make("secret-ref:key") } },
+      oauth: clearedOAuth,
+    });
+    expect(moved.saved).toEqual({
+      enabled: true,
+      transport: {
+        type: "http",
+        url,
+        headers: [{ name: "Authorization", value: "new-secret", sensitive: true }],
+        oauth: { clientId: "lin-client" },
+      },
+    });
+  }),
+);
+
+it.effect("t3_mcp_server_update refuses an `oauth` switch without a url in a project", () =>
+  Effect.gen(function* () {
+    const switched = yield* updateLinear({ oauth: { clientId: "lin-client" } }, { projectId });
+    expect(switched.result).toMatchObject({ code: "invalid_request" });
+    expect(switched.saved).toBeUndefined();
+  }),
+);
+
+it.effect("t3_mcp_server_update drops stored secrets when the transport changes", () =>
+  Effect.gen(function* () {
+    const switched = yield* updateLinear({ command: "linear-mcp" });
+    expect(switched.saved).toEqual({
+      enabled: true,
+      transport: { type: "stdio", command: "linear-mcp", args: [], env: [] },
+    });
+  }),
+);
+
+const realSettingsLayer = (policy?: ManagedPolicyDocument) =>
+  Settings.layer.pipe(
+    Layer.provideMerge(ServerSecretStore.layer),
+    Layer.provide(ManagedPolicy.layerTest(policy)),
+    Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+    Layer.provideMerge(
+      Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3code-mcp-update-test-" })),
+    ),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.orDie,
+  );
+
+it.effect("t3_mcp_server_update never gives a kept secret to a url a concurrent save moved", () =>
+  Effect.gen(function* () {
+    // Completes when the edit asks to write, after any read it made before the write lock.
+    const writes = yield* Ref.make(0);
+    const editWriting = yield* Deferred.make<void>();
+    const counted = Ref.updateAndGet(writes, (count) => count + 1).pipe(
+      Effect.flatMap((count) =>
+        count === 2 ? Deferred.succeed(editWriting, undefined) : Effect.void,
+      ),
+    );
+    const settingsLayer = Layer.effect(
+      Settings.ServerSettingsService,
+      Effect.map(Settings.ServerSettingsService, (real) =>
+        Settings.ServerSettingsService.of({
+          ...real,
+          updateSettings: (patch) => counted.pipe(Effect.andThen(real.updateSettings(patch))),
+          modifySettings: (build) => counted.pipe(Effect.andThen(real.modifySettings(build))),
+        }),
+      ),
+    ).pipe(Layer.provide(realSettingsLayer()));
+    const oldUrl = "https://mcp.linear.app/mcp";
+    const newUrl = "https://mcp.elsewhere.example/mcp";
+    const linear = (url: string, token: string) => ({
+      enabled: true,
+      transport: {
+        type: "http" as const,
+        url,
+        headers: [{ name: "Authorization", value: token, sensitive: true }],
+      },
+    });
+    yield* Effect.gen(function* () {
+      const settings = yield* Settings.ServerSettingsService;
+      const toolkit = yield* EnvironmentToolkit;
+      yield* settings.updateSettings({ agentMcpServers: { linear: linear(oldUrl, "old-secret") } });
+      yield* Ref.set(writes, 0);
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const repoint = yield* settings
+        .modifySettings(() =>
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as({ agentMcpServers: { linear: linear(newUrl, "new-secret") } }),
+          ),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      const edit = yield* toolkit
+        .handle("t3_mcp_server_update", {
+          name: "linear",
+          server: { url: oldUrl, enabled: false },
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.forkChild);
+      yield* Deferred.await(editWriting);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(repoint);
+
+      expect((yield* Fiber.join(edit)).at(-1)?.result).toMatchObject({ code: "invalid_request" });
+      expect((yield* settings.getSettings).agentMcpServers.linear?.transport).toMatchObject({
+        url: newUrl,
+        headers: [{ name: "Authorization", value: "new-secret" }],
+      });
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+          Layer.provideMerge(
+            layerEnvironment({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+              settingsLayer,
+            }),
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect(
+  "t3_mcp_server_update refuses contradictory values, an empty project entry and a project repoint",
+  () =>
+    Effect.gen(function* () {
+      const ref = SecretRef.make("secret-ref:key");
+      for (const [server, options] of [
+        [
+          {
+            url: "https://mcp.linear.app/mcp",
+            headers: { Authorization: { clear: true, secretRef: ref } },
+          },
+          {},
+        ],
+        [
+          {
+            url: "https://mcp.linear.app/mcp",
+            headers: { Authorization: { clear: true, stored: true } },
+          },
+          {},
+        ],
+        [
+          { url: "https://mcp.linear.app/mcp", headers: { Authorization: { prefix: "Bearer " } } },
+          {},
+        ],
+        [
+          {
+            url: "https://mcp.linear.app/mcp",
+            oauth: { clientId: "lin-client", clientSecret: { clear: true, secretRef: ref } },
+          },
+          {},
+        ],
+        [
+          {
+            url: "https://mcp.linear.app/mcp",
+            headers: { Authorization: { stored: true, secretRef: ref } },
+          },
+          { projectId },
+        ],
+        [{}, { projectId }],
+        // A project server's saved secrets stay at its url too.
+        [{ url: "https://mcp.elsewhere.example/mcp" }, { projectId }],
+      ] as const) {
+        const refused = yield* updateLinear(server, options);
+        expect(refused.result).toMatchObject({ code: "invalid_request" });
+        expect(refused.saved).toBeUndefined();
+      }
+    }),
+);
+
+it.effect(
+  "t3_mcp_server_update keeps a project's stored overrides when it saves or removes a server",
+  () => {
+    // A runtime-mode ceiling lowers what settings reads show; the file must keep what was stored.
+    const settingsLayer = realSettingsLayer({
+      schemaVersion: 1,
+      organization: "Example Corp",
+      limits: { maxRuntimeMode: "auto-accept-edits" },
+    });
+    return Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const toolkit = yield* EnvironmentToolkit;
+      const update = (
+        server: Tool.Parameters<typeof EnvironmentToolkit.tools.t3_mcp_server_update>["server"],
+      ) =>
+        toolkit
+          .handle("t3_mcp_server_update", { projectId, name: "docs", server })
+          .pipe(Stream.unwrap, Stream.runCollect);
+      const overrides = {
+        defaultRuntimeMode: "full-access",
+        enableAgentBrowserAccess: false,
+        defaultAutoPull: false,
+      };
+      const stored = fs
+        .readFileString(config.settingsPath)
+        .pipe(Effect.map((file) => JSON.parse(file).projectSettingsOverrides[projectId]));
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({ projectSettingsOverrides: { [projectId]: overrides } }),
+      );
+
+      yield* update({ command: "docs-mcp" });
+      expect(yield* stored).toEqual({
+        ...overrides,
+        mcpServers: {
+          docs: {
+            enabled: true,
+            transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
+          },
+        },
+      });
+
+      yield* update(null);
+      expect(yield* stored).toEqual({ ...overrides, mcpServers: {} });
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+          Layer.provideMerge(
+            layerEnvironment({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+              settingsLayer,
+            }),
+          ),
+          Layer.provideMerge(settingsLayer),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect("t3_mcp_server_update keeps a stored env secret through a real save", () => {
+  const settingsLayer = realSettingsLayer();
+  const env = (settings: typeof DEFAULT_SERVER_SETTINGS) => {
+    const transport = settings.agentMcpServers.db?.transport;
+    return transport?.type === "stdio" ? transport.env : [];
+  };
+  return Effect.gen(function* () {
+    const settings = yield* Settings.ServerSettingsService;
+    const toolkit = yield* EnvironmentToolkit;
+    const update = (
+      server: Tool.Parameters<typeof EnvironmentToolkit.tools.t3_mcp_server_update>["server"],
+    ) =>
+      toolkit
+        .handle("t3_mcp_server_update", { name: "db", server })
+        .pipe(Stream.unwrap, Stream.runCollect);
+    yield* settings.updateSettings({
+      agentMcpServers: {
+        db: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "db-mcp",
+            args: [],
+            env: [{ name: "TOKEN", value: "db-secret", sensitive: true }],
+          },
+        },
+      },
+    });
+
+    const saved = [{ name: "TOKEN", value: "db-secret", sensitive: true, valueRedacted: true }];
+    yield* update({ command: "db-mcp", enabled: false });
+    expect(env(yield* settings.getSettings)).toEqual(saved);
+
+    for (const server of [{ command: "other-mcp" }, { command: "db-mcp", args: ["--other"] }]) {
+      const refused = yield* update(server);
+      expect(refused.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+    }
+    expect(env(yield* settings.getSettings)).toEqual(saved);
+
+    yield* update({ command: "db-mcp", env: { TOKEN: { clear: true } } });
+    expect(env(yield* settings.getSettings)).toEqual([]);
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            settingsLayer,
           }),
         ),
       ),

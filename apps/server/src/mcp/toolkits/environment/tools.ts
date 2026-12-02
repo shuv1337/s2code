@@ -96,11 +96,18 @@ const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update"
 }).annotate(Tool.Destructive, true);
 // A secret is never a plain value: settings.json holds plain values as written.
 const McpValueRead = Schema.Union([Schema.String, Schema.Struct({ stored: Schema.Boolean })]);
+// One object shape keeps the schema small. No null: clients may send it for an omitted field.
 const McpValueWrite = Schema.Union([
   Schema.String,
-  Schema.Struct({ secretRef: SecretRef, prefix: Schema.optionalKey(Schema.String) }),
-  Schema.Struct({ stored: Schema.Literal(true) }),
+  Schema.Struct({
+    secretRef: Schema.optionalKey(SecretRef),
+    prefix: Schema.optionalKey(Schema.String),
+    stored: Schema.optionalKey(Schema.Boolean),
+    clear: Schema.optionalKey(Schema.Boolean),
+  }),
 ]);
+const mcpOAuth = <Value extends Schema.Top>(value: Value) =>
+  Schema.Struct({ clientId: TrimmedNonEmptyString, clientSecret: Schema.optionalKey(value) });
 const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
   Schema.Struct({
     enabled: Schema.optionalKey(Schema.Boolean),
@@ -109,12 +116,7 @@ const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
     env: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
     url: Schema.optionalKey(TrimmedNonEmptyString),
     headers: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
-    oauth: Schema.optionalKey(
-      Schema.Struct({
-        clientId: TrimmedNonEmptyString,
-        clientSecret: Schema.optionalKey(value),
-      }),
-    ),
+    oauth: Schema.optionalKey(mcpOAuth(value)),
   });
 const mcpShared = {
   ...shared,
@@ -137,7 +139,7 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
 const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
   ...mcpShared,
   description:
-    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered with a server that needs one, such as Google's). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project only; there `{ enabled }` alone switches the environment's server.",
+    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered, e.g. Google's). Values are saved as written; secrets: `${ENV_VAR}` or `{ secretRef, prefix? }` from `request_secret`. A saved secret omitted, blank or `{ stored: true }` is kept; `{ clear: true }` drops it. To rename a key, clear the old one and give the new one a value. A new url or command line needs each saved secret given again or cleared. With `projectId`, that project only; there `{ enabled }` alone switches the environment's server.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
