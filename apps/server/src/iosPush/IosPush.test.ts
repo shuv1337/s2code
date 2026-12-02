@@ -806,45 +806,122 @@ it.effect.each([
 
 it.effect.each([
   { status: 403, reason: "InvalidProviderToken" },
+  { status: 403, reason: "BadEnvironmentKeyIdInToken" },
+  { status: 403, reason: "NotYetDocumented" },
   { status: 400, reason: "BadTopic" },
   { status: 403, reason: "TopicDisallowed" },
-])("withholds claims after $reason until APNs accepts a send", ({ status, reason }) => {
-  const responses = [
-    { status, body: JSON.stringify({ reason }) },
-    { status: 503, body: "" },
-    { status: 200, body: "" },
-  ];
-  const transport = {
-    request: () =>
-      Effect.sync(() => {
-        const response = responses.shift();
-        if (!response) throw new Error("Unexpected APNs request");
-        return response;
-      }),
-  };
-  return Effect.gen(function* () {
-    const push = yield* IosPush.IosPush;
-    const apns = yield* ApnsClient.ApnsClient;
-    const { principal } = yield* issuePhone();
-    yield* push.register(principal, "phone", registration);
-    yield* push.start();
-    const occurredAt = yield* DateTime.now;
-    const event = { kind: "input", occurredAt } as const;
-    const delivery = {
-      ...registration,
-      notificationId: "1".repeat(64),
-      expiresAt: occurredAt.epochMilliseconds + 60_000,
-      payload: "{}",
+])(
+  "withholds a healthy peer's claim after one $reason until APNs accepts a send",
+  ({ status, reason }) => {
+    const responses = [
+      { status, body: JSON.stringify({ reason }) },
+      { status: 503, body: "" },
+      { status: 200, body: "" },
+    ];
+    const transport = {
+      request: () =>
+        Effect.sync(() => {
+          const response = responses.shift();
+          if (!response) throw new Error("Unexpected APNs request");
+          return response;
+        }),
     };
-    expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
-    yield* apns.send(delivery);
-    expect(yield* push.claimFor(event)).toEqual([]);
-    yield* apns.send(delivery);
-    expect(yield* push.claimFor(event)).toEqual([]);
-    yield* apns.send(delivery);
-    expect(yield* push.claimFor(event)).toEqual([registrationClaim]);
-  }).pipe(Effect.provide(fixture(transport)));
-});
+    return Effect.gen(function* () {
+      const push = yield* IosPush.IosPush;
+      const apns = yield* ApnsClient.ApnsClient;
+      const { principal } = yield* issuePhone();
+      yield* push.register(principal, "first", registration);
+      yield* push.register(principal, "second", { ...registration, token: "b2".repeat(32) });
+      yield* push.start();
+      const occurredAt = yield* DateTime.now;
+      const event = { kind: "input", occurredAt } as const;
+      const delivery = {
+        ...registration,
+        notificationId: "1".repeat(64),
+        expiresAt: occurredAt.epochMilliseconds + 60_000,
+        payload: "{}",
+      };
+      const claims = [
+        registrationClaim,
+        "79423c9e74708ce212f85072f77a8240e170d63fb527df976abdfef114c81568",
+      ];
+      expect(yield* push.claimFor(event)).toEqual(claims);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([]);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual([]);
+      yield* apns.send(delivery);
+      expect(yield* push.claimFor(event)).toEqual(claims);
+    }).pipe(Effect.provide(fixture(transport)));
+  },
+);
+
+it.effect(
+  "retries idle timeouts and device throttling without blaming the phone or its route",
+  () =>
+    Effect.gen(function* () {
+      type Response = { status: number; body: string };
+      const replies = yield* Queue.unbounded<Deferred.Deferred<Response>>();
+      const transport = {
+        request: () =>
+          Effect.gen(function* () {
+            const reply = yield* Deferred.make<Response>();
+            yield* Queue.offer(replies, reply);
+            return yield* Deferred.await(reply);
+          }),
+      };
+      yield* Effect.gen(function* () {
+        const push = yield* IosPush.IosPush;
+        const sink = yield* EventSink.EventSinkV2;
+        const { principal } = yield* issuePhone();
+        yield* push.register(principal, "first", registration);
+        yield* push.register(principal, "second", {
+          ...registration,
+          token: "b2".repeat(32),
+          triggers: { ...registration.triggers, input: false },
+        });
+        yield* push.start();
+        const occurredAt = yield* DateTime.now;
+        const event = { kind: "input", occurredAt } as const;
+        const claims = [
+          registrationClaim,
+          "79423c9e74708ce212f85072f77a8240e170d63fb527df976abdfef114c81568",
+        ];
+        const thread = ThreadId.make("transient-rejections");
+        yield* sink.write({
+          events: [
+            threadCreated(thread, occurredAt),
+            requestEvent(thread, "throttled", "user_input", occurredAt),
+          ],
+        });
+        const answerRetry = Effect.fnUntraced(function* (
+          backoffSeconds: number,
+          status: number,
+          reason: string,
+        ) {
+          yield* TestClock.adjust(Duration.seconds(backoffSeconds));
+          const body = JSON.stringify({ reason });
+          yield* Deferred.succeed(yield* Queue.take(replies), { status, body });
+          yield* TestClock.adjust("0 millis");
+        });
+
+        yield* answerRetry(0, 400, "IdleTimeout");
+        expect(yield* push.claimFor(event)).toEqual(claims);
+        yield* answerRetry(1, 429, "TooManyRequests");
+        yield* answerRetry(2, 429, "TooManyRequests");
+        yield* answerRetry(4, 429, "TooManyRequests");
+        expect(yield* push.claimFor(event)).toEqual(claims);
+        yield* answerRetry(8, 400, "NotYetDocumented");
+        expect(yield* push.claimFor(event)).toEqual(claims);
+        yield* answerRetry(16, 429, "TooManyProviderTokenUpdates");
+        expect(yield* push.claimFor(event)).toEqual([]);
+        yield* TestClock.adjust("32 seconds");
+        yield* Deferred.succeed(yield* Queue.take(replies), { status: 200, body: "" });
+        yield* TestClock.adjust("0 millis");
+        expect(yield* push.claimFor(event)).toEqual(claims);
+      }).pipe(Effect.provide(fixture(transport)));
+    }),
+);
 
 it.effect.each([
   {

@@ -174,21 +174,67 @@ export const makeNodeTransport = (options?: {
 const layerTransport = makeNodeTransport();
 
 type ApnsResult =
-  | { readonly kind: "delivered" | "retry" | "permanent" | "discarded" | "device-rejected" }
+  | {
+      readonly kind:
+        | "delivered"
+        | "retry"
+        | "throttled"
+        | "permanent"
+        | "discarded"
+        | "device-rejected"
+        | "topic-rejected"
+        | "invalid-provider-token";
+    }
   | {
       readonly kind: "unregistered" | "bad-device-token";
       readonly invalidatedAt: number | undefined;
-    }
-  | { readonly kind: "topic-rejected" | "invalid-provider-token" };
+    };
 
-const terminalProviderReasons = new Set([
-  "InvalidProviderToken",
-  "MissingProviderToken",
-  "BadCertificate",
-  "BadCertificateEnvironment",
-  "Forbidden",
-]);
-const terminalTopicReasons = new Set(["TopicDisallowed", "BadTopic", "MissingTopic"]);
+type ReasonClass =
+  | Exclude<ApnsResult["kind"], "delivered" | "discarded">
+  | "expired-provider-token";
+
+// Every reason Apple documents, classified by what it blames:
+// https://developer.apple.com/documentation/usernotifications/handling-notification-responses-from-apns
+const reasonClasses: Readonly<Record<string, ReasonClass>> = {
+  // This request's shape. Held against the registration, never the route.
+  BadCollapseId: "permanent",
+  BadExpirationDate: "permanent",
+  BadMessageId: "permanent",
+  BadPath: "permanent",
+  BadPriority: "permanent",
+  DuplicateHeaders: "permanent",
+  InvalidPushType: "permanent",
+  MethodNotAllowed: "permanent",
+  MissingDeviceToken: "permanent",
+  PayloadEmpty: "permanent",
+  PayloadTooLarge: "permanent",
+  // One phone; its peers on the route are unaffected.
+  BadDeviceToken: "bad-device-token",
+  DeviceTokenNotForTopic: "device-rejected",
+  ExpiredToken: "unregistered",
+  Unregistered: "unregistered",
+  TooManyRequests: "throttled",
+  // The route's topic.
+  BadTopic: "topic-rejected",
+  MissingTopic: "topic-rejected",
+  TopicDisallowed: "topic-rejected",
+  // The route's signing key or certificate.
+  BadCertificate: "invalid-provider-token",
+  BadCertificateEnvironment: "invalid-provider-token",
+  BadEnvironmentKeyIdInToken: "invalid-provider-token",
+  Forbidden: "invalid-provider-token",
+  InvalidProviderToken: "invalid-provider-token",
+  MissingProviderToken: "invalid-provider-token",
+  UnrelatedKeyIdInToken: "invalid-provider-token",
+  ExpiredProviderToken: "expired-provider-token",
+  // Transient on Apple's side or ours, and counted toward the route like a transport timeout.
+  IdleTimeout: "retry",
+  InternalServerError: "retry",
+  ServiceUnavailable: "retry",
+  Shutdown: "retry",
+  TooManyProviderTokenUpdates: "retry",
+};
 const failuresBeforeWithdrawingClaims = 3;
 
 type Route = Pick<IosPushRegistration, "topic" | "apsEnvironment">;
@@ -277,31 +323,28 @@ const layerClient = Layer.effect(
             Effect.timeout("10 seconds"),
             Effect.orElseSucceed(() => null),
           );
-        if (response === null || response.status === 429 || response.status >= 500)
-          return { kind: "retry" };
+        if (response === null || response.status >= 500) return { kind: "retry" };
         if (response.status === 200) return { kind: "delivered" };
         const failure = decodeFailure(response.body).valueOrUndefined;
-        if (response.status === 410 && failure?.reason === "Unregistered") {
-          return { kind: "unregistered", invalidatedAt: failure.timestamp };
-        }
-        if (response.status === 400 && failure?.reason === "BadDeviceToken") {
-          return { kind: "bad-device-token", invalidatedAt: failure.timestamp };
-        }
         const reason = failure?.reason;
-        if (reason !== undefined && terminalTopicReasons.has(reason)) {
-          return { kind: "topic-rejected" };
+        const reasonClass =
+          reason !== undefined && Object.hasOwn(reasonClasses, reason)
+            ? reasonClasses[reason]
+            : undefined;
+        switch (reasonClass) {
+          case undefined:
+            // An unknown reason must not silently exclude a phone. Apple reserves 403 for credential
+            // errors; anything else is retried and counted so the relay takes over if it persists.
+            return { kind: response.status === 403 ? "invalid-provider-token" : "retry" };
+          case "expired-provider-token":
+            if (cached === sentToken) cached = undefined;
+            return { kind: "retry" };
+          case "unregistered":
+          case "bad-device-token":
+            return { kind: reasonClass, invalidatedAt: failure?.timestamp };
+          default:
+            return { kind: reasonClass };
         }
-        if (reason === "DeviceTokenNotForTopic") {
-          return { kind: "device-rejected" };
-        }
-        if (reason !== undefined && terminalProviderReasons.has(reason)) {
-          return { kind: "invalid-provider-token" };
-        }
-        if (response.status === 403 && failure?.reason === "ExpiredProviderToken") {
-          if (cached === sentToken) cached = undefined;
-          return { kind: "retry" };
-        }
-        return { kind: "permanent" };
       },
       (send, input) =>
         send.pipe(
@@ -315,7 +358,7 @@ const layerClient = Layer.effect(
               }
               const terminal =
                 result.kind === "invalid-provider-token" || result.kind === "topic-rejected";
-              // Other rejections describe one device or request, not the route its peers share.
+              // Everything else describes one device or request, not the route its peers share.
               if (!terminal && result.kind !== "retry") return;
               const failures = (failuresByRoute.get(key) ?? 0) + 1;
               failuresByRoute.set(

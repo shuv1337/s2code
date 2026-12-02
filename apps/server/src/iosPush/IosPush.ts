@@ -617,7 +617,7 @@ const make = Effect.gen(function* () {
       }
     }
     const attempts = job.attempts + 1;
-    if (result.kind === "retry")
+    if (result.kind === "retry" || result.kind === "throttled")
       return yield* update("pending", Math.min(1_000 * 2 ** job.attempts, idleMs), attempts);
     yield* update(result.kind === "delivered" ? "delivered" : "failed", 0, attempts);
   });
