@@ -385,6 +385,7 @@ const updateLinear = (
       ? { ...DEFAULT_SERVER_SETTINGS, agentMcpServers: { linear: storedLinear } }
       : {
           ...DEFAULT_SERVER_SETTINGS,
+          agentMcpServers: { linear: storedLinear },
           projectSettingsOverrides: {
             [options.projectId]: { mcpServers: { linear: storedLinear } },
           },
@@ -430,14 +431,14 @@ it.effect.each([{ scope: "environment" }, { scope: "project" }])(
     Effect.gen(function* () {
       const options = scope === "project" ? { projectId } : {};
       const omitted = yield* updateLinear(
-        { url: "https://mcp.linear.app/v2", enabled: false },
+        { url: "https://mcp.linear.app/mcp", enabled: false },
         options,
       );
       expect(omitted.saved).toEqual({
         enabled: false,
         transport: {
           type: "http",
-          url: "https://mcp.linear.app/v2",
+          url: "https://mcp.linear.app/mcp",
           headers: [{ name: "Authorization", ...keptSecret }],
           oauth: { clientId: "lin-client", clientSecret: keptSecret },
         },
@@ -522,6 +523,43 @@ it.effect("t3_mcp_server_update moves a renamed secret header only with a new va
   }),
 );
 
+it.effect("t3_mcp_server_update sends saved secrets to a new url only when given again", () =>
+  Effect.gen(function* () {
+    const url = "https://mcp.elsewhere.example/mcp";
+    for (const server of [
+      { url },
+      { url, headers: { Authorization: "" }, oauth: null },
+      { url, headers: { Authorization: null }, oauth: { clientId: "lin-client" } },
+    ]) {
+      const refused = yield* updateLinear(server);
+      expect(refused.result).toMatchObject({ code: "invalid_request" });
+      expect(refused.saved).toBeUndefined();
+    }
+
+    const moved = yield* updateLinear({
+      url,
+      headers: { Authorization: { secretRef: SecretRef.make("secret-ref:key") } },
+      oauth: null,
+    });
+    expect(moved.saved).toEqual({
+      enabled: true,
+      transport: {
+        type: "http",
+        url,
+        headers: [{ name: "Authorization", value: "new-secret", sensitive: true }],
+      },
+    });
+  }),
+);
+
+it.effect("t3_mcp_server_update refuses an `oauth` switch without a url in a project", () =>
+  Effect.gen(function* () {
+    const switched = yield* updateLinear({ oauth: null }, { projectId });
+    expect(switched.result).toMatchObject({ code: "invalid_request" });
+    expect(switched.saved).toBeUndefined();
+  }),
+);
+
 it.effect("t3_mcp_server_update drops stored secrets when the transport changes", () =>
   Effect.gen(function* () {
     const switched = yield* updateLinear({ command: "linear-mcp" });
@@ -570,10 +608,15 @@ it.effect("t3_mcp_server_update keeps a stored env secret through a real save", 
       },
     });
 
-    yield* update({ command: "db-mcp", args: ["--read-only"] });
-    expect(env(yield* settings.getSettings)).toEqual([
-      { name: "TOKEN", value: "db-secret", sensitive: true, valueRedacted: true },
-    ]);
+    const saved = [{ name: "TOKEN", value: "db-secret", sensitive: true, valueRedacted: true }];
+    yield* update({ command: "db-mcp", enabled: false });
+    expect(env(yield* settings.getSettings)).toEqual(saved);
+
+    for (const server of [{ command: "other-mcp" }, { command: "db-mcp", args: ["--other"] }]) {
+      const refused = yield* update(server);
+      expect(refused.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+    }
+    expect(env(yield* settings.getSettings)).toEqual(saved);
 
     yield* update({ command: "db-mcp", env: { TOKEN: null } });
     expect(env(yield* settings.getSettings)).toEqual([]);

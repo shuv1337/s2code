@@ -94,19 +94,32 @@ type McpValue =
   | string
   | { readonly secretRef: SecretRef; readonly prefix?: string }
   | { readonly stored: true };
+type McpValueInput =
+  | string
+  | { readonly secretRef?: SecretRef; readonly prefix?: string; readonly stored?: boolean }
+  | null;
 interface McpServerInput {
   readonly enabled?: boolean;
   readonly command?: string;
   readonly args?: ReadonlyArray<string>;
-  readonly env?: { readonly [name: string]: McpValue | null };
+  readonly env?: { readonly [name: string]: McpValueInput };
   readonly url?: string;
-  readonly headers?: { readonly [name: string]: McpValue | null };
-  readonly oauth?: { readonly clientId: string; readonly clientSecret?: McpValue | null } | null;
+  readonly headers?: { readonly [name: string]: McpValueInput };
+  readonly oauth?: { readonly clientId: string; readonly clientSecret?: McpValueInput } | null;
 }
 
 /** An omitted or blank value keeps a stored secret; only `null` removes it. */
-const keepStored = (value: McpValue | null | undefined, stored: boolean): McpValue | undefined =>
-  stored && (value === undefined || value === "") ? { stored: true } : (value ?? undefined);
+function resolveValue(value: McpValueInput | undefined, stored: boolean): McpValue | undefined {
+  if (value === null) return undefined;
+  if (typeof value === "string" && value !== "") return value;
+  if (typeof value === "object" && value.secretRef !== undefined) {
+    return value.prefix === undefined
+      ? { secretRef: value.secretRef }
+      : { secretRef: value.secretRef, prefix: value.prefix };
+  }
+  if (stored || (typeof value === "object" && value.stored === true)) return { stored: true };
+  return value === "" ? "" : undefined;
+}
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
@@ -143,8 +156,8 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
       .filter((name) => !Object.hasOwn(given, name))
       .map((name) => [name, undefined] as const),
   ].flatMap(([name, value]) => {
-    const kept = keepStored(value, stored.has(name));
-    return kept === undefined ? [] : [[name, kept] as const];
+    const resolved = resolveValue(value, stored.has(name));
+    return resolved === undefined ? [] : [[name, resolved] as const];
   });
   // Checked before any secretRef is used: each one is good for a single save.
   for (const [name, value] of entries) {
@@ -168,7 +181,7 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   const oauthSecret =
     requestedOAuth === undefined
       ? undefined
-      : keepStored(requestedOAuth.clientSecret, storedOAuthSecret);
+      : resolveValue(requestedOAuth.clientSecret, storedOAuthSecret);
   if (oauthSecret !== undefined && typeof oauthSecret !== "string") {
     if ("stored" in oauthSecret && !storedOAuthSecret) {
       return yield* invalid("No OAuth client secret is stored for this server.");
@@ -176,6 +189,25 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
     if ("secretRef" in oauthSecret && projectId === undefined) {
       return yield* invalid("A `secretRef` can only be used from the thread that asked for it.");
     }
+  }
+  // Like t3_mcp_server_set: a saved secret goes only to the URL or command line it was saved for.
+  const sameDestination =
+    transport?.type === "stdio"
+      ? transport.command === server.command &&
+        transport.args.join("\0") === (server.args ?? []).join("\0")
+      : transport?.url === server.url;
+  const kept = [
+    ...entries.flatMap(([name, value]) =>
+      typeof value !== "string" && "stored" in value ? [name] : [],
+    ),
+    ...(oauthSecret !== undefined && typeof oauthSecret !== "string" && "stored" in oauthSecret
+      ? ["oauth.clientSecret"]
+      : []),
+  ];
+  if (!sameDestination && kept.length > 0) {
+    return yield* invalid(
+      `Saved secrets (${kept.join(", ")}) only go where they were saved. With a new ${server.url === undefined ? "command line" : "url"}, give each a new value or \`null\`.`,
+    );
   }
   const secretRequests = yield* SecretRequests.SecretRequests;
   const variables = yield* Effect.forEach(
@@ -243,7 +275,12 @@ const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(fu
   if (server.command !== undefined || server.url !== undefined) {
     return yield* mcpServerConfig(server, existing, projectId);
   }
-  if (server.args !== undefined || server.env !== undefined || server.headers !== undefined) {
+  if (
+    server.args !== undefined ||
+    server.env !== undefined ||
+    server.headers !== undefined ||
+    server.oauth !== undefined
+  ) {
     return yield* invalid(
       "Give `command` or `url`, or only `enabled` to switch the environment's.",
     );

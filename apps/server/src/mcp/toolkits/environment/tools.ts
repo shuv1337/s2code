@@ -96,10 +96,14 @@ const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update"
 }).annotate(Tool.Destructive, true);
 // A secret is never a plain value: settings.json holds plain values as written.
 const McpValueRead = Schema.Union([Schema.String, Schema.Struct({ stored: Schema.Boolean })]);
+// One object shape keeps the schema small: `secretRef` sets a secret, `{ stored: true }` keeps one.
 const McpValueWrite = Schema.Union([
   Schema.String,
-  Schema.Struct({ secretRef: SecretRef, prefix: Schema.optionalKey(Schema.String) }),
-  Schema.Struct({ stored: Schema.Literal(true) }),
+  Schema.Struct({
+    secretRef: Schema.optionalKey(SecretRef),
+    prefix: Schema.optionalKey(Schema.String),
+    stored: Schema.optionalKey(Schema.Boolean),
+  }),
   Schema.Null,
 ]);
 const mcpOAuth = <Value extends Schema.Top>(value: Value) =>
@@ -139,7 +143,7 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
 const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
   ...mcpShared,
   description:
-    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a user-registered client, e.g. Google). Values are saved as written; secrets: `${ENV_VAR}` or `{ secretRef, prefix? }` from `request_secret`. Omitted saved secrets stay; `null` drops one. With `projectId`, that project only; there `{ enabled }` alone toggles the environment's server.",
+    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered, e.g. Google's). Values are saved as written; secrets: `${ENV_VAR}` or `{ secretRef, prefix? }` from `request_secret`. An omitted saved secret is kept while the url or command line is unchanged; `null` drops it. To rename a header/env key, set the old key to null and supply the new value. With `projectId`, that project only; there `{ enabled }` alone switches the environment's server.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
