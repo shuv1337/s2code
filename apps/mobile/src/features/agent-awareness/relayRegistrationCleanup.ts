@@ -169,10 +169,12 @@ const commit = (change: (current: State) => State) =>
         dirty = true;
         publish(next);
       }
-      if (!dirty) return;
-      const saved = yield* Effect.result(persist(next));
-      if (saved._tag === "Success") dirty = false;
-      else reportStorageError(saved.failure);
+      // A DELETE mark can be recorded during the save; keep saving until the newest state is on disk.
+      for (let target = state ?? next; dirty; target = state ?? target) {
+        const saved = yield* Effect.result(persist(target));
+        if (saved._tag === "Failure") return reportStorageError(saved.failure);
+        if (state === target) dirty = false;
+      }
     }).pipe(Effect.uninterruptible),
   );
 
@@ -233,6 +235,8 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
     Effect.gen(function* () {
       const previousDelete = findUncertain(state, owner)?.deleteAt;
       let safeToClear = false;
+      let marked = false;
+      let unsent = false;
       const result = yield* Effect.exit(
         restore(
           Effect.gen(function* () {
@@ -254,7 +258,12 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
                 clerkToken,
                 deviceId: owner.deviceId,
                 relayUrl: owner.relayUrl,
-                canDispatch: () => canClean(owner),
+                canDispatch: () => {
+                  // The last guard can still skip the DELETE after its mark was recorded.
+                  const allowed = canClean(owner);
+                  unsent = marked && !allowed;
+                  return allowed;
+                },
                 // Outgoing credentials expire, so local storage never holds back the DELETE: the mark
                 // is recorded in memory and persisted on its own fiber.
                 onDispatch: Effect.fn("RelayRegistrationCleanup.markDelete")(function* (
@@ -266,6 +275,7 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
                     hasPassedGrace(findUncertain(state, owner)?.registerAt, at);
                   publish(markUncertain(state ?? emptyState, owner, "deleteAt", at));
                   dirty = true;
+                  marked = true;
                   yield* Effect.forkDetach(commit((current) => current));
                   return true;
                 }),
@@ -277,9 +287,8 @@ const attemptCleanup = Effect.fn("RelayRegistrationCleanup.delete")(function* (o
       const confirmed = Exit.isSuccess(result) && result.value;
       const clear = confirmed && safeToClear;
       yield* commit((current) => {
-        const next = confirmed
-          ? markUncertain(current, owner, "deleteAt", previousDelete)
-          : current;
+        const next =
+          confirmed || unsent ? markUncertain(current, owner, "deleteAt", previousDelete) : current;
         const entry = next.pendingCleanup.find((candidate) =>
           ownsRegistration(candidate.owner, owner),
         );

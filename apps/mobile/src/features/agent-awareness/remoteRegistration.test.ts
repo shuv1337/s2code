@@ -1332,6 +1332,114 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     );
   });
 
+  it.effect("saves every DELETE mark recorded while an earlier save was in flight", () => {
+    Constants.expoConfig!.extra = { relay: { url: relayUrl }, widgetPushEnabled: false };
+    const secondDevice = { ...deviceOwner, deviceId: "device-2" };
+    relayRegistrationStore.current = JSON.stringify({
+      owner: null,
+      pendingCleanup: [{ owner: secondDevice, attempted: true }],
+    });
+    let deletes = 0;
+    let retrying = false;
+    let exchanges = 0;
+    const bothSent = Promise.withResolvers<void>();
+    const saving = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const fetchRelay: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/v1/client/dpop-token")) {
+        // The second retry DELETE is dispatched while the first one's mark is being saved.
+        if (retrying && ++exchanges === 2) await saving.promise;
+        return exchangeResponse("device-a");
+      }
+      if (request.method !== "DELETE") return Response.json({ ok: true });
+      if (++deletes === 4) bothSent.resolve();
+      return Response.json({}, { status: 500 });
+    };
+    let hold = false;
+    relayRegistrationStore.save.mockImplementation(async (_key, json) => {
+      if (hold) {
+        hold = false;
+        saving.resolve();
+        await release.promise;
+      }
+      relayRegistrationStore.current = json;
+    });
+    const jwt = async () => outgoingJwt("account-a");
+    return Effect.gen(function* () {
+      yield* observeRelayRegistrationAccount({
+        accountId: "user-a",
+        readClerkToken: jwt,
+        relayUrl,
+      });
+      setAgentAwarenessRelayTokenProvider(jwt);
+      yield* refreshAgentAwarenessRegistration();
+      setAgentAwarenessRelayTokenProvider(null);
+      yield* observeRelayRegistrationAccount(null);
+      expect(deletes).toBe(2);
+
+      yield* TestClock.adjust("1 second");
+      hold = true;
+      retrying = true;
+      const retry = yield* Effect.forkChild(retryRelayRegistrationCleanup);
+      yield* Effect.promise(() => bothSent.promise);
+      release.resolve();
+      yield* Fiber.join(retry);
+      expect(JSON.parse(relayRegistrationStore.current!).uncertainWrites).toEqual(
+        expect.arrayContaining([
+          { owner: deviceOwner, deleteAt: 1000 },
+          { owner: secondDevice, deleteAt: 1000 },
+        ]),
+      );
+    }).pipe(
+      Effect.provide(layerRelayTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetchRelay),
+    );
+  });
+
+  it.effect("rolls back the DELETE mark when the last dispatch guard skips the DELETE", () => {
+    Constants.expoConfig!.extra = { relay: { url: relayUrl }, widgetPushEnabled: false };
+    relayRegistrationStore.current = JSON.stringify({ owner: deviceOwner, pendingCleanup: [] });
+    const posts: string[] = [];
+    const fetchRelay: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/v1/client/dpop-token")) return exchangeResponse("device-a");
+      posts.push(request.method);
+      return Response.json({ ok: true });
+    };
+    const jwt = async () => outgoingJwt("account-a");
+    const account = { accountId: "user-a", readClerkToken: jwt, relayUrl };
+    let returning: ReturnType<typeof observeRelayRegistrationAccount> | undefined;
+    const skippingRelay = Effect.gen(function* () {
+      const client = yield* ManagedRelay.ManagedRelayClient;
+      return ManagedRelay.ManagedRelayClient.of({
+        ...client,
+        unregisterDevice: (input) =>
+          Effect.gen(function* () {
+            if (!input.canDispatch()) return false;
+            if ((yield* input.onDispatch!(0)) === false) return false;
+            // The account returns between the mark and the final guard.
+            returning = observeRelayRegistrationAccount(account);
+            return input.canDispatch();
+          }),
+      });
+    });
+    return Effect.gen(function* () {
+      yield* observeRelayRegistrationAccount(account);
+      yield* observeRelayRegistrationAccount(null);
+      yield* returning!;
+      expect(JSON.parse(relayRegistrationStore.current!).uncertainWrites ?? []).toEqual([]);
+
+      setAgentAwarenessRelayTokenProvider(jwt);
+      yield* refreshAgentAwarenessRegistration();
+      expect(posts).toEqual(["POST"]);
+    }).pipe(
+      Effect.provideServiceEffect(ManagedRelay.ManagedRelayClient, skippingRelay),
+      Effect.provide(layerRelayTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetchRelay),
+    );
+  });
+
   it.effect("keeps cleanup visible and sends DELETE when a local write fails", () => {
     relayRegistrationStore.current = JSON.stringify({ owner: deviceOwner, pendingCleanup: [] });
     const deletions: string[] = [];
