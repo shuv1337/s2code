@@ -1885,6 +1885,8 @@
   "b6e901ff18c9870c": "Impossible de charger cette vidéo. Vérifiez la connexion et réessayez.",
   "846a81c1af70b4d6": "Impossible d’ouvrir la vidéo",
   "3546993db5f4884d": "Cette vidéo n’a pas pu être chargée ou lue. Vérifiez la connexion, ou appuyez longuement sur la vidéo pour enregistrer ou partager l’original.",
+  "f1bbf479b793d929": "Environnement conservé",
+  "16222e2d94a0547b": "Impossible de lire les réglages d’alertes de cet environnement : il n’a donc pas été supprimé. Réessayez de le supprimer.",
   "83fc001153fecfc0": "Désactivation des alertes en attente",
   "4581dc893e01730f": "Des alertes peuvent encore arriver jusqu’à ce que cet appareil se reconnecte. Pour les arrêter immédiatement, révoquez l’accès de cet appareil dans Partage et accès sur l’hôte.",
   "8e9fc78541e86866": "Révoquez la session d’origine de l’appareil dans Partage et accès sur l’hôte. Un nouveau jumelage ne supprime pas cette session.",

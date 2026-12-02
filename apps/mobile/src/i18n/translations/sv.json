@@ -1885,6 +1885,8 @@
   "b6e901ff18c9870c": "Kunde inte läsa in videon. Kontrollera anslutningen och försök igen.",
   "846a81c1af70b4d6": "Kunde inte öppna videon",
   "3546993db5f4884d": "Videon kunde inte läsas in eller spelas upp. Kontrollera anslutningen, eller tryck och håll på videon för att spara eller dela originalet.",
+  "f1bbf479b793d929": "Miljön behölls",
+  "16222e2d94a0547b": "Det gick inte att läsa miljöns aviseringsinställningar, så den togs inte bort. Försök ta bort den igen.",
   "83fc001153fecfc0": "Väntar på att stänga av notiser",
   "4581dc893e01730f": "Notiser kan fortfarande komma tills enheten återansluter. Du kan stoppa dem direkt genom att återkalla enhetens åtkomst under Delning och åtkomst på värden.",
   "8e9fc78541e86866": "Återkalla enhetens ursprungliga session under Delning och åtkomst på värden. En ny parkoppling tar inte bort den sessionen.",

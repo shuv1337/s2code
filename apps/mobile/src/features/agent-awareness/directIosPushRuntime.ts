@@ -31,7 +31,6 @@ import { loadOrCreateAgentAwarenessDeviceId } from "../../persistence/imperative
 import {
   IosPushPreferencesStore,
   type IosPushOwner,
-  type IosPushPreference,
   type IosPushPreferences,
 } from "../../persistence/ios-push-preferences";
 import { layer as mobileRuntimeLayer, runtime } from "../../lib/runtime";
@@ -136,22 +135,17 @@ async function removeDevice(
 const preferencesRuntime = Atom.runtime(mobileRuntimeLayer);
 const loadPreferences = IosPushPreferencesStore.use((store) => store.load);
 const storedPreferences = preferencesRuntime.atom(loadPreferences).pipe(Atom.keepAlive);
-const savedPreferences = Atom.make<Record<string, IosPushPreference | undefined>>({}).pipe(
-  Atom.keepAlive,
-);
+const savedPreferences = Atom.make<IosPushPreferences | null>(null).pipe(Atom.keepAlive);
 const recoveryPreferences = Atom.make<IosPushPreferences>({}).pipe(Atom.keepAlive);
 
 export const iosPushPreferencesAtom = Atom.make((get) => {
   const stored = get(storedPreferences);
   const saved = get(savedPreferences);
   const recovery = get(recoveryPreferences);
-  return Object.fromEntries(
-    Object.entries({
-      ...AsyncResult.getOrElse(stored, () => ({})),
-      ...saved,
-      ...recovery,
-    }).filter((entry): entry is [string, IosPushPreference] => entry[1] !== undefined),
-  );
+  return {
+    ...(saved ?? AsyncResult.getOrElse(stored, (): IosPushPreferences => ({}))),
+    ...recovery,
+  };
 });
 
 const registration = createDirectIosPushRegistration({
@@ -159,15 +153,11 @@ const registration = createDirectIosPushRegistration({
   save: (id, change) =>
     runtime.runPromise(
       IosPushPreferencesStore.use((store) => store.update(id, change)).pipe(
-        Effect.map((preferences) => preferences[id]),
-        Effect.tap((preference) =>
-          Effect.sync(() => {
-            appAtomRegistry.set(savedPreferences, {
-              ...appAtomRegistry.get(savedPreferences),
-              [id]: preference,
-            });
-          }),
+        // Each commit returns the whole store, so removed environments drop out of the snapshot.
+        Effect.tap((preferences) =>
+          Effect.sync(() => appAtomRegistry.set(savedPreferences, preferences)),
         ),
+        Effect.map((preferences) => preferences[id]),
       ),
     ),
   connection: (id) => {
@@ -340,6 +330,12 @@ export function installDirectIosPush(): () => void {
   let previous = appAtomRegistry.get(directIosPushInputsAtom);
   if (AppState.currentState !== "background") refreshDirectIosPush();
   const unsubscribe = appAtomRegistry.subscribe(directIosPushInputsAtom, (inputs) => {
+    const catalog = appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries;
+    for (const id of previous.keys()) {
+      if (!inputs.has(id) && !catalog.has(id)) {
+        void registration.forgetRemoved(id).catch(() => {});
+      }
+    }
     for (const [id, next] of inputs) {
       const before = previous.get(id);
       if (
@@ -417,7 +413,7 @@ export function stopOutgoingDirectIosPush(
       },
     );
     return disconnectIosPushTargets(targets, (known) =>
-      runDisconnect(known).then((results) => void reportDisconnect(results)),
+      runDisconnect(known).then((results) => void reportDisconnect(results, false)),
     );
   });
 }
@@ -425,8 +421,23 @@ export function stopOutgoingDirectIosPush(
 const runDisconnect = (targets: Parameters<typeof registration.disableMany>[0]) =>
   Effect.runPromise(registration.disableMany(targets));
 
-function reportDisconnect(results: Awaited<ReturnType<typeof runDisconnect>>): boolean {
-  if (results.some((result) => Exit.isSuccess(result) && result.value === "revoke-needed")) {
+function reportDisconnect(
+  results: Awaited<ReturnType<typeof runDisconnect>>,
+  removing: boolean,
+): boolean {
+  if (
+    removing &&
+    results.some((result) => Exit.isSuccess(result) && result.value === "read-failed")
+  ) {
+    Dialog.alert(
+      m(msg("Environment kept")),
+      m(
+        msg(
+          "Could not read this environment's alert settings, so it was not removed. Try removing it again.",
+        ),
+      ),
+    );
+  } else if (results.some((result) => Exit.isSuccess(result) && result.value === "revoke-needed")) {
     Dialog.alert(m(msg("Alert removal pending")), m(revokeIosPushSessionMessage));
   } else if (
     results.some((result) => Exit.isSuccess(result) && result.value === "pending-unregister")
@@ -459,6 +470,7 @@ export async function stopDirectIosPushForDisconnect(
         ] as const;
       }),
     ),
+    options.discardCredentials ?? false,
   );
   return !options.discardCredentials || canDiscard;
 }

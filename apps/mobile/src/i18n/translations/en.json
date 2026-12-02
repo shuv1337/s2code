@@ -1885,6 +1885,8 @@
   "b6e901ff18c9870c": "Could not load this video. Check the connection and try again.",
   "846a81c1af70b4d6": "Could not open video",
   "3546993db5f4884d": "This video couldn't be loaded or played. Check the connection, or touch and hold the video to save or share the original.",
+  "f1bbf479b793d929": "Environment kept",
+  "16222e2d94a0547b": "Could not read this environment's alert settings, so it was not removed. Try removing it again.",
   "83fc001153fecfc0": "Alert removal pending",
   "4581dc893e01730f": "Alerts may still arrive until this device reconnects. To stop them now, revoke this device under Sharing & access on the host.",
   "8e9fc78541e86866": "Revoke the original device session in Sharing & access on the host. Pairing again does not remove it.",

@@ -112,7 +112,7 @@ describe("threadRouteOpensDraft", () => {
     };
     expect(threadRouteIsHydrating(missing)).toBe(false);
     expect(
-      threadRouteOpensDraft({ ...missing, threadWasShown: false, fromNotification: true }),
+      threadRouteOpensDraft({ ...missing, threadWasShown: true, fromNotification: true }),
     ).toBe(false);
     const deleted = { ...settled, detailStatus: "deleted" as const };
     expect(threadRouteIsHydrating(deleted)).toBe(false);
