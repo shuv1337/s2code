@@ -96,28 +96,12 @@ describe("threadRouteIsHydrating", () => {
 });
 
 describe("threadRouteOpensDraft", () => {
-  it("keeps the route while a reconnecting environment may still deliver the thread", () => {
-    expect(threadRouteOpensDraft({ connectionState: "reconnecting", detailStatus: "empty" })).toBe(
-      false,
-    );
+  it("keeps the route while an unreachable environment may still deliver the thread", () => {
+    expect(threadRouteOpensDraft({ detailStatus: "empty", threadWasShown: false })).toBe(false);
   });
 
-  it("keeps the route while Reconnect retries a thread that failed to sync", () => {
-    const failedDetail = {
-      ...settled,
-      connectionState: "connecting" as const,
-      detailStatus: "empty" as const,
-      detailHasError: true,
-    };
-    expect(threadRouteIsHydrating(failedDetail)).toBe(false);
-    expect(threadRouteOpensDraft(failedDetail)).toBe(false);
-  });
-
-  it("opens a draft once the thread can't arrive", () => {
-    expect(
-      threadRouteOpensDraft({ connectionState: "reconnecting", detailStatus: "deleted" }),
-    ).toBe(true);
-    expect(threadRouteOpensDraft({ connectionState: "offline", detailStatus: "empty" })).toBe(true);
+  it("opens a draft once a thread the route showed is deleted", () => {
+    expect(threadRouteOpensDraft({ detailStatus: "deleted", threadWasShown: true })).toBe(true);
   });
 
   it("keeps the unavailable state for a notification target after a host or thread disappears", () => {
@@ -127,10 +111,14 @@ describe("threadRouteOpensDraft", () => {
       connectionState: "offline" as const,
     };
     expect(threadRouteIsHydrating(missing)).toBe(false);
-    expect(threadRouteOpensDraft({ ...missing, fromNotification: true })).toBe(false);
+    expect(
+      threadRouteOpensDraft({ ...missing, threadWasShown: false, fromNotification: true }),
+    ).toBe(false);
     const deleted = { ...settled, detailStatus: "deleted" as const };
     expect(threadRouteIsHydrating(deleted)).toBe(false);
-    expect(threadRouteOpensDraft({ ...deleted, fromNotification: true })).toBe(false);
+    expect(
+      threadRouteOpensDraft({ ...deleted, threadWasShown: true, fromNotification: true }),
+    ).toBe(false);
   });
 });
 

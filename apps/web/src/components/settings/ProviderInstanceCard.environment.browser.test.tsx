@@ -1,8 +1,37 @@
+import { getProviderClient } from "@t3tools/client-runtime/provider-clients";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
-import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
+import "~/index.css";
+import { ProviderEnvironmentSection, ProviderInstanceCard } from "./ProviderInstanceCard";
+
+it("lets an admin enable the retained Grok provider", async () => {
+  const onUpdate = vi.fn(async () => true);
+  const instance = { driver: ProviderDriverKind.make("grok"), enabled: false, config: {} };
+  await using screen = await render(
+    <ProviderInstanceCard
+      instanceId={ProviderInstanceId.make("grok")}
+      instance={instance}
+      driverOption={getProviderClient("grok")}
+      liveProvider={undefined}
+      mode="list"
+      onUpdate={onUpdate}
+      hiddenModels={[]}
+      favoriteModels={[]}
+      modelOrder={[]}
+      onHiddenModelsChange={() => {}}
+      onFavoriteModelsChange={() => {}}
+      onToggleFavorite={() => {}}
+      onModelOrderChange={() => {}}
+    />,
+  );
+  const enable = screen.getByRole("switch", { name: "Enable Grok" });
+  await expect.element(enable).toBeEnabled();
+  await userEvent.click(enable);
+  expect(onUpdate).toHaveBeenCalledWith({ driver: "grok", enabled: true, config: {} });
+});
 
 const savedSecret = {
   name: "FAKE_API_KEY",
@@ -172,5 +201,82 @@ describe("ProviderEnvironmentSection external settings writes", () => {
     // Another client deletes the variable. The row must not come back.
     await screen.rerender(<ProviderEnvironmentSection environment={[]} onChange={onChange} />);
     await expect.element(acknowledged).not.toBeInTheDocument();
+  });
+});
+
+describe("ProviderEnvironmentSection name validation", () => {
+  it("marks names that hold back saving", async () => {
+    await using screen = await render(
+      <ProviderEnvironmentSection
+        environment={[{ name: "BAD-REDACTED", value: "", sensitive: true, valueRedacted: true }]}
+        onChange={vi.fn()}
+      />,
+    );
+    const redactedName = screen.getByRole("textbox", { name: "Environment variable name 1" });
+    await expect.element(redactedName).not.toHaveAttribute("aria-invalid");
+
+    await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+    const name = screen.getByRole("textbox", { name: "Environment variable name 2" });
+    await expect.element(name).not.toHaveAttribute("aria-invalid");
+
+    await userEvent.fill(name, "MY-VAR");
+    await userEvent.tab();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+
+    await userEvent.clear(name);
+    await userEvent.fill(screen.getByLabelText("Environment variable value 2"), "1");
+    await userEvent.tab();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+
+    await userEvent.fill(name, "MY_VAR");
+    await userEvent.tab();
+    await expect.element(name).not.toHaveAttribute("aria-invalid");
+  });
+
+  it("stops blocking saves after clearing a value or toggling sensitivity back on a blank row", async () => {
+    const onChange = vi.fn();
+    await using screen = await render(
+      <ProviderEnvironmentSection
+        environment={[{ name: "EXISTING_VAR", value: "one", sensitive: true }]}
+        onChange={onChange}
+      />,
+    );
+    const existingName = screen.getByRole("textbox", { name: "Environment variable name 1" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+    const clearedName = screen.getByRole("textbox", { name: "Environment variable name 2" });
+    const clearedValue = screen.getByLabelText("Environment variable value 2");
+
+    await userEvent.fill(clearedValue, "temp");
+    await userEvent.tab();
+    await expect.element(clearedName).toHaveAttribute("aria-invalid", "true");
+
+    await userEvent.clear(clearedValue);
+    await userEvent.tab();
+    await expect.element(clearedName).not.toHaveAttribute("aria-invalid");
+
+    await userEvent.fill(existingName, "UPDATED_VAR");
+    await userEvent.tab();
+    expect(onChange).toHaveBeenLastCalledWith([
+      { name: "UPDATED_VAR", value: "one", sensitive: true },
+    ]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+    const toggledName = screen.getByRole("textbox", { name: "Environment variable name 3" });
+    const toggledLock = screen.getByRole("button", {
+      name: "Mark environment variable 3 as sensitive",
+    });
+
+    await userEvent.click(toggledLock);
+    await expect.element(toggledName).toHaveAttribute("aria-invalid", "true");
+
+    await userEvent.click(toggledLock);
+    await expect.element(toggledName).not.toHaveAttribute("aria-invalid");
+
+    await userEvent.fill(existingName, "FINAL_VAR");
+    await userEvent.tab();
+    expect(onChange).toHaveBeenLastCalledWith([
+      { name: "FINAL_VAR", value: "one", sensitive: true },
+    ]);
   });
 });

@@ -136,7 +136,10 @@ const make = Effect.gen(function* () {
   const admitted = (server: KnownMcpServer, caller: SharedMcpServerCaller) =>
     caller === undefined || SharedMcpServers.sharedMcpServerAdmits(server, caller);
   /** Entries of a transport this version doesn't know are invisible here, as if absent. */
-  const find = (configured: ServerSettings["mcpServers"], id: McpServerId) => {
+  const find = (
+    configured: ServerSettings["mcpServers"],
+    id: McpServerId,
+  ): KnownMcpServer | undefined => {
     const entry = Object.hasOwn(configured, id) ? configured[id] : undefined;
     return entry !== undefined && isKnown(entry) ? entry : undefined;
   };
@@ -145,7 +148,7 @@ const make = Effect.gen(function* () {
     configured: ServerSettings["mcpServers"],
     id: McpServerId,
     caller: SharedMcpServerCaller,
-  ) => {
+  ): Effect.Effect<KnownMcpServer | undefined, SharedMcpServerManagementError> => {
     const saved = find(configured, id);
     return saved !== undefined && !admitted(saved, caller)
       ? Effect.fail(new SharedMcpServerManagementError({ reason: "not_bound_to_caller" }))
@@ -175,13 +178,11 @@ const make = Effect.gen(function* () {
       return yield* new SharedMcpServerManagementError({ reason: "token_conflict" });
     const resolve = Effect.fnUntraced(function* (configured: ServerSettings["mcpServers"]) {
       const reached = yield* reachable(configured, validated.id, caller);
+      const saved: McpServerConfig | undefined =
+        reached !== undefined && isHttpMcpServer(reached) ? reached : undefined;
       // Agents' set tool is URL-only: it never creates, repoints or rebinds a local process.
-      if (reached !== undefined && !isHttpMcpServer(reached))
+      if (saved === undefined && Object.hasOwn(configured, validated.id))
         return yield* new SharedMcpServerManagementError({ reason: "local_process" });
-      const unknownEntry = Object.hasOwn(configured, validated.id) && reached === undefined;
-      if (unknownEntry)
-        return yield* new SharedMcpServerManagementError({ reason: "local_process" });
-      const saved = reached;
       const url = validated.url ?? saved?.url;
       if (url === undefined)
         return yield* new SharedMcpServerManagementError({ reason: "url_required" });

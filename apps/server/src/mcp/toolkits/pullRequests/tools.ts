@@ -614,6 +614,7 @@ export const CreatePullRequestResult = Schema.Struct({
   repository: Schema.String.annotate({
     description: "The repository the PR is on (owner/name).",
   }),
+  headBranch: Schema.String,
   created: Schema.Boolean.annotate({
     description: "False when the branch already had an open PR.",
   }),
@@ -687,11 +688,17 @@ const CreatePullRequestRepository = TrimmedNonEmptyString.check(
   ),
 );
 
+const UpdateNames = Schema.Array(TrimmedNonEmptyString).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(25),
+);
+
 const CreatePullRequestTool = Tool.make("pull_request_create", {
   description:
-    "Push this thread's branch, then open or return its PR on origin and link it. Pass repository (owner/name) to target another.",
+    "Push this thread's branch, or `head` from another worktree, and open or return its PR on origin. Pass `repository` (owner/name) to target another repository.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    head: Schema.optional(TrimmedNonEmptyString),
     title: TrimmedNonEmptyString,
     body: Schema.String,
     base: Schema.optional(TrimmedNonEmptyString),
@@ -701,6 +708,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
       description:
         "Visible to writers only; the branch never reaches origin. Fails on a host without private PRs.",
     }),
+    labels: Schema.optional(UpdateNames),
   }),
   success: CreatePullRequestResult,
   failure: PullRequestToolError,
@@ -712,11 +720,6 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
-
-const UpdateNames = Schema.Array(TrimmedNonEmptyString).check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(25),
-);
 
 const UpdatePullRequestTool = Tool.make("pull_request_update", {
   description:

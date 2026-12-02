@@ -425,6 +425,8 @@ it.effect(
             requestEvent(child, "child-approval", "command", at),
           ],
         });
+        yield* TestClock.adjust("0 millis");
+        expect(yield* Queue.size(received), "the child approval reaches the parent").toBe(1);
         const approval = yield* Queue.take(received);
         expect(approval).not.toContain("private delegation prompt");
         expect(JSON.parse(approval)).toMatchObject({
@@ -433,14 +435,17 @@ it.effect(
         });
         expect(JSON.parse(approval).body).not.toHaveProperty("runId");
         yield* sink.write({ events: [runEvent(parent, 1, "completed", at)] });
+        yield* TestClock.adjust("0 millis");
         yield* TestClock.adjust("5 seconds");
         expect(yield* Queue.size(received)).toBe(0);
         yield* sink.write({
           events: [requestEvent(child, "child-approval", "command", at, "resolved")],
         });
+        yield* TestClock.adjust("0 millis");
         yield* TestClock.adjust("5 seconds");
         expect(yield* Queue.size(received)).toBe(0);
         yield* TestClock.adjust("5 seconds");
+        expect(yield* Queue.size(received), "completion after the child wait clears").toBe(1);
         expect(JSON.parse(yield* Queue.take(received))).toMatchObject({
           aps: { alert: { body: "An agent finished its run." } },
           body: { environmentId, threadId: parent, runId: `${parent}-run-1` },

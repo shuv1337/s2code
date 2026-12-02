@@ -1,5 +1,6 @@
 import { assert, test } from "vite-plus/test";
 import { makeMethods } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   AuthSessionId,
   AuthOrchestrationReadScope,
@@ -91,7 +92,7 @@ const dependencies = Layer.mergeAll(
   Layer.mock(ProviderInstances.ProviderInstanceRegistry)({
     getInstance: () => Effect.undefined,
   }),
-).pipe(Layer.provideMerge(database), Layer.provideMerge(runtime));
+).pipe(Layer.provideMerge(database), Layer.provideMerge(runtime), Layer.provide(NodeCrypto.layer));
 const layer = Watch.layer.pipe(Layer.provideMerge(dependencies));
 const httpLayer = WatchHttp.layer.pipe(
   Layer.provide(

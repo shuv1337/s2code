@@ -7,6 +7,8 @@ import {
 
 import { macosProfile, windowsAdml, windowsAdmx } from "./policyTemplates.ts";
 
+import { ProviderDriverKind } from "@t3tools/contracts";
+
 it("gives every registry value the Windows reader accepts a Group Policy control", () => {
   const admx = windowsAdmx();
   for (const name of Object.keys(WINDOWS_POLICY_VALUES)) {
@@ -46,4 +48,26 @@ it("describes the Telemetry Group Policy control as agent feedback delivery whil
     adml,
     '<string id="Telemetry_Help">Disabled stops opt-in agent feedback reports from leaving this machine. Background usage data and relay traces are always off.</string>',
   );
+});
+
+it("keeps carriage returns in the macOS profile's provider environment strings", () => {
+  const profile = macosProfile(
+    {
+      schemaVersion: 1,
+      organization: "Example Corp",
+      limits: {
+        providers: {
+          instances: {
+            [ProviderDriverKind.make("claudeAgent")]: {
+              locked: true,
+              environment: [{ name: "EXAMPLE_PAYLOAD", value: "first\r\nsecond\rthird\n<&>" }],
+            },
+          },
+        },
+      },
+    },
+    { profile: "profile-uuid", payload: "payload-uuid" },
+  );
+  assert(profile._tag === "Valid");
+  assert.include(profile.profile, "<string>first&#13;\nsecond&#13;third\n&lt;&amp;&gt;</string>");
 });

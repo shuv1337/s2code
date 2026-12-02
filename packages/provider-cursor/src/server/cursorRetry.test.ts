@@ -29,7 +29,7 @@ interface Attempt {
 function loadRetryLoop(format: "cjs" | "esm") {
   const require = NodeModule.createRequire(import.meta.url);
   const directory = NodePath.dirname(require.resolve("@cursor/sdk"));
-  const source = NodeFS.readFileSync(NodePath.join(directory, "..", format, "242.js"), "utf8");
+  const source = NodeFS.readFileSync(NodePath.join(directory, "..", format, "931.js"), "utf8");
   const marker = source.indexOf(
     "checkpointHandler:r,runOptions:n,requestId:o,hooks:s,cancellation:",
   );
@@ -69,15 +69,19 @@ function loadRetryLoop(format: "cjs" | "esm") {
   const initialDelay = /let \w+=([\w$]+);/.exec(loop)![1]!;
   const uuid = /=\(0,([\w$]+)\.C\)\(\)/.exec(loop)![1]!;
   const proto = /new ([\w$]+)\.QFf/.exec(loop)![1]!;
-  const sameState = /([\w$]+)\(\(\w+=\w+\)\.turns/.exec(loop)![1]!;
+  const sameState = /([\w$]+)\(\w+,\w+\)\|\|\(\w+=\w+\),\w+=\w+,\w+=new /.exec(loop)![1]!;
   const errorClass = /error:new ([\w$]+)\("Agent turn stopped/.exec(loop)![1]!;
-  // SDK 1.5.0 tracks retry progress for its own diagnostics; the guard does not depend on it.
-  const progressTracker = /new ([\w$]+)\(\{path:"retry"/.exec(loop)?.[1];
-  // It also counts retries by reason and attempt bucket.
-  const retryMetric =
-    /const \w+=([\w$]+)\(\w+\);try\{([\w$]+)\.increment\(\w+,1,\{attempt:([\w$]+)\(/.exec(loop);
-  // And it may move a stalled stream to another transport path; these fixtures never change paths.
-  const streamPathChange = /\}catch\{\}const \w+=([\w$]+)\(\w+,\w+\);if\(void 0!==/.exec(loop)?.[1];
+  // Stub SDK-only diagnostics; the patched guard and the retry loop still run.
+  const progressTracker = /new ([\w$]+)\(\{path:"retry"/.exec(loop)![1]!;
+  const ownerAbortError = /\.error instanceof ([\w$]+)&&"owner"===/.exec(loop)![1]!;
+  const stopReasonMetric = /if\("throw"===[\w$]+\.action\)\{const \w+=([\w$]+)\(\w+\);/.exec(
+    loop,
+  )![1]!;
+  const [, retryReason, retryCounter, attemptBucket] =
+    /const \w+=([\w$]+)\([\w$]+\);try\{([\w$]+)\.increment\(\w+,1,\{attempt:([\w$]+)\(/.exec(loop)!;
+  const dropTrigger = /\}catch\{\}const \w+=([\w$]+)\(\w+,\w+\);void 0!==\w+&&\w+\.noteDrop/.exec(
+    loop,
+  )![1]!;
   const guardPath = NodePath.join(directory, "..", "s2code-retry.cjs");
   const globals = {
     [initialDelay]: 0,
@@ -91,22 +95,16 @@ function loadRetryLoop(format: "cjs" | "esm") {
     [sameState]: () => true,
     [errorClass]: Error,
     s2codeRetryGuard: NodeFS.existsSync(guardPath) ? require(guardPath) : undefined,
-    ...(progressTracker === undefined
-      ? {}
-      : {
-          [progressTracker]: class RetryProgress {
-            noteModelOutput() {}
-            noteDrop() {}
-          },
-        }),
-    ...(retryMetric === null
-      ? {}
-      : {
-          [retryMetric[1]!]: () => "retry",
-          [retryMetric[2]!]: { increment() {} },
-          [retryMetric[3]!]: () => "0",
-        }),
-    ...(streamPathChange === undefined ? {} : { [streamPathChange]: () => undefined }),
+    [progressTracker]: class RetryProgress {
+      noteModelOutput() {}
+      noteDrop() {}
+    },
+    [ownerAbortError]: class OwnerAbortError extends Error {},
+    [stopReasonMetric]: () => undefined,
+    [retryReason!]: () => "retry",
+    [retryCounter!]: { increment() {} },
+    [attemptBucket!]: () => "0",
+    [dropTrigger]: () => undefined,
   };
   return NodeVM.runInNewContext(`${loop}; ${name}`, globals) as (input: object) => Promise<void>;
 }
@@ -221,7 +219,7 @@ describe.each(["cjs", "esm"] as const)("Cursor SDK %s retry boundary", (format) 
     const answers: string[] = [];
     const diagnostics: CursorRetryDiagnostic[] = [];
     let toolExecutions = 0;
-    const state = { turns: [], rootPromptMessagesJson: [] };
+    const state = { turns: [], rootPromptMessagesJson: [], pendingToolCalls: [] };
     const interaction = {
       sendUpdate: async (_context: unknown, update: { message: { case: string } }) => {
         if (update.message.case === "turnEnded") answers.push("answer");

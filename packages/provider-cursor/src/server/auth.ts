@@ -208,7 +208,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
             openBrowser: false,
             store: pendingStore,
             signal,
-            apiKeyName: `T3 Code - ${options.displayName}`,
+            apiKeyName: `S2Code - ${options.displayName}`,
             onLoginUrl: (authorizationUrl) => {
               if (active === flow) Queue.offerUnsafe(urls, authorizationUrl);
             },
@@ -391,7 +391,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
         new ProviderSetupError({
           instanceId: options.instanceId,
           operation: "complete",
-          detail: "Finish signing in on the Cursor website. No redirect URL is needed.",
+          detail: "Finish signing in on the page that opened. No redirect URL is needed.",
         }),
       ),
     cancel: (owner, id) =>
