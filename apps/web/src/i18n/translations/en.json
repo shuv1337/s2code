@@ -9331,7 +9331,7 @@
   "ea34a190b0bd804c": "Agents on {target} can then work on {source} too.",
   "974f8c65e8b5f492": "Forget {label}? Agents here stop working there, and their session on {label} ends too if it answers.",
   "6cf9e3083b15614f": "{label} did not answer",
-  "aa9db7d2823e8589": "Revoke \"S2Code · …\" in {label}''s Sharing & access to end the session there too.",
+  "ad8ee8c144f4966a": "Revoke \"S2Code · …\" or \"T3 Code · …\" in {label}''s Sharing & access to end the session there too.",
   "81c9796bf61b306a": "Could not forget the link",
   "130e51beb6cf5aad": "Link an environment",
   "122c3e355699e69d": "Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that environment's Sharing & access, where it can be revoked.",
