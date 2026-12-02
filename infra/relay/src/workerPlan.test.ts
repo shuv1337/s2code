@@ -103,6 +103,9 @@ const planWorker = (env: Readonly<Record<string, string>>) => {
       envKeys,
       resourceIds: Object.keys(stack.resources),
       resourceTypes: Object.values(stack.resources).map((resource) => resource.Type),
+      bindingIds: Object.values(stack.bindings).flatMap((bindings) =>
+        bindings.map((binding) => binding.sid),
+      ),
     };
   }).pipe(
     Effect.provide(
@@ -182,6 +185,15 @@ describe("RelayWorker plan and runtime isolation", () => {
         assert.isFalse(resourceTypes.some((type) => type.startsWith("Axiom.")));
         assert.isFalse(resourceTypes.includes("Cloudflare.R2.Bucket"));
       }),
+  );
+
+  test.provider("plan phase provisions no account-deletion notice sender", () =>
+    Effect.gen(function* () {
+      const { bindingIds, resourceTypes } = yield* planWorker(externalDbEnv);
+      assert.include(bindingIds, "HOOK_RATE_LIMIT");
+      assert.notInclude(bindingIds, "ACCOUNT_EMAIL");
+      assert.isFalse(resourceTypes.some((type) => type.startsWith("Cloudflare.Email.")));
+    }),
   );
 
   test.provider(

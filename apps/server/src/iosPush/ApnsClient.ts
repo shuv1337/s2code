@@ -194,6 +194,10 @@ const failuresBeforeWithdrawingClaims = 3;
 type Route = Pick<IosPushRegistration, "topic" | "apsEnvironment">;
 const routeKey = (route: Route) => `${route.apsEnvironment}:${route.topic}`;
 
+// `apns-expiration` is whole seconds, so an alert is undeliverable once the clock reaches that second.
+export const isExpired = (expiresAt: number, now: number) =>
+  Math.floor(now / 1000) >= Math.floor(expiresAt / 1000);
+
 interface Delivery extends Route, Pick<IosPushRegistration, "token"> {
   readonly notificationId: string;
   readonly expiresAt: number;
@@ -223,6 +227,8 @@ const layerClient = Layer.effect(
     const config = yield* IosPushConfig;
     const transport = yield* ApnsTransport;
     let cached: { token: string; issuedAt: number } | undefined;
+    // Health is per route, including InvalidProviderToken: an APNs key can be scoped to one topic
+    // or environment, so a rejection on one route says nothing about the others.
     const failuresByRoute = new Map<string, number>();
     const canClaim = (route: Route) =>
       config?.topics.has(route.topic) === true &&
@@ -234,7 +240,7 @@ const layerClient = Layer.effect(
         const now = yield* Clock.currentTimeMillis;
         const issuedAt = Math.floor(now / 1000);
         const expiration = Math.floor(input.expiresAt / 1000);
-        if (issuedAt >= expiration || Buffer.byteLength(input.payload) > 4096)
+        if (isExpired(input.expiresAt, now) || Buffer.byteLength(input.payload) > 4096)
           return { kind: "discarded" };
 
         if (!cached || issuedAt < cached.issuedAt || issuedAt - cached.issuedAt >= 45 * 60) {
@@ -309,6 +315,8 @@ const layerClient = Layer.effect(
               }
               const terminal =
                 result.kind === "invalid-provider-token" || result.kind === "topic-rejected";
+              // Other rejections describe one device or request, not the route its peers share.
+              if (!terminal && result.kind !== "retry") return;
               const failures = (failuresByRoute.get(key) ?? 0) + 1;
               failuresByRoute.set(
                 key,
