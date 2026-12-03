@@ -3547,10 +3547,21 @@ it.effect(
       const mcpConfigs = yield* Ref.make<
         ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
       >([]);
+      const executor = {
+        transport: "stdio",
+        command: "executor",
+        args: ["mcp", "--host", "https://executor.test"],
+        env: { EXECUTOR_NO_UPDATE_CHECK: "1" },
+        enabled: true,
+      } as const;
       const settings = Context.get(
         yield* Layer.build(
           ServerSettings.layerTest({
-            mcpServers: { [McpServerId.make("executor")]: { url: "https://executor.test/mcp" } },
+            mcpServers: {
+              [McpServerId.make("executor")]: executor,
+              [McpServerId.make("legacy")]: { url: "https://executor.test/mcp" },
+              [McpServerId.make("private")]: { ...executor, env: { EXECUTOR_TOKEN: "secret" } },
+            },
           }),
         ),
         ServerSettings.ServerSettingsService,
@@ -3581,7 +3592,13 @@ it.effect(
         const original = (yield* Ref.get(mcpConfigs)).at(-1);
         assert.isDefined(original);
         assert.deepEqual(original?.sharedMcpServers, [
-          { name: "shared-executor", endpoint: "http://127.0.0.1:43123/mcp/servers/executor" },
+          {
+            name: "shared-executor",
+            endpoint: "http://127.0.0.1:43123/mcp/servers/executor",
+            executorCli: { command: "executor", origin: "https://executor.test" },
+          },
+          { name: "shared-legacy", endpoint: "http://127.0.0.1:43123/mcp/servers/legacy" },
+          { name: "shared-private", endpoint: "http://127.0.0.1:43123/mcp/servers/private" },
         ]);
         const originalToken = original?.authorizationHeader.replace(/^Bearer\s+/, "");
         assert.isDefined(originalToken);
@@ -3589,16 +3606,19 @@ it.effect(
         yield* manager.detach({ providerSessionId, threadId, detail: "Workspace changed." });
         yield* settings.updateSettings({
           mcpServers: {
-            [McpServerId.make("executor")]: null,
+            [McpServerId.make("executor")]: {
+              ...executor,
+              args: ["mcp", "--host=https://new-executor.test"],
+            },
+            [McpServerId.make("legacy")]: null,
+            [McpServerId.make("private")]: { ...executor, env: { PATH: "/other/bin" } },
             [McpServerId.make("docs")]: {
               url: "https://docs.test/mcp",
               bearerToken: "",
               enabled: true,
             },
             [McpServerId.make("bound")]: {
-              url: "https://bound.test/mcp",
-              bearerToken: "",
-              enabled: true,
+              ...executor,
               projectIds: [ProjectId.make("project-elsewhere")],
             },
           },
@@ -3622,6 +3642,12 @@ it.effect(
         );
         assert.deepEqual((yield* mcpSessions.read(threadId))?.sharedMcpServers, [
           { name: "shared-docs", endpoint: "http://127.0.0.1:43123/mcp/servers/docs" },
+          {
+            name: "shared-executor",
+            endpoint: "http://127.0.0.1:43123/mcp/servers/executor",
+            executorCli: { command: "executor", origin: "https://new-executor.test" },
+          },
+          { name: "shared-private", endpoint: "http://127.0.0.1:43123/mcp/servers/private" },
         ]);
         assert.equal((yield* registry.resolve(originalToken!))?.thread.threadId, threadId);
 

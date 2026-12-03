@@ -5,6 +5,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
+import type { ExecutorCliStdioTarget } from "./executorCliStdio.ts";
 
 /**
  * Sent by MCP clients that need T3 to curate their listed toolset.
@@ -43,13 +44,14 @@ export interface McpProviderSessionTools {
 }
 
 /**
- * A remote MCP server from Settings, reached through T3's proxy with the
+ * A shared MCP server from Settings, reached through T3's proxy with the
  * session's own `authorizationHeader`; the upstream credential never leaves T3.
  */
 export interface SharedMcpServer {
   /** Already namespaced; use it verbatim as the harness entry name. */
   readonly name: string;
   readonly endpoint: string;
+  readonly executorCli?: ExecutorCliStdioTarget;
 }
 
 export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {

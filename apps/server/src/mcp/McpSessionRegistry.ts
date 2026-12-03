@@ -12,7 +12,13 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import type { ExecutorCliStdioTarget } from "@t3tools/provider-core/server/executorCliStdio";
 import { routineSpan } from "@t3tools/shared/observability";
+
+export interface SharedMcpServerDescriptor {
+  readonly name: string;
+  readonly executorCli?: ExecutorCliStdioTarget;
+}
 
 export interface McpCredentialRequest {
   readonly threadId: ThreadId;
@@ -21,18 +27,22 @@ export interface McpCredentialRequest {
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
-  /** Names of the Settings MCP servers this session reaches through `/mcp/servers/<name>`. */
-  readonly sharedMcpServers?: ReadonlyArray<string>;
+  /** Settings MCP servers this session reaches through `/mcp/servers/<name>`. */
+  readonly sharedMcpServers?: ReadonlyArray<string | SharedMcpServerDescriptor>;
 }
 
 export const sharedMcpServersAt = (
   endpoint: string,
-  names: ReadonlyArray<string>,
+  servers: ReadonlyArray<string | SharedMcpServerDescriptor>,
 ): ReadonlyArray<McpProviderSession.SharedMcpServer> =>
-  names.map((name) => ({
-    name: sharedMcpServerHarnessName(name),
-    endpoint: `${endpoint}/servers/${name}`,
-  }));
+  servers.map((server) => {
+    const { name, executorCli } = typeof server === "string" ? { name: server } : server;
+    return {
+      name: sharedMcpServerHarnessName(name),
+      endpoint: `${endpoint}/servers/${name}`,
+      ...(executorCli === undefined ? {} : { executorCli }),
+    };
+  });
 
 export interface McpIssuedCredential {
   readonly config: McpProviderSession.McpProviderSessionConfig;

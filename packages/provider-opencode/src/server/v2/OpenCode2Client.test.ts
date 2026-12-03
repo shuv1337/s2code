@@ -55,6 +55,176 @@ describe("OpenCode2Client authorization", () => {
   );
 });
 
+const worktree = "/worktree/has spaces #&雪";
+const nativeConfig = (servers: Record<string, unknown>, experimental?: unknown) => ({
+  type: "document",
+  info: { mcp: { servers }, policies: { mcp: "ignored-by-decoder" } },
+  experimental,
+});
+const localMcp = {
+  type: "local",
+  command: ["executor", "mcp", "--host=https://executor.test"],
+} as const;
+
+const connectForNativeMcp = (
+  respond: (path: string) => Effect.Effect<Response>,
+  baseUrl = "http://127.0.0.1:4096",
+) =>
+  Effect.gen(function* () {
+    const transport = HttpClient.make((request, url) => {
+      assert.strictEqual(request.method, "GET");
+      assert.strictEqual(request.headers.authorization, utf8Basic("test-password"));
+      assert.strictEqual(url.searchParams.get("location[directory]"), worktree);
+      return respond(url.pathname).pipe(
+        Effect.map((response) => HttpClientResponse.fromWeb(request, response)),
+      );
+    });
+    const opencode = yield* OpenCode2Client.make.pipe(
+      Effect.provideService(HttpClient.HttpClient, transport),
+    );
+    return yield* opencode.connect({ baseUrl, password: "test-password" });
+  });
+
+describe("OpenCode2Client native MCP snapshot", () => {
+  it.effect("joins a trailing-slash base URL to both native MCP endpoints", () =>
+    Effect.gen(function* () {
+      const connection = yield* connectForNativeMcp(
+        (path) =>
+          Effect.sync(() => {
+            assert.oneOf(path, ["/api/config", "/api/mcp"]);
+            return Response.json(
+              path === "/api/config" ? [nativeConfig({ executor: localMcp })] : { data: [] },
+            );
+          }),
+        "http://127.0.0.1:4096/",
+      );
+      const snapshot = yield* connection.nativeMcpSnapshot(worktree);
+      assert.deepEqual(snapshot?.servers.get("executor"), localMcp);
+    }),
+  );
+
+  it.effect("reads only MCP fields and replaces each server at the higher priority", () =>
+    Effect.gen(function* () {
+      const statuses = ["connected", "pending", "disabled", "failed", "needs_auth"];
+      const config = [
+        nativeConfig({
+          executor: {
+            ...localMcp,
+            disabled: true,
+            environment: { EXECUTOR_TOKEN: "not inherited" },
+          },
+          overridden: localMcp,
+          malformed: localMcp,
+          unchanged: { ...localMcp, cwd: "/worktree", environment: { NO_COLOR: "1" } },
+        }),
+        { type: "directory", path: worktree },
+        nativeConfig(
+          {
+            executor: { ...localMcp, pool: true },
+            overridden: { type: "remote", url: "https://executor.test/mcp" },
+            malformed: { ...localMcp, environment: [] },
+          },
+          { diagnostics: [{ path: "$.formatter", message: "unrelated invalid setting" }] },
+        ),
+      ];
+      const connection = yield* connectForNativeMcp((path) =>
+        Effect.sync(() =>
+          Response.json(
+            path === "/api/config"
+              ? config
+              : {
+                  data: statuses.map((status) => ({
+                    name: status,
+                    status: { status, detail: "ignored" },
+                  })),
+                },
+          ),
+        ),
+      );
+      const snapshot = yield* connection.nativeMcpSnapshot(worktree);
+
+      assert.deepEqual(
+        [...snapshot!.servers],
+        [
+          ["executor", localMcp],
+          ["overridden", undefined],
+          ["malformed", undefined],
+          ["unchanged", { ...localMcp, cwd: "/worktree", environment: { NO_COLOR: "1" } }],
+        ],
+      );
+      assert.deepEqual(
+        [...snapshot!.statusByName],
+        statuses.map((status) => [status, status]),
+      );
+      assert.isUndefined(snapshot!.statusByName.get("absent"));
+    }),
+  );
+
+  it.effect.each([
+    {
+      label: "broken document",
+      config: [
+        nativeConfig({}, { diagnostics: [{ path: "$", message: "File ignored: malformed JSON" }] }),
+      ],
+    },
+    {
+      label: "malformed MCP override",
+      config: [
+        nativeConfig(
+          {},
+          { diagnostics: [{ path: "$.mcp.servers.executor", message: "Skipped invalid setting" }] },
+        ),
+      ],
+    },
+    {
+      label: "top-level config error",
+      config: [{ type: "error", message: "Could not read config" }],
+    },
+    { label: "unexpected config container", config: { data: [] } },
+    {
+      label: "unexpected status shape",
+      mcp: { data: [{ name: "executor", status: "connected" }] },
+    },
+    { label: "non-2xx status", httpStatus: 503 },
+    { label: "invalid JSON", invalidJson: true },
+  ])("keeps the shared fallback for $label", ({ config, mcp, httpStatus, invalidJson }) =>
+    Effect.gen(function* () {
+      const connection = yield* connectForNativeMcp((path) =>
+        Effect.sync(() =>
+          path === "/api/config"
+            ? Response.json(config ?? [])
+            : invalidJson === true
+              ? new Response("not json")
+              : Response.json(mcp ?? { data: [] }, { status: httpStatus ?? 200 }),
+        ),
+      );
+      assert.isUndefined(yield* connection.nativeMcpSnapshot(worktree));
+    }),
+  );
+
+  it.effect("starts both requests in parallel and cancels them on timeout", () =>
+    Effect.gen(function* () {
+      const configRequested = yield* Deferred.make<void>();
+      const statusRequested = yield* Deferred.make<void>();
+      const bodyCancelled = yield* Deferred.make<void>();
+      const connection = yield* connectForNativeMcp((path) =>
+        path === "/api/config"
+          ? Deferred.succeed(configRequested, undefined).pipe(Effect.andThen(Effect.never))
+          : Deferred.succeed(statusRequested, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.ensuring(Deferred.succeed(bodyCancelled, undefined)),
+            ),
+      );
+      const pending = yield* connection.nativeMcpSnapshot(worktree).pipe(Effect.forkScoped);
+      yield* Deferred.await(configRequested);
+      yield* Deferred.await(statusRequested);
+      yield* TestClock.adjust("5 seconds");
+      assert.isUndefined(yield* Fiber.join(pending));
+      assert.isTrue(yield* Deferred.isDone(bodyCancelled));
+    }),
+  );
+});
+
 describe("OpenCode2Client event subscription", () => {
   it.effect("times out and cancels a subscription with no response headers", () =>
     Effect.gen(function* () {

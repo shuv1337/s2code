@@ -11,6 +11,7 @@ import {
   type ProjectId,
   type ServerSettings,
 } from "@t3tools/contracts";
+import { parseExecutorCliStdioTarget } from "@t3tools/provider-core/server/executorCliStdio";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -64,16 +65,19 @@ export const sharedMcpServerAdmits = (
 };
 
 /** The servers a thread's new provider sessions get, in a stable order; a thread that can't be read gets none. */
-export const enabledSharedMcpServerNames = (
+export const enabledSharedMcpServerDescriptors = (
   settings: Pick<ServerSettings, "mcpServers">,
   thread: SharedMcpServerAudience | undefined,
-): ReadonlyArray<string> =>
+): ReadonlyArray<McpSessionRegistry.SharedMcpServerDescriptor> =>
   thread === undefined
     ? []
     : Object.entries(settings.mcpServers)
-        .filter(([, server]) => isEnabledMcpServer(server) && sharedMcpServerAdmits(server, thread))
-        .map(([name]) => name)
-        .toSorted();
+        .flatMap(([name, server]) => {
+          if (!isEnabledMcpServer(server) || !sharedMcpServerAdmits(server, thread)) return [];
+          const executorCli = isStdioMcpServer(server) ? parseExecutorCliStdioTarget(server) : null;
+          return [executorCli === null ? { name } : { name, executorCli }];
+        })
+        .toSorted((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
 
 const NO_STORE = { "cache-control": "no-store, no-transform" } as const;
 const FORWARDED_REQUEST_HEADERS = [

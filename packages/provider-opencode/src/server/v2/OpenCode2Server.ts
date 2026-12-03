@@ -20,10 +20,33 @@ import * as OpenCode2Client from "./OpenCode2Client.ts";
 
 const INFO_TIMEOUT_MS = 5_000;
 
+const EXECUTOR_CREDENTIAL_OVERRIDES = [
+  "EXECUTOR_ACCESS_TOKEN",
+  "EXECUTOR_API_KEY",
+  "EXECUTOR_TOKEN",
+  "EXECUTOR_PROFILE",
+];
+
+export const executorLaunchEnvironment = (env: NodeJS.ProcessEnv) => ({
+  home: env.HOME,
+  sessionBusAddress: env.DBUS_SESSION_BUS_ADDRESS,
+  runtimeDirectory: env.XDG_RUNTIME_DIR,
+  pathEnv: {
+    PATH: env.PATH ?? env.Path ?? env.path,
+    PATHEXT:
+      env.PATHEXT ??
+      Object.entries(env).find(
+        ([key, value]) => key.toUpperCase() === "PATHEXT" && value !== undefined,
+      )?.[1],
+  },
+  hasCredentialOverride: EXECUTOR_CREDENTIAL_OVERRIDES.some((key) => env[key] !== undefined),
+});
+
 export interface OpenCode2Connection extends OpenCode2Client.OpenCode2Api {
   readonly url: string;
   readonly version: string;
   readonly external: boolean;
+  readonly executorLaunchEnvironment: ReturnType<typeof executorLaunchEnvironment> | undefined;
   /** Assumes daemons at local addresses share T3's network namespace. */
   readonly mcpReachable: Effect.Effect<boolean>;
   /** Only owned processes have an authoritative lifetime signal. */
@@ -145,8 +168,9 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   const connectTo = Effect.fn("OpenCode2Server.connectTo")(function* (
     url: string,
     password: Redacted.Redacted,
-    external: boolean,
+    launchEnvironment?: ReturnType<typeof executorLaunchEnvironment>,
   ) {
+    const external = launchEnvironment === undefined;
     const api = yield* opencode.connect({ baseUrl: url, password });
     const version = yield* verifyServer(api.client, input.environment);
     let reachable = !external;
@@ -168,6 +192,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
       url,
       version,
       external,
+      executorLaunchEnvironment: launchEnvironment,
       mcpReachable: checkMcpReachability(),
     } satisfies OpenCode2Connection;
   });
@@ -185,7 +210,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
 
   const serverUrl = input.serverUrl.trim();
   if (serverUrl.length > 0) {
-    const connect = connectTo(serverUrl, Redacted.make(input.serverPassword), true).pipe(
+    const connect = connectTo(serverUrl, Redacted.make(input.serverPassword)).pipe(
       Effect.tap(remember),
     );
     return OpenCode2Server.of({
@@ -202,11 +227,13 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   }
 
   const password = yield* generatePassword;
+  const environment = serverEnvironment(input.environment, password);
+  const launchEnvironment = executorLaunchEnvironment(environment);
   const owner = yield* OpenCodeServerOwner.make({
     binaryPath: input.binaryPath,
     directory: input.directory,
-    environment: serverEnvironment(input.environment, password),
-    verify: (url) => connectTo(url, password, false).pipe(Effect.flatMap(remember)),
+    environment,
+    verify: (url) => connectTo(url, password, launchEnvironment).pipe(Effect.flatMap(remember)),
   });
   return OpenCode2Server.of({
     withConnection: Effect.fn("OpenCode2Server.withConnection")(function (use) {

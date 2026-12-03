@@ -39,6 +39,10 @@
       "types": "./src/server/errors.ts",
       "import": "./src/server/errors.ts"
     },
+    "./server/executorCliStdio": {
+      "types": "./src/server/executorCliStdio.ts",
+      "import": "./src/server/executorCliStdio.ts"
+    },
     "./server/failure": {
       "types": "./src/server/failure.ts",
       "import": "./src/server/failure.ts"

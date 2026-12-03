@@ -26,6 +26,7 @@ import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import type { ProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 import type { OrchestratorV2ProviderReplayHarness } from "../testkit/ProviderReplayHarness.ts";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { OPENCODE_PROVIDER } from "@t3tools/provider-opencode/testing";
 import {
   OpenCodeReplayController,
@@ -48,6 +49,8 @@ const OpenCode2ReplayTranscript = Schema.Struct({
 });
 type OpenCode2ReplayTranscript = typeof OpenCode2ReplayTranscript.Type;
 const decodeOpenCode2ReplayTranscript = Schema.decodeUnknownEffect(OpenCode2ReplayTranscript);
+
+type NativeMcpReplay = (resource: "config" | "mcp", directory: string | null) => Response;
 
 const operationOf = (
   method: string,
@@ -160,10 +163,16 @@ const replayHttpClient = (
   onPrompt: ((input: unknown) => void) | undefined,
   beforeResponse: ((path: string) => Effect.Effect<void>) | undefined,
   onMcpAdd: ((input: unknown) => void) | undefined,
+  nativeMcp: NativeMcpReplay | undefined,
 ) =>
   HttpClient.make((request, url) =>
     Effect.tryPromise({
       try: async () => {
+        if (nativeMcp !== undefined && request.method === "GET") {
+          const directory = url.searchParams.get("location[directory]");
+          if (url.pathname === "/api/config") return nativeMcp("config", directory);
+          if (url.pathname === "/api/mcp") return nativeMcp("mcp", directory);
+        }
         if (controller.exited && controller.finished) {
           throw new Error("The replayed OpenCode server has exited.");
         }
@@ -234,6 +243,8 @@ export const replayServer = (
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly onPrompt?: (input: unknown) => void;
     readonly onMcpAdd?: (input: unknown) => void;
+    readonly nativeMcp?: NativeMcpReplay;
+    readonly launchEnvironment?: NodeJS.ProcessEnv;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
   },
@@ -255,14 +266,20 @@ export const replayServer = (
           options?.onPrompt,
           options?.beforeResponse,
           options?.onMcpAdd,
+          options?.nativeMcp,
         ),
       ),
     );
+    const environment = options?.launchEnvironment ?? (yield* HostProcess.Environment);
     const connection = {
       ...(yield* opencode.connect({ baseUrl: BASE_URL, password: "replay" })),
       url: BASE_URL,
       version: transcript.version,
       external: options?.external ?? false,
+      executorLaunchEnvironment:
+        options?.external === true
+          ? undefined
+          : OpenCode2Server.executorLaunchEnvironment(environment),
       mcpReachable: Effect.succeed(options?.mcpReachable ?? options?.external !== true),
       ...(options?.external ? {} : { processExit: options?.processExit ?? Effect.never }),
     };
@@ -295,6 +312,8 @@ const makeReplayAdapter = (
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly onPrompt?: (input: unknown) => void;
     readonly onMcpAdd?: (input: unknown) => void;
+    readonly nativeMcp?: NativeMcpReplay;
+    readonly launchEnvironment?: NodeJS.ProcessEnv;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
   },
@@ -353,6 +372,9 @@ export const openCode2ReplayRuntime = (
     readonly version?: string;
     readonly onPrompt?: (input: unknown) => void;
     readonly onMcpAdd?: (input: unknown) => void;
+    readonly nativeMcp?: NativeMcpReplay;
+    readonly hostEnvironment?: NodeJS.ProcessEnv;
+    readonly launchEnvironment?: NodeJS.ProcessEnv;
     readonly borrowers?: { current: number };
     readonly replayGate?: ProviderReplayGate;
     readonly attachmentsDir?: string;
@@ -371,7 +393,10 @@ export const openCode2ReplayRuntime = (
         entries,
       },
       options,
-    ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(HostProcess.Environment, options?.hostEnvironment ?? {}),
+    );
     return yield* adapter.openSession({
       threadId: ThreadId.make("thread:opencode2-adapter"),
       providerSessionId: ProviderSessionId.make("provider-session:opencode2-adapter"),

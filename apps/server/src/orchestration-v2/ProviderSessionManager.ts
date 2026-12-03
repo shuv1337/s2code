@@ -740,9 +740,9 @@ export const layerWithOptions = (
                   ? []
                   : yield* serverSettings.value.getSettings.pipe(
                       Effect.map((settings) =>
-                        SharedMcpServers.enabledSharedMcpServerNames(settings, audience),
+                        SharedMcpServers.enabledSharedMcpServerDescriptors(settings, audience),
                       ),
-                      Effect.orElseSucceed((): ReadonlyArray<string> => []),
+                      Effect.orElseSucceed(() => []),
                     );
                 const existing = yield* mcpSessions.read(threadId);
                 if (existing !== undefined) {

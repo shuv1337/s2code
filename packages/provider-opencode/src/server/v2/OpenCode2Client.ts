@@ -1,5 +1,6 @@
 import * as Path from "effect/Path";
 import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
+import { causeErrorTag } from "@t3tools/shared/observability";
 import { OpenCode, type OpenCodeClient } from "@opencode/client/effect";
 import { OpenCodeEvent } from "@opencode/protocol/groups/event";
 import * as Context from "effect/Context";
@@ -93,9 +94,53 @@ const decodeJobs = Schema.decodeUnknownEffect(
 );
 const decodeImageJob = Schema.decodeUnknownOption(NativeImageJob);
 
+const ConfigEntries = Schema.Array(
+  Schema.Union([
+    Schema.Struct({ type: Schema.Literal("directory") }),
+    Schema.Struct({
+      type: Schema.Literal("document"),
+      info: Schema.Struct({
+        mcp: Schema.optionalKey(
+          Schema.Struct({
+            servers: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+          }),
+        ),
+      }),
+      experimental: Schema.optionalKey(
+        Schema.Struct({
+          diagnostics: Schema.optionalKey(Schema.Array(Schema.Struct({ path: Schema.String }))),
+        }),
+      ),
+    }),
+  ]),
+);
+const NativeLocalMcp = Schema.Struct({
+  type: Schema.Literal("local"),
+  command: Schema.NonEmptyArray(Schema.String),
+  cwd: Schema.optionalKey(Schema.String),
+  environment: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  disabled: Schema.optionalKey(Schema.Boolean),
+});
+const decodeNativeLocalMcp = Schema.decodeUnknownOption(NativeLocalMcp);
+const McpStatuses = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({ name: Schema.String, status: Schema.Struct({ status: Schema.String }) }),
+  ),
+});
+
+export interface NativeMcpSnapshot {
+  readonly servers: ReadonlyMap<string, typeof NativeLocalMcp.Type | undefined>;
+  readonly statusByName: ReadonlyMap<string, string>;
+}
+
+// Shuvcode reports parse/load failures at "$" and invalid settings at their JSON path.
+const affectsNativeMcp = (path: string) =>
+  path === "$" || /^\$\.(mcp|policies)(?:$|\.|\[)/.test(path);
+
 /** events resolves on subscription acceptance; subscribe before work because the stream is volatile. */
 export interface OpenCode2Api {
   readonly client: OpenCodeClient;
+  readonly nativeMcpSnapshot: (directory: string) => Effect.Effect<NativeMcpSnapshot | undefined>;
   readonly usageLimits: (
     directory: string | undefined,
   ) => Effect.Effect<import("@t3tools/contracts").ServerProviderUsageLimits | undefined>;
@@ -132,6 +177,7 @@ export class OpenCode2Client extends Context.Service<
 // Heartbeats arrive every 10-15 seconds; longer silence means stuck, not idle.
 const SILENT_STREAM_TIMEOUT = "45 seconds";
 const SUBSCRIPTION_TIMEOUT = "10 seconds";
+const INVENTORY_TIMEOUT = "5 seconds";
 
 const decodeEvent = Schema.decodeUnknownResult(Schema.fromJsonString(OpenCodeEvent));
 const decodeEnvelope = Schema.decodeUnknownOption(
@@ -284,16 +330,65 @@ export const make = Effect.gen(function* () {
         httpClient,
         HttpClientRequest.setHeader("Authorization", basicAuthorization(password)),
       );
+      const authenticatedAtBase = HttpClient.mapRequest(
+        authenticated,
+        HttpClientRequest.prependUrl(baseUrl),
+      );
       return OpenCode.make({ baseUrl }).pipe(
         Effect.provideService(HttpClient.HttpClient, fillCompactionRecents(authenticated)),
         Effect.map((client) => ({
           client,
+          nativeMcpSnapshot: Effect.fn("OpenCode2Client.nativeMcpSnapshot")(
+            function* (directory: string) {
+              const get = (path: string) =>
+                authenticatedAtBase
+                  .get(`/api/${path}`, {
+                    urlParams: { "location[directory]": directory },
+                  })
+                  .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+              const { entries, statuses } = yield* Effect.all(
+                {
+                  entries: get("config").pipe(
+                    Effect.flatMap(HttpClientResponse.schemaBodyJson(ConfigEntries)),
+                  ),
+                  statuses: get("mcp").pipe(
+                    Effect.flatMap(HttpClientResponse.schemaBodyJson(McpStatuses)),
+                  ),
+                },
+                { concurrency: 2 },
+              );
+              const servers = new Map<string, typeof NativeLocalMcp.Type | undefined>();
+              for (const entry of entries) {
+                if (entry.type !== "document") continue;
+                if (entry.experimental?.diagnostics?.some(({ path }) => affectsNativeMcp(path))) {
+                  yield* Effect.logDebug(
+                    "OpenCode reported invalid configuration affecting native MCP.",
+                  );
+                  return undefined;
+                }
+                // A higher-priority document replaces the whole entry, even if it's not usable.
+                for (const [name, server] of Object.entries(entry.info.mcp?.servers ?? {})) {
+                  servers.set(name, Option.getOrUndefined(decodeNativeLocalMcp(server)));
+                }
+              }
+              return {
+                servers,
+                statusByName: new Map(
+                  statuses.data.map(({ name, status }) => [name, status.status]),
+                ),
+              } satisfies NativeMcpSnapshot;
+            },
+            Effect.timeout(INVENTORY_TIMEOUT),
+            Effect.catchCause((cause) =>
+              Effect.logDebug("Could not read OpenCode native MCP configuration or status.").pipe(
+                Effect.annotateLogs({ errorTag: causeErrorTag(cause) }),
+                Effect.as(undefined),
+              ),
+            ),
+          ),
           usageLimits: (directory) =>
             readServerUsageLimits(directory).pipe(
-              Effect.provideService(
-                HttpClient.HttpClient,
-                HttpClient.mapRequest(authenticated, HttpClientRequest.prependUrl(baseUrl)),
-              ),
+              Effect.provideService(HttpClient.HttpClient, authenticatedAtBase),
             ),
           shellJobs: Effect.fn("OpenCode2Client.shellJobs")(function (sessionID: string) {
             return authenticated
@@ -353,9 +448,7 @@ export const make = Effect.gen(function* () {
           events: readEvents.pipe(
             Effect.provideService(
               HttpClient.HttpClient,
-              HttpClient.mapRequest(authenticated, HttpClientRequest.prependUrl(baseUrl)).pipe(
-                HttpClient.timeout(SUBSCRIPTION_TIMEOUT),
-              ),
+              authenticatedAtBase.pipe(HttpClient.timeout(SUBSCRIPTION_TIMEOUT)),
             ),
           ),
         })),
