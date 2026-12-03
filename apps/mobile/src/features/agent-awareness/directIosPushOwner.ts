@@ -41,12 +41,13 @@ export function sameIosPushOwner(left: IosPushOwner, right: IosPushOwner): boole
   return left.accountId === right.accountId && left.sessionId === right.sessionId;
 }
 
-function tentativeIosPushOwners(preference: IosPushPreference): readonly IosPushOwner[] {
+export function tentativeIosPushOwners(preference: IosPushPreference): readonly IosPushOwner[] {
   if (preference.state !== "enabled") return [];
   if (preference.tentativeOwners) return preference.tentativeOwners;
   // Records written before tentativeOwners existed: a 204 kept only its owner, and later
-  // unconfirmed owners were appended after it.
-  return preference.registration === "registered" ? (preference.owners?.slice(1) ?? []) : [];
+  // unconfirmed owners were appended after it. Without a 204 none was confirmed.
+  const owners = preference.owners ?? [];
+  return preference.registration === "registered" ? owners.slice(1) : owners;
 }
 
 export function outgoingIosPushPreferences(

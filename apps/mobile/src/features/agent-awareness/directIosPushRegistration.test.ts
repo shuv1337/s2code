@@ -464,6 +464,100 @@ it.effect.each([204, 403])(
     }),
 );
 
+it.effect("waits out the grace of a PUT that times out after its DELETE starts", () =>
+  Effect.gen(function* () {
+    const grace = Promise.withResolvers<void>();
+    const putSent = Promise.withResolvers<void>();
+    const timeout = Promise.withResolvers<void>();
+    let hold = false;
+    const fixture = setup({
+      abandonedPutGrace: grace.promise,
+      applyPut: async () => {
+        if (!hold) return;
+        putSent.resolve();
+        await timeout.promise;
+        throw new Error("PUT timed out");
+      },
+    });
+    yield* Effect.promise(() => fixture.enable(home));
+    hold = true;
+    const syncing = fixture.controller.sync(home);
+    yield* Effect.promise(() => putSent.promise);
+    const disabling = yield* fixture.controller.disable(home).pipe(Effect.forkChild);
+    yield* Effect.promise(() => fixture.firstDelete.get(home)!.promise);
+    timeout.resolve();
+    yield* Effect.promise(() => syncing);
+    yield* flushMicrotasks();
+    expect(fixture.requests).toEqual(["PUT home/phone", "PUT home/phone", "DELETE home/phone"]);
+    grace.resolve();
+    expect(yield* Fiber.join(disabling)).toBe("off");
+    expect(fixture.requests).toHaveLength(4);
+  }),
+);
+
+it.effect("holds a PUT until a superseded removal's DELETE lands", () =>
+  Effect.gen(function* () {
+    const firstLands = Promise.withResolvers<void>();
+    const reenableRead = Promise.withResolvers<void>();
+    let deletes = 0;
+    const fixture = setup({
+      applyDelete: async () => {
+        if (++deletes === 1) await firstLands.promise;
+      },
+      onNativeRead: (reads) => {
+        if (reads === 2) reenableRead.resolve();
+      },
+    });
+    yield* Effect.promise(() => fixture.enable(home));
+    const first = yield* fixture.controller.disable(home).pipe(Effect.forkChild);
+    yield* Effect.promise(() => fixture.firstDelete.get(home)!.promise);
+    expect(yield* fixture.controller.disable(home)).toBe("off");
+    const enabling = fixture.enable(home);
+    yield* Effect.promise(() => reenableRead.promise);
+    yield* flushMicrotasks();
+    expect(fixture.requests).toEqual(["PUT home/phone", "DELETE home/phone", "DELETE home/phone"]);
+    firstLands.resolve();
+    yield* Effect.promise(() => enabling);
+    yield* Fiber.join(first);
+    expect(fixture.requests.at(-1)).toBe("PUT home/phone");
+    expect(fixture.rows.size).toBe(1);
+  }),
+);
+
+it.effect("does not register a departing owner while its DELETE is pending", () =>
+  Effect.gen(function* () {
+    const sent = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<number>();
+    const fixture = setup();
+    fixture.preference.set(home, hybrid);
+    const remove = () => {
+      sent.resolve();
+      return answer.promise;
+    };
+    const forgetting = yield* fixture.controller
+      .forgetOwners(home, [owner], { installationId: "phone", remove })
+      .pipe(Effect.forkChild);
+    yield* Effect.promise(() => sent.promise);
+    yield* Effect.promise(() => fixture.controller.sync(home));
+    answer.resolve(403);
+    yield* Fiber.join(forgetting);
+    expect(fixture.requests).toEqual([]);
+    expect(fixture.preference.get(home)).toEqual(hybrid);
+  }),
+);
+
+it("keeps a legacy record's tentative owners when appending another", async () => {
+  const third = { accountId: "b", sessionId: AuthSessionId.make("session-b") };
+  const fixture = setup({
+    putReply: () => ({ status: 204, owner: third }),
+    applyPut: () => Promise.reject(new Error("PUT timed out")),
+  });
+  const { tentativeOwners: _legacy, ...legacy } = hybrid;
+  fixture.preference.set(home, { ...legacy, owners: [owner, lanOwner] });
+  await fixture.controller.sync(home);
+  expect(fixture.preference.get(home)).toMatchObject({ tentativeOwners: [lanOwner, third] });
+});
+
 it("keeps an iosPushV1-only host on the relay path", async () => {
   const fixture = setup({ oldHost: true });
   await fixture.enable(home);

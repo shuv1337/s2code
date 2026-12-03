@@ -66,6 +66,7 @@ it("marks departures that leave a confirmed owner holding the enrollment", () =>
       registration: "registered",
       owners: [lanOwner, relayOwner],
     },
+    legacyNew: { ...defaultIosPushPreference, owners: [lanOwner, relayOwner] },
   };
   expect(
     outgoingIosPushPreferences(preferences, (accountId) => accountId === "a").map(
@@ -78,6 +79,7 @@ it("marks departures that leave a confirmed owner holding the enrollment", () =>
     ["removing", [relayOwner], false],
     ["legacyRelayFirst", [relayOwner], false],
     ["legacyLanFirst", [relayOwner], true],
+    ["legacyNew", [relayOwner], false],
   ]);
 });
 

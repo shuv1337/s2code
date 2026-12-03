@@ -7,7 +7,7 @@ import type {
   IosPushPreference,
   IosPushPreferenceChange,
 } from "../../persistence/ios-push-preferences";
-import { sameIosPushOwner } from "./directIosPushOwner";
+import { sameIosPushOwner, tentativeIosPushOwners } from "./directIosPushOwner";
 
 export const defaultIosPushPreference = {
   state: "enabled",
@@ -105,12 +105,10 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
   const syncs = new Map<EnvironmentId, { generation: symbol | undefined; job: Promise<void> }>();
   const removals = new Map<
     EnvironmentId,
-    {
-      readonly generation: symbol | undefined;
-      readonly job: Promise<RemovalStatus>;
-      readonly deleted: Promise<unknown>;
-    }
+    { readonly generation: symbol | undefined; readonly job: Promise<RemovalStatus> }
   >();
+  const pendingDeletes = new Map<EnvironmentId, Promise<unknown>>();
+  const forgetting = new Map<EnvironmentId, readonly IosPushOwner[]>();
   const superseded = new Map<EnvironmentId, PromiseWithResolvers<void>>();
   const recoveries = new Map<EnvironmentId, IosPushPreference>();
   const nextGeneration = (id: EnvironmentId) => {
@@ -153,7 +151,8 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     // A DELETE that raced a dispatched or abandoned PUT cannot confirm removal until it settles.
     // A superseded removal sends nothing more, so it stops waiting rather than delay the next PUT.
     if (raced && canDispatch()) {
-      await Promise.race([Promise.all([puts.get(id), abandonedPuts.get(id)]), whenSuperseded(id)]);
+      const settled = Promise.resolve(puts.get(id)).then(() => abandonedPuts.get(id));
+      await Promise.race([settled, whenSuperseded(id)]);
       if (canDispatch()) status = await request();
     }
     return status;
@@ -243,13 +242,16 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     // A retry joins the removal in flight, including its confirming DELETE, instead of racing it.
     const running = removals.get(id);
     const removal =
-      running && running.generation === generation
-        ? running
-        : { generation, job: work(), deleted: Promise.all([running?.deleted, deleted.promise]) };
+      running && running.generation === generation ? running : { generation, job: work() };
     if (removal !== running) {
       removals.set(id, removal);
       void removal.job.finally(() => {
         if (removals.get(id) === removal) removals.delete(id);
+      });
+      const barrier = Promise.all([pendingDeletes.get(id), deleted.promise]);
+      pendingDeletes.set(id, barrier);
+      void barrier.finally(() => {
+        if (pendingDeletes.get(id) === barrier) pendingDeletes.delete(id);
       });
     }
     const result = yield* Effect.promise(() => removal.job).pipe(
@@ -282,7 +284,7 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     if (typeof native === "string") return report(id, generation, native);
     const payload = { ...native, triggers: preference.triggers, preview: preference.preview };
     // A DELETE still in flight would remove the row this PUT installs.
-    await removals.get(id)?.deleted;
+    await pendingDeletes.get(id);
     await puts.get(id);
     const canDispatch = () =>
       isCurrent(id, generation) && deps.connection(id) === "ready" && ownerIsCurrent?.() !== false;
@@ -306,7 +308,8 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
           return true;
         },
         async (owner) => {
-          if (!canDispatch()) return false;
+          if (!canDispatch() || forgetting.get(id)?.some((gone) => sameIosPushOwner(gone, owner)))
+            return false;
           const saved = await save(id, generation, (current) => {
             if (
               current?.state !== "enabled" ||
@@ -318,7 +321,7 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
               ...current,
               installationId,
               owners: [...(current.owners ?? []), owner],
-              tentativeOwners: [...(current.tentativeOwners ?? []), owner],
+              tentativeOwners: [...tentativeIosPushOwners(current), owner],
             };
           });
           if (saved?.installationId !== installationId) return false;
@@ -409,7 +412,11 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
         current?.state === "enabled" ? withoutOwners(current, owners) : current,
       ).catch(() => undefined);
     };
-    yield* Effect.promise(work).pipe(Effect.timeoutOption(options.timeoutMs ?? 10_000));
+    forgetting.set(id, owners);
+    const job = work().finally(() => {
+      if (forgetting.get(id) === owners) forgetting.delete(id);
+    });
+    yield* Effect.promise(() => job).pipe(Effect.timeoutOption(options.timeoutMs ?? 10_000));
   });
 
   return {
