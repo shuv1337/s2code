@@ -21,6 +21,7 @@ import * as NodeOS from "node:os";
 import { vi } from "vite-plus/test";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { resolveDesktopSshCliRunner } from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopShellEnvironment from "./DesktopShellEnvironment.ts";
 
 vi.mock("node:os", { spy: true });
@@ -124,6 +125,7 @@ function runShellEnvironment(input: {
   readonly stateDir?: string;
   readonly use?: (
     service: DesktopShellEnvironment.DesktopShellEnvironment["Service"],
+    environment: DesktopEnvironment.DesktopEnvironment["Service"],
   ) => Effect.Effect<boolean, never, import("effect/Scope").Scope>;
   readonly handler: (
     command: ChildProcess.Command,
@@ -140,6 +142,9 @@ function runShellEnvironment(input: {
         platform: input.platform,
         stateDir,
         homeDirectory: "/test-home",
+        appVersion: "0.0.22",
+        isDevelopment: false,
+        devRemoteT3ServerEntryPath: Option.none(),
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
     }),
   ).pipe(Layer.provide(NodeServices.layer));
@@ -159,14 +164,18 @@ function runShellEnvironment(input: {
 
   const program = Effect.gen(function* () {
     const shellEnvironment = yield* DesktopShellEnvironment.DesktopShellEnvironment;
-    if (input.use) return yield* input.use(shellEnvironment);
+    if (input.use) {
+      const environment = yield* DesktopEnvironment.DesktopEnvironment;
+      return yield* input.use(shellEnvironment, environment);
+    }
     const prepared = yield* shellEnvironment.awaitDiscovery;
     assert.equal(yield* shellEnvironment.awaitDiscovery, prepared);
     return prepared;
   }).pipe(
     Effect.provide(
       DesktopShellEnvironment.layer.pipe(
-        Layer.provide(Layer.mergeAll(layerEnvironment, NodeServices.layer, layerSpawner)),
+        Layer.provideMerge(layerEnvironment),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, layerSpawner)),
       ),
     ),
   );
@@ -747,32 +756,55 @@ describe("DesktopShellEnvironment", () => {
   );
 
   it.effect.each(["S2CODE_RELEASE_BASE_URL", "SHUV2CODE_RELEASE_BASE_URL"] as const)(
-    "hydrates PATH, missing SSH_AUTH_SOCK, and normalizes %s into S2CODE_RELEASE_BASE_URL on linux",
+    "hydrates PATH and SSH_AUTH_SOCK and discovers %s for the first SSH runner on Linux",
     (mirrorKey) =>
       Effect.gen(function* () {
         const env: NodeJS.ProcessEnv = {
           SHELL: "/bin/zsh",
           PATH: "/usr/bin",
         };
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
         let publishedPatch: Record<string, string | null | undefined> | undefined;
 
         yield* runShellEnvironment({
           env,
           platform: "linux",
-          handler: () =>
-            envOutput({
-              PATH: "/home/linuxbrew/.linuxbrew/bin:/usr/bin",
-              SSH_AUTH_SOCK: "/tmp/secretive.sock",
-              SHUV2CODE_TELEMETRY_ENABLED: "false",
-              [mirrorKey]: "https://mirror.example.com/s2code",
-            }),
-          use: (service) =>
+          handler: () => "",
+          processSpawner: ChildProcessSpawner.make(() =>
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(
+                makeProcess(
+                  envOutput({
+                    PATH: "/home/linuxbrew/.linuxbrew/bin:/usr/bin",
+                    SSH_AUTH_SOCK: "/tmp/secretive.sock",
+                    SHUV2CODE_TELEMETRY_ENABLED: "false",
+                    [mirrorKey]: "https://mirror.example.com/s2code",
+                  }),
+                ),
+              ),
+            ),
+          ),
+          use: (service, environment) =>
             Effect.gen(function* () {
-              const prepared = yield* service.awaitDiscovery;
+              yield* service.installIntoProcess;
+              yield* Deferred.await(started);
+              const runner = yield* resolveDesktopSshCliRunner(
+                environment,
+                env,
+                service.awaitDiscovery,
+              ).pipe(Effect.forkChild({ startImmediately: true }));
+              assert.isUndefined(runner.pollUnsafe());
+              yield* Deferred.succeed(release, undefined);
+              assert.deepEqual(yield* Fiber.join(runner), {
+                archiveVersion: "0.0.22",
+                releaseBaseUrl: "https://mirror.example.com/s2code",
+              });
               const snapshot = yield* Stream.runHead(service.updates);
               assert.isTrue(Option.isSome(snapshot));
               publishedPatch = Option.isSome(snapshot) ? snapshot.value.environment : undefined;
-              return prepared;
+              return true;
             }),
         });
 
@@ -1003,6 +1035,68 @@ describe("DesktopShellEnvironment", () => {
       });
 
       assert.isFalse(prepared);
+    }),
+  );
+
+  it.effect("uses the default SSH release source when startup discovery times out", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Effect.forEach([0, 1], () => Deferred.make<void>());
+      const env = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+      let attempts = 0;
+      yield* runShellEnvironment({
+        env,
+        platform: "darwin",
+        handler: () => "",
+        processSpawner: ChildProcessSpawner.make((command) => {
+          if (command._tag !== "StandardCommand" || command.command !== env.SHELL) {
+            return Effect.succeed(makeProcess(""));
+          }
+          return Deferred.succeed(spawned[attempts++]!, undefined).pipe(
+            Effect.as(makeHungProcess()),
+          );
+        }),
+        use: (service, environment) =>
+          Effect.gen(function* () {
+            const runner = yield* resolveDesktopSshCliRunner(
+              environment,
+              env,
+              service.awaitDiscovery,
+            ).pipe(Effect.forkChild({ startImmediately: true }));
+            yield* Deferred.await(spawned[0]!);
+            yield* TestClock.adjust("5 seconds");
+            yield* Deferred.await(spawned[1]!);
+            yield* TestClock.adjust("20 seconds");
+            assert.deepEqual(yield* Fiber.join(runner), { archiveVersion: "0.0.22" });
+            assert.isFalse(yield* service.awaitDiscovery);
+            return true;
+          }),
+      }).pipe(Effect.provide(Logger.layer([])));
+    }),
+  );
+
+  it.effect.each([
+    { outcome: "is interrupted", probe: Effect.interrupt },
+    { outcome: "ends with a defect", probe: Effect.die("probe defect") },
+  ])("uses the default SSH release source when the startup probe $outcome", ({ probe }) =>
+    Effect.gen(function* () {
+      const env = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+      yield* runShellEnvironment({
+        env,
+        platform: "darwin",
+        handler: () => "",
+        processSpawner: ChildProcessSpawner.make(() => probe),
+        use: (service, environment) =>
+          Effect.gen(function* () {
+            const runner = yield* resolveDesktopSshCliRunner(
+              environment,
+              env,
+              service.awaitDiscovery,
+            );
+            assert.deepStrictEqual(runner, { archiveVersion: "0.0.22" });
+            assert.isFalse(yield* service.awaitUserShellDiscovery);
+            return true;
+          }),
+      });
     }),
   );
 

@@ -12,6 +12,7 @@ import {
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Path from "effect/Path";
@@ -807,7 +808,12 @@ export const make = Effect.gen(function* () {
   const settled = ({ prepared, fromUserShell }: ShellDiscovery) =>
     fromUserShell || (prepared && !awaitsUserShell);
   const refresh = probe(STARTUP_PROBE).pipe(
-    Effect.onExit((exit) => Deferred.done(discovered, exit)),
+    Effect.onExit((exit) =>
+      Deferred.succeed(
+        discovered,
+        Exit.isSuccess(exit) ? exit.value : { prepared: false, fromUserShell: false },
+      ),
+    ),
     Effect.flatMap((discovery) =>
       settled(discovery)
         ? Effect.void
