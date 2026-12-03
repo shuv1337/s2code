@@ -7,6 +7,7 @@ export const ko: Messages = {
     socialImageAlt:
       "S2Code: 코딩 에이전트를 위한 오픈 소스 컨트롤 플레인. Claude Code, Codex, OpenCode, Grok Build, Antigravity 지원.",
     homeLabel: "S2Code 홈",
+    docs: "문서",
     download: "다운로드",
     starsLabel: "GitHub에서 S2Code에 스타 주기, 현재 스타 {stars}",
     githubStars: "GitHub 스타 {stars}",

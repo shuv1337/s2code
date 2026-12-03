@@ -7,6 +7,7 @@ export const en = {
     socialImageAlt:
       "S2Code: the open-source control plane for coding agents, with Claude Code, Codex, OpenCode, Grok Build and Antigravity.",
     homeLabel: "S2Code home",
+    docs: "Docs",
     download: "Download",
     starsLabel: "Star S2Code on GitHub, {stars} stars",
     githubStars: "{stars} GitHub stars",

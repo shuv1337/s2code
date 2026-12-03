@@ -85,6 +85,10 @@ describe("local desktop attachment", () => {
                         ),
                         all: Stream.empty,
                         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+                        exitStatus: Effect.succeed({
+                          _tag: "Exited",
+                          code: ChildProcessSpawner.ExitCode(1),
+                        }),
                         isRunning: Effect.succeed(false),
                         kill: () => Effect.void,
                         stdin: Sink.drain,

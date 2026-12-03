@@ -7,6 +7,7 @@ export const ja: Messages = {
     socialImageAlt:
       "S2Code：オープンソースのコーディングエージェント制御プレーン。Claude Code、Codex、OpenCode、Grok Build、Antigravity に対応。",
     homeLabel: "S2Code ホーム",
+    docs: "ドキュメント",
     download: "ダウンロード",
     starsLabel: "GitHub で S2Code にスターを付ける（{stars} スター）",
     githubStars: "GitHub スター {stars}",

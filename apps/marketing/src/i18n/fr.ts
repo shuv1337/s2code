@@ -7,6 +7,7 @@ export const fr: Messages = {
     socialImageAlt:
       "S2Code : le poste de pilotage open source pour agents de codage, avec Claude Code, Codex, OpenCode, Grok Build et Antigravity.",
     homeLabel: "Accueil S2Code",
+    docs: "Docs",
     download: "Télécharger",
     starsLabel: "Mettre une étoile à S2Code sur GitHub, {stars} étoiles",
     githubStars: "{stars} étoiles sur GitHub",

@@ -38,9 +38,11 @@ function stubJsign(replies: ReadonlyArray<Reply>, authReply?: { token: string; e
       commands.push(command);
       if (ChildProcess.isStandardCommand(command) && command.command === "az") {
         tokenRequests.push(args);
+        const code = ChildProcessSpawner.ExitCode(authReply?.exitCode ?? 0);
         return ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
-          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(authReply?.exitCode ?? 0)),
+          exitCode: Effect.succeed(code),
+          exitStatus: Effect.succeed({ _tag: "Exited", code }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
@@ -59,6 +61,10 @@ function stubJsign(replies: ReadonlyArray<Reply>, authReply?: { token: string; e
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(reply.exitCode)),
+        exitStatus: Effect.succeed({
+          _tag: "Exited",
+          code: ChildProcessSpawner.ExitCode(reply.exitCode),
+        }),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),

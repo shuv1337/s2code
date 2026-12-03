@@ -8,6 +8,7 @@ export const es: Messages = {
     socialImageAlt:
       "S2Code: el panel de control de código abierto para agentes de programación, con Claude Code, Codex, OpenCode, Grok Build y Antigravity.",
     homeLabel: "Inicio de S2Code",
+    docs: "Docs",
     download: "Descargar",
     starsLabel: "Dale una estrella a S2Code en GitHub, {stars} estrellas",
     githubStars: "{stars} estrellas en GitHub",

@@ -5,6 +5,7 @@ import {
 import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
 import { type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import { msg, plural, part } from "gt-react";
 
 import { m, type MessageResolver } from "~/i18n/messages";
@@ -71,6 +72,18 @@ export interface SkippedMachine {
 // Desktop servers without the desktop control fd (older apps, WSL backends: wsl.exe cannot pass
 // fds) cannot be updated from here, and their desktop app is not necessarily the stale part.
 const UPDATE_ON_THAT_MACHINE = msg("update S2Code on that machine");
+
+/** Only a newer release on the app's track raises the version servers move to. */
+export function resolveFleetTargetVersion(
+  appTarget: string,
+  availableVersion: string | null,
+): string {
+  return availableVersion !== null &&
+    cliReleaseChannelOf(availableVersion) === cliReleaseChannelOf(appTarget) &&
+    compareSemverVersions(availableVersion, appTarget) > 0
+    ? availableVersion
+    : appTarget;
+}
 
 /** Skip current and app-hosted servers; the latter update with the app and would relaunch mid-run.
  * Desktop-managed servers use their own feed. Each server's updater checks that it can install the

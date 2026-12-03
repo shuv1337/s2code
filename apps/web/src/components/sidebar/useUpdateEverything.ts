@@ -20,6 +20,7 @@ import {
   collectServerUpdateTargets,
   collectUpdateEverythingResult,
   describeUpdateEverything,
+  resolveFleetTargetVersion,
   runUpdateEverything,
   type UpdateRunMachine,
 } from "./updateEverything.logic";
@@ -50,7 +51,6 @@ export function isHostedByThisApp(
 export type ReportLocalUpdateError = (title: string, description: string) => void;
 
 export function useUpdateEverything(localUpdateVersion: string | null) {
-  const targetVersion = localUpdateVersion ?? APP_VERSION;
   const { environments } = useEnvironments();
   const resolve = useMessages();
   const environmentIds = environmentIdsKey(environments.map(({ environmentId }) => environmentId));
@@ -67,6 +67,8 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
     canMaintain: canUpdateServer(sessionStates[index]!),
     updateState: updateStates[index]!,
   }));
+  // The fork's desktop feed can differ from npm; follow the version the app can install.
+  const targetVersion = resolveFleetTargetVersion(APP_VERSION, localUpdateVersion);
   const { targets: servers, skipped } = collectServerUpdateTargets(
     machines,
     targetVersion,

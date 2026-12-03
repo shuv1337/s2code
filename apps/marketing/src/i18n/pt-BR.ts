@@ -7,6 +7,7 @@ export const ptBR: Messages = {
     socialImageAlt:
       "S2Code: o painel de controle open source para agentes de programação, com Claude Code, Codex, OpenCode, Grok Build e Antigravity.",
     homeLabel: "Página inicial do S2Code",
+    docs: "Docs",
     download: "Baixar",
     starsLabel: "Dê uma estrela ao S2Code no GitHub, {stars} estrelas",
     githubStars: "{stars} estrelas no GitHub",
