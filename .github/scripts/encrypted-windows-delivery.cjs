@@ -4,6 +4,12 @@ const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { pipeline } = require("node:stream/promises");
 
+const RUNTIME_CHECK_FILES = [
+  "verify-windows-desktop-artifact.mjs",
+  "smoke-cli-archive.mjs",
+  "install.ps1",
+];
+
 function validateRecipient(recipient) {
   // Accept only a single native X25519 public recipient, never an identity,
   // plugin, SSH recipient, recipient file, or shell/command-line fragment.
@@ -34,7 +40,7 @@ async function prepareDelivery({
   runtimeDir,
   report,
   windowsVerifier,
-  runtimeVerifiers,
+  runtimeCheckFiles,
   sha,
   version,
   runId,
@@ -55,6 +61,15 @@ async function prepareDelivery({
   const installer = oneFile(installerDir, ".exe");
   const cli = oneFile(cliDir, ".zip");
   const runtime = oneFile(runtimeDir, ".tar.gz");
+  if (
+    !Array.isArray(runtimeCheckFiles) ||
+    runtimeCheckFiles.length !== RUNTIME_CHECK_FILES.length ||
+    runtimeCheckFiles.some(
+      (file, index) =>
+        path.basename(file) !== RUNTIME_CHECK_FILES[index] || !fs.lstatSync(file).isFile(),
+    )
+  )
+    throw new Error("Both runtime verifiers and install.ps1 are required.");
   fs.mkdirSync(root, { recursive: false, mode: 0o700 });
   const files = [];
   for (const source of [installer, cli]) {
@@ -78,17 +93,7 @@ async function prepareDelivery({
     sha256: await sha256(windowsVerifier),
     bytes: fs.statSync(windowsVerifier).size,
   });
-  const expectedRuntimeVerifiers = ["verify-windows-desktop-artifact.mjs", "smoke-cli-archive.mjs"];
-  if (
-    !Array.isArray(runtimeVerifiers) ||
-    runtimeVerifiers.length !== 2 ||
-    runtimeVerifiers.some(
-      (file, index) =>
-        path.basename(file) !== expectedRuntimeVerifiers[index] || !fs.lstatSync(file).isFile(),
-    )
-  )
-    throw new Error("Both bundled runtime verifiers are required.");
-  for (const source of runtimeVerifiers) {
+  for (const source of runtimeCheckFiles) {
     const name = path.basename(source);
     fs.copyFileSync(source, path.join(root, name), fs.constants.COPYFILE_EXCL);
     files.push({ name, sha256: await sha256(source), bytes: fs.statSync(source).size });
@@ -180,10 +185,7 @@ if (require.main === module) {
     runtimeDir: "release-private/linux-runtime",
     report: "release-private/verification.json",
     windowsVerifier: "release-private/verify-windows.ps1",
-    runtimeVerifiers: [
-      "release-private/verify-windows-desktop-artifact.mjs",
-      "release-private/smoke-cli-archive.mjs",
-    ],
+    runtimeCheckFiles: RUNTIME_CHECK_FILES.map((name) => path.join("release-private", name)),
     sha: process.env.GITHUB_SHA,
     version: process.env.PRIVATE_BUILD_VERSION,
     runId: process.env.GITHUB_RUN_ID,
