@@ -33,9 +33,8 @@ function payloadEntries(root, area) {
   const base = path.join(root, area);
   const entries = [];
   for (const file of filesUnder(base)) {
-    const isPowerShell = path.extname(file).toLowerCase() === ".ps1";
-    const isPe = !isPowerShell && Boolean(peSignature(fs.readFileSync(file)));
-    if (isPe || isPowerShell) {
+    const isPe = Boolean(peSignature(fs.readFileSync(file)));
+    if (isPe || path.extname(file).toLowerCase() === ".ps1") {
       entries.push({ area, path: path.relative(base, file).split(path.sep).join("/"), file, isPe });
     }
   }
@@ -97,24 +96,23 @@ try {
   foreach ($area in @('app', 'cli')) {
     $base = Join-Path $temp $area
     foreach ($file in Get-ChildItem -LiteralPath $base -Recurse -File -Force) {
-      $relative = $file.FullName.Substring($base.Length + 1).Replace([char]92, [char]47)
-      if ([StringComparer]::OrdinalIgnoreCase.Equals($file.Extension, '.ps1')) {
-        $observed += "$area/$relative"
-        continue
-      }
+      $isPe = $false
       $stream = [System.IO.File]::OpenRead($file.FullName)
       $reader = [System.IO.BinaryReader]::new($stream)
       try {
-        if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5A4D) { continue }
-        $stream.Position = 0x3c
-        $offset = $reader.ReadUInt32()
-        if ($offset + 4 -gt $stream.Length) { continue }
-        $stream.Position = $offset
-        if ($reader.ReadUInt32() -eq 0x4550) {
-          $observed += "$area/$relative"
-          $peCount++
+        if ($stream.Length -ge 64 -and $reader.ReadUInt16() -eq 0x5A4D) {
+          $stream.Position = 0x3c
+          $offset = $reader.ReadUInt32()
+          if ($offset + 4 -le $stream.Length) {
+            $stream.Position = $offset
+            $isPe = $reader.ReadUInt32() -eq 0x4550
+          }
         }
       } finally { $reader.Dispose(); $stream.Dispose() }
+      if ($isPe) { $peCount++ }
+      elseif (![StringComparer]::OrdinalIgnoreCase.Equals($file.Extension, '.ps1')) { continue }
+      $relative = $file.FullName.Substring($base.Length + 1).Replace([char]92, [char]47)
+      $observed += "$area/$relative"
     }
   }
   [string[]]$expected = @($report.files | ForEach-Object { "$($_.area)/$($_.path)" })

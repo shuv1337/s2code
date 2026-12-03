@@ -55,6 +55,23 @@ test("unsigned, truncated, or invalid certificate entries fail closed", () => {
     assert.throws(() => peSignature(bytes));
   }
 });
+test("report inventory checks the embedded PE certificate table even for .ps1 files", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "windows-pe-inventory-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cli = path.join(root, "cli");
+  fs.mkdirSync(cli);
+  const file = path.join(cli, "tool.ps1");
+  const unsigned = pe();
+  unsigned.writeUInt32LE(0, 236);
+  fs.writeFileSync(file, unsigned);
+  assert.throws(() => payloadEntries(root, "cli"), /Unsigned or invalid PE certificate table/);
+
+  fs.writeFileSync(file, pe());
+  assert.deepEqual(payloadEntries(root, "cli"), [
+    { area: "cli", path: "tool.ps1", file, isPe: true },
+  ]);
+});
+
 test("Windows trust is authoritative and checks all payload hashes, publisher, and timestamp", () => {
   const script = windowsVerifier();
   for (const required of [
@@ -162,9 +179,12 @@ test("payload scripts are inventoried and must pass Windows Authenticode", async
     script.indexOf("  $observed = "),
     script.indexOf("  if ($RunRuntimeChecks) {"),
   );
-  for (const [area, status, subject, expectedError] of [
+  const expectedPublisher = "CN=Latitudes Technology Consulting";
+  const scriptPath = "scripts/setup.PS1";
+  for (const [area, status, subject, expectedOutcome] of [
     ["app", "NotSigned", "", "Invalid Authenticode status for scripts/setup.PS1: NotSigned"],
     ["cli", "Valid", "CN=Other Publisher", "Unexpected publisher: scripts/setup.PS1"],
+    ["cli", "Valid", expectedPublisher, "accepted"],
   ]) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "windows-payload-test-"));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -173,14 +193,14 @@ test("payload scripts are inventoried and must pass Windows Authenticode", async
       ["nsis-uninstaller", "uninstall.exe"],
       ["app", "resources/server.asar.unpacked/native.node"],
       ["app", "dxil.dll"],
-      ["cli", "t3.exe"],
-      [area, "scripts/setup.PS1"],
+      ["cli", "t3.ps1"],
+      [area, scriptPath],
     ];
     const report = { files: [] };
     for (const [area, relative] of files) {
       const file = path.join(root, area, relative);
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, relative.endsWith(".PS1") ? "# fixture PowerShell payload" : pe());
+      fs.writeFileSync(file, relative === scriptPath ? "# fixture PowerShell payload" : pe());
       report.files.push({ area, path: relative, sha256: await sha256(file) });
     }
     const updateFile = path.join(root, "app/resources/app-update.yml");
@@ -189,7 +209,7 @@ test("payload scripts are inventoried and must pass Windows Authenticode", async
 
     const outcome = runPowerShell(`
       $temp = '${root.replaceAll("'", "''")}'
-      $ExpectedPublisher = 'CN=Latitudes Technology Consulting'
+      $ExpectedPublisher = '${expectedPublisher}'
       $report = '${JSON.stringify(report)}' | ConvertFrom-Json
       $installer = @(Get-Item -LiteralPath (Join-Path $temp 'installer/setup.exe'))
       $uninstaller = @(Get-Item -LiteralPath (Join-Path $temp 'nsis-uninstaller/uninstall.exe'))
@@ -200,7 +220,7 @@ test("payload scripts are inventoried and must pass Windows Authenticode", async
           SignerCertificate = @{ Subject = $ExpectedPublisher }
           TimeStamperCertificate = $true
         }
-        if ([IO.Path]::GetExtension($LiteralPath) -eq '.ps1') {
+        if ([IO.Path]::GetFileName($LiteralPath) -ceq 'setup.PS1') {
           $result.Status = '${status}'
           $result.SignerCertificate.Subject = '${subject}'
         }
@@ -211,10 +231,8 @@ test("payload scripts are inventoried and must pass Windows Authenticode", async
         'accepted'
       } catch { $_.Exception.Message }
     `);
-    assert.equal(outcome, expectedError);
-    assert.ok(
-      payloadEntries(root, area).some((entry) => entry.path === "scripts/setup.PS1" && !entry.isPe),
-    );
+    assert.equal(outcome, expectedOutcome);
+    assert.ok(payloadEntries(root, area).some((entry) => entry.path === scriptPath && !entry.isPe));
   }
 });
 
