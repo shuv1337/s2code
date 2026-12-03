@@ -48,7 +48,7 @@ describe("Executor CLI stdio targets", () => {
       parseExecutorCliStdioTarget({
         ...input,
         command: "/opt/tools/executor",
-        args: [`--host=${origin}`, "mcp"],
+        args: ["mcp", `--host=${origin}`],
         env: {
           EXECUTOR_NO_UPDATE_CHECK: "1",
           NO_COLOR: "1",
@@ -64,6 +64,7 @@ describe("Executor CLI stdio targets", () => {
       "C:\\bin\\executor.Cmd",
       "C:/bin/executor.bat",
       "C:\\bin\\executor.ps1",
+      "\\\\server\\share\\tools\\executor.exe",
     ]) {
       expect(parseExecutorCliStdioTarget({ ...input, command, platform: "win32" })).toEqual({
         command,
@@ -87,9 +88,16 @@ describe("Executor CLI stdio targets", () => {
     ]) {
       expect(parseExecutorCliStdioTarget({ ...input, command })).toBeNull();
     }
-    expect(
-      parseExecutorCliStdioTarget({ ...input, command: "bin\\executor", platform: "win32" }),
-    ).toBeNull();
+    for (const command of [
+      "bin\\executor",
+      "\\tools\\executor.exe",
+      "/tools/executor.exe",
+      "C:executor.exe",
+      "\\\\server\\executor.exe",
+      "\\\\.\\pipe\\executor.exe",
+    ]) {
+      expect(parseExecutorCliStdioTarget({ ...input, command, platform: "win32" })).toBeNull();
+    }
   });
 
   it.each(
@@ -97,6 +105,8 @@ describe("Executor CLI stdio targets", () => {
       [],
       ["mcp"],
       ["--host", origin],
+      [`--host=${origin}`, "mcp"],
+      ["--host", origin, "mcp"],
       ["mcp", "--host"],
       ["mcp", "--host="],
       ["mcp", "--host", `${origin}/`],

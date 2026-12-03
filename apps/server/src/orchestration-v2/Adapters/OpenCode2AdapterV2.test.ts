@@ -162,7 +162,7 @@ const makeExecutorFixture = Effect.gen(function* () {
     yield* fs.makeDirectory(path.dirname(alias));
     yield* fs.symlink(command, alias);
   }
-  return { command, other, alias };
+  return { command, other, alias, primaryPath: root, otherPath: path.dirname(other) };
 }).pipe(Effect.provide(NodeServices.layer));
 const TITLE = "Prime check";
 const sessionInfo = (overrides: Record<string, unknown> = {}) => ({
@@ -443,6 +443,8 @@ const resumed = (
     readonly onPrompt?: (input: unknown) => void;
     readonly onMcpAdd?: (input: unknown) => void;
     readonly nativeMcp?: NonNullable<Parameters<typeof openCode2ReplayRuntime>[1]>["nativeMcp"];
+    readonly hostEnvironment?: NodeJS.ProcessEnv;
+    readonly launchEnvironment?: NodeJS.ProcessEnv;
     readonly instructions?: string;
   },
 ) =>
@@ -486,6 +488,12 @@ const resumed = (
         ...(options?.onPrompt === undefined ? {} : { onPrompt: options.onPrompt }),
         ...(options?.onMcpAdd === undefined ? {} : { onMcpAdd: options.onMcpAdd }),
         ...(options?.nativeMcp === undefined ? {} : { nativeMcp: options.nativeMcp }),
+        ...(options?.hostEnvironment === undefined
+          ? {}
+          : { hostEnvironment: options.hostEnvironment }),
+        ...(options?.launchEnvironment === undefined
+          ? {}
+          : { launchEnvironment: options.launchEnvironment }),
         ...(options?.external === undefined ? {} : { external: options.external }),
         ...(options?.mcpReachable === undefined ? {} : { mcpReachable: options.mcpReachable }),
         ...(options?.processExit === undefined ? {} : { processExit: options.processExit }),
@@ -6606,8 +6614,32 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       label: "matching pending server on a local external daemon",
       status: "pending",
       external: true,
+      bareShared: true,
       suppress: true,
     },
+    {
+      label: "bare native command on a local external daemon",
+      status: "connected",
+      external: true,
+      bareNative: true,
+    },
+    {
+      label: "different launch PATH resolves the same bare command to a different binary",
+      status: "connected",
+      bareShared: true,
+      bareNative: true,
+      differentLaunchPath: true,
+    },
+    {
+      label: "matching owned daemon with bare commands",
+      status: "connected",
+      bareShared: true,
+      bareNative: true,
+      suppress: true,
+    },
+    { label: "ambient Executor access token", status: "connected", ambientToken: true },
+    { label: "daemon-specific Executor profile", status: "connected", daemonProfile: true },
+    { label: "different daemon HOME", status: "connected", differentHome: true },
     { label: "absent native config", absent: true },
     { label: "absent status (policy denied)" },
     {
@@ -6633,17 +6665,23 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     },
   ])("resolves shared Executor for $label", (scenario) =>
     Effect.gen(function* () {
-      const { command, other, alias } = yield* makeExecutorFixture;
+      const { command, other, alias, primaryPath, otherPath } = yield* makeExecutorFixture;
       const sharedCommand =
-        scenario.missingExecutable === true ? `${command}/missing/executor` : command;
+        scenario.bareShared === true
+          ? "executor"
+          : scenario.missingExecutable === true
+            ? `${command}/missing/executor`
+            : command;
       yield* setSharedExecutor(sharedCommand, scenario.noCandidate !== true);
       const name = scenario.name ?? "native-executor";
       const nativeCommand =
-        scenario.missingExecutable === true
-          ? sharedCommand
-          : scenario.differentExecutable === true
-            ? other
-            : alias;
+        scenario.bareNative === true
+          ? "executor"
+          : scenario.missingExecutable === true
+            ? sharedCommand
+            : scenario.differentExecutable === true
+              ? other
+              : alias;
       const native = nativeLocal(nativeCommand);
       const config =
         scenario.absent === true
@@ -6684,6 +6722,16 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           version: "2.2.6",
           external: scenario.external === true,
           mcpReachable: true,
+          hostEnvironment: {
+            PATH: primaryPath,
+            HOME: primaryPath,
+            ...(scenario.ambientToken === true ? { EXECUTOR_ACCESS_TOKEN: "test-token" } : {}),
+          },
+          launchEnvironment: {
+            PATH: scenario.differentLaunchPath === true ? otherPath : primaryPath,
+            HOME: scenario.differentHome === true ? otherPath : primaryPath,
+            ...(scenario.daemonProfile === true ? { EXECUTOR_PROFILE: "test-profile" } : {}),
+          },
           nativeMcp: (resource, directory) => {
             requests.push([resource, directory]);
             return resource === "config"
@@ -6699,7 +6747,13 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       assert.equal((yield* Fiber.join(terminal))?.status, "completed");
       const calls = (resource: string) =>
         requests.filter(([path]) => path === resource).map(([, directory]) => directory);
-      const expected = scenario.noCandidate === true ? [] : [WORK, WORK];
+      const expected =
+        scenario.noCandidate === true ||
+        scenario.ambientToken === true ||
+        scenario.daemonProfile === true ||
+        scenario.differentHome === true
+          ? []
+          : [WORK, WORK];
       assert.deepEqual(calls("config"), expected);
       if (scenario.unavailable !== true) assert.deepEqual(calls("mcp"), expected);
     }).pipe(Effect.scoped),
@@ -6763,6 +6817,50 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         yield* runtime.startTurn(turnInput(thread));
         assert.equal((yield* Fiber.join(terminal))?.status, "completed");
       }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("retries shared MCP removal on resume and shutdown after unload fails", () =>
+    Effect.gen(function* () {
+      yield* setSharedExecutor("executor", false);
+      const busy = reply("mcp.remove", { status: 500, body: { message: "busy" } });
+      const { runtime, thread } = yield* resumed(
+        [
+          ...updateSharedExecutorRules(true),
+          ...addShared(threadMcpName, mcpEndpoint),
+          ...addShared(sharedExecutorName, `${mcpEndpoint}/servers/executor`),
+          ...addShared(sharedDocsName, docsServer.endpoint),
+          ...sharedExecutorPrompt,
+          removeShared(threadMcpName),
+          reply("mcp.remove", null),
+          removeShared(sharedExecutorName),
+          busy,
+          removeShared(sharedDocsName),
+          reply("mcp.remove", null),
+          removeShared(sharedExecutorName),
+          busy,
+          out("session.get", { sessionID: SESSION }),
+          replyData("session.get", sessionInfo({ permissions: sharedExecutorRules(true) })),
+          ...noOpenRequests,
+          out("rpc.call", "<any>"),
+          reply("rpc.call", { output: null }),
+          out("job.list", { kind: "shell" }),
+          reply("job.list", { data: [] }),
+          removeShared(sharedExecutorName),
+          reply("mcp.remove", null),
+        ],
+        { version: "2.2.6" },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+      yield* runtime.unloadThread!({ providerThread: thread });
+      yield* runtime.resumeThread({
+        providerThread: thread,
+        threadId,
+        modelSelection: bigPickle,
+        runtimePolicy: policy(),
+      });
     }).pipe(Effect.scoped),
   );
 

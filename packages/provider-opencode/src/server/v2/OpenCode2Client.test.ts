@@ -61,9 +61,15 @@ const nativeConfig = (servers: Record<string, unknown>, experimental?: unknown) 
   info: { mcp: { servers }, policies: { mcp: "ignored-by-decoder" } },
   experimental,
 });
-const localMcp = { type: "local", command: ["executor", "mcp", "--host=https://executor.test"] };
+const localMcp = {
+  type: "local",
+  command: ["executor", "mcp", "--host=https://executor.test"],
+} as const;
 
-const connectForNativeMcp = (respond: (path: string) => Effect.Effect<Response>) =>
+const connectForNativeMcp = (
+  respond: (path: string) => Effect.Effect<Response>,
+  baseUrl = "http://127.0.0.1:4096",
+) =>
   Effect.gen(function* () {
     const transport = HttpClient.make((request, url) => {
       assert.strictEqual(request.method, "GET");
@@ -76,10 +82,27 @@ const connectForNativeMcp = (respond: (path: string) => Effect.Effect<Response>)
     const opencode = yield* OpenCode2Client.make.pipe(
       Effect.provideService(HttpClient.HttpClient, transport),
     );
-    return yield* opencode.connect({ baseUrl: "http://127.0.0.1:4096", password: "test-password" });
+    return yield* opencode.connect({ baseUrl, password: "test-password" });
   });
 
 describe("OpenCode2Client native MCP snapshot", () => {
+  it.effect("joins a trailing-slash base URL to both native MCP endpoints", () =>
+    Effect.gen(function* () {
+      const connection = yield* connectForNativeMcp(
+        (path) =>
+          Effect.sync(() => {
+            assert.oneOf(path, ["/api/config", "/api/mcp"]);
+            return Response.json(
+              path === "/api/config" ? [nativeConfig({ executor: localMcp })] : { data: [] },
+            );
+          }),
+        "http://127.0.0.1:4096/",
+      );
+      const snapshot = yield* connection.nativeMcpSnapshot(worktree);
+      assert.deepEqual(snapshot?.servers.get("executor"), localMcp);
+    }),
+  );
+
   it.effect("reads only MCP fields and replaces each server at the higher priority", () =>
     Effect.gen(function* () {
       const statuses = ["connected", "pending", "disabled", "failed", "needs_auth"];

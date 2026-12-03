@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The pure recognizer needs both POSIX and Windows path rules.
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- The pure recognizer needs both POSIX and Windows path rules.
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -27,6 +27,11 @@ const HARMLESS_ENV = new Set([
   "CLICOLOR_FORCE",
 ]);
 
+const isAbsoluteCommand = (command: string, platform: NodeJS.Platform) =>
+  platform === "win32"
+    ? /^(?:[a-z]:[\\/]|[\\/]{2}(?![.?][\\/])[^\\/]+[\\/][^\\/]+[\\/])/i.test(command)
+    : NodePath.posix.isAbsolute(command);
+
 export function parseExecutorCliStdioTarget(input: {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
@@ -47,39 +52,33 @@ export function parseExecutorCliStdioTarget(input: {
     command !== command.trim() ||
     !command.endsWith(basename) ||
     command.includes("\0") ||
-    (command !== basename && !path.isAbsolute(command)) ||
+    (command !== basename && !isAbsoluteCommand(command, platform)) ||
     (cwd !== undefined && cwd.trim() !== "") ||
     Object.keys(env ?? {}).some((key) => !HARMLESS_ENV.has(key))
   ) {
     return null;
   }
 
-  let mcp = false;
-  let origin: string | undefined;
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index]!;
-    if (arg === "mcp" && !mcp) {
-      mcp = true;
-      continue;
-    }
-    if (origin !== undefined) return null;
-    const host =
-      arg === "--host" ? args[++index] : arg.startsWith("--host=") ? arg.slice(7) : undefined;
-    if (host === undefined || !isValidExecutorRegistryOrigin(host)) return null;
-    origin = host;
-  }
-  return mcp && origin !== undefined ? { command, origin } : null;
+  const [subcommand, hostFlag, hostValue] = args;
+  if (subcommand !== "mcp") return null;
+  const origin =
+    args.length === 3 && hostFlag === "--host"
+      ? hostValue
+      : args.length === 2 && hostFlag?.startsWith("--host=")
+        ? hostFlag.slice("--host=".length)
+        : undefined;
+  return origin !== undefined && isValidExecutorRegistryOrigin(origin) ? { command, origin } : null;
 }
 
 export function matchesExecutorCliStdioTarget(
   shared: ExecutorCliStdioTarget,
   native: ExecutorCliStdioTarget,
-  resolveExecutable: (command: string) => string | null,
+  resolveExecutable: (command: string, side: "shared" | "native") => string | null,
   platform = HostProcess.Platform.defaultValue(),
 ): boolean {
   if (shared.origin !== native.origin) return false;
-  const sharedPath = resolveExecutable(shared.command);
-  const nativePath = resolveExecutable(native.command);
+  const sharedPath = resolveExecutable(shared.command, "shared");
+  const nativePath = resolveExecutable(native.command, "native");
   if (sharedPath === null || nativePath === null) return false;
   return platform === "win32"
     ? sharedPath.toLowerCase() === nativePath.toLowerCase()

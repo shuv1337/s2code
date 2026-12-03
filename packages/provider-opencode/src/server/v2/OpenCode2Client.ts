@@ -1,5 +1,6 @@
 import * as Path from "effect/Path";
 import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
+import { causeErrorTag } from "@t3tools/shared/observability";
 import { OpenCode, type OpenCodeClient } from "@opencode/client/effect";
 import { OpenCodeEvent } from "@opencode/protocol/groups/event";
 import * as Context from "effect/Context";
@@ -329,6 +330,10 @@ export const make = Effect.gen(function* () {
         httpClient,
         HttpClientRequest.setHeader("Authorization", basicAuthorization(password)),
       );
+      const authenticatedAtBase = HttpClient.mapRequest(
+        authenticated,
+        HttpClientRequest.prependUrl(baseUrl),
+      );
       return OpenCode.make({ baseUrl }).pipe(
         Effect.provideService(HttpClient.HttpClient, fillCompactionRecents(authenticated)),
         Effect.map((client) => ({
@@ -336,8 +341,8 @@ export const make = Effect.gen(function* () {
           nativeMcpSnapshot: Effect.fn("OpenCode2Client.nativeMcpSnapshot")(
             function* (directory: string) {
               const get = (path: string) =>
-                authenticated
-                  .get(`${baseUrl}/api/${path}`, {
+                authenticatedAtBase
+                  .get(`/api/${path}`, {
                     urlParams: { "location[directory]": directory },
                   })
                   .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
@@ -374,18 +379,16 @@ export const make = Effect.gen(function* () {
               } satisfies NativeMcpSnapshot;
             },
             Effect.timeout(INVENTORY_TIMEOUT),
-            Effect.catch(() =>
+            Effect.catchCause((cause) =>
               Effect.logDebug("Could not read OpenCode native MCP configuration or status.").pipe(
+                Effect.annotateLogs({ errorTag: causeErrorTag(cause) }),
                 Effect.as(undefined),
               ),
             ),
           ),
           usageLimits: (directory) =>
             readServerUsageLimits(directory).pipe(
-              Effect.provideService(
-                HttpClient.HttpClient,
-                HttpClient.mapRequest(authenticated, HttpClientRequest.prependUrl(baseUrl)),
-              ),
+              Effect.provideService(HttpClient.HttpClient, authenticatedAtBase),
             ),
           shellJobs: Effect.fn("OpenCode2Client.shellJobs")(function (sessionID: string) {
             return authenticated
@@ -445,9 +448,7 @@ export const make = Effect.gen(function* () {
           events: readEvents.pipe(
             Effect.provideService(
               HttpClient.HttpClient,
-              HttpClient.mapRequest(authenticated, HttpClientRequest.prependUrl(baseUrl)).pipe(
-                HttpClient.timeout(SUBSCRIPTION_TIMEOUT),
-              ),
+              authenticatedAtBase.pipe(HttpClient.timeout(SUBSCRIPTION_TIMEOUT)),
             ),
           ),
         })),

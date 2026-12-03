@@ -73,9 +73,14 @@ If you already added the same server to a provider, for example with
 duplicate tools.
 
 OpenCode 2 and Shuvcode automatically prefer an equivalent, enabled native
-Executor CLI entry when the shared entry also runs Executor over stdio. You can
-keep that native entry for standalone Shuvcode without duplicating Executor's
-tools, skills, or instructions in S2Code.
+Executor CLI entry. Both entries must run the same executable with the same
+`mcp --host <origin>` in the same user environment, with no extra arguments,
+working directory, or environment overrides except
+`EXECUTOR_NO_UPDATE_CHECK` and color variables. Use an absolute executable path
+in the native entry if Shuvcode runs as a separate daemon.
+
+When the native entry is preferred, tool approvals follow Shuvcode's native
+rules and Executor's own approval flow instead of S2Code's shared-MCP `ask` rule.
 
 ## Not supported
 

@@ -266,6 +266,8 @@ NodeReadline.createInterface({ input: process.stdin }).on("line", (line) => {
                   dataHome: process.env.XDG_DATA_HOME ?? null,
                   stateHome: process.env.XDG_STATE_HOME ?? null,
                   cacheHome: process.env.XDG_CACHE_HOME ?? null,
+                  runtimeDir: process.env.XDG_RUNTIME_DIR ?? null,
+                  sessionBus: process.env.DBUS_SESSION_BUS_ADDRESS ?? null,
                   nodeCa: process.env.NODE_EXTRA_CA_CERTS ?? null,
                   sslCert: process.env.SSL_CERT_FILE ?? null,
                 }),

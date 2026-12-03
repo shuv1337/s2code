@@ -1056,12 +1056,14 @@ describe("StdioMcpBridgeCore", () => {
     expect(body(asked)).toMatchObject({ id: 3, result: { refused: -32601 } });
   });
 
-  it("inherits XDG directories and CA settings while stripping secrets and honoring explicit overrides", async () => {
+  it("inherits XDG, session bus and CA settings while stripping secrets and honoring explicit overrides", async () => {
     vi.stubEnv("T3_BRIDGE_TEST_SECRET", "do-not-leak");
     vi.stubEnv("XDG_CONFIG_HOME", "/test/config");
     vi.stubEnv("XDG_DATA_HOME", "/test/data");
     vi.stubEnv("XDG_STATE_HOME", "/test/state");
     vi.stubEnv("XDG_CACHE_HOME", "/test/cache");
+    vi.stubEnv("XDG_RUNTIME_DIR", "/test/runtime");
+    vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/test/runtime/bus");
     vi.stubEnv("NODE_EXTRA_CA_CERTS", "/test/node-ca.pem");
     vi.stubEnv("SSL_CERT_FILE", "/test/cert.pem");
     try {
@@ -1087,6 +1089,8 @@ describe("StdioMcpBridgeCore", () => {
         dataHome: "/test/data",
         stateHome: "/test/state",
         cacheHome: "/entry/cache",
+        runtimeDir: "/test/runtime",
+        sessionBus: "unix:path=/test/runtime/bus",
         nodeCa: "/test/node-ca.pem",
         sslCert: "/test/cert.pem",
       });

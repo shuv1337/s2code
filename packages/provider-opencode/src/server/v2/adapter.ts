@@ -413,9 +413,12 @@ interface ThreadState {
   instructions: string | undefined;
 }
 
-interface McpRegistration {
+interface McpAddress {
   readonly name: string;
   readonly directory: string;
+}
+
+interface McpRegistration extends McpAddress {
   readonly url: string;
   readonly credential: string;
 }
@@ -941,8 +944,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     t3McpServerName(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
   const resolveExecutable = Effect.fn("OpenCode2Adapter.resolveExecutorExecutable")(function* (
     command: string,
+    env: NodeJS.ProcessEnv,
   ) {
-    const executable = yield* resolveCommandPath(command, { env: environment }).pipe(
+    const executable = yield* resolveCommandPath(command, { env }).pipe(
       Effect.provideService(HostProcess.Platform, platform),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, paths),
@@ -950,6 +954,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     return executable === null
       ? null
       : yield* fileSystem.realPath(executable).pipe(Effect.orElseSucceed(() => null));
+  });
+  const resolveExecutables = Effect.fnUntraced(function* (
+    targets: ReadonlyArray<{ readonly command: string }>,
+    env: NodeJS.ProcessEnv,
+  ) {
+    const commands = new Set(targets.map(({ command }) => command));
+    return new Map(
+      yield* Effect.forEach(commands, (command) =>
+        resolveExecutable(command, env).pipe(Effect.map((path) => [command, path] as const)),
+      ),
+    );
   });
   const userMcpPrefixFor = (threadId: string) =>
     userMcpServerPrefix(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
@@ -986,6 +1001,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         executorCli === undefined ? [] : [executorCli],
       );
       if (candidates.length === 0) return servers;
+      const hostExecutorEnvironment = OpenCode2Server.executorLaunchEnvironment(environment);
+      const launchEnvironment = connection.executorLaunchEnvironment;
+      if (
+        hostExecutorEnvironment.hasCredentialOverride ||
+        (launchEnvironment !== undefined &&
+          (launchEnvironment.hasCredentialOverride ||
+            launchEnvironment.home !== hostExecutorEnvironment.home))
+      )
+        return servers;
       const snapshot = yield* connection.nativeMcpSnapshot(directory);
       if (snapshot === undefined) return servers;
 
@@ -1000,6 +1024,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         )
           return [];
         const [command, ...args] = server.command;
+        if (connection.external && !paths.isAbsolute(command)) return [];
         const target = parseExecutorCliStdioTarget({
           command,
           args,
@@ -1011,18 +1036,19 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       });
       if (native.length === 0) return servers;
 
-      const commands = new Set([...candidates, ...native].map(({ command }) => command));
-      const resolved = new Map(
-        yield* Effect.forEach(commands, (command) =>
-          resolveExecutable(command).pipe(Effect.map((path) => [command, path] as const)),
-        ),
-      );
-      const realPath = (command: string) => resolved.get(command) ?? null;
+      const sharedPaths = yield* resolveExecutables(candidates, hostExecutorEnvironment.pathEnv);
+      const nativePaths = yield* resolveExecutables(native, launchEnvironment?.pathEnv ?? {});
       return servers.filter(
         ({ executorCli }) =>
           executorCli === undefined ||
           !native.some((target) =>
-            matchesExecutorCliStdioTarget(executorCli, target, realPath, platform),
+            matchesExecutorCliStdioTarget(
+              executorCli,
+              target,
+              (command, side) =>
+                (side === "shared" ? sharedPaths : nativePaths).get(command) ?? null,
+              platform,
+            ),
           ),
       );
     });
@@ -4743,7 +4769,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     });
 
     // Gone counts as removed: OpenCode forgets runtime servers when it restarts or evicts a Location.
-    const removeMcp = (mcp: { readonly name: string; readonly directory: string }) =>
+    const removeMcp = (mcp: McpAddress) =>
       Effect.suspend(() =>
         client.mcp.remove({ server: mcp.name, location: { directory: mcp.directory } }),
       ).pipe(
@@ -4760,13 +4786,34 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
 
     // User servers an unloaded thread failed to remove, retried at shutdown.
-    const strandedUserMcp: Array<{ readonly name: string; readonly directory: string }> = [];
+    const strandedUserMcp: McpAddress[] = [];
+    const strandedMcp = new Map<string, Map<string, McpAddress>>();
+    const retryStrandedMcp = Effect.fn("OpenCode2Adapter.retryStrandedMcp")(function* (
+      sessionId: string,
+    ) {
+      const removals = strandedMcp.get(sessionId);
+      if (removals === undefined) return;
+      yield* Effect.forEach(
+        removals,
+        ([key, mcp]) =>
+          removeMcp(mcp).pipe(
+            Effect.tap((removed) =>
+              Effect.sync(() => {
+                if (removed) removals.delete(key);
+              }),
+            ),
+          ),
+        { discard: true },
+      );
+      if (removals.size === 0) strandedMcp.delete(sessionId);
+    });
 
     yield* Effect.addFinalizer(() =>
       Effect.forEach(
         [
           ...[...threads.values()].flatMap((state) => [...state.mcp, ...state.userMcp]),
           ...strandedUserMcp,
+          ...[...strandedMcp.values()].flatMap((removals) => [...removals.values()]),
         ],
         removeMcp,
         { concurrency: 8, discard: true },
@@ -5427,6 +5474,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       resumeThread: Effect.fn("OpenCode2Adapter.resumeThread")(
         function* (threadInput) {
           const sessionId = yield* sessionIdOf(threadInput.providerThread);
+          yield* retryStrandedMcp(sessionId);
           if (threadInput.runtimePolicy !== undefined) {
             yield* readModelsOnce(threadInput.runtimePolicy.cwd);
           }
@@ -5875,7 +5923,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           childOwners.delete(child);
           threads.delete(child);
         }
-        yield* Effect.forEach(state.mcp, removeMcp, { discard: true });
+        if (state.mcp.length > 0) {
+          const removals = strandedMcp.get(nativeId) ?? new Map<string, McpAddress>();
+          for (const { name, directory } of state.mcp) {
+            removals.set(`${name}\0${directory}`, { name, directory });
+          }
+          strandedMcp.set(nativeId, removals);
+          yield* retryStrandedMcp(nativeId);
+        }
         strandedUserMcp.push(
           ...(yield* Effect.filter(
             state.userMcp,
