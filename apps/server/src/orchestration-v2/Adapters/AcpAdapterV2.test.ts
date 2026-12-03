@@ -1660,7 +1660,7 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.live.each(["cancelled", "tool", "direct"] as const)(
+  it.live.each(["cancelled", "rejected", "tool", "direct", "busy"] as const)(
     "pairs concurrent prompt responses in wire order before %s continuation output",
     (continuation) =>
       Effect.gen(function* () {
@@ -1676,6 +1676,7 @@ describe("AcpAdapterV2", () => {
         const firstCallbackFinished = yield* Deferred.make<void>();
         const gate = makeProviderReplayGate(["steer-response"]);
         const firstStop = continuation === "cancelled" ? "cancelled" : "end_turn";
+        const promptError = (message: string) => ({ error: { code: -32603, message } });
         const update = (sessionUpdate: Record<string, unknown>) => ({
           type: "emit_inbound",
           frame: {
@@ -1721,6 +1722,22 @@ describe("AcpAdapterV2", () => {
                 type: "expect_outbound",
                 frame: { kind: "request", method: "session/prompt", params: "<any>" },
               },
+              ...(continuation === "busy"
+                ? [
+                    {
+                      type: "emit_inbound",
+                      frame: {
+                        kind: "response",
+                        method: "session/prompt",
+                        ...promptError("Agent is already processing"),
+                      },
+                    },
+                    {
+                      type: "expect_outbound",
+                      frame: { kind: "request", method: "session/prompt", params: "<any>" },
+                    },
+                  ]
+                : []),
               update({ sessionUpdate: "session_info_update", title: "before steer" }),
               update({
                 sessionUpdate: "agent_message_chunk",
@@ -1736,10 +1753,12 @@ describe("AcpAdapterV2", () => {
                 frame: {
                   kind: "response",
                   method: "session/prompt",
-                  result: { stopReason: firstStop },
+                  ...(continuation === "rejected"
+                    ? promptError("Prompt rejected")
+                    : { result: { stopReason: firstStop } }),
                 },
               },
-              ...(continuation === "tool"
+              ...(continuation === "tool" || continuation === "busy"
                 ? [
                     update({
                       sessionUpdate: "tool_call",
@@ -1749,7 +1768,14 @@ describe("AcpAdapterV2", () => {
                       status: "completed",
                     }),
                   ]
-                : []),
+                : continuation === "rejected" || continuation === "cancelled"
+                  ? [
+                      update({
+                        sessionUpdate: "agent_thought_chunk",
+                        content: { type: "text", text: "Considering the steer." },
+                      }),
+                    ]
+                  : []),
               update({
                 sessionUpdate: "agent_message_chunk",
                 content: { type: "text", text: "after the steer" },
@@ -1800,7 +1826,7 @@ describe("AcpAdapterV2", () => {
                     if (
                       !firstResponse ||
                       event.method !== "session/prompt" ||
-                      event.status !== "succeeded"
+                      event.status !== (continuation === "rejected" ? "failed" : "succeeded")
                     ) {
                       return Effect.void;
                     }
@@ -1883,10 +1909,13 @@ describe("AcpAdapterV2", () => {
             event.type === "provider_thread.updated" &&
             event.providerThread.nativeMetadata?.title === "steer output",
         );
-        yield* Deferred.succeed(releaseFirstResponseLog, undefined);
-        yield* Deferred.await(firstCallbackFinished);
+        if (continuation === "direct") {
+          yield* Deferred.succeed(releaseFirstResponseLog, undefined);
+          yield* Deferred.await(firstCallbackFinished);
+        }
         gate.release("steer-response");
         const terminalEvents = yield* until((event) => event.type === "turn.terminal");
+        yield* Deferred.succeed(releaseFirstResponseLog, undefined);
         const terminal = terminalEvents.at(-1);
         assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
         assert.isTrue(
@@ -1904,8 +1933,8 @@ describe("AcpAdapterV2", () => {
             : [],
         );
         assert.equal(
-          replies.findLast((reply) => reply.text === "Original answer.")?.phase,
-          firstStop === "end_turn" ? "final_answer" : undefined,
+          replies.findLast((reply) => reply.text === "Original answer.")!.phase,
+          firstStop === "end_turn" && continuation !== "rejected" ? "final_answer" : undefined,
         );
         assert.equal(replies.at(-1)?.text, "after the steer");
       }).pipe(Effect.provide(layerTest), Effect.scoped),

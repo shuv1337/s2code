@@ -79,6 +79,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpProtocol from "effect-acp/protocol";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import { PromptResponse as WirePromptResponse } from "effect-acp/schema-v1";
 
 import {
   formatReadToolLabel,
@@ -179,14 +180,12 @@ const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
 const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
 const ACP_PROMPT_INACTIVITY_SLICE_MILLIS = 60_000;
 const ACP_HOST_SLEEP_TOLERANCE_MILLIS = 10_000;
+const decodeWirePromptResult = Schema.decodeUnknownOption(WirePromptResponse);
 
 // pi-agent-core agents (oh-my-pi) end a turn while background work runs and reject
 // prompts until it finishes; the prompt is resent rather than failing the turn.
-function isAgentBusyPromptError(error: EffectAcpErrors.AcpError): boolean {
-  return (
-    error._tag === "AcpRequestError" && error.errorMessage.startsWith("Agent is already processing")
-  );
-}
+const isAgentBusyMessage = (message: string | undefined) =>
+  message?.startsWith("Agent is already processing") === true;
 
 type AcpAppContextEntry = NonNullable<
   ProviderAdapter.ProviderAdapterV2TurnInput["appContext"]
@@ -226,7 +225,8 @@ function sendPromptWhenIdle<A>(
   const stopped = () => turn.interrupted || turn.finalized || superseded();
   return prompt().pipe(
     Effect.catchIf(
-      (error) => isAgentBusyPromptError(error) && !stopped(),
+      (error) =>
+        error._tag === "AcpRequestError" && isAgentBusyMessage(error.errorMessage) && !stopped(),
       (error) =>
         Effect.sleep(ACP_BUSY_PROMPT_RETRY_INTERVAL).pipe(
           Effect.andThen(
@@ -1942,6 +1942,14 @@ interface PromptEndText {
   readonly closingAssistantSegments: ReadonlyArray<ActiveTextSegment>;
 }
 
+interface PendingPromptSettlement {
+  readonly text: PromptEndText;
+  readonly result: EffectAcpSchema.PromptResponse | undefined;
+  readonly cleanStop: boolean;
+  readonly checkOutcome: AcpPromptOutcomeCheck | undefined;
+  settled: boolean;
+}
+
 interface ActiveTextStream {
   current: ActiveTextSegment | null;
   nextSegment: number;
@@ -2043,6 +2051,7 @@ interface ActiveAcpTurn {
   foregroundIdle: Deferred.Deferred<void>;
   /** Counts the turn's prompts; only the latest one settles the turn. */
   promptSequence: number;
+  readonly pendingPromptSettlements: Map<number, PendingPromptSettlement>;
   /** The turn already resent a prompt after a resumable outcome failure. */
   outcomeResumed: boolean;
   /** Clock millis just before `session/prompt` was handed to the runtime. */
@@ -10272,6 +10281,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             });
           }
           yield* mcpSessions.clearToolResults(context.input.threadId);
+          for (const entry of context.pendingPromptSettlements.values()) {
+            if (entry.settled) continue;
+            entry.settled = true;
+            let promote = settledStatus === "completed" && !context.interrupted && entry.cleanStop;
+            if (promote && entry.result !== undefined && entry.checkOutcome !== undefined) {
+              promote = yield* entry.checkOutcome(entry.result, { superseded: true }).pipe(
+                Effect.map((outcome) => outcome === undefined || outcome === "completed"),
+                Effect.catchCause(() => Effect.succeed(false)),
+              );
+            }
+            yield* settlePromptAssistantSegments(context, entry.text, promote);
+          }
+          context.pendingPromptSettlements.clear();
           yield* closeTextStreams(context);
           // A reply the agent continues past without a tool call (e.g. after a Stop hook) is
           // still an answer; only the run's last reply would survive the fold otherwise.
@@ -10886,7 +10908,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context: ActiveAcpTurn,
           prompt: (
             superseded: () => boolean,
-            onWireSettled: () => Effect.Effect<void>,
+            onWireSettled: (exit: EffectAcpProtocol.AcpWireExit) => Effect.Effect<void>,
           ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>,
           settle: {
             readonly generation: number;
@@ -10907,7 +10929,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const sequence = ++context.promptSequence;
           const superseded = () => context.promptSequence !== sequence;
           let promptEndText: PromptEndText | undefined;
-          const captureAtPromptEnd = () =>
+          const captureAtPromptEnd = (result?: EffectAcpSchema.PromptResponse) =>
             Effect.sync(() => {
               if (
                 promptEndText !== undefined ||
@@ -10920,16 +10942,39 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const user = context.user.current;
               const reasoning = context.reasoning.current;
               const assistant = context.assistant.current;
-              promptEndText = {
-                user,
-                reasoning,
-                assistant,
-                closingAssistantSegments: snapshotClosingAssistantSegments(context),
-              };
-              for (const segment of [user, reasoning, assistant]) {
+              const closingAssistantSegments = snapshotClosingAssistantSegments(context).filter(
+                (segment) => !textSegmentsAtPromptEnd.has(segment),
+              );
+              promptEndText = { user, reasoning, assistant, closingAssistantSegments };
+              for (const segment of [user, reasoning, assistant, ...closingAssistantSegments]) {
                 if (segment !== null) textSegmentsAtPromptEnd.add(segment);
               }
+              context.pendingPromptSettlements.set(sequence, {
+                text: promptEndText,
+                result,
+                cleanStop:
+                  result !== undefined &&
+                  result.stopReason !== "cancelled" &&
+                  stopReasonFailure(result.stopReason, result.error) === undefined,
+                checkOutcome: settle.checkPromptOutcome,
+                settled: false,
+              });
             });
+          const onWireSettled = (exit: EffectAcpProtocol.AcpWireExit) => {
+            if (exit._tag === "Success") {
+              const result = decodeWirePromptResult(exit.value);
+              return Option.isSome(result) ? captureAtPromptEnd(result.value) : Effect.void;
+            }
+            const stopped = context.interrupted || context.finalized || superseded();
+            return !stopped && isAgentBusyMessage(exit.message)
+              ? Effect.void
+              : captureAtPromptEnd();
+          };
+          const clearPendingSettlement = () => {
+            const entry = context.pendingPromptSettlements.get(sequence);
+            if (entry !== undefined) entry.settled = true;
+            context.pendingPromptSettlements.delete(sequence);
+          };
           const rollbackOfferedAppContext = () => {
             if (
               settle.appContext?.offered !== undefined &&
@@ -10938,10 +10983,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               context.appContextOffered = settle.appContext.before;
             }
           };
-          return prompt(superseded, captureAtPromptEnd).pipe(
+          return prompt(superseded, onWireSettled).pipe(
             // Runtimes supplied by tests or flavors can bypass the reader's callback.
             Effect.tap(captureAtPromptEnd),
-            Effect.tapCause(captureAtPromptEnd),
+            Effect.tapCause(() => captureAtPromptEnd()),
             // Settle the wire before the completion callback's permit so a settled-soft
             // Stop sees the native return. Capture usage only before finalize: a late
             // response must not flip a settled turn.
@@ -11029,6 +11074,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           superseded() ? { superseded: true } : undefined,
                         );
                   const hiddenFailure = outcome === "completed" ? undefined : outcome;
+                  clearPendingSettlement();
                   if (superseded()) {
                     if (!context.interrupted) {
                       yield* settlePromptAssistantSegments(
@@ -11156,6 +11202,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 Effect.gen(function* () {
                   rollbackOfferedAppContext();
                   if (context.finalized) return;
+                  clearPendingSettlement();
                   if (superseded()) {
                     if (!followsAgentWorkState && !context.interrupted) {
                       yield* settlePromptAssistantSegments(context, promptEndText, false);
@@ -11413,6 +11460,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               promptDispatched,
               foregroundIdle: yield* Deferred.make<void>(),
               promptSequence: 0,
+              pendingPromptSettlements: new Map(),
               outcomeResumed: false,
               promptSentAt: null,
               promptStarted,
@@ -11804,10 +11852,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                               {
                                 dispatched,
                                 released: releasedForSteer,
-                                onWireSettled: (errorCode) =>
-                                  errorCode === -32600 && canRetrySteer()
+                                onWireSettled: (exit) =>
+                                  exit._tag === "Failure" && exit.code === -32600 && canRetrySteer()
                                     ? Effect.void
-                                    : onWireSettled(),
+                                    : onWireSettled(exit),
                               },
                             )
                             .pipe(

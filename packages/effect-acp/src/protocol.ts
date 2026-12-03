@@ -133,7 +133,10 @@ export const AcpOutgoingQueued = Context.Reference<Deferred.Deferred<void> | und
   { defaultValue: () => undefined },
 );
 
-type ResponseObserver = (errorCode: number | undefined) => Effect.Effect<void>;
+export type AcpWireExit =
+  | { readonly _tag: "Success"; readonly value: unknown }
+  | { readonly _tag: "Failure"; readonly code?: number; readonly message?: string };
+type ResponseObserver = (exit: AcpWireExit) => Effect.Effect<void>;
 
 /** Observes a request's response before the reader dispatches any subsequent notifications. */
 export const AcpIncomingSettled = Context.Reference<ResponseObserver | undefined>(
@@ -788,8 +791,12 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
           message.exit._tag === "Failure"
             ? message.exit.cause.find((entry) => entry._tag === "Fail")
             : undefined;
-        const errorCode = isProtocolError(failure?.error) ? failure.error.code : undefined;
-        yield* isolateNotificationHandler(Effect.suspend(() => observer(errorCode)));
+        const exit: AcpWireExit = isProtocolError(failure?.error)
+          ? { _tag: "Failure", code: failure.error.code, message: failure.error.message }
+          : message.exit._tag === "Success"
+            ? message.exit
+            : { _tag: "Failure" };
+        yield* isolateNotificationHandler(Effect.suspend(() => observer(exit)));
       }
     }
     yield* Queue.offer(clientQueue, message);

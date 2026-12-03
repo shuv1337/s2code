@@ -1198,7 +1198,7 @@ export class AcpSessionRuntime extends Context.Service<
         readonly dispatched?: Deferred.Deferred<void>;
         readonly released?: Deferred.Deferred<void>;
         /** Runs at the response boundary, before request logging or later updates. */
-        readonly onWireSettled?: (errorCode: number | undefined) => Effect.Effect<void>;
+        readonly onWireSettled?: (exit: EffectAcpProtocol.AcpWireExit) => Effect.Effect<void>;
       },
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
     readonly cancel: Effect.Effect<void, EffectAcpErrors.AcpError>;
