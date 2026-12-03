@@ -268,6 +268,7 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     generation: symbol | undefined,
     preference: IosPushPreference | undefined,
     ownerIsCurrent?: () => boolean,
+    departing?: readonly IosPushOwner[],
   ): Promise<void> => {
     if (!isCurrent(id, generation) || recoveries.has(id) || ownerIsCurrent?.() === false) return;
     if (preference?.state === "pending-unregister") {
@@ -308,8 +309,8 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
           return true;
         },
         async (owner) => {
-          if (!canDispatch() || forgetting.get(id)?.some((gone) => sameIosPushOwner(gone, owner)))
-            return false;
+          const gone = [...(departing ?? []), ...(forgetting.get(id) ?? [])];
+          if (!canDispatch() || gone.some((other) => sameIosPushOwner(other, owner))) return false;
           const saved = await save(id, generation, (current) => {
             if (
               current?.state !== "enabled" ||
@@ -363,8 +364,10 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     preference: ReturnType<Dependencies["load"]>,
     ownerIsCurrent?: () => boolean,
   ) => {
+    // A sync that outlives forgetOwners must still refuse the owners it was removing.
+    const departing = forgetting.get(id);
     const job = preference
-      .then((saved) => reconcile(id, generation, saved, ownerIsCurrent))
+      .then((saved) => reconcile(id, generation, saved, ownerIsCurrent, departing))
       .finally(() => {
         if (syncs.get(id)?.job === job) syncs.delete(id);
       });

@@ -524,11 +524,12 @@ it.effect("holds a PUT until a superseded removal's DELETE lands", () =>
   }),
 );
 
-it.effect("does not register a departing owner while its DELETE is pending", () =>
+it.effect("does not register a departing owner from a sync that outlives forgetOwners", () =>
   Effect.gen(function* () {
     const sent = Promise.withResolvers<void>();
     const answer = Promise.withResolvers<number>();
-    const fixture = setup();
+    const signing = Promise.withResolvers<void>();
+    const fixture = setup({ signingGate: signing.promise });
     fixture.preference.set(home, hybrid);
     const remove = () => {
       sent.resolve();
@@ -538,9 +539,12 @@ it.effect("does not register a departing owner while its DELETE is pending", () 
       .forgetOwners(home, [owner], { installationId: "phone", remove })
       .pipe(Effect.forkChild);
     yield* Effect.promise(() => sent.promise);
-    yield* Effect.promise(() => fixture.controller.sync(home));
+    const syncing = fixture.controller.sync(home);
+    yield* Effect.promise(() => fixture.signingStarted);
     answer.resolve(403);
     yield* Fiber.join(forgetting);
+    signing.resolve();
+    yield* Effect.promise(() => syncing);
     expect(fixture.requests).toEqual([]);
     expect(fixture.preference.get(home)).toEqual(hybrid);
   }),
