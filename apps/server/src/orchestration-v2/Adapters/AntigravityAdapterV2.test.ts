@@ -2317,6 +2317,9 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       const hiddenFailure = "hiddenFailure" in scenario;
       const namedCommentary = "namedCommentary" in scenario;
       const hasFinalReply = firstStop === "end_turn" && !hiddenFailure && !namedCommentary;
+      const firstReplyText = hasFinalReply
+        ? "Reply 1"
+        : "The migration adds a new database column, deserializes older records, and updates the client cache once the server returns the new value.";
       const answers = yield* Effect.forEach(Array.from({ length: count }), () =>
         Deferred.make<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>(),
       );
@@ -2378,7 +2381,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       } else {
         yield* tool("call_initial");
       }
-      if (!namedCommentary) yield* text("Reply 1");
+      if (!namedCommentary) yield* text(firstReplyText);
       if (!background) yield* steer(2);
       if (!namedCommentary) yield* text(" finished.");
       yield* send(usage);
@@ -2450,10 +2453,14 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         replies.findLast((reply) => reply.text === "Checking first."),
         "phase",
       );
-      const firstText = namedCommentary ? "Checking first." : "Reply 1 finished.";
+      const firstText = namedCommentary ? "Checking first." : `${firstReplyText} finished.`;
       const firstReply = replies.findLast((reply) => reply.text === firstText);
       assert.deepInclude(firstReply, { status: "completed" });
-      assert.equal(firstReply?.phase, hasFinalReply ? "final_answer" : undefined);
+      if (namedCommentary) {
+        assert.notProperty(firstReply, "phase");
+      } else {
+        assert.equal(firstReply?.phase, hasFinalReply ? "final_answer" : "partial_answer");
+      }
       if (!race && hasFinalReply) {
         assert.lengthOf(
           replies.filter((reply) => reply.id === firstReply?.id && reply.status === "completed"),

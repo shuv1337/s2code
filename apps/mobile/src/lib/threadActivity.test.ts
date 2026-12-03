@@ -1792,7 +1792,15 @@ describe("buildThreadFeed", () => {
     const commentary = { ...step, phase: "commentary" as const };
     expect(rows([user, commentary, steer, final], "zen")).toEqual(["user", "steer", "final"]);
     for (const phase of ["commentary", "partial_answer", "final_answer", undefined] as const) {
-      const partial = { ...answer, ...(phase === undefined ? {} : { phase }) };
+      const partial = {
+        ...answer,
+        ...(phase === undefined ? {} : { phase }),
+        ...(phase === "partial_answer"
+          ? {
+              text: "The migration adds a new database column, deserializes older records, and updates the client cache once the server returns the new value.",
+            }
+          : {}),
+      };
       const interrupted = buildThreadFeed(
         [user, passed, partial, steer, final].map((item, index) => projected(item, index)),
       );

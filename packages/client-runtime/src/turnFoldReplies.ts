@@ -22,6 +22,10 @@ export type TurnFoldReplyEntry =
 
 type AssistantReply = Extract<TurnFoldReplyEntry, { readonly kind: "assistant" }>;
 
+function isReplyContext(reply: AssistantReply): boolean {
+  return reply.phase !== "commentary" && reply.phase !== "partial_answer";
+}
+
 const RICH_STRUCTURE_RE = /(?:^#{1,6}\s+\S|^```|^\|.+\|\s*$)/m;
 const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+\.)\s+\S/gm;
 
@@ -107,7 +111,7 @@ export function selectRetainedTurnFoldAssistantIds(
       const reply = replyBefore(entries, index, (skipped) =>
         toolMatches(skipped, QUESTION_TOOL_RE),
       );
-      if (reply !== null && reply.phase !== "commentary") retained.add(reply.id);
+      if (reply !== null && isReplyContext(reply)) retained.add(reply.id);
     }
     if (entry.kind === "steer") {
       let crossedPause = false;
@@ -119,7 +123,7 @@ export function selectRetainedTurnFoldAssistantIds(
         crossedPause ||= pause;
         return pause;
       });
-      if (reply === null || reply.phase === "commentary") continue;
+      if (reply === null || !isReplyContext(reply)) continue;
       const text = reply.text.trim();
       if (crossedPause || (text.length >= 120 && !isShortInterimNarration(text))) {
         retained.add(reply.id);

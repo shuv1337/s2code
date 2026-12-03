@@ -199,7 +199,6 @@ function managedMachineUpdateDenial(
 }
 
 export interface UpdateEverythingSteps<Providers, Servers> {
-  readonly downloadLocal?: () => Promise<boolean>;
   readonly updateProviders: () => Promise<Providers>;
   readonly stageServers?: () => ReadonlyMap<EnvironmentId, Promise<unknown>>;
   readonly updateServers: (
@@ -207,26 +206,35 @@ export interface UpdateEverythingSteps<Providers, Servers> {
   ) => Promise<Servers>;
 }
 
+/** The desktop download refreshes the release feed. Plan against the build it actually downloaded. */
+export async function prepareFleetUpdate(
+  machines: ReadonlyArray<UpdateEverythingMachine>,
+  appVersion: string,
+  offeredVersion: string | null,
+  downloadLocal?: () => Promise<string | null>,
+  resolve: MessageResolver = m,
+) {
+  const localVersion = downloadLocal === undefined ? offeredVersion : await downloadLocal();
+  const targetVersion = resolveFleetTargetVersion(appVersion, localVersion);
+  return {
+    localVersion,
+    servers: collectServerUpdateTargets(machines, targetVersion, resolve).targets,
+  };
+}
+
 /** Finish provider installs before server restarts; servers stage meanwhile and each server's
- * update waits only on its own stage. Install this app last when localReady; failed downloads skip
- * only that install. */
+ * update waits only on its own stage. */
 export async function runUpdateEverything<Providers, Servers>(
   steps: UpdateEverythingSteps<Providers, Servers>,
 ): Promise<{
-  readonly localReady: boolean;
   readonly providers: Providers;
   readonly servers: Servers;
 }> {
   const staged = new Map(
     Array.from(steps.stageServers?.() ?? [], ([id, stage]) => [id, stage.catch(() => undefined)]),
   );
-  const [localReady, remote] = await Promise.all([
-    steps.downloadLocal?.() ?? Promise.resolve(true),
-    steps
-      .updateProviders()
-      .then(async (providers) => ({ providers, servers: await steps.updateServers(staged) })),
-  ]);
-  return { localReady, ...remote };
+  const providers = await steps.updateProviders();
+  return { providers, servers: await steps.updateServers(staged) };
 }
 
 export type UpdateRunMachineStatus =

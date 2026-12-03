@@ -3746,7 +3746,10 @@ describe("v2 run and attempt history", () => {
       message: {
         id: MessageId.make(id),
         role: "assistant",
-        text: `${id} text`,
+        text:
+          phase === "partial_answer"
+            ? "The migration adds a new database column, deserializes older records, and updates the client cache once the server returns the new value."
+            : `${id} text`,
         runId,
         createdAt: at(2),
         updatedAt: at(completedSecond),

@@ -1933,7 +1933,7 @@ interface ActiveTextSegment {
   // Text changed since the last emission; a delayed flush is scheduled.
   dirty: boolean;
   eligibleForFinalAnswer: boolean;
-  finalAnswer?: boolean;
+  phase?: "final_answer" | "partial_answer";
 }
 
 interface PromptEndText {
@@ -4083,7 +4083,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       completedAt: completed ? now : null,
                       updatedAt: now,
                       type: "assistant_message",
-                      ...(segment.finalAnswer === true ? { phase: "final_answer" as const } : {}),
+                      ...(segment.phase === undefined ? {} : { phase: segment.phase }),
                       messageId,
                       text,
                       streaming: !completed,
@@ -4169,8 +4169,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return current?.eligibleForFinalAnswer ? [...closed, current] : closed;
         };
 
-        const canMarkFinalAnswer = (segment: ActiveTextSegment) =>
-          segment.finalAnswer !== true && (segment.emitted || segment.text.length > 0);
+        const canMarkAnswer = (
+          segment: ActiveTextSegment,
+          phase: NonNullable<ActiveTextSegment["phase"]>,
+        ) =>
+          segment.phase !== "final_answer" &&
+          segment.phase !== phase &&
+          (segment.emitted || segment.text.length > 0);
 
         const isSupersededNarration = (segment: ActiveTextSegment, lastTextLength: number) => {
           const text = segment.text.trim();
@@ -4185,10 +4190,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const markClosingAssistantSegments = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           segments: ReadonlyArray<ActiveTextSegment>,
+          phase: NonNullable<ActiveTextSegment["phase"]>,
         ) {
           for (const segment of segments) {
-            if (!canMarkFinalAnswer(segment)) continue;
-            segment.finalAnswer = true;
+            if (!canMarkAnswer(segment, phase)) continue;
+            segment.phase = phase;
             yield* textEmissionPermit.withPermit(
               writeTextSegment(context, "assistant", segment, true),
             );
@@ -4202,10 +4208,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           if (snapshot === undefined) return;
           const segments = snapshot.closingAssistantSegments;
+          const phase = completed ? "final_answer" : "partial_answer";
           const current = context.assistant.current;
           if (current !== null && current === snapshot.assistant) {
-            if (completed && segments.includes(current) && canMarkFinalAnswer(current)) {
-              current.finalAnswer = true;
+            if (segments.includes(current) && canMarkAnswer(current, phase)) {
+              current.phase = phase;
             }
             yield* closeTextStream(context, "assistant");
           }
@@ -4217,7 +4224,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               segments.filter(
                 (segment) => segment === last || !isSupersededNarration(segment, lastTextLength),
               ),
+              phase,
             );
+          } else {
+            yield* markClosingAssistantSegments(context, segments, phase);
           }
           // An unsuccessful prompt's text must not be promoted when a later prompt settles.
           const closing = context.closingAssistantSegments;
@@ -10341,6 +10351,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               context.closingAssistantSegments
                 .slice(0, -1)
                 .filter((segment) => !isSupersededNarration(segment, lastTextLength)),
+              "final_answer",
             );
           }
           // Ingestion may stop at turn.terminal, before a delayed flush would run.

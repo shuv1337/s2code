@@ -1,4 +1,5 @@
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   type EnvironmentId,
   type ModelSelection,
   type ServerSettings,
@@ -34,11 +35,16 @@ function modelQuotaSources(
   provider: ServerProvider | undefined,
   model: string,
 ): ReadonlyArray<ReadonlyArray<ServerProviderUsageWindow>> {
+  const quotaModel =
+    provider?.driver === "antigravity" && model === ANTIGRAVITY_DEFAULT_MODEL
+      ? (provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model)
+      : model;
   const allWindows = provider?.usageLimits?.windows ?? [];
   const windows = allWindows.filter(
     (window) =>
-      (window.modelIds === undefined || window.modelIds.includes(model)) &&
-      (window.providerIds === undefined || window.providerIds.includes(model.split("/")[0] ?? "")),
+      (window.modelIds === undefined || window.modelIds.includes(quotaModel)) &&
+      (window.providerIds === undefined ||
+        window.providerIds.includes(quotaModel.split("/")[0] ?? "")),
   );
   switch (provider?.driver) {
     case "cursor": {
@@ -48,7 +54,7 @@ function modelQuotaSources(
     }
     case "antigravity": {
       // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
-      const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
+      const family = quotaModel.match(/^(gemini|claude|gpt)-/)?.[1];
       return [
         windows.filter((window) => {
           const pool = window.id.match(/^(gemini|3p)-/)?.[1];

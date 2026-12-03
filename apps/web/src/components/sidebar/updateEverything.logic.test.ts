@@ -6,6 +6,7 @@ import {
   collectServerUpdateTargets,
   describeUpdateCapsule,
   describeUpdateEverything,
+  prepareFleetUpdate,
   resolveRestoredRetry,
   runUpdateEverything,
   type UpdateEverythingMachine,
@@ -238,21 +239,35 @@ describe("collectRestartingMachines", () => {
   });
 });
 
+describe("prepareFleetUpdate", () => {
+  const app = "0.1.14-nightly.20261201.5530";
+  const offered = "0.1.14-nightly.20261201.5550";
+  const downloaded = "0.1.14-nightly.20261201.5564";
+  const machines = [machine("remote", "0.1.14-nightly.20261201.5500", "boot-service")];
+
+  it.each([
+    ["the feed moves before downloading", async () => downloaded, downloaded, downloaded],
+    ["the offer has already downloaded", undefined, offered, offered],
+  ] as const)("plans the fork fleet when %s", async (_case, download, local, target) => {
+    const plan = await prepareFleetUpdate(machines, app, offered, download);
+    expect(plan.localVersion).toBe(local);
+    expect(plan.servers.map((server) => server.targetVersion)).toEqual([target]);
+  });
+});
+
 describe("runUpdateEverything", () => {
   it("still updates remote machines when the local download fails", async () => {
-    const calls: string[] = [];
+    const running = "0.1.14-nightly.20261201.5530";
+    const offered = "0.1.14-nightly.20261201.5550";
+    const machines = [machine("remote", "0.1.14-nightly.20261201.5500", "boot-service")];
+    const plan = await prepareFleetUpdate(machines, running, offered, async () => null);
     const result = await runUpdateEverything({
-      downloadLocal: async () => false,
-      updateProviders: async () => {
-        calls.push("providers");
-      },
-      updateServers: async () => {
-        calls.push("servers");
-      },
+      updateProviders: async () => {},
+      updateServers: async () => plan.servers.map((server) => server.targetVersion),
     });
 
-    expect(calls).toEqual(["providers", "servers"]);
-    expect(result.localReady).toBe(false);
+    expect(plan.localVersion).toBeNull();
+    expect(result.servers).toEqual([running]);
   });
 
   it("stages servers while providers install and updates each once its own stage settles", async () => {

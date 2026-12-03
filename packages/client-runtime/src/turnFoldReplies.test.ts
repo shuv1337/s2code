@@ -60,6 +60,22 @@ describe("turnFoldReplies", () => {
     expect([...selectRetainedTurnFoldAssistantIds(noisySteer)]).toEqual([]);
   });
 
+  it.each(["steer", "question-answer"] as const)(
+    "leaves a long partial answer collapsed before %s",
+    (kind) => {
+      const reply = {
+        kind: "assistant",
+        id: "reply",
+        text: "The migration adds a new database column, deserializes older records, and updates the client cache once the server returns the new value.",
+      } as const;
+      const next = { kind } as const;
+      expect([...selectRetainedTurnFoldAssistantIds([reply, next])]).toEqual(["reply"]);
+      expect([
+        ...selectRetainedTurnFoldAssistantIds([{ ...reply, phase: "partial_answer" }, next]),
+      ]).toEqual([]);
+    },
+  );
+
   describe("a short sign-off after an answer", () => {
     const answer = {
       kind: "assistant",
