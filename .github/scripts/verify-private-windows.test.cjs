@@ -1,8 +1,13 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { sha256 } = require("./encrypted-windows-delivery.cjs");
 const {
   peSignature,
+  payloadEntries,
   findUninstaller,
   windowsVerifier,
   validateUpdateConfiguration,
@@ -56,7 +61,6 @@ test("Windows trust is authoritative and checks all payload hashes, publisher, a
     "Get-AuthenticodeSignature",
     "Expected one unique S2Code nightly NSIS uninstaller",
     "nsis-uninstaller/$uninstallerRelative",
-    "$item.area -eq 'nsis-uninstaller'",
     "$candidate = $uninstaller[0].FullName",
     "[switch]$RunRuntimeChecks",
     "if ($RunRuntimeChecks)",
@@ -66,10 +70,8 @@ test("Windows trust is authoritative and checks all payload hashes, publisher, a
     "[string]$ExpectedSourceSha",
     "$report.sourceSha -cne $ExpectedSourceSha",
     "$signature.Status -ne 'Valid'",
-    "$signature.SignerCertificate.Subject -cne $ExpectedPublisher",
     "!$signature.TimeStamperCertificate",
     "Get-FileHash",
-    "Compare-Object",
     "Execution inventory does not match actual payload",
     "sourceSha",
     "SmartScreen reputation is not guaranteed",
@@ -93,7 +95,6 @@ test("Windows inventory normalizes nested paths to the slash-separated report ke
     `),
     "resources/server.asar.unpacked/native.node",
   );
-  assert.match(assignment, /\.Replace\(\[char\]92, \[char\]47\)$/);
 });
 
 test("only the two root Electron DLLs may use the upstream Microsoft publishers", () => {
@@ -117,7 +118,18 @@ test("only the two root Electron DLLs may use the upstream Microsoft publishers"
     ["app", "other.dll", microsoftCorporation, false],
     ["app", "resources/dxil.dll", microsoftWindows, false],
     ["cli", "dxil.dll", microsoftWindows, false],
+    ["a\u00adpp", "dxil.dll", microsoftWindows, false],
+    ["app", "DXIL.dll", microsoftWindows, false],
+    ["app", "d\u00adxil.dll", microsoftWindows, false],
     ["app", "dxil.dll", "CN=Microsoft Windows", false],
+    ["app", "dxil.dll", microsoftWindows.replace("Microsoft", "Micro\u00adsoft"), false],
+    ["app", "dxil.dll", microsoftCorporation.replace("Microsoft", "Micro\u00adsoft"), false],
+    [
+      "app",
+      "S2Code (Nightly).exe",
+      expectedPublisher.replace("Latitudes", "Lati\u00adtudes"),
+      false,
+    ],
   ];
   const observed = runPowerShell(`
     $ExpectedPublisher = '${expectedPublisher}'
@@ -144,6 +156,68 @@ test("only the two root Electron DLLs may use the upstream Microsoft publishers"
   );
 });
 
+test("payload scripts are inventoried and must pass Windows Authenticode", async (t) => {
+  const script = windowsVerifier();
+  const verifyPayload = script.slice(
+    script.indexOf("  $observed = "),
+    script.indexOf("  if ($RunRuntimeChecks) {"),
+  );
+  for (const [area, status, subject, expectedError] of [
+    ["app", "NotSigned", "", "Invalid Authenticode status for scripts/setup.PS1: NotSigned"],
+    ["cli", "Valid", "CN=Other Publisher", "Unexpected publisher: scripts/setup.PS1"],
+  ]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "windows-payload-test-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const files = [
+      ["installer", "setup.exe"],
+      ["nsis-uninstaller", "uninstall.exe"],
+      ["app", "resources/server.asar.unpacked/native.node"],
+      ["app", "dxil.dll"],
+      ["cli", "t3.exe"],
+      [area, "scripts/setup.PS1"],
+    ];
+    const report = { files: [] };
+    for (const [area, relative] of files) {
+      const file = path.join(root, area, relative);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, relative.endsWith(".PS1") ? "# fixture PowerShell payload" : pe());
+      report.files.push({ area, path: relative, sha256: await sha256(file) });
+    }
+    const updateFile = path.join(root, "app/resources/app-update.yml");
+    fs.writeFileSync(updateFile, "provider: github\n");
+    report.updateConfiguration = { sha256: await sha256(updateFile) };
+
+    const outcome = runPowerShell(`
+      $temp = '${root.replaceAll("'", "''")}'
+      $ExpectedPublisher = 'CN=Latitudes Technology Consulting'
+      $report = '${JSON.stringify(report)}' | ConvertFrom-Json
+      $installer = @(Get-Item -LiteralPath (Join-Path $temp 'installer/setup.exe'))
+      $uninstaller = @(Get-Item -LiteralPath (Join-Path $temp 'nsis-uninstaller/uninstall.exe'))
+      $uninstallerRelative = $uninstaller[0].Name
+      function Get-AuthenticodeSignature($LiteralPath) {
+        $result = @{
+          Status = 'Valid'
+          SignerCertificate = @{ Subject = $ExpectedPublisher }
+          TimeStamperCertificate = $true
+        }
+        if ([IO.Path]::GetExtension($LiteralPath) -eq '.ps1') {
+          $result.Status = '${status}'
+          $result.SignerCertificate.Subject = '${subject}'
+        }
+        return $result
+      }
+      try {
+        ${verifyPayload}
+        'accepted'
+      } catch { $_.Exception.Message }
+    `);
+    assert.equal(outcome, expectedError);
+    assert.ok(
+      payloadEntries(root, area).some((entry) => entry.path === "scripts/setup.PS1" && !entry.isPe),
+    );
+  }
+});
+
 test("updater configuration pins actual product repository and publisher", () => {
   const publisher = "CN=Latitudes Technology Consulting";
   const valid = {
@@ -163,9 +237,6 @@ test("updater configuration pins actual product repository and publisher", () =>
 });
 
 test("NSIS uninstaller outside app archive is required uniquely and bound to the nightly product", (t) => {
-  const fs = require("node:fs");
-  const os = require("node:os");
-  const path = require("node:path");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nsis-uninstaller-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const plugin = path.join(root, "$PLUGINSDIR");

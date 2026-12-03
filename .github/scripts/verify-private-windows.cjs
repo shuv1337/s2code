@@ -29,6 +29,18 @@ function filesUnder(root) {
     return entry.isDirectory() ? filesUnder(file) : entry.isFile() ? [file] : [];
   });
 }
+function payloadEntries(root, area) {
+  const base = path.join(root, area);
+  const entries = [];
+  for (const file of filesUnder(base)) {
+    const isPowerShell = path.extname(file).toLowerCase() === ".ps1";
+    const isPe = !isPowerShell && Boolean(peSignature(fs.readFileSync(file)));
+    if (isPe || isPowerShell) {
+      entries.push({ area, path: path.relative(base, file).split(path.sep).join("/"), file, isPe });
+    }
+  }
+  return entries;
+}
 // This workflow builds only the nightly product. NSIS embeds its uninstaller
 // outside app-64.7z; plugin helper DLLs are not installed application components.
 const EXPECTED_UNINSTALLER = "Uninstall S2Code (Nightly).exe";
@@ -49,7 +61,7 @@ function windowsVerifier() {
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path $Root).Path
 $report = Get-Content (Join-Path $Root 'verification.json') -Raw | ConvertFrom-Json
-if ($report.expectedPublisher -cne $ExpectedPublisher) { throw 'Unexpected publisher in verification evidence' }
+if (![StringComparer]::Ordinal.Equals($report.expectedPublisher, $ExpectedPublisher)) { throw 'Unexpected publisher in verification evidence' }
 $provenance = Get-Content (Join-Path $Root 'provenance.json') -Raw | ConvertFrom-Json
 if ($report.sourceSha -cne $ExpectedSourceSha -or $provenance.sourceSha -cne $ExpectedSourceSha) { throw 'Unexpected source SHA; compare against the trusted workflow run' }
 if ($report.sourceSha -cne $provenance.sourceSha -or $report.version -cne $provenance.version) { throw 'Source/version evidence mismatch' }
@@ -81,9 +93,15 @@ try {
   if ($uninstaller.Count -ne 1 -or $uninstaller[0].Name -cne 'Uninstall S2Code (Nightly).exe') { throw 'Expected one unique S2Code nightly NSIS uninstaller' }
   $uninstallerRelative = $uninstaller[0].FullName.Substring($installerContents.Length + 1).Replace([char]92, [char]47)
   $observed = @("installer/$($installer[0].Name)", "nsis-uninstaller/$uninstallerRelative")
+  $peCount = $observed.Count
   foreach ($area in @('app', 'cli')) {
     $base = Join-Path $temp $area
-    foreach ($file in Get-ChildItem -LiteralPath $base -Recurse -File) {
+    foreach ($file in Get-ChildItem -LiteralPath $base -Recurse -File -Force) {
+      $relative = $file.FullName.Substring($base.Length + 1).Replace([char]92, [char]47)
+      if ([StringComparer]::OrdinalIgnoreCase.Equals($file.Extension, '.ps1')) {
+        $observed += "$area/$relative"
+        continue
+      }
       $stream = [System.IO.File]::OpenRead($file.FullName)
       $reader = [System.IO.BinaryReader]::new($stream)
       try {
@@ -93,40 +111,45 @@ try {
         if ($offset + 4 -gt $stream.Length) { continue }
         $stream.Position = $offset
         if ($reader.ReadUInt32() -eq 0x4550) {
-          $relative = $file.FullName.Substring($base.Length + 1).Replace([char]92, [char]47)
           $observed += "$area/$relative"
+          $peCount++
         }
       } finally { $reader.Dispose(); $stream.Dispose() }
     }
   }
-  $expected = @($report.files | ForEach-Object { "$($_.area)/$($_.path)" })
-  if (Compare-Object ($observed | Sort-Object) ($expected | Sort-Object)) { throw 'Execution inventory does not match actual payload' }
+  [string[]]$expected = @($report.files | ForEach-Object { "$($_.area)/$($_.path)" })
+  $observedKeys = [System.Collections.Generic.HashSet[string]]::new([string[]]$observed, [StringComparer]::Ordinal)
+  if ($observed.Count -ne $expected.Count -or !$observedKeys.SetEquals($expected)) { throw 'Execution inventory does not match actual payload' }
   if ((Get-FileHash -LiteralPath (Join-Path $temp 'app/resources/app-update.yml') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $report.updateConfiguration.sha256) { throw 'Updater configuration hash mismatch' }
   $validated = 0
   foreach ($item in $report.files) {
-    if ($item.area -eq 'installer') { $candidate = $installer[0].FullName }
-    elseif ($item.area -eq 'nsis-uninstaller') { $candidate = $uninstaller[0].FullName }
-    elseif ($item.area -eq 'app' -or $item.area -eq 'cli') { $candidate = Join-Path (Join-Path $temp $item.area) $item.path }
+    if ([StringComparer]::Ordinal.Equals($item.area, 'installer')) { $candidate = $installer[0].FullName }
+    elseif ([StringComparer]::Ordinal.Equals($item.area, 'nsis-uninstaller')) { $candidate = $uninstaller[0].FullName }
+    elseif ([StringComparer]::Ordinal.Equals($item.area, 'app') -or [StringComparer]::Ordinal.Equals($item.area, 'cli')) { $candidate = Join-Path (Join-Path $temp $item.area) $item.path }
     else { throw 'Invalid inventory area' }
     if ((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant() -cne $item.sha256) { throw "Payload hash mismatch: $($item.path)" }
     $signature = Get-AuthenticodeSignature -LiteralPath $candidate
     if ($signature.Status -ne 'Valid') { throw "Invalid Authenticode status for $($item.path): $($signature.Status)" }
-    if ($signature.SignerCertificate.Subject -cne $ExpectedPublisher) {
-      $isElectronDll = $item.area -ceq 'app' -and $item.path -cin @('d3dcompiler_47.dll', 'dxil.dll')
+    $subject = $signature.SignerCertificate.Subject
+    if (![StringComparer]::Ordinal.Equals($subject, $ExpectedPublisher)) {
+      $isElectronDll = [StringComparer]::Ordinal.Equals($item.area, 'app') -and (
+        [StringComparer]::Ordinal.Equals($item.path, 'd3dcompiler_47.dll') -or
+        [StringComparer]::Ordinal.Equals($item.path, 'dxil.dll')
+      )
       # Windows may report a catalog signature in preference to the embedded Electron DLL signature.
-      $isMicrosoftPublisher = $signature.SignerCertificate.Subject -cin @(
-        'CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
-        'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
+      $isMicrosoftPublisher = (
+        [StringComparer]::Ordinal.Equals($subject, 'CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US') -or
+        [StringComparer]::Ordinal.Equals($subject, 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US')
       )
       if (!$isElectronDll -or !$isMicrosoftPublisher) { throw "Unexpected publisher: $($item.path)" }
     }
     if (!$signature.TimeStamperCertificate) { throw "Missing trusted timestamp: $($item.path)" }
     $validated++
   }
-  if ($validated -lt 5) { throw 'Incomplete execution-component inventory' }
+  if ($peCount -lt 5) { throw 'Incomplete PE inventory' }
   if ($RunRuntimeChecks) {
-    $major = & node -p 'process.versions.node.split(".")[0]'
-    if ($LASTEXITCODE -ne 0 -or [int]$major -lt 24) { throw 'Node.js 24+ is required for runtime checks' }
+    $nodeVersion = & node -p 'process.versions.node'
+    if ($LASTEXITCODE -ne 0 -or [version]$nodeVersion -lt [version]'24.2.0') { throw 'Node.js 24.2.0+ is required for runtime checks' }
     & node (Join-Path $Root 'verify-windows-desktop-artifact.mjs') --app-dir (Join-Path $temp 'app') --arch x64 --build-version $report.version
     if ($LASTEXITCODE -ne 0) { throw 'Packaged desktop native runtime verification failed' }
     & node (Join-Path $Root 'smoke-cli-archive.mjs') --archive $cli[0].FullName --expect-version $report.version
@@ -171,7 +194,7 @@ async function verify({ root, source, version, publisher }) {
       throw new Error("Incomplete Electron payload.");
     const uninstaller = findUninstaller(path.join(extracted, "installer"));
     const entries = [
-      { area: "installer", path: path.basename(installer), file: installer },
+      { area: "installer", path: path.basename(installer), file: installer, isPe: true },
       {
         area: "nsis-uninstaller",
         path: path
@@ -179,39 +202,38 @@ async function verify({ root, source, version, publisher }) {
           .split(path.sep)
           .join("/"),
         file: uninstaller,
+        isPe: true,
       },
+      ...payloadEntries(extracted, "app"),
+      ...payloadEntries(extracted, "cli"),
     ];
-    for (const area of ["app", "cli"]) {
-      for (const file of filesUnder(path.join(extracted, area))) {
-        const buffer = fs.readFileSync(file);
-        if (peSignature(buffer))
-          entries.push({
-            area,
-            path: path.relative(path.join(extracted, area), file).split(path.sep).join("/"),
-            file,
-          });
-      }
-    }
+    const peEntries = entries.filter((entry) => entry.isPe);
     if (
-      entries.length < 5 ||
-      !entries.some((e) => e.area === "cli") ||
-      !entries.some((e) => e.area === "app" && e.path.includes("server.asar.unpacked"))
+      peEntries.length < 5 ||
+      !peEntries.some((e) => e.area === "cli") ||
+      !peEntries.some((e) => e.area === "app" && e.path.includes("server.asar.unpacked"))
     )
       throw new Error("Incomplete signed execution-component inventory.");
     const inventory = [];
     for (const entry of entries) {
-      if (!peSignature(fs.readFileSync(entry.file))) throw new Error("Installer is not signed PE.");
-      const check = spawnSync("osslsigncode", ["verify", "-in", entry.file], {
-        encoding: "utf8",
-        maxBuffer: 4 * 1024 * 1024,
-      });
-      if (check.error) throw check.error;
+      // Linux checks PE evidence; the Windows verifier checks the PowerShell script signatures.
+      let linuxTrustVerified = false;
+      if (entry.isPe) {
+        if (!peSignature(fs.readFileSync(entry.file)))
+          throw new Error("Installer is not signed PE.");
+        const check = spawnSync("osslsigncode", ["verify", "-in", entry.file], {
+          encoding: "utf8",
+          maxBuffer: 4 * 1024 * 1024,
+        });
+        if (check.error) throw check.error;
+        linuxTrustVerified = check.status === 0;
+      }
       inventory.push({
         area: entry.area,
         path: entry.path,
         sha256: await sha256(entry.file),
-        embeddedAuthenticode: true,
-        linuxTrustVerified: check.status === 0,
+        embeddedAuthenticode: entry.isPe ? true : null,
+        linuxTrustVerified,
       });
     }
     const updateFile = path.join(extracted, "app", "resources", "app-update.yml");
@@ -244,7 +266,7 @@ async function verify({ root, source, version, publisher }) {
     });
     fs.writeFileSync(path.join(root, "verify-windows.ps1"), windowsVerifier(), { flag: "wx" });
     console.log(
-      `Inventoried ${inventory.length} signed PE components. Windows publisher/timestamp/trust verification is required before installation.`,
+      `Inventoried ${inventory.length} execution components, including ${peEntries.length} signed PE files. Windows publisher/timestamp/trust verification is required before installation.`,
     );
   } finally {
     fs.rmSync(extracted, { recursive: true, force: true });
@@ -253,6 +275,7 @@ async function verify({ root, source, version, publisher }) {
 module.exports = {
   peSignature,
   filesUnder,
+  payloadEntries,
   findUninstaller,
   windowsVerifier,
   validateUpdateConfiguration,

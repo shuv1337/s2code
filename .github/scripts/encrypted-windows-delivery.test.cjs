@@ -99,14 +99,28 @@ test("delivery binds source/version and hashes the complete Windows verification
       },
     );
     assert.ok(checksums.split("\n").includes(`${digest}  ${name}`));
-    for (const [workflow, stagingDir] of [
-      ["encrypted-windows-build.yml", "release-private"],
-      ["release-desktop.yml", "verify"],
+    for (const [workflow, stepName, stagingDir] of [
+      ["encrypted-windows-build.yml", "Bundle offline Windows runtime checks", "release-private"],
+      ["release-desktop.yml", "Stage verification inputs", "verify"],
     ]) {
       const yaml = fs.readFileSync(path.join(__dirname, "../workflows", workflow), "utf8");
-      assert.ok(yaml.includes(`cp scripts/${name} ${stagingDir}/${name}`), `${workflow}: ${name}`);
+      const step = yaml.split(`- name: ${stepName}\n`)[1]?.split(/\n\s+- (?:name|uses):/)[0];
+      assert.ok(
+        step
+          ?.split("\n")
+          .some((line) => line.trim() === `cp scripts/${name} ${stagingDir}/${name}`),
+        `${workflow}: ${name}`,
+      );
     }
   }
+});
+test("missing install.ps1 rejects delivery before staging plaintext", async (t) => {
+  const { options } = fixture(t);
+  options.runtimeCheckFiles = options.runtimeCheckFiles.filter(
+    (file) => path.basename(file) !== "install.ps1",
+  );
+  await assert.rejects(prepareDelivery(options), /install\.ps1 are required/);
+  assert.equal(fs.existsSync(options.root), false);
 });
 test("mismatched evidence and versions fail closed", async (t) => {
   const { options } = fixture(t);

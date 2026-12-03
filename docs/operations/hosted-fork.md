@@ -269,8 +269,8 @@ This fork's source of truth is GitHub (`shuv1337/s2code`), with no forge mirror.
   Before running `verify-windows.ps1`, install [7-Zip](https://www.7-zip.org/) on
   the Windows test machine. The account running verification needs access to
   `7z.exe` on `PATH` or at `%ProgramFiles%\7-Zip\7z.exe` to inspect the installer
-  before installation. The optional `-RunRuntimeChecks` also requires Node.js 24
-  or later on `PATH`.
+  before installation. The optional `-RunRuntimeChecks` also requires Node.js
+  24.2.0 or later on `PATH`.
 
 ## Fork Android notifications and package IDs
 
