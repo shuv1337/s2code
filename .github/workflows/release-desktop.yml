@@ -815,6 +815,7 @@ jobs:
             --outfile=verify/verify-windows-desktop-artifact.mjs
           "$esbuild" scripts/smoke-cli-archive.ts --bundle --platform=node --format=esm \
             --target=node24 --banner:js="$banner" --outfile=verify/smoke-cli-archive.mjs
+          cp scripts/install.ps1 verify/install.ps1
 
       - name: Upload verification inputs
         if: inputs.verify_runner != ''

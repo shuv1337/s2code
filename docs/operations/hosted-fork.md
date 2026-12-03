@@ -263,8 +263,14 @@ This fork's source of truth is GitHub (`shuv1337/s2code`), with no forge mirror.
   desktop artifacts are not rebuilt with different bytes.
 - `encrypted-windows-build.yml` is a manual, non-publishing validation build on
   `main` that encrypts the signed Windows installer, CLI zip, provenance, `SHA256SUMS`,
-  and `verify-windows.ps1` with a caller-supplied `age1...` public recipient into
+  and verification scripts (including the CLI smoke test's `install.ps1` helper)
+  with a caller-supplied `age1...` public recipient into
   `s2code-windows-encrypted-<run-id>` (7-day retention).
+  Before running `verify-windows.ps1`, install [7-Zip](https://www.7-zip.org/) on
+  the Windows test machine. The account running verification needs access to
+  `7z.exe` on `PATH` or at `%ProgramFiles%\7-Zip\7z.exe` to inspect the installer
+  before installation. The optional `-RunRuntimeChecks` also requires Node.js 24
+  or later on `PATH`.
 
 ## Fork Android notifications and package IDs
 

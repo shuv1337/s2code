@@ -8,6 +8,7 @@ const {
   prepareDelivery,
   encryptDelivery,
   oneFile,
+  sha256,
 } = require("./encrypted-windows-delivery.cjs");
 const recipient = "age1pnnx5x69znwzcntnqmqhxf70ujpgawa6mat7p5pqnt3xj3l68ygq9e66fr";
 function fixture(t) {
@@ -35,13 +36,14 @@ function fixture(t) {
     JSON.stringify({ sourceSha: options.sha, version: options.version }),
   );
   fs.writeFileSync(options.windowsVerifier, "# verify offline Windows trust");
-  options.runtimeVerifiers = ["verify-windows-desktop-artifact.mjs", "smoke-cli-archive.mjs"].map(
+  options.runtimeCheckFiles = ["verify-windows-desktop-artifact.mjs", "smoke-cli-archive.mjs"].map(
     (name) => {
       const file = path.join(dir, name);
       fs.writeFileSync(file, "// fixture verifier");
       return file;
     },
   );
+  options.runtimeCheckFiles.push(path.join(__dirname, "../../scripts/install.ps1"));
   return { dir, options };
 }
 test("only one native public recipient is accepted", () => {
@@ -56,7 +58,7 @@ test("only one native public recipient is accepted", () => {
   ])
     assert.throws(() => validateRecipient(value));
 });
-test("delivery binds source/version and hashes the private installer, CLI and verifier", async (t) => {
+test("delivery binds source/version and hashes the complete Windows verification bundle", async (t) => {
   const { options } = fixture(t);
   const provenance = await prepareDelivery(options);
   assert.equal(provenance.publicReleasePublished, false);
@@ -69,6 +71,7 @@ test("delivery binds source/version and hashes the private installer, CLI and ve
       "S2Code Setup.exe",
       "SHA256SUMS",
       "cli.zip",
+      "install.ps1",
       "provenance.json",
       "verification.json",
       "verify-windows.ps1",
@@ -76,11 +79,34 @@ test("delivery binds source/version and hashes the private installer, CLI and ve
       "smoke-cli-archive.mjs",
     ].sort(),
   );
-  assert.match(
-    fs.readFileSync(path.join(options.root, "SHA256SUMS"), "utf8"),
-    /[a-f0-9]{64}  verify-windows.ps1/,
-  );
-  assert.equal(provenance.files.length, 6);
+  const checksums = fs.readFileSync(path.join(options.root, "SHA256SUMS"), "utf8");
+  assert.match(checksums, /[a-f0-9]{64}  verify-windows.ps1/);
+  assert.equal(provenance.files.length, 7);
+  const scripts = path.join(__dirname, "../../scripts");
+  const smoke = fs.readFileSync(path.join(scripts, "smoke-cli-archive.ts"), "utf8");
+  const helpers = [...smoke.matchAll(/path\.join\(import\.meta\.dirname,\s*"([^"]+)"\)/g)];
+  assert.ok(helpers.length > 0, "the CLI smoke script references companion files");
+  for (const [, name] of helpers) {
+    const source = path.join(scripts, name);
+    const digest = await sha256(source);
+    assert.equal(await sha256(path.join(options.root, name)), digest);
+    assert.deepEqual(
+      provenance.files.find((file) => file.name === name),
+      {
+        name,
+        sha256: digest,
+        bytes: fs.statSync(source).size,
+      },
+    );
+    assert.ok(checksums.split("\n").includes(`${digest}  ${name}`));
+    for (const [workflow, stagingDir] of [
+      ["encrypted-windows-build.yml", "release-private"],
+      ["release-desktop.yml", "verify"],
+    ]) {
+      const yaml = fs.readFileSync(path.join(__dirname, "../workflows", workflow), "utf8");
+      assert.ok(yaml.includes(`cp scripts/${name} ${stagingDir}/${name}`), `${workflow}: ${name}`);
+    }
+  }
 });
 test("mismatched evidence and versions fail closed", async (t) => {
   const { options } = fixture(t);

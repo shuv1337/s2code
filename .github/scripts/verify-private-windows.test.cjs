@@ -1,11 +1,25 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const {
   peSignature,
   findUninstaller,
   windowsVerifier,
   validateUpdateConfiguration,
 } = require("./verify-private-windows.cjs");
+
+function runPowerShell(script) {
+  const encoded = Buffer.from(`$ErrorActionPreference = 'Stop'\n${script}`, "utf16le");
+  const args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded.toString("base64")];
+  const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
+  try {
+    return execFileSync("powershell.exe", args, options).trim();
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return execFileSync("pwsh", args, options).trim();
+  }
+}
+
 function pe() {
   const bytes = Buffer.alloc(512);
   bytes.write("MZ");
@@ -64,6 +78,69 @@ test("Windows trust is authoritative and checks all payload hashes, publisher, a
   assert.doesNotMatch(
     script,
     /Start-Process|Set-AuthenticodeSignature|Import-Certificate|TrustedPublisher|Invoke-WebRequest/,
+  );
+});
+
+test("Windows inventory normalizes nested paths to the slash-separated report keys", () => {
+  const assignment = windowsVerifier().match(/^\s*(\$relative = .+)$/m)?.[1];
+  assert.ok(assignment);
+  assert.equal(
+    runPowerShell(String.raw`
+      $base = 'C:\temp\app'
+      $file = @{ FullName = 'C:\temp\app\resources\server.asar.unpacked\native.node' }
+      ${assignment}
+      $relative
+    `),
+    "resources/server.asar.unpacked/native.node",
+  );
+  assert.match(assignment, /\.Replace\(\[char\]92, \[char\]47\)$/);
+});
+
+test("only the two root Electron DLLs may use the upstream Microsoft publishers", () => {
+  const signatureChecks = windowsVerifier().match(
+    /\$signature = Get-AuthenticodeSignature -LiteralPath \$candidate\n([\s\S]+?)\n +\$validated\+\+/,
+  )?.[1];
+  assert.ok(signatureChecks);
+  const expectedPublisher = "CN=Latitudes Technology Consulting";
+  const microsoftWindows =
+    "CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
+  const microsoftCorporation =
+    "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
+  const cases = [
+    ["app", "S2Code (Nightly).exe", expectedPublisher, true],
+    ["app", "d3dcompiler_47.dll", microsoftWindows, true],
+    ["app", "dxil.dll", microsoftWindows, true],
+    ["app", "d3dcompiler_47.dll", microsoftCorporation, true],
+    ["app", "dxil.dll", microsoftCorporation, true],
+    ["app", "S2Code (Nightly).exe", "CN=Other Publisher", false],
+    ["app", "S2Code (Nightly).exe", microsoftWindows, false],
+    ["app", "other.dll", microsoftCorporation, false],
+    ["app", "resources/dxil.dll", microsoftWindows, false],
+    ["cli", "dxil.dll", microsoftWindows, false],
+    ["app", "dxil.dll", "CN=Microsoft Windows", false],
+  ];
+  const observed = runPowerShell(`
+    $ExpectedPublisher = '${expectedPublisher}'
+    $cases = '${JSON.stringify(cases)}' | ConvertFrom-Json
+    foreach ($case in $cases) {
+      $item = @{ area = $case[0]; path = $case[1] }
+      $signature = @{
+        Status = 'Valid'
+        SignerCertificate = @{ Subject = $case[2] }
+        TimeStamperCertificate = $true
+      }
+      try {
+        ${signatureChecks}
+        'accepted'
+      } catch {
+        if ($_.Exception.Message -cne "Unexpected publisher: $($item.path)") { throw }
+        'rejected'
+      }
+    }
+  `).split(/\r?\n/);
+  assert.deepEqual(
+    observed,
+    cases.map(([, , , accepted]) => (accepted ? "accepted" : "rejected")),
   );
 });
 

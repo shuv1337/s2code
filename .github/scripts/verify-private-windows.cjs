@@ -93,7 +93,7 @@ try {
         if ($offset + 4 -gt $stream.Length) { continue }
         $stream.Position = $offset
         if ($reader.ReadUInt32() -eq 0x4550) {
-          $relative = $file.FullName.Substring($base.Length + 1).Replace('\', '/')
+          $relative = $file.FullName.Substring($base.Length + 1).Replace([char]92, [char]47)
           $observed += "$area/$relative"
         }
       } finally { $reader.Dispose(); $stream.Dispose() }
@@ -111,7 +111,15 @@ try {
     if ((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant() -cne $item.sha256) { throw "Payload hash mismatch: $($item.path)" }
     $signature = Get-AuthenticodeSignature -LiteralPath $candidate
     if ($signature.Status -ne 'Valid') { throw "Invalid Authenticode status for $($item.path): $($signature.Status)" }
-    if ($signature.SignerCertificate.Subject -cne $ExpectedPublisher) { throw "Unexpected publisher: $($item.path)" }
+    if ($signature.SignerCertificate.Subject -cne $ExpectedPublisher) {
+      $isElectronDll = $item.area -ceq 'app' -and $item.path -cin @('d3dcompiler_47.dll', 'dxil.dll')
+      # Windows may report a catalog signature in preference to the embedded Electron DLL signature.
+      $isMicrosoftPublisher = $signature.SignerCertificate.Subject -cin @(
+        'CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
+        'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
+      )
+      if (!$isElectronDll -or !$isMicrosoftPublisher) { throw "Unexpected publisher: $($item.path)" }
+    }
     if (!$signature.TimeStamperCertificate) { throw "Missing trusted timestamp: $($item.path)" }
     $validated++
   }
@@ -124,7 +132,7 @@ try {
     & node (Join-Path $Root 'smoke-cli-archive.mjs') --archive $cli[0].FullName --expect-version $report.version
     if ($LASTEXITCODE -ne 0) { throw 'CLI archive runtime smoke test failed' }
   }
-  Write-Output "Verified $validated execution components: Valid Authenticode, expected publisher and timestamp. Ready for installation testing. SmartScreen reputation is not guaranteed."
+  Write-Output "Verified $validated execution components: Valid Authenticode, approved publisher and timestamp. Ready for installation testing. SmartScreen reputation is not guaranteed."
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }
 `;
 }
