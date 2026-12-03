@@ -574,7 +574,10 @@ const registerLiveActivityWithRelay = Effect.fn("remoteRegistration.registerLive
             clerkToken: token,
             payload: body,
             canDispatch,
-            onDispatch: (at) => onDispatch(at).pipe(Effect.tap(() => Effect.sync(onRequest))),
+            onDispatch: (at) =>
+              onDispatch(at).pipe(
+                Effect.tap((proceeds) => (proceeds ? Effect.sync(onRequest) : Effect.void)),
+              ),
           });
         }),
     ).pipe(
@@ -978,14 +981,24 @@ const registerObservedActivityToken = Effect.fn("remoteRegistration.registerObse
     activityPushToken: string,
     revision: number,
     generation: number,
-  ) {
+    force = false,
+  ): Effect.fn.Return<
+    boolean,
+    AgentAwarenessRegistrationError,
+    AgentAwarenessRegistrationServices
+  > {
     const isCurrent = () =>
       generation === deviceRegistrationGeneration && observed.revision === revision;
     let sent = false;
     const result = yield* Effect.exit(
-      registerLiveActivityPushTokenValue(activityPushToken, isCurrent, () => {
-        sent = true;
-      }),
+      registerLiveActivityPushTokenValue(
+        activityPushToken,
+        isCurrent,
+        () => {
+          sent = true;
+        },
+        force,
+      ),
     );
     if (
       sent &&
@@ -993,12 +1006,15 @@ const registerObservedActivityToken = Effect.fn("remoteRegistration.registerObse
       observed.latestToken &&
       !isCurrent()
     ) {
-      const latest = observed.latestToken;
-      const latestRevision = observed.revision;
-      const stillCurrent = () =>
-        generation === deviceRegistrationGeneration && observed.revision === latestRevision;
-      // An older POST can arrive last. Reassert the newest token without taking a native-read lock.
-      yield* registerLiveActivityPushTokenValue(latest, stillCurrent, () => {}, true);
+      // An older POST, including a reassert, can arrive last. Reassert the newest token without
+      // taking a native-read lock, and again if that reassert is itself overtaken.
+      yield* registerObservedActivityToken(
+        observed,
+        observed.latestToken,
+        observed.revision,
+        generation,
+        true,
+      );
     }
     return yield* result;
   },

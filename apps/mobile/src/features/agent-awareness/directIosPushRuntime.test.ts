@@ -12,6 +12,7 @@ import {
   installDirectIosPush,
   iosPushPreferencesAtom,
   stopDirectIosPushForDisconnect,
+  stopOutgoingDirectIosPush,
 } from "./directIosPushRuntime";
 
 const store = vi.hoisted(() => ({
@@ -148,6 +149,17 @@ it.each(["fails", "times out"] as const)(
     expect(store.preferences[id]).toEqual(enabled);
   },
 );
+
+it("keeps a LAN-confirmed enrollment when an unconfirmed relay owner signs out", async () => {
+  const id = EnvironmentId.make("hybrid-unconfirmed-relay");
+  const relay = { accountId: "a", sessionId: AuthSessionId.make("session-relay") };
+  store.preferences = { [id]: { ...enabled, owners: [owner, relay], tentativeOwners: [relay] } };
+
+  await stopOutgoingDirectIosPush("a");
+
+  expect(alerts).toEqual([]);
+  expect(store.preferences[id]).toEqual(enabled);
+});
 
 it("drops a removed environment from the published preferences", async () => {
   const kept = EnvironmentId.make("snapshot-kept");

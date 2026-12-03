@@ -39,6 +39,7 @@ function setup(
     readonly read?: () => Promise<IosPushPreference | undefined>;
     readonly deleteStatus?: number;
     readonly putReply?: () => { readonly status: number; readonly owner: IosPushOwner };
+    readonly abandonedPutGrace?: Promise<void>;
   } = {},
 ) {
   const preference = new Map<EnvironmentId, IosPushPreference>();
@@ -111,6 +112,7 @@ function setup(
       reports.set(id, status);
       if (id === home && status === "off") cleared.resolve();
     },
+    sleep: () => options.abandonedPutGrace ?? Promise.resolve(),
   });
   return {
     controller,
@@ -181,6 +183,79 @@ it.effect.each(["PUT", "DELETE"] as const)("finishes with DELETE when %s applies
     expect(fixture.rows.size).toBe(0);
     expect(fixture.preference.has(home)).toBe(false);
     expect(fixture.reports.get(home)).toBe("off");
+  }),
+);
+
+it.effect("waits out an abandoned PUT before the DELETE that confirms removal", () =>
+  Effect.gen(function* () {
+    const grace = Promise.withResolvers<void>();
+    let abandon = false;
+    const fixture = setup({
+      abandonedPutGrace: grace.promise,
+      applyPut: async () => {
+        if (abandon) throw new Error("PUT timed out");
+      },
+    });
+    yield* Effect.promise(() => fixture.enable(home));
+    abandon = true;
+    yield* Effect.promise(() => fixture.controller.sync(home));
+    expect(fixture.reports.get(home)).toBe("waiting");
+
+    const disabling = yield* fixture.controller.disable(home).pipe(Effect.forkChild);
+    yield* Effect.promise(() => fixture.firstDelete.get(home)!.promise);
+    yield* TestClock.adjust("10 seconds");
+    expect(yield* Fiber.join(disabling)).toBe("pending-unregister");
+    expect(fixture.requests).toEqual(["PUT home/phone", "PUT home/phone", "DELETE home/phone"]);
+
+    grace.resolve();
+    yield* Effect.promise(() => fixture.cleared);
+    expect(fixture.requests).toEqual([
+      "PUT home/phone",
+      "PUT home/phone",
+      "DELETE home/phone",
+      "DELETE home/phone",
+    ]);
+    expect(fixture.preference.has(home)).toBe(false);
+  }),
+);
+
+it.effect("keeps the confirmed LAN owner when an unconfirmed relay owner departs", () =>
+  Effect.gen(function* () {
+    const lan = { accountId: null, sessionId: AuthSessionId.make("lan-session") };
+    let reply: { status: number; owner: IosPushOwner } = { status: 204, owner: lan };
+    let abandon = false;
+    const fixture = setup({
+      putReply: () => reply,
+      applyPut: async () => {
+        if (abandon) throw new Error("PUT timed out");
+      },
+    });
+    yield* Effect.promise(() => fixture.enable(home));
+    reply = { status: 204, owner };
+    abandon = true;
+    yield* Effect.promise(() => fixture.controller.sync(home));
+    expect(fixture.preference.get(home)).toMatchObject({
+      registration: "registered",
+      owners: [lan, owner],
+      tentativeOwners: [owner],
+    });
+
+    const removedAs: (readonly IosPushOwner[])[] = [];
+    yield* fixture.controller.forgetOwners(home, [owner], {
+      installationId: "phone",
+      remove: async (_installationId, _canDispatch, owners) => {
+        removedAs.push(owners);
+        return 403;
+      },
+    });
+    expect(removedAs[0]).toEqual([owner]);
+    expect(fixture.preference.get(home)).toEqual({
+      ...defaultIosPushPreference,
+      registration: "registered",
+      installationId: "phone",
+      owners: [lan],
+    });
+    expect(fixture.recoveries.size).toBe(0);
   }),
 );
 

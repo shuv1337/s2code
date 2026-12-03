@@ -43,16 +43,21 @@ export function outgoingIosPushPreferences(
 ) {
   return Object.entries(preferences).flatMap(([id, preference]) => {
     if (preference.state === "revoke-needed") return [];
-    const owners =
-      preference.owners?.filter((owner) => owner.accountId !== null && leaves(owner.accountId)) ??
-      [];
+    const leaving = (owner: IosPushOwner) => owner.accountId !== null && leaves(owner.accountId);
+    const owners = preference.owners?.filter(leaving) ?? [];
+    const tentative = preference.state === "enabled" ? (preference.tentativeOwners ?? []) : [];
+    const retainsConfirmedOwner =
+      preference.owners?.some(
+        (owner) =>
+          !leaving(owner) && !tentative.some((candidate) => sameIosPushOwner(candidate, owner)),
+      ) ?? false;
     const hasOutgoingIntent =
       preference.state === "enabled" &&
       !preference.owners?.length &&
       preference.intentAccountId !== undefined &&
       leaves(preference.intentAccountId);
     return owners.length || hasOutgoingIntent
-      ? [{ id: EnvironmentId.make(id), preference, owners }]
+      ? [{ id: EnvironmentId.make(id), preference, owners, retainsConfirmedOwner }]
       : [];
   });
 }

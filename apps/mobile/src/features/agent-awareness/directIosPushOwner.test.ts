@@ -34,6 +34,35 @@ it("finds the prior relay owner of an offline hybrid host on both warm and cold 
   ).toEqual([EnvironmentId.make("hybrid")]);
 });
 
+it("marks departures that leave a confirmed owner holding the enrollment", () => {
+  const preferences: IosPushPreferences = {
+    hybrid: {
+      ...defaultIosPushPreference,
+      owners: [lanOwner, relayOwner],
+      tentativeOwners: [relayOwner],
+    },
+    unconfirmed: {
+      ...defaultIosPushPreference,
+      owners: [relayOwner],
+      tentativeOwners: [relayOwner],
+    },
+    confirmed: {
+      ...defaultIosPushPreference,
+      owners: [relayOwner, lanOwner],
+      tentativeOwners: [lanOwner],
+    },
+  };
+  expect(
+    outgoingIosPushPreferences(preferences, (accountId) => accountId === "a").map(
+      ({ id, owners, retainsConfirmedOwner }) => [id, owners, retainsConfirmedOwner],
+    ),
+  ).toEqual([
+    ["hybrid", [relayOwner], true],
+    ["unconfirmed", [relayOwner], false],
+    ["confirmed", [relayOwner], false],
+  ]);
+});
+
 it("pins the prepared DELETE to the recorded relay account and host session", () => {
   expect(iosPushAuthorizationOwner(relay)).toEqual(relayOwner);
   expect(outgoingIosPushAuthorization(relay, [relayOwner])).toBe(true);
