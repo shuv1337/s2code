@@ -188,7 +188,14 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         const matching = await readRefs(
           {
             environmentId,
-            input: { cwd, query: branch.slice(0, 256), cursor, includeMatchingRemoteRefs: true },
+            input: {
+              cwd,
+              query: branch.slice(0, 256),
+              cursor,
+              includeMatchingRemoteRefs: true,
+              // Only a refresh confirms a base created outside S2Code since the last listing.
+              refresh: cursor === undefined,
+            },
           },
           call,
         );

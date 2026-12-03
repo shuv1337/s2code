@@ -7,6 +7,7 @@ export const ru: Messages = {
     socialImageAlt:
       "S2Code: открытый пульт управления ИИ-агентами для программирования. Claude Code, Codex, OpenCode, Grok Build и Antigravity.",
     homeLabel: "Главная страница S2Code",
+    docs: "Документация",
     download: "Скачать",
     starsLabel: "Поставить звезду S2Code на GitHub, звёзд: {stars}",
     githubStars: "{stars} звёзд на GitHub",

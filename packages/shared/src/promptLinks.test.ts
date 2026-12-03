@@ -181,6 +181,12 @@ describe("link round trips", () => {
     );
   });
 
+  it("normalizes a trailing slash on hosted new-thread prompt links", () => {
+    expect(promptLinkAppPath("https://app.fork.test/new/?prompt=hi", "https://app.fork.test")).toBe(
+      "/new?prompt=hi",
+    );
+  });
+
   it("maps links in browsers without URL.canParse, such as Safari before 17", () => {
     const canParse = URL.canParse;
     Reflect.deleteProperty(URL, "canParse");

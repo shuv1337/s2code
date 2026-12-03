@@ -5,7 +5,7 @@ import {
   MessageId,
   ThreadId,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { serializeAssistantCitation } from "./assistantCitations.ts";
 import {
@@ -516,6 +516,16 @@ describe("provider projection", () => {
         `${before}\n\n[File: example; ref=demo]\n\n<t3_context version="1">\n<context kind="file" id="demo" unavailable="true"/>\n</t3_context>`,
       );
     }
+    // A fence-like last line indented four spaces is content, so the fence is still open.
+    for (const open of [`\`\`\`\n${link}\n    \`\`\``, `> \`\`\`\n> ${link}\n>     \`\`\``]) {
+      expect(projectComposerContextForProvider({ text: open, records: [] }), open).toContain(
+        "[File: example; ref=demo]",
+      );
+    }
+    const threeSpaceCloser = `\`\`\`\n${link}\n   \`\`\``;
+    expect(projectComposerContextForProvider({ text: threeSpaceCloser, records: [] })).toBe(
+      threeSpaceCloser,
+    );
   });
 
   it("keeps inline-code context link examples literal while projecting prose references", () => {
@@ -679,6 +689,49 @@ describe("threadLinkContextReferences", () => {
   });
   const reference = (environmentId: string, threadId: string, label: string) =>
     `[${label}](t3-context://v1/thread/${threadContextRecord(thread(environmentId, threadId), label).contextId})`;
+  let hostedReferences: typeof threadLinkContextReferences;
+  let hostedLink: typeof hostedThreadLink;
+
+  beforeAll(async () => {
+    vi.resetModules();
+    vi.doMock("./connectAuth.ts", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./connectAuth.ts")>()),
+      DEFAULT_HOSTED_APP_URL: "https://app.t3.codes",
+    }));
+    try {
+      ({ threadLinkContextReferences: hostedReferences } =
+        await import("./composerContextReferences.ts"));
+      ({ hostedThreadLink: hostedLink } = await import("./threadLinks.ts"));
+    } finally {
+      vi.doUnmock("./connectAuth.ts");
+      vi.resetModules();
+    }
+  });
+
+  it.each([
+    [
+      '<span title="https://app.t3.codes/threads/env/id">Reference</span>',
+      "https://app.t3.codes/threads/env/id",
+    ],
+    ['<span title="<t3-thread://v2/env/id>">Reference</span>', "<t3-thread://v2/env/id>"],
+  ])("keeps pasted thread URLs in HTML attributes literal (%s)", (html, url) => {
+    const pasted = hostedReferences(`Example: ${html}; real: ${url}`, [], () => "Target");
+    expect(pasted).toEqual({
+      text: `Example: ${html}; real: ${reference("env", "id", "Target")}`,
+      records: [threadContextRecord(thread("env", "id"), "Target")],
+    });
+  });
+
+  it("still converts bare thread URLs immediately adjacent to a masked HTML tag", () => {
+    const url = "https://app.t3.codes/threads/env/id";
+    const tag = `<span title="${url}">`;
+    const chip = reference("env", "id", "Target");
+    const pasted = hostedReferences(`${url}${tag}${url}</span>`, [], () => "Target");
+    expect(pasted).toEqual({
+      text: `${chip}${tag}${chip}</span>`,
+      records: [threadContextRecord(thread("env", "id"), "Target")],
+    });
+  });
 
   // s2code fork: no hosted app by default, so a copied thread link is a v2 link.
   it("makes a chip of a copied link, a v2 link, and a labeled link, titled here", () => {
@@ -703,6 +756,41 @@ describe("threadLinkContextReferences", () => {
       threadContextRecord(thread("env-1", "t2"), "Title t2"),
       threadContextRecord(thread("env-2", "t3"), "Written"),
     ]);
+  });
+
+  it("makes only a chip from a padded Markdown thread link", () => {
+    const paste = (text: string) => hostedReferences(text, [], () => "Target");
+    const href = hostedLink(thread("env", "id"));
+    const expected = {
+      text: reference("env", "id", "Target"),
+      records: [threadContextRecord(thread("env", "id"), "Target")],
+    };
+    const custom = "t3-thread://v2/env/id";
+    for (const destination of [href, `<${href}>`, custom, `<${custom}>`]) {
+      expect(paste(`[Target](${destination})`)).toEqual(expected);
+      for (const padding of [" ", "\t", "\n", "\r\n"]) {
+        const markdown = `[Target](${padding}${destination}${padding})`;
+        expect(paste(markdown), JSON.stringify(markdown)).toEqual(expected);
+      }
+    }
+  });
+
+  it("does not consume labeled link markup across a blank line", () => {
+    const href = hostedLink(thread("env", "id"));
+    const padding = "\n \t\n";
+    for (const destination of [href, `<${href}>`]) {
+      for (const [before, after] of [
+        [padding, ""],
+        ["", padding],
+      ]) {
+        const result = hostedReferences(
+          `[Target](${before}${destination}${after})`,
+          [],
+          () => "Target",
+        );
+        expect(result.text).toBe(`[Target](${before}${reference("env", "id", "Target")}${after})`);
+      }
+    }
   });
 
   it("prefers the record the copy carried, and names an unknown thread plainly", () => {

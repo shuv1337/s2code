@@ -1,4 +1,5 @@
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProviderDriverKind,
@@ -134,11 +135,37 @@ describe("new thread model fallback", () => {
       ),
     ).toBeDefined();
   });
+  it("keeps the Antigravity default available when its Gemini pool has room", () => {
+    const gemini = { ...window, id: "gemini-5h", usedPercent: 10 };
+    const antigravity = provider({
+      driver: ProviderDriverKind.make("antigravity"),
+      models: [
+        { slug: "claude-opus-5-5", name: "Claude Opus", isCustom: false, capabilities: null },
+        {
+          slug: "gemini-4-carbon",
+          name: "Gemini",
+          isCustom: false,
+          isDefault: true,
+          aliases: [ANTIGRAVITY_DEFAULT_MODEL],
+          capabilities: null,
+        },
+      ],
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        windows: [gemini, { ...window, id: "3p-5h", usedPercent: 100 }],
+      },
+    });
+    expect(exhaustedUsageWindow(antigravity, now, ANTIGRAVITY_DEFAULT_MODEL)).toBeUndefined();
+    expect(exhaustedUsageWindow(antigravity, now, "claude-opus-5-5")?.id).toBe("3p-5h");
+  });
   it.each([
     ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
     ["cursor", ["autoPercentUsed"], "composer-2.5", false, undefined, undefined],
     ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["codex", ["individual"], "gpt-5.5", true, undefined, undefined],
+    ["antigravity", ["3p-5h"], "gemini-4-carbon", false, undefined, undefined],
+    ["antigravity", ["3p-5h"], "claude-opus-5-5", true, undefined, undefined],
+    ["antigravity", ["gemini-weekly"], "gpt-6-luna", false, undefined, undefined],
     ["opencode", ["go_weekly"], "opencode/big-pickle", false, undefined, undefined],
     ["opencode", ["go_weekly"], "opencode-go/big-pickle", true, undefined, undefined],
     ["opencode", ["budget_model"], "opencode/other", false, ["opencode/limited"], undefined],

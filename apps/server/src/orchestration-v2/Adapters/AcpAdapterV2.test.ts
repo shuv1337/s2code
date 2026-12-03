@@ -1934,7 +1934,9 @@ describe("AcpAdapterV2", () => {
         );
         assert.equal(
           replies.findLast((reply) => reply.text === "Original answer.")!.phase,
-          firstStop === "end_turn" && continuation !== "rejected" ? "final_answer" : undefined,
+          firstStop === "end_turn" && continuation !== "rejected"
+            ? "final_answer"
+            : "partial_answer",
         );
         assert.equal(replies.at(-1)?.text, "after the steer");
       }).pipe(Effect.provide(layerTest), Effect.scoped),

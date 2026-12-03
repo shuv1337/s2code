@@ -1,4 +1,5 @@
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   type EnvironmentId,
   type ModelSelection,
   type ServerSettings,
@@ -34,17 +35,36 @@ function modelQuotaSources(
   provider: ServerProvider | undefined,
   model: string,
 ): ReadonlyArray<ReadonlyArray<ServerProviderUsageWindow>> {
+  const quotaModel =
+    provider?.driver === "antigravity" && model === ANTIGRAVITY_DEFAULT_MODEL
+      ? (provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model)
+      : model;
   const allWindows = provider?.usageLimits?.windows ?? [];
   const windows = allWindows.filter(
     (window) =>
-      (window.modelIds === undefined || window.modelIds.includes(model)) &&
-      (window.providerIds === undefined || window.providerIds.includes(model.split("/")[0] ?? "")),
+      (window.modelIds === undefined || window.modelIds.includes(quotaModel)) &&
+      (window.providerIds === undefined ||
+        window.providerIds.includes(quotaModel.split("/")[0] ?? "")),
   );
   switch (provider?.driver) {
     case "cursor": {
       const api = windows.filter((window) => window.id === "apiPercentUsed");
       const auto = windows.filter((window) => window.id === "autoPercentUsed");
       return /^(auto|default|grok|composer)/.test(model) ? [auto, api] : [api];
+    }
+    case "antigravity": {
+      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
+      const family = quotaModel.match(/^(gemini|claude|gpt)-/)?.[1];
+      return [
+        windows.filter((window) => {
+          const pool = window.id.match(/^(gemini|3p)-/)?.[1];
+          return (
+            pool === undefined ||
+            family === undefined ||
+            (pool === "gemini") === (family === "gemini")
+          );
+        }),
+      ];
     }
     case "codex": {
       // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.

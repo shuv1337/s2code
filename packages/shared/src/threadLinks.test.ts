@@ -179,6 +179,30 @@ describe("thread links", () => {
     }
   });
 
+  it.each([
+    String.raw`[Example](https://app.t3.codes/threads/there/t1 "say \"hi\"")`,
+    String.raw`[https://app.t3.codes/threads/there/t1](https://example.com 'a \'b')`,
+    "[https://app.t3.codes/threads/there/t1](t3-thread://v2/there/t2 (My Title))",
+    "[https://app.t3.codes/threads/there/t1](t3-thread://v2/there/t2 (first\nsecond))",
+    '[Example](https://app.t3.codes/threads/there/t1 "first\r\nsecond")',
+  ])("keeps titled Markdown intact: %s", (markdown) => {
+    expect(replaceThreadLinks(markdown, () => "[There](t3-thread://v2/there/t1)")).toBe(markdown);
+  });
+
+  it.each([
+    ["(", ")"],
+    ['"', '"'],
+    ["'", "'"],
+  ])("replaces bare thread URLs after a blank line in a %s...%s title", async (open, close) => {
+    const [links] = await loadWithHostedApp();
+    for (const blankLine of ["\r\r", "\n\n", "\n \t\n", "\r\n\r\n"]) {
+      const markdown = `[x](https://example.com ${open}a${blankLine}https://app.t3.codes/threads/there/t1${close})`;
+      expect(links.replaceThreadLinks(markdown, () => "[There](t3-thread://v2/there/t1)")).toBe(
+        `[x](https://example.com ${open}a${blankLine}[There](t3-thread://v2/there/t1)${close})`,
+      );
+    }
+  });
+
   it("turns a v2 link it cannot resolve into plain text, never the raw link", () => {
     expect(
       relabelThreadLinks(
@@ -320,6 +344,39 @@ describe("thread links", () => {
       );
     },
   );
+
+  it.each([
+    ['<span title="`">note</span>', "`code`"],
+    [
+      '<span title="` > [Hidden](t3-thread://v2/env/attribute)">note</span>',
+      "`[Hidden](t3-thread://v2/env/code)`",
+    ],
+    ['<div title="``">\n', "`[Hidden](t3-thread://v2/env/code)`"],
+  ])("rewrites links after HTML attribute backticks (%s)", (html, code) => {
+    const markdown = `${html} [Thread](t3-thread://v2/env/id) ${code}`;
+    expect(replaceThreadLinks(markdown, (link, label) => `{${link.threadId}: ${label}}`)).toBe(
+      `${html} {id: Thread} ${code}`,
+    );
+  });
+
+  it("keeps an escaped HTML opener's backtick as a code span", () => {
+    const markdown = '\\<span title="`"> [Thread](t3-thread://v2/env/id) `';
+    expect(replaceThreadLinks(markdown, () => "chip")).toBe(markdown);
+  });
+
+  it("leaves tag-like text inside a fence unmasked", () => {
+    const markdown = '~~~\n<span title="`\n~~~\n[Live](t3-thread://v2/env/live) `">';
+    expect(replaceThreadLinks(markdown, (link) => `{${link.threadId}}`)).toBe(
+      '~~~\n<span title="`\n~~~\n{live} `">',
+    );
+  });
+
+  it("leaves tag-like text inside a code span unmasked", () => {
+    const markdown = '`<span title="`"> [Live](t3-thread://v2/env/live) `x`';
+    expect(replaceThreadLinks(markdown, (link) => `{${link.threadId}}`)).toBe(
+      '`<span title="`"> {live} `x`',
+    );
+  });
 
   it("leaves links inside code spans and fences as written", () => {
     const markdown = [
@@ -511,23 +568,26 @@ describe("thread links", () => {
   });
 });
 
+async function loadWithHostedApp() {
+  vi.resetModules();
+  vi.doMock("./connectAuth.ts", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("./connectAuth.ts")>()),
+    DEFAULT_HOSTED_APP_URL: "https://app.t3.codes",
+  }));
+  try {
+    return [await import("./threadLinks.ts"), await import("./threadLinksCopy.ts")] as const;
+  } finally {
+    vi.doUnmock("./connectAuth.ts");
+    vi.resetModules();
+  }
+}
+
 describe("hosted thread links", () => {
   let links: typeof import("./threadLinks.ts");
   let copy: typeof import("./threadLinksCopy.ts");
 
   beforeAll(async () => {
-    vi.resetModules();
-    vi.doMock("./connectAuth.ts", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("./connectAuth.ts")>()),
-      DEFAULT_HOSTED_APP_URL: "https://app.t3.codes",
-    }));
-    try {
-      links = await import("./threadLinks.ts");
-      copy = await import("./threadLinksCopy.ts");
-    } finally {
-      vi.doUnmock("./connectAuth.ts");
-      vi.resetModules();
-    }
+    [links, copy] = await loadWithHostedApp();
   });
 
   describe("when a build has a hosted app", () => {

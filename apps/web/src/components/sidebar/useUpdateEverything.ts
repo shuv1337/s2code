@@ -20,6 +20,8 @@ import {
   collectServerUpdateTargets,
   collectUpdateEverythingResult,
   describeUpdateEverything,
+  prepareFleetUpdate,
+  resolveFleetTargetVersion,
   runUpdateEverything,
   type UpdateRunMachine,
 } from "./updateEverything.logic";
@@ -50,7 +52,6 @@ export function isHostedByThisApp(
 export type ReportLocalUpdateError = (title: string, description: string) => void;
 
 export function useUpdateEverything(localUpdateVersion: string | null) {
-  const targetVersion = localUpdateVersion ?? APP_VERSION;
   const { environments } = useEnvironments();
   const resolve = useMessages();
   const environmentIds = environmentIdsKey(environments.map(({ environmentId }) => environmentId));
@@ -67,12 +68,14 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
     canMaintain: canUpdateServer(sessionStates[index]!),
     updateState: updateStates[index]!,
   }));
-  const { targets: servers, skipped } = collectServerUpdateTargets(
+  // The fork's desktop feed can differ from npm; follow the version the app can install.
+  const targetVersion = resolveFleetTargetVersion(APP_VERSION, localUpdateVersion);
+  const { targets: previewServers, skipped } = collectServerUpdateTargets(
     machines,
     targetVersion,
     resolve,
   );
-  const moving = servers.filter((server) => server.trackOnly !== true);
+  const moving = previewServers.filter((server) => server.trackOnly !== true);
   const restarts = collectRestartingMachines(machines, moving, localUpdateVersion !== null);
   const providers = useProviderUpdates();
   const updateServer = useServerUpdate();
@@ -98,7 +101,7 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
   );
 
   return {
-    hasUpdates: servers.length > 0 || providers.machines.length > 0,
+    hasUpdates: previewServers.length > 0 || providers.machines.length > 0,
     machines,
     ...view,
     restarts,
@@ -106,13 +109,20 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
       downloadLocal,
       installLocal,
     }: {
-      downloadLocal?: (reportError: ReportLocalUpdateError) => Promise<boolean>;
-      installLocal?: (reportError: ReportLocalUpdateError) => Promise<boolean>;
+      downloadLocal?: (reportError: ReportLocalUpdateError) => Promise<string | null>;
+      installLocal?: (reportError: ReportLocalUpdateError, version: string) => Promise<boolean>;
     }) => {
       const localFailures: Array<string> = [];
       const reportLocalError: ReportLocalUpdateError = (title, description) => {
         localFailures.push(`${title}: ${description}`);
       };
+      const { localVersion, servers } = await prepareFleetUpdate(
+        machines,
+        APP_VERSION,
+        installLocal ? localUpdateVersion : null,
+        downloadLocal && (() => downloadLocal(reportLocalError)),
+        resolve,
+      );
       const startedAt = Date.now();
       const machinesById = new Map<UpdateRunMachine["environmentId"], UpdateRunMachine>();
       for (const machine of providers.machines) {
@@ -142,7 +152,6 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
           providerFailure: null,
         });
       }
-      const localVersion = installLocal ? localUpdateVersion : null;
       setUpdateEverythingRun(() => ({
         localVersion,
         phase: "providers",
@@ -153,7 +162,6 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
       const finishedServers: Array<{ label: string; outcome: ServerUpdateOutcome }> = [];
       try {
         const outcome = await runUpdateEverything({
-          ...(downloadLocal ? { downloadLocal: () => downloadLocal(reportLocalError) } : {}),
           updateProviders: async () => {
             const runs = await providers.updateAll({ quiet: true });
             const outcomes = runs.map((run) => {
@@ -242,13 +250,13 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
             servers: finished,
             providers: outcome.providers,
           });
-        if (outcome.localReady && installLocal) {
+        if (localVersion !== null && installLocal) {
           if (await waitForUpdateRestart(UPDATE_RESTART_DELAY_MS)) {
             setUpdateEverythingRun(
               (run) => run && { ...run, phase: "installing", restartAt: null },
             );
             saveUpdateEverythingResult({ ...result(finishedServers), localVersion });
-            if (await installLocal(reportLocalError)) return;
+            if (await installLocal(reportLocalError, localVersion)) return;
             clearSavedUpdateEverythingResult();
           }
         }
