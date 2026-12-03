@@ -34,6 +34,55 @@ it("finds the prior relay owner of an offline hybrid host on both warm and cold 
   ).toEqual([EnvironmentId.make("hybrid")]);
 });
 
+it("marks departures that leave a confirmed owner holding the enrollment", () => {
+  const preferences: IosPushPreferences = {
+    hybrid: {
+      ...defaultIosPushPreference,
+      owners: [lanOwner, relayOwner],
+      tentativeOwners: [relayOwner],
+    },
+    unconfirmed: {
+      ...defaultIosPushPreference,
+      owners: [relayOwner],
+      tentativeOwners: [relayOwner],
+    },
+    confirmed: {
+      ...defaultIosPushPreference,
+      owners: [relayOwner, lanOwner],
+      tentativeOwners: [lanOwner],
+    },
+    removing: {
+      state: "pending-unregister",
+      installationId: "phone",
+      owners: [lanOwner, relayOwner],
+    },
+    legacyRelayFirst: {
+      ...defaultIosPushPreference,
+      registration: "registered",
+      owners: [relayOwner, lanOwner],
+    },
+    legacyLanFirst: {
+      ...defaultIosPushPreference,
+      registration: "registered",
+      owners: [lanOwner, relayOwner],
+    },
+    legacyNew: { ...defaultIosPushPreference, owners: [lanOwner, relayOwner] },
+  };
+  expect(
+    outgoingIosPushPreferences(preferences, (accountId) => accountId === "a").map(
+      ({ id, owners, retainsConfirmedOwner }) => [id, owners, retainsConfirmedOwner],
+    ),
+  ).toEqual([
+    ["hybrid", [relayOwner], true],
+    ["unconfirmed", [relayOwner], false],
+    ["confirmed", [relayOwner], false],
+    ["removing", [relayOwner], false],
+    ["legacyRelayFirst", [relayOwner], false],
+    ["legacyLanFirst", [relayOwner], true],
+    ["legacyNew", [relayOwner], false],
+  ]);
+});
+
 it("pins the prepared DELETE to the recorded relay account and host session", () => {
   expect(iosPushAuthorizationOwner(relay)).toEqual(relayOwner);
   expect(outgoingIosPushAuthorization(relay, [relayOwner])).toBe(true);

@@ -559,6 +559,200 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     );
   });
 
+  it.effect("reasserts again when a newer token overtakes the reassert itself", () => {
+    const arrivals: Array<string> = [];
+    const oldArrived = Promise.withResolvers<void>();
+    const releaseOld = Promise.withResolvers<void>();
+    const reassertArrived = Promise.withResolvers<void>();
+    const releaseReassert = Promise.withResolvers<void>();
+    let rotatedArrivals = 0;
+    vi.stubGlobal("fetch", async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = request instanceof Request ? request.url : String(request);
+      if (url.endsWith("/v1/client/dpop-token")) {
+        return Response.json({
+          access_token: "relay-dpop-token",
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+          expires_in: 300,
+          scope: "mobile:registration",
+        });
+      }
+      if (url.endsWith("/v1/mobile/live-activities")) {
+        const body = request instanceof Request ? await request.text() : String(init?.body);
+        const token = (JSON.parse(body) as { readonly activityPushToken: string })
+          .activityPushToken;
+        arrivals.push(token);
+        if (token === "activity-token") {
+          oldArrived.resolve();
+          await releaseOld.promise;
+        }
+        if (token === "rotated-activity-token" && ++rotatedArrivals === 2) {
+          reassertArrived.resolve();
+          await releaseReassert.promise;
+        }
+      }
+      return Response.json({ ok: true });
+    });
+    Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
+    setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token-user-a"));
+    let tokenListener: ((event: { readonly pushToken: string }) => void) | undefined;
+    const activity = {
+      getId: () => "activity-1",
+      getPushToken: vi.fn(() => Promise.resolve("activity-token")),
+      addPushTokenListener: vi.fn((listener: typeof tokenListener) => {
+        tokenListener = listener;
+        return { remove: vi.fn() };
+      }),
+    };
+
+    return Effect.gen(function* () {
+      yield* runBackgroundOperations();
+      const lookup = yield* Effect.forkChild(
+        registerLiveActivityPushToken({ activity: activity as never }),
+      );
+      yield* Effect.promise(() => oldArrived.promise);
+      tokenListener?.({ pushToken: "rotated-activity-token" });
+      yield* runBackgroundOperations();
+
+      releaseOld.resolve();
+      yield* Effect.promise(() => reassertArrived.promise);
+      tokenListener?.({ pushToken: "third-activity-token" });
+      yield* runBackgroundOperations();
+      expect(arrivals).toEqual([
+        "activity-token",
+        "rotated-activity-token",
+        "rotated-activity-token",
+        "third-activity-token",
+      ]);
+
+      releaseReassert.resolve();
+      yield* Fiber.join(lookup);
+      expect(arrivals).toEqual([
+        "activity-token",
+        "rotated-activity-token",
+        "rotated-activity-token",
+        "third-activity-token",
+        "third-activity-token",
+      ]);
+    }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+      Effect.provide(layerRelayTest),
+    );
+  });
+
+  it.effect("does not reassert after a Live Activity dispatch skipped by a failed mark", () => {
+    const arrivals: Array<string> = [];
+    vi.stubGlobal("fetch", async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = request instanceof Request ? request.url : String(request);
+      if (url.endsWith("/v1/client/dpop-token")) {
+        return Response.json({
+          access_token: "relay-dpop-token",
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+          expires_in: 300,
+          scope: "mobile:registration",
+        });
+      }
+      if (url.endsWith("/v1/mobile/live-activities")) {
+        const body = request instanceof Request ? await request.text() : String(init?.body);
+        arrivals.push(
+          (JSON.parse(body) as { readonly activityPushToken: string }).activityPushToken,
+        );
+      }
+      return Response.json({ ok: true });
+    });
+    Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
+    setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token-user-a"));
+    let tokenListener: ((event: { readonly pushToken: string }) => void) | undefined;
+    const activity = {
+      getId: () => "activity-1",
+      getPushToken: vi.fn(() => Promise.resolve("activity-token")),
+      addPushTokenListener: vi.fn((listener: typeof tokenListener) => {
+        tokenListener = listener;
+        return { remove: vi.fn() };
+      }),
+    };
+    const persist = relayRegistrationStore.save.getMockImplementation()!;
+
+    return Effect.gen(function* () {
+      yield* runBackgroundOperations();
+      let markFailed = false;
+      relayRegistrationStore.save.mockImplementation(async (key, json) => {
+        if (!markFailed && json.includes('"registerAt"')) {
+          markFailed = true;
+          tokenListener?.({ pushToken: "rotated-activity-token" });
+          throw new Error("disk full");
+        }
+        await persist(key, json);
+      });
+
+      expect(yield* registerLiveActivityPushToken({ activity: activity as never })).toBe(false);
+      expect(arrivals).toEqual([]);
+      yield* runBackgroundOperations();
+      expect(arrivals).toEqual(["rotated-activity-token"]);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => relayRegistrationStore.save.mockImplementation(persist))),
+      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+      Effect.provide(layerRelayTest),
+    );
+  });
+
+  it.effect("does not reassert when a rotation during the saved mark skips the POST", () => {
+    const arrivals: Array<string> = [];
+    vi.stubGlobal("fetch", async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = request instanceof Request ? request.url : String(request);
+      if (url.endsWith("/v1/client/dpop-token")) {
+        return Response.json({
+          access_token: "relay-dpop-token",
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+          expires_in: 300,
+          scope: "mobile:registration",
+        });
+      }
+      if (url.endsWith("/v1/mobile/live-activities")) {
+        const body = request instanceof Request ? await request.text() : String(init?.body);
+        arrivals.push(
+          (JSON.parse(body) as { readonly activityPushToken: string }).activityPushToken,
+        );
+      }
+      return Response.json({ ok: true });
+    });
+    Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
+    setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token-user-a"));
+    let tokenListener: ((event: { readonly pushToken: string }) => void) | undefined;
+    const activity = {
+      getId: () => "activity-1",
+      getPushToken: vi.fn(() => Promise.resolve("activity-token")),
+      addPushTokenListener: vi.fn((listener: typeof tokenListener) => {
+        tokenListener = listener;
+        return { remove: vi.fn() };
+      }),
+    };
+    const persist = relayRegistrationStore.save.getMockImplementation()!;
+
+    return Effect.gen(function* () {
+      yield* runBackgroundOperations();
+      let rotated = false;
+      relayRegistrationStore.save.mockImplementation(async (key, json) => {
+        if (!rotated && json.includes('"registerAt"')) {
+          rotated = true;
+          tokenListener?.({ pushToken: "rotated-activity-token" });
+        }
+        await persist(key, json);
+      });
+
+      expect(yield* registerLiveActivityPushToken({ activity: activity as never })).toBe(false);
+      expect(arrivals).toEqual([]);
+      yield* runBackgroundOperations();
+      expect(arrivals).toEqual(["rotated-activity-token"]);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => relayRegistrationStore.save.mockImplementation(persist))),
+      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+      Effect.provide(layerRelayTest),
+    );
+  });
+
   it.effect("registers a Live Activity rotation while the native token read is stuck", () => {
     Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test" } };
     const requested = Promise.withResolvers<void>();
@@ -1194,6 +1388,73 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       if (outcome !== "ok") yield* TestClock.adjust("110 seconds");
       yield* runBackgroundOperations();
       expect(registrations).toEqual(["b", "a", "b"]);
+      expect(tokenOwner).toBe("b");
+    }).pipe(
+      Effect.provide(layerRelayTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetchRelay),
+    );
+  });
+
+  it.effect("retries a failed scheduled repair on the next reconcile", () => {
+    Constants.expoConfig!.extra = { relay: { url: relayUrl }, widgetPushEnabled: false };
+    const aStarted = Promise.withResolvers<void>();
+    const releaseA = Promise.withResolvers<void>();
+    const registrations: string[] = [];
+    let failRepair = false;
+    let tokenOwner: string | undefined;
+    const fetchRelay: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/v1/client/dpop-token")) {
+        const subject = new URLSearchParams(await request.text()).get("subject_token");
+        return exchangeResponse(subject === "account-b" ? "b" : "a");
+      }
+      if (request.method === "POST") {
+        const account = request.headers.get("authorization") === "DPoP a" ? "a" : "b";
+        if (account === "a") {
+          aStarted.resolve();
+          await releaseA.promise;
+        }
+        registrations.push(account);
+        if (account === "b" && failRepair) {
+          failRepair = false;
+          return Response.json({}, { status: 500 });
+        }
+        tokenOwner = account;
+      }
+      return Response.json({ ok: true });
+    };
+    const outgoing = async () => outgoingJwt("outgoing");
+    const incoming = async () => "account-b";
+    return Effect.gen(function* () {
+      yield* observeRelayRegistrationAccount({ accountId: "user-a", readClerkToken: outgoing });
+      setAgentAwarenessRelayTokenProvider(outgoing);
+      const registerA = yield* Effect.forkChild(refreshAgentAwarenessRegistration());
+      yield* Effect.promise(() => aStarted.promise);
+      setAgentAwarenessRelayTokenProvider(null);
+      yield* observeRelayRegistrationAccount(null);
+      yield* TestClock.adjust("10 seconds");
+      yield* Fiber.join(registerA);
+
+      yield* observeRelayRegistrationAccount({
+        accountId: "user-b",
+        readClerkToken: incoming,
+        repairRegistration: () => requestAgentAwarenessRegistrationRepair("user-b"),
+      });
+      setAgentAwarenessRelayTokenProvider(incoming, "user-b");
+      yield* runBackgroundOperations();
+      releaseA.resolve();
+      yield* Fiber.join(registerA);
+      failRepair = true;
+      yield* TestClock.adjust("110 seconds");
+      yield* runBackgroundOperations();
+      expect(registrations).toEqual(["b", "a", "b"]);
+      expect(tokenOwner).toBe("a");
+
+      yield* retryRelayRegistrationCleanup;
+      // The repair is already due, so its detached fiber only needs a scheduler turn.
+      yield* Effect.yieldNow;
+      yield* runBackgroundOperations();
+      expect(registrations).toEqual(["b", "a", "b", "b"]);
       expect(tokenOwner).toBe("b");
     }).pipe(
       Effect.provide(layerRelayTest),

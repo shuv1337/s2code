@@ -197,7 +197,7 @@ const registration = createDirectIosPushRegistration({
         input: [
           installationId,
           isRegistration(refreshed) ? refreshed : payload,
-          () => canDispatch() && (owner?.accountId == null || owner.accountId === relayAccountId()),
+          () => (owner?.accountId == null || owner.accountId === relayAccountId()) && canDispatch(),
           async (authorization) => {
             const candidate = iosPushAuthorizationOwner(authorization);
             if (
@@ -392,29 +392,49 @@ export function stopOutgoingDirectIosPush(
     ),
   ).then((loaded) => {
     const preferences = loaded.valueOrUndefined ?? appAtomRegistry.get(iosPushPreferencesAtom);
-    const targets = outgoingIosPushPreferences(preferences, leaves).map(
-      ({ id, owners, preference }) => {
-        reconcileIosAgentNotifications({ environmentId: id, transport: "direct" });
-        const pinned = prepared.get(id);
-        return [
-          id,
-          {
-            known: preference,
-            discardCredentials: true,
-            label: entries.get(id)?.target.label,
-            timeoutMs: Math.max(0, deadline - Date.now()),
-            remove:
-              pinned && outgoingIosPushAuthorization(pinned.httpAuthorization, owners)
-                ? (installationId: string, canDispatch: () => boolean) =>
-                    removeDevice(id, installationId, canDispatch, owners, pinned)
-                : null,
-          },
-        ] as const;
-      },
-    );
-    return disconnectIosPushTargets(targets, (known) =>
-      runDisconnect(known).then((results) => void reportDisconnect(results, false)),
-    );
+    const targets = outgoingIosPushPreferences(preferences, leaves).map((target) => {
+      const pinned = prepared.get(target.id);
+      return {
+        ...target,
+        timeoutMs: Math.max(0, deadline - Date.now()),
+        remove:
+          pinned && outgoingIosPushAuthorization(pinned.httpAuthorization, target.owners)
+            ? (installationId: string, canDispatch: () => boolean) =>
+                removeDevice(target.id, installationId, canDispatch, target.owners, pinned)
+            : null,
+      };
+    });
+    return disconnectIosPushTargets(targets, (known) => {
+      const departing = known.flatMap(
+        ({ id, preference, retainsConfirmedOwner, timeoutMs, remove }) => {
+          if (retainsConfirmedOwner) return [];
+          reconcileIosAgentNotifications({ environmentId: id, transport: "direct" });
+          const label = entries.get(id)?.target.label;
+          return [
+            [
+              id,
+              { known: preference, discardCredentials: true, label, timeoutMs, remove },
+            ] as const,
+          ];
+        },
+      );
+      const retained = known.filter(({ retainsConfirmedOwner }) => retainsConfirmedOwner);
+      return Promise.all([
+        runDisconnect(departing).then((results) => void reportDisconnect(results, false)),
+        Effect.runPromise(
+          Effect.forEach(
+            retained,
+            ({ id, owners, preference, remove, timeoutMs }) =>
+              registration.forgetOwners(id, owners, {
+                installationId: preference.installationId,
+                remove,
+                timeoutMs,
+              }),
+            { concurrency: "unbounded", discard: true },
+          ),
+        ),
+      ]).then(() => undefined);
+    });
   });
 }
 

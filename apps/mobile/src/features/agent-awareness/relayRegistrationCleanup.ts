@@ -618,7 +618,16 @@ const repairIncomingRegistration = Effect.fnUntraced(function* (owner?: Owner) {
   const now = yield* Clock.currentTimeMillis;
   const remaining = Math.max(0, uncertainAt - now);
   yield* Effect.forkDetach(
-    Effect.sleep(remaining).pipe(Effect.andThen(repair), Effect.interruptible),
+    Effect.sleep(remaining).pipe(
+      Effect.andThen(repair),
+      // A failed repair keeps repairAt, so the next reconcile must be free to schedule another.
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (scheduledRepairs.get(incoming) === uncertainAt) scheduledRepairs.delete(incoming);
+        }),
+      ),
+      Effect.interruptible,
+    ),
   );
 });
 

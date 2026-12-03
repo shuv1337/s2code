@@ -27,6 +27,8 @@ const IosPushPreference = Schema.Union([
     preview: Schema.Literals(["generic", "title"]),
     registration: Schema.Literals(["new", "registered", "rejected"]),
     intentAccountId: Schema.optionalKey(Schema.NonEmptyString),
+    // Owners recorded before a PUT whose result is unknown; a subset of `owners`.
+    tentativeOwners: Schema.optionalKey(Schema.Array(IosPushOwner)),
   }),
   Schema.Struct({
     ...record,
