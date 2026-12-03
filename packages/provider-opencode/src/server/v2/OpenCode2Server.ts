@@ -29,6 +29,8 @@ const EXECUTOR_CREDENTIAL_OVERRIDES = [
 
 export const executorLaunchEnvironment = (env: NodeJS.ProcessEnv) => ({
   home: env.HOME,
+  sessionBusAddress: env.DBUS_SESSION_BUS_ADDRESS,
+  runtimeDirectory: env.XDG_RUNTIME_DIR,
   pathEnv: {
     PATH: env.PATH ?? env.Path ?? env.path,
     PATHEXT:

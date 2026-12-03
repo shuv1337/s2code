@@ -942,10 +942,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   let nativeGoalSupport: boolean | undefined;
   const mcpServerNameFor = (threadId: string) =>
     t3McpServerName(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
+  const hasRelativePathEntry = (path: string) =>
+    path
+      .split(platform === "win32" ? ";" : ":")
+      .some(
+        (entry) =>
+          !paths.isAbsolute(entry) ||
+          (platform === "win32" && !/^(?:[a-z]:|[\\/]{2}[^\\/])/i.test(entry)),
+      );
   const resolveExecutable = Effect.fn("OpenCode2Adapter.resolveExecutorExecutable")(function* (
     command: string,
     env: NodeJS.ProcessEnv,
   ) {
+    // Native MCP starts in the thread directory; a relative PATH can pick another executable there.
+    if (!paths.isAbsolute(command) && hasRelativePathEntry(env.PATH ?? "")) return null;
     const executable = yield* resolveCommandPath(command, { env }).pipe(
       Effect.provideService(HostProcess.Platform, platform),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1007,7 +1017,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         hostExecutorEnvironment.hasCredentialOverride ||
         (launchEnvironment !== undefined &&
           (launchEnvironment.hasCredentialOverride ||
-            launchEnvironment.home !== hostExecutorEnvironment.home))
+            launchEnvironment.home !== hostExecutorEnvironment.home ||
+            launchEnvironment.sessionBusAddress !== hostExecutorEnvironment.sessionBusAddress ||
+            launchEnvironment.runtimeDirectory !== hostExecutorEnvironment.runtimeDirectory))
       )
         return servers;
       const snapshot = yield* connection.nativeMcpSnapshot(directory);
@@ -5474,7 +5486,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       resumeThread: Effect.fn("OpenCode2Adapter.resumeThread")(
         function* (threadInput) {
           const sessionId = yield* sessionIdOf(threadInput.providerThread);
-          yield* retryStrandedMcp(sessionId);
+          if (!threads.has(sessionId)) yield* retryStrandedMcp(sessionId);
           if (threadInput.runtimePolicy !== undefined) {
             yield* readModelsOnce(threadInput.runtimePolicy.cwd);
           }

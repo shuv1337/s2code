@@ -152,9 +152,11 @@ const makeExecutorFixture = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const root = yield* fs.makeTempDirectoryScoped();
   const executable = platform === "win32" ? "executor.exe" : "executor";
-  const command = path.join(root, executable);
-  const other = path.join(root, "other", executable);
-  yield* fs.makeDirectory(path.dirname(other));
+  const project = path.join(root, "project");
+  const command = path.join(root, "host", "bin", executable);
+  const other = path.join(project, "bin", executable);
+  yield* fs.makeDirectory(path.dirname(command), { recursive: true });
+  yield* fs.makeDirectory(path.dirname(other), { recursive: true });
   yield* fs.writeFileString(command, "#!/bin/sh\n", { mode: 0o755 });
   yield* fs.writeFileString(other, "#!/bin/sh\n", { mode: 0o755 });
   const alias = platform === "win32" ? command : path.join(root, "alias", executable);
@@ -162,7 +164,14 @@ const makeExecutorFixture = Effect.gen(function* () {
     yield* fs.makeDirectory(path.dirname(alias));
     yield* fs.symlink(command, alias);
   }
-  return { command, other, alias, primaryPath: root, otherPath: path.dirname(other) };
+  return {
+    command,
+    other,
+    alias,
+    primaryPath: path.dirname(command),
+    otherPath: path.dirname(other),
+    project,
+  };
 }).pipe(Effect.provide(NodeServices.layer));
 const TITLE = "Prime check";
 const sessionInfo = (overrides: Record<string, unknown> = {}) => ({
@@ -445,15 +454,18 @@ const resumed = (
     readonly nativeMcp?: NonNullable<Parameters<typeof openCode2ReplayRuntime>[1]>["nativeMcp"];
     readonly hostEnvironment?: NodeJS.ProcessEnv;
     readonly launchEnvironment?: NodeJS.ProcessEnv;
+    readonly directory?: string;
     readonly instructions?: string;
   },
 ) =>
   Effect.gen(function* () {
+    const directory = options?.directory ?? WORK;
     const runtime = yield* openCode2ReplayRuntime(
       [
         ...opening,
+        ...(directory === WORK ? [] : directoryModels(directory)),
         out("session.get", { sessionID: SESSION }),
-        replyData("session.get", sessionInfo()),
+        replyData("session.get", sessionInfo({ location: { directory } })),
         ...noOpenRequests,
         ...(options?.version === "2.2.5" || options?.version === "2.2.6"
           ? [out("rpc.call", "<any>"), reply("rpc.call", { output: null })]
@@ -523,7 +535,10 @@ const resumed = (
       },
       threadId,
       modelSelection: bigPickle,
-      runtimePolicy: policy(options?.supervised === true ? "approval-required" : "full-access"),
+      runtimePolicy: {
+        ...policy(options?.supervised === true ? "approval-required" : "full-access"),
+        cwd: directory,
+      },
     });
     return { runtime, thread };
   });
@@ -6587,10 +6602,10 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
     reply("session.update", null),
   ];
-  const addShared = (server: string, url: string) => [
+  const addShared = (server: string, url: string, directory = WORK) => [
     out("mcp.add", {
       server,
-      "location[directory]": WORK,
+      "location[directory]": directory,
       config: {
         type: "remote",
         url,
@@ -6600,8 +6615,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
     reply("mcp.add", null),
   ];
-  const removeShared = (server: string) =>
-    out("mcp.remove", { server, "location[directory]": WORK });
+  const removeShared = (server: string, directory = WORK) =>
+    out("mcp.remove", { server, "location[directory]": directory });
   const sharedExecutorPrompt = [
     out("session.prompt", { sessionID: SESSION, text: "<any>" }),
     promptAccepted,
@@ -6637,9 +6652,25 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       bareNative: true,
       suppress: true,
     },
+    {
+      label: "relative launch PATH would select a different executable in the project",
+      status: "connected",
+      bareNative: true,
+      relativePath: true,
+    },
     { label: "ambient Executor access token", status: "connected", ambientToken: true },
     { label: "daemon-specific Executor profile", status: "connected", daemonProfile: true },
     { label: "different daemon HOME", status: "connected", differentHome: true },
+    {
+      label: "different daemon D-Bus session with the same HOME",
+      status: "connected",
+      differentBus: true,
+    },
+    {
+      label: "different daemon XDG runtime directory",
+      status: "connected",
+      differentRuntimeDirectory: true,
+    },
     { label: "absent native config", absent: true },
     { label: "absent status (policy denied)" },
     {
@@ -6665,7 +6696,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     },
   ])("resolves shared Executor for $label", (scenario) =>
     Effect.gen(function* () {
-      const { command, other, alias, primaryPath, otherPath } = yield* makeExecutorFixture;
+      const { command, other, alias, primaryPath, otherPath, project } = yield* makeExecutorFixture;
+      const directory = scenario.relativePath === true ? project : WORK;
+      const add = (server: string, url: string) => addShared(server, url, directory);
+      const remove = (server: string) => removeShared(server, directory);
+      const delimiter = (yield* HostProcess.Platform) === "win32" ? ";" : ":";
       const sharedCommand =
         scenario.bareShared === true
           ? "executor"
@@ -6705,31 +6740,47 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const { thread, runtime } = yield* resumed(
         [
           ...updateSharedExecutorRules(includeExecutor),
-          ...addShared(threadMcpName, mcpEndpoint),
-          ...(includeExecutor
-            ? addShared(sharedExecutorName, `${mcpEndpoint}/servers/executor`)
-            : []),
-          ...addShared(sharedDocsName, docsServer.endpoint),
+          ...add(threadMcpName, mcpEndpoint),
+          ...(includeExecutor ? add(sharedExecutorName, `${mcpEndpoint}/servers/executor`) : []),
+          ...add(sharedDocsName, docsServer.endpoint),
           ...sharedExecutorPrompt,
-          removeShared(threadMcpName),
-          ...(includeExecutor ? [removeShared(sharedExecutorName)] : []),
-          removeShared(sharedDocsName),
+          remove(threadMcpName),
+          ...(includeExecutor ? [remove(sharedExecutorName)] : []),
+          remove(sharedDocsName),
           reply("mcp.remove", null),
           ...(includeExecutor ? [reply("mcp.remove", null)] : []),
           reply("mcp.remove", null),
         ],
         {
           version: "2.2.6",
+          directory,
           external: scenario.external === true,
           mcpReachable: true,
           hostEnvironment: {
             PATH: primaryPath,
             HOME: primaryPath,
+            ...(scenario.differentBus === true
+              ? { DBUS_SESSION_BUS_ADDRESS: "unix:path=/host/bus" }
+              : {}),
+            ...(scenario.differentRuntimeDirectory === true
+              ? { XDG_RUNTIME_DIR: "/host/run" }
+              : {}),
             ...(scenario.ambientToken === true ? { EXECUTOR_ACCESS_TOKEN: "test-token" } : {}),
           },
           launchEnvironment: {
-            PATH: scenario.differentLaunchPath === true ? otherPath : primaryPath,
+            PATH:
+              scenario.relativePath === true
+                ? `./bin${delimiter}${primaryPath}`
+                : scenario.differentLaunchPath === true
+                  ? otherPath
+                  : primaryPath,
             HOME: scenario.differentHome === true ? otherPath : primaryPath,
+            ...(scenario.differentBus === true
+              ? { DBUS_SESSION_BUS_ADDRESS: "unix:path=/daemon/bus" }
+              : {}),
+            ...(scenario.differentRuntimeDirectory === true
+              ? { XDG_RUNTIME_DIR: "/daemon/run" }
+              : {}),
             ...(scenario.daemonProfile === true ? { EXECUTOR_PROFILE: "test-profile" } : {}),
           },
           nativeMcp: (resource, directory) => {
@@ -6743,7 +6794,10 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         },
       );
       const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
-      yield* runtime.startTurn(turnInput(thread));
+      yield* runtime.startTurn({
+        ...turnInput(thread),
+        runtimePolicy: { ...policy(), cwd: directory },
+      });
       assert.equal((yield* Fiber.join(terminal))?.status, "completed");
       const calls = (resource: string) =>
         requests.filter(([path]) => path === resource).map(([, directory]) => directory);
@@ -6751,9 +6805,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         scenario.noCandidate === true ||
         scenario.ambientToken === true ||
         scenario.daemonProfile === true ||
-        scenario.differentHome === true
+        scenario.differentHome === true ||
+        scenario.differentBus === true ||
+        scenario.differentRuntimeDirectory === true
           ? []
-          : [WORK, WORK];
+          : [directory, directory];
       assert.deepEqual(calls("config"), expected);
       if (scenario.unavailable !== true) assert.deepEqual(calls("mcp"), expected);
     }).pipe(Effect.scoped),
@@ -6846,6 +6902,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           reply("rpc.call", { output: null }),
           out("job.list", { kind: "shell" }),
           reply("job.list", { data: [] }),
+          out("session.get", { sessionID: SESSION }),
+          replyData("session.get", sessionInfo({ permissions: sharedExecutorRules(true) })),
           removeShared(sharedExecutorName),
           reply("mcp.remove", null),
         ],
@@ -6855,12 +6913,14 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       yield* runtime.startTurn(turnInput(thread));
       assert.equal((yield* Fiber.join(terminal))?.status, "completed");
       yield* runtime.unloadThread!({ providerThread: thread });
-      yield* runtime.resumeThread({
+      const resume = runtime.resumeThread({
         providerThread: thread,
         threadId,
         modelSelection: bigPickle,
         runtimePolicy: policy(),
       });
+      yield* resume;
+      yield* resume;
     }).pipe(Effect.scoped),
   );
 
