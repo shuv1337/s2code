@@ -37,7 +37,7 @@ describe("resolveDesktopSshCliRunner", () => {
       const environment = yield* packagedEnvironment;
 
       assert.deepStrictEqual(
-        resolveDesktopSshCliRunner(
+        yield* resolveDesktopSshCliRunner(
           {
             ...environment,
             isDevelopment: true,
@@ -45,6 +45,7 @@ describe("resolveDesktopSshCliRunner", () => {
             devRemoteT3ServerEntryPath: Option.some("/test/dev/server.mjs"),
           },
           {},
+          Effect.never,
         ),
         {
           nodeScriptPath: "/test/dev/server.mjs",
@@ -65,7 +66,7 @@ describe("resolveDesktopSshCliRunner", () => {
   ])("downloads the remote runner from the release mirror (%j)", (env) =>
     Effect.gen(function* () {
       const environment = yield* packagedEnvironment;
-      assert.deepStrictEqual(resolveDesktopSshCliRunner(environment, env), {
+      assert.deepStrictEqual(yield* resolveDesktopSshCliRunner(environment, env, Effect.never), {
         archiveVersion: "0.0.22",
         releaseBaseUrl: "https://mirror.example.com/s2code",
       });

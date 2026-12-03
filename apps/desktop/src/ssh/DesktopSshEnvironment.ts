@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import serverPackageJson from "../../../server/package.json" with { type: "json" };
 
 import type * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import type * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 
 import * as DesktopSshPasswordPrompts from "./DesktopSshPasswordPrompts.ts";
 
@@ -82,10 +83,14 @@ export interface DesktopSshEnvironmentLayerOptions {
   readonly resolveLauncherId?: Effect.Effect<string | null>;
 }
 
-export const resolveDesktopSshCliRunner = (
+const releaseBaseUrlFromEnv = (env: NodeJS.ProcessEnv) =>
+  env[CLI_RELEASE_BASE_URL_ENV]?.trim() || env.SHUV2CODE_RELEASE_BASE_URL?.trim() || undefined;
+
+export const resolveDesktopSshCliRunner = Effect.fn("desktop.ssh.resolveCliRunner")(function* (
   environment: DesktopEnvironment.DesktopEnvironment["Service"],
   env: NodeJS.ProcessEnv,
-): SshTunnel.RemoteT3RunnerOptions => {
+  awaitDiscovery: DesktopShellEnvironment.DesktopShellEnvironment["Service"]["awaitDiscovery"],
+): Effect.fn.Return<SshTunnel.RemoteT3RunnerOptions> {
   const devRemoteEntryPath = Option.getOrUndefined(environment.devRemoteT3ServerEntryPath);
   if (environment.isDevelopment && devRemoteEntryPath !== undefined) {
     return {
@@ -94,13 +99,17 @@ export const resolveDesktopSshCliRunner = (
       nodeEngineRange: serverPackageJson.engines.node,
     };
   }
-  const releaseBaseUrl =
-    env[CLI_RELEASE_BASE_URL_ENV]?.trim() || env.SHUV2CODE_RELEASE_BASE_URL?.trim() || undefined;
+  let releaseBaseUrl = releaseBaseUrlFromEnv(env);
+  if (releaseBaseUrl === undefined) {
+    // Fork fix: wait for initial login-shell discovery before falling back to GitHub releases; adopt upstream if fixed there.
+    yield* awaitDiscovery;
+    releaseBaseUrl = releaseBaseUrlFromEnv(env);
+  }
   return {
     archiveVersion: environment.appVersion,
     ...(releaseBaseUrl === undefined ? {} : { releaseBaseUrl }),
   };
-};
+});
 
 // Remote servers record this ID as their owner, so it has to outlive restarts,
 // updates and edits to a saved connection. Without a stored one there is none.
