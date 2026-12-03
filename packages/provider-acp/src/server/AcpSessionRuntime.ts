@@ -1197,6 +1197,8 @@ export class AcpSessionRuntime extends Context.Service<
       options?: {
         readonly dispatched?: Deferred.Deferred<void>;
         readonly released?: Deferred.Deferred<void>;
+        /** Runs at the response boundary, before request logging or later updates. */
+        readonly onWireSettled?: (exit: EffectAcpProtocol.AcpWireExit) => Effect.Effect<void>;
       },
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
     readonly cancel: Effect.Effect<void, EffectAcpErrors.AcpError>;
@@ -2900,6 +2902,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                     .prompt(requestPayload)
                     .pipe(
                       Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
+                      Effect.provideService(
+                        EffectAcpProtocol.AcpIncomingSettled,
+                        promptOptions?.onWireSettled,
+                      ),
                       Effect.ensuring(Deferred.succeed(queued, undefined)),
                     ),
                 ).pipe(Effect.forkIn(runtimeScope));

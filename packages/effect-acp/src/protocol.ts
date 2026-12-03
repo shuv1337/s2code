@@ -133,6 +133,17 @@ export const AcpOutgoingQueued = Context.Reference<Deferred.Deferred<void> | und
   { defaultValue: () => undefined },
 );
 
+export type AcpWireExit =
+  | { readonly _tag: "Success"; readonly value: unknown }
+  | { readonly _tag: "Failure"; readonly code?: number; readonly message?: string };
+type ResponseObserver = (exit: AcpWireExit) => Effect.Effect<void>;
+
+/** Observes a request's response before the reader dispatches any subsequent notifications. */
+export const AcpIncomingSettled = Context.Reference<ResponseObserver | undefined>(
+  "effect-acp/protocol/AcpIncomingSettled",
+  { defaultValue: () => undefined },
+);
+
 export interface AcpPatchedProtocol {
   readonly clientProtocol: RpcClient.Protocol["Service"];
   readonly serverProtocol: RpcServer.Protocol["Service"];
@@ -357,6 +368,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   const terminationHandled = yield* Ref.make(false);
   const terminationFailure = yield* Deferred.make<never, AcpError.AcpError>();
   const extPending = yield* Ref.make(new Map<string, AcpPendingRequest>());
+  const responseObservers = new Map<string, ResponseObserver>();
 
   const ensureActive = Ref.get(terminationHandled).pipe(
     Effect.flatMap((terminated) => (terminated ? Deferred.await(terminationFailure) : Effect.void)),
@@ -379,8 +391,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     message: RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded,
   ) {
     // RpcClient emits `@effect/rpc/Interrupt` when a pending request's fiber is interrupted.
-    // ACP has no such method; agents log it as an error and cannot act on it, so drop it.
+    // ACP has no such method; drop it and release the local observer.
     if (message._tag === "Interrupt") {
+      responseObservers.delete(acpRequestIdentity(message.requestId));
       return;
     }
     yield* ensureActive;
@@ -436,6 +449,11 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       if (options.testHooks?.onOutgoingWriteAdmitted !== undefined) {
         yield* options.testHooks.onOutgoingWriteAdmitted();
       }
+      const observerKey = message._tag === "Request" ? acpRequestIdentity(message.id) : undefined;
+      const observer = yield* AcpIncomingSettled;
+      if (observerKey !== undefined && observer !== undefined) {
+        responseObservers.set(observerKey, observer);
+      }
       yield* Queue.offer(outgoing, {
         payload: encoded,
         ...(acknowledgement === undefined ? {} : { acknowledgement }),
@@ -463,6 +481,11 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
                 updated.delete(acknowledgement);
                 return { ...state, outstandingAcknowledgements: updated };
               }).pipe(Effect.andThen(Deferred.fail(acknowledgement, error)), Effect.asVoid),
+        ),
+        Effect.onError(() =>
+          Effect.sync(() => {
+            if (observerKey !== undefined) responseObservers.delete(observerKey);
+          }),
         ),
       );
       const queued = yield* AcpOutgoingQueued;
@@ -567,6 +590,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       }
       return [
         Effect.gen(function* () {
+          responseObservers.clear();
           yield* Queue.offer(disconnects, 0);
           yield* Queue.end(rawNotifications);
           const error = yield* classify();
@@ -754,12 +778,29 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     return observeIncoming.pipe(Effect.andThen(Queue.offer(serverQueue, message)), Effect.asVoid);
   };
 
-  const forwardToRpcClient = (
+  const forwardToRpcClient = Effect.fnUntraced(function* (
     message: RpcMessage.ResponseChunkEncoded | RpcMessage.ResponseExitEncoded,
-  ) =>
-    isEffectRpcRequestId(message.requestId)
-      ? Queue.offer(clientQueue, message).pipe(Effect.asVoid)
-      : Effect.void;
+  ) {
+    if (!isEffectRpcRequestId(message.requestId)) return;
+    if (message._tag === "Exit") {
+      const key = acpRequestIdentity(message.requestId);
+      const observer = responseObservers.get(key);
+      if (observer !== undefined) {
+        responseObservers.delete(key);
+        const failure =
+          message.exit._tag === "Failure"
+            ? message.exit.cause.find((entry) => entry._tag === "Fail")
+            : undefined;
+        const exit: AcpWireExit = isProtocolError(failure?.error)
+          ? { _tag: "Failure", code: failure.error.code, message: failure.error.message }
+          : message.exit._tag === "Success"
+            ? message.exit
+            : { _tag: "Failure" };
+        yield* isolateNotificationHandler(Effect.suspend(() => observer(exit)));
+      }
+    }
+    yield* Queue.offer(clientQueue, message);
+  });
 
   const handleExitEncoded = (message: RpcMessage.ResponseExitEncoded) =>
     Ref.get(extPending).pipe(

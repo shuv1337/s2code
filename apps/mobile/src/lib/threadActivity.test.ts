@@ -250,7 +250,7 @@ it("keeps the interrupted row for a compaction stopped before its provider start
   ).toContain("run_interrupt_result");
 });
 
-it("folds a stopped run once a newer run has finished after it", () => {
+it.each([false, true])("folds a stopped run after a newer run (steered: %s)", (steered) => {
   const nextRunId = RunId.make("run-2");
   const next = (item: OrchestrationV2TurnItem) => ({ ...item, runId: nextRunId });
   const latestRun = {
@@ -262,15 +262,35 @@ it("folds a stopped run once a newer run has finished after it", () => {
   const rows = deriveThreadFeedPresentation(
     buildThreadFeed([
       projected(userMessage(), 0),
-      projected(command(), 1),
+      ...(steered
+        ? [
+            projected(
+              {
+                ...assistantMessage("2026-06-20T00:00:02.000Z"),
+                phase: "final_answer",
+              },
+              1,
+            ),
+            projected(
+              {
+                ...userMessage("2026-06-20T00:00:03.000Z"),
+                id: TurnItemId.make("item-steer"),
+                messageId: MessageId.make("message-steer"),
+                inputIntent: "steer",
+              },
+              2,
+            ),
+          ]
+        : []),
+      projected(steered ? command("2026-06-20T00:00:04.000Z") : command(), steered ? 3 : 1),
       projected(
         {
-          ...base("interrupt-result", "2026-06-20T00:00:04.000Z", 2),
+          ...base("interrupt-result", "2026-06-20T00:00:05.000Z", 4),
           type: "run_interrupt_result",
           status: "interrupted",
           message: "Stopped by user",
         },
-        2,
+        4,
       ),
       projected(
         next({
@@ -278,11 +298,11 @@ it("folds a stopped run once a newer run has finished after it", () => {
           id: TurnItemId.make("item-user-2"),
           messageId: MessageId.make("message-user-2"),
         }),
-        3,
+        5,
       ),
       projected(
         next({ ...command("2026-06-20T00:00:12.000Z"), id: TurnItemId.make("item-command-2") }),
-        4,
+        6,
       ),
       projected(
         next({
@@ -290,16 +310,21 @@ it("folds a stopped run once a newer run has finished after it", () => {
           id: TurnItemId.make("item-assistant-2"),
           messageId: MessageId.make("message-assistant-2"),
         }),
-        5,
+        7,
       ),
     ]),
     latestRun,
     new Set(),
   );
 
-  expect(rows.find((entry) => entry.id === "run-fold:run-1")).toMatchObject({
+  const stoppedFoldId = steered ? "run-fold:run-1:steer:message-steer" : "run-fold:run-1";
+  if (steered) {
+    expect(rows.some((entry) => entry.id === "message-assistant")).toBe(true);
+    expect(rows.some((entry) => entry.id === "run-fold:run-1")).toBe(false);
+  }
+  expect(rows.find((entry) => entry.id === stoppedFoldId)).toMatchObject({
     type: "run-fold",
-    label: "You stopped after 1s",
+    label: steered ? "You stopped after 3s" : "You stopped after 1s",
   });
   expect(rows.find((entry) => entry.id === "run-fold:run-2")).toMatchObject({
     label: "Worked for 3s",
@@ -351,42 +376,67 @@ it.each(["/compact", "Continue"])(
   },
 );
 
-it("keeps only the latest compaction divider visible when a turn that compacted twice folds", () => {
-  const compaction = (id: string, ordinal: number, beforeTokenCount: number) => ({
-    ...base(id, "2026-06-20T00:00:03.000Z", ordinal),
-    type: "compaction" as const,
-    driver: ProviderDriverKind.make("claude"),
-    status: "completed" as const,
-    beforeTokenCount,
-    afterTokenCount: 20_000,
-  });
-  const feed = buildThreadFeed([
-    projected(userMessage(), 0),
-    projected(compaction("first-compaction", 1, 100_000), 1),
-    projected(command(), 2),
-    projected(compaction("second-compaction", 3, 90_000), 3),
-  ]);
-  const latestRun = {
-    runId,
-    status: "completed" as const,
-    startedAt: "2026-06-20T00:00:01.000Z",
-    completedAt: "2026-06-20T00:00:03.000Z",
-  };
-  const compactionsIn = (rows: ReadonlyArray<ThreadFeedEntry>) =>
-    rows.flatMap((entry) =>
-      entry.type === "activity-group"
-        ? entry.activities.flatMap(({ projectedItem: { item } }) =>
-            item.type === "compaction" ? [item.beforeTokenCount] : [],
-          )
-        : [],
-    );
-  const collapsed = deriveThreadFeedPresentation(feed, latestRun, new Set());
-  expect(collapsed.filter((entry) => entry.type === "run-fold")).toHaveLength(1);
-  expect(compactionsIn(collapsed)).toEqual([90_000]);
-  expect(compactionsIn(deriveThreadFeedPresentation(feed, latestRun, new Set([runId])))).toEqual([
-    100_000, 90_000,
-  ]);
-});
+it.each([false, true])(
+  "keeps only the latest compaction divider visible (steer: %s)",
+  (steered) => {
+    const compaction = (id: string, ordinal: number, beforeTokenCount: number) => ({
+      ...base(id, `2026-06-20T00:00:0${ordinal + 1}.000Z`, ordinal),
+      type: "compaction" as const,
+      driver: ProviderDriverKind.make("claude"),
+      status: "completed" as const,
+      beforeTokenCount,
+      afterTokenCount: 20_000,
+    });
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(compaction("first-compaction", 1, 100_000), 1),
+      ...(steered
+        ? [
+            projected(
+              {
+                ...assistantMessage("2026-06-20T00:00:03.000Z"),
+                phase: "final_answer",
+              },
+              2,
+            ),
+            projected(
+              {
+                ...userMessage("2026-06-20T00:00:04.000Z"),
+                id: TurnItemId.make("item-steer"),
+                messageId: MessageId.make("message-steer"),
+                inputIntent: "steer",
+              },
+              3,
+            ),
+          ]
+        : []),
+      projected(command(steered ? "2026-06-20T00:00:05.000Z" : undefined), steered ? 4 : 2),
+      projected(compaction("second-compaction", steered ? 5 : 3, 90_000), steered ? 5 : 3),
+    ]);
+    const latestRun = {
+      runId,
+      status: "completed" as const,
+      startedAt: "2026-06-20T00:00:01.000Z",
+      completedAt: "2026-06-20T00:00:03.000Z",
+    };
+    const compactionsIn = (rows: ReadonlyArray<ThreadFeedEntry>) =>
+      rows.flatMap((entry) =>
+        entry.type === "activity-group"
+          ? entry.activities.flatMap(({ projectedItem: { item } }) =>
+              item.type === "compaction" ? [item.beforeTokenCount] : [],
+            )
+          : [],
+      );
+    const collapsed = deriveThreadFeedPresentation(feed, latestRun, new Set());
+    const folds = collapsed.filter((entry) => entry.type === "run-fold");
+    expect(folds).toHaveLength(1);
+    if (steered) expect(folds[0]?.label).toMatch(/^Continued/);
+    expect(compactionsIn(collapsed)).toEqual([90_000]);
+    expect(
+      compactionsIn(deriveThreadFeedPresentation(feed, latestRun, new Set([folds[0]!.runId]))),
+    ).toEqual([100_000, 90_000]);
+  },
+);
 
 it("binds a persisted resume answer only to the next compaction in its run", () => {
   const requestId = RuntimeRequestId.make("resume-compaction");
@@ -1129,6 +1179,75 @@ describe("buildThreadFeed", () => {
     const hiddenToolsFoldRunId = messageFoldRunId(feed, "message-progress", hideAll(new Set()));
     expect(hideAll(new Set([hiddenToolsFoldRunId!])).map((entry) => entry.id)).toContain(
       "message-progress",
+    );
+  });
+
+  it.each([
+    { firstHasWork: true, secondSteer: false },
+    { firstHasWork: true, secondSteer: true },
+    { firstHasWork: false, secondSteer: false },
+  ])("keeps completed replies visible across steers (%j)", ({ firstHasWork, secondSteer }) => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const reply = (name: string, second: number) => ({
+      ...assistantMessage(at(second)),
+      id: TurnItemId.make(name),
+      messageId: MessageId.make(name),
+      phase: "final_answer" as const,
+    });
+    const steer = (name: string, second: number) => ({
+      ...userMessage(at(second)),
+      id: TurnItemId.make(name),
+      messageId: MessageId.make(name),
+      inputIntent: "steer" as const,
+    });
+    const tool = (name: string, second: number) => ({
+      ...command(at(second)),
+      id: TurnItemId.make(name),
+    });
+    const feed = buildThreadFeed(
+      [
+        userMessage(at(1)),
+        ...(firstHasWork ? [tool("before-steer", 2)] : []),
+        reply("first-reply", 3),
+        steer("first-steer", 4),
+        tool("after-first-steer", 5),
+        ...(secondSteer
+          ? [reply("second-reply", 6), steer("second-steer", 7), tool("after-second-steer", 8)]
+          : []),
+        assistantMessage(at(9)),
+      ].map((item, position) => projected(item, position)),
+    );
+    const run = { runId, status: "completed" as const, startedAt: at(1), completedAt: at(9) };
+    const collapsed = deriveThreadFeedPresentation(feed, run, new Set());
+    const summarize = (rows: ReadonlyArray<ThreadFeedEntry>) =>
+      rows.map((row) =>
+        row.type === "run-fold"
+          ? row.label
+          : row.type === "activity-group"
+            ? row.activities[0]?.projectedItem.item.id
+            : row.id,
+      );
+    const expected = (expanded: boolean) => [
+      "message-user",
+      ...(firstHasWork ? ["Worked for 8s", ...(expanded ? ["before-steer"] : [])] : []),
+      "first-reply",
+      "first-steer",
+      secondSteer ? "Continued for 2s" : "Continued for 5s",
+      ...(expanded ? ["after-first-steer"] : []),
+      ...(secondSteer
+        ? [
+            "second-reply",
+            "second-steer",
+            "Continued for 2s",
+            ...(expanded ? ["after-second-steer"] : []),
+          ]
+        : []),
+      "message-assistant",
+    ];
+    expect(summarize(collapsed)).toEqual(expected(false));
+    const foldIds = collapsed.flatMap((row) => (row.type === "run-fold" ? [row.runId] : []));
+    expect(summarize(deriveThreadFeedPresentation(feed, run, new Set(foldIds)))).toEqual(
+      expected(true),
     );
   });
 

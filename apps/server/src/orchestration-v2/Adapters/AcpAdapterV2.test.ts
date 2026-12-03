@@ -8,6 +8,7 @@ import {
 } from "@t3tools/provider-acp-registry/testing";
 import { AcpRegistrySettings } from "@t3tools/provider-acp-registry/settings";
 import { AcpRegistryCatalog } from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 import {
   decodeAcpReplayTranscript,
   makeAcpReplayCompletenessAssertion,
@@ -1659,191 +1660,284 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.live("pairs responses to concurrent same-method requests in request order", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-acp-fifo-" });
-      const statusPath = path.join(directory, "status.json");
-      const instanceId = ProviderInstanceId.make("acp-test-concurrent-prompts");
-      const threadId = ThreadId.make("thread-acp-concurrent-prompts");
-      const sessionId = "concurrent-session";
-      const update = (sessionUpdate: Record<string, unknown>) => ({
-        type: "emit_inbound",
-        frame: {
-          kind: "notification",
-          method: "session/update",
-          params: { sessionId, update: sessionUpdate },
-        },
-      });
-      // A prompt steer is a second session/prompt while the first still runs, so two
-      // same-method client requests are open at once when the first response arrives.
-      const transcript = yield* decodeAcpReplayTranscript(
-        {
-          provider: ACP_TEST_DRIVER,
-          protocol: "acp.ndjson-jsonrpc",
-          version: "1",
-          scenario: "concurrent-prompts",
-          entries: [
-            {
-              type: "expect_outbound",
-              frame: { kind: "request", method: "initialize", params: "<any>" },
-            },
-            {
-              type: "emit_inbound",
-              frame: {
-                kind: "response",
-                method: "initialize",
-                result: {
-                  protocolVersion: 1,
-                  agentCapabilities: { sessionCapabilities: { close: {} } },
-                  authMethods: [],
+  it.live.each(["cancelled", "rejected", "tool", "direct", "busy"] as const)(
+    "pairs concurrent prompt responses in wire order before %s continuation output",
+    (continuation) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-acp-fifo-" });
+        const statusPath = path.join(directory, "status.json");
+        const instanceId = ProviderInstanceId.make("acp-test-concurrent-prompts");
+        const threadId = ThreadId.make("thread-acp-concurrent-prompts");
+        const sessionId = "concurrent-session";
+        const loggingFirstResponse = yield* Deferred.make<void>();
+        const releaseFirstResponseLog = yield* Deferred.make<void>();
+        const firstCallbackFinished = yield* Deferred.make<void>();
+        const gate = makeProviderReplayGate(["steer-response"]);
+        const firstStop = continuation === "cancelled" ? "cancelled" : "end_turn";
+        const promptError = (message: string) => ({ error: { code: -32603, message } });
+        const update = (sessionUpdate: Record<string, unknown>) => ({
+          type: "emit_inbound",
+          frame: {
+            kind: "notification",
+            method: "session/update",
+            params: { sessionId, update: sessionUpdate },
+          },
+        });
+        // A prompt steer is a second session/prompt while the first still runs, so two
+        // same-method client requests are open at once when the first response arrives.
+        const transcript = yield* decodeAcpReplayTranscript(
+          {
+            provider: ACP_TEST_DRIVER,
+            protocol: "acp.ndjson-jsonrpc",
+            version: "1",
+            scenario: "concurrent-prompts",
+            entries: [
+              {
+                type: "expect_outbound",
+                frame: { kind: "request", method: "initialize", params: "<any>" },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  kind: "response",
+                  method: "initialize",
+                  result: {
+                    protocolVersion: 1,
+                    agentCapabilities: { sessionCapabilities: { close: {} } },
+                    authMethods: [],
+                  },
                 },
               },
-            },
-            {
-              type: "expect_outbound",
-              frame: { kind: "request", method: "session/new", params: "<any>" },
-            },
-            {
-              type: "emit_inbound",
-              frame: { kind: "response", method: "session/new", result: { sessionId } },
-            },
-            {
-              type: "expect_outbound",
-              frame: { kind: "request", method: "session/prompt", params: "<any>" },
-            },
-            update({ sessionUpdate: "session_info_update", title: "before steer" }),
-            {
-              type: "expect_outbound",
-              frame: { kind: "request", method: "session/prompt", params: "<any>" },
-            },
-            // In request order this cancelled response settles the original prompt, which
-            // the steer already superseded. Mis-paired onto the steer, it would end the
-            // turn as cancelled instead.
-            {
-              type: "emit_inbound",
-              frame: {
-                kind: "response",
-                method: "session/prompt",
-                result: { stopReason: "cancelled" },
+              {
+                type: "expect_outbound",
+                frame: { kind: "request", method: "session/new", params: "<any>" },
               },
-            },
-            update({
-              sessionUpdate: "agent_message_chunk",
-              messageId: "reply",
-              content: { type: "text", text: "after the steer" },
-            }),
-            update({ sessionUpdate: "session_info_update", title: "steer output" }),
-            {
-              type: "emit_inbound",
-              frame: {
-                kind: "response",
-                method: "session/prompt",
-                result: { stopReason: "end_turn" },
+              {
+                type: "emit_inbound",
+                frame: { kind: "response", method: "session/new", result: { sessionId } },
               },
-            },
-            {
-              type: "expect_outbound",
-              frame: { kind: "request", method: "session/close", params: "<any>" },
-            },
-            {
-              type: "emit_inbound",
-              frame: { kind: "response", method: "session/close", result: {} },
-            },
-          ],
-        } as never,
-        ACP_TEST_DRIVER,
-      );
-      const adapter = yield* makeAcpAdapterV2({
-        instanceId,
-        selfInvocation: yield* resolveSelfInvocation(),
-        flavor: {
-          driver: ACP_TEST_DRIVER,
-          capabilities: AcpProviderCapabilitiesV2,
-          steersWithPrompt: () => true,
-          makeRuntime: makeAcpReplayRuntime({
-            transcript,
-            statusPath,
-            scriptPath: yield* bundledReplayAgentPath,
-            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
-            fileSystem,
-          }),
-          assertComplete: makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript),
-        },
-      });
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: directory,
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
-        threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-acp-concurrent-prompts"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
-      });
-      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-      yield* runtime.events.pipe(
-        Stream.runForEach((event) => Queue.offer(events, event)),
-        Effect.forkScoped,
-      );
-      const until = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
-        Effect.gen(function* () {
-          const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
-          while (true) {
-            const event = yield* Queue.take(events);
-            seen.push(event);
-            if (predicate(event)) return seen;
-          }
+              {
+                type: "expect_outbound",
+                frame: { kind: "request", method: "session/prompt", params: "<any>" },
+              },
+              ...(continuation === "busy"
+                ? [
+                    {
+                      type: "emit_inbound",
+                      frame: {
+                        kind: "response",
+                        method: "session/prompt",
+                        ...promptError("Agent is already processing"),
+                      },
+                    },
+                    {
+                      type: "expect_outbound",
+                      frame: { kind: "request", method: "session/prompt", params: "<any>" },
+                    },
+                  ]
+                : []),
+              update({ sessionUpdate: "session_info_update", title: "before steer" }),
+              update({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Original answer." },
+              }),
+              {
+                type: "expect_outbound",
+                frame: { kind: "request", method: "session/prompt", params: "<any>" },
+              },
+              // This response belongs to the original prompt, which the steer already superseded.
+              {
+                type: "emit_inbound",
+                frame: {
+                  kind: "response",
+                  method: "session/prompt",
+                  ...(continuation === "rejected"
+                    ? promptError("Prompt rejected")
+                    : { result: { stopReason: firstStop } }),
+                },
+              },
+              ...(continuation === "tool" || continuation === "busy"
+                ? [
+                    update({
+                      sessionUpdate: "tool_call",
+                      toolCallId: "late-tool",
+                      title: "Read",
+                      kind: "read",
+                      status: "completed",
+                    }),
+                  ]
+                : continuation === "rejected" || continuation === "cancelled"
+                  ? [
+                      update({
+                        sessionUpdate: "agent_thought_chunk",
+                        content: { type: "text", text: "Considering the steer." },
+                      }),
+                    ]
+                  : []),
+              update({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "after the steer" },
+              }),
+              update({ sessionUpdate: "session_info_update", title: "steer output" }),
+              {
+                type: "emit_inbound",
+                label: "steer-response",
+                frame: {
+                  kind: "response",
+                  method: "session/prompt",
+                  result: { stopReason: "end_turn" },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { kind: "request", method: "session/close", params: "<any>" },
+              },
+              {
+                type: "emit_inbound",
+                frame: { kind: "response", method: "session/close", result: {} },
+              },
+            ],
+          } as never,
+          ACP_TEST_DRIVER,
+        );
+        const replayRuntime = makeAcpReplayRuntime({
+          transcript,
+          statusPath,
+          scriptPath: yield* bundledReplayAgentPath,
+          childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+          fileSystem,
+          replayGate: gate,
         });
-      yield* runtime.startTurn(
-        makeTurnInput({
-          threadId,
-          providerThread,
+        let firstResponse = true;
+        const adapter = yield* makeAcpAdapterV2({
           instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            steersWithPrompt: () => true,
+            makeRuntime: (input) =>
+              replayRuntime({
+                ...input,
+                requestLogger: (event) =>
+                  Effect.suspend(() => {
+                    if (
+                      !firstResponse ||
+                      event.method !== "session/prompt" ||
+                      event.status !== (continuation === "rejected" ? "failed" : "succeeded")
+                    ) {
+                      return Effect.void;
+                    }
+                    firstResponse = false;
+                    return Deferred.succeed(loggingFirstResponse, undefined).pipe(
+                      Effect.andThen(Deferred.await(releaseFirstResponseLog)),
+                    );
+                  }),
+              }),
+            assertComplete: makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript),
+          },
+          testHooks: {
+            afterPromptCallback: () => Deferred.succeed(firstCallbackFinished, undefined),
+          },
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: directory,
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-concurrent-prompts"),
+          modelSelection,
           runtimePolicy,
-          now: yield* DateTime.now,
-          ordinal: 1,
-        }),
-      );
-      const started = yield* until(
-        (event) =>
-          event.type === "provider_thread.updated" &&
-          event.providerThread.nativeMetadata?.title === "before steer",
-      );
-      const running = started.findLast((event) => event.type === "provider_turn.updated");
-      if (running?.type !== "provider_turn.updated") throw new Error("Missing active turn");
-      yield* runtime.steerTurn({
-        threadId,
-        runId: RunId.make(`run:${threadId}:1`),
-        providerThread,
-        providerTurnId: running.providerTurn.id,
-        message: {
-          createdBy: "user",
-          creationSource: "web",
-          messageId: MessageId.make("steer-concurrent-prompts"),
-          text: "steer message",
-          attachments: [],
-        },
-      });
-      const terminalEvents = yield* until((event) => event.type === "turn.terminal");
-      const terminal = terminalEvents.at(-1);
-      assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
-      assert.isTrue(
-        terminalEvents.some(
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) => Queue.offer(events, event)),
+          Effect.forkScoped,
+        );
+        const until = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+          Effect.gen(function* () {
+            const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+            while (true) {
+              const event = yield* Queue.take(events);
+              seen.push(event);
+              if (predicate(event)) return seen;
+            }
+          });
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+            ordinal: 1,
+          }),
+        );
+        const started = yield* until(
           (event) =>
-            event.type === "message.updated" && event.message.text.includes("after the steer"),
-        ),
-        "the continued turn's output lands before the steer response settles it",
-      );
-    }).pipe(Effect.provide(layerTest), Effect.scoped),
+            event.type === "provider_thread.updated" &&
+            event.providerThread.nativeMetadata?.title === "before steer",
+        );
+        const running = started.findLast((event) => event.type === "provider_turn.updated");
+        if (running?.type !== "provider_turn.updated") throw new Error("Missing active turn");
+        yield* runtime.steerTurn({
+          threadId,
+          runId: RunId.make(`run:${threadId}:1`),
+          providerThread,
+          providerTurnId: running.providerTurn.id,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("steer-concurrent-prompts"),
+            text: "steer message",
+            attachments: [],
+          },
+        });
+        yield* Deferred.await(loggingFirstResponse);
+        const continuedEvents = yield* until(
+          (event) =>
+            event.type === "provider_thread.updated" &&
+            event.providerThread.nativeMetadata?.title === "steer output",
+        );
+        if (continuation === "direct") {
+          yield* Deferred.succeed(releaseFirstResponseLog, undefined);
+          yield* Deferred.await(firstCallbackFinished);
+        }
+        gate.release("steer-response");
+        const terminalEvents = yield* until((event) => event.type === "turn.terminal");
+        yield* Deferred.succeed(releaseFirstResponseLog, undefined);
+        const terminal = terminalEvents.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
+        assert.isTrue(
+          terminalEvents.some(
+            (event) =>
+              event.type === "message.updated" && event.message.text.includes("after the steer"),
+          ),
+          "the continued turn's output lands before the steer response settles it",
+        );
+        const replies = [...started, ...continuedEvents, ...terminalEvents].flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "assistant_message" &&
+          event.turnItem.status === "completed"
+            ? [event.turnItem]
+            : [],
+        );
+        assert.equal(
+          replies.findLast((reply) => reply.text === "Original answer.")!.phase,
+          firstStop === "end_turn" && continuation !== "rejected" ? "final_answer" : undefined,
+        );
+        assert.equal(replies.at(-1)?.text, "after the steer");
+      }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
   it.live("retains returned usage when Stop finalizes before the prompt callback", () =>

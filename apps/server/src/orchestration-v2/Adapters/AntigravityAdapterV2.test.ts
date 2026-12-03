@@ -52,6 +52,7 @@ import { normalizeAntigravitySessionUpdate } from "../../provider/acp/Antigravit
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { makeTurnInput } from "./AcpAdapterV2.testkit.ts";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -1649,6 +1650,11 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   options?: {
     readonly profileDirectory?: string;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
+    readonly runPrompt?: (
+      ordinal: number,
+    ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
+    readonly afterPromptWireSettled?: () => Effect.Effect<void>;
+    readonly failFirstPromptOutcome?: boolean;
     readonly steerDispatchGate?: {
       readonly reached: Deferred.Deferred<void>;
       readonly release: Deferred.Deferred<void>;
@@ -1698,6 +1704,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
   const scheduledFinalizes = yield* Queue.unbounded<Duration.Input>();
   const promptSettledWithBackgroundWork = yield* Queue.unbounded<void>();
+  const promptCallbacks = yield* Queue.unbounded<void>();
   const instanceId = ProviderInstanceId.make("antigravity-wake-test");
   const threadId = ThreadId.make("thread-antigravity-wake");
   const selfInvocation = yield* resolveSelfInvocation();
@@ -1745,6 +1752,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
               if (promptOptions?.dispatched !== undefined) {
                 yield* Deferred.succeed(promptOptions.dispatched, undefined);
               }
+              if (options?.runPrompt !== undefined) return yield* options.runPrompt(prompts.length);
               if (prompts.length > 1) {
                 yield* Deferred.succeed(steered, undefined);
                 yield* Deferred.await(releaseSteer);
@@ -1802,6 +1810,24 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           instanceId,
           flavor: {
             ...baseFlavor,
+            ...(options?.failFirstPromptOutcome
+              ? {
+                  watchPromptOutcome: (_sessionId, turnStart) =>
+                    Effect.succeed(() =>
+                      Effect.succeed(
+                        turnStart === undefined
+                          ? {
+                              failure: makeProviderFailure({
+                                class: "provider_error",
+                                message: "Hidden prompt failure",
+                              }),
+                              threadDisposition: "reusable" as const,
+                            }
+                          : undefined,
+                      ),
+                    ),
+                }
+              : {}),
             ...(finalizeGate === undefined
               ? {}
               : {
@@ -1860,6 +1886,10 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
             onDeferredFinalizeScheduled: (debounce) => Queue.offer(scheduledFinalizes, debounce),
             afterPromptSettledWithBackgroundWork: () =>
               Queue.offer(promptSettledWithBackgroundWork, undefined),
+            afterPromptCallback: () => Queue.offer(promptCallbacks, undefined),
+            ...(options?.afterPromptWireSettled === undefined
+              ? {}
+              : { afterPromptWireSettled: options.afterPromptWireSettled }),
           },
         });
   const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
@@ -1947,6 +1977,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     offers,
     scheduledFinalizes,
     promptSettledWithBackgroundWork,
+    promptCallbacks,
     send,
     events,
     startTurn,
@@ -2193,6 +2224,228 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       yield* TestClock.adjust("3 seconds");
       const run = yield* until((event) => event.type === "turn.terminal");
       assert.include(JSON.stringify(run), "Here is the chart.", "the question kept the run open");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([
+    {
+      name: "a late steer whose tool arrives before settlement",
+      firstStop: "end_turn",
+      count: 2,
+      race: "tool",
+    },
+    {
+      name: "a steer whose answer arrives before settlement",
+      firstStop: "end_turn",
+      count: 2,
+      race: "reply",
+    },
+    { name: "two successive steers", firstStop: "end_turn", count: 3 },
+    { name: "a steer after a background hold", firstStop: "end_turn", count: 2, background: true },
+    {
+      name: "a background wake whose tool and reply arrive before settlement",
+      firstStop: "end_turn",
+      count: 2,
+      background: true,
+      race: "wake",
+    },
+    { name: "an RPC rejection", firstStop: "rpc_error", count: 2 },
+    { name: "named pre-tool commentary", firstStop: "end_turn", count: 2, namedCommentary: true },
+    { name: "a cancelled superseded prompt", firstStop: "cancelled", count: 2 },
+    { name: "a failed superseded prompt", firstStop: "error", count: 2 },
+    { name: "a refused superseded prompt", firstStop: "refusal", count: 2 },
+    { name: "a truncated superseded prompt", firstStop: "max_tokens", count: 2 },
+    {
+      name: "a superseded prompt with a hidden failure",
+      firstStop: "end_turn",
+      count: 2,
+      hiddenFailure: true,
+    },
+  ] as const)("only promotes clean prompt replies across $name", (scenario) =>
+    Effect.gen(function* () {
+      const { firstStop, count } = scenario;
+      const background = "background" in scenario;
+      const race = "race" in scenario ? scenario.race : undefined;
+      const hiddenFailure = "hiddenFailure" in scenario;
+      const namedCommentary = "namedCommentary" in scenario;
+      const hasFinalReply = firstStop === "end_turn" && !hiddenFailure && !namedCommentary;
+      const answers = yield* Effect.forEach(Array.from({ length: count }), () =>
+        Deferred.make<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>(),
+      );
+      const wireSettled = yield* Deferred.make<void>();
+      const allowSettlement = yield* Deferred.make<void>();
+      const opened = yield* openSessionWithRunningCommand(
+        {},
+        undefined,
+        { agentVersion: "1.5.11", holdsFirstPrompt: false },
+        {
+          runPrompt: (ordinal) => Deferred.await(answers[ordinal - 1]!),
+          failFirstPromptOutcome: hiddenFailure,
+          ...(race
+            ? {
+                afterPromptWireSettled: () =>
+                  Deferred.succeed(wireSettled, undefined).pipe(
+                    Effect.andThen(Deferred.await(allowSettlement)),
+                  ),
+              }
+            : {}),
+        },
+      );
+      const { session, providerThread, threadId, send, usage } = opened;
+      const text = (value: string, messageId?: string) =>
+        send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: value },
+          ...(messageId === undefined ? {} : { messageId }),
+        });
+      const tool = (toolCallId: string) =>
+        send({
+          sessionUpdate: "tool_call",
+          toolCallId,
+          kind: "read",
+          title: "Read",
+          status: "completed",
+        });
+      yield* opened.startTurn(1, false);
+      const started = yield* opened.until((event) => event.type === "provider_turn.updated");
+      const turn = started.find((event) => event.type === "provider_turn.updated")!.providerTurn;
+      const steer = (ordinal: number) =>
+        session.steerTurn({
+          threadId,
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId: turn.id,
+          message: {
+            messageId: MessageId.make(`message-steer-${ordinal}`),
+            text: `Steer ${ordinal}`,
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+
+      yield* text("Checking first.", namedCommentary ? "checking" : undefined);
+      if (background) {
+        yield* send({ sessionUpdate: "tool_call", ...opened.command, status: "in_progress" });
+      } else {
+        yield* tool("call_initial");
+      }
+      if (!namedCommentary) yield* text("Reply 1");
+      if (!background) yield* steer(2);
+      if (!namedCommentary) yield* text(" finished.");
+      yield* send(usage);
+      if (firstStop === "rpc_error") {
+        yield* Deferred.fail(answers[0]!, EffectAcpErrors.AcpRequestError.internalError());
+      } else {
+        yield* Deferred.succeed(answers[0]!, { stopReason: firstStop });
+      }
+      if (race === "wake") {
+        yield* Deferred.await(wireSettled);
+        yield* tool("call_wake");
+        yield* text("Wake");
+        yield* Deferred.succeed(allowSettlement, undefined);
+      }
+      if (background) {
+        yield* Queue.take(opened.promptSettledWithBackgroundWork);
+        if (race === "wake") {
+          yield* text(" reply.");
+          yield* send(usage);
+        }
+        yield* steer(2);
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...opened.command,
+          status: "completed",
+          rawOutput: { output: "Command exited with code 0.", exit_code: 0 },
+        });
+      }
+      if (race) yield* Deferred.await(wireSettled);
+      else yield* Queue.take(opened.promptCallbacks);
+      if (race === "reply") {
+        yield* text("Reply");
+      } else {
+        if (hasFinalReply) yield* tool("call_steer_2");
+        yield* send({
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Considering the steer." },
+        });
+      }
+      if (race) {
+        yield* Deferred.succeed(allowSettlement, undefined);
+        yield* Queue.take(opened.promptCallbacks);
+      }
+      if (race === "tool") {
+        yield* send({
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: " Still thinking." },
+        });
+      }
+      yield* text(race === "reply" ? " 2" : "Reply 2");
+      yield* send(usage);
+      if (count === 3) {
+        yield* steer(3);
+        yield* Deferred.succeed(answers[1]!, { stopReason: "end_turn" });
+        yield* Queue.take(opened.promptCallbacks);
+        yield* tool("call_steer_3");
+        yield* text("Reply 3");
+        yield* send(usage);
+      }
+      yield* Deferred.succeed(answers.at(-1)!, { stopReason: "end_turn" });
+
+      const run = yield* opened.throughTerminal;
+      const replies = run.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+          ? [event.turnItem]
+          : [],
+      );
+      assert.notProperty(
+        replies.findLast((reply) => reply.text === "Checking first."),
+        "phase",
+      );
+      const firstText = namedCommentary ? "Checking first." : "Reply 1 finished.";
+      const firstReply = replies.findLast((reply) => reply.text === firstText);
+      assert.deepInclude(firstReply, { status: "completed" });
+      assert.equal(firstReply?.phase, hasFinalReply ? "final_answer" : undefined);
+      if (!race && hasFinalReply) {
+        assert.lengthOf(
+          replies.filter((reply) => reply.id === firstReply?.id && reply.status === "completed"),
+          1,
+        );
+      }
+      if (race === "wake") {
+        assert.deepInclude(
+          replies.findLast((reply) => reply.text === "Wake reply."),
+          {
+            status: "completed",
+          },
+        );
+        assert.notProperty(
+          replies.findLast((reply) => reply.text === "Wake reply."),
+          "phase",
+        );
+      }
+      if (race === "tool") {
+        const completedReasoning = run.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "reasoning" &&
+          event.turnItem.status === "completed"
+            ? [event.turnItem.text]
+            : [],
+        );
+        assert.deepEqual(completedReasoning, ["Considering the steer. Still thinking."]);
+      }
+      if (count === 3) {
+        assert.deepInclude(
+          replies.findLast((reply) => reply.text === "Reply 2"),
+          {
+            status: "completed",
+            phase: "final_answer",
+          },
+        );
+      }
+      assert.deepInclude(replies.at(-1), { text: `Reply ${count}`, status: "completed" });
+      assert.notProperty(replies.at(-1), "phase");
+      assert.deepInclude(run.at(-1), { type: "turn.terminal", status: "completed" });
     }).pipe(Effect.provide(layerSession)),
   );
 

@@ -79,6 +79,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpProtocol from "effect-acp/protocol";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import { PromptResponse as WirePromptResponse } from "effect-acp/schema-v1";
 
 import {
   formatReadToolLabel,
@@ -179,14 +180,12 @@ const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
 const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
 const ACP_PROMPT_INACTIVITY_SLICE_MILLIS = 60_000;
 const ACP_HOST_SLEEP_TOLERANCE_MILLIS = 10_000;
+const decodeWirePromptResult = Schema.decodeUnknownOption(WirePromptResponse);
 
 // pi-agent-core agents (oh-my-pi) end a turn while background work runs and reject
 // prompts until it finishes; the prompt is resent rather than failing the turn.
-function isAgentBusyPromptError(error: EffectAcpErrors.AcpError): boolean {
-  return (
-    error._tag === "AcpRequestError" && error.errorMessage.startsWith("Agent is already processing")
-  );
-}
+const isAgentBusyMessage = (message: string | undefined) =>
+  message?.startsWith("Agent is already processing") === true;
 
 type AcpAppContextEntry = NonNullable<
   ProviderAdapter.ProviderAdapterV2TurnInput["appContext"]
@@ -226,7 +225,8 @@ function sendPromptWhenIdle<A>(
   const stopped = () => turn.interrupted || turn.finalized || superseded();
   return prompt().pipe(
     Effect.catchIf(
-      (error) => isAgentBusyPromptError(error) && !stopped(),
+      (error) =>
+        error._tag === "AcpRequestError" && isAgentBusyMessage(error.errorMessage) && !stopped(),
       (error) =>
         Effect.sleep(ACP_BUSY_PROMPT_RETRY_INTERVAL).pipe(
           Effect.andThen(
@@ -448,7 +448,7 @@ interface AcpPromptOutcomeFailure {
 
 type AcpPromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: { readonly retired?: boolean; readonly superseded?: boolean },
 ) => Effect.Effect<AcpPromptOutcomeFailure | "completed" | undefined>;
 
 export interface AcpAdapterV2Flavor {
@@ -1931,7 +1931,23 @@ interface ActiveTextSegment {
   emitted: boolean;
   // Text changed since the last emission; a delayed flush is scheduled.
   dirty: boolean;
+  eligibleForFinalAnswer: boolean;
   finalAnswer?: boolean;
+}
+
+interface PromptEndText {
+  readonly user: ActiveTextSegment | null;
+  readonly reasoning: ActiveTextSegment | null;
+  readonly assistant: ActiveTextSegment | null;
+  readonly closingAssistantSegments: ReadonlyArray<ActiveTextSegment>;
+}
+
+interface PendingPromptSettlement {
+  readonly text: PromptEndText;
+  readonly result: EffectAcpSchema.PromptResponse | undefined;
+  readonly cleanStop: boolean;
+  readonly checkOutcome: AcpPromptOutcomeCheck | undefined;
+  settled: boolean;
 }
 
 interface ActiveTextStream {
@@ -2035,6 +2051,7 @@ interface ActiveAcpTurn {
   foregroundIdle: Deferred.Deferred<void>;
   /** Counts the turn's prompts; only the latest one settles the turn. */
   promptSequence: number;
+  readonly pendingPromptSettlements: Map<number, PendingPromptSettlement>;
   /** The turn already resent a prompt after a resumable outcome failure. */
   outcomeResumed: boolean;
   /** Clock millis just before `session/prompt` was handed to the runtime. */
@@ -3933,6 +3950,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               : context.reasoning;
 
         const textEmissionPermit = yield* Semaphore.make(1);
+        const textSegmentsAtPromptEnd = new WeakSet<ActiveTextSegment>();
         /**
          * Emits the stream's current segment. A `flushOf` call is a delayed
          * flush: it emits only while that segment is still current and has
@@ -4137,20 +4155,55 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               (closed) => closed.nativeItemId === segment.nativeItemId,
             );
             if (reopened !== -1) closing.splice(reopened, 1);
-            closing.push(segment);
+            if (segment.eligibleForFinalAnswer) closing.push(segment);
           }
           stream.current = null;
         });
 
-        // A reply the agent continues past without a tool call (e.g. after a Stop hook) is
-        // still an answer; only the run's last reply would survive the fold otherwise.
-        const markClosingAssistantSegments = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
-          for (const segment of context.closingAssistantSegments.slice(0, -1)) {
-            if (segment.finalAnswer === true) continue;
+        const snapshotClosingAssistantSegments = (context: ActiveAcpTurn) => {
+          const current = context.assistant.current;
+          const closed = context.closingAssistantSegments.filter(
+            (segment) => segment.nativeItemId !== current?.nativeItemId,
+          );
+          return current?.eligibleForFinalAnswer ? [...closed, current] : closed;
+        };
+
+        const canMarkFinalAnswer = (segment: ActiveTextSegment) =>
+          segment.finalAnswer !== true && (segment.emitted || segment.text.length > 0);
+
+        const markClosingAssistantSegments = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          segments: ReadonlyArray<ActiveTextSegment>,
+        ) {
+          for (const segment of segments) {
+            if (!canMarkFinalAnswer(segment)) continue;
             segment.finalAnswer = true;
             yield* textEmissionPermit.withPermit(
               writeTextSegment(context, "assistant", segment, true),
             );
+          }
+        });
+
+        const settlePromptAssistantSegments = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          snapshot: PromptEndText | undefined,
+          completed: boolean,
+        ) {
+          if (snapshot === undefined) return;
+          const segments = snapshot.closingAssistantSegments;
+          const current = context.assistant.current;
+          if (current !== null && current === snapshot.assistant) {
+            if (completed && segments.includes(current) && canMarkFinalAnswer(current)) {
+              current.finalAnswer = true;
+            }
+            yield* closeTextStream(context, "assistant");
+          }
+          if (completed) yield* markClosingAssistantSegments(context, segments);
+          // An unsuccessful prompt's text must not be promoted when a later prompt settles.
+          const closing = context.closingAssistantSegments;
+          for (const segment of segments) {
+            const index = closing.indexOf(segment);
+            if (index !== -1) closing.splice(index, 1);
           }
         });
 
@@ -4164,13 +4217,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           for (const kind of ["assistant", "reasoning"] as const) {
             const segment = textStreamFor(context, kind).current;
             if (
-              segment?.sourceMessageId == null &&
-              !acpUnnamedTextEndsInsideCode(segment?.text ?? "")
+              segment !== null &&
+              (textSegmentsAtPromptEnd.has(segment) ||
+                (segment.sourceMessageId === null && !acpUnnamedTextEndsInsideCode(segment.text)))
             ) {
               yield* closeTextStream(context, kind);
             }
           }
           yield* closeTextStream(context, "user");
+          if (context.assistant.current !== null) {
+            context.assistant.current.eligibleForFinalAnswer = false;
+          }
           context.closingAssistantSegments.length = 0;
         });
 
@@ -4195,8 +4252,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   text: "",
                   emitted: false,
                   dirty: false,
+                  eligibleForFinalAnswer: false,
                 }
-              : { ...closed, emitted: false, dirty: false };
+              : {
+                  ...closed,
+                  emitted: false,
+                  dirty: false,
+                  eligibleForFinalAnswer: context.closingAssistantSegments.includes(closed),
+                };
           if (closed === undefined) stream.nextSegment += 1;
           stream.current = segment;
           return segment;
@@ -4214,11 +4277,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           const stream = textStreamFor(context, kind);
           const sourceMessageId = messageId || null;
+          // The next prompt can start streaming before the previous prompt's settle callback.
           if (
             stream.current !== null &&
-            sourceMessageId !== null &&
-            stream.current.sourceMessageId !== null &&
-            stream.current.sourceMessageId !== sourceMessageId
+            (textSegmentsAtPromptEnd.has(stream.current) ||
+              (sourceMessageId !== null &&
+                stream.current.sourceMessageId !== null &&
+                stream.current.sourceMessageId !== sourceMessageId))
           ) {
             yield* closeTextStream(context, kind);
           }
@@ -4230,6 +4295,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             segment.sourceMessageId = sourceMessageId;
           }
           segment.text += text;
+          segment.eligibleForFinalAnswer = true;
           yield* publishTextSegment(context, kind);
         });
 
@@ -4243,10 +4309,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             if (other !== kind) yield* closeTextStream(context, other);
           }
           let segment = textStreamFor(context, kind).current;
-          if (segment?.sourceMessageId !== messageId) {
+          if (segment?.sourceMessageId !== messageId || textSegmentsAtPromptEnd.has(segment)) {
             yield* closeTextStream(context, kind);
             segment = yield* openTextSegment(context, kind, messageId);
           }
+          if (segment.text !== text) segment.eligibleForFinalAnswer = true;
           segment.text = text;
           yield* publishTextSegment(context, kind);
         });
@@ -10214,8 +10281,28 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             });
           }
           yield* mcpSessions.clearToolResults(context.input.threadId);
+          for (const entry of context.pendingPromptSettlements.values()) {
+            if (entry.settled) continue;
+            entry.settled = true;
+            let promote = settledStatus === "completed" && !context.interrupted && entry.cleanStop;
+            if (promote && entry.result !== undefined && entry.checkOutcome !== undefined) {
+              promote = yield* entry.checkOutcome(entry.result, { superseded: true }).pipe(
+                Effect.map((outcome) => outcome === undefined || outcome === "completed"),
+                Effect.catchCause(() => Effect.succeed(false)),
+              );
+            }
+            yield* settlePromptAssistantSegments(context, entry.text, promote);
+          }
+          context.pendingPromptSettlements.clear();
           yield* closeTextStreams(context);
-          if (settledStatus === "completed") yield* markClosingAssistantSegments(context);
+          // A reply the agent continues past without a tool call (e.g. after a Stop hook) is
+          // still an answer; only the run's last reply would survive the fold otherwise.
+          if (settledStatus === "completed") {
+            yield* markClosingAssistantSegments(
+              context,
+              context.closingAssistantSegments.slice(0, -1),
+            );
+          }
           // Ingestion may stop at turn.terminal, before a delayed flush would run.
           yield* textEmissionPermit.withPermit(
             Effect.forEach(context.subagents.values(), flushPendingSubagentAssistant, {
@@ -10821,6 +10908,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context: ActiveAcpTurn,
           prompt: (
             superseded: () => boolean,
+            onWireSettled: (exit: EffectAcpProtocol.AcpWireExit) => Effect.Effect<void>,
           ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>,
           settle: {
             readonly generation: number;
@@ -10840,6 +10928,53 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ): Effect.Effect<void> => {
           const sequence = ++context.promptSequence;
           const superseded = () => context.promptSequence !== sequence;
+          let promptEndText: PromptEndText | undefined;
+          const captureAtPromptEnd = (result?: EffectAcpSchema.PromptResponse) =>
+            Effect.sync(() => {
+              if (
+                promptEndText !== undefined ||
+                context.finalized ||
+                followsAgentWorkState ||
+                !(steersWithPrompt || defersFinalizeForBackgroundWork)
+              ) {
+                return;
+              }
+              const user = context.user.current;
+              const reasoning = context.reasoning.current;
+              const assistant = context.assistant.current;
+              const closingAssistantSegments = snapshotClosingAssistantSegments(context).filter(
+                (segment) => !textSegmentsAtPromptEnd.has(segment),
+              );
+              promptEndText = { user, reasoning, assistant, closingAssistantSegments };
+              for (const segment of [user, reasoning, assistant, ...closingAssistantSegments]) {
+                if (segment !== null) textSegmentsAtPromptEnd.add(segment);
+              }
+              context.pendingPromptSettlements.set(sequence, {
+                text: promptEndText,
+                result,
+                cleanStop:
+                  result !== undefined &&
+                  result.stopReason !== "cancelled" &&
+                  stopReasonFailure(result.stopReason, result.error) === undefined,
+                checkOutcome: settle.checkPromptOutcome,
+                settled: false,
+              });
+            });
+          const onWireSettled = (exit: EffectAcpProtocol.AcpWireExit) => {
+            if (exit._tag === "Success") {
+              const result = decodeWirePromptResult(exit.value);
+              return Option.isSome(result) ? captureAtPromptEnd(result.value) : Effect.void;
+            }
+            const stopped = context.interrupted || context.finalized || superseded();
+            return !stopped && isAgentBusyMessage(exit.message)
+              ? Effect.void
+              : captureAtPromptEnd();
+          };
+          const clearPendingSettlement = () => {
+            const entry = context.pendingPromptSettlements.get(sequence);
+            if (entry !== undefined) entry.settled = true;
+            context.pendingPromptSettlements.delete(sequence);
+          };
           const rollbackOfferedAppContext = () => {
             if (
               settle.appContext?.offered !== undefined &&
@@ -10848,7 +10983,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               context.appContextOffered = settle.appContext.before;
             }
           };
-          return prompt(superseded).pipe(
+          return prompt(superseded, onWireSettled).pipe(
+            // Runtimes supplied by tests or flavors can bypass the reader's callback.
+            Effect.tap(captureAtPromptEnd),
+            Effect.tapCause(() => captureAtPromptEnd()),
             // Settle the wire before the completion callback's permit so a settled-soft
             // Stop sees the native return. Capture usage only before finalize: a late
             // response must not flip a settled turn.
@@ -10920,16 +11058,33 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   } else {
                     rollbackOfferedAppContext();
                   }
-                  if (context.finalized || followsAgentWorkState || superseded()) return;
+                  if (context.finalized || followsAgentWorkState) return;
+                  const stopFailure = stopReasonFailure(result.stopReason, result.error);
+                  const cleanStop = result.stopReason !== "cancelled" && stopFailure === undefined;
                   // ACP v2 reports a failed prompt through its idle stop reason, not an RPC error.
                   const outcome =
                     settle.checkPromptOutcome === undefined ||
                     context.interrupted ||
                     result.stopReason === "error" ||
-                    result.stopReason === "cancelled"
+                    result.stopReason === "cancelled" ||
+                    (superseded() && !cleanStop)
                       ? undefined
-                      : yield* settle.checkPromptOutcome(result);
+                      : yield* settle.checkPromptOutcome(
+                          result,
+                          superseded() ? { superseded: true } : undefined,
+                        );
                   const hiddenFailure = outcome === "completed" ? undefined : outcome;
+                  clearPendingSettlement();
+                  if (superseded()) {
+                    if (!context.interrupted) {
+                      yield* settlePromptAssistantSegments(
+                        context,
+                        promptEndText,
+                        cleanStop && hiddenFailure === undefined,
+                      );
+                    }
+                    return;
+                  }
                   const resumeWith = hiddenFailure?.resumeWith;
                   if (
                     hiddenFailure !== undefined &&
@@ -10937,6 +11092,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     steersWithPrompt &&
                     !context.outcomeResumed
                   ) {
+                    yield* settlePromptAssistantSegments(context, promptEndText, false);
                     context.outcomeResumed = true;
                     yield* reportProviderRetry({
                       sessionId: context.nativeThreadId,
@@ -10971,10 +11127,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     yield* requireRuntimeRestart;
                   }
                   const failure =
-                    hiddenFailure?.failure ??
-                    (context.interrupted
-                      ? undefined
-                      : stopReasonFailure(result.stopReason, result.error));
+                    hiddenFailure?.failure ?? (context.interrupted ? undefined : stopFailure);
                   const status =
                     failure !== undefined
                       ? "failed"
@@ -11019,7 +11172,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       : false;
                   if (context.finalized) return;
                   if (deferredBackgroundWork || pendingReply) {
-                    yield* closeTextStreams(context);
+                    for (const kind of ["user", "reasoning"] as const) {
+                      if (textStreamFor(context, kind).current === promptEndText?.[kind]) {
+                        yield* closeTextStream(context, kind);
+                      }
+                    }
+                    yield* settlePromptAssistantSegments(
+                      context,
+                      promptEndText,
+                      status === "completed" && cleanStop && !context.interrupted,
+                    );
                     yield* schedulePostSettleHoldExpiry(context);
                     if (pendingReply) {
                       context.replyOpen = true;
@@ -11032,17 +11194,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                   yield* finalizeTurn(context, status);
                 }),
-              ).pipe(
-                Effect.andThen(() => options.testHooks?.afterPromptCallback?.() ?? Effect.void),
-                Effect.asVoid,
-              ),
+              ).pipe(Effect.asVoid),
             ),
             Effect.catchCause((cause) =>
               runRuntimeCallbackAtGeneration(
                 settle.generation,
                 Effect.gen(function* () {
                   rollbackOfferedAppContext();
-                  if (context.finalized || superseded()) return;
+                  if (context.finalized) return;
+                  clearPendingSettlement();
+                  if (superseded()) {
+                    if (!followsAgentWorkState && !context.interrupted) {
+                      yield* settlePromptAssistantSegments(context, promptEndText, false);
+                    }
+                    return;
+                  }
                   const error = Cause.findError(cause);
                   // Native close rejects prompts cancelled before insertion with -32800.
                   const interrupted =
@@ -11091,6 +11257,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }),
               ).pipe(Effect.asVoid),
             ),
+            Effect.andThen(() => options.testHooks?.afterPromptCallback?.() ?? Effect.void),
           );
         };
 
@@ -11293,6 +11460,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               promptDispatched,
               foregroundIdle: yield* Deferred.make<void>(),
               promptSequence: 0,
+              pendingPromptSettlements: new Map(),
               outcomeResumed: false,
               promptSentAt: null,
               promptStarted,
@@ -11504,11 +11672,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 : undefined;
             yield* followPrompt(
               context,
-              (superseded) =>
+              (superseded, onWireSettled) =>
                 compactSession === undefined
                   ? sendPromptWhenIdle(
                       context,
-                      () => runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
+                      () =>
+                        runtime.prompt(
+                          { prompt: promptParts!.prompt },
+                          { ...promptOptions, onWireSettled },
+                        ),
                       superseded,
                     )
                   : Deferred.succeed(context.promptDispatched, undefined).pipe(
@@ -11662,8 +11834,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const steerMeta = previousPromptSettled ? undefined : flavor.steerPromptMeta;
                   yield* followPrompt(
                     context,
-                    (superseded) =>
-                      sendPromptWhenIdle(
+                    (superseded, onWireSettled) => {
+                      const canRetrySteer = () =>
+                        steerMeta !== undefined &&
+                        !context.interrupted &&
+                        !context.finalized &&
+                        !superseded();
+                      return sendPromptWhenIdle(
                         context,
                         () =>
                           runtime
@@ -11672,28 +11849,33 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                                 prompt: steerPrompt,
                                 ...(steerMeta === undefined ? {} : { _meta: steerMeta }),
                               },
-                              { dispatched, released: releasedForSteer },
+                              {
+                                dispatched,
+                                released: releasedForSteer,
+                                onWireSettled: (exit) =>
+                                  exit._tag === "Failure" && exit.code === -32600 && canRetrySteer()
+                                    ? Effect.void
+                                    : onWireSettled(exit),
+                              },
                             )
                             .pipe(
                               // The turn ended before it took the steer, so it starts the next
                               // prompt, unless Stop or a later steer came first.
                               Effect.catchIf(
                                 (error) =>
-                                  steerMeta !== undefined &&
                                   error._tag === "AcpRequestError" &&
                                   error.code === -32600 &&
-                                  !context.interrupted &&
-                                  !context.finalized &&
-                                  !superseded(),
+                                  canRetrySteer(),
                                 () =>
                                   runtime.prompt(
                                     { prompt: steerPrompt },
-                                    { dispatched, released: releasedForSteer },
+                                    { dispatched, released: releasedForSteer, onWireSettled },
                                   ),
                               ),
                             ),
                         superseded,
-                      ),
+                      );
+                    },
                     {
                       generation,
                       checkPromptOutcome,
