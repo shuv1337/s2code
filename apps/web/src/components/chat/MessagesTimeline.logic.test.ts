@@ -1575,7 +1575,11 @@ describe("deriveMessagesTimelineRows", () => {
     },
   );
 
-  it("splits a settled turn's work at each steer and keeps the total time on top", () => {
+  it.each([
+    { firstHasWork: true, secondSteer: false },
+    { firstHasWork: true, secondSteer: true },
+    { firstHasWork: false, secondSteer: false },
+  ])("keeps completed replies visible across steers (%j)", ({ firstHasWork, secondSteer }) => {
     const runId = RunId.make("steered-run");
     const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
     const message = (
@@ -1583,7 +1587,7 @@ describe("deriveMessagesTimelineRows", () => {
       second: number,
       role: "user" | "assistant",
       inputIntent?: "turn_start" | "steer",
-    ): TimelineEntry => ({
+    ): Extract<TimelineEntry, { kind: "message" }> => ({
       kind: "message",
       id,
       createdAt: time(second),
@@ -1604,13 +1608,32 @@ describe("deriveMessagesTimelineRows", () => {
       createdAt: time(second),
       entry: { id, createdAt: time(second), runId, label: "Ran command", tone: "tool" },
     });
+    const reply = (id: string, second: number): TimelineEntry => ({
+      ...message(id, second, "assistant"),
+      projectedItem: {
+        item: {
+          type: "assistant_message",
+          phase: "final_answer",
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(time(second)),
+        },
+      } as never,
+    });
     const rows = (expandedRunIds: ReadonlySet<RunId>) =>
       deriveMessagesTimelineRows({
         timelineEntries: [
           message("prompt", 0, "user", "turn_start"),
-          work("work-before-steer", 4),
+          ...(firstHasWork ? [work("work-before-steer", 4)] : []),
+          reply("first-reply", 8),
           message("steer", 10, "user", "steer"),
           work("work-after-steer", 15),
+          ...(secondSteer
+            ? [
+                reply("second-reply", 16),
+                message("second-steer", 20, "user", "steer"),
+                work("work-after-second-steer", 25),
+              ]
+            : []),
           message("final", 30, "assistant"),
           {
             kind: "event",
@@ -1632,28 +1655,36 @@ describe("deriveMessagesTimelineRows", () => {
         supportsConversationRollback: false,
       });
 
-    const segmentKey = RunId.make(`${runId}:steer:steer`);
+    const firstSteerKey = RunId.make(`${runId}:steer:steer`);
+    const secondSteerKey = RunId.make(`${runId}:steer:second-steer`);
+    const expectedRows = (expanded: boolean) => [
+      "prompt",
+      ...(firstHasWork ? [`turn-fold:${runId}`, ...(expanded ? ["work-before-steer"] : [])] : []),
+      "first-reply",
+      "steer",
+      `turn-fold:${firstSteerKey}`,
+      ...(expanded ? ["work-after-steer"] : []),
+      ...(secondSteer
+        ? [
+            "second-reply",
+            "second-steer",
+            `turn-fold:${secondSteerKey}`,
+            ...(expanded ? ["work-after-second-steer"] : []),
+          ]
+        : []),
+      "final",
+      "late-subagent",
+    ];
     const collapsed = rows(new Set());
-    expect(collapsed.map((row) => row.id)).toEqual([
-      "prompt",
-      `turn-fold:${runId}`,
-      "steer",
-      `turn-fold:${segmentKey}`,
-      "final",
-      "late-subagent",
+    expect(collapsed.map((row) => row.id)).toEqual(expectedRows(false));
+    expect(collapsed.flatMap((row) => (row.kind === "turn-fold" ? [row.label] : []))).toEqual([
+      ...(firstHasWork ? ["Worked for 30s"] : []),
+      secondSteer ? "Continued for 6s" : "Continued for 20s",
+      ...(secondSteer ? ["Continued for 10s"] : []),
     ]);
-    expect(collapsed[1]).toMatchObject({ label: "Worked for 30s" });
-    expect(collapsed[3]).toMatchObject({ label: "Continued for 20s", createdAt: time(10) });
-
-    expect(rows(new Set([segmentKey])).map((row) => row.id)).toEqual([
-      "prompt",
-      `turn-fold:${runId}`,
-      "steer",
-      `turn-fold:${segmentKey}`,
-      "work-after-steer",
-      "final",
-      "late-subagent",
-    ]);
+    expect(rows(new Set([runId, firstSteerKey, secondSteerKey])).map((row) => row.id)).toEqual(
+      expectedRows(true),
+    );
   });
 
   it("stacks back-to-back steers as one burst with a single steer label", () => {

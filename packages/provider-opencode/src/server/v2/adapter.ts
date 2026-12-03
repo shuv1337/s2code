@@ -1506,6 +1506,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       });
     });
 
+    const promoteClosingText = Effect.fnUntraced(function* (state: ThreadState, turn: ActiveTurn) {
+      const answer = turn.closingText;
+      if (answer === undefined) return;
+      const nativeId = `${answer.block.assistantMessageID}:text:${answer.block.ordinal}`;
+      turn.texts.set(nativeId, answer);
+      yield* emitText(state, turn, answer.block, "text", (text) => text, true, "final_answer");
+      turn.closingText = undefined;
+    });
+
     // Background reports delivered into a running turn never reach a wake, so show them here.
     const emitDeliveredReport = Effect.fnUntraced(function* (
       state: ThreadState,
@@ -1513,14 +1522,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       inboxId: string,
       report: BackgroundWorkReport,
     ) {
-      // A report can land right after the answer; the reply to it must not fold the answer away.
-      const answer = turn.closingText;
-      if (answer !== undefined) {
-        const nativeId = `${answer.block.assistantMessageID}:text:${answer.block.ordinal}`;
-        turn.texts.set(nativeId, answer);
-        yield* emitText(state, turn, answer.block, "text", (text) => text, true, "final_answer");
-        turn.closingText = undefined;
-      }
+      yield* promoteClosingText(state, turn);
       const now = yield* DateTime.now;
       yield* emit({
         type: "turn_item.updated",
@@ -3599,6 +3601,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     ) {
       if (end.status === "completed" && (turn.steers.size > 0 || goalHoldsTurn(state))) {
         turn.heldEnd = end;
+        yield* promoteClosingText(state, turn);
         // OpenCode can pause a goal without telling this server, such as another process's
         // restart sweep, so confirm the goal is still active before waiting on it.
         if (goalHoldsTurn(state) && !state.goalRefreshing) yield* refreshGoal(state);

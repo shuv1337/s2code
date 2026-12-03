@@ -1132,6 +1132,75 @@ describe("buildThreadFeed", () => {
     );
   });
 
+  it.each([
+    { firstHasWork: true, secondSteer: false },
+    { firstHasWork: true, secondSteer: true },
+    { firstHasWork: false, secondSteer: false },
+  ])("keeps completed replies visible across steers (%j)", ({ firstHasWork, secondSteer }) => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const reply = (name: string, second: number) => ({
+      ...assistantMessage(at(second)),
+      id: TurnItemId.make(name),
+      messageId: MessageId.make(name),
+      phase: "final_answer" as const,
+    });
+    const steer = (name: string, second: number) => ({
+      ...userMessage(at(second)),
+      id: TurnItemId.make(name),
+      messageId: MessageId.make(name),
+      inputIntent: "steer" as const,
+    });
+    const tool = (name: string, second: number) => ({
+      ...command(at(second)),
+      id: TurnItemId.make(name),
+    });
+    const feed = buildThreadFeed(
+      [
+        userMessage(at(1)),
+        ...(firstHasWork ? [tool("before-steer", 2)] : []),
+        reply("first-reply", 3),
+        steer("first-steer", 4),
+        tool("after-first-steer", 5),
+        ...(secondSteer
+          ? [reply("second-reply", 6), steer("second-steer", 7), tool("after-second-steer", 8)]
+          : []),
+        assistantMessage(at(9)),
+      ].map((item, position) => projected(item, position)),
+    );
+    const run = { runId, status: "completed" as const, startedAt: at(1), completedAt: at(9) };
+    const collapsed = deriveThreadFeedPresentation(feed, run, new Set());
+    const summarize = (rows: ReadonlyArray<ThreadFeedEntry>) =>
+      rows.map((row) =>
+        row.type === "run-fold"
+          ? row.label
+          : row.type === "activity-group"
+            ? row.activities[0]?.projectedItem.item.id
+            : row.id,
+      );
+    const expected = (expanded: boolean) => [
+      "message-user",
+      ...(firstHasWork ? ["Worked for 8s", ...(expanded ? ["before-steer"] : [])] : []),
+      "first-reply",
+      "first-steer",
+      secondSteer ? "Continued for 2s" : "Continued for 5s",
+      ...(expanded ? ["after-first-steer"] : []),
+      ...(secondSteer
+        ? [
+            "second-reply",
+            "second-steer",
+            "Continued for 2s",
+            ...(expanded ? ["after-second-steer"] : []),
+          ]
+        : []),
+      "message-assistant",
+    ];
+    expect(summarize(collapsed)).toEqual(expected(false));
+    const foldIds = collapsed.flatMap((row) => (row.type === "run-fold" ? [row.runId] : []));
+    expect(summarize(deriveThreadFeedPresentation(feed, run, new Set(foldIds)))).toEqual(
+      expected(true),
+    );
+  });
+
   it("folds subagents while keeping created-thread and fork cards visible", () => {
     const { providerThreadId: _providerThreadId, ...forkBase } = base(
       "item-fork",
