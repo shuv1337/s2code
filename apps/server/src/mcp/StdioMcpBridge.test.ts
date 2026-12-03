@@ -10,6 +10,7 @@ import { McpServerId, type ServerSettings } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
+import { vi } from "vite-plus/test";
 
 import {
   make as makeStdioMcpBridge,
@@ -64,7 +65,7 @@ const harness = (
       },
       signal,
     );
-  const initialize = async (signal?: AbortSignal) => {
+  const initialize = async (signal?: AbortSignal, capabilities: Record<string, unknown> = {}) => {
     const response = await post(
       undefined,
       {
@@ -73,7 +74,7 @@ const harness = (
         method: "initialize",
         params: {
           protocolVersion: "2025-06-18",
-          capabilities: {},
+          capabilities,
           clientInfo: { name: "t", version: "1" },
         },
       },
@@ -132,7 +133,24 @@ describe("StdioMcpBridgeCore", () => {
   it("relays skill responses with only their IDs restored and safely drops catalog notifications", async () => {
     const core = makeCore();
     const { post, initialize } = harness(core, server({ FAKE_MCP_SKILLS: "1" }));
-    const { response, sessionId } = await initialize();
+    const extensions = { "io.modelcontextprotocol/skills": { directoryRead: true } };
+    const { response, sessionId } = await initialize(undefined, {
+      extensions,
+      experimental: { test: {} },
+      elicitation: { form: {} },
+      sampling: {},
+      roots: { listChanged: true },
+    });
+    expect(
+      body(
+        await post(sessionId, {
+          jsonrpc: "2.0",
+          id: "capabilities",
+          method: "tools/call",
+          params: { name: "client-capabilities" },
+        }),
+      ).result,
+    ).toEqual({ extensions, experimental: { test: {} } });
     expect(body(response)).toMatchObject({
       id: 0,
       result: {
@@ -1038,11 +1056,23 @@ describe("StdioMcpBridgeCore", () => {
     expect(body(asked)).toMatchObject({ id: 3, result: { refused: -32601 } });
   });
 
-  it("gives the process only the configured env plus a few basics, not this server's secrets", async () => {
-    process.env.T3_BRIDGE_TEST_SECRET = "do-not-leak";
+  it("inherits XDG directories and CA settings while stripping secrets and honoring explicit overrides", async () => {
+    vi.stubEnv("T3_BRIDGE_TEST_SECRET", "do-not-leak");
+    vi.stubEnv("XDG_CONFIG_HOME", "/test/config");
+    vi.stubEnv("XDG_DATA_HOME", "/test/data");
+    vi.stubEnv("XDG_STATE_HOME", "/test/state");
+    vi.stubEnv("XDG_CACHE_HOME", "/test/cache");
+    vi.stubEnv("NODE_EXTRA_CA_CERTS", "/test/node-ca.pem");
+    vi.stubEnv("SSL_CERT_FILE", "/test/cert.pem");
     try {
       const core = makeCore();
-      const { post, initialize } = harness(core, server({ FAKE_MCP_CONFIGURED: "yes" }));
+      const { post, initialize } = harness(
+        core,
+        server({
+          FAKE_MCP_CONFIGURED: "yes",
+          XDG_CACHE_HOME: "/entry/cache",
+        }),
+      );
       const { sessionId } = await initialize();
       const answered = await post(sessionId, {
         jsonrpc: "2.0",
@@ -1053,9 +1083,15 @@ describe("StdioMcpBridgeCore", () => {
       expect(JSON.parse(body(answered).result.content[0].text)).toEqual({
         secret: null,
         configured: "yes",
+        configHome: "/test/config",
+        dataHome: "/test/data",
+        stateHome: "/test/state",
+        cacheHome: "/entry/cache",
+        nodeCa: "/test/node-ca.pem",
+        sslCert: "/test/cert.pem",
       });
     } finally {
-      delete process.env.T3_BRIDGE_TEST_SECRET;
+      vi.unstubAllEnvs();
     }
   });
 

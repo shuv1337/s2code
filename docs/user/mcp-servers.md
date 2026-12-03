@@ -69,8 +69,13 @@ to manage providers. Full-access agents can also manage shared servers through t
 ## Moving from per-provider setup
 
 If you already added the same server to a provider, for example with
-`claude mcp add` or in `~/.codex/config.toml`, remove that entry. Otherwise
-agents see every tool twice.
+`claude mcp add` or in `~/.codex/config.toml`, remove that entry to avoid
+duplicate tools.
+
+OpenCode 2 and Shuvcode automatically prefer an equivalent, enabled native
+Executor CLI entry when the shared entry also runs Executor over stdio. You can
+keep that native entry for standalone Shuvcode without duplicating Executor's
+tools, skills, or instructions in S2Code.
 
 ## Not supported
 

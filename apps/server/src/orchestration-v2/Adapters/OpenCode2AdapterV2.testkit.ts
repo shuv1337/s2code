@@ -49,6 +49,8 @@ const OpenCode2ReplayTranscript = Schema.Struct({
 type OpenCode2ReplayTranscript = typeof OpenCode2ReplayTranscript.Type;
 const decodeOpenCode2ReplayTranscript = Schema.decodeUnknownEffect(OpenCode2ReplayTranscript);
 
+type NativeMcpReplay = (resource: "config" | "mcp", directory: string | null) => Response;
+
 const operationOf = (
   method: string,
   path: string,
@@ -160,10 +162,16 @@ const replayHttpClient = (
   onPrompt: ((input: unknown) => void) | undefined,
   beforeResponse: ((path: string) => Effect.Effect<void>) | undefined,
   onMcpAdd: ((input: unknown) => void) | undefined,
+  nativeMcp: NativeMcpReplay | undefined,
 ) =>
   HttpClient.make((request, url) =>
     Effect.tryPromise({
       try: async () => {
+        if (nativeMcp !== undefined && request.method === "GET") {
+          const directory = url.searchParams.get("location[directory]");
+          if (url.pathname === "/api/config") return nativeMcp("config", directory);
+          if (url.pathname === "/api/mcp") return nativeMcp("mcp", directory);
+        }
         if (controller.exited && controller.finished) {
           throw new Error("The replayed OpenCode server has exited.");
         }
@@ -234,6 +242,7 @@ export const replayServer = (
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly onPrompt?: (input: unknown) => void;
     readonly onMcpAdd?: (input: unknown) => void;
+    readonly nativeMcp?: NativeMcpReplay;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
   },
@@ -255,6 +264,7 @@ export const replayServer = (
           options?.onPrompt,
           options?.beforeResponse,
           options?.onMcpAdd,
+          options?.nativeMcp,
         ),
       ),
     );
@@ -295,6 +305,7 @@ const makeReplayAdapter = (
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly onPrompt?: (input: unknown) => void;
     readonly onMcpAdd?: (input: unknown) => void;
+    readonly nativeMcp?: NativeMcpReplay;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
   },
@@ -353,6 +364,7 @@ export const openCode2ReplayRuntime = (
     readonly version?: string;
     readonly onPrompt?: (input: unknown) => void;
     readonly onMcpAdd?: (input: unknown) => void;
+    readonly nativeMcp?: NativeMcpReplay;
     readonly borrowers?: { current: number };
     readonly replayGate?: ProviderReplayGate;
     readonly attachmentsDir?: string;

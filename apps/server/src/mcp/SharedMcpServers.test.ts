@@ -29,6 +29,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { McpProtocol, McpServer } from "effect/ai";
@@ -392,7 +393,7 @@ const makeFixture = (
           args: [
             NodeURL.fileURLToPath(new URL("./testdata/fakeStdioMcpServer.mjs", import.meta.url)),
           ],
-          env: { FAKE_MCP_SKILLS: "1", FAKE_MCP_SPAWN_MARKER: spawnMarker },
+          env: { FAKE_MCP_SKILLS: "1", FAKE_MCP_APPROVAL: "1", FAKE_MCP_SPAWN_MARKER: spawnMarker },
           enabled: true,
         },
         // Leaves a file behind if T3 ever starts it.
@@ -1118,25 +1119,48 @@ it.effect("bridges a stdio server on the same route, with the same full-access g
     expect(yield* probe.text).toBe("");
     expect(spawned()).toBe(false);
 
-    const initialize = yield* call("/mcp/servers/local", {
-      body: { jsonrpc: "2.0", id: 0, method: "initialize", params: {} },
-      headers: asAgent,
+    const initialize = Effect.gen(function* () {
+      const result = yield* call("/mcp/servers/local", {
+        body: {
+          jsonrpc: "2.0",
+          id: 0,
+          method: "initialize",
+          params: {
+            capabilities: { elicitation: { form: {} }, extensions: SKILL_CAPABILITIES.extensions },
+          },
+        },
+        headers: asAgent,
+      });
+      expect(result.status).toBe(200);
+      expect(result.headers["cache-control"]).toBe("no-store, no-transform");
+      const sessionId = result.headers["mcp-session-id"];
+      expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(yield* result.json).toMatchObject({
+        result: {
+          capabilities: SKILL_CAPABILITIES,
+          serverInfo: { name: "fake-stdio" },
+          instructions: "Use resume after approval.",
+        },
+      });
+      return { ...asAgent, "mcp-session-id": sessionId! };
     });
-    expect(initialize.status).toBe(200);
-    expect(initialize.headers["cache-control"]).toBe("no-store, no-transform");
-    const sessionId = initialize.headers["mcp-session-id"];
-    expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(yield* initialize.json).toMatchObject({
-      result: { capabilities: SKILL_CAPABILITIES, serverInfo: { name: "fake-stdio" } },
-    });
+    const session = yield* initialize;
     expect(spawned()).toBe(true);
-    const session = { ...asAgent, "mcp-session-id": sessionId! };
-    const send = (body: unknown) =>
-      call("/mcp/servers/local", { body, headers: session }).pipe(
+    const send = (body: unknown, headers = session) =>
+      call("/mcp/servers/local", { body, headers }).pipe(
         Effect.flatMap((response) => response.json),
       );
     expect(yield* send({ jsonrpc: "2.0", id: 1, method: "tools/list" })).toMatchObject({
-      result: { tools: [{ name: "echo" }, { name: "env" }, { name: "crash" }, { name: "ask" }] },
+      result: {
+        tools: [
+          { name: "echo" },
+          { name: "env" },
+          { name: "crash" },
+          { name: "ask" },
+          { name: "execute" },
+          { name: "resume" },
+        ],
+      },
     });
     const echo = {
       jsonrpc: "2.0",
@@ -1145,6 +1169,16 @@ it.effect("bridges a stdio server on the same route, with the same full-access g
       params: { name: "echo", arguments: { text: "hi" } },
     };
     expect(yield* send(echo)).toMatchObject({ id: 2, result: { content: [{ text: "hi" }] } });
+    const upload = Buffer.alloc(2 * 1024 * 1024, 0x41).toString("base64");
+    const echoed = yield* send(rpc("tools/call", { name: "echo", arguments: { text: upload } }));
+    const decodeEcho = Schema.decodeUnknownEffect(
+      Schema.Struct({
+        result: Schema.Struct({
+          content: Schema.NonEmptyArray(Schema.Struct({ text: Schema.String })),
+        }),
+      }),
+    );
+    expect((yield* decodeEcho(echoed)).result.content[0].text === upload).toBe(true);
     for (const [method, params, result] of [
       ["skills/list", undefined, { skills: [SKILL_ENTRY] }],
       ["skills/get", { uri: SKILL_URI }, { skill: SKILL_ENTRY }],
@@ -1153,6 +1187,19 @@ it.effect("bridges a stdio server on the same route, with the same full-access g
     ] as const) {
       expect(yield* send(rpc(method, params))).toMatchObject({ id: 1, result });
     }
+
+    const pending = yield* send(rpc("tools/call", { name: "execute", arguments: {} }));
+    const decodeApproval = Schema.decodeUnknownEffect(
+      Schema.Struct({
+        result: Schema.Struct({
+          structuredContent: Schema.Struct({
+            status: Schema.Literal("approval-required"),
+            requestId: Schema.String,
+          }),
+        }),
+      }),
+    );
+    const { requestId } = (yield* decodeApproval(pending)).result.structuredContent;
 
     yield* Ref.set(runtimeMode, "approval-required");
     expect(yield* send({ jsonrpc: "2.0", id: 1, method: "tools/list" })).toEqual({
@@ -1168,10 +1215,24 @@ it.effect("bridges a stdio server on the same route, with the same full-access g
     expect((yield* call("/mcp/servers/local", { method: "GET", headers: session })).status).toBe(
       405,
     );
-    expect((yield* call("/mcp/servers/local", { method: "DELETE", headers: session })).status).toBe(
-      200,
+    // The seventh idle connection evicts the first from the per-server pool.
+    let newest = session;
+    for (let index = 0; index < 6; index++) newest = yield* initialize;
+    const resume = rpc("tools/call", {
+      name: "resume",
+      arguments: { requestId, response: { action: "accept" } },
+    });
+    expect((yield* call("/mcp/servers/local", { body: resume, headers: session })).status).toBe(
+      404,
     );
-    expect((yield* call("/mcp/servers/local", { body: echo, headers: session })).status).toBe(404);
+    const reconnected = yield* initialize;
+    expect(reconnected["mcp-session-id"]).not.toBe(newest["mcp-session-id"]);
+    expect(yield* send(resume, reconnected)).toMatchObject({
+      result: { structuredContent: { status: "completed", execution: { value: "approved" } } },
+    });
+    expect(
+      (yield* call("/mcp/servers/local", { method: "DELETE", headers: reconnected })).status,
+    ).toBe(200);
     // Nothing went to the HTTP upstream.
     expect(received).toHaveLength(0);
   }),

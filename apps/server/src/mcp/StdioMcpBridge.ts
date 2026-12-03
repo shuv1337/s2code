@@ -1,4 +1,4 @@
-// Relays JSON-RPC verbatim between the shared-server proxy and local processes; schema decoding would reject foreign payloads.
+// Relays JSON-RPC between the shared-server proxy and local processes; schema decoding would reject foreign payloads.
 // A process-lifecycle core in plain Node, wrapped by a small Effect service at the end.
 // @effect-diagnostics globalJsonInEffect:off nodeBuiltinImport:off globalDate:off globalTimers:off effectFnOpportunity:off runEffectInsideEffect:off
 import * as NodeChildProcess from "node:child_process";
@@ -54,6 +54,12 @@ const DEFAULT_INHERITED_ENV = [
   "LC_ALL",
   "TMPDIR",
   "SHELL",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "XDG_CACHE_HOME",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
 ];
 
 type JsonRpcId = string | number;
@@ -73,8 +79,20 @@ interface CloseDetails {
   readonly errorCode?: string;
 }
 
-const isRecord = (value: unknown): value is Envelope =>
+const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+const initializeForStdio = (message: Envelope) => {
+  const { params } = message;
+  if (!isRecord(params) || !isRecord(params.capabilities)) return message;
+  // The bridge cannot carry reverse requests to the client. Executor can pause and resume instead.
+  const {
+    elicitation: _,
+    sampling: _sampling,
+    roots: _roots,
+    ...capabilities
+  } = params.capabilities;
+  return { ...message, params: { ...params, capabilities } };
+};
 const isId = (value: unknown): value is JsonRpcId =>
   typeof value === "string" || typeof value === "number";
 const idKey = (id: JsonRpcId) => JSON.stringify(id);
@@ -655,8 +673,8 @@ export class StdioMcpBridgeCore {
   ) {
     this.log = log;
     this.options = {
-      maxSessions: options.maxSessions ?? 6,
-      maxSessionsPerServer: options.maxSessionsPerServer ?? 4,
+      maxSessions: options.maxSessions ?? 12,
+      maxSessionsPerServer: options.maxSessionsPerServer ?? 6,
       maxMessageBytes: options.maxMessageBytes ?? 8 * 1024 * 1024,
       idleTimeoutMs: options.idleTimeoutMs ?? 10 * 60_000,
       initializeTimeoutMs: options.initializeTimeoutMs ?? 10_000,
@@ -778,7 +796,7 @@ export class StdioMcpBridgeCore {
         return rpcError(null, "initialize needs an id.", -32600);
       }
       if (request.sessionId !== undefined) live?.close("the harness initialized again");
-      return this.initialize(request, fingerprint, message.id, message, signal);
+      return this.initialize(request, fingerprint, message.id, initializeForStdio(message), signal);
     }
     // Spec: a request for an unknown or ended session gets 404 and the client initializes again.
     if (live === undefined) return empty(request.sessionId === undefined ? 400 : 404);

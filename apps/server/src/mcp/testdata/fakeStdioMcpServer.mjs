@@ -8,6 +8,8 @@ import * as NodeReadline from "node:readline";
 const initDelay = Number(process.env.FAKE_MCP_INIT_DELAY_MS ?? "50");
 const neverInit = process.env.FAKE_MCP_NEVER_INIT === "1";
 const servesSkills = process.env.FAKE_MCP_SKILLS === "1";
+const servesApproval = process.env.FAKE_MCP_APPROVAL === "1";
+const approvalId = "apr_11111111-1111-4111-8111-111111111111";
 const spawnMarker = process.env.FAKE_MCP_SPAWN_MARKER;
 if (spawnMarker !== undefined) NodeFS.writeFileSync(spawnMarker, "");
 const skillUri = "skill://fixture/example/SKILL.md";
@@ -30,6 +32,7 @@ if (process.env.FAKE_MCP_IGNORE_SIGTERM === "1") {
   setInterval(() => {}, 60_000);
 }
 let initialized = false;
+let clientCapabilities;
 let early = 0;
 const serverRequests = new Map();
 const heldById = new Map();
@@ -41,6 +44,7 @@ NodeReadline.createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "initialize") {
     if (neverInit) return;
+    clientCapabilities = message.params?.capabilities;
     setTimeout(() => {
       initialized = true;
       send({
@@ -56,6 +60,7 @@ NodeReadline.createInterface({ input: process.stdin }).on("line", (line) => {
               }
             : { tools: {} },
           serverInfo: { name: "fake-stdio", version: "1" },
+          ...(servesApproval ? { instructions: "Use resume after approval." } : {}),
         },
       });
     }, initDelay);
@@ -127,11 +132,47 @@ NodeReadline.createInterface({ input: process.stdin }).on("line", (line) => {
             { name: "env" },
             { name: "crash" },
             { name: "ask" },
+            ...(servesApproval ? [{ name: "execute" }, { name: "resume" }] : []),
           ],
         },
       });
     case "tools/call": {
       const { name, arguments: args } = message.params;
+      if (servesApproval && name === "execute") {
+        if (clientCapabilities?.elicitation !== undefined) {
+          serverRequests.set("approval", (response) => {
+            send({ jsonrpc: "2.0", id: message.id, error: response.error });
+          });
+          send({ jsonrpc: "2.0", id: "approval", method: "elicitation/create", params: {} });
+          return;
+        }
+        return send({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            content: [],
+            structuredContent: { status: "approval-required", requestId: approvalId },
+          },
+        });
+      }
+      if (
+        servesApproval &&
+        name === "resume" &&
+        args?.requestId === approvalId &&
+        args?.response?.action === "accept"
+      ) {
+        return send({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            content: [],
+            structuredContent: { status: "completed", execution: { value: "approved" } },
+          },
+        });
+      }
+      if (name === "client-capabilities") {
+        return send({ jsonrpc: "2.0", id: message.id, result: clientCapabilities });
+      }
       if (name === "unpublish-skill" && servesSkills) {
         skillPublished = false;
         send({ jsonrpc: "2.0", method: "notifications/resources/list_changed" });
@@ -221,6 +262,12 @@ NodeReadline.createInterface({ input: process.stdin }).on("line", (line) => {
                 text: JSON.stringify({
                   secret: process.env.T3_BRIDGE_TEST_SECRET ?? null,
                   configured: process.env.FAKE_MCP_CONFIGURED ?? null,
+                  configHome: process.env.XDG_CONFIG_HOME ?? null,
+                  dataHome: process.env.XDG_DATA_HOME ?? null,
+                  stateHome: process.env.XDG_STATE_HOME ?? null,
+                  cacheHome: process.env.XDG_CACHE_HOME ?? null,
+                  nodeCa: process.env.NODE_EXTRA_CA_CERTS ?? null,
+                  sslCert: process.env.SSL_CERT_FILE ?? null,
                 }),
               },
             ],
