@@ -102,7 +102,7 @@ export const resolveDesktopSshCliRunner = Effect.fn("desktop.ssh.resolveCliRunne
   let releaseBaseUrl = releaseBaseUrlFromEnv(env);
   if (releaseBaseUrl === undefined) {
     // Fork fix: wait for initial login-shell discovery before falling back to GitHub releases; adopt upstream if fixed there.
-    yield* awaitDiscovery;
+    yield* Effect.timeoutOption(awaitDiscovery, "30 seconds");
     releaseBaseUrl = releaseBaseUrlFromEnv(env);
   }
   return {

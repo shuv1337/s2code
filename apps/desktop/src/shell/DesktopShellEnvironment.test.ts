@@ -1074,6 +1074,32 @@ describe("DesktopShellEnvironment", () => {
     }),
   );
 
+  it.effect.each([
+    { outcome: "is interrupted", probe: Effect.interrupt },
+    { outcome: "ends with a defect", probe: Effect.die("probe defect") },
+  ])("uses the default SSH release source when the startup probe $outcome", ({ probe }) =>
+    Effect.gen(function* () {
+      const env = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+      yield* runShellEnvironment({
+        env,
+        platform: "darwin",
+        handler: () => "",
+        processSpawner: ChildProcessSpawner.make(() => probe),
+        use: (service, environment) =>
+          Effect.gen(function* () {
+            const runner = yield* resolveDesktopSshCliRunner(
+              environment,
+              env,
+              service.awaitDiscovery,
+            );
+            assert.deepStrictEqual(runner, { archiveVersion: "0.0.22" });
+            assert.isFalse(yield* service.awaitUserShellDiscovery);
+            return true;
+          }),
+      });
+    }),
+  );
+
   it.effect("retries the user's shell when only the fallback shell answered", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { SHELL: "/usr/bin/fish", PATH: "/usr/bin" };
