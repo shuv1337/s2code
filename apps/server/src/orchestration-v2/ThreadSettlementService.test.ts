@@ -684,7 +684,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     updateProviderInstance: () => Effect.die("Unexpected provider mutation"),
     modifyProviderInstance: () => Effect.die("Unexpected provider mutation"),
     modifySettings: () => Effect.die("Unexpected settings mutation"),
-    updateProjectMcpServer: () => Effect.die("Unexpected MCP server update"),
+    modifyProjectMcpServer: () => Effect.die("Unexpected MCP server update"),
     withSettingsSnapshot: (use) => Ref.get(settings).pipe(Effect.flatMap(use)),
     streamChanges: Stream.fromPubSub(settingsChanges),
     subscribeChanges: PubSub.subscribe(settingsChanges).pipe(

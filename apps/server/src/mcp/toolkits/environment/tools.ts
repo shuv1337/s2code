@@ -105,7 +105,9 @@ const McpValueWrite = Schema.Union([
     stored: Schema.optionalKey(Schema.Boolean),
     clear: Schema.optionalKey(Schema.Boolean),
   }),
-]);
+]).annotate({
+  message: "Expected a string or value directive. To remove a value, pass `{ clear: true }`.",
+});
 const mcpOAuth = <Value extends Schema.Top>(value: Value) =>
   Schema.Struct({ clientId: TrimmedNonEmptyString, clientSecret: Schema.optionalKey(value) });
 const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
