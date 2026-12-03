@@ -148,12 +148,27 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   const transport = existing?.transport;
   const sameTransport =
     transport !== undefined && (server.command !== undefined) === (transport.type === "stdio");
-  const stored = new Set(
-    (!sameTransport ? [] : transport.type === "stdio" ? transport.env : transport.headers).flatMap(
-      (variable) => (variable.sensitive && variable.value !== "" ? [variable.name] : []),
-    ),
-  );
+  const variableKey = (name: string) => (server.command === undefined ? name.toLowerCase() : name);
+  const storedVariables = !sameTransport
+    ? []
+    : transport.type === "stdio"
+      ? transport.env
+      : transport.headers;
+  const stored = new Map<string, string>();
+  const duplicateStoredHeaders = new Set<string>();
+  for (const { name, sensitive, value } of storedVariables) {
+    if (!sensitive || value === "") continue;
+    const key = variableKey(name);
+    const previousName = stored.get(key);
+    if (previousName !== undefined && previousName !== name) duplicateStoredHeaders.add(key);
+    stored.set(key, name);
+  }
   const given = (server.command === undefined ? server.headers : server.env) ?? {};
+  const givenEntries = Object.entries(given);
+  const givenByKey = new Map(givenEntries.map((entry) => [variableKey(entry[0]), entry]));
+  if (givenByKey.size !== givenEntries.length) {
+    return yield* invalid("Each header can be given once; header names ignore case.");
+  }
   const contradictory = [...Object.values(given), server.oauth?.clientSecret].some(
     (value) =>
       typeof value === "object" &&
@@ -167,19 +182,28 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
     );
   }
   const entries = [
-    ...Object.entries(given),
+    ...givenByKey.values(),
     ...[...stored]
-      .filter((name) => !Object.hasOwn(given, name))
-      .map((name) => [name, undefined] as const),
+      .filter(([key]) => !givenByKey.has(key))
+      .map(([, name]) => [name, undefined] as const),
   ].flatMap(([name, value]) => {
-    const resolved = resolveValue(value, stored.has(name));
-    return resolved === undefined ? [] : [[name, resolved] as const];
+    const storedName = stored.get(variableKey(name));
+    const resolved = resolveValue(value, storedName !== undefined);
+    if (resolved === undefined) return [];
+    const kept = typeof resolved === "object" && "stored" in resolved;
+    return [[kept ? (storedName ?? name) : name, resolved] as const];
   });
   // Checked before any secretRef is used: each one is good for a single save.
   for (const [name, value] of entries) {
     if (typeof value === "string") continue;
-    if ("stored" in value && !stored.has(name)) {
-      return yield* invalid(`No secret is stored for ${name}.`);
+    if ("stored" in value) {
+      const key = variableKey(name);
+      if (duplicateStoredHeaders.has(key)) {
+        return yield* invalid(
+          `Multiple stored headers match ${name}. Give it a replacement value or \`{ clear: true }\` to resolve the duplicates.`,
+        );
+      }
+      if (!stored.has(key)) return yield* invalid(`No secret is stored for ${name}.`);
     }
     if ("secretRef" in value && projectId === undefined) {
       return yield* invalid("A `secretRef` can only be used from the thread that asked for it.");
@@ -407,21 +431,17 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         const { settings } = yield* access;
         if (projectId !== undefined) {
           yield* requireProject(projectId);
-          // Read just before the write, which changes only this server. Two concurrent saves of one
-          // project server can still interleave; environment saves below can't.
-          const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
-          const entry =
-            server === null
-              ? null
-              : yield* projectServerEntry(
-                  server,
-                  current.projectSettingsOverrides[projectId]?.mcpServers?.[name],
-                  current.agentMcpServers[name],
-                  caller?.projectId,
-                );
           const saved = yield* settings
-            .updateProjectMcpServer(projectId, name, entry)
-            .pipe(Effect.mapError(unavailable));
+            .modifyProjectMcpServer(projectId, name, (current, inherited) =>
+              server === null
+                ? Effect.succeed(null)
+                : projectServerEntry(server, current, inherited, caller?.projectId),
+            )
+            .pipe(
+              Effect.mapError((error) =>
+                error._tag === "OrchestratorMcpFailure" ? error : unavailable(),
+              ),
+            );
           return mcpServersView(saved.projectSettingsOverrides[projectId]?.mcpServers ?? {});
         }
         // Checked and resolved on the snapshot being written, so a concurrent repoint can't take a kept secret.

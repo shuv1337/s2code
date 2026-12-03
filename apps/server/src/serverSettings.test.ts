@@ -3018,9 +3018,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         },
       });
 
-      const saved = yield* serverSettings.updateProjectMcpServer(project, "docs", {
-        enabled: false,
-      });
+      const saved = yield* serverSettings.modifyProjectMcpServer(project, "docs", () =>
+        Effect.succeed({ enabled: false }),
+      );
 
       assert.deepStrictEqual(saved.projectSettingsOverrides[project], {
         defaultAutoPull: false,

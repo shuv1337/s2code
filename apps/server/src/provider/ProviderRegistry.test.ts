@@ -459,7 +459,7 @@ function makeMutableServerSettingsService(
         }),
       modifyProviderInstance: () => Effect.die("Unexpected provider mutation"),
       modifySettings: () => Effect.die("Unexpected settings mutation"),
-      updateProjectMcpServer: () => Effect.die("Unexpected MCP server update"),
+      modifyProjectMcpServer: () => Effect.die("Unexpected MCP server update"),
       withSettingsSnapshot: (use) => Ref.get(settingsRef).pipe(Effect.flatMap(use)),
       get streamChanges() {
         return Stream.fromPubSub(changes);

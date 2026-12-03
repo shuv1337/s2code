@@ -1,4 +1,5 @@
 import {
+  type AgentMcpServerConfig,
   DEFAULT_SERVER_SETTINGS,
   type McpServerId,
   type McpServerName,
@@ -426,12 +427,15 @@ export class ServerSettingsService extends Context.Service<
       build: (current: ServerSettings) => Effect.Effect<ServerSettingsPatch, E, R>,
     ) => Effect.Effect<ServerSettings, E | ServerSettingsError, R>;
 
-    /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
-    readonly updateProjectMcpServer: (
+    /** Builds one project MCP override from the latest settings and secrets under the write lock. */
+    readonly modifyProjectMcpServer: <E, R>(
       projectId: ProjectId,
       name: McpServerName,
-      server: McpServerProjectOverride | null,
-    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+      build: (
+        current: McpServerProjectOverride | undefined,
+        inherited: AgentMcpServerConfig | undefined,
+      ) => Effect.Effect<McpServerProjectOverride | null, E, R>,
+    ) => Effect.Effect<ServerSettings, E | ServerSettingsError, R>;
 
     readonly withSettingsSnapshot: <A, E, R>(
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
@@ -469,9 +473,9 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   const writeSemaphore = yield* Semaphore.make(1);
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
 
-  const updateTestSettings = (
-    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
-  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+  const updateTestSettings = <E, R>(
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, E, R>,
+  ) =>
     writeSemaphore.withPermits(1)(
       Ref.get(currentSettingsRef).pipe(
         Effect.flatMap(update),
@@ -523,9 +527,12 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           return resolveTextGenerationProvider(next);
         }),
       ),
-    updateProjectMcpServer: (projectId, name, server) =>
-      updateTestSettings((currentSettings) =>
-        Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
+    modifyProjectMcpServer: (projectId, name, build) =>
+      updateTestSettings((current) =>
+        build(
+          current.projectSettingsOverrides[projectId]?.mcpServers?.[name],
+          current.agentMcpServers[name],
+        ).pipe(Effect.map((server) => setProjectMcpServer(current, projectId, name, server))),
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
@@ -1819,16 +1826,30 @@ const make = Effect.gen(function* () {
     return resolved;
   });
 
-  const updateAndPersistSettings = (
+  const updateAndPersistSettings = <E, R>(
     patch: ServerSettingsPatch,
-    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
-  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, E, R>,
+  ) =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const current = yield* readForUpdate;
         return yield* persistUpdate(current, yield* update(current), patch);
       }),
     );
+
+  const modifyProjectMcpServer: ServerSettingsService["Service"]["modifyProjectMcpServer"] =
+    Effect.fn("ServerSettingsService.modifyProjectMcpServer")(function (projectId, name, build) {
+      return updateAndPersistSettings({}, (current) =>
+        Effect.gen(function* () {
+          const stored = yield* materializeSettingsSecrets(current);
+          const server = yield* build(
+            stored.projectSettingsOverrides[projectId]?.mcpServers?.[name],
+            toEffective(stored).agentMcpServers[name],
+          );
+          return setProjectMcpServer(current, projectId, name, server);
+        }),
+      );
+    });
 
   const modifyProviderInstance: ServerSettingsService["Service"]["modifyProviderInstance"] = (
     instanceId,
@@ -2033,10 +2054,7 @@ const make = Effect.gen(function* () {
       ),
     modifyProviderInstance,
     modifySettings,
-    updateProjectMcpServer: (projectId, name, server) =>
-      updateAndPersistSettings({}, (current) =>
-        Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
-      ),
+    modifyProjectMcpServer,
     withSettingsSnapshot,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);

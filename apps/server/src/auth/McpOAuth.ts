@@ -649,6 +649,8 @@ export const layerMcpClientAuthenticator = Layer.effect(
                     "orchestration",
                     "worktree",
                     "pull-requests",
+                    // Fork fix (shuv1337/s2code#459): grant issues capability so outside OAuth clients can call listed issue tools; adopt upstream if fixed there.
+                    "issues",
                   ]),
                   issuedAt,
                 })),

@@ -10,6 +10,7 @@ import {
   DeviceId,
   DeviceOperationError,
   EnvironmentId,
+  IssueTrackerKind,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PreviewTabId,
@@ -34,7 +35,14 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import { TestClock } from "effect/testing";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
-import { HttpBody, HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/http";
+import {
+  HttpBody,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServer,
+  HttpServerRequest,
+} from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ProviderAccountSync from "../peer/ProviderAccountSync.ts";
@@ -45,6 +53,8 @@ import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as IssueService from "../issue/IssueService.ts";
+import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as McpOAuth from "../auth/McpOAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -77,6 +87,8 @@ import * as Feedback from "../feedback/FeedbackService.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
+import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
+import { IssuesToolkit } from "./toolkits/issues/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
@@ -1834,6 +1846,117 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
       ),
     ),
   );
+});
+
+it.effect("lets read-only OAuth clients list issues and refuses every issue write", () => {
+  const issuesLayer = McpHttpServer.toolkitRegistration(IssuesToolkit, IssuesHandlers.layer).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(Orchestrator.OrchestratorV2)({}),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(ThreadIssueService.ThreadIssueService)({}),
+        Layer.mock(IssueService.IssueService)({
+          projectScope: (projectId) =>
+            Effect.succeed({
+              projectId,
+              tracker: IssueTrackerKind.make("github"),
+              host: "github.com",
+              scope: "acme/app",
+            }),
+          list: () =>
+            Effect.succeed({ entries: [], nextCursors: {}, errors: [], trackers: [], viewers: {} }),
+          create: () =>
+            Effect.succeed({
+              key: "1",
+              displayKey: "#1",
+              url: "https://github.com/acme/app/issues/1",
+            }),
+        }),
+      ),
+    ),
+  );
+  const authLayer = McpOAuth.layerMcpClientAuthenticator.pipe(
+    Layer.provideMerge(EnvironmentAuth.layer),
+    Layer.provide(
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(environmentId),
+      }),
+    ),
+    Layer.provide(Sqlite.layerMemory),
+    Layer.provide(ServerSecretStore.layer),
+    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provide(ServerEnvironment.layerIdentity),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-oauth-issues-test-" })),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  return Effect.gen(function* () {
+    const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    const authenticator = yield* McpHttpServer.McpClientAuthenticator;
+    const server = yield* McpServer.McpServer;
+    const projectId = ProjectId.make("project-oauth-issues");
+    const authenticate = (access: AuthMcpClientAccess) =>
+      auth
+        .issueMcpClientSession({
+          label: "Outside issue client",
+          access,
+          peerLink: false,
+          client: { deviceType: "bot" },
+        })
+        .pipe(
+          Effect.flatMap(({ token }) =>
+            authenticator.authenticate(
+              HttpServerRequest.fromWeb(
+                new Request("https://mcp.example.test/mcp", {
+                  headers: { authorization: `Bearer ${token}` },
+                }),
+              ),
+            ),
+          ),
+        );
+    const readOnly = yield* authenticate("read-only");
+    const write = yield* authenticate("full-access");
+    expect(readOnly?.client?.access).toBe("read-only");
+    expect(write?.client?.access).toBe("full-access");
+
+    const call = (
+      scope: McpInvocationContext.McpInvocationScope,
+      name: keyof typeof IssuesToolkit.tools,
+      args: Record<string, Schema.Json>,
+    ) =>
+      server
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const listed = yield* call(readOnly!, "list_issues", { projectId });
+    expect(listed, JSON.stringify(listed.content)).toMatchObject({
+      isError: false,
+      structuredContent: { issues: [], nextCursors: {}, errors: [] },
+    });
+    const mutation = { projectId, title: "Example issue" };
+    const issue = { projectId, key: "1" };
+    for (const [name, args] of [
+      ["create_issue", mutation],
+      ["comment_on_issue", { ...issue, body: "Example comment" }],
+      ["set_issue_state", { ...issue, state: "closed" }],
+      ["link_issue", { ...issue, threadId }],
+      ["unlink_issue", { ...issue, threadId }],
+    ] as const) {
+      const denied = yield* call(readOnly!, name, args);
+      expect(denied, name).toMatchObject({
+        isError: true,
+        content: [{ text: expect.stringContaining("read-only access") }],
+      });
+    }
+    expect(write?.capabilities.has("issues")).toBe(true);
+    expect(yield* call(write!, "create_issue", mutation)).toMatchObject({
+      isError: false,
+      structuredContent: { key: "1" },
+    });
+  }).pipe(Effect.provide([issuesLayer, authLayer]));
 });
 
 it.effect("gives outside clients an upload URL on the origin their request reached", () =>
