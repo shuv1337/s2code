@@ -448,7 +448,7 @@ interface AcpPromptOutcomeFailure {
 
 type AcpPromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: { readonly retired?: boolean; readonly superseded?: boolean },
 ) => Effect.Effect<AcpPromptOutcomeFailure | "completed" | undefined>;
 
 export interface AcpAdapterV2Flavor {
@@ -1931,7 +1931,15 @@ interface ActiveTextSegment {
   emitted: boolean;
   // Text changed since the last emission; a delayed flush is scheduled.
   dirty: boolean;
+  eligibleForFinalAnswer: boolean;
   finalAnswer?: boolean;
+}
+
+interface PromptEndText {
+  readonly user: ActiveTextSegment | null;
+  readonly reasoning: ActiveTextSegment | null;
+  readonly assistant: ActiveTextSegment | null;
+  readonly closingAssistantSegments: ReadonlyArray<ActiveTextSegment>;
 }
 
 interface ActiveTextStream {
@@ -3933,7 +3941,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               : context.reasoning;
 
         const textEmissionPermit = yield* Semaphore.make(1);
-        const assistantSegmentsAtPromptEnd = new WeakSet<ActiveTextSegment>();
+        const textSegmentsAtPromptEnd = new WeakSet<ActiveTextSegment>();
         /**
          * Emits the stream's current segment. A `flushOf` call is a delayed
          * flush: it emits only while that segment is still current and has
@@ -4138,21 +4146,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               (closed) => closed.nativeItemId === segment.nativeItemId,
             );
             if (reopened !== -1) closing.splice(reopened, 1);
-            closing.push(segment);
+            if (segment.eligibleForFinalAnswer) closing.push(segment);
           }
           stream.current = null;
         });
 
         const snapshotClosingAssistantSegments = (context: ActiveAcpTurn) => {
           const current = context.assistant.current;
-          return current === null
-            ? context.closingAssistantSegments.slice()
-            : [
-                ...context.closingAssistantSegments.filter(
-                  (segment) => segment.nativeItemId !== current.nativeItemId,
-                ),
-                current,
-              ];
+          const closed = context.closingAssistantSegments.filter(
+            (segment) => segment.nativeItemId !== current?.nativeItemId,
+          );
+          return current?.eligibleForFinalAnswer ? [...closed, current] : closed;
         };
 
         const canMarkFinalAnswer = (segment: ActiveTextSegment) =>
@@ -4173,12 +4177,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         const settlePromptAssistantSegments = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
-          segments: ReadonlyArray<ActiveTextSegment>,
+          snapshot: PromptEndText | undefined,
           completed: boolean,
         ) {
+          if (snapshot === undefined) return;
+          const segments = snapshot.closingAssistantSegments;
           const current = context.assistant.current;
-          if (current !== null && segments.includes(current)) {
-            if (completed && canMarkFinalAnswer(current)) current.finalAnswer = true;
+          if (current !== null && current === snapshot.assistant) {
+            if (completed && segments.includes(current) && canMarkFinalAnswer(current)) {
+              current.finalAnswer = true;
+            }
             yield* closeTextStream(context, "assistant");
           }
           if (completed) yield* markClosingAssistantSegments(context, segments);
@@ -4200,13 +4208,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           for (const kind of ["assistant", "reasoning"] as const) {
             const segment = textStreamFor(context, kind).current;
             if (
-              segment?.sourceMessageId == null &&
-              !acpUnnamedTextEndsInsideCode(segment?.text ?? "")
+              segment !== null &&
+              (textSegmentsAtPromptEnd.has(segment) ||
+                (segment.sourceMessageId === null && !acpUnnamedTextEndsInsideCode(segment.text)))
             ) {
               yield* closeTextStream(context, kind);
             }
           }
           yield* closeTextStream(context, "user");
+          if (context.assistant.current !== null) {
+            context.assistant.current.eligibleForFinalAnswer = false;
+          }
           context.closingAssistantSegments.length = 0;
         });
 
@@ -4231,8 +4243,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   text: "",
                   emitted: false,
                   dirty: false,
+                  eligibleForFinalAnswer: false,
                 }
-              : { ...closed, emitted: false, dirty: false };
+              : {
+                  ...closed,
+                  emitted: false,
+                  dirty: false,
+                  eligibleForFinalAnswer: context.closingAssistantSegments.includes(closed),
+                };
           if (closed === undefined) stream.nextSegment += 1;
           stream.current = segment;
           return segment;
@@ -4251,14 +4269,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const stream = textStreamFor(context, kind);
           const sourceMessageId = messageId || null;
           // The next prompt can start streaming before the previous prompt's settle callback.
-          if (stream.current !== null && assistantSegmentsAtPromptEnd.has(stream.current)) {
-            yield* closeTextStream(context, kind);
-          }
           if (
             stream.current !== null &&
-            sourceMessageId !== null &&
-            stream.current.sourceMessageId !== null &&
-            stream.current.sourceMessageId !== sourceMessageId
+            (textSegmentsAtPromptEnd.has(stream.current) ||
+              (sourceMessageId !== null &&
+                stream.current.sourceMessageId !== null &&
+                stream.current.sourceMessageId !== sourceMessageId))
           ) {
             yield* closeTextStream(context, kind);
           }
@@ -4270,6 +4286,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             segment.sourceMessageId = sourceMessageId;
           }
           segment.text += text;
+          segment.eligibleForFinalAnswer = true;
           yield* publishTextSegment(context, kind);
         });
 
@@ -4283,10 +4300,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             if (other !== kind) yield* closeTextStream(context, other);
           }
           let segment = textStreamFor(context, kind).current;
-          if (segment?.sourceMessageId !== messageId) {
+          if (segment?.sourceMessageId !== messageId || textSegmentsAtPromptEnd.has(segment)) {
             yield* closeTextStream(context, kind);
             segment = yield* openTextSegment(context, kind, messageId);
           }
+          if (segment.text !== text) segment.eligibleForFinalAnswer = true;
           segment.text = text;
           yield* publishTextSegment(context, kind);
         });
@@ -10868,6 +10886,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context: ActiveAcpTurn,
           prompt: (
             superseded: () => boolean,
+            onWireSettled: () => Effect.Effect<void>,
           ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>,
           settle: {
             readonly generation: number;
@@ -10887,7 +10906,30 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ): Effect.Effect<void> => {
           const sequence = ++context.promptSequence;
           const superseded = () => context.promptSequence !== sequence;
-          let promptClosingSegments: ReadonlyArray<ActiveTextSegment> = [];
+          let promptEndText: PromptEndText | undefined;
+          const captureAtPromptEnd = () =>
+            Effect.sync(() => {
+              if (
+                promptEndText !== undefined ||
+                context.finalized ||
+                followsAgentWorkState ||
+                !(steersWithPrompt || defersFinalizeForBackgroundWork)
+              ) {
+                return;
+              }
+              const user = context.user.current;
+              const reasoning = context.reasoning.current;
+              const assistant = context.assistant.current;
+              promptEndText = {
+                user,
+                reasoning,
+                assistant,
+                closingAssistantSegments: snapshotClosingAssistantSegments(context),
+              };
+              for (const segment of [user, reasoning, assistant]) {
+                if (segment !== null) textSegmentsAtPromptEnd.add(segment);
+              }
+            });
           const rollbackOfferedAppContext = () => {
             if (
               settle.appContext?.offered !== undefined &&
@@ -10896,7 +10938,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               context.appContextOffered = settle.appContext.before;
             }
           };
-          return prompt(superseded).pipe(
+          return prompt(superseded, captureAtPromptEnd).pipe(
+            // Runtimes supplied by tests or flavors can bypass the reader's callback.
+            Effect.tap(captureAtPromptEnd),
+            Effect.tapCause(captureAtPromptEnd),
             // Settle the wire before the completion callback's permit so a settled-soft
             // Stop sees the native return. Capture usage only before finalize: a late
             // response must not flip a settled turn.
@@ -10904,12 +10949,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               Effect.suspend(() => {
                 if (flavor.reportsPerTurnPromptUsage === true && !context.finalized) {
                   context.promptUsage = addAcpUsage(context.promptUsage, result.usage);
-                }
-                // The next prompt's tool can clear these candidates before the callback runs.
-                if (steersWithPrompt && !context.finalized && !followsAgentWorkState) {
-                  promptClosingSegments = snapshotClosingAssistantSegments(context);
-                  const current = context.assistant.current;
-                  if (current !== null) assistantSegmentsAtPromptEnd.add(current);
                 }
                 return superseded()
                   ? Effect.void
@@ -10985,13 +11024,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     result.stopReason === "cancelled" ||
                     (superseded() && !cleanStop)
                       ? undefined
-                      : yield* settle.checkPromptOutcome(result);
+                      : yield* settle.checkPromptOutcome(
+                          result,
+                          superseded() ? { superseded: true } : undefined,
+                        );
                   const hiddenFailure = outcome === "completed" ? undefined : outcome;
                   if (superseded()) {
                     if (!context.interrupted) {
                       yield* settlePromptAssistantSegments(
                         context,
-                        promptClosingSegments,
+                        promptEndText,
                         cleanStop && hiddenFailure === undefined,
                       );
                     }
@@ -11004,7 +11046,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     steersWithPrompt &&
                     !context.outcomeResumed
                   ) {
-                    yield* settlePromptAssistantSegments(context, promptClosingSegments, false);
+                    yield* settlePromptAssistantSegments(context, promptEndText, false);
                     context.outcomeResumed = true;
                     yield* reportProviderRetry({
                       sessionId: context.nativeThreadId,
@@ -11084,12 +11126,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       : false;
                   if (context.finalized) return;
                   if (deferredBackgroundWork || pendingReply) {
+                    for (const kind of ["user", "reasoning"] as const) {
+                      if (textStreamFor(context, kind).current === promptEndText?.[kind]) {
+                        yield* closeTextStream(context, kind);
+                      }
+                    }
                     yield* settlePromptAssistantSegments(
                       context,
-                      snapshotClosingAssistantSegments(context),
+                      promptEndText,
                       status === "completed" && cleanStop && !context.interrupted,
                     );
-                    yield* closeTextStreams(context);
                     yield* schedulePostSettleHoldExpiry(context);
                     if (pendingReply) {
                       context.replyOpen = true;
@@ -11102,17 +11148,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                   yield* finalizeTurn(context, status);
                 }),
-              ).pipe(
-                Effect.andThen(() => options.testHooks?.afterPromptCallback?.() ?? Effect.void),
-                Effect.asVoid,
-              ),
+              ).pipe(Effect.asVoid),
             ),
             Effect.catchCause((cause) =>
               runRuntimeCallbackAtGeneration(
                 settle.generation,
                 Effect.gen(function* () {
                   rollbackOfferedAppContext();
-                  if (context.finalized || superseded()) return;
+                  if (context.finalized) return;
+                  if (superseded()) {
+                    if (!followsAgentWorkState && !context.interrupted) {
+                      yield* settlePromptAssistantSegments(context, promptEndText, false);
+                    }
+                    return;
+                  }
                   const error = Cause.findError(cause);
                   // Native close rejects prompts cancelled before insertion with -32800.
                   const interrupted =
@@ -11161,6 +11210,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }),
               ).pipe(Effect.asVoid),
             ),
+            Effect.andThen(() => options.testHooks?.afterPromptCallback?.() ?? Effect.void),
           );
         };
 
@@ -11574,11 +11624,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 : undefined;
             yield* followPrompt(
               context,
-              (superseded) =>
+              (superseded, onWireSettled) =>
                 compactSession === undefined
                   ? sendPromptWhenIdle(
                       context,
-                      () => runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
+                      () =>
+                        runtime.prompt(
+                          { prompt: promptParts!.prompt },
+                          { ...promptOptions, onWireSettled },
+                        ),
                       superseded,
                     )
                   : Deferred.succeed(context.promptDispatched, undefined).pipe(
@@ -11732,8 +11786,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const steerMeta = previousPromptSettled ? undefined : flavor.steerPromptMeta;
                   yield* followPrompt(
                     context,
-                    (superseded) =>
-                      sendPromptWhenIdle(
+                    (superseded, onWireSettled) => {
+                      const canRetrySteer = () =>
+                        steerMeta !== undefined &&
+                        !context.interrupted &&
+                        !context.finalized &&
+                        !superseded();
+                      return sendPromptWhenIdle(
                         context,
                         () =>
                           runtime
@@ -11742,28 +11801,33 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                                 prompt: steerPrompt,
                                 ...(steerMeta === undefined ? {} : { _meta: steerMeta }),
                               },
-                              { dispatched, released: releasedForSteer },
+                              {
+                                dispatched,
+                                released: releasedForSteer,
+                                onWireSettled: (errorCode) =>
+                                  errorCode === -32600 && canRetrySteer()
+                                    ? Effect.void
+                                    : onWireSettled(),
+                              },
                             )
                             .pipe(
                               // The turn ended before it took the steer, so it starts the next
                               // prompt, unless Stop or a later steer came first.
                               Effect.catchIf(
                                 (error) =>
-                                  steerMeta !== undefined &&
                                   error._tag === "AcpRequestError" &&
                                   error.code === -32600 &&
-                                  !context.interrupted &&
-                                  !context.finalized &&
-                                  !superseded(),
+                                  canRetrySteer(),
                                 () =>
                                   runtime.prompt(
                                     { prompt: steerPrompt },
-                                    { dispatched, released: releasedForSteer },
+                                    { dispatched, released: releasedForSteer, onWireSettled },
                                   ),
                               ),
                             ),
                         superseded,
-                      ),
+                      );
+                    },
                     {
                       generation,
                       checkPromptOutcome,

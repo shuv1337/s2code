@@ -15,6 +15,7 @@ import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityPro
 
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
+const USER_INPUT_STEP_TYPE = 14;
 // CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn.
 const PLANNER_RESPONSE_STEP_TYPE = 15;
 // CORTEX_STEP_STATUS_DONE.
@@ -118,23 +119,34 @@ const lastStepIndex = (database: NodeSqlite.DatabaseSync) => {
 
 // The final step is the current prompt's own; whether the model answered spans the whole turn.
 const lastStepAfter =
-  (index: number, turnStartIndex: number) =>
+  (index: number, turnStartIndex: number, superseded: boolean) =>
   (database: NodeSqlite.DatabaseSync): LastStep | undefined => {
     const hasStatus =
       database.prepare("SELECT 1 FROM pragma_table_info('steps') WHERE name = 'status'").get() !==
       undefined;
+    // The first input after the baseline belongs to this prompt; the second starts the steer.
+    const nextInput = superseded
+      ? database
+          .prepare(
+            "SELECT idx FROM steps WHERE idx > ? AND step_type = ? ORDER BY idx LIMIT 1 OFFSET 1",
+          )
+          .get(index, USER_INPUT_STEP_TYPE)?.idx
+      : undefined;
+    const before = typeof nextInput === "number" ? nextInput : null;
     const row = database
       .prepare(
         `SELECT step_type AS type, ${hasStatus ? "status" : "NULL"} AS status,
            substr(step_payload, 1, ?) AS payload
-         FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`,
+           FROM steps WHERE idx > ? AND (? IS NULL OR idx < ?) ORDER BY idx DESC LIMIT 1`,
       )
-      .get(MAX_ERROR_PAYLOAD_BYTES, index);
+      .get(MAX_ERROR_PAYLOAD_BYTES, index, before, before);
     if (typeof row?.type !== "number") return undefined;
     const reachedModel =
       database
-        .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
-        .get(turnStartIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
+        .prepare(
+          "SELECT 1 FROM steps WHERE idx > ? AND step_type = ? AND (? IS NULL OR idx < ?) LIMIT 1",
+        )
+        .get(turnStartIndex, PLANNER_RESPONSE_STEP_TYPE, before, before) !== undefined;
     return {
       type: row.type,
       status: typeof row.status === "number" ? row.status : null,
@@ -366,7 +378,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       : startIndex;
   const check: PromptOutcomeCheck = Effect.fn("AntigravityTurnOutcome.check")(function* (
     result: EffectAcpSchema.PromptResponse,
-    options?: { readonly retired?: boolean },
+    options?: { readonly retired?: boolean; readonly superseded?: boolean },
   ) {
     // The same file as before the prompt, or one this prompt created, still unlinked.
     const after = yield* Effect.tryPromise({
@@ -378,7 +390,10 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       (before.identity === undefined ||
         (after.info.dev === before.identity.dev && after.info.ino === before.identity.ino));
     const step = sameFile
-      ? yield* readSteps(after.path, lastStepAfter(startIndex, turnStartIndex)).pipe(
+      ? yield* readSteps(
+          after.path,
+          lastStepAfter(startIndex, turnStartIndex, options?.superseded === true),
+        ).pipe(
           Effect.tapError(() =>
             Effect.logWarning("Could not read the Antigravity session log after the prompt."),
           ),

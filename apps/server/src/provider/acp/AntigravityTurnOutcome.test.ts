@@ -127,7 +127,7 @@ describe("watchAntigravityPromptOutcome", () => {
       const turn = (
         steps: ReadonlyArray<readonly [number, Uint8Array]>,
         result: EffectAcpSchema.PromptResponse = { stopReason: "end_turn" },
-        options?: { readonly retired?: boolean },
+        options?: { readonly retired?: boolean; readonly superseded?: boolean },
       ) =>
         Effect.gen(function* () {
           const check = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
@@ -143,6 +143,31 @@ describe("watchAntigravityPromptOutcome", () => {
           [USER_INPUT, input],
           [PLANNER_RESPONSE, reply],
         ]),
+      );
+      assert.deepInclude(
+        (yield* turn(
+          [
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, QUOTA_ERROR],
+            [USER_INPUT, input],
+            [PLANNER_RESPONSE, reply],
+          ],
+          { stopReason: "end_turn" },
+          { superseded: true },
+        ))?.failure,
+        { class: "usage_limit" },
+      );
+      assert.isUndefined(
+        yield* turn(
+          [
+            [USER_INPUT, input],
+            [PLANNER_RESPONSE, reply],
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, QUOTA_ERROR],
+          ],
+          { stopReason: "end_turn" },
+          { superseded: true },
+        ),
       );
       assert.deepEqual(
         yield* turn([

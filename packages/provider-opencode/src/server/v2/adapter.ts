@@ -258,6 +258,7 @@ interface ActiveTurn {
   answer: string | undefined;
   /** The completed text no tool has followed yet, which ends the turn unless a steer lands. */
   closingText: OpenBlock | undefined;
+  readonly promotedTexts: Set<string>;
   readonly tools: Map<string, { readonly name: string; input: Record<string, unknown> }>;
   readonly startedAt: Map<string, DateTime.Utc>;
   readonly ordinals: Map<string, number>;
@@ -1458,7 +1459,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (entry.text.length === 0) return;
       if (completed && kind === "text") {
         turn.answer = entry.text;
-        turn.closingText = entry;
+        turn.closingText = phase === "final_answer" ? undefined : entry;
       }
       const status = completed ? "completed" : "running";
       const completedAt = completed ? updatedAt : null;
@@ -1510,9 +1511,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const answer = turn.closingText;
       if (answer === undefined) return;
       const nativeId = `${answer.block.assistantMessageID}:text:${answer.block.ordinal}`;
+      turn.promotedTexts.add(nativeId);
       turn.texts.set(nativeId, answer);
       yield* emitText(state, turn, answer.block, "text", (text) => text, true, "final_answer");
-      turn.closingText = undefined;
     });
 
     // Background reports delivered into a running turn never reach a wake, so show them here.
@@ -1947,6 +1948,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       texts: new Map(),
       answer: undefined,
       closingText: undefined,
+      promotedTexts: new Set(),
       tools: new Map(),
       startedAt: new Map(),
       ordinals: new Map(),
@@ -3972,6 +3974,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             for (const [index, part] of message.content.entries()) {
               if (part.type === "text" || part.type === "reasoning") {
                 const block = { assistantMessageID: message.id, ordinal: ordinals[part.type]++ };
+                const nativeId = `${block.assistantMessageID}:${part.type}:${block.ordinal}`;
                 // OpenCode saves a block's text only when the block ends, so the last block of a
                 // response still streaming stays open and keeps the text that already arrived.
                 const open =
@@ -3983,6 +3986,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   part.type,
                   (text) => (open && !part.text.startsWith(text) ? text : part.text),
                   !open,
+                  turn.promotedTexts.has(nativeId) ? "final_answer" : undefined,
                 );
                 continue;
               }

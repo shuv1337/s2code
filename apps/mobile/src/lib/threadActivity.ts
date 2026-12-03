@@ -1446,9 +1446,17 @@ function deriveThreadFeedRunFolds(
         };
       }),
     ];
+    const skippedHiddenIds = new Set<string>();
+    let firstFoldAnchor: string | undefined;
     for (const segment of segments) {
       const firstHiddenEntry = segment.entries.find((entry) => hiddenEntryIds.has(entry.id));
-      if (!firstHiddenEntry || !hidesNonCompactionWork(segment.entries)) continue;
+      if (!firstHiddenEntry) continue;
+      if (!hidesNonCompactionWork(segment.entries)) {
+        for (const { id } of segment.entries) {
+          if (hiddenEntryIds.has(id)) skippedHiddenIds.add(id);
+        }
+        continue;
+      }
       const lastHiddenEntry = segment.entries.findLast((entry) => hiddenEntryIds.has(entry.id));
       const deferredWorkItemIds = segment.entries.flatMap((entry) =>
         entry.type === "activity-group"
@@ -1467,7 +1475,15 @@ function deriveThreadFeedRunFolds(
         hiddenEntryIds: new Set(
           segment.entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])),
         ),
-        label: segment.label,
+        label: firstFoldAnchor === undefined && interrupted ? label : segment.label,
+      });
+      firstFoldAnchor ??= firstHiddenEntry.id;
+    }
+    if (firstFoldAnchor !== undefined && skippedHiddenIds.size > 0) {
+      const fold = foldsByAnchorId.get(firstFoldAnchor)!;
+      foldsByAnchorId.set(firstFoldAnchor, {
+        ...fold,
+        hiddenEntryIds: new Set([...fold.hiddenEntryIds, ...skippedHiddenIds]),
       });
     }
   }

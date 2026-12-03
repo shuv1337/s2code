@@ -1650,7 +1650,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   options?: {
     readonly profileDirectory?: string;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
-    readonly runPrompt?: (ordinal: number) => Effect.Effect<EffectAcpSchema.PromptResponse>;
+    readonly runPrompt?: (
+      ordinal: number,
+    ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
     readonly afterPromptWireSettled?: () => Effect.Effect<void>;
     readonly failFirstPromptOutcome?: boolean;
     readonly steerDispatchGate?: {
@@ -2240,6 +2242,15 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
     },
     { name: "two successive steers", firstStop: "end_turn", count: 3 },
     { name: "a steer after a background hold", firstStop: "end_turn", count: 2, background: true },
+    {
+      name: "a background wake whose tool and reply arrive before settlement",
+      firstStop: "end_turn",
+      count: 2,
+      background: true,
+      race: "wake",
+    },
+    { name: "an RPC rejection", firstStop: "rpc_error", count: 2 },
+    { name: "named pre-tool commentary", firstStop: "end_turn", count: 2, namedCommentary: true },
     { name: "a cancelled superseded prompt", firstStop: "cancelled", count: 2 },
     { name: "a failed superseded prompt", firstStop: "error", count: 2 },
     { name: "a refused superseded prompt", firstStop: "refusal", count: 2 },
@@ -2256,9 +2267,10 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       const background = "background" in scenario;
       const race = "race" in scenario ? scenario.race : undefined;
       const hiddenFailure = "hiddenFailure" in scenario;
-      const cleanStop = firstStop === "end_turn" && !hiddenFailure;
+      const namedCommentary = "namedCommentary" in scenario;
+      const hasFinalReply = firstStop === "end_turn" && !hiddenFailure && !namedCommentary;
       const answers = yield* Effect.forEach(Array.from({ length: count }), () =>
-        Deferred.make<EffectAcpSchema.PromptResponse>(),
+        Deferred.make<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>(),
       );
       const wireSettled = yield* Deferred.make<void>();
       const allowSettlement = yield* Deferred.make<void>();
@@ -2280,8 +2292,12 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         },
       );
       const { session, providerThread, threadId, send, usage } = opened;
-      const text = (value: string) =>
-        send({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } });
+      const text = (value: string, messageId?: string) =>
+        send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: value },
+          ...(messageId === undefined ? {} : { messageId }),
+        });
       const tool = (toolCallId: string) =>
         send({
           sessionUpdate: "tool_call",
@@ -2308,19 +2324,33 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           },
         });
 
-      yield* text("Checking first.");
+      yield* text("Checking first.", namedCommentary ? "checking" : undefined);
       if (background) {
         yield* send({ sessionUpdate: "tool_call", ...opened.command, status: "in_progress" });
       } else {
         yield* tool("call_initial");
       }
-      yield* text("Reply 1");
+      if (!namedCommentary) yield* text("Reply 1");
       if (!background) yield* steer(2);
-      yield* text(" finished.");
+      if (!namedCommentary) yield* text(" finished.");
       yield* send(usage);
-      yield* Deferred.succeed(answers[0]!, { stopReason: firstStop });
+      if (firstStop === "rpc_error") {
+        yield* Deferred.fail(answers[0]!, EffectAcpErrors.AcpRequestError.internalError());
+      } else {
+        yield* Deferred.succeed(answers[0]!, { stopReason: firstStop });
+      }
+      if (race === "wake") {
+        yield* Deferred.await(wireSettled);
+        yield* tool("call_wake");
+        yield* text("Wake");
+        yield* Deferred.succeed(allowSettlement, undefined);
+      }
       if (background) {
         yield* Queue.take(opened.promptSettledWithBackgroundWork);
+        if (race === "wake") {
+          yield* text(" reply.");
+          yield* send(usage);
+        }
         yield* steer(2);
         yield* send({
           sessionUpdate: "tool_call_update",
@@ -2334,7 +2364,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       if (race === "reply") {
         yield* text("Reply");
       } else {
-        if (cleanStop) yield* tool("call_steer_2");
+        if (hasFinalReply) yield* tool("call_steer_2");
         yield* send({
           sessionUpdate: "agent_thought_chunk",
           content: { type: "text", text: "Considering the steer." },
@@ -2372,13 +2402,26 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         replies.findLast((reply) => reply.text === "Checking first."),
         "phase",
       );
-      const firstReply = replies.findLast((reply) => reply.text === "Reply 1 finished.");
+      const firstText = namedCommentary ? "Checking first." : "Reply 1 finished.";
+      const firstReply = replies.findLast((reply) => reply.text === firstText);
       assert.deepInclude(firstReply, { status: "completed" });
-      assert.equal(firstReply?.phase, cleanStop ? "final_answer" : undefined);
-      if (!race && cleanStop) {
+      assert.equal(firstReply?.phase, hasFinalReply ? "final_answer" : undefined);
+      if (!race && hasFinalReply) {
         assert.lengthOf(
           replies.filter((reply) => reply.id === firstReply?.id && reply.status === "completed"),
           1,
+        );
+      }
+      if (race === "wake") {
+        assert.deepInclude(
+          replies.findLast((reply) => reply.text === "Wake reply."),
+          {
+            status: "completed",
+          },
+        );
+        assert.notProperty(
+          replies.findLast((reply) => reply.text === "Wake reply."),
+          "phase",
         );
       }
       if (race === "tool") {

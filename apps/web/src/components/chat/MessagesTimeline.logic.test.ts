@@ -831,62 +831,102 @@ describe("deriveMessagesTimelineRows", () => {
     },
   );
 
-  it("keeps only the latest compaction divider visible when a turn that compacted twice folds", () => {
-    const fixture = makeStreamingTimelineFixture();
-    const [, , , liveUser, liveWork, liveAssistant] = fixture.visibleTurnItems;
-    if (liveUser?.item.type !== "user_message" || liveAssistant?.item.type !== "assistant_message")
-      throw new Error("Expected live fixture items");
-    if (!liveWork) throw new Error("Expected live work");
-    const assistantItem = liveAssistant.item;
-    const compaction = (id: string, position: number, before: number, after: number) => ({
-      ...liveAssistant,
-      position,
-      sourceItemId: TurnItemId.make(id),
-      item: {
-        ...assistantItem,
-        id: TurnItemId.make(id),
-        type: "compaction" as const,
-        driver: null,
-        status: "completed" as const,
-        beforeTokenCount: before,
-        afterTokenCount: after,
-      },
-    });
-    const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
-      visibleTurnItems: [
-        liveUser,
-        compaction("first-compaction", 4, 100_000, 20_000),
-        { ...liveWork, position: 5 },
-        compaction("second-compaction", 6, 90_000, 30_000),
-      ],
-      optimisticMessages: [],
-    });
-    const rowsFor = (expandedRunIds?: ReadonlySet<RunId>) =>
-      deriveMessagesTimelineRows({
-        timelineEntries,
-        isWorking: false,
-        latestRun: {
-          runId: fixture.runId,
-          status: "completed",
-          startedAt: fixture.time(5),
-          completedAt: fixture.time(8),
+  it.each([false, true])(
+    "keeps only the latest compaction divider visible (steer: %s)",
+    (steered) => {
+      const fixture = makeStreamingTimelineFixture("Finished before the steer.");
+      const [, , , liveUser, liveWork, liveAssistant] = fixture.visibleTurnItems;
+      if (
+        liveUser?.item.type !== "user_message" ||
+        liveAssistant?.item.type !== "assistant_message"
+      )
+        throw new Error("Expected live fixture items");
+      if (!liveWork) throw new Error("Expected live work");
+      const assistantItem = liveAssistant.item;
+      const compaction = (id: string, position: number, before: number, after: number) => ({
+        ...liveAssistant,
+        position,
+        sourceItemId: TurnItemId.make(id),
+        item: {
+          ...assistantItem,
+          ...fixture.base(id, fixture.runId, position + 2),
+          type: "compaction" as const,
+          driver: null,
+          status: "completed" as const,
+          beforeTokenCount: before,
+          afterTokenCount: after,
         },
-        turnDiffSummaries: [],
-        supportsConversationRollback: false,
-        ...(expandedRunIds ? { expandedRunIds } : {}),
       });
-    const collapsed = rowsFor();
-    expect(collapsed.filter((row) => row.kind === "turn-fold")).toHaveLength(1);
-    expect(collapsed.some((row) => row.kind === "work")).toBe(false);
-    expect(collapsed.filter((row) => row.kind === "context-compaction")).toMatchObject([
-      { tokenCounts: { before: "90K", after: "30K" } },
-    ]);
-    const expanded = rowsFor(new Set([fixture.runId]));
-    expect(expanded.filter((row) => row.kind === "context-compaction")).toMatchObject([
-      { tokenCounts: { before: "100K", after: "20K" } },
-      { tokenCounts: { before: "90K", after: "30K" } },
-    ]);
-  });
+      const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          liveUser,
+          compaction("first-compaction", 4, 100_000, 20_000),
+          ...(steered
+            ? [
+                {
+                  ...liveAssistant,
+                  position: 5,
+                  item: {
+                    ...assistantItem,
+                    ...fixture.base("first-answer", fixture.runId, 7),
+                    streaming: false,
+                    phase: "final_answer" as const,
+                  },
+                },
+                {
+                  ...liveUser,
+                  position: 6,
+                  sourceItemId: TurnItemId.make("steer-item"),
+                  item: {
+                    ...liveUser.item,
+                    ...fixture.base("steer-item", fixture.runId, 8),
+                    messageId: MessageId.make("steer"),
+                    inputIntent: "steer" as const,
+                  },
+                },
+              ]
+            : []),
+          {
+            ...liveWork,
+            position: steered ? 7 : 5,
+            item: {
+              ...liveWork.item,
+              startedAt: DateTime.makeUnsafe(fixture.time(steered ? 9 : 6)),
+            },
+          },
+          compaction("second-compaction", steered ? 8 : 6, 90_000, 30_000),
+        ],
+        optimisticMessages: [],
+      });
+      const rowsFor = (expandedRunIds?: ReadonlySet<RunId>) =>
+        deriveMessagesTimelineRows({
+          timelineEntries,
+          isWorking: false,
+          latestRun: {
+            runId: fixture.runId,
+            status: "completed",
+            startedAt: fixture.time(5),
+            completedAt: fixture.time(8),
+          },
+          turnDiffSummaries: [],
+          supportsConversationRollback: false,
+          ...(expandedRunIds ? { expandedRunIds } : {}),
+        });
+      const collapsed = rowsFor();
+      const folds = collapsed.filter((row) => row.kind === "turn-fold");
+      expect(folds).toHaveLength(1);
+      expect(collapsed.some((row) => row.kind === "work")).toBe(false);
+      expect(collapsed.filter((row) => row.kind === "context-compaction")).toMatchObject([
+        { tokenCounts: { before: "90K", after: "30K" } },
+      ]);
+      if (steered) expect(folds[0]?.label).toMatch(/^Continued/);
+      const expanded = rowsFor(new Set([folds[0]!.runId]));
+      expect(expanded.filter((row) => row.kind === "context-compaction")).toMatchObject([
+        { tokenCounts: { before: "100K", after: "20K" } },
+        { tokenCounts: { before: "90K", after: "30K" } },
+      ]);
+    },
+  );
 
   it("folds an answered compact-on-return question into its compaction row", () => {
     const fixture = makeStreamingTimelineFixture();
@@ -1574,6 +1614,87 @@ describe("deriveMessagesTimelineRows", () => {
       }
     },
   );
+
+  it("splits a settled turn's work at each steer and keeps the total time on top", () => {
+    const runId = RunId.make("steered-run");
+    const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const message = (
+      id: string,
+      second: number,
+      role: "user" | "assistant",
+      inputIntent?: "turn_start" | "steer",
+    ): TimelineEntry => ({
+      kind: "message",
+      id,
+      createdAt: time(second),
+      message: {
+        id: MessageId.make(id),
+        role,
+        text: id,
+        runId,
+        ...(inputIntent ? { inputIntent } : {}),
+        createdAt: time(second),
+        updatedAt: time(second),
+        streaming: false,
+      },
+    });
+    const work = (id: string, second: number): TimelineEntry => ({
+      kind: "work",
+      id,
+      createdAt: time(second),
+      entry: { id, createdAt: time(second), runId, label: "Ran command", tone: "tool" },
+    });
+    const rows = (expandedRunIds: ReadonlySet<RunId>) =>
+      deriveMessagesTimelineRows({
+        timelineEntries: [
+          message("prompt", 0, "user", "turn_start"),
+          work("work-before-steer", 4),
+          message("steer", 10, "user", "steer"),
+          work("work-after-steer", 15),
+          message("final", 30, "assistant"),
+          {
+            kind: "event",
+            id: "late-subagent",
+            createdAt: time(50),
+            projectedItem: { item: { type: "subagent", status: "completed", runId } } as never,
+          },
+        ],
+        // A later wake run is the latest, so this turn's times come from its entries.
+        latestRun: {
+          runId: RunId.make("wake-run"),
+          status: "completed",
+          startedAt: time(55),
+          completedAt: time(58),
+        },
+        isWorking: false,
+        expandedRunIds,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      });
+
+    const segmentKey = RunId.make(`${runId}:steer:steer`);
+    const collapsed = rows(new Set());
+    expect(collapsed.map((row) => row.id)).toEqual([
+      "prompt",
+      `turn-fold:${runId}`,
+      "steer",
+      `turn-fold:${segmentKey}`,
+      "final",
+      "late-subagent",
+    ]);
+    expect(collapsed[1]).toMatchObject({ label: "Worked for 30s" });
+    expect(collapsed[3]).toMatchObject({ label: "Continued for 20s", createdAt: time(10) });
+
+    expect(rows(new Set([segmentKey])).map((row) => row.id)).toEqual([
+      "prompt",
+      `turn-fold:${runId}`,
+      "steer",
+      `turn-fold:${segmentKey}`,
+      "work-after-steer",
+      "final",
+      "late-subagent",
+    ]);
+  });
 
   it.each([
     { firstHasWork: true, secondSteer: false },
@@ -3711,9 +3832,13 @@ describe("v2 run and attempt history", () => {
     ).toBe("sleep 90 && echo slept");
   });
 
-  it.each([false, true])(
-    "folds a stopped turn once a newer turn has run after it (stop requested first: %s)",
-    (requestedFirst) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+  ])(
+    "folds a stopped turn once a newer turn has run after it (stop requested first: %s, steered: %s)",
+    (requestedFirst, steered) => {
       const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
       const work = (id: string, runId: string, second: number) => ({
         id,
@@ -3782,6 +3907,23 @@ describe("v2 run and attempt history", () => {
         timelineEntries: [
           message("prompt-1", "user", null, 0),
           ...(requestedFirst ? [interrupt("run_interrupt_request", 1)] : []),
+          ...(steered
+            ? [
+                {
+                  ...message("first-reply", "assistant", "turn-1", 1),
+                  projectedItem: {
+                    item: { type: "assistant_message", status: "completed", phase: "final_answer" },
+                  } as never,
+                },
+                {
+                  ...message("first-steer", "user", "turn-1", 2),
+                  message: {
+                    ...message("first-steer", "user", "turn-1", 2).message,
+                    inputIntent: "steer" as const,
+                  },
+                },
+              ]
+            : []),
           work("stopped-work-1", "turn-1", 2),
           work("stopped-work-2", "turn-1", 4),
           interrupt("run_interrupt_result", 5),
@@ -3801,10 +3943,15 @@ describe("v2 run and attempt history", () => {
       });
 
       const foldedRunIds = rows.flatMap((row) => (row.kind === "turn-fold" ? [row.runId] : []));
+      const stoppedFoldId = steered ? "turn-1:steer:first-steer" : "turn-1";
       expect(foldedRunIds).toContain("turn-2");
-      expect(foldedRunIds).toContain("turn-1");
+      expect(foldedRunIds).toContain(stoppedFoldId);
+      if (steered) {
+        expect(foldedRunIds).not.toContain("turn-1");
+        expect(rows.some((row) => row.id === "first-reply")).toBe(true);
+      }
       expect(rows.some((row) => row.id === "stopped-work-1")).toBe(false);
-      expect(rows.find((row) => row.id === "turn-fold:turn-1")).toMatchObject({
+      expect(rows.find((row) => row.id === `turn-fold:${stoppedFoldId}`)).toMatchObject({
         label: "You stopped after 4s",
       });
     },

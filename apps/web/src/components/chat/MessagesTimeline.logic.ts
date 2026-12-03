@@ -1296,21 +1296,30 @@ function deriveTurnFolds(input: {
     // so each segment opens on its own.
     const segmentHiddenIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])));
+    const skippedHiddenIds = new Set<string>();
+    let firstFold: TurnFold | undefined;
     const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
     if (hidesNonCompactionWork(firstSegment)) {
-      foldsByAnchorEntryId.set(group.anchorEntryId, {
+      firstFold = {
         runId,
         anchorEntryId: group.anchorEntryId,
         createdAt: group.startBoundary ?? firstEntry.createdAt,
         hiddenEntryIds: segmentHiddenIds(firstSegment),
         entryIds: new Set(firstSegment.map((entry) => entry.id)),
         label,
-      });
+      };
+      foldsByAnchorEntryId.set(group.anchorEntryId, firstFold);
+    } else {
+      for (const id of segmentHiddenIds(firstSegment)) skippedHiddenIds.add(id);
     }
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
       const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
       const anchorEntry = entries[0];
-      if (anchorEntry === undefined || !hidesNonCompactionWork(entries)) continue;
+      if (anchorEntry === undefined) continue;
+      if (!hidesNonCompactionWork(entries)) {
+        for (const id of segmentHiddenIds(entries)) skippedHiddenIds.add(id);
+        continue;
+      }
       const segmentMs = computeElapsedMs(
         steer.createdAt,
         entries
@@ -1318,16 +1327,36 @@ function deriveTurnFolds(input: {
           .map(timelineEntryEnd)
           .reduce<string | null>(maxIsoTimestamp, null) ?? steer.createdAt,
       );
-      foldsByAnchorEntryId.set(anchorEntry.id, {
+      const fold = {
         runId: RunId.make(`${runId}:steer:${steer.id}`),
         anchorEntryId: anchorEntry.id,
         createdAt: steer.createdAt,
         hiddenEntryIds: segmentHiddenIds(entries),
         entryIds: new Set(entries.map((entry) => entry.id)),
         label:
-          segmentMs !== null
-            ? resolve(msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }}`)
-            : resolve(msg("Continued")),
+          firstFold === undefined && isStoppedTurn
+            ? label
+            : segmentMs !== null
+              ? resolve(msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }}`)
+              : resolve(msg("Continued")),
+      };
+      firstFold ??= fold;
+      foldsByAnchorEntryId.set(anchorEntry.id, fold);
+    }
+    if (firstFold !== undefined && skippedHiddenIds.size > 0) {
+      const { anchorEntryId, hiddenEntryIds, entryIds } = firstFold;
+      foldsByAnchorEntryId.set(anchorEntryId, {
+        ...firstFold,
+        hiddenEntryIds: new Set(
+          group.entries.flatMap(({ id }) =>
+            hiddenEntryIds.has(id) || skippedHiddenIds.has(id) ? [id] : [],
+          ),
+        ),
+        entryIds: new Set(
+          group.entries.flatMap(({ id }) =>
+            entryIds.has(id) || skippedHiddenIds.has(id) ? [id] : [],
+          ),
+        ),
       });
     }
   }

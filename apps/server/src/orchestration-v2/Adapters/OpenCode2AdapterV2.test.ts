@@ -9827,81 +9827,132 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect("retains the completed reply while a pending steer starts another execution", () =>
-    Effect.gen(function* () {
-      const steerId = `msg_t3_steer_${SESSION}:message:opencode2-adapter:steer`;
-      const tool = toolOf(SESSION, "call-steered");
-      const { runtime, thread } = yield* resumed([
-        out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" }),
-        promptAccepted,
-        event("session.execution.started", { sessionID: SESSION }),
-        out("session.prompt", { sessionID: SESSION, id: steerId, delivery: "steer" }),
-        replyData("session.prompt", {
-          id: steerId,
-          sessionID: SESSION,
-          time: { created: 2 },
-          type: "user",
-          payload: { text: "Check one more thing" },
-          delivery: "steer",
-        }),
-        event("session.text.ended", {
-          sessionID: SESSION,
-          assistantMessageID: "msg_original",
-          ordinal: 0,
-          text: "Original answer",
-        }),
-        event("session.execution.succeeded", { sessionID: SESSION }),
-        event("session.execution.started", { sessionID: SESSION }),
-        event("session.inbox.delivered", { sessionID: SESSION, inboxID: steerId }),
-        event("session.tool.input.started", { ...tool, name: "read" }),
-        event("session.tool.called", { ...tool, name: "read", input: {}, executed: true }),
-        event("session.tool.success", {
-          ...tool,
-          content: [{ type: "text", text: "More context" }],
-          executed: true,
-        }),
-        event("session.text.ended", {
-          sessionID: SESSION,
-          assistantMessageID: "msg_steered",
-          ordinal: 0,
-          text: "Steer answer",
-        }),
-        event("session.execution.succeeded", { sessionID: SESSION }),
-      ]);
-      const events = yield* runtime.events.pipe(
-        Stream.takeUntil((ev) => ev.type === "turn.terminal"),
-        Stream.runCollect,
-        Effect.forkScoped,
-      );
-      const input = turnInput(thread);
-      yield* runtime.startTurn(input);
-      yield* runtime.steerTurn({
-        threadId,
-        runId: input.runId,
-        providerThread: thread,
-        providerTurnId: yield* providerTurnId,
-        message: {
-          ...input.message,
-          messageId: MessageId.make("message:opencode2-adapter:steer"),
-          text: "Check one more thing",
-        },
-      });
-      const collected = yield* Fiber.join(events);
-      const items = collected.flatMap((ev) =>
-        ev.type === "turn_item.updated" ? [ev.turnItem] : [],
-      );
-      const replies = items.filter((item) => item.type === "assistant_message");
-      assert.deepInclude(
-        replies.findLast((reply) => reply.text === "Original answer"),
-        {
-          phase: "final_answer",
-          status: "completed",
-        },
-      );
-      assert.deepInclude(replies.at(-1), { text: "Steer answer", status: "completed" });
-      assert.isTrue(items.some((item) => item.nativeItemRef?.nativeId === "call-steered"));
-      assert.deepInclude(collected.at(-1), { type: "turn.terminal", status: "completed" });
-    }),
+  it.effect.each([false, true])(
+    "retains the completed reply when a pending steer starts another execution (reconnect: %s)",
+    (reconnect) =>
+      Effect.gen(function* () {
+        const gate = makeProviderReplayGate(["finish"]);
+        const backfilled = yield* Deferred.make<void>();
+        let sawSteerTool = false;
+        const steerId = `msg_t3_steer_${SESSION}:message:opencode2-adapter:steer`;
+        const tool = toolOf(SESSION, "call-steered");
+        const { runtime, thread } = yield* resumed(
+          [
+            out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" }),
+            promptAccepted,
+            event("session.execution.started", { sessionID: SESSION }),
+            out("session.prompt", { sessionID: SESSION, id: steerId, delivery: "steer" }),
+            replyData("session.prompt", {
+              id: steerId,
+              sessionID: SESSION,
+              time: { created: 2 },
+              type: "user",
+              payload: { text: "Check one more thing" },
+              delivery: "steer",
+            }),
+            event("session.text.ended", {
+              sessionID: SESSION,
+              assistantMessageID: "msg_original",
+              ordinal: 0,
+              text: "Original answer",
+            }),
+            event("session.execution.succeeded", { sessionID: SESSION }),
+            event("session.execution.started", { sessionID: SESSION }),
+            event("session.inbox.delivered", { sessionID: SESSION, inboxID: steerId }),
+            event("session.tool.input.started", { ...tool, name: "read" }),
+            event("session.tool.called", { ...tool, name: "read", input: {}, executed: true }),
+            event("session.tool.success", {
+              ...tool,
+              content: [{ type: "text", text: "More context" }],
+              executed: true,
+            }),
+            ...(reconnect
+              ? [
+                  ...reconnected(
+                    { [SESSION]: { type: "running" } },
+                    undefined,
+                    {
+                      id: "msg_original",
+                      time: { created: 2, streamed: 3 },
+                      content: [{ type: "text", text: "Original answer" }],
+                    },
+                    steerId,
+                  ),
+                  ...openRequests([]),
+                ]
+              : []),
+            event(
+              "session.text.ended",
+              {
+                sessionID: SESSION,
+                assistantMessageID: "msg_steered",
+                ordinal: 0,
+                text: "Steer answer",
+              },
+              "finish",
+            ),
+            event("session.execution.succeeded", { sessionID: SESSION }),
+          ],
+          { replayGate: gate },
+        );
+        const events = yield* runtime.events.pipe(
+          Stream.tap((ev) => {
+            if (ev.type !== "turn_item.updated") return Effect.void;
+            const item = ev.turnItem;
+            if (item.nativeItemRef?.nativeId === "call-steered") sawSteerTool = true;
+            return sawSteerTool &&
+              item.type === "assistant_message" &&
+              item.text === "Original answer"
+              ? Deferred.succeed(backfilled, undefined)
+              : Effect.void;
+          }),
+          Stream.takeUntil((ev) => ev.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        const input = turnInput(thread);
+        yield* runtime.startTurn(input);
+        yield* runtime.steerTurn({
+          threadId,
+          runId: input.runId,
+          providerThread: thread,
+          providerTurnId: yield* providerTurnId,
+          message: {
+            ...input.message,
+            messageId: MessageId.make("message:opencode2-adapter:steer"),
+            text: "Check one more thing",
+          },
+        });
+        if (reconnect) yield* Deferred.await(backfilled);
+        gate.release("finish");
+        const collected = yield* Fiber.join(events);
+        const items = collected.flatMap((ev) =>
+          ev.type === "turn_item.updated" ? [ev.turnItem] : [],
+        );
+        const replies = items.filter((item) => item.type === "assistant_message");
+        if (reconnect) {
+          const toolIndex = items.findIndex(
+            (item) => item.nativeItemRef?.nativeId === "call-steered",
+          );
+          assert.isAbove(
+            items.findLastIndex(
+              (item) => item.type === "assistant_message" && item.text === "Original answer",
+            ),
+            toolIndex,
+            "reconnect must backfill the original reply after the steer tool",
+          );
+        }
+        assert.deepInclude(
+          replies.findLast((reply) => reply.text === "Original answer"),
+          {
+            phase: "final_answer",
+            status: "completed",
+          },
+        );
+        assert.deepInclude(replies.at(-1), { text: "Steer answer", status: "completed" });
+        assert.isTrue(items.some((item) => item.nativeItemRef?.nativeId === "call-steered"));
+        assert.deepInclude(collected.at(-1), { type: "turn.terminal", status: "completed" });
+      }),
   );
 
   it.effect("ends a follow-up turn a steer joined exactly once", () =>
