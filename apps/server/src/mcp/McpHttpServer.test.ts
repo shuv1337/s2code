@@ -1848,7 +1848,7 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
   );
 });
 
-it.effect("lets outside OAuth clients list issues and requires a write grant to create one", () => {
+it.effect("lets read-only OAuth clients list issues and refuses every issue write", () => {
   const issuesLayer = McpHttpServer.toolkitRegistration(IssuesToolkit, IssuesHandlers.layer).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
@@ -1922,8 +1922,8 @@ it.effect("lets outside OAuth clients list issues and requires a write grant to 
 
     const call = (
       scope: McpInvocationContext.McpInvocationScope,
-      name: "list_issues" | "create_issue",
-      args: { readonly projectId: ProjectId; readonly title?: string },
+      name: keyof typeof IssuesToolkit.tools,
+      args: Record<string, Schema.Json>,
     ) =>
       server
         .callTool({ name, arguments: args })
@@ -1937,9 +1937,20 @@ it.effect("lets outside OAuth clients list issues and requires a write grant to 
       structuredContent: { issues: [], nextCursors: {}, errors: [] },
     });
     const mutation = { projectId, title: "Example issue" };
-    const denied = yield* call(readOnly!, "create_issue", mutation);
-    expect(denied.isError).toBe(true);
-    expect(denied.content[0]).toMatchObject({ text: expect.stringContaining("read-only access") });
+    const issue = { projectId, key: "1" };
+    for (const [name, args] of [
+      ["create_issue", mutation],
+      ["comment_on_issue", { ...issue, body: "Example comment" }],
+      ["set_issue_state", { ...issue, state: "closed" }],
+      ["link_issue", { ...issue, threadId }],
+      ["unlink_issue", { ...issue, threadId }],
+    ] as const) {
+      const denied = yield* call(readOnly!, name, args);
+      expect(denied, name).toMatchObject({
+        isError: true,
+        content: [{ text: expect.stringContaining("read-only access") }],
+      });
+    }
     expect(write?.capabilities.has("issues")).toBe(true);
     expect(yield* call(write!, "create_issue", mutation)).toMatchObject({
       isError: false,

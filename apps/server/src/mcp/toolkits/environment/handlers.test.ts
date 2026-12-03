@@ -532,6 +532,20 @@ it.effect("t3_mcp_server_update replaces a header written with different casing"
   }),
 );
 
+it.effect("t3_mcp_server_update rejects repeated HTTP header names regardless of casing", () =>
+  Effect.gen(function* () {
+    const refused = yield* updateLinear({
+      url: storedLinear.transport.url,
+      headers: { Authorization: "a", authorization: "b" },
+    });
+    expect(refused.result).toMatchObject({
+      code: "invalid_request",
+      message: "Each header can be given once; header names ignore case.",
+    });
+    expect(refused.saved).toBeUndefined();
+  }),
+);
+
 it.effect.each([
   { url: storedLinear.transport.url, headers: { Authorization: null } },
   { command: "db-mcp", env: { TOKEN: null } },
@@ -647,6 +661,76 @@ const realSettingsLayer = (policy?: ManagedPolicyDocument) =>
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Layer.orDie,
   );
+
+it.effect.each([
+  {
+    action: "replace",
+    value: { secretRef: SecretRef.make("secret-ref:replacement") },
+    expected: [{ name: "Authorization", value: "replacement-secret", sensitive: true }],
+  },
+  { action: "clear", value: clear, expected: [] },
+])(
+  "t3_mcp_server_update requires an explicit $action for duplicate stored headers",
+  ({ value, expected }) => {
+    const settingsLayer = realSettingsLayer();
+    const url = storedLinear.transport.url;
+    const headers = [
+      { name: "authorization", value: "lowercase-secret", sensitive: true },
+      { name: "Authorization", value: "uppercase-secret", sensitive: true },
+    ];
+    return Effect.gen(function* () {
+      const settings = yield* Settings.ServerSettingsService;
+      const toolkit = yield* EnvironmentToolkit;
+      const update = (
+        headers?: NonNullable<
+          Tool.Parameters<typeof EnvironmentToolkit.tools.t3_mcp_server_update>["server"]
+        >["headers"],
+      ) =>
+        toolkit
+          .handle("t3_mcp_server_update", {
+            name: "linear",
+            server: { url, ...(headers === undefined ? {} : { headers }) },
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+      const saved = (settings: typeof DEFAULT_SERVER_SETTINGS) =>
+        settings.agentMcpServers.linear?.transport;
+      yield* settings.updateSettings({
+        agentMcpServers: { linear: { enabled: true, transport: { type: "http", url, headers } } },
+      });
+      const before = saved(yield* settings.getSettings);
+      expect(before).toMatchObject({ headers });
+
+      for (const attempt of [
+        undefined,
+        { authorization: "" },
+        { authorization: { stored: true } },
+      ]) {
+        const refused = yield* update(attempt);
+        expect(refused.at(-1)?.result).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("{ clear: true }"),
+        });
+        expect(saved(yield* settings.getSettings)).toEqual(before);
+      }
+
+      const resolved = yield* update({ Authorization: value });
+      expect(resolved.at(-1)?.isFailure).toBe(false);
+      expect(saved(yield* settings.getSettings)).toMatchObject({ headers: expected });
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+          Layer.provideMerge(
+            layerEnvironment({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+              consumeSecret: () => Effect.succeed("replacement-secret"),
+              settingsLayer,
+            }),
+          ),
+        ),
+      ),
+    );
+  },
+);
 
 it.effect.each([{ scope: "environment" }, { scope: "project" }])(
   "t3_mcp_server_update checks the destination after a concurrent $scope save",

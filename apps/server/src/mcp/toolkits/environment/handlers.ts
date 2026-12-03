@@ -149,13 +149,26 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   const sameTransport =
     transport !== undefined && (server.command !== undefined) === (transport.type === "stdio");
   const variableKey = (name: string) => (server.command === undefined ? name.toLowerCase() : name);
-  const stored = new Map(
-    (!sameTransport ? [] : transport.type === "stdio" ? transport.env : transport.headers).flatMap(
-      ({ name, sensitive, value }) =>
-        sensitive && value !== "" ? [[variableKey(name), name] as const] : [],
-    ),
-  );
+  const storedVariables = !sameTransport
+    ? []
+    : transport.type === "stdio"
+      ? transport.env
+      : transport.headers;
+  const stored = new Map<string, string>();
+  const duplicateStoredHeaders = new Set<string>();
+  for (const { name, sensitive, value } of storedVariables) {
+    if (!sensitive || value === "") continue;
+    const key = variableKey(name);
+    const previousName = stored.get(key);
+    if (previousName !== undefined && previousName !== name) duplicateStoredHeaders.add(key);
+    stored.set(key, name);
+  }
   const given = (server.command === undefined ? server.headers : server.env) ?? {};
+  const givenEntries = Object.entries(given);
+  const givenByKey = new Map(givenEntries.map((entry) => [variableKey(entry[0]), entry]));
+  if (givenByKey.size !== givenEntries.length) {
+    return yield* invalid("Each header can be given once; header names ignore case.");
+  }
   const contradictory = [...Object.values(given), server.oauth?.clientSecret].some(
     (value) =>
       typeof value === "object" &&
@@ -168,7 +181,6 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
       "Give `secretRef`, `{ stored: true }` or `{ clear: true }` alone, and `prefix` only with `secretRef`.",
     );
   }
-  const givenByKey = new Map(Object.entries(given).map((entry) => [variableKey(entry[0]), entry]));
   const entries = [
     ...givenByKey.values(),
     ...[...stored]
@@ -184,8 +196,14 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   // Checked before any secretRef is used: each one is good for a single save.
   for (const [name, value] of entries) {
     if (typeof value === "string") continue;
-    if ("stored" in value && !stored.has(variableKey(name))) {
-      return yield* invalid(`No secret is stored for ${name}.`);
+    if ("stored" in value) {
+      const key = variableKey(name);
+      if (duplicateStoredHeaders.has(key)) {
+        return yield* invalid(
+          `Multiple stored headers match ${name}. Give it a replacement value or \`{ clear: true }\` to resolve the duplicates.`,
+        );
+      }
+      if (!stored.has(key)) return yield* invalid(`No secret is stored for ${name}.`);
     }
     if ("secretRef" in value && projectId === undefined) {
       return yield* invalid("A `secretRef` can only be used from the thread that asked for it.");
