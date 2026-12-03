@@ -103,11 +103,29 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const syncs = new Map<EnvironmentId, { generation: symbol | undefined; job: Promise<void> }>();
+  const removals = new Map<
+    EnvironmentId,
+    {
+      readonly generation: symbol | undefined;
+      readonly job: Promise<RemovalStatus>;
+      readonly deleted: Promise<unknown>;
+    }
+  >();
+  const superseded = new Map<EnvironmentId, PromiseWithResolvers<void>>();
   const recoveries = new Map<EnvironmentId, IosPushPreference>();
   const nextGeneration = (id: EnvironmentId) => {
+    superseded.get(id)?.resolve();
+    superseded.delete(id);
     const generation = Symbol();
     generations.set(id, generation);
     return generation;
+  };
+  const whenSuperseded = (id: EnvironmentId) => {
+    const existing = superseded.get(id);
+    if (existing) return existing.promise;
+    const next = Promise.withResolvers<void>();
+    superseded.set(id, next);
+    return next.promise;
   };
   const isCurrent = (id: EnvironmentId, generation: symbol | undefined) =>
     generations.get(id) === generation;
@@ -133,9 +151,9 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     const raced = puts.has(id) || abandonedPuts.has(id);
     let status = canDispatch() ? await request() : 0;
     // A DELETE that raced a dispatched or abandoned PUT cannot confirm removal until it settles.
-    if (raced) {
-      await puts.get(id);
-      await abandonedPuts.get(id);
+    // A superseded removal sends nothing more, so it stops waiting rather than delay the next PUT.
+    if (raced && canDispatch()) {
+      await Promise.race([Promise.all([puts.get(id), abandonedPuts.get(id)]), whenSuperseded(id)]);
       if (canDispatch()) status = await request();
     }
     return status;
@@ -188,7 +206,8 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
           ? "revoke-needed"
           : "pending-unregister";
     };
-    const work = async () => {
+    const deleted = Promise.withResolvers<void>();
+    const work = async (): Promise<RemovalStatus> => {
       try {
         if (prior === null) {
           const loaded = await deps.load(id);
@@ -204,6 +223,7 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
           !current || current.state !== "enabled" ? current : marker("pending-unregister", current),
         ).catch(() => undefined);
         const next = await attempt(prior?.owners ?? []);
+        deleted.resolve();
         await intent;
         await save(id, generation, (current) =>
           next === "off" ? undefined : marker(next, current ?? prior),
@@ -216,9 +236,23 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
         return next;
       } catch {
         return showRecovery();
+      } finally {
+        deleted.resolve();
       }
     };
-    const result = yield* Effect.promise(work).pipe(
+    // A retry joins the removal in flight, including its confirming DELETE, instead of racing it.
+    const running = removals.get(id);
+    const removal =
+      running && running.generation === generation
+        ? running
+        : { generation, job: work(), deleted: Promise.all([running?.deleted, deleted.promise]) };
+    if (removal !== running) {
+      removals.set(id, removal);
+      void removal.job.finally(() => {
+        if (removals.get(id) === removal) removals.delete(id);
+      });
+    }
+    const result = yield* Effect.promise(() => removal.job).pipe(
       Effect.timeoutOption(options.timeoutMs ?? 10_000),
     );
     if (result.valueOrUndefined !== undefined) return result.valueOrUndefined;
@@ -247,6 +281,8 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
     const native = await deps.readNativeRegistration().catch(() => "unavailable" as const);
     if (typeof native === "string") return report(id, generation, native);
     const payload = { ...native, triggers: preference.triggers, preview: preference.preview };
+    // A DELETE still in flight would remove the row this PUT installs.
+    await removals.get(id)?.deleted;
     await puts.get(id);
     const canDispatch = () =>
       isCurrent(id, generation) && deps.connection(id) === "ready" && ownerIsCurrent?.() !== false;
@@ -358,19 +394,20 @@ export function createDirectIosPushRegistration(deps: Dependencies) {
       readonly timeoutMs?: number;
     },
   ) {
-    const generation = generations.get(id);
+    const generation = nextGeneration(id);
     const canDispatch = () => isCurrent(id, generation);
     const { installationId, remove } = options;
     const work = async () => {
-      await deps
-        .save(id, (current) =>
-          current?.state === "enabled" ? withoutOwners(current, owners) : current,
-        )
-        .catch(() => undefined);
       if (!remove || !installationId) return;
-      await deleteAfterPuts(id, canDispatch, () =>
+      const status = await deleteAfterPuts(id, canDispatch, () =>
         remove(installationId, canDispatch, owners).catch(() => 0),
       );
+      // Until the host confirms the row is gone, the departing owners stay recorded as possible
+      // holders so a later sync or sign-out can still resolve them.
+      if (status !== 204 && status !== 404) return;
+      await save(id, generation, (current) =>
+        current?.state === "enabled" ? withoutOwners(current, owners) : current,
+      ).catch(() => undefined);
     };
     yield* Effect.promise(work).pipe(Effect.timeoutOption(options.timeoutMs ?? 10_000));
   });

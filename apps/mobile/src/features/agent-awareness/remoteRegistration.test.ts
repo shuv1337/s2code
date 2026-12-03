@@ -697,6 +697,62 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     );
   });
 
+  it.effect("does not reassert when a rotation during the saved mark skips the POST", () => {
+    const arrivals: Array<string> = [];
+    vi.stubGlobal("fetch", async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = request instanceof Request ? request.url : String(request);
+      if (url.endsWith("/v1/client/dpop-token")) {
+        return Response.json({
+          access_token: "relay-dpop-token",
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+          expires_in: 300,
+          scope: "mobile:registration",
+        });
+      }
+      if (url.endsWith("/v1/mobile/live-activities")) {
+        const body = request instanceof Request ? await request.text() : String(init?.body);
+        arrivals.push(
+          (JSON.parse(body) as { readonly activityPushToken: string }).activityPushToken,
+        );
+      }
+      return Response.json({ ok: true });
+    });
+    Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
+    setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token-user-a"));
+    let tokenListener: ((event: { readonly pushToken: string }) => void) | undefined;
+    const activity = {
+      getId: () => "activity-1",
+      getPushToken: vi.fn(() => Promise.resolve("activity-token")),
+      addPushTokenListener: vi.fn((listener: typeof tokenListener) => {
+        tokenListener = listener;
+        return { remove: vi.fn() };
+      }),
+    };
+    const persist = relayRegistrationStore.save.getMockImplementation()!;
+
+    return Effect.gen(function* () {
+      yield* runBackgroundOperations();
+      let rotated = false;
+      relayRegistrationStore.save.mockImplementation(async (key, json) => {
+        if (!rotated && json.includes('"registerAt"')) {
+          rotated = true;
+          tokenListener?.({ pushToken: "rotated-activity-token" });
+        }
+        await persist(key, json);
+      });
+
+      expect(yield* registerLiveActivityPushToken({ activity: activity as never })).toBe(false);
+      expect(arrivals).toEqual([]);
+      yield* runBackgroundOperations();
+      expect(arrivals).toEqual(["rotated-activity-token"]);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => relayRegistrationStore.save.mockImplementation(persist))),
+      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+      Effect.provide(layerRelayTest),
+    );
+  });
+
   it.effect("registers a Live Activity rotation while the native token read is stuck", () => {
     Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test" } };
     const requested = Promise.withResolvers<void>();

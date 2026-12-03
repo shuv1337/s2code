@@ -24,6 +24,14 @@ const native = {
   apsEnvironment: "sandbox",
 } as const;
 const owner = { accountId: "a", sessionId: AuthSessionId.make("session-a") };
+const lanOwner = { accountId: null, sessionId: AuthSessionId.make("lan-session") };
+const hybrid = {
+  ...defaultIosPushPreference,
+  registration: "registered",
+  installationId: "phone",
+  owners: [lanOwner, owner],
+  tentativeOwners: [owner],
+} satisfies IosPushPreference;
 
 function setup(
   options: {
@@ -40,6 +48,7 @@ function setup(
     readonly deleteStatus?: number;
     readonly putReply?: () => { readonly status: number; readonly owner: IosPushOwner };
     readonly abandonedPutGrace?: Promise<void>;
+    readonly onNativeRead?: (reads: number) => void;
   } = {},
 ) {
   const preference = new Map<EnvironmentId, IosPushPreference>();
@@ -54,6 +63,7 @@ function setup(
   const firstDelete = new Map([home, work].map((id) => [id, Promise.withResolvers<void>()]));
   const cleared = Promise.withResolvers<void>();
   const loads: Promise<IosPushPreference | undefined>[] = [];
+  let nativeReads = 0;
   const controller = createDirectIosPushRegistration({
     load: (id) => {
       const load = options.read ? options.read() : Promise.resolve(preference.get(id));
@@ -79,6 +89,7 @@ function setup(
         : "unsupported",
     readNativeRegistration: async () => {
       nativeStarted.resolve();
+      options.onNativeRead?.(++nativeReads);
       await options.nativeGate;
       return native;
     },
@@ -219,44 +230,238 @@ it.effect("waits out an abandoned PUT before the DELETE that confirms removal", 
   }),
 );
 
-it.effect("keeps the confirmed LAN owner when an unconfirmed relay owner departs", () =>
+// The re-enable PUT is a plain promise chain, so asserting it has not dispatched can only give
+// that chain a fixed number of turns.
+const flushMicrotasks = function* () {
+  for (let turn = 0; turn < 30; turn++) yield* Effect.promise(() => Promise.resolve());
+};
+
+// Disables after an abandoned PUT and holds the confirming DELETE that follows its grace.
+const holdConfirmingDelete = (onNativeRead?: (reads: number) => void) =>
   Effect.gen(function* () {
-    const lan = { accountId: null, sessionId: AuthSessionId.make("lan-session") };
-    let reply: { status: number; owner: IosPushOwner } = { status: 204, owner: lan };
+    const grace = Promise.withResolvers<void>();
+    const confirmingStarted = Promise.withResolvers<void>();
+    const confirmingLands = Promise.withResolvers<void>();
     let abandon = false;
+    let deletes = 0;
     const fixture = setup({
-      putReply: () => reply,
+      abandonedPutGrace: grace.promise,
+      ...(onNativeRead && { onNativeRead }),
       applyPut: async () => {
         if (abandon) throw new Error("PUT timed out");
       },
-    });
-    yield* Effect.promise(() => fixture.enable(home));
-    reply = { status: 204, owner };
-    abandon = true;
-    yield* Effect.promise(() => fixture.controller.sync(home));
-    expect(fixture.preference.get(home)).toMatchObject({
-      registration: "registered",
-      owners: [lan, owner],
-      tentativeOwners: [owner],
-    });
-
-    const removedAs: (readonly IosPushOwner[])[] = [];
-    yield* fixture.controller.forgetOwners(home, [owner], {
-      installationId: "phone",
-      remove: async (_installationId, _canDispatch, owners) => {
-        removedAs.push(owners);
-        return 403;
+      applyDelete: async () => {
+        if (++deletes !== 2) return;
+        confirmingStarted.resolve();
+        await confirmingLands.promise;
       },
     });
-    expect(removedAs[0]).toEqual([owner]);
-    expect(fixture.preference.get(home)).toEqual({
+    yield* Effect.promise(() => fixture.enable(home));
+    abandon = true;
+    yield* Effect.promise(() => fixture.controller.sync(home));
+    abandon = false;
+
+    const disabling = yield* fixture.controller.disable(home).pipe(Effect.forkChild);
+    yield* Effect.promise(() => fixture.firstDelete.get(home)!.promise);
+    yield* TestClock.adjust("10 seconds");
+    expect(yield* Fiber.join(disabling)).toBe("pending-unregister");
+    grace.resolve();
+    yield* Effect.promise(() => confirmingStarted.promise);
+    return { fixture, land: confirmingLands.resolve };
+  });
+
+it.effect("joins the removal in flight instead of racing its confirming DELETE", () =>
+  Effect.gen(function* () {
+    const { fixture, land } = yield* holdConfirmingDelete();
+    const retry = fixture.controller.sync(home);
+    land();
+    yield* Effect.promise(() => retry);
+    yield* Effect.promise(() => fixture.cleared);
+    expect(fixture.requests).toEqual([
+      "PUT home/phone",
+      "PUT home/phone",
+      "DELETE home/phone",
+      "DELETE home/phone",
+    ]);
+    expect(fixture.preference.has(home)).toBe(false);
+  }),
+);
+
+it.effect("holds a re-enable's PUT until the confirming DELETE lands", () =>
+  Effect.gen(function* () {
+    const reenableRead = Promise.withResolvers<void>();
+    const { fixture, land } = yield* holdConfirmingDelete((reads) => {
+      if (reads === 3) reenableRead.resolve();
+    });
+    const enabling = fixture.enable(home);
+    yield* Effect.promise(() => reenableRead.promise);
+    yield* flushMicrotasks();
+    expect(fixture.requests).toEqual([
+      "PUT home/phone",
+      "PUT home/phone",
+      "DELETE home/phone",
+      "DELETE home/phone",
+    ]);
+    land();
+    yield* Effect.promise(() => enabling);
+    expect(fixture.requests).toEqual([
+      "PUT home/phone",
+      "PUT home/phone",
+      "DELETE home/phone",
+      "DELETE home/phone",
+      "PUT home/phone",
+    ]);
+    expect(fixture.rows.size).toBe(1);
+    expect(fixture.preference.get(home)).toMatchObject({
+      state: "enabled",
+      registration: "registered",
+    });
+  }),
+);
+
+it("records an owner added before an abandoned PUT as tentative", async () => {
+  let reply: { status: number; owner: IosPushOwner } = { status: 204, owner: lanOwner };
+  let abandon = false;
+  const fixture = setup({
+    putReply: () => reply,
+    applyPut: async () => {
+      if (abandon) throw new Error("PUT timed out");
+    },
+  });
+  await fixture.enable(home);
+  reply = { status: 204, owner };
+  abandon = true;
+  await fixture.controller.sync(home);
+  expect(fixture.preference.get(home)).toEqual(hybrid);
+});
+
+it.effect.each([
+  [
+    204,
+    {
       ...defaultIosPushPreference,
       registration: "registered",
       installationId: "phone",
-      owners: [lan],
+      owners: [lanOwner],
+    },
+  ],
+  [
+    404,
+    {
+      ...defaultIosPushPreference,
+      registration: "registered",
+      installationId: "phone",
+      owners: [lanOwner],
+    },
+  ],
+  [403, hybrid],
+  [0, hybrid],
+] as const)(
+  "keeps the LAN enrollment when the departing owner's DELETE returns %s",
+  ([status, expected]) =>
+    Effect.gen(function* () {
+      const fixture = setup();
+      fixture.preference.set(home, hybrid);
+      const removedAs: (readonly IosPushOwner[])[] = [];
+      yield* fixture.controller.forgetOwners(home, [owner], {
+        installationId: "phone",
+        remove: async (_installationId, _canDispatch, owners) => {
+          removedAs.push(owners);
+          return status;
+        },
+      });
+      expect(removedAs).toEqual([[owner]]);
+      expect(fixture.preference.get(home)).toEqual(expected);
+      expect(fixture.recoveries.size).toBe(0);
+    }),
+);
+
+it.effect("keeps the unresolved departing owner when no credential can send its DELETE", () =>
+  Effect.gen(function* () {
+    const fixture = setup();
+    fixture.preference.set(home, hybrid);
+    yield* fixture.controller.forgetOwners(home, [owner], {
+      installationId: "phone",
+      remove: null,
     });
-    expect(fixture.recoveries.size).toBe(0);
+    expect(fixture.preference.get(home)).toEqual(hybrid);
   }),
+);
+
+it.effect("sends the departing DELETE and returns at the deadline while the write stalls", () =>
+  Effect.gen(function* () {
+    const fixture = setup({ write: () => new Promise(() => {}) });
+    fixture.preference.set(home, hybrid);
+    const removedAs: (readonly IosPushOwner[])[] = [];
+    const forgetting = yield* fixture.controller
+      .forgetOwners(home, [owner], {
+        installationId: "phone",
+        remove: async (_installationId, _canDispatch, owners) => {
+          removedAs.push(owners);
+          return 204;
+        },
+      })
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("10 seconds");
+    yield* Fiber.join(forgetting);
+    expect(removedAs).toEqual([[owner]]);
+  }),
+);
+
+it.effect.each([204, 403])(
+  "keeps the LAN enrollment when a relay PUT held across forgetOwners returns %s",
+  (status) =>
+    Effect.gen(function* () {
+      const relayPutStarted = Promise.withResolvers<void>();
+      const releaseRelayPut = Promise.withResolvers<void>();
+      let reply: { status: number; owner: IosPushOwner } = { status: 204, owner: lanOwner };
+      let hold = false;
+      let relayHolds = false;
+      const fixture = setup({
+        putReply: () => reply,
+        applyPut: async () => {
+          if (!hold) return;
+          relayPutStarted.resolve();
+          await releaseRelayPut.promise;
+          relayHolds = status === 204;
+        },
+      });
+      yield* Effect.promise(() => fixture.enable(home));
+      reply = { status, owner };
+      hold = true;
+      const syncing = fixture.controller.sync(home);
+      yield* Effect.promise(() => relayPutStarted.promise);
+
+      const deletes: boolean[] = [];
+      const firstDelete = Promise.withResolvers<void>();
+      const forgetting = yield* fixture.controller
+        .forgetOwners(home, [owner], {
+          installationId: "phone",
+          remove: async (_installationId, canDispatch) => {
+            if (!canDispatch()) return 0;
+            deletes.push(relayHolds);
+            firstDelete.resolve();
+            return relayHolds ? 204 : 403;
+          },
+        })
+        .pipe(Effect.forkChild);
+      yield* Effect.promise(() => firstDelete.promise);
+      releaseRelayPut.resolve();
+      yield* Fiber.join(forgetting);
+      yield* Effect.promise(() => syncing);
+
+      expect(deletes).toEqual([false, status === 204]);
+      expect(fixture.preference.get(home)).toEqual(
+        status === 204
+          ? {
+              ...defaultIosPushPreference,
+              registration: "registered",
+              installationId: "phone",
+              owners: [lanOwner],
+            }
+          : hybrid,
+      );
+    }),
 );
 
 it("keeps an iosPushV1-only host on the relay path", async () => {

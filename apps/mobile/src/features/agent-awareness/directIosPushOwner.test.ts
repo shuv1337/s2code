@@ -51,6 +51,21 @@ it("marks departures that leave a confirmed owner holding the enrollment", () =>
       owners: [relayOwner, lanOwner],
       tentativeOwners: [lanOwner],
     },
+    removing: {
+      state: "pending-unregister",
+      installationId: "phone",
+      owners: [lanOwner, relayOwner],
+    },
+    legacyRelayFirst: {
+      ...defaultIosPushPreference,
+      registration: "registered",
+      owners: [relayOwner, lanOwner],
+    },
+    legacyLanFirst: {
+      ...defaultIosPushPreference,
+      registration: "registered",
+      owners: [lanOwner, relayOwner],
+    },
   };
   expect(
     outgoingIosPushPreferences(preferences, (accountId) => accountId === "a").map(
@@ -60,6 +75,9 @@ it("marks departures that leave a confirmed owner holding the enrollment", () =>
     ["hybrid", [relayOwner], true],
     ["unconfirmed", [relayOwner], false],
     ["confirmed", [relayOwner], false],
+    ["removing", [relayOwner], false],
+    ["legacyRelayFirst", [relayOwner], false],
+    ["legacyLanFirst", [relayOwner], true],
   ]);
 });
 

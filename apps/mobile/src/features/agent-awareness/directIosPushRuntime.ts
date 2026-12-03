@@ -197,7 +197,7 @@ const registration = createDirectIosPushRegistration({
         input: [
           installationId,
           isRegistration(refreshed) ? refreshed : payload,
-          () => canDispatch() && (owner?.accountId == null || owner.accountId === relayAccountId()),
+          () => (owner?.accountId == null || owner.accountId === relayAccountId()) && canDispatch(),
           async (authorization) => {
             const candidate = iosPushAuthorizationOwner(authorization);
             if (

@@ -2,7 +2,11 @@ import type { PreparedHttpAuthorization } from "@t3tools/client-runtime/connecti
 import { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { IosPushOwner, IosPushPreferences } from "../../persistence/ios-push-preferences";
+import type {
+  IosPushOwner,
+  IosPushPreference,
+  IosPushPreferences,
+} from "../../persistence/ios-push-preferences";
 
 const sessionClaims = Schema.decodeUnknownOption(
   Schema.StringFromBase64Url.pipe(
@@ -37,6 +41,14 @@ export function sameIosPushOwner(left: IosPushOwner, right: IosPushOwner): boole
   return left.accountId === right.accountId && left.sessionId === right.sessionId;
 }
 
+function tentativeIosPushOwners(preference: IosPushPreference): readonly IosPushOwner[] {
+  if (preference.state !== "enabled") return [];
+  if (preference.tentativeOwners) return preference.tentativeOwners;
+  // Records written before tentativeOwners existed: a 204 kept only its owner, and later
+  // unconfirmed owners were appended after it.
+  return preference.registration === "registered" ? (preference.owners?.slice(1) ?? []) : [];
+}
+
 export function outgoingIosPushPreferences(
   preferences: IosPushPreferences,
   leaves: (accountId: string) => boolean,
@@ -45,12 +57,14 @@ export function outgoingIosPushPreferences(
     if (preference.state === "revoke-needed") return [];
     const leaving = (owner: IosPushOwner) => owner.accountId !== null && leaves(owner.accountId);
     const owners = preference.owners?.filter(leaving) ?? [];
-    const tentative = preference.state === "enabled" ? (preference.tentativeOwners ?? []) : [];
+    const tentative = tentativeIosPushOwners(preference);
     const retainsConfirmedOwner =
-      preference.owners?.some(
+      preference.state === "enabled" &&
+      (preference.owners?.some(
         (owner) =>
           !leaving(owner) && !tentative.some((candidate) => sameIosPushOwner(candidate, owner)),
-      ) ?? false;
+      ) ??
+        false);
     const hasOutgoingIntent =
       preference.state === "enabled" &&
       !preference.owners?.length &&

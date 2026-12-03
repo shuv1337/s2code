@@ -576,7 +576,10 @@ const registerLiveActivityWithRelay = Effect.fn("remoteRegistration.registerLive
             canDispatch,
             onDispatch: (at) =>
               onDispatch(at).pipe(
-                Effect.tap((proceeds) => (proceeds ? Effect.sync(onRequest) : Effect.void)),
+                // The relay client rechecks canDispatch after onDispatch and can still skip the POST.
+                Effect.tap((proceeds) =>
+                  proceeds && canDispatch() ? Effect.sync(onRequest) : Effect.void,
+                ),
               ),
           });
         }),
