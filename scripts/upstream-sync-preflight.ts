@@ -290,12 +290,36 @@ const deployPath = `${workflowDir}/deploy-relay.yml`;
 const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
 const testFile =
-  /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|\.(?:test|spec)\.(?:sh|py)$|Test\.(?:kt|java)$|(?:^|\/)[Tt]ests\/(?!(?:[^/]+\/)*[Ff]ixtures?(?:\/|\.swift$)).+\.swift$)/u;
-const balancedParens = String.raw`\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)`;
-const swiftTest = new RegExp(
-  String.raw`@Test\b(?:\s*(?:${balancedParens}\s*)?(?:(?:@\w+(?:${balancedParens})?|\w+)\s+)*?func\s+(?<name>\w+)\s*\()?|\bfunc\s+(?<legacyName>test\w*)\s*\(`,
-  "gu",
-);
+  /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|\.(?:test|spec)\.(?:sh|py)$|Test\.(?:kt|java)$|(?:^|\/)[Tt]ests\/(?!(?:[^/]+\/)*(?:[Ff]ixtures?\/|[^/]*[Ff]ixtures?\.swift$)).+\.swift$)/u;
+const swiftTest =
+  /@Test\b(?:\s*(?:\(\)\s*)?(?:(?:@\w+(?:\(\))?|\w+)\s+)*?func\s+(?<name>\w+)\s*\()?|\bfunc\s+(?<legacyName>test\w*)\s*\(/gu;
+
+function swiftTestEntries(source: string) {
+  const tokens = /@\w+\s*\(|"(?:\\.|[^"\\])*"|[()]/gsu;
+  let declarations = "";
+  let start = 0;
+  let depth = 0;
+  for (const { 0: token, index } of source.matchAll(tokens)) {
+    if (token.startsWith("@")) {
+      if (depth === 0) {
+        const end = index + token.length;
+        declarations += source.slice(start, end);
+        start = end;
+      }
+      depth += 1;
+    } else if (depth > 0 && token === "(") {
+      depth += 1;
+    } else if (depth > 0 && token === ")") {
+      depth -= 1;
+      if (depth === 0) start = index;
+    }
+  }
+  return Array.from(
+    (declarations + source.slice(start)).matchAll(swiftTest),
+    ({ groups }) => groups?.name ?? groups?.legacyName,
+  );
+}
+
 function callPath(callee: ts.Expression): string[] {
   if (ts.isIdentifier(callee)) return [callee.text];
   return ts.isPropertyAccessExpression(callee)
@@ -331,14 +355,13 @@ function scriptTestEntries(file: string, source: string) {
 
 function testEntries(file: string, source: string) {
   if (/\.[cm]?[jt]sx?$/u.test(file)) return scriptTestEntries(file, source);
+  if (file.endsWith(".swift")) return swiftTestEntries(source);
   const pattern = file.endsWith(".sh")
     ? /^\s*(?<name>(?:assert_\w+|test_\w+)[^\S\n]+[^\r\n]*)/gmu
     : file.endsWith(".py")
       ? /^\s*def (?<name>test_\w+)\s*\(/gmu
-      : file.endsWith(".swift")
-        ? swiftTest
-        : /@Test\b/gu;
-  return Array.from(source.matchAll(pattern), ({ groups }) => groups?.name ?? groups?.legacyName);
+      : /@Test\b/gu;
+  return Array.from(source.matchAll(pattern), ({ groups }) => groups?.name);
 }
 
 function requiredTests(
@@ -368,7 +391,7 @@ function requiredTests(
 const branding = /\bT3 Code\b/iu;
 // User docs may still name upstream, the `t3_*` tool family, and the workflow `T3` global.
 const bareProductName =
-  /(?<![Uu]pstream )\bT3\b(?!(?: ?(?:Code|CODE|Connect|Chat|Watch|threads?|tools?|MCP)|-delegated)\b|;)/u;
+  /(?<![Uu]pstream )\bT3\b(?!(?: ?(?:Code|CODE|Connect|Chat|Watch|threads?|tools?|MCP)|-delegated)\b)/u;
 const telemetry = [
   {
     label: "analytics SDK",
@@ -415,7 +438,7 @@ function disallowedBranding({ file, line }: AddedLine) {
     if (entry.path === file) line = line.replace(new RegExp(entry.pattern, "gu"), " ");
   }
   if (branding.test(line)) return "T3 Code copy";
-  if (file.startsWith("docs/user/") && bareProductName.test(line.replace(/`[^`]*`/gu, " "))) {
+  if (file.startsWith("docs/user/") && bareProductName.test(line)) {
     return "bare T3 product name";
   }
   return undefined;
@@ -511,7 +534,7 @@ const workflowRenames = Effect.fn("upstreamSync.workflowRenames")(function* (
   for (let index = 0; index < fields.length; index += 2) {
     const [status, from, to] = fields.slice(index, index + 3);
     if (status?.startsWith("R") && from !== undefined && to !== undefined) {
-      renamedFrom.set(to, from);
+      if (isWorkflow(from) && isWorkflow(to)) renamedFrom.set(to, from);
       index += 1;
     }
   }

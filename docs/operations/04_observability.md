@@ -6,14 +6,14 @@ Server observability has three outputs: pretty stdout logs (not persisted locall
 
 Default trace paths (`server.trace.ndjson`):
 
-- Production / explicit `--home-dir` / `S2CODE_HOME`: `<home>/userdata/logs/server.trace.ndjson`
+- Production / explicit `--base-dir` / `S2CODE_HOME`: `<home>/userdata/logs/server.trace.ndjson`
 - Linked worktree dev run: `<worktree>/.t3/userdata/logs/server.trace.ndjson`
 - Non-worktree dev run: `~/.t3/dev/logs/server.trace.ndjson`
 
 Summarize counts, rates, and latency percentiles offline (even while a server is stalled or stopped):
 
 ```sh
-t3 trace summary --since 30m --limit 40
+s2code-nightly trace summary --since 30m --limit 40
 # Set S2CODE_TRACE_FILE=/path/to/server.trace.ndjson for dev or copied traces
 ```
 
@@ -51,9 +51,12 @@ vp run dev
 
 On macOS and Linux (not Windows), send `SIGUSR2` to the server PID from `server-runtime.json` (in the server's state dir beside `logs/`) to write `<logsDir>/server-<pid>-<timestamp>.heapsnapshot` for Chrome DevTools Memory tab:
 
+Use the running server's S2Code home. Fresh nightly installs use `~/.s2code-v2-nightly`; upgraded installs may still use `~/.shuv2code-v2-nightly`. If the server was started with `--base-dir` or `S2CODE_HOME`, use that directory instead.
+
 ```sh
-pid="$(jq .pid "${S2CODE_HOME:-$HOME/.s2code-v2}/userdata/server-runtime.json")"
-ps -p "$pid" -o command=   # verify it is the T3 server—never signal desktop or launcher
+s2code_home="$HOME/.s2code-v2-nightly" # Set this to the running server's home.
+pid="$(jq .pid "$s2code_home/userdata/server-runtime.json")"
+ps -p "$pid" -o command=   # verify it is the S2Code server—never signal desktop or launcher
 kill -USR2 "$pid"
 ```
 

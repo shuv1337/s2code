@@ -8,6 +8,10 @@
     {
       "path": "apps/web/src/components/settings/ThemeImportDialog.tsx",
       "pattern": "\\bupstreamName:\\s*\"T3 Code\""
+    },
+    {
+      "path": "docs/user/workflows.md",
+      "pattern": "(?:^\\s*const \\{[^}]+\\} = T3;|`T3`(?=, `Effect`))"
     }
   ],
   "workflowSecretAllowlist": ["GITHUB_TOKEN"],
