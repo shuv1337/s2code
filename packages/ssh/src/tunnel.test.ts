@@ -493,7 +493,7 @@ describe("ssh tunnel scripts", () => {
           assert.include(result.stderr, "https://github.com/shuv1337/s2code/releases/download");
         } else {
           assert.notInclude(result.stderr, "download attempt");
-          assert.include(result.stderr, "has no t3 release archive.");
+          assert.include(result.stderr, "has no S2Code release archive.");
         }
       } finally {
         NodeFS.rmSync(root, { recursive: true, force: true });
@@ -531,7 +531,7 @@ describe("ssh tunnel scripts", () => {
           env: { HOME: NodePath.join(root, "home"), PATH: `${bin}:${process.env.PATH ?? ""}` },
         });
         assert.notEqual(result.status, 0);
-        assert.include(result.stderr, "has no t3 release archive.");
+        assert.include(result.stderr, "has no S2Code release archive.");
         assert.isFalse(NodeFS.existsSync(NodePath.join(root, "home", "host-t3-called")));
       } finally {
         NodeFS.rmSync(root, { recursive: true, force: true });

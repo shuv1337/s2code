@@ -290,7 +290,36 @@ const deployPath = `${workflowDir}/deploy-relay.yml`;
 const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
 const testFile =
-  /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|\.(?:test|spec)\.(?:sh|py)$|Test\.(?:kt|java)$|(?:^|\/)[Tt]ests\/.+\.swift$)/u;
+  /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|\.(?:test|spec)\.(?:sh|py)$|Test\.(?:kt|java)$|(?:^|\/)[Tt]ests\/(?!(?:[^/]+\/)*(?:[Ff]ixtures?\/|[^/]*[Ff]ixtures?\.swift$)).+\.swift$)/u;
+const swiftTest =
+  /@Test\b(?:\s*(?:\(\)\s*)?(?:(?:@\w+(?:\(\))?|\w+)\s+)*?func\s+(?<name>\w+)\s*\()?|\bfunc\s+(?<legacyName>test\w*)\s*\(/gu;
+
+function swiftTestEntries(source: string) {
+  const tokens = /@\w+\s*\(|"(?:\\.|[^"\\])*"|[()]/gsu;
+  let declarations = "";
+  let start = 0;
+  let depth = 0;
+  for (const { 0: token, index } of source.matchAll(tokens)) {
+    if (token.startsWith("@")) {
+      if (depth === 0) {
+        const end = index + token.length;
+        declarations += source.slice(start, end);
+        start = end;
+      }
+      depth += 1;
+    } else if (depth > 0 && token === "(") {
+      depth += 1;
+    } else if (depth > 0 && token === ")") {
+      depth -= 1;
+      if (depth === 0) start = index;
+    }
+  }
+  return Array.from(
+    (declarations + source.slice(start)).matchAll(swiftTest),
+    ({ groups }) => groups?.name ?? groups?.legacyName,
+  );
+}
+
 function callPath(callee: ts.Expression): string[] {
   if (ts.isIdentifier(callee)) return [callee.text];
   return ts.isPropertyAccessExpression(callee)
@@ -326,14 +355,13 @@ function scriptTestEntries(file: string, source: string) {
 
 function testEntries(file: string, source: string) {
   if (/\.[cm]?[jt]sx?$/u.test(file)) return scriptTestEntries(file, source);
+  if (file.endsWith(".swift")) return swiftTestEntries(source);
   const pattern = file.endsWith(".sh")
     ? /^\s*(?<name>(?:assert_\w+|test_\w+)[^\S\n]+[^\r\n]*)/gmu
     : file.endsWith(".py")
       ? /^\s*def (?<name>test_\w+)\s*\(/gmu
-      : file.endsWith(".swift")
-        ? /@Test\b(?:\s*(?:\([^()\n]*\)\s*)?(?:@\w+\s+)*func\s+(?<name>\w+)\s*\()?|\bfunc\s+(?<legacyName>test\w*)\s*\(/gu
-        : /@Test\b/gu;
-  return Array.from(source.matchAll(pattern), ({ groups }) => groups?.name ?? groups?.legacyName);
+      : /@Test\b/gu;
+  return Array.from(source.matchAll(pattern), ({ groups }) => groups?.name);
 }
 
 function requiredTests(
@@ -361,6 +389,9 @@ function requiredTests(
   return required;
 }
 const branding = /\bT3 Code\b/iu;
+// User docs may still name upstream, the `t3_*` tool family, and the workflow `T3` global.
+const bareProductName =
+  /(?<![Uu]pstream )\bT3\b(?!(?: ?(?:Code|CODE|Connect|Chat|Watch|threads?|tools?|MCP)|-delegated)\b)/u;
 const telemetry = [
   {
     label: "analytics SDK",
@@ -402,11 +433,15 @@ const decodeQuotedPath = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema
 const isAllowed = (allowlist: Allowlist, { file, line }: AddedLine) =>
   allowlist.some((entry) => entry.path === file && new RegExp(entry.pattern, "u").test(line));
 
-function hasDisallowedBranding({ file, line }: AddedLine) {
+function disallowedBranding({ file, line }: AddedLine) {
   for (const entry of invariants.brandingAllowlist) {
     if (entry.path === file) line = line.replace(new RegExp(entry.pattern, "gu"), " ");
   }
-  return branding.test(line);
+  if (branding.test(line)) return "T3 Code copy";
+  if (file.startsWith("docs/user/") && bareProductName.test(line)) {
+    return "bare T3 product name";
+  }
+  return undefined;
 }
 
 const collectAddedLines = Effect.fn("upstreamSync.collectAddedLines")(function* (
@@ -488,6 +523,24 @@ function stepCommands(job: Schema.JsonObject | undefined) {
   );
 }
 
+const workflowRenames = Effect.fn("upstreamSync.workflowRenames")(function* (
+  root: string,
+  base: string,
+) {
+  const fields = paths(
+    yield* git(root, ["diff", "-M", "--name-status", "-z", base, "--", workflowDir]),
+  );
+  const renamedFrom = new Map<string, string>();
+  for (let index = 0; index < fields.length; index += 2) {
+    const [status, from, to] = fields.slice(index, index + 3);
+    if (status?.startsWith("R") && from !== undefined && to !== undefined) {
+      if (isWorkflow(from) && isWorkflow(to)) renamedFrom.set(to, from);
+      index += 1;
+    }
+  }
+  return renamedFrom;
+});
+
 const changeNames = (root: string, ...revisions: string[]) =>
   git(root, ["diff", "--name-only", "-z", "--no-renames", ...revisions, "--"]).pipe(
     Effect.map(paths),
@@ -518,9 +571,10 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
     const upstreamSource = mergingTarget ? yield* readGitFile(root, upstream, file) : undefined;
     const original = yield* git(root, ["show", `${base}:${file}`]);
     const ancestor = incoming.has(file) ? yield* readGitFile(root, forkPoint, file) : undefined;
+    const upstreamDeleted = incoming.has(file) && upstreamSource === undefined;
     const fullPath = path.join(root, file);
     if (!(yield* fs.exists(fullPath))) {
-      if (incoming.has(file) && upstreamSource === undefined) {
+      if (upstreamDeleted) {
         if (original === ancestor) continue;
         const exception = deletions.find(({ path }) => path === file);
         if (exception) {
@@ -535,12 +589,11 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
       testEntries(file, yield* fs.readFileString(fullPath)),
       (name) => name,
     );
-    const required = requiredTests(
-      file,
-      original,
-      ancestor,
-      incoming.has(file) ? upstreamSource : undefined,
-    );
+    // Upstream deleting a fork-modified file retires none of its cases, as deleting it would not.
+    const required =
+      upstreamDeleted && original !== ancestor
+        ? requiredTests(file, original, undefined, undefined)
+        : requiredTests(file, original, ancestor, incoming.has(file) ? upstreamSource : undefined);
     for (const [name, expected] of required) {
       const found = candidate.get(name)?.length ?? 0;
       if (found < expected) {
@@ -612,14 +665,13 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
     [
       "Branding",
       Effect.sync(() =>
-        added
-          .filter(
-            (entry) =>
-              isBrandSource(entry.file) &&
-              !testFile.test(entry.file) &&
-              hasDisallowedBranding(entry),
-          )
-          .map(({ file }) => `${file}: new T3 Code copy`),
+        added.flatMap((entry) => {
+          const kind =
+            isBrandSource(entry.file) && !testFile.test(entry.file)
+              ? disallowedBranding(entry)
+              : undefined;
+          return kind === undefined ? [] : [`${entry.file}: new ${kind}`];
+        }),
       ),
     ],
     [
@@ -677,8 +729,11 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
           violations.push(`${deployPath}: differs from ${baseRef}`);
         }
         const changedWorkflows = new Set(added.map(({ file }) => file).filter(isWorkflow));
+        const renamedFrom = changedWorkflows.size
+          ? yield* workflowRenames(root, base)
+          : new Map<string, string>();
         for (const file of changedWorkflows) {
-          const before = yield* readGitFile(root, base, file);
+          const before = yield* readGitFile(root, base, renamedFrom.get(file) ?? file);
           const { jobs: oldJobs, ...oldFields } =
             before === undefined ? { jobs: undefined } : yield* decodeWorkflow(before);
           const { jobs, ...fields } =

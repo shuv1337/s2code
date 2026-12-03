@@ -540,6 +540,109 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
         expect(yield* check).toEqual(["Fork tests"]);
       }),
   );
+
+  it.effect("keeps the fork floor when a fork-modified suite upstream deleted is kept", () =>
+    Effect.gen(function* () {
+      const { root, git, write } = yield* fixture();
+      yield* git(["switch", "upstream"]);
+      yield* git(["rm", "--quiet", retiredTest]);
+      yield* git(["commit", "--quiet", "-m", "Upstream deletes the suite"]);
+      yield* git(["switch", "main"]);
+      yield* git(["merge", "--no-commit", "upstream"], 1);
+      const check = () => gate(root, "fork-main", "upstream");
+      yield* write(retiredTest, forkAddition);
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(retiredTest, survivingTest + forkAddition);
+      expect(yield* check()).toEqual([]);
+    }),
+  );
+
+  it.effect.each([
+    { label: "tuple arguments", arguments: "[(1, 2)]" },
+    { label: "deeply nested arguments", arguments: "[make(.value(other(1)))]" },
+    { label: "quoted parentheses", arguments: String.raw`["\")"]` },
+  ])("counts a Swift test with $label once", ({ arguments: argumentsSource }) =>
+    Effect.gen(function* () {
+      const { root, git, write } = yield* fixture();
+      yield* write(
+        swiftTest,
+        `${swiftTests}@Test(arguments: ${argumentsSource})\nfunc testArguments(value: Value) {}\n`,
+      );
+      yield* git(["commit", "-am", "Fork Swift coverage"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      const check = () => gate(root, "fork-main", "upstream");
+      yield* write(
+        swiftTest,
+        `${swiftTests}@Test(arguments: [1, 2])\nfunc testArguments(value: Int) {}\n`,
+      );
+      expect(yield* check()).toEqual([]);
+      yield* write(swiftTest, swiftTests);
+      expect(yield* check()).toEqual(["Fork tests"]);
+    }),
+  );
+
+  it.effect("does not protect Swift fixture directories or files", () =>
+    Effect.gen(function* () {
+      const { root, git, write, remove } = yield* fixture();
+      const fixtures = ["Fixtures/Payloads.swift", "Fixtures.swift", "PayloadFixtures.swift"].map(
+        (file) => `packages/watch-native/Tests/T3WatchKitTests/${file}`,
+      );
+      for (const file of fixtures) yield* write(file, "let payload = 1\n");
+      yield* git(["add", ...fixtures]);
+      yield* git(["commit", "--quiet", "-m", "Add Swift fixtures"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      for (const file of fixtures) yield* remove(file);
+      expect(yield* gate(root, "fork-main", "upstream")).toEqual([]);
+    }),
+  );
+
+  it.effect.each([
+    { label: "an active workflow", extension: "yml", failures: [] },
+    { label: "a disabled template", extension: "yml.disabled", failures: ["Workflows"] },
+  ])("checks the secret baseline when renaming $label", ({ extension, failures }) =>
+    Effect.gen(function* () {
+      const { root, git, write } = yield* fixture();
+      const before = `.github/workflows/release.${extension}`;
+      const after = ".github/workflows/publish.yml";
+      const source = `${minimalWorkflow}    env:\n      TOKEN: \${{ secrets.RELEASE_TOKEN }}\n`;
+      yield* write(before, source);
+      yield* git(["add", before]);
+      yield* git(["commit", "--quiet", "-m", "Release workflow"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      yield* git(["mv", before, after]);
+      const check = () => gate(root, "fork-main", "upstream");
+      expect(yield* check()).toEqual(failures);
+      yield* write(after, `${source}      OTHER: \${{ secrets.UPSTREAM_TOKEN }}\n`);
+      expect(yield* check()).toEqual(["Workflows"]);
+    }),
+  );
+
+  it.effect("rejects a bare T3 product name in user docs only", () =>
+    Effect.gen(function* () {
+      const { root, write, remove } = yield* fixture();
+      const check = () => gate(root, "fork-main", "upstream");
+      const doc = "docs/user/foo.md";
+      yield* write(doc, "Open the T3 thread.\n");
+      yield* write(
+        "docs/user/workflows.md",
+        "```ts\nconst { workflow } = T3;\n```\n- `T3`, `Effect`, and `Schema` are globals.\n",
+      );
+      expect(yield* check()).toEqual([]);
+      for (const copy of [
+        "Restart T3; then reconnect.",
+        "T3 pauses sending.",
+        "The status reads `T3 pauses sending`.",
+        "Restart `T3`.",
+        "Set the app = T3;",
+      ]) {
+        yield* write(doc, `${copy}\n`);
+        expect(yield* check(), copy).toEqual(["Branding"]);
+      }
+      yield* remove(doc);
+      yield* write("apps/web/src/components/Pause.tsx", 'const label = "T3 pauses sending";\n');
+      expect(yield* check()).toEqual([]);
+    }),
+  );
 });
 
 it.layer(NodeServices.layer)("preflight commands", (it) => {
