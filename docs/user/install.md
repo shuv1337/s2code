@@ -128,7 +128,7 @@ Windows on Arm desktop app you already have will still be offered the next updat
 the x64 build, which installs over it and runs under x64 emulation without asking. Expect two
 problems: the WSL backend likely fails, because the x64 build carries an x64 Linux runtime and
 an Arm distro cannot run it; and Windows 10 on Arm has no x64 emulation, so the app may not start.
-To stay on the Arm version you have, set `T3CODE_DISABLE_AUTO_UPDATE=1` before the app starts.
+To stay on the Arm version you have, set `S2CODE_DISABLE_AUTO_UPDATE=1` before the app starts.
 To run a server on Windows on Arm, build it from source as described for Intel Macs.
 
 ## Desktop app
@@ -193,11 +193,11 @@ architecture with `uname -m`: for `x86_64`, choose a file ending in
 `arm64.deb`.
 
 To launch an AppImage, open a terminal in its download folder. Replace
-`T3-Code.AppImage` below with the exact filename you downloaded:
+`S2Code.AppImage` below with the exact filename you downloaded:
 
 ```bash
-chmod +x ./T3-Code.AppImage
-./T3-Code.AppImage
+chmod +x ./S2Code.AppImage
+./S2Code.AppImage
 ```
 
 The `.deb` updates itself like the other desktop builds. It asks for your
