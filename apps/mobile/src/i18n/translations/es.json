@@ -13033,5 +13033,9 @@
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Llamadas a herramientas en el chat",
   "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
-  "730db67b8fa5c1ac": [["label"], " · no disponible"]
+  "730db67b8fa5c1ac": [["label"], " · no disponible"],
+  "adf5b34fa8c2558e": "No se pudo guardar el vídeo",
+  "803b8be95bc84f86": ["Guardado en ", ["folder"]],
+  "bfea4e1c08096661": "Guardando vídeo…",
+  "aaa8d2ef5b9ce1ab": "Guardar vídeo"
 }
