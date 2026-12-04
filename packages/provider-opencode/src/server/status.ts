@@ -1,5 +1,9 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import {
+  knownProviderFailureMessage,
+  sanitizeProviderDiagnostic,
+} from "@t3tools/provider-core/server/failure";
+import {
   ProviderDriverKind,
   type ModelCapabilities,
   type ProviderOptionDescriptor,
@@ -39,6 +43,7 @@ import type { ProbedOpenCode } from "./versionProbe.ts";
 import type { Agent, ProviderListResponse } from "@opencode-ai/sdk/v2";
 import { ServiceUnavailableError } from "@opencode/protocol/errors";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
+import { openCodeServerOrigin, openCodeTransportFailure } from "./serverReachability.ts";
 
 const OPENCODE_PRESENTATION = {
   displayName: "OpenCode",
@@ -92,6 +97,8 @@ function formatOpenCodeProbeError(input: {
   const lower = detail?.toLowerCase() ?? "";
 
   if (input.isExternalServer) {
+    const unreachable = knownProviderFailureMessage(input.cause);
+    if (unreachable !== undefined) return { installed: true, message: unreachable };
     // Bare auth-code digits can be part of the endpoint's port or path.
     if (
       /(?:^|\s)(?:status(?:\s+code)?(?:\s*[:=]\s*|\s+)|http(?:\/\d(?:\.\d)?)?\s+)(?:401|403)\b/.test(
@@ -117,13 +124,15 @@ function formatOpenCodeProbeError(input: {
     ) {
       return {
         installed: true,
-        message: `Couldn't reach the configured OpenCode server at ${input.serverUrl}. Check that the server is running and the URL is correct.`,
+        message: `Couldn't reach the configured OpenCode server at ${openCodeServerOrigin(input.serverUrl) ?? "the configured URL"}. Check that the server is running and the URL is correct.`,
       };
     }
 
     return {
       installed: true,
-      message: detail ?? "Failed to connect to the configured OpenCode server.",
+      message:
+        (detail && sanitizeProviderDiagnostic(detail)) ||
+        "Failed to connect to the configured OpenCode server.",
     };
   }
 
@@ -180,7 +189,7 @@ const logDiscoveryFailure = Effect.fnUntraced(function* (input: {
     "discovery.outcome": outcome,
   });
   yield* (
-    input.cause
+    input.cause && !input.isExternalServer
       ? Effect.logWarning("OpenCode discovery failed", input.cause)
       : Effect.logWarning("OpenCode discovery failed")
   ).pipe(Effect.annotateLogs(attributes));
@@ -958,6 +967,12 @@ const checkOpenCode2 = Effect.fn("checkOpenCode2")(function* (
     message,
   });
   if (result._tag === "Failure") {
+    const error = Cause.squash(result.cause);
+    const unreachable =
+      knownProviderFailureMessage(error) ??
+      (OpenCodeRuntime.isOpenCodeRuntimeError(error)
+        ? openCodeTransportFailure(settings.serverUrl, error.cause)?.message
+        : undefined);
     yield* logDiscoveryFailure({
       phase: "models",
       isExternalServer: settings.serverUrl.trim().length > 0,
@@ -974,7 +989,7 @@ const checkOpenCode2 = Effect.fn("checkOpenCode2")(function* (
         DEFAULT_OPENCODE_MODEL_CAPABILITIES,
       ),
       slashCommands: [COMPACT_SLASH_COMMAND],
-      probe: probe("error", "OpenCode could not load its model list."),
+      probe: probe("error", unreachable ?? "OpenCode could not load its model list."),
     });
   }
   if (result.value.length === 0) {

@@ -33,6 +33,8 @@ import {
   type CursorRetryDiagnostic,
 } from "./cursorRetry.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import { sanitizeProviderDiagnostic } from "@t3tools/provider-core/server/failure";
+import { loggableRunResult } from "./CursorAgentSdkWorkerProtocol.ts";
 
 export const CURSOR_AGENT_SDK_PROTOCOL = "cursor-agent-sdk.local" as const;
 export const CURSOR_PROVIDER = ProviderDriverKind.make("cursor");
@@ -50,7 +52,7 @@ export class CursorAgentSdkRunnerError extends Schema.TaggedError<CursorAgentSdk
 }
 
 export function cursorSdkFailureMessage(error: CursorAgentSdkRunnerError): string {
-  const reason = sdkErrorReason(error.cause);
+  const { message: reason } = cursorSdkErrorDetails(error.cause, 1);
   return reason === undefined
     ? error.message
     : `Cursor Agent SDK ${error.method} failed: ${reason}`;
@@ -105,20 +107,48 @@ export function cursorUsageLimit(cause: unknown): "quota" | "rate" | null {
 }
 
 const GENERIC_SDK_ERROR_CODES = new Set(["", "error", "unknown"]);
+const GENERIC_RUN_ERROR = /^(?:error|unknown(?: error)?|run failed|provider turn failed)\.?$/i;
 
-function sdkErrorReason(cause: unknown): string | undefined {
-  if (!(cause instanceof Error)) return undefined;
-  const message = cause.message.trim();
-  if (message.length === 0) return undefined;
-  const code = Reflect.get(cause, "code");
-  const status = Reflect.get(cause, "status");
-  const details = [
-    ...(typeof code === "string" && !GENERIC_SDK_ERROR_CODES.has(code) && !message.includes(code)
-      ? [code]
-      : []),
-    ...(typeof status === "number" ? [`HTTP ${status}`] : []),
-  ];
-  return details.length === 0 ? message : `${message} (${details.join(", ")})`;
+export function cursorSdkErrorDetails(cause: unknown, maxDepth = 8) {
+  const parts = new Set<string>();
+  let code: string | undefined;
+  let httpStatus: number | undefined;
+  let serviceUnavailable = false;
+  for (let depth = 0; depth < maxDepth && cause != null; depth++) {
+    if (typeof cause === "string") {
+      if (cause.trim()) parts.add(cause.trim());
+      break;
+    }
+    if (typeof cause !== "object") break;
+    const message: unknown = Reflect.get(cause, "message");
+    const reason: unknown = Reflect.get(cause, "reason");
+    const rawCode: unknown = Reflect.get(cause, "code");
+    const status: unknown = Reflect.get(cause, "status") ?? Reflect.get(cause, "statusCode");
+    const candidate =
+      typeof rawCode === "string" || typeof rawCode === "number" ? String(rawCode).trim() : "";
+    const errorCode = GENERIC_SDK_ERROR_CODES.has(candidate.toLowerCase()) ? undefined : candidate;
+    code ??= errorCode;
+    serviceUnavailable ||=
+      status === 503 || errorCode?.toUpperCase() === "TOOL_SERVICE_UNAVAILABLE";
+    const text = typeof message === "string" ? message.trim() : "";
+    const http =
+      typeof status === "number" && status >= 100 && status <= 599 && Number.isInteger(status);
+    if (http) httpStatus ??= status;
+    const details = [
+      ...(errorCode !== undefined && !text.includes(errorCode) ? [errorCode] : []),
+      ...(http && text !== `HTTP ${status}` ? [`HTTP ${status}`] : []),
+    ];
+    if (text) parts.add(details.length === 0 ? text : `${text} (${details.join(", ")})`);
+    else if (details.length > 0) parts.add(details.join(", "));
+    if (typeof reason === "string" && reason.trim()) parts.add(reason.trim());
+    cause = Reflect.get(cause, "cause");
+  }
+  return {
+    code,
+    status: httpStatus,
+    message: parts.size === 0 ? undefined : [...parts].join(": "),
+    serviceUnavailable,
+  };
 }
 
 export const isCursorAgentSdkRunnerError = Schema.is(CursorAgentSdkRunnerError);
@@ -333,13 +363,19 @@ export type CursorAgentSdkProtocolLogEvent =
   | {
       readonly direction: "incoming";
       readonly stage: "decoded";
-      readonly payload: {
-        readonly type: "run.retry";
-        readonly runId: string;
-        readonly diagnostic: Omit<CursorRetryDiagnostic, "cause"> & {
-          readonly cause: ReturnType<typeof cursorRetryCause>;
-        };
-      };
+      readonly payload:
+        | {
+            readonly type: "run.diagnostic";
+            readonly runId: string;
+            readonly message: string;
+          }
+        | {
+            readonly type: "run.retry";
+            readonly runId: string;
+            readonly diagnostic: Omit<CursorRetryDiagnostic, "cause"> & {
+              readonly cause: ReturnType<typeof cursorRetryCause>;
+            };
+          };
     }
   | {
       readonly direction: "outgoing";
@@ -501,7 +537,13 @@ export function makeCursorAgentSdkProtocolLogger(input: {
           protocol: CURSOR_AGENT_SDK_PROTOCOL,
           kind: "protocol",
           providerSessionId: input.providerSessionId,
-          event,
+          event:
+            event.payload.type === "run.completed"
+              ? {
+                  ...event,
+                  payload: { ...event.payload, result: loggableRunResult(event.payload.result) },
+                }
+              : event,
         },
         input.threadId,
       )
@@ -858,36 +900,54 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
             return agent.resume(options);
           };
           const onStartupPhase = sendInput.onStartupPhase;
+          const pendingDiagnostics: Array<() => Promise<void>> = [];
+          let terminalRetryError: { message: string; code?: string; status?: number } | undefined;
+          const dispatchDiagnostic = (
+            payload: (
+              runId: string,
+            ) => Extract<
+              CursorAgentSdkProtocolLogEvent["payload"],
+              { type: "run.retry" | "run.diagnostic" }
+            >,
+          ) => {
+            const dispatch = () => {
+              callbackChain = callbackChain.then(() =>
+                Effect.runPromiseWith(context)(
+                  log({
+                    direction: "incoming",
+                    stage: "decoded",
+                    payload: payload(runId),
+                  }).pipe(Effect.ignoreCause),
+                ),
+              );
+              return callbackChain;
+            };
+            if (!callbacksReady) pendingDiagnostics.push(dispatch);
+            else void dispatch();
+          };
+          const flushDiagnostics = () =>
+            Promise.all(pendingDiagnostics.splice(0).map((send) => send()));
           const startRun = () =>
             Effect.tryPromise({
               try: () =>
                 withCursorRetryDiagnostics(
                   (diagnostic) => {
-                    const dispatch = () => {
-                      callbackChain = callbackChain
-                        .then(() =>
-                          Effect.runPromiseWith(context)(
-                            log({
-                              direction: "incoming",
-                              stage: "decoded",
-                              payload: {
-                                type: "run.retry",
-                                runId,
-                                diagnostic: {
-                                  ...diagnostic,
-                                  cause: cursorRetryCause(diagnostic.cause),
-                                },
-                              },
-                            }).pipe(Effect.ignore),
-                          ),
-                        )
-                        .catch((cause) => {
-                          callbackFailure ??= { cause };
-                        });
-                      return callbackChain;
-                    };
-                    if (!callbacksReady) pendingCallbacks.push(dispatch);
-                    else void dispatch();
+                    terminalRetryError = undefined;
+                    if (diagnostic.decision === "throw") {
+                      const { message, code, status } = cursorSdkErrorDetails(diagnostic.cause);
+                      if (message !== undefined) {
+                        terminalRetryError = {
+                          message: sanitizeProviderDiagnostic(message),
+                          ...(code === undefined ? {} : { code: sanitizeProviderDiagnostic(code) }),
+                          ...(status === undefined ? {} : { status }),
+                        };
+                      }
+                    }
+                    dispatchDiagnostic((runId) => ({
+                      type: "run.retry",
+                      runId,
+                      diagnostic: { ...diagnostic, cause: cursorRetryCause(diagnostic.cause) },
+                    }));
                   },
                   () =>
                     onStartupPhase === undefined
@@ -895,6 +955,8 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
                       : listeningForStartupPhases((phase) => {
                           void Effect.runPromiseWith(context)(onStartupPhase(phase));
                         }, startSdkRun),
+                  (message) =>
+                    dispatchDiagnostic((runId) => ({ type: "run.diagnostic", runId, message })),
                 ),
               catch: (cause) =>
                 runnerError(cause, sendInput.resume === true ? "run.resume" : "run.start"),
@@ -946,6 +1008,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
                   return yield* startRun();
                 }),
             ),
+            Effect.tapError(() => Effect.promise(flushDiagnostics)),
           );
           abandonedRunRecoveryAvailable = false;
           runId = run.id;
@@ -959,6 +1022,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
             },
           });
           callbacksReady = true;
+          yield* Effect.promise(flushDiagnostics);
           for (const dispatch of pendingCallbacks) {
             yield* Effect.tryPromise({
               try: dispatch,
@@ -971,12 +1035,15 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
             agentId: run.agentId,
             wait: Effect.tryPromise({
               try: async () => {
-                const result = await run.wait();
-                await callbackChain;
+                const result = await run.wait().finally(() => callbackChain);
                 if (callbackFailure !== undefined) {
                   throw callbackFailure.cause;
                 }
-                return result;
+                if (result.status !== "error" || terminalRetryError === undefined) return result;
+                const detail = cursorSdkErrorDetails(result.error).message;
+                return detail === undefined || GENERIC_RUN_ERROR.test(detail)
+                  ? { ...result, error: terminalRetryError }
+                  : result;
               },
               catch: (cause) => runnerError(cause, "run.wait"),
             }).pipe(

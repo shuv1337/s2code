@@ -25,13 +25,16 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RunAttemptId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import { makeProviderRetryTurnItem } from "@t3tools/provider-core/server/failure";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -629,8 +632,36 @@ describe("OrchestratorMcpService", () => {
       const parentThreadId = ThreadId.make("thread:mcp-next-parent");
       const childThreadId = ThreadId.make("thread:mcp-next-child");
       const taskId = NodeId.make("node:mcp-next-task");
+      const runAttemptId = RunAttemptId.make("attempt:mcp-next-child");
+      const retryTurnId = ProviderTurnId.make("provider-turn:mcp-next-child");
+      const now = yield* DateTime.now;
+      const retry = { attempt: 2, maxAttempts: 5, retryDelayMs: 10_000 };
+      const resetAt = "2026-09-13T00:05:00.000Z";
+      const retryMessage = "Claude API rate limit reached. Try again later.";
+      const retryTurnItem = makeProviderRetryTurnItem({
+        driver: ProviderDriverKind.make("claudeAgent"),
+        threadId: childThreadId,
+        runId: RunId.make("run:mcp-next-child"),
+        nodeId: taskId,
+        providerThreadId: ProviderThreadId.make("provider-thread:mcp-next-child"),
+        providerTurnId: retryTurnId,
+        itemOrdinal: 2,
+        failure: {
+          class: "usage_limit",
+          message: retryMessage,
+          code: "api_error_429",
+          retryable: true,
+          resetAt,
+        },
+        retry,
+        status: "running",
+        startedAt: now,
+        updatedAt: now,
+      });
       let finished = false;
       let firstRun = false;
+      let retrying = true;
+      let activeAttemptId = runAttemptId;
       let pendingRequest: "live" | "message" | null = null;
       const parentProjection = () =>
         ({
@@ -653,6 +684,7 @@ describe("OrchestratorMcpService", () => {
         }) as unknown as OrchestrationV2ThreadProjection;
       const childRun = () => ({
         id: RunId.make("run:mcp-next-child"),
+        activeAttemptId,
         ordinal: 1,
         status: finished && !firstRun ? ("completed" as const) : ("running" as const),
         // A task's first run is untagged; the child's fork node names the task.
@@ -670,7 +702,7 @@ describe("OrchestratorMcpService", () => {
           messages: [],
           subagents: [],
           providerThreads: [],
-          providerTurns: [],
+          providerTurns: [{ id: retryTurnId, runAttemptId, ordinal: 1, status: "failed" }],
           runtimeRequests:
             pendingRequest === null
               ? []
@@ -682,7 +714,16 @@ describe("OrchestratorMcpService", () => {
                   },
                 ],
           nodes: [],
-          turnItems: [],
+          turnItems: [
+            {
+              ...retryTurnItem,
+              id: TurnItemId.make("item:mcp-next-older-retry"),
+              ordinal: 1,
+              retry: { ...retry, attempt: 1 },
+              status: retrying ? "running" : "completed",
+            },
+            { ...retryTurnItem, status: retrying ? "running" : "completed" },
+          ],
         }) as unknown as OrchestrationV2ThreadProjection;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -727,6 +768,12 @@ describe("OrchestratorMcpService", () => {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const running = yield* service.taskStatus(scope, taskId);
         assert.equal(running.status, "running");
+        assert.deepEqual(running.retryState, { ...retry, resetAt, message: retryMessage });
+        activeAttemptId = RunAttemptId.make("attempt:mcp-next-child-new");
+        assert.notProperty(yield* service.taskStatus(scope, taskId), "retryState");
+        activeAttemptId = runAttemptId;
+        retrying = false;
+        assert.notProperty(yield* service.taskStatus(scope, taskId), "retryState");
         assert.equal(running.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
         const waiting = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.isTrue(waiting.timedOut);
@@ -755,8 +802,10 @@ describe("OrchestratorMcpService", () => {
         assert.notProperty(followUp, "next");
         firstRun = false;
 
+        retrying = true;
         const completed = yield* service.taskStatus(scope, taskId);
         assert.equal(completed.status, "completed");
+        assert.notProperty(completed, "retryState");
         assert.notProperty(completed, "next");
         const waited = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.equal(waited.status, "completed");
@@ -1697,6 +1746,12 @@ describe("OrchestratorMcpService provider resolution", () => {
       const nestedId = NodeId.make("node:mcp-wait-nested");
       const childRunId = RunId.make("run:mcp-wait-child");
       const childRootId = NodeId.make("node:mcp-wait-child-root");
+      const retryState = {
+        attempt: 1,
+        maxAttempts: 3,
+        retryDelayMs: 4_000,
+        message: "Rate limit reached.",
+      };
       const eventThreadId = wake === "parent completion" ? parentThreadId : childThreadId;
       const eventType =
         wake === "child run completion"
@@ -1800,7 +1855,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({
           record: () => Effect.succeed({ taskId }),
-          runStatus: () => Effect.succeed(null),
+          readRun: () => Effect.succeed({ status: "running", retryState }),
         }),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({
           launch: () =>
@@ -1824,6 +1879,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         if (local) {
           ready = true;
           const pending = yield* service.taskStatus(scope, taskId);
+          assert.deepEqual(pending.retryState, retryState);
           assert.equal(pending.hasPendingQuestion, question);
           assert.equal(pending.pendingApproval?.kind ?? null, question ? null : "command");
           ready = false;
@@ -2493,6 +2549,42 @@ describe("OrchestratorMcpService provider resolution", () => {
           ),
         ),
       );
+
+    it.effect("reports provider health and redacts credentials from diagnostics", () =>
+      Effect.gen(function* () {
+        const providers: ServerProvider[] = [
+          {
+            ...catalog[0]!,
+            status: "warning",
+            auth: { status: "unauthenticated" },
+          },
+          {
+            ...catalog[1]!,
+            status: "error",
+            auth: { status: "unknown" },
+            message:
+              'Authorization: Token hidden-credential\nCannot reach http:/user:password@example.test:4096/path?token=query-secret#fragment\n{"Authorization":"Digest uri=\\"http://host/\\", response=\\"hidden-digest\\""}',
+          },
+        ];
+        const result = yield* capabilitiesWith(undefined, providers);
+        assert.deepEqual(
+          result.providers.map((provider) => provider.health),
+          [
+            { status: "warning", authStatus: "unauthenticated" },
+            {
+              status: "error",
+              authStatus: "unknown",
+              message:
+                'Authorization: [REDACTED]\nCannot reach [REDACTED_URL]\n{"Authorization":"[REDACTED]"}',
+            },
+          ],
+        );
+        assert.deepEqual(
+          result.providers.map((provider) => provider.canRunChildTask),
+          [false, false],
+        );
+      }),
+    );
 
     const listing = (capabilities: OrchestratorMcpCapabilitiesResult) =>
       capabilities.providers.map((provider) => ({
@@ -4044,7 +4136,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                   const parent = yield* orchestrator.getThreadProjection(parentThreadId);
                   return { taskId: parent.subagents[0]!.id };
                 }).pipe(Effect.orDie),
-              runStatus: () => Effect.succeed(null),
+              readRun: () => Effect.succeed(null),
             });
           }),
         ).pipe(Layer.provide(layerWatchedThreads));
@@ -5754,7 +5846,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               assert.equal(input.title, "Review notes");
               return Effect.succeed({ taskId });
             },
-            runStatus: () => Effect.succeed(null),
+            readRun: () => Effect.succeed(null),
           }),
           providerRegistryLayer([
             providerSnapshot({

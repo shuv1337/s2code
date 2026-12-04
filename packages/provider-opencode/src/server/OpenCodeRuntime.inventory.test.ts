@@ -7,6 +7,9 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
+import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
@@ -17,6 +20,61 @@ const layerTest = OpenCodeRuntime.layer.pipe(
 );
 
 it.layer(layerTest)("OpenCodeRuntime inventory", (it) => {
+  it.effect("reports a refused external 1.x health request without its URL credentials", () =>
+    Effect.gen(function* () {
+      const runtime = yield* OpenCodeRuntime.OpenCodeRuntime;
+      using fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(
+        new TypeError("fetch failed: query-secret", {
+          cause: Object.assign(new Error("connect refused"), { code: "ECONNREFUSED" }),
+        }),
+      );
+      const failure = yield* runtime
+        .connectToOpenCodeServer({
+          binaryPath: "opencode",
+          directory: "/work",
+          serverUrl: "http://opencode.test:4096/?token=query-secret",
+          serverPassword: "hidden-password",
+        })
+        .pipe(Effect.flip);
+      NodeAssert.equal(fetch.mock.calls.length, 1);
+      NodeAssert.equal(
+        knownProviderFailureMessage(failure),
+        "Could not reach the OpenCode server at http://opencode.test:4096 (ECONNREFUSED). Check that the server is running and reachable.",
+      );
+    }),
+  );
+
+  it.effect("reports a timed-out external 1.x health request with its origin", () =>
+    Effect.gen(function* () {
+      const runtime = yield* OpenCodeRuntime.OpenCodeRuntime;
+      const requested = yield* Queue.make<void>();
+      using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(
+        (request) =>
+          new Promise<Response>((_resolve, reject) => {
+            if (request instanceof Request) {
+              request.signal.addEventListener("abort", () => reject(request.signal.reason), {
+                once: true,
+              });
+            }
+            Queue.offerUnsafe(requested, undefined);
+          }),
+      );
+      const pending = yield* runtime
+        .connectToOpenCodeServer({
+          binaryPath: "opencode",
+          directory: "/work",
+          serverUrl: "http://opencode.test:4096",
+        })
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Queue.take(requested);
+      yield* TestClock.adjust("10 seconds");
+      const failure = yield* Fiber.join(pending);
+      NodeAssert.match(
+        knownProviderFailureMessage(failure) ?? "",
+        /http:\/\/opencode\.test:4096 \(ETIMEDOUT\)/,
+      );
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
   it.effect("aborts pending SDK requests when inventory loading is interrupted", () =>
     Effect.gen(function* () {
       const runtime = yield* OpenCodeRuntime.OpenCodeRuntime;

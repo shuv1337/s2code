@@ -5319,6 +5319,43 @@ function isOverloadedResult(result: SDKResultMessage): boolean {
   return result.subtype === "success" && result.api_error_status === 529;
 }
 
+const CLAUDE_BAD_REQUEST_ENVELOPE = /^API Error:\s*400\b/i;
+const CLAUDE_AUTH_REJECTION =
+  /"type"\s*:\s*"authentication_(?:error|failed)"|\b(?:invalid_grant|invalid_token)\b|\b(?:authentication failed|failed to authenticate)\b|\b(?:expired|invalid|revoked) (?:(?:oauth|access|refresh|session) )+token\b|\b(?:expired|invalid|revoked) token(?=[.!?",}]|$)|\btoken (?:has expired|expired|is invalid|was revoked)\b/i;
+
+function isClaudeAuthApiError(text: string): boolean {
+  return text.trimStart().startsWith("API Error:") && CLAUDE_AUTH_REJECTION.test(text);
+}
+
+function isClaudeBadRequest(result: SDKResultMessage): boolean {
+  if ("api_error_status" in result && result.api_error_status != null) {
+    return result.api_error_status === 400;
+  }
+  if (result.subtype === "success") {
+    return (
+      CLAUDE_BAD_REQUEST_ENVELOPE.test(result.result.trimStart()) &&
+      isClaudeAuthApiError(result.result)
+    );
+  }
+  return result.errors.some((error) => CLAUDE_BAD_REQUEST_ENVELOPE.test(error.trimStart()));
+}
+
+function isClaudeAuthBadRequest(result: SDKResultMessage, authFailure: string | undefined) {
+  if (!isClaudeBadRequest(result)) return false;
+  if (
+    result.terminal_reason !== "api_error" &&
+    terminalResultError(result.terminal_reason) !== undefined
+  ) {
+    return false;
+  }
+  const listedError = resultUserFacingError(result);
+  if (listedError !== undefined && !isClaudeAuthApiError(listedError)) return false;
+  if (authFailure !== undefined) return true;
+  return result.subtype === "success"
+    ? isClaudeAuthApiError(result.result) || listedError !== undefined
+    : listedError !== undefined;
+}
+
 function terminalStatusFromResult(
   message: SDKResultMessage,
   failureHint?: string,
@@ -5333,6 +5370,7 @@ function terminalStatusFromResult(
   ) {
     return "interrupted";
   }
+  if (isClaudeBadRequest(message)) return "failed";
   if (message.subtype === "success") {
     // The SDK can report API failures as subtype "success" with is_error set.
     return isOverloadedResult(message) ||
@@ -5522,7 +5560,16 @@ function providerFailureFromResult(
   receivedAt: DateTime.Utc,
   failureHint?: string,
   usageLimited = false,
+  badRequestAuthMessage?: string,
 ): OrchestrationV2ProviderFailure | null {
+  if (badRequestAuthMessage !== undefined) {
+    return makeProviderFailure({
+      class: "provider_error",
+      code: "api_error_400",
+      message: badRequestAuthMessage,
+      retryable: false,
+    });
+  }
   const gatewayResetAt =
     failureHint === undefined &&
     message.subtype === "success" &&
@@ -5552,7 +5599,7 @@ function providerFailureFromResult(
   const listedError = resultUserFacingError(message);
   const apiErrorMessage =
     message.subtype === "success" &&
-    message.terminal_reason === "api_error" &&
+    (message.terminal_reason === "api_error" || isClaudeBadRequest(message)) &&
     message.result.trim().startsWith("API Error:")
       ? withoutTrailingHighSurrogate(
           makeProviderFailure({ message: message.result }).message.slice(0, 500),
@@ -5562,7 +5609,10 @@ function providerFailureFromResult(
     ? "Claude API is overloaded (529). Try again shortly."
     : message.subtype === "success" && message.api_error_status === 429
       ? "Claude API rate limit reached. Try again later."
-      : terminalResultError(message.terminal_reason, failureHint ?? apiErrorMessage);
+      : (terminalResultError(message.terminal_reason, failureHint ?? apiErrorMessage) ??
+        (isClaudeBadRequest(message)
+          ? (apiErrorMessage ?? "Claude rejected the request (HTTP 400).")
+          : undefined));
   if (message.subtype !== "success") {
     return makeProviderFailure({
       message: listedError ?? structuredError ?? message.errors.join("\n"),
@@ -13304,6 +13354,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // The CLI also labels 403 authentication_failed; show its text because login cannot grant access.
             const permissionDenied =
               message.subtype === "success" && message.api_error_status === 403;
+            const badRequestAuthMessage = isClaudeAuthBadRequest(
+              message,
+              context.authenticationFailureMessage,
+            )
+              ? (context.authenticationFailureMessage ??
+                claudeSignedOutMessage({
+                  configDir: adapterOptions.environment.CLAUDE_CONFIG_DIR,
+                  cwd: path.resolve(context.input.runtimePolicy.cwd ?? "."),
+                }))
+              : undefined;
             const rewrittenVersion = claudeRewrittenVersion(message, liveQuery.claudeCodeVersion);
             const endpointHost =
               rewrittenVersion === undefined
@@ -13324,7 +13384,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : `The custom API endpoint ${endpointHost} reported Claude Code ${rewrittenVersion}, but this session runs Claude Code ${liveQuery.claudeCodeVersion}. Running claude update will not fix this; the endpoint or a proxy behind it rewrote the version.`;
             const failureHint = permissionDenied
               ? message.result
-              : (context.authenticationFailureMessage ??
+              : ((isClaudeBadRequest(message) ? undefined : context.authenticationFailureMessage) ??
                 (usageLimited
                   ? "Claude usage limit reached. Send the message again once the limit resets."
                   : rewrittenVersionError));
@@ -13346,6 +13406,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     bufferedResultArrivals.get(message) ?? completedAt,
                     failureHint,
                     usageLimited,
+                    badRequestAuthMessage,
                   );
             const resultResetAt =
               resultFailure?.class === "usage_limit" ? resultFailure.resetAt : null;

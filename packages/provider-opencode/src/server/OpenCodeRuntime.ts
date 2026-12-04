@@ -36,6 +36,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshotProbe";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
+import { openCodeServerUnreachable, openCodeTransportFailure } from "./serverReachability.ts";
 import { collectStreamAsString } from "@t3tools/provider-core/server/snapshotProbe";
 import * as NetService from "@t3tools/shared/Net";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -110,21 +111,18 @@ export interface OpenCodeServerConnection {
 }
 
 const OPENCODE_RUNTIME_ERROR_TAG = "OpenCodeRuntimeError";
-const OpenCodeStartupFailureReason = Schema.Literal("databaseLocked");
-export type OpenCodeStartupFailureReason = typeof OpenCodeStartupFailureReason.Type;
-
 export class OpenCodeRuntimeError extends Schema.TaggedError<OpenCodeRuntimeError>()(
   OPENCODE_RUNTIME_ERROR_TAG,
   {
     operation: Schema.String,
     cause: Schema.optional(Schema.Defect()),
     detail: Schema.String,
-    reason: Schema.optional(OpenCodeStartupFailureReason),
+    reason: Schema.optional(Schema.Literals(["databaseLocked", "versionInconclusive"])),
   },
 ) {}
 
 // Classify stderr database locks at exit so callers need not parse diagnostics.
-function classifyStartupExit(stderr: string): OpenCodeStartupFailureReason | undefined {
+function classifyStartupExit(stderr: string): "databaseLocked" | undefined {
   return /SQLITE_BUSY|database is locked/i.test(stderr) ? "databaseLocked" : undefined;
 }
 
@@ -172,18 +170,37 @@ export const runOpenCodeSdk = <A>(
 const verifyOpenCodeServerVersion = Effect.fn("verifyOpenCodeServerVersion")(function* (
   client: OpencodeClient,
   environment?: NodeJS.ProcessEnv,
+  externalUrl?: string,
 ) {
-  const healthOption = yield* runOpenCodeSdk("global.health", (signal) =>
-    client.global.health({ signal }),
-  ).pipe(
+  const healthOption = yield* Effect.tryPromise({
+    try: (signal) => client.global.health({ signal }),
+    catch: (cause) => {
+      if (externalUrl === undefined) {
+        return new OpenCodeRuntimeError({
+          operation: "global.health",
+          detail: openCodeRuntimeErrorDetail(cause),
+          cause,
+        });
+      }
+      const unreachable = openCodeTransportFailure(externalUrl, cause);
+      return new OpenCodeRuntimeError({
+        operation: "global.health",
+        detail: unreachable?.message ?? "Could not read the OpenCode server version.",
+        ...(unreachable === undefined ? {} : { cause: unreachable }),
+      });
+    },
+  }).pipe(
     Effect.timeoutOption(
       resolveProviderProbeTimeoutMs("opencode", OPENCODE_HEALTH_TIMEOUT_MS, environment),
     ),
   );
   if (Option.isNone(healthOption)) {
+    const unreachable =
+      externalUrl === undefined ? undefined : openCodeServerUnreachable(externalUrl, "ETIMEDOUT");
     return yield* new OpenCodeRuntimeError({
       operation: "global.health",
-      detail: "Timed out while checking the OpenCode server version.",
+      detail: unreachable?.message ?? "Timed out while checking the OpenCode server version.",
+      ...(unreachable === undefined ? {} : { cause: unreachable }),
     });
   }
 
@@ -193,7 +210,7 @@ const verifyOpenCodeServerVersion = Effect.fn("verifyOpenCodeServerVersion")(fun
         new OpenCodeRuntimeError({
           operation: "global.health",
           detail: "OpenCode server returned an invalid health response.",
-          cause,
+          ...(externalUrl === undefined ? { cause } : {}),
         }),
     ),
   );
@@ -856,6 +873,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
           ...(serverPassword !== undefined ? { serverPassword } : {}),
         }),
         input.environment,
+        serverUrl,
       ).pipe(
         Effect.map((version) => ({
           url: serverUrl,

@@ -5,17 +5,21 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
-import * as P from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
-import * as HttpClientError from "effect/http/HttpClientError";
 
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import * as OpenCodeServerOwner from "../OpenCodeServerOwner.ts";
+import {
+  httpFailureOf,
+  isOpenCodeServerUnreachableError,
+  openCodeServerUnreachable,
+  openCodeTransportFailure,
+} from "../serverReachability.ts";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 
 const INFO_TIMEOUT_MS = 5_000;
@@ -95,24 +99,9 @@ export const serverEnvironment = (
   return { ...rest, OPENCODE_PASSWORD: Redacted.value(password) };
 };
 
-export const httpFailureOf = (cause: unknown): HttpClientError.HttpClientError | undefined => {
-  if (HttpClientError.isHttpClientError(cause)) return cause;
-  if (
-    P.isTagged(cause, "ClientError") &&
-    P.hasProperty(cause, "cause") &&
-    HttpClientError.isHttpClientError(cause.cause)
-  ) {
-    return cause.cause;
-  }
-  return undefined;
-};
-
 // Empty 401s still reject passwords; undecodable 2xx may be 1.x HTML, not OpenCode 2.
 const describeInfoFailure = (cause: unknown) => {
   const failure = httpFailureOf(cause);
-  if (failure?.reason._tag === "TransportError") {
-    return "Could not reach the OpenCode server.";
-  }
   const status = failure?.response?.status;
   if (status === 401) return "The OpenCode server rejected the server password.";
   if (status !== undefined && (status < 200 || status >= 300)) {
@@ -122,37 +111,37 @@ const describeInfoFailure = (cause: unknown) => {
 };
 
 /** Only server info proves readiness; keep credential-bearing failure details out of client text. */
-export const verifyServer = (client: OpenCodeClient, environment?: NodeJS.ProcessEnv) =>
+export const verifyServer = (
+  client: OpenCodeClient,
+  serverUrl: string,
+  environment?: NodeJS.ProcessEnv,
+) =>
   client.server.info().pipe(
+    Effect.withTracerEnabled(false),
     Effect.timeoutOrElse({
       duration: resolveProviderProbeTimeoutMs("opencode", INFO_TIMEOUT_MS, environment),
-      orElse: () =>
-        Effect.fail(
-          new OpenCodeRuntime.OpenCodeRuntimeError({
-            operation: "server.info",
-            detail: "Timed out waiting for the OpenCode server.",
-          }),
-        ),
+      orElse: () => Effect.fail(openCodeServerUnreachable(serverUrl, "ETIMEDOUT")),
     }),
     Effect.catchTags({
-      UnauthorizedError: (cause) =>
+      UnauthorizedError: () =>
         Effect.fail(
           new OpenCodeRuntime.OpenCodeRuntimeError({
             operation: "server.info",
             detail: "The OpenCode server rejected the server password.",
-            cause,
           }),
         ),
     }),
-    Effect.mapError((cause) =>
-      OpenCodeRuntime.isOpenCodeRuntimeError(cause)
+    Effect.mapError((cause) => {
+      if (OpenCodeRuntime.isOpenCodeRuntimeError(cause)) return cause;
+      const unreachable = isOpenCodeServerUnreachableError(cause)
         ? cause
-        : new OpenCodeRuntime.OpenCodeRuntimeError({
-            operation: "server.info",
-            detail: describeInfoFailure(cause),
-            cause,
-          }),
-    ),
+        : openCodeTransportFailure(serverUrl, cause);
+      return new OpenCodeRuntime.OpenCodeRuntimeError({
+        operation: "server.info",
+        detail: unreachable?.message ?? describeInfoFailure(cause),
+        ...(unreachable === undefined ? {} : { cause: unreachable }),
+      });
+    }),
     Effect.map((info) => info.version),
   );
 
@@ -172,7 +161,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   ) {
     const external = launchEnvironment === undefined;
     const api = yield* opencode.connect({ baseUrl: url, password });
-    const version = yield* verifyServer(api.client, input.environment);
+    const version = yield* verifyServer(api.client, url, input.environment);
     let reachable = !external;
     let warnedUnreachable = false;
     const checkMcpReachability = Effect.fn("OpenCode2Server.checkMcpReachability")(function* () {

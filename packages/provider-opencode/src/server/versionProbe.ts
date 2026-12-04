@@ -11,6 +11,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import { parseGenericCliVersion } from "@t3tools/provider-core/server/snapshotProbe";
+import { openCodeServerUnreachable, openCodeTransportFailure } from "./serverReachability.ts";
 
 export interface ProbedOpenCode {
   readonly generation: "v1" | "v2";
@@ -45,8 +46,8 @@ function classifyOpenCodeProbeResponse(
     readonly contentType: string | undefined;
     readonly body: string;
   },
-): ProbedOpenCode | "unauthorized" | undefined {
-  if (response.status === 401) return "unauthorized";
+): ProbedOpenCode | 401 | 403 | undefined {
+  if (response.status === 401 || response.status === 403) return response.status;
   const mediaType = response.contentType?.split(";")[0]?.trim().toLowerCase();
   if (response.status !== 200 || mediaType !== "application/json") return undefined;
   const version: Option.Option<string> =
@@ -130,33 +131,40 @@ const probeOpenCodeServer = Effect.fn("probeOpenCodeServer")(function* (
             }),
           ),
         ),
-        Effect.mapError(
-          (cause) =>
-            new OpenCodeRuntime.OpenCodeRuntimeError({
-              operation: "probeOpenCodeServer",
-              detail: "Couldn't reach the OpenCode server.",
-              cause,
-            }),
-        ),
+        Effect.withTracerEnabled(false),
+        Effect.mapError((cause) => {
+          const unreachable = openCodeTransportFailure(baseUrl.origin, cause);
+          return new OpenCodeRuntime.OpenCodeRuntimeError({
+            operation: "probeOpenCodeServer",
+            detail: unreachable?.message ?? "Could not read the OpenCode server version.",
+            ...(unreachable === undefined ? {} : { cause: unreachable }),
+          });
+        }),
         Effect.timeoutOrElse({
           duration: resolveProviderProbeTimeoutMs(
             "opencode",
             OPENCODE_SERVER_PROBE_TIMEOUT_MS,
             environment,
           ),
-          orElse: () =>
-            Effect.fail(
+          orElse: () => {
+            const cause = openCodeServerUnreachable(baseUrl.origin, "ETIMEDOUT");
+            return Effect.fail(
               new OpenCodeRuntime.OpenCodeRuntimeError({
                 operation: "probeOpenCodeServer",
-                detail: "Timed out while checking the OpenCode server version.",
+                detail: cause.message,
+                cause,
               }),
-            ),
+            );
+          },
         }),
       );
-    if (result === "unauthorized") {
+    if (result === 401 || result === 403) {
       return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
         operation: "probeOpenCodeServer",
-        detail: "401 Unauthorized: the OpenCode server rejected the password.",
+        detail:
+          result === 401
+            ? "401 Unauthorized: the OpenCode server rejected the password."
+            : "403 Forbidden: the OpenCode server denied access.",
       });
     }
     if (result !== undefined) return result;
@@ -164,6 +172,7 @@ const probeOpenCodeServer = Effect.fn("probeOpenCodeServer")(function* (
   return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
     operation: "probeOpenCodeServer",
     detail: "The server did not identify itself as OpenCode.",
+    reason: "versionInconclusive",
   });
 });
 

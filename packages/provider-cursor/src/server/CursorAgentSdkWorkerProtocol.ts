@@ -8,6 +8,7 @@ import type {
   SteerAckOutcome,
 } from "@cursor/sdk";
 import type { OrchestrationV2ProviderSession, ThreadId } from "@t3tools/contracts";
+import { sanitizeProviderDiagnostic } from "@t3tools/provider-core/server/failure";
 
 import type {
   CursorAgentSdkOpenInput,
@@ -40,6 +41,7 @@ export interface SerializedWorkerError {
   readonly stack?: string;
   readonly code?: string;
   readonly status?: number;
+  readonly reason?: string;
   readonly sdkErrorKind?: CursorSdkErrorKind;
   /** Names from the SDK's InlineMcpServersBlockedError, which lists the servers a team MCP policy rejected. */
   readonly servers?: ReadonlyArray<string>;
@@ -235,7 +237,8 @@ export function serializeWorkerError(
     const rawMessage = safeGetProperty(cause, "message");
     const rawStack = safeGetProperty(cause, "stack");
     const rawCode = safeGetProperty(cause, "code");
-    const rawStatus = safeGetProperty(cause, "status");
+    const rawStatus = safeGetProperty(cause, "status") ?? safeGetProperty(cause, "statusCode");
+    const rawReason = safeGetProperty(cause, "reason");
     const servers = serializeBlockedMcpServers(safeGetProperty(cause, "servers"));
     const rawCause = depth < MAX_ERROR_CAUSE_DEPTH ? safeGetProperty(cause, "cause") : undefined;
     let sdkErrorKind: CursorSdkErrorKind | undefined;
@@ -246,10 +249,21 @@ export function serializeWorkerError(
     }
     return {
       name: typeof rawName === "string" && rawName.length > 0 ? rawName : "Error",
-      message: typeof rawMessage === "string" ? rawMessage : safeErrorString(cause),
+      message:
+        typeof rawMessage === "string"
+          ? rawMessage
+          : rawCode !== undefined ||
+              rawStatus !== undefined ||
+              rawReason !== undefined ||
+              rawCause !== undefined
+            ? ""
+            : safeErrorString(cause),
       ...(typeof rawStack === "string" ? { stack: rawStack } : {}),
-      ...(typeof rawCode === "string" ? { code: rawCode } : {}),
+      ...(typeof rawCode === "string" || typeof rawCode === "number"
+        ? { code: String(rawCode) }
+        : {}),
       ...(typeof rawStatus === "number" ? { status: rawStatus } : {}),
+      ...(typeof rawReason === "string" ? { reason: rawReason } : {}),
       ...(sdkErrorKind === undefined ? {} : { sdkErrorKind }),
       ...(servers === undefined ? {} : { servers }),
       ...(rawCause === undefined ? {} : { cause: serializeWorkerError(rawCause, depth + 1, seen) }),
@@ -277,6 +291,9 @@ export function deserializeWorkerError(serialized: SerializedWorkerError): Error
   }
   if (serialized.status !== undefined) {
     Reflect.set(error, "status", serialized.status);
+  }
+  if (serialized.reason !== undefined) {
+    Reflect.set(error, "reason", serialized.reason);
   }
   if (serialized.sdkErrorKind !== undefined) {
     tagCursorSdkError(error, serialized.sdkErrorKind);
@@ -309,6 +326,27 @@ export function deserializeRunResult(result: SerializedRunResult): RunResult {
     ...result,
     error: deserializeWorkerError(result.error),
   } as RunResult;
+}
+
+function diagnosticError(error: SerializedWorkerError): SerializedWorkerError {
+  return {
+    name: sanitizeProviderDiagnostic(error.name),
+    message: sanitizeProviderDiagnostic(error.message),
+    ...(error.code === undefined ? {} : { code: sanitizeProviderDiagnostic(error.code) }),
+    ...(error.status === undefined ? {} : { status: error.status }),
+    ...(error.reason === undefined ? {} : { reason: sanitizeProviderDiagnostic(error.reason) }),
+    ...(error.sdkErrorKind === undefined ? {} : { sdkErrorKind: error.sdkErrorKind }),
+    ...(error.servers === undefined
+      ? {}
+      : { servers: error.servers.map(sanitizeProviderDiagnostic) }),
+    ...(error.cause === undefined ? {} : { cause: diagnosticError(error.cause) }),
+  };
+}
+
+export function loggableRunResult(result: RunResult): SerializedRunResult {
+  return result.error === undefined
+    ? serializeRunResult(result)
+    : { ...result, error: diagnosticError(serializeWorkerError(result.error)) };
 }
 
 function jsonReplacer(_key: string, value: unknown): unknown {

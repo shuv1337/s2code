@@ -24,6 +24,7 @@ import {
   serializeWorkerError,
 } from "./CursorAgentSdkWorkerProtocol.ts";
 import * as CursorSdk from "./CursorSdk.ts";
+import { forwardCursorSdkDiagnosticLine } from "./cursorRetry.ts";
 import { runCursorTextGenerationInProcess } from "./textGeneration.ts";
 
 const CLOSE_GRACE = Duration.seconds(3);
@@ -90,7 +91,11 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
     const boundSessionId = sessionIdByOptions.get(input.options);
     return (event) =>
       Effect.sync(() => {
-        if (activeSendStarts > 0 && event.payload.type === "run.cancel") {
+        if (
+          event.payload.type === "run.retry" ||
+          event.payload.type === "run.diagnostic" ||
+          (activeSendStarts > 0 && event.payload.type === "run.cancel")
+        ) {
           writeMessage({
             type: "protocolLog",
             providerSessionId: input.providerSessionId,
@@ -587,6 +592,8 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
   yield* Fiber.await(writerFiber).pipe(Effect.timeoutOption(CLOSE_GRACE), Effect.ignore);
 });
 
+export { runCursorSdkWorkerWithStdio };
+
 // The worker has already booted, so agent shells can drop Electron's Node flag and the AppImage env.
 export function scrubCursorWorkerEnvironment(env: NodeJS.ProcessEnv): void {
   delete env.ELECTRON_RUN_AS_NODE;
@@ -608,6 +615,18 @@ export async function runCursorSdkWorker(
   process.stdout.on("error", () => {});
   process.stderr.on("error", () => {});
   process.stdout.write = stderrWrite as typeof process.stdout.write;
+  process.stderr.write = (
+    chunk: string | Uint8Array,
+    encoding?: BufferEncoding | ((error?: Error | null) => void),
+    callback?: (error?: Error | null) => void,
+  ) => {
+    if (typeof chunk === "string" && forwardCursorSdkDiagnosticLine(chunk)) {
+      const onWrite = typeof encoding === "function" ? encoding : callback;
+      if (onWrite !== undefined) queueMicrotask(onWrite);
+      return true;
+    }
+    return Reflect.apply(stderrWrite, process.stderr, [chunk, encoding, callback]);
+  };
   console.log = console.info = console.debug = console.warn = console.error;
 
   const rawStdoutSink = Sink.forEach((chunk: string | Uint8Array) =>
@@ -653,7 +672,9 @@ export async function runCursorSdkWorker(
     }),
   ).pipe(
     Effect.provide(
-      Layer.mergeAll(CursorSdk.layer, workerStdioLayer).pipe(Layer.provideMerge(platformLayer)),
+      Layer.mergeAll(CursorSdk.layerWithDiagnosticLogs, workerStdioLayer).pipe(
+        Layer.provideMerge(platformLayer),
+      ),
     ),
   );
 

@@ -145,6 +145,7 @@ function curatedCauseMessages(cause: unknown): {
         case "ClaudeCodeStartupExitError":
         case "ClaudeConversationNotFoundError":
         case "CursorModelUnavailableError":
+        case "OpenCodeServerUnreachableError":
         case "CodexGoalObjectiveTooLongError":
         case "CodexAppServerUnresponsiveError":
         case "CodexAppServerRetiredError":
@@ -299,12 +300,15 @@ function replaceUnsafeControlCharacters(value: string): string {
 
 function redactProviderFailureText(value: string): string {
   return replaceUnsafeControlCharacters(value)
-    .replace(/\bhttps?:\/\/[^\s<>"']+/giu, redactUrl)
-    .replace(/\b(Bearer|Basic)\s+[^\s,;]+/giu, "$1 [REDACTED]")
     .replace(
-      /(["'][\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)["']\s*:\s*["'])[^"']*(["'])/giu,
-      "$1[REDACTED]$2",
+      /(["'][\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)["']\s*:\s*)(["'])(?:\\.|(?!\2)[^\\\r\n])*\2/giu,
+      "$1$2[REDACTED]$2",
     )
+    .replace(/\bhttps?:(?:[\\/]+[^\s<>"']+|[^\s<>"']+@[^\s<>"']+)/giu, (url) =>
+      /^https?:\/\/[^/\\]/iu.test(url) && !url.includes("\\") ? redactUrl(url) : "[REDACTED_URL]",
+    )
+    .replace(/((?<![\w-])(?:proxy-)?authorization\b[ \t]*[:=][ \t]*)[^\r\n]*/giu, "$1[REDACTED]")
+    .replace(/\b(Bearer|Basic)\s+[^\s,;]+/giu, "$1 [REDACTED]")
     .replace(
       /((?<![\w-])[\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
       "$1[REDACTED]",
@@ -322,6 +326,10 @@ function boundedText(value: string, maxLength: number): string {
     end -= 1;
   }
   return `${redacted.slice(0, end)}…`;
+}
+
+export function sanitizeProviderDiagnostic(value: string): string {
+  return boundedText(value, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
 }
 
 const decodeVerificationUrl = Schema.decodeUnknownOption(GoogleAccountVerificationUrl);
@@ -342,7 +350,7 @@ export function makeProviderFailure(input: {
   const rawMessage = requestTooLarge
     ? REQUEST_TOO_LARGE_MESSAGE
     : (input.message ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
-  const message = boundedText(rawMessage, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
+  const message = sanitizeProviderDiagnostic(rawMessage);
   const rawCode = input.code ?? stringField(input.cause, "code") ?? null;
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;

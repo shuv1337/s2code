@@ -1,19 +1,48 @@
 import type { ListRunsOptions } from "@cursor/sdk";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
-import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import { assert, describe, expect, it } from "@effect/vitest";
+import {
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderInstanceId,
+  ProviderSessionId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
+import * as Sink from "effect/Sink";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
 
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import { makeCursorAdapterV2 } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
+import { runCursorSdkWorkerWithStdio } from "./CursorAgentSdkWorker.ts";
+import {
+  type CursorWorkerRequest,
+  encodeWorkerFrame,
+  decodeWorkerFrame,
+  deserializeRunResult,
+  type CursorWorkerMessage,
+} from "./CursorAgentSdkWorkerProtocol.ts";
 import * as CursorSdk from "./CursorSdk.ts";
+import { forwardCursorSdkDiagnosticLine } from "./cursorRetry.ts";
 
 const cursorSdkMock = vi.hoisted(() => {
   const closeExecutionOrder: Array<string> = [];
@@ -153,6 +182,278 @@ const layerTest = CursorAgentSdk.layer.pipe(
 );
 
 describe("CursorAgentSdkRunner", () => {
+  it.effect.each([
+    { message: "", fallback: true },
+    { message: "Unknown error", fallback: true, status: 503 },
+    { message: "Explicit SDK failure", fallback: false },
+  ])("reports worker errors ($message)", ({ message, fallback, status }) =>
+    Effect.gen(function* () {
+      const input = yield* Queue.unbounded<Uint8Array>();
+      const output = yield* Queue.unbounded<CursorWorkerMessage>();
+      const releaseRun = Promise.withResolvers<void>();
+      cursorSdkMock.send.mockImplementationOnce(async () => {
+        NodeDiagnosticsChannel.channel("s2code.cursor.retry").publish({
+          requestId: "request-worker",
+          originalRequestId: "request-worker",
+          attempt: 1,
+          decision: "retry",
+          turnEnded: false,
+          checkpoint: "none",
+          cause: new Error("Transport closed"),
+        });
+        const completion = releaseRun.promise.then(async () => {
+          forwardCursorSdkDiagnosticLine(
+            "cursor-sdk WARN [AGENT_ERROR_DIAGNOSTICS] requestId=request-worker decision=THROW authorization=hidden-secret",
+          );
+          NodeDiagnosticsChannel.channel("s2code.cursor.retry").publish({
+            requestId: "request-worker",
+            originalRequestId: "request-worker",
+            attempt: 2,
+            decision: "throw",
+            turnEnded: false,
+            checkpoint: "none",
+            cause:
+              status === undefined
+                ? new Error(
+                    "RetriableError: [internal] Tool service unavailable. Authorization: Token hidden-credential",
+                  )
+                : { status },
+          });
+          return { ...(await cursorSdkMock.runWait()), status: "error", error: { message } };
+        });
+        return {
+          id: "run-worker",
+          agentId: "agent-cursor-agent-sdk-test",
+          wait: vi.fn(() => completion),
+          cancel: cursorSdkMock.runCancel,
+          steer: undefined,
+        };
+      });
+      const send = (frame: CursorWorkerRequest) =>
+        Queue.offer(input, new TextEncoder().encode(encodeWorkerFrame(frame)));
+      const worker = yield* runCursorSdkWorkerWithStdio().pipe(
+        Effect.provideService(
+          Stdio.Stdio,
+          Stdio.make({
+            args: Effect.succeed([]),
+            stdin: Stream.fromQueue(input),
+            stdout: () =>
+              Sink.forEach((line: string | Uint8Array) =>
+                Queue.offer(output, decodeWorkerFrame(String(line)) as CursorWorkerMessage),
+              ),
+            stderr: () => Sink.drain,
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      const providerSessionId = ProviderSessionId.make("cursor-worker-diagnostics");
+      yield* send({
+        id: 1,
+        type: "open",
+        operation: "create",
+        options: {},
+        threadId: ThreadId.make("cursor-worker-diagnostics"),
+        providerSessionId,
+      });
+      expect(yield* Queue.take(output)).toMatchObject({ type: "response", id: 1, ok: true });
+      yield* send({ id: 2, type: "send", sessionId: 1, message: "continue" });
+      expect(yield* Queue.take(output)).toMatchObject({
+        type: "protocolLog",
+        sessionId: 1,
+        providerSessionId,
+        event: {
+          payload: { type: "run.retry", runId: "run-worker", diagnostic: { attempt: 1 } },
+        },
+      });
+      expect(yield* Queue.take(output)).toMatchObject({ type: "response", id: 2, ok: true });
+      releaseRun.resolve();
+      expect(yield* Queue.take(output)).toMatchObject({
+        type: "protocolLog",
+        sessionId: 1,
+        event: {
+          payload: {
+            type: "run.diagnostic",
+            runId: "run-worker",
+            message:
+              "[AGENT_ERROR_DIAGNOSTICS] requestId=request-worker decision=THROW authorization=[REDACTED]",
+          },
+        },
+      });
+      expect(yield* Queue.take(output)).toMatchObject({
+        type: "protocolLog",
+        event: { payload: { type: "run.retry", diagnostic: { decision: "throw" } } },
+      });
+      const done = yield* Queue.take(output);
+      assert(done.type === "runDone" && done.ok);
+      if (status !== undefined) assert.equal(done.result.error?.status, status);
+      const result = deserializeRunResult(done.result);
+      yield* send({ id: 3, type: "close" });
+      yield* Fiber.join(worker);
+
+      const instanceId = ProviderInstanceId.make("cursor");
+      const threadId = ThreadId.make("cursor-worker-diagnostics");
+      const modelSelection = { instanceId, model: "cursor-test" };
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd,
+      });
+      const adapter = yield* makeCursorAdapterV2({ instanceId, environment: { HOME: cwd } }).pipe(
+        Effect.provide(TestProviderHost.layer({ cwd })),
+        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+          assertComplete: Effect.void,
+          open: () =>
+            Effect.succeed({
+              agentId: "agent-cursor-agent-sdk-test",
+              listMessages: Effect.succeed([]),
+              send: () =>
+                Effect.succeed({
+                  agentId: "agent-cursor-agent-sdk-test",
+                  runId: "run-worker",
+                  wait: Effect.succeed(result),
+                  cancel: Effect.void,
+                }),
+              close: Effect.void,
+            }),
+        }),
+      );
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      yield* runtime.startTurn({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        providerThread,
+        runId: RunId.make("worker-run"),
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId: RunAttemptId.make("worker-attempt"),
+        rootNodeId: NodeId.make("worker-root"),
+        message: {
+          messageId: MessageId.make("worker-message"),
+          createdBy: "user",
+          creationSource: "web",
+          text: "continue",
+          attachments: [],
+        },
+        appThread: {
+          id: threadId,
+          projectId: ProjectId.make("worker-project"),
+          title: "Cursor worker",
+          createdBy: "user",
+          creationSource: "web",
+          providerInstanceId: instanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: providerThread.id,
+          forkedFrom: null,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+      });
+      const terminal = yield* runtime.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+      );
+      expect(terminal).toMatchObject({
+        _tag: "Some",
+        value: {
+          status: "failed",
+          failure: {
+            class: fallback ? "transport_error" : "provider_error",
+            message: fallback
+              ? status === undefined
+                ? "RetriableError: [internal] Tool service unavailable. Authorization: [REDACTED]"
+                : `HTTP ${status}`
+              : message,
+          },
+        },
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          CursorSdk.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("redacts nested completion errors before writing provider NDJSON", () =>
+    Effect.gen(function* () {
+      const lines: string[] = [];
+      const log = CursorAgentSdk.makeCursorAgentSdkProtocolLogger({
+        threadId: ThreadId.make("cursor-log"),
+        providerSessionId: ProviderSessionId.make("cursor-log"),
+        nativeEventLogger: {
+          filePath: "cursor-log.ndjson",
+          write: (record) =>
+            Effect.sync(() => {
+              lines.push(`${JSON.stringify(record)}\n`);
+            }),
+          close: () => Effect.void,
+        },
+      });
+      assert(log !== undefined);
+      yield* log({
+        direction: "incoming",
+        stage: "decoded",
+        payload: {
+          type: "run.completed",
+          result: {
+            id: "worker-run",
+            status: "error",
+            error: Object.assign(new Error("Authorization: Token private-message"), {
+              code: "TOOL_SERVICE_UNAVAILABLE",
+              status: 503,
+              reason: "http:/user:private-reason@host/?key=private-query",
+              cause: new Error("Authorization: Basic private-cause"),
+            }),
+          },
+        },
+      });
+      assert.lengthOf(lines, 1);
+      assert.notInclude(lines[0], "private-");
+      expect(JSON.parse(lines[0]!)).toMatchObject({
+        event: {
+          payload: {
+            result: {
+              error: {
+                message: "Authorization: [REDACTED]",
+                reason: "[REDACTED_URL]",
+                code: "TOOL_SERVICE_UNAVAILABLE",
+                status: 503,
+                cause: { message: "Authorization: [REDACTED]" },
+              },
+            },
+          },
+        },
+      });
+    }),
+  );
+
   it.effect("logs an early retry failure under its run without recording request state", () =>
     Effect.gen(function* () {
       const events: CursorAgentSdk.CursorAgentSdkProtocolLogEvent[] = [];

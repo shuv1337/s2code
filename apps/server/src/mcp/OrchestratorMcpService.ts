@@ -96,6 +96,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { sanitizeProviderDiagnostic } from "@t3tools/provider-core/server/failure";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
@@ -571,7 +572,10 @@ function providerConstraints(
     constraints.push("Provider executable is not installed.");
   }
   if (provider.status === "disabled" || (!poolCanReplace && provider.status === "error")) {
-    constraints.push(provider.message ?? `Provider status is ${provider.status}.`);
+    constraints.push(
+      (provider.message && sanitizeProviderDiagnostic(provider.message)) ||
+        `Provider status is ${provider.status}.`,
+    );
   }
   if (!poolCanReplace && provider.auth.status === "unauthenticated") {
     constraints.push("Provider is not authenticated.");
@@ -1227,14 +1231,39 @@ function runExecutedModel(
     : (latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId)?.model ?? null);
 }
 
+function retryStateForRun(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
+  run: OrchestrationV2Run | undefined,
+  items: ReadonlyArray<OrchestrationV2TurnItem>,
+): OrchestratorMcpDelegateTaskResult["retryState"] {
+  if (run?.status !== "running" || run.activeAttemptId == null) return undefined;
+  const item = items.findLast(
+    (item) =>
+      item.type === "error" &&
+      item.status === "running" &&
+      item.runId === run.id &&
+      item.retry !== undefined &&
+      // Codex keeps the retry on its original turn while starting a successor in the same attempt.
+      projection.providerTurns.some(
+        (turn) => turn.id === item.providerTurnId && turn.runAttemptId === run.activeAttemptId,
+      ),
+  );
+  if (item?.type !== "error" || item.retry === undefined) return undefined;
+  const { message, resetAt } = item.failure;
+  return { ...item.retry, message, ...(resetAt === undefined ? {} : { resetAt }) };
+}
+
 function threadRun(
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: OrchestrationV2Run,
+  retryItems: ReadonlyArray<OrchestrationV2TurnItem>,
 ): OrchestratorMcpThreadRun {
+  const retryState = retryStateForRun(projection, run, retryItems);
   return {
     runId: run.id,
     ordinal: run.ordinal,
     status: run.status,
+    ...(retryState === undefined ? {} : { retryState }),
     providerInstanceId: run.modelSelection.instanceId,
     model: run.modelSelection.model,
     executedModel: runExecutedModel(projection, run),
@@ -2140,11 +2169,15 @@ const make = Effect.gen(function* () {
       task.result === null && taskResultRun !== undefined
         ? delegatedTaskReportRuns(childControls, taskResultRun)
         : [];
+    const retryRun = taskResultRun?.status === "running" ? taskResultRun : childRun;
     const resultRunIds = [
       ...new Set(
-        [taskResultRun?.id, terminalRun?.id, ...reportRuns.map((run) => run.id)].filter(
-          (id): id is RunId => id !== undefined,
-        ),
+        [
+          taskResultRun?.id,
+          terminalRun?.id,
+          retryRun?.status === "running" ? retryRun.id : undefined,
+          ...reportRuns.map((run) => run.id),
+        ].filter((id): id is RunId => id !== undefined),
       ),
     ];
     const resultRecords = yield* threadManagement
@@ -2220,6 +2253,10 @@ const make = Effect.gen(function* () {
         ? (taskResultRun ?? childRun)
         : (childControls.runs.find((run) => run.id === resultTransfer?.sourcePoint.runId) ??
           childRun);
+    const retryState =
+      status === "running"
+        ? retryStateForRun(childControls, retryRun, resultRecords.turnItems)
+        : undefined;
     const modelSelection = executionRun?.modelSelection ??
       childControls.thread.modelSelection ?? {
         instanceId: task.providerInstanceId,
@@ -2235,6 +2272,7 @@ const make = Effect.gen(function* () {
       childRunId: childRun?.id ?? null,
       childNodeId: task.id,
       status,
+      ...(retryState === undefined ? {} : { retryState }),
       workState,
       hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
       providerInstanceId: modelSelection.instanceId,
@@ -2377,9 +2415,10 @@ const make = Effect.gen(function* () {
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    const remoteRun = task.result === null ? yield* remoteDelegation.readRun(scope, task) : null;
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
+        ? remoteRun?.status === "starting"
           ? "starting"
           : "running"
         : task.status === "completed" ||
@@ -2444,6 +2483,9 @@ const make = Effect.gen(function* () {
           : null,
       childNodeId: task.id,
       status,
+      ...(remoteRun?.status === "running" && remoteRun.retryState !== undefined
+        ? { retryState: remoteRun.retryState }
+        : {}),
       workState: terminal ? "result_available" : "working",
       hasPendingChildRuns: false,
       providerInstanceId: task.providerInstanceId,
@@ -3089,6 +3131,9 @@ const make = Effect.gen(function* () {
             enabledForCaller ? provider : { ...provider, enabled: false },
             orchestrationCapableInstanceIds.has(provider.instanceId),
           );
+          const healthMessage = provider.message
+            ? sanitizeProviderDiagnostic(provider.message)
+            : undefined;
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
@@ -3107,6 +3152,11 @@ const make = Effect.gen(function* () {
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
+            health: {
+              status: provider.status,
+              authStatus: provider.auth.status,
+              ...(healthMessage ? { message: healthMessage } : {}),
+            },
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {
@@ -4253,10 +4303,23 @@ const make = Effect.gen(function* () {
           input.itemId === undefined &&
           (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),
       );
-      const recentRuns = target.runs
+      const visibleRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
-        .slice(0, runLimit)
-        .map((run) => threadRun(target, run));
+        .slice(0, runLimit);
+      const activeRunIds = visibleRuns.flatMap((run) =>
+        run.status === "running" && run.activeAttemptId != null ? [run.id] : [],
+      );
+      const retryItems =
+        activeRunIds.length === 0
+          ? []
+          : (yield* threadManagement
+              .getThreadRecords(input.threadId, ["turnItems"], {
+                turnItemRunIds: activeRunIds,
+                turnItemTypes: ["error"],
+                turnItemStatuses: ["running"],
+              })
+              .pipe(Effect.mapError(threadManagementFailure))).turnItems;
+      const recentRuns = visibleRuns.map((run) => threadRun(target, run, retryItems));
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,

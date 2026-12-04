@@ -16,6 +16,8 @@ import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { beforeEach } from "vite-plus/test";
 import { buildProviderOptionSelectionsFromDescriptors } from "@t3tools/shared/model";
@@ -1109,6 +1111,37 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
 });
 
 it.layer(layerTest)("checkOpenCodeProviderStatus with configured server URL", (it) => {
+  it.effect("keeps connection diagnostics when the 2.x server drops after the version probe", () =>
+    Effect.gen(function* () {
+      const serverUrl = "http://user:password@example.test:4096/?token=query-secret#fragment";
+      const snapshot = yield* checkProvider(
+        makeOpenCodeSettings({ serverUrl, serverPassword: "basic-secret" }),
+        process.cwd(),
+        undefined,
+        replayOpenCodeServer(OPENCODE_2_RESPONSES, "basic-secret"),
+        Effect.fail(
+          new OpenCodeRuntime.OpenCodeRuntimeError({
+            operation: "model.list",
+            detail: "The OpenCode server could not list its models.",
+            cause: new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request: HttpClientRequest.get(serverUrl),
+                cause: Object.assign(new Error("Authorization: Basic hidden-header"), {
+                  code: "ECONNREFUSED",
+                }),
+              }),
+            }),
+          }),
+        ),
+      );
+      NodeAssert.equal(snapshot.status, "error");
+      NodeAssert.equal(snapshot.auth.status, "unknown");
+      NodeAssert.equal(
+        snapshot.message,
+        "Could not reach the OpenCode server at http://example.test:4096 (ECONNREFUSED). Check that the server is running and reachable.",
+      );
+    }),
+  );
   it.effect.each([
     "401 Unauthorized",
     "403 Forbidden",

@@ -95,6 +95,17 @@ describe("orchestrator MCP contracts", () => {
 
     expect(request.target?.providerInstanceId).toBe("claudeAgent");
     expect(result.status).toBe("completed");
+    expect(result.retryState).toBeUndefined();
+    const retryState = {
+      attempt: 2,
+      maxAttempts: null,
+      retryDelayMs: 2_500,
+      resetAt: "2026-12-03T20:00:00.000Z",
+      message: "API rate limit reached.",
+    };
+    expect(
+      decodeDelegateTaskResult({ ...result, status: "running", retryState }).retryState,
+    ).toEqual(retryState);
     expect(result.summary).toBe("Workspace inspected.");
     expect(result.pendingApproval).toBeNull();
     const pendingApproval = {

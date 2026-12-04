@@ -141,13 +141,13 @@ export class RemoteDelegation extends Context.Service<
       },
     ) => Effect.Effect<OrchestratorMcpTaskCancelResult, OrchestratorMcpFailure>;
     /**
-     * The status of the task's run there, or null when it cannot be read: an
+     * The task's run state there, or null when it cannot be read: an
      * unreachable machine reads as no news rather than failing the read here.
      */
-    readonly runStatus: (
+    readonly readRun: (
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
-    ) => Effect.Effect<OrchestratorMcpThreadRun["status"] | null>;
+    ) => Effect.Effect<Pick<OrchestratorMcpThreadRun, "status" | "retryState"> | null>;
     /**
      * Follows every open remote task until it ends, including after a
      * restart, and a finished one again when a Stop here owes it a stop there.
@@ -1257,7 +1257,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const runStatus = Effect.fn("RemoteDelegation.runStatus")(
+  const readRun = Effect.fn("RemoteDelegation.readRun")(
     function* (scope: ThreadScope, task: OrchestrationV2Subagent) {
       const remote = task.remoteChild;
       if (remote?.runId === undefined) return null;
@@ -1266,7 +1266,7 @@ const make = Effect.gen(function* () {
         remote.environmentId,
         { threadId: remote.threadId, limit: 1, runLimit: 50 },
       );
-      return read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null;
+      return read.recentRuns.find((run) => run.runId === remote.runId) ?? null;
     },
     Effect.orElseSucceed(() => null),
   );
@@ -1297,7 +1297,7 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return RemoteDelegation.of({ delegate, record, followUp, cancel, runStatus, start });
+  return RemoteDelegation.of({ delegate, record, followUp, cancel, readRun, start });
 });
 
 /** A defect, logged, as a failure, so a retry covers it. */

@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import type { OpenCodeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Duration from "effect/Duration";
@@ -28,6 +29,7 @@ import * as References from "effect/References";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as UrlParams from "effect/http/UrlParams";
@@ -37,6 +39,8 @@ import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderL
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
+import { ProviderAdapterOpenSessionError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderMaintenance from "@t3tools/provider-core/server/maintenanceResolver";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import {
@@ -379,6 +383,94 @@ const lazyMiseShim = {
 } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"];
 
 it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
+  it.effect.each(["cold", "cached", "forbidden", "reconnect"] as const)(
+    "reports external subscription failures (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const cached = mode !== "cold";
+        const forbidden = mode === "forbidden" || mode === "reconnect";
+        const queryMarker = "private-event-query";
+        const origin = "https://open.example.test:4096";
+        const logged = yield* Deferred.make<string>();
+        const logger = Logger.make(({ message, cause }) => {
+          if (String(message).startsWith("Could not reconnect to the OpenCode event stream")) {
+            Deferred.doneUnsafe(logged, Effect.succeed(JSON.stringify(Cause.squash(cause))));
+          }
+        });
+        let events = new TransformStream();
+        let online = cached;
+        const requests: string[] = [];
+        const http = HttpClient.make((request, url) => {
+          const route = /\/api\/\w+$/u.exec(url.search)?.[0] ?? url.pathname;
+          requests.push(route);
+          if (!online && url.href.includes(queryMarker)) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, Response.json(queryMarker, { status: 403 })),
+            );
+          }
+          if (!online) {
+            return Effect.fail(
+              new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({
+                  request,
+                  cause: new TypeError("fetch failed", {
+                    cause: new AggregateError([
+                      new Error("IPv6 failed"),
+                      Object.assign(new Error("IPv4 refused"), { code: "ECONNREFUSED" }),
+                    ]),
+                  }),
+                }),
+              }),
+            );
+          }
+          const response =
+            route === "/api/event"
+              ? new Response((events = new TransformStream()).readable, {
+                  headers: { "content-type": "text/event-stream" },
+                })
+              : route === "/api/info"
+                ? Response.json(JSON.parse(OPENCODE_2_RESPONSES["/api/info"].body))
+                : Response.json({ location: { directory: "/work" }, data: [] });
+          return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+        });
+        const serverUrl = forbidden ? `${origin}/?token=${queryMarker}` : origin;
+        const instance = yield* create({ serverUrl }, http).pipe(
+          Effect.provide(TestProviderHost.layer({ runBackgroundWork: false })),
+        );
+        const open = (id: string) =>
+          instance.orchestrationAdapter.openSession({
+            threadId: ThreadId.make(id),
+            providerSessionId: ProviderSessionId.make(id),
+            modelSelection: { instanceId: instance.instanceId, model: "opencode/big-pickle" },
+            runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
+          });
+        const checkDiagnostic = (diagnostic: string) => {
+          assert.include(diagnostic, `${origin} failed (HTTP 403)`);
+          assert.notInclude(diagnostic, queryMarker);
+        };
+        if (mode === "reconnect") {
+          yield* open("opencode-first-session").pipe(Effect.provide(Logger.layer([logger])));
+          online = false;
+          yield* Effect.promise(() => events.writable.close());
+          yield* TestClock.adjust("10 seconds");
+          return checkDiagnostic(yield* Deferred.await(logged));
+        }
+        if (cached) {
+          yield* Effect.scoped(open("opencode-first-session"));
+          online = false;
+        }
+        requests.length = 0;
+        const error = yield* Effect.scoped(open("opencode-unreachable-session")).pipe(Effect.flip);
+        assert.instanceOf(error, ProviderAdapterOpenSessionError);
+        if (forbidden) return checkDiagnostic(JSON.stringify(error.cause));
+        assert.equal(
+          knownProviderFailureMessage(error),
+          "Could not reach the OpenCode server at https://open.example.test:4096 (ECONNREFUSED). Check that the server is running and reachable.",
+        );
+        assert.deepEqual(requests, [cached ? "/api/event" : "/api/info"]);
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("never starts a 1.x server for an OpenCode 2 instance", () =>
     Effect.gen(function* () {
       serverStarts.length = 0;
