@@ -1896,6 +1896,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         ...backgroundLaunch(CHILD),
         out("session.interrupt", { sessionID: CHILD }),
         reply("session.interrupt", { interrupted: true }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
         out("session.interrupt", { sessionID: SESSION }),
         reply("session.interrupt", { interrupted: true }),
         event("session.execution.interrupted", { sessionID: SESSION }),
@@ -1912,13 +1913,9 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect("interrupts the backing session without stopping another turn's subagent", () =>
+  it.effect("leaves the backing session and its subagent alone when another turn is active", () =>
     Effect.gen(function* () {
-      const { runtime, thread } = yield* resumed([
-        ...backgroundLaunch(CHILD),
-        out("session.interrupt", { sessionID: SESSION }),
-        reply("session.interrupt", { interrupted: false }),
-      ]);
+      const { runtime, thread } = yield* resumed([...backgroundLaunch(CHILD)]);
       const watch = yield* watchBackgroundTurn(runtime);
       yield* runtime.startTurn(withLineage(thread));
       yield* watch.attached;
@@ -3161,6 +3158,22 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       });
       assert.isTrue(yield* Effect.promise(() => reached.waitForReached("stopped")));
       reached.release("stopped");
+    }),
+  );
+
+  it.effect("accepts an already-deleted session when interrupting an ended turn", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        out("session.interrupt", { sessionID: SESSION }),
+        reply("session.interrupt", {
+          status: 404,
+          body: { _tag: "SessionNotFoundError", sessionID: SESSION, message: "Session not found" },
+        }),
+      ]);
+      yield* runtime.interruptTurn({
+        providerThread: thread,
+        providerTurnId: yield* providerTurnId,
+      });
     }),
   );
 

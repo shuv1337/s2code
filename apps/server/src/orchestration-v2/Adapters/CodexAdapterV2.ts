@@ -339,7 +339,7 @@ const CodexBackgroundTerminalsListResponse = Schema.Struct({
   data: Schema.Array(
     Schema.Struct({
       processId: Schema.String,
-      itemId: Schema.optional(Schema.String),
+      itemId: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
   nextCursor: Schema.NullOr(Schema.String),
@@ -3396,8 +3396,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             else ids.add(item.processId);
           }
           if (missing.size > 0) {
-            for (const terminal of yield* listBackgroundTerminals(nativeThreadId)) {
-              if (terminal.itemId !== undefined && missing.has(terminal.itemId))
+            const terminals = yield* listBackgroundTerminals(nativeThreadId).pipe(
+              Effect.catch((error) => {
+                if (
+                  isCodexThreadNotFoundError(error) ||
+                  error._tag === "CodexAppServerProcessExitedError" ||
+                  error._tag === "CodexAppServerInputStreamEndedError" ||
+                  (isCodexAppServerRequestError(error) && error.code === -32601)
+                )
+                  return Effect.succeed([]);
+                return Effect.logWarning("Could not look up missing Codex terminal process IDs", {
+                  nativeThreadId,
+                  error,
+                }).pipe(Effect.as([]));
+              }),
+            );
+            for (const terminal of terminals) {
+              if (terminal.itemId != null && missing.has(terminal.itemId))
                 ids.add(terminal.processId);
             }
           }

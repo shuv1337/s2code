@@ -889,6 +889,9 @@ export const layer: Layer.Layer<
         // Stopped runs capture rollback points for the next message; enqueue before later starts on this effect lane.
         const finalization = {
           cancelPendingRunRequests: input.terminal.status !== "completed",
+          ...(input.terminal.retainedRuntimeRequestIds === undefined
+            ? {}
+            : { retainedRuntimeRequestIds: input.terminal.retainedRuntimeRequestIds }),
           effects:
             input.terminal.status === "completed" ||
             input.terminal.status === "interrupted" ||
@@ -1056,6 +1059,9 @@ export const layer: Layer.Layer<
         if (input.writeIfRunCurrent !== undefined) {
           const result = yield* eventSink.writeIfRunCurrent({
             cancelPendingRunRequests: finalization.cancelPendingRunRequests,
+            ...(finalization.retainedRuntimeRequestIds === undefined
+              ? {}
+              : { retainedRuntimeRequestIds: finalization.retainedRuntimeRequestIds }),
             threadId: input.run.threadId,
             runId: input.run.id,
             activeAttemptId: input.writeIfRunCurrent.activeAttemptId,

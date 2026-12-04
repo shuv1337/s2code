@@ -1,6 +1,7 @@
 import {
   CommandId,
   EventId,
+  isOrchestrationV2WorkActive,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -130,6 +131,7 @@ export interface EventSinkV2Shape {
      */
     readonly updateDelegatedCompletionOnly?: boolean;
     readonly cancelPendingRunRequests?: boolean;
+    readonly retainedRuntimeRequestIds?: ReadonlyArray<RuntimeRequestId>;
     readonly unlessNativeThreadOwned?: Pick<
       OrchestrationV2ProviderThread,
       "driver" | "providerInstanceId" | "appThreadId" | "nativeThreadRef"
@@ -142,6 +144,7 @@ export interface EventSinkV2Shape {
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeIfRunCurrent: (input: {
     readonly cancelPendingRunRequests?: boolean;
+    readonly retainedRuntimeRequestIds?: ReadonlyArray<RuntimeRequestId>;
     readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly threadId: ThreadId;
@@ -414,6 +417,7 @@ const layerBase: Layer.Layer<
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
       cancelPendingRunRequests = false,
+      retainedRuntimeRequestIds?: ReadonlyArray<RuntimeRequestId>,
     ) {
       const runOrdinals = new Map(
         events.flatMap((event) =>
@@ -442,8 +446,8 @@ const layerBase: Layer.Layer<
         if (event.type !== "run.updated") continue;
         const { status } = event.payload;
         if (status !== "interrupted" && status !== "failed" && status !== "cancelled") continue;
-        const pending = yield* sql<{ readonly payload_json: string }>`
-          SELECT request.payload_json FROM orchestration_v2_projection_runtime_requests request
+        const pending = yield* sql<{ readonly payload_json: string; readonly node_json: string }>`
+          SELECT request.payload_json, node.payload_json AS node_json FROM orchestration_v2_projection_runtime_requests request
           JOIN orchestration_v2_projection_nodes node ON node.node_id = request.node_id
           WHERE request.thread_id = ${event.threadId} AND request.status = 'pending'
             AND node.run_id = ${event.payload.id}
@@ -451,22 +455,27 @@ const layerBase: Layer.Layer<
         for (const row of pending) {
           const request = yield* ProjectionStore.decodeRuntimeRequestPayload(row.payload_json);
           if (
+            request.responseCapability.type === "message" ||
+            retainedRuntimeRequestIds?.includes(request.id) ||
             normalized.some(
               (e) =>
                 e.type === "runtime-request.updated" &&
                 e.payload.id === request.id &&
-                e.payload.status !== "pending",
+                (e.payload.status !== "pending" || e.payload.responseCapability.type === "message"),
             )
           )
             continue;
-          normalized.push({
-            id: EventId.make(`${event.id}:cancel:${request.id}`),
-            type: "runtime-request.updated",
+          const base = {
             threadId: event.threadId,
             runId: event.payload.id,
             nodeId: request.nodeId,
             providerInstanceId: event.payload.providerInstanceId,
             occurredAt: event.occurredAt,
+          };
+          normalized.push({
+            ...base,
+            id: EventId.make(`${event.id}:cancel:${request.id}`),
+            type: "runtime-request.updated",
             payload: {
               ...request,
               status: "cancelled",
@@ -477,6 +486,53 @@ const layerBase: Layer.Layer<
               },
             },
           });
+          const node = yield* ProjectionStore.decodeNodePayload(row.node_json);
+          if (
+            (node.status === "idle" || isOrchestrationV2WorkActive(node.status)) &&
+            !normalized.some(
+              (e) =>
+                e.type === "node.updated" &&
+                e.payload.id === node.id &&
+                e.payload.status !== "idle" &&
+                !isOrchestrationV2WorkActive(e.payload.status),
+            )
+          ) {
+            normalized.push({
+              ...base,
+              id: EventId.make(`${event.id}:cancel-node:${node.id}`),
+              type: "node.updated",
+              payload: { ...node, status: "cancelled", completedAt: event.occurredAt },
+            });
+          }
+          const cards = yield* sql<{ readonly payload_json: string }>`
+            SELECT payload_json FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${event.threadId} AND node_id = ${node.id}
+              AND status IN ('pending','waiting','running') AND type IN ('approval_request','user_input_request')
+              AND json_extract(payload_json, '$.requestId') = ${request.id}
+          `;
+          for (const card of cards) {
+            const item = yield* ProjectionStore.decodeTurnItemPayload(card.payload_json);
+            if (
+              normalized.some(
+                (e) =>
+                  e.type === "turn-item.updated" &&
+                  e.payload.id === item.id &&
+                  !isOrchestrationV2WorkActive(e.payload.status),
+              )
+            )
+              continue;
+            normalized.push({
+              ...base,
+              id: EventId.make(`${event.id}:cancel-item:${item.id}`),
+              type: "turn-item.updated",
+              payload: {
+                ...item,
+                status: "cancelled",
+                completedAt: event.occurredAt,
+                updatedAt: event.occurredAt,
+              },
+            });
+          }
         }
       }
       return normalized;
@@ -587,6 +643,7 @@ const layerBase: Layer.Layer<
               : events,
             input.moveTurnItemToEnd,
             input.cancelPendingRunRequests,
+            input.retainedRuntimeRequestIds,
           );
           const committed = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -667,6 +724,7 @@ const layerBase: Layer.Layer<
                 : input.events,
               undefined,
               input.cancelPendingRunRequests,
+              input.retainedRuntimeRequestIds,
             );
             const storedEvents = yield* eventStore.append({
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -916,9 +974,7 @@ const layerBase: Layer.Layer<
               ? input.events
               : yield* updateDelegatedCompletionOnly(input.events, (id) => id === runId),
             undefined,
-            input.commandType === "thread.stop" ||
-              input.commandType === "run.interrupt" ||
-              input.commandType === "thread.background-work.settle",
+            true,
           );
           const storedEvents = yield* eventStore.append({
             commandId: input.commandId,

@@ -5823,6 +5823,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             state?.active?.providerTurn.id === interruptInput.providerTurnId
               ? state.active
               : undefined;
+          if (turn !== undefined) turn.interrupted = true;
           if (state !== undefined && !interruptInput.preserveBackgroundWork)
             yield* stopBackground(
               state,
@@ -5830,19 +5831,34 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 ? undefined
                 : interruptInput.providerTurnId,
             );
-          if (turn !== undefined) turn.interrupted = true;
+          if (
+            interruptInput.requestRuntimeRestart !== true &&
+            state !== undefined &&
+            ((state.active !== undefined && state.active !== turn) ||
+              (turn === undefined && state.wakes.some((wake) => wake.running)))
+          )
+            return;
           const reply = yield* client.session
             .interrupt({ sessionID: Session.ID.make(sessionId) })
             .pipe(
+              Effect.catchTags({
+                SessionNotFoundError: (error) =>
+                  turn === undefined ? Effect.succeed({ interrupted: false }) : Effect.fail(error),
+              }),
               Effect.timeoutOption(INTERRUPT_TIMEOUT),
               Effect.tapError(() =>
                 Effect.sync(() => {
-                  if (turn !== undefined) turn.interrupted = false;
+                  if (turn !== undefined && state?.active === turn) turn.interrupted = false;
                 }),
               ),
             );
           if (reply._tag === "None") {
-            if (turn !== undefined && state?.active !== turn) return;
+            if (turn === undefined)
+              return yield* Effect.logWarning(
+                "Timed out interrupting an inactive OpenCode session",
+                { sessionId },
+              );
+            if (state?.active !== turn) return;
             // The turn stays open: its tools may still run, and the user decides whether to Force stop.
             return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
               driver: OPENCODE_PROVIDER,

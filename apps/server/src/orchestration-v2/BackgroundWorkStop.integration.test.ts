@@ -479,6 +479,11 @@ const stopEarlierBackgroundWork = ({
           });
           yield* Fiber.join(settled);
           const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(after.nodes.find((node) => node.id === approvalNodeId)?.status, "cancelled");
+          assert.equal(
+            after.turnItems.find((item) => item.id === approvalItemId)?.status,
+            "cancelled",
+          );
           assert.deepInclude(
             after.runtimeRequests.find((request) => request.id === approvalRequestId),
             {

@@ -1494,7 +1494,7 @@ const decodeRunPayload = Schema.decodeUnknownEffect(
 const decodeRunAttemptPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2RunAttemptJsonSchema),
 );
-const decodeNodePayload = Schema.decodeUnknownEffect(
+export const decodeNodePayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ExecutionNodeJsonSchema),
 );
 const decodeSubagentPayload = Schema.decodeUnknownEffect(
@@ -1518,7 +1518,7 @@ const decodeMessagePayload = Schema.decodeUnknownEffect(
 const decodePlanJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2PlanArtifactSchema),
 );
-const decodeTurnItemPayload = Schema.decodeUnknownEffect(
+export const decodeTurnItemPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2TurnItemJsonSchema),
 );
 const decodeTurnItemPayloadSync = Schema.decodeUnknownSync(
