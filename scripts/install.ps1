@@ -247,6 +247,27 @@ function Refuse-Upstream { Fail "Refusing an upstream .t3 home; choose a separat
 $caseInsensitive = [IO.Path]::DirectorySeparatorChar -eq '\' -or $IsMacOS
 $pathComparison = if ($caseInsensitive) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
 $userHome = [IO.Path]::GetFullPath($HOME)
+function Resolve-UpstreamPath([string] $path, [int] $links = 0) {
+  $parent = [IO.Path]::GetDirectoryName($path)
+  if (-not $parent) { return $path }
+  $path = Join-Path (Resolve-UpstreamPath $parent $links) ([IO.Path]::GetFileName($path))
+  $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+  if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    $target = @($item.Target)[0]
+    if (-not $target -or $links -ge 40) { Refuse-Upstream }
+    if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path ([IO.Path]::GetDirectoryName($path)) $target }
+    return Resolve-UpstreamPath ([IO.Path]::GetFullPath($target)) ($links + 1)
+  }
+  return $path
+}
+$upstream = Join-Path $userHome ".t3"
+$separator = [IO.Path]::DirectorySeparatorChar
+foreach ($relative in @("", "userdata", "dev", "runtime", "caches")) {
+  $statePath = if ($relative) { Join-Path $upstream $relative } else { $upstream }
+  $resolved = Resolve-UpstreamPath $statePath
+  if (($relative -or -not $resolved.Equals($upstream, $pathComparison)) -and
+      ($t3Home.TrimEnd($separator) + $separator).StartsWith($resolved.TrimEnd($separator) + $separator, $pathComparison)) { Refuse-Upstream }
+}
 $ancestor = $t3Home
 while ($ancestor) {
   $leaf = [IO.Path]::GetFileName($ancestor)

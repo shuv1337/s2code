@@ -16,18 +16,24 @@ export function vitePlusTempEnv(
 ) {
   let aliasRoot: string | undefined;
   let env = base;
-  if (platform === "linux" && (base.TMPDIR || base.XDG_RUNTIME_DIR)) {
+  if (
+    platform === "linux" &&
+    base.XDG_RUNTIME_DIR &&
+    !selectLinuxRuntimeDirectory([[base.XDG_RUNTIME_DIR, "private"]], socketSuffix, 107)
+  ) {
+    env = { ...env, XDG_RUNTIME_DIR: undefined };
+  }
+  if (
+    platform === "linux" &&
+    base.TMPDIR &&
+    Buffer.byteLength(`${base.TMPDIR}/${socketSuffix}`) > 107
+  ) {
     const candidates = [
-      [base.XDG_RUNTIME_DIR, "private"],
+      [env.XDG_RUNTIME_DIR, "private"],
       ["/tmp", "shared"],
     ] as const;
-    let directory = selectLinuxRuntimeDirectory([[base.TMPDIR, "temp"]], socketSuffix, 107);
-    if (
-      !directory &&
-      base.TMPDIR &&
-      NodePath.isAbsolute(base.TMPDIR) &&
-      isWritableLinuxRuntimeDirectory(base.TMPDIR, "temp")
-    ) {
+    let directory: string | undefined;
+    if (NodePath.isAbsolute(base.TMPDIR) && isWritableLinuxRuntimeDirectory(base.TMPDIR, "temp")) {
       const aliasBase = selectLinuxRuntimeDirectory(candidates, `vp-XXXXXX/t/${socketSuffix}`, 107);
       if (aliasBase) {
         try {
@@ -35,23 +41,10 @@ export function vitePlusTempEnv(
           const alias = NodePath.join(aliasRoot, "t");
           NodeFS.symlinkSync(base.TMPDIR, alias, "dir");
           directory = alias;
-        } catch {
-          // A short runtime directory still works if the alias could not be created.
-        }
+        } catch {}
       }
     }
-    directory ??= selectLinuxRuntimeDirectory(candidates, socketSuffix, 107);
-    if (directory) {
-      const runtime = selectLinuxRuntimeDirectory(
-        [
-          [base.XDG_RUNTIME_DIR, "private"],
-          [directory, "private"],
-        ],
-        socketSuffix,
-        107,
-      );
-      env = { ...base, TMPDIR: directory, XDG_RUNTIME_DIR: runtime };
-    }
+    env = { ...env, TMPDIR: directory ?? "/tmp" };
   }
   return {
     env,

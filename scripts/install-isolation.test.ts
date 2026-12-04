@@ -647,4 +647,25 @@ describe
       expect(NodeFS.existsSync(NodePath.join(env.S2CODE_HOME, ".product-identity"))).toBe(false);
     },
   );
+  it.skipIf(kind !== "pwsh" || !hasPwsh)(
+    "refuses the real paths of relocated upstream state",
+    () => {
+      const relocated = NodePath.join(root, "upstream");
+      const userdata = NodePath.join(root, "data");
+      for (const directory of [relocated, userdata]) NodeFS.mkdirSync(directory);
+      NodeFS.symlinkSync(relocated, NodePath.join(home, ".t3"), "junction");
+      NodeFS.symlinkSync(userdata, NodePath.join(relocated, "userdata"), "junction");
+      for (const directory of [relocated, userdata]) {
+        env.S2CODE_HOME = NodePath.join(directory, "empty");
+        expect(runInstaller(kind).stderr).toContain("upstream .t3 home");
+        expect(NodeFS.existsSync(env.S2CODE_HOME)).toBe(false);
+      }
+    },
+  );
+  it.skipIf(kind !== "sh")("refuses unresolved parent components before claiming a home", () => {
+    NodeFS.writeFileSync(NodePath.join(root, ".git"), "gitdir: fixture");
+    env.S2CODE_HOME = `${root}/.t3/tmp/missing/../../userdata/empty`;
+    expect(runInstaller(kind).stderr).toContain("unresolved parent component");
+    expect(NodeFS.existsSync(NodePath.join(root, ".t3"))).toBe(false);
+  });
 });

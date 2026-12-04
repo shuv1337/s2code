@@ -15,7 +15,7 @@ it.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     const fixture = NodeFS.mkdtempSync(NodePath.join(checkout, "node_modules", "vp-runtime-"));
     try {
       const longTemp = NodePath.join(fixture, "worktree-temp-directory-".repeat(5));
-      NodeFS.mkdirSync(longTemp);
+      NodeFS.mkdirSync(longTemp, { mode: 0o700 });
       NodeFS.writeFileSync(NodePath.join(fixture, "package.json"), '{"type":"module"}');
       NodeFS.writeFileSync(
         NodePath.join(fixture, "probe.mjs"),
@@ -37,6 +37,9 @@ it.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       });
       expect(Buffer.byteLength(longTemp)).toBeGreaterThan(108);
       expect(Buffer.byteLength(temp.env.TMPDIR!)).toBeLessThan(52);
+      const runtime = { XDG_RUNTIME_DIR: temp.env.TMPDIR };
+      using xdgOnly = vitePlusTempEnv(runtime);
+      expect(xdgOnly.env).toEqual(runtime);
       const result = NodeChildProcess.spawnSync(
         process.execPath,
         [NodePath.join(checkout, "node_modules/vite-plus/dist/bin.js"), "run", "probe"],

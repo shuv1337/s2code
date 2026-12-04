@@ -1583,6 +1583,12 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         npmGlobalInstall(v1Prefix, ["opencode-ai"], "opencode"),
       );
       assert.strictEqual(v1.update?.args.at(-1), "opencode-ai@latest");
+      NodeFS.writeFileSync(
+        NodePath.join(v2Prefix, "lib/node_modules/@opencode/cli/package.json"),
+        '{"name":"shuvcode"}',
+      );
+      const fork = yield* resolveUpdate("v2", NodePath.join(v2Prefix, "bin", "opencode"));
+      assert.isNull(fork.update);
       assert.isNull(
         (yield* resolveUpdate("v2", NodePath.join(v1Prefix, "bin", "opencode"))).update,
       );
@@ -1650,6 +1656,20 @@ it.effect("recognizes owned and unowned Windows shuvcode shims without targeting
       env: {},
       platform: "win32" as const,
     };
+    const stockNodeShim = stockCommand.replace(
+      /^"%dp0%.*$/m,
+      () => String.raw`
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%dp0%\node_modules\shuvcode-node\launcher.exe" %*`,
+    );
+    NodeFS.writeFileSync(ownedShim, stockNodeShim);
+    assert.deepStrictEqual((yield* resolver.resolve(context)).update?.args, ["upgrade"]);
     NodeFS.writeFileSync(ownedShim, stockCommand.replace("launcher.exe", "unrelated.exe"));
     assert.isNull((yield* resolver.resolve(context)).update);
     NodeFS.writeFileSync(ownedShim, stockCommand.replace("SETLOCAL", "EXIT /b"));
