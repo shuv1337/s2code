@@ -12894,5 +12894,9 @@
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
   "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
-  "730db67b8fa5c1ac": [["label"], " · inte tillgänglig"]
+  "730db67b8fa5c1ac": [["label"], " · inte tillgänglig"],
+  "adf5b34fa8c2558e": "Kunde inte spara videon",
+  "803b8be95bc84f86": ["Sparad i ", ["folder"]],
+  "bfea4e1c08096661": "Sparar videon…",
+  "aaa8d2ef5b9ce1ab": "Spara video"
 }

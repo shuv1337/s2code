@@ -1109,7 +1109,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         "@ff-labs/fff-node": "0.11.0",
         "node-pty": "1.2.0-beta.15",
         "@ff-labs/fff-bin-linux-x64-gnu": "0.11.0",
-        "@ff-labs/fff-bin-linux-x64-musl": "0.11.0",
       },
     );
     assert.deepStrictEqual(
@@ -1473,7 +1472,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         "node-pty": "1.1.0",
         "@crowecawcaw/xa11y": "0.13.0",
         "@ff-labs/fff-bin-linux-x64-gnu": "0.9.4",
-        "@ff-labs/fff-bin-linux-x64-musl": "0.9.4",
       },
     );
   });

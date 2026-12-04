@@ -29,7 +29,7 @@ interface Attempt {
 function loadRetryLoop(format: "cjs" | "esm") {
   const require = NodeModule.createRequire(import.meta.url);
   const directory = NodePath.dirname(require.resolve("@cursor/sdk"));
-  const source = NodeFS.readFileSync(NodePath.join(directory, "..", format, "931.js"), "utf8");
+  const source = NodeFS.readFileSync(NodePath.join(directory, "..", format, "614.js"), "utf8");
   const marker = source.indexOf(
     "checkpointHandler:r,runOptions:n,requestId:o,hooks:s,cancellation:",
   );
@@ -66,6 +66,17 @@ function loadRetryLoop(format: "cjs" | "esm") {
   }
   const loop = source.slice(start, end);
   const name = /^async function ([\w$]+)/.exec(loop)![1]!;
+  const callSite = `(()=>${name}({`;
+  const callStart = source.indexOf(callSite);
+  const callArgsStart = callStart + callSite.length;
+  const sdkArgsStart = source.indexOf("ctx:e,state:t,action:r,checkpointHandler:c,", callArgsStart);
+  if (callStart < 0 || sdkArgsStart < 0) throw new Error(`Cannot find the ${format} retry call`);
+  const guardArgs = source.slice(callArgsStart, sdkArgsStart);
+  const [nonRetriableError, baseError] =
+    /class [\w$]+ extends ([\w$]+)\{get kind\(\)\{return"NonRetriableError"\}\}/.exec(source)!;
+  const [sdkError] = new RegExp(
+    `class ${baseError} extends Error\\{[^\\n]+?get name\\(\\)\\{return this\\.kind\\}\\}`,
+  ).exec(source)!;
   const initialDelay = /let \w+=([\w$]+);/.exec(loop)![1]!;
   const uuid = /=\(0,([\w$]+)\.C\)\(\)/.exec(loop)![1]!;
   const proto = /new ([\w$]+)\.QFf/.exec(loop)![1]!;
@@ -106,7 +117,11 @@ function loadRetryLoop(format: "cjs" | "esm") {
     [attemptBucket!]: () => "0",
     [dropTrigger]: () => undefined,
   };
-  return NodeVM.runInNewContext(`${loop}; ${name}`, globals) as (input: object) => Promise<void>;
+  // Keep the installed call-site arguments; only replace the SDK transport inputs with fixtures.
+  return NodeVM.runInNewContext(
+    `${sdkError}; ${nonRetriableError}; ${loop}; (input, E) => ${name}({${guardArgs}...input})`,
+    globals,
+  ) as (input: object, interaction: object) => Promise<void>;
 }
 
 describe("Cursor SDK retry guard after the turn ended", () => {
@@ -231,12 +246,6 @@ describe.each(["cjs", "esm"] as const)("Cursor SDK %s retry boundary", (format) 
       action: { action: { case: "userMessageAction" } },
       requestId: "original-request",
       runOptions: { enableAgentRetries: true },
-      interaction,
-      checkpointError: (cause: unknown, requestId: string) =>
-        Object.assign(new Error(checkpointError, { cause }), {
-          requestId,
-          kind: "NonRetriableError",
-        }),
       checkpointHandler: {
         handleCheckpoint: async (
           _context: unknown,
@@ -299,7 +308,7 @@ describe.each(["cjs", "esm"] as const)("Cursor SDK %s retry boundary", (format) 
     };
     const result = withCursorRetryDiagnostics(
       (event) => diagnostics.push(event),
-      () => run(input),
+      () => run(input, interaction),
     );
     if (fixture.failure)
       await expect(result).rejects.toThrow(
@@ -325,6 +334,16 @@ describe.each(["cjs", "esm"] as const)("Cursor SDK %s retry boundary", (format) 
     if ("thrown" in fixture) {
       await expect(result).rejects.toMatchObject({ kind: fixture.thrown.kind });
       expect(diagnostics[0]?.cause).toMatchObject({ message: "ECONNRESET after the answer" });
+    } else if (fixture.failure) {
+      await expect(result).rejects.toMatchObject({
+        kind: "NonRetriableError",
+        requestId: "original-request",
+        displayInfo: {
+          title: "Cursor conversation was not saved",
+          detail: checkpointError,
+          isRetryable: false,
+        },
+      });
     }
     if ("writeFailure" in fixture) {
       expect(diagnostics[0]?.checkpoint).toBe("eligible");
@@ -340,21 +359,23 @@ describe.each(["cjs", "esm"] as const)("Cursor SDK %s retry boundary", (format) 
         updates.push(update.message.case);
       },
     };
-    await run({
-      ctx: { canceled: false },
-      requestId: "continuation",
-      runOptions: {},
-      interaction,
-      checkpointHandler: {},
-      cancellation: {},
-      hooks: {
-        runAttempt: async () => {
-          for (const type of ["turnEnded", "toolCallStarted", "textDelta", "turnEnded"]) {
-            await interaction.sendUpdate({}, { message: { case: type } });
-          }
+    await run(
+      {
+        ctx: { canceled: false },
+        requestId: "continuation",
+        runOptions: {},
+        checkpointHandler: {},
+        cancellation: {},
+        hooks: {
+          runAttempt: async () => {
+            for (const type of ["turnEnded", "toolCallStarted", "textDelta", "turnEnded"]) {
+              await interaction.sendUpdate({}, { message: { case: type } });
+            }
+          },
         },
       },
-    });
+      interaction,
+    );
     expect(updates).toEqual(["turnEnded", "toolCallStarted", "textDelta", "turnEnded"]);
   });
 });
