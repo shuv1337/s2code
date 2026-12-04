@@ -15,8 +15,7 @@ import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { Socket } from "effect/socket";
 
-import { MOBILE_VARIANTS, mobileDevClientAppId } from "../lib/mobile-release-identity.ts";
-import { loadRepoEnv } from "../lib/public-config.ts";
+import { MOBILE_VARIANTS } from "../lib/mobile-release-identity.ts";
 import { poolError } from "../mobile-e2e/device.ts";
 
 const InspectorTargets = Schema.Array(
@@ -32,7 +31,6 @@ export class DeviceError extends Schema.TaggedError<DeviceError>()("DeviceError"
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
-export const APP_ID = mobileDevClientAppId("ios", loadRepoEnv());
 export const SCHEME = MOBILE_VARIANTS.development.scheme;
 
 export interface ProbeState {
@@ -100,6 +98,7 @@ export interface AxNode {
 }
 
 export interface DeviceOptions {
+  readonly appId: string;
   /** `agent-device` executable and the target args `device_open` returned. */
   readonly agentDevice: string;
   readonly targetArgs: ReadonlyArray<string>;
@@ -147,7 +146,7 @@ export function makeDevice(options: DeviceOptions) {
       // Pool simulators carry generated names; a run's own Metro then serves only its device.
       const target = targets.findLast(
         (entry) =>
-          entry.appId === APP_ID &&
+          entry.appId === options.appId &&
           (!options.deviceName || entry.deviceName === options.deviceName),
       );
       if (!target)
@@ -247,6 +246,7 @@ export function makeDevice(options: DeviceOptions) {
   );
 
   return {
+    appId: options.appId,
     options,
     run,
     evaluate,
@@ -257,7 +257,7 @@ export function makeDevice(options: DeviceOptions) {
     open: (path: string) =>
       evaluate(`__t3Behavior.open(${JSON.stringify(`${SCHEME}://${path.replace(/^\//, "")}`)})`),
     openUrl: (url: string) =>
-      run(["open", APP_ID, url]).pipe(
+      run(["open", options.appId, url]).pipe(
         Effect.mapError(
           (error) =>
             new DeviceError({ message: error.message.replaceAll(url, `${SCHEME}://[redacted]`) }),
@@ -268,7 +268,7 @@ export function makeDevice(options: DeviceOptions) {
       yield* evaluate("__t3Behavior.reload()").pipe(Effect.ignore);
       yield* Effect.sleep("2 seconds");
       yield* waitFor("the thread list after reload", ready, 60_000);
-      yield* run(["open", APP_ID, `${SCHEME}://`]);
+      yield* run(["open", options.appId, `${SCHEME}://`]);
       // Split layouts may keep a thread beside Home, so they get a short wait for the Home route.
       const home = (value: ProbeState) => ready(value) && value.route?.name === "Home";
       const state = yield* waitFor("Home", home, 5_000).pipe(Effect.option);

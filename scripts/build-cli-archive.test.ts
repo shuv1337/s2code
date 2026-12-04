@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -28,7 +29,9 @@ const signedEnv = {
 
 type CommandReply = { readonly exitCode: number; readonly stdout?: string };
 
-function stubCommands(replyFor: (argv: ReadonlyArray<string>) => CommandReply) {
+function stubCommands(
+  replyFor: (argv: ReadonlyArray<string>) => CommandReply | PlatformError.PlatformError,
+) {
   const calls: Array<ReadonlyArray<string>> = [];
   const spawner = ChildProcessSpawner.make((command) => {
     const argv = ChildProcess.isStandardCommand(command)
@@ -36,6 +39,7 @@ function stubCommands(replyFor: (argv: ReadonlyArray<string>) => CommandReply) {
       : [];
     calls.push(argv);
     const reply = replyFor(argv);
+    if (reply instanceof PlatformError.PlatformError) return Effect.fail(reply);
     return Effect.succeed(
       ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
@@ -92,6 +96,7 @@ it.layer(NodeServices.layer)("Linux CLI archive libatomic", (it) => {
     dpkgOwner: CommandReply;
     dpkgVersion?: CommandReply;
     pacmanOwner?: CommandReply;
+    patchelf?: CommandReply | PlatformError.PlatformError;
     env?: Record<string, string>;
   }) {
     const fs = yield* FileSystem.FileSystem;
@@ -121,7 +126,7 @@ it.layer(NodeServices.layer)("Linux CLI archive libatomic", (it) => {
             return { exitCode: 0, stdout: "libatomic 16.2.1-1\n" };
           break;
         case "patchelf":
-          return { exitCode: 0 };
+          return input.patchelf ?? { exitCode: 0 };
       }
       return { exitCode: 1 };
     });
@@ -153,11 +158,30 @@ it.layer(NodeServices.layer)("Linux CLI archive libatomic", (it) => {
         dpkgVersion: { exitCode: 0, stdout: "14.2.0-4ubuntu2 gcc-14 14.2.0-4ubuntu2" },
         env: { CI: "true" },
       });
+      assert.isTrue(Option.isNone(result.error));
       assert.deepEqual(
         result.license,
         Option.some(
           "libatomic.so.1 is copied from the Ubuntu package libatomic1 14.2.0-4ubuntu2.\n" +
             "Source: https://launchpad.net/ubuntu/+source/gcc-14/14.2.0-4ubuntu2\n\nlicense text",
+        ),
+      );
+    }),
+  );
+
+  it.effect("uses the versioned Debian source instead of Launchpad on Debian", () =>
+    Effect.gen(function* () {
+      const result = yield* stage({
+        osRelease: 'ID="debian"\n',
+        dpkgOwner: { exitCode: 0, stdout: "libatomic1:amd64: /usr/lib/libatomic.so.1\n" },
+        dpkgVersion: { exitCode: 0, stdout: "12.2.0-14+deb12u1 gcc-12 12.2.0-14+deb12u1" },
+      });
+      assert.isTrue(Option.isNone(result.error));
+      assert.deepEqual(
+        result.license,
+        Option.some(
+          "libatomic.so.1 is copied from the Debian package libatomic1 12.2.0-14+deb12u1.\n" +
+            "Source: https://sources.debian.org/src/gcc-12/12.2.0-14+deb12u1/\n\nlicense text",
         ),
       );
     }),
@@ -170,6 +194,7 @@ it.layer(NodeServices.layer)("Linux CLI archive libatomic", (it) => {
         dpkgOwner: { exitCode: 1 },
         pacmanOwner: { exitCode: 0, stdout: "libatomic\n" },
       });
+      assert.isTrue(Option.isNone(result.error));
       const text = Option.getOrThrow(result.license);
       assert.include(text, "libatomic 16.2.1-1");
       assert.include(text, "https://gcc.gnu.org/git/");
@@ -184,6 +209,7 @@ it.layer(NodeServices.layer)("Linux CLI archive libatomic", (it) => {
       Effect.gen(function* () {
         const dpkgOwner = { exitCode: 1 };
         const local = yield* stage({ osRelease: "ID=unknown\n", dpkgOwner });
+        assert.isTrue(Option.isNone(local.error));
         assert.include(
           Option.getOrThrow(local.license),
           "Package ownership could not be determined.",
@@ -191,6 +217,7 @@ it.layer(NodeServices.layer)("Linux CLI archive libatomic", (it) => {
 
         for (const host of [
           { osRelease: 'ID=ubuntu\nID_LIKE="debian"\n' },
+          { osRelease: "ID=debian\n" },
           { osRelease: "ID=unknown\n", env: { CI: "true" } },
         ]) {
           const result = yield* stage({ ...host, dpkgOwner });
@@ -208,6 +235,29 @@ it.layer(NodeServices.layer)("Linux CLI archive libatomic", (it) => {
           "CliArchiveInputMissingError",
         );
       }),
+  );
+
+  it.effect("fails staging when patchelf is missing or cannot patch the executable", () =>
+    Effect.gen(function* () {
+      const host = { osRelease: "ID=omarchy\n", dpkgOwner: { exitCode: 1 } };
+      const missing = yield* stage({
+        ...host,
+        patchelf: PlatformError.systemError({
+          _tag: "NotFound",
+          module: "ChildProcess",
+          method: "spawn",
+          pathOrDescriptor: "patchelf",
+        }),
+      });
+      const missingError = Option.getOrThrow(missing.error);
+      assert.strictEqual(missingError._tag, "CliArchiveInputMissingError");
+      assert.include(missingError.message, "Install patchelf on the build host");
+
+      const failed = yield* stage({ ...host, patchelf: { exitCode: 1 } });
+      const patchError = Option.getOrThrow(failed.error);
+      assert.strictEqual(patchError._tag, "CliArchiveCommandFailedError");
+      assert.include(patchError.message, "patchelf --set-rpath exited with code 1");
+    }),
   );
 });
 

@@ -313,6 +313,10 @@ const libatomicLicenseHeader = Effect.fn("cliArchive.libatomicLicenseHeader")(fu
   source: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const osRelease = yield* fs
+    .readFileString("/etc/os-release")
+    .pipe(Effect.orElseSucceed(() => ""));
+  const distroId = /^ID=["']?([^"'\s]+)/m.exec(osRelease)?.[1];
   const owner = yield* packageQuery("dpkg-query", ["-S", source]);
   // Keep the arch qualifier so a second installed arch cannot add its own line.
   const [, qualifiedPkg, pkg] = /^(([\w.+-]+)(?::[\w-]+)?): [^\n]+$/.exec(owner ?? "") ?? [];
@@ -329,6 +333,12 @@ const libatomicLicenseHeader = Effect.fn("cliArchive.libatomicLicenseHeader")(fu
     const [, version, sourcePackage, sourceVersion] =
       /^(\S+) (\S+) (\S+)$/.exec(versions ?? "") ?? [];
     if (!version || !sourcePackage || !sourceVersion) return yield* missingDpkgMetadata;
+    if (distroId === "debian") {
+      return [
+        `libatomic.so.1 is copied from the Debian package ${pkg} ${version}.`,
+        `Source: https://sources.debian.org/src/${sourcePackage}/${sourceVersion}/`,
+      ].join("\n");
+    }
     return [
       `libatomic.so.1 is copied from the Ubuntu package ${pkg} ${version}.`,
       `Source: https://launchpad.net/ubuntu/+source/${sourcePackage}/${sourceVersion}`,
@@ -336,9 +346,6 @@ const libatomicLicenseHeader = Effect.fn("cliArchive.libatomicLicenseHeader")(fu
   }
 
   const ci = yield* Config.String("CI").pipe(Config.withDefault(""));
-  const osRelease = yield* fs
-    .readFileString("/etc/os-release")
-    .pipe(Effect.orElseSucceed(() => ""));
   const isDebianBased = [...osRelease.matchAll(/^ID(?:_LIKE)?=["']?([^"'\r\n]+)/gm)].some(
     ([, ids]) => ids?.split(/\s+/).some((id) => id === "ubuntu" || id === "debian"),
   );

@@ -38,8 +38,18 @@ export function resolveMobileIosBundleIdentifier(
   variant: keyof typeof MOBILE_VARIANTS,
   env: Environment,
 ) {
-  const personalTeamBundleIdentifier = env.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
-  const isPersonalTeam = env.T3CODE_IOS_PERSONAL_TEAM === "1";
+  const setting = (key: string) => {
+    const read = (name: string) =>
+      env[name] ?? Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
+    const fork = read(`S2CODE_${key}`);
+    const legacy = read(`SHUV2CODE_${key}`);
+    // Match applyDevelopmentProductOverrides without importing it into the APK mirror.
+    return fork !== undefined || legacy !== undefined
+      ? fork?.trim() || legacy?.trim()
+      : env[`T3CODE_${key}`];
+  };
+  const personalTeamBundleIdentifier = setting("IOS_PERSONAL_TEAM_BUNDLE_ID")?.trim();
+  const isPersonalTeam = setting("IOS_PERSONAL_TEAM") === "1";
   if (
     isPersonalTeam &&
     (!personalTeamBundleIdentifier ||
@@ -49,7 +59,7 @@ export function resolveMobileIosBundleIdentifier(
       "T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID must be a reverse-DNS identifier such as com.example.t3code when T3CODE_IOS_PERSONAL_TEAM=1.",
     );
   }
-  const forkBundleIdentifier = env.T3CODE_IOS_BUNDLE_IDENTIFIER?.trim();
+  const forkBundleIdentifier = setting("IOS_BUNDLE_IDENTIFIER")?.trim();
   if (forkBundleIdentifier && !IOS_BUNDLE_IDENTIFIER_PATTERN.test(forkBundleIdentifier)) {
     throw new MobileReleaseConfigurationError(
       "T3CODE_IOS_BUNDLE_IDENTIFIER must be a reverse-DNS identifier such as com.example.t3code.",
@@ -70,7 +80,11 @@ export function resolveMobileIosBundleIdentifier(
 }
 
 // Cached iOS dev clients target the simulator, so they opt out of Personal Team signing.
-export const MOBILE_NATIVE_CLIENT_ENV = { T3CODE_IOS_PERSONAL_TEAM: "0" } as const;
+export const MOBILE_NATIVE_CLIENT_ENV = {
+  S2CODE_IOS_PERSONAL_TEAM: "0",
+  SHUV2CODE_IOS_PERSONAL_TEAM: "0",
+  T3CODE_IOS_PERSONAL_TEAM: "0",
+} as const;
 
 export function mobileDevClientAppId(platform: "ios" | "android", env: Environment) {
   return platform === "android"

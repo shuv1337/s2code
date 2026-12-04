@@ -13,7 +13,9 @@ import * as Effect from "effect/Effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { ChildProcess } from "effect/process";
 
-import { APP_ID, DeviceError, makeDevice, SCHEME, type ProbeState } from "./device.ts";
+import { MOBILE_NATIVE_CLIENT_ENV, mobileDevClientAppId } from "../lib/mobile-release-identity.ts";
+import { loadRepoEnv } from "../lib/public-config.ts";
+import { DeviceError, makeDevice, SCHEME, type ProbeState } from "./device.ts";
 import {
   freePort,
   spawnLogged,
@@ -84,6 +86,7 @@ export const startMetro = Effect.fn("session.startMetro")(function* (input: {
           EXPO_PUBLIC_T3_BEHAVIOR_PROBE: "1",
           REACT_NATIVE_PACKAGER_HOSTNAME: input.host,
           ...input.env,
+          ...MOBILE_NATIVE_CLIENT_ENV,
         },
         forceKillAfter: "10 seconds",
       },
@@ -130,6 +133,13 @@ export interface SessionOptions {
 }
 
 export const startSession = Effect.fn("session.start")(function* (options: SessionOptions) {
+  const checkout = options.checkout ?? REPO_ROOT;
+  const platform = options.platform ?? "ios";
+  const appId = yield* Effect.try({
+    try: () => mobileDevClientAppId(platform, loadRepoEnv({ repoRoot: checkout })),
+    catch: (cause) =>
+      new DeviceError({ message: `Resolving the ${platform} dev client: ${String(cause)}`, cause }),
+  });
   const env = yield* startEnvironment({
     baseDir: NodePath.join(options.out, "env"),
     deviceHost: options.host,
@@ -146,11 +156,12 @@ export const startSession = Effect.fn("session.start")(function* (options: Sessi
   const metro = yield* startMetro({
     host: options.host,
     out: options.out,
-    ...(options.checkout ? { checkout: options.checkout } : {}),
+    checkout,
     ...(options.metroEnv ? { env: options.metroEnv } : {}),
     ...(options.build ? { build: options.build } : {}),
   });
   const device = makeDevice({
+    appId,
     agentDevice: options.agentDevice,
     targetArgs: options.targetArgs,
     metro,
@@ -164,7 +175,7 @@ export const startSession = Effect.fn("session.start")(function* (options: Sessi
     .run(
       [
         "open",
-        APP_ID,
+        device.appId,
         "--relaunch",
         "--metro-host",
         metroUrl.hostname,

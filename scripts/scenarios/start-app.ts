@@ -18,7 +18,7 @@ import * as Stream from "effect/Stream";
 import { Argument, Command } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { MOBILE_VARIANTS } from "../lib/mobile-release-identity.ts";
+import { MOBILE_NATIVE_CLIENT_ENV, MOBILE_VARIANTS } from "../lib/mobile-release-identity.ts";
 import { ScenarioError } from "./shell.ts";
 
 // The dev runner's web port is 5733 plus an offset. Mirror of BASE_WEB_PORT in dev-runner.ts.
@@ -228,6 +228,7 @@ const startApp = Effect.fn("startApp")(function* (input: {
     ],
     env: {
       ...env,
+      ...MOBILE_NATIVE_CLIENT_ENV,
       APP_VARIANT: "development",
       CI: "1",
       // Lazily fetched chunks sometimes arrive broken on pool devices.

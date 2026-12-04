@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isCommandAvailable, resolveSpawnCommand } from "@t3tools/shared/shell";
+import BinaryPlist from "bplist-parser";
 import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
@@ -18,6 +19,7 @@ import * as Stream from "effect/Stream";
 import { Argument, Command, Flag } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import Plist from "plist";
 
 import {
   MOBILE_NATIVE_CLIENT_ENV,
@@ -154,7 +156,10 @@ const devClientAppId = Effect.fn("nativeClient.devClientAppId")(function* (
   if (platform === "android") return MOBILE_VARIANTS.development.androidPackage;
   const baseEnv = yield* HostProcess.Environment;
   const { repo } = yield* roots;
-  return mobileDevClientAppId(platform, loadRepoEnv({ baseEnv, repoRoot: repo }));
+  return yield* Effect.try({
+    try: () => mobileDevClientAppId(platform, loadRepoEnv({ baseEnv, repoRoot: repo })),
+    catch: (error) => new NativeClientError({ message: describe(error) }),
+  });
 });
 const collect = <E>(stream: Stream.Stream<Uint8Array, E>) =>
   stream.pipe(
@@ -671,6 +676,46 @@ const publish = Effect.fn("nativeClient.publish")(function* (staging: string, ta
 });
 
 const easCli = "eas-cli@25.3.0";
+const easIosSimulatorProfile = "development-simulator";
+
+const decodeBundleInfo = Schema.decodeUnknownOption(
+  Schema.Struct({ CFBundleIdentifier: Schema.NonEmptyString }),
+);
+
+export const verifyEasIosBundleId = Effect.fn("nativeClient.verifyEasIosBundleId")(function* (
+  appPath: string,
+  expected: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const infoPath = path.join(appPath, "Info.plist");
+  const bytes = yield* fs
+    .readFile(infoPath)
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          new NativeClientError({ message: `Could not read ${infoPath}: ${error.message}` }),
+      ),
+    );
+  const plist = yield* Effect.try({
+    try: () => {
+      const text = new TextDecoder();
+      return text.decode(bytes.subarray(0, 8)) === "bplist00"
+        ? BinaryPlist.parseBuffer<unknown>(Buffer.from(bytes))[0]
+        : Plist.parse(text.decode(bytes));
+    },
+    catch: (error) =>
+      new NativeClientError({ message: `Could not parse ${infoPath}: ${describe(error)}` }),
+  });
+  const info = Option.getOrUndefined(decodeBundleInfo(plist));
+  if (info?.CFBundleIdentifier !== expected) {
+    return yield* new NativeClientError({
+      message:
+        `EAS profile ${easIosSimulatorProfile} built iOS bundle ID ${info?.CFBundleIdentifier ?? "(missing)"}; expected ${expected}. ` +
+        `Match the profile's S2CODE_IOS_BUNDLE_IDENTIFIER setting (or its legacy alias) to the local setting and keep Personal Team signing disabled.`,
+    });
+  }
+});
 
 /** Xcode builds iOS locally; without it (Linux, or a Mac with no Xcode) EAS builds in the cloud. */
 const hasXcode = Effect.gen(function* () {
@@ -685,6 +730,7 @@ const hasXcode = Effect.gen(function* () {
 const buildIosOnEas = Effect.fn("nativeClient.buildIosOnEas")(function* (staging: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const bundleId = yield* devClientAppId("ios");
   // Fail before any work when neither builder is available.
   yield* command("npx", ["-y", easCli, "whoami"]).pipe(
     Effect.mapError(
@@ -704,7 +750,7 @@ const buildIosOnEas = Effect.fn("nativeClient.buildIosOnEas")(function* (staging
       "--platform",
       "ios",
       "--profile",
-      "development-simulator",
+      easIosSimulatorProfile,
       "--non-interactive",
       "--wait",
       "--json",
@@ -717,8 +763,9 @@ const buildIosOnEas = Effect.fn("nativeClient.buildIosOnEas")(function* (staging
   yield* fs.remove(archive);
   const app = (yield* fs.readDirectory(staging)).find((name) => name.endsWith(".app"));
   if (!app) return yield* new NativeClientError({ message: "The EAS build archive has no .app." });
-  if (app !== artifactNames.ios)
-    yield* fs.rename(path.join(staging, app), path.join(staging, artifactNames.ios));
+  const appPath = path.join(staging, app);
+  yield* verifyEasIosBundleId(appPath, bundleId);
+  if (app !== artifactNames.ios) yield* fs.rename(appPath, path.join(staging, artifactNames.ios));
 });
 
 const build = Effect.fn("nativeClient.build")(function* (

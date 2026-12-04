@@ -11,8 +11,7 @@ import * as Path from "effect/Path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schedule from "effect/Schedule";
 
-import { mobileDevClientAppId } from "./lib/mobile-release-identity.ts";
-import { loadRepoEnv } from "./lib/public-config.ts";
+import { MOBILE_VARIANTS } from "./lib/mobile-release-identity.ts";
 import { run, ScenarioError } from "./scenarios/shell.ts";
 
 // e2e loads this module for its values, so the paths and the host are resolved once, here.
@@ -41,7 +40,6 @@ const resolved = await Effect.gen(function* () {
       .map((name) => name.trim())
       .filter((name) => name !== ""),
     mobile: {
-      appId: mobileDevClientAppId("ios", loadRepoEnv({ baseEnv: env, repoRoot: appDir })),
       host: host || "127.0.0.1",
       // A mobile target has no `app.url`, so e2e cannot pick these ports.
       serverPort: Number(env.T3_SCENARIO_SERVER_PORT ?? 13_990),
@@ -181,7 +179,8 @@ export default {
         session: "t3-scenarios",
       }),
       app: {
-        bundleId: MOBILE.appId,
+        // The engine accepts a display name; iOS fixtures resolve the exact bundle ID when run.
+        bundleId: MOBILE_VARIANTS.development.displayName,
         // Metro starts after the server listens, so it answering means both are up.
         readyUrl: `http://127.0.0.1:${MOBILE.metroPort}/status`,
         command: {
