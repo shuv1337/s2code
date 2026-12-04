@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import Plist from "plist";
+import { vi } from "vite-plus/test";
 
 import {
   mobileDevClientAppId,
@@ -150,12 +151,33 @@ it.layer(NodeServices.layer)("pair-client", (it) => {
       const path = yield* Path.Path;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const repo = yield* fs.makeTempDirectoryScoped({ prefix: "pair-client-" });
+      yield* Effect.acquireRelease(
+        Effect.sync(() => vi.stubEnv("SHUV2CODE_IOS_BUNDLE_IDENTIFIER", "dev.example.parent")),
+        () => Effect.sync(() => vi.unstubAllEnvs()),
+      );
+      const parent = yield* HostProcess.Environment;
+      assert.strictEqual(parent.SHUV2CODE_IOS_BUNDLE_IDENTIFIER, "dev.example.parent");
+      const home = path.join(repo, "home");
+      yield* fs.makeDirectory(home);
+      const childEnv = {
+        PATH: parent.PATH ?? "/usr/bin:/bin",
+        SystemRoot: parent.SystemRoot,
+        HOME: home,
+        USERPROFILE: home,
+        TMPDIR: home,
+      };
       const pairClient = yield* path.fromFileUrl(
         new URL("../.agents/skills/test-t3-mobile/scripts/pair-client.sh", import.meta.url),
       );
       const pairingUrl = "http://127.0.0.1:1337/pair?token=fixture&label=Device";
       const device = path.join(repo, "fake-agent-device");
       const deviceArgs = path.join(repo, "device-args");
+      const simlockConfig = path.join(repo, "lease config.json");
+      const iosConfig = path.join(repo, "ios-config.json");
+      const lease = { daemonBaseUrl: "http://127.0.0.1:1338", stateDir: repo };
+      yield* fs.writeFileString(simlockConfig, JSON.stringify(lease));
+      yield* fs.writeFileString(iosConfig, JSON.stringify({ ...lease, platform: "ios" }));
+      const simlockArgs = ["--config", simlockConfig, "--session", "lease-1"];
       yield* fs.makeDirectory(path.join(repo, "scripts/lib"), { recursive: true });
       yield* fs.makeDirectory(path.join(repo, "apps/server/src"), { recursive: true });
       for (const lib of ["mobile-release-identity.ts", "public-config.ts"]) {
@@ -176,7 +198,9 @@ it.layer(NodeServices.layer)("pair-client", (it) => {
         { mode: 0o755 },
       );
       assert.strictEqual(
-        yield* spawner.exitCode(ChildProcess.make("git", ["init", "-q"], { cwd: repo })),
+        yield* spawner.exitCode(
+          ChildProcess.make("git", ["init", "-q"], { cwd: repo, env: childEnv }),
+        ),
         0,
       );
 
@@ -192,19 +216,27 @@ it.layer(NodeServices.layer)("pair-client", (it) => {
           { S2CODE_IOS_BUNDLE_IDENTIFIER: "dev.example.shell" },
           "dev.shuv.shuv2code.dev",
         ],
+        [simlockArgs, { SHUV2CODE_IOS_BUNDLE_IDENTIFIER: "" }, "dev.shuv.shuv2code.dev"],
+        [[`--config=${iosConfig}`, "--session", "lease-1"], {}, "dev.example.repo.dev"],
+        [simlockArgs, {}, undefined],
+        [["--platform=invalid", "--config", iosConfig, "--session", "lease-1"], {}, undefined],
       ] as const) {
+        yield* fs.remove(deviceArgs, { force: true });
         const exit = yield* spawner.exitCode(
           ChildProcess.make(
             "bash",
             [pairClient, "1337", path.join(repo, "home"), "http://127.0.0.1:1337", device, ...args],
             {
               cwd: repo,
-              extendEnv: true,
-              env: { S2CODE_IOS_BUNDLE_IDENTIFIER: "", ...shellEnv },
-              stderr: "inherit",
+              env: { ...childEnv, ...shellEnv },
             },
           ),
         );
+        if (expected === undefined) {
+          assert.strictEqual(exit, 2);
+          assert.isFalse(yield* fs.exists(deviceArgs));
+          continue;
+        }
         assert.strictEqual(exit, 0);
         const [command, bundleId, link, ...targetArgs] = (yield* fs.readFileString(deviceArgs))
           .trimEnd()

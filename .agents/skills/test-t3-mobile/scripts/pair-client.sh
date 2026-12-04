@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 <server-port> <base-dir> <mobile-origin> <agent-device-command> --platform <ios|android> <target-args...>" >&2
+  echo "Usage: $0 <server-port> <base-dir> <mobile-origin> <agent-device-command> <target-args...>" >&2
   exit 2
 }
 
@@ -19,18 +19,46 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 identity="$(node --input-type=module - "$@" <<'NODE'
+import { readFileSync } from "node:fs";
 import { MOBILE_VARIANTS, mobileDevClientAppId } from "./scripts/lib/mobile-release-identity.ts";
 import { loadRepoEnv } from "./scripts/lib/public-config.ts";
 
 const flags = process.argv.slice(2);
-const index = flags.findIndex((arg) => arg === "--platform" || arg.startsWith("--platform="));
-const flag = flags[index];
-const platform = flag === "--platform" ? flags[index + 1] : flag?.slice("--platform=".length);
-if (platform !== "ios" && platform !== "android") {
+function flagValue(name) {
+  const index = flags.findIndex((arg) => arg === name || arg.startsWith(`${name}=`));
+  const flag = flags[index];
+  return flag === name ? (flags[index + 1] ?? "") : flag?.slice(name.length + 1);
+}
+
+function configPlatform(path) {
+  if (!path) return undefined;
+  try {
+    const platform = JSON.parse(readFileSync(path, "utf8"))?.platform;
+    return platform === "ios" || platform === "android" ? platform : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const explicitPlatform = flagValue("--platform");
+if (explicitPlatform !== undefined && explicitPlatform !== "ios" && explicitPlatform !== "android") {
   console.error("Expected --platform ios or --platform android in the AgentDevice target arguments.");
   process.exit(2);
 }
-const appId = mobileDevClientAppId(platform, loadRepoEnv());
+const platform = explicitPlatform ?? configPlatform(flagValue("--config"));
+const repoEnv = loadRepoEnv();
+let appId;
+if (platform) {
+  appId = mobileDevClientAppId(platform, repoEnv);
+} else {
+  const iosAppId = mobileDevClientAppId("ios", repoEnv);
+  const androidAppId = mobileDevClientAppId("android", repoEnv);
+  if (iosAppId !== androidAppId) {
+    console.error("The iOS and Android dev app IDs differ. Pass --platform ios or --platform android.");
+    process.exit(2);
+  }
+  appId = iosAppId;
+}
 process.stdout.write(`${appId} ${MOBILE_VARIANTS.development.scheme}\n`);
 NODE
 )"
