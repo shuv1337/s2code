@@ -18,6 +18,52 @@ shift 4
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+identity="$(node --input-type=module - "$@" <<'NODE'
+import { readFileSync } from "node:fs";
+import { MOBILE_VARIANTS, mobileDevClientAppId } from "./scripts/lib/mobile-release-identity.ts";
+import { loadRepoEnv } from "./scripts/lib/public-config.ts";
+
+const flags = process.argv.slice(2);
+function flagValue(name) {
+  const index = flags.findIndex((arg) => arg === name || arg.startsWith(`${name}=`));
+  const flag = flags[index];
+  return flag === name ? (flags[index + 1] ?? "") : flag?.slice(name.length + 1);
+}
+
+function configPlatform(path) {
+  if (!path) return undefined;
+  try {
+    const platform = JSON.parse(readFileSync(path, "utf8"))?.platform;
+    return platform === "ios" || platform === "android" ? platform : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const explicitPlatform = flagValue("--platform");
+if (explicitPlatform !== undefined && explicitPlatform !== "ios" && explicitPlatform !== "android") {
+  console.error("Expected --platform ios or --platform android in the AgentDevice target arguments.");
+  process.exit(2);
+}
+const platform = explicitPlatform ?? configPlatform(flagValue("--config"));
+const repoEnv = loadRepoEnv();
+let appId;
+if (platform) {
+  appId = mobileDevClientAppId(platform, repoEnv);
+} else {
+  const iosAppId = mobileDevClientAppId("ios", repoEnv);
+  const androidAppId = mobileDevClientAppId("android", repoEnv);
+  if (iosAppId !== androidAppId) {
+    console.error("The iOS and Android dev app IDs differ. Pass --platform ios or --platform android.");
+    process.exit(2);
+  }
+  appId = iosAppId;
+}
+process.stdout.write(`${appId} ${MOBILE_VARIANTS.development.scheme}\n`);
+NODE
+)"
+read -r app_id scheme <<< "$identity"
+
 if ! pairing_output="$({
   T3CODE_PORT="$server_port" node apps/server/src/bin.ts auth pairing create \
     --base-dir "$base_dir" \
@@ -35,16 +81,16 @@ if [[ -z "$pairing_url" ]]; then
   exit 1
 fi
 
-deep_link="$(PAIRING_URL="$pairing_url" node - <<'NODE'
+deep_link="$(PAIRING_URL="$pairing_url" node - "$scheme" <<'NODE'
 const query = new URLSearchParams({
   pairingUrl: process.env.PAIRING_URL,
   autoConnect: "1",
 });
-process.stdout.write(`t3code-dev://connections/new?${query}`);
+process.stdout.write(`${process.argv[2]}://connections/new?${query}`);
 NODE
 )"
 
-if ! "$agent_device_command" open com.t3tools.t3code.dev "$deep_link" "$@" \
+if ! "$agent_device_command" open "$app_id" "$deep_link" "$@" \
   >/dev/null 2>&1; then
   echo "AgentDevice could not open the pairing route. Check the Device panel and retry with a fresh credential." >&2
   exit 1

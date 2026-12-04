@@ -5,10 +5,10 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as Schema from "effect/Schema";
 
+import { mobileDevClientAppId, mobileDevClientUrl } from "../lib/mobile-release-identity.ts";
+import { loadRepoEnv } from "../lib/public-config.ts";
 import type { Snapshot } from "./checks.ts";
 import type { Pose } from "./poses.ts";
-
-export const BUNDLE_ID = "com.t3tools.t3code.dev";
 
 export interface RunResult {
   readonly code: number;
@@ -80,11 +80,16 @@ export const poolError = (message: string) =>
   );
 
 export class Device {
+  readonly appId: string;
   readonly pose: Pose;
   readonly session: string;
   readonly pool: Pool;
 
   private constructor(pose: Pose, session: string, pool: Pool) {
+    this.appId = mobileDevClientAppId(
+      pose.platform,
+      loadRepoEnv({ baseEnv: pool.env, repoRoot: pool.repoRoot }),
+    );
     this.pose = pose;
     this.session = session;
     this.pool = pool;
@@ -176,12 +181,11 @@ export class Device {
   }
 
   async launch(metroUrl: string) {
-    const url = encodeURIComponent(metroUrl);
     await this.agent(
       [
         "open",
-        BUNDLE_ID,
-        `t3code-dev://expo-development-client/?url=${url}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
+        this.appId,
+        mobileDevClientUrl(metroUrl),
         // A real keyboard, so the layout under it is what people see.
         ...(this.pose.platform === "android" ? ["--no-test-ime"] : []),
       ],
@@ -207,7 +211,7 @@ export class Device {
   }
 
   async openUrl(url: string) {
-    await this.agent(["open", BUNDLE_ID, url]);
+    await this.agent(["open", this.appId, url]);
     await this.acceptOpenPrompt();
   }
 

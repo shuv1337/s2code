@@ -8,14 +8,7 @@ import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import {
-  APP_ID,
-  SCHEME,
-  type AxNode,
-  type Device,
-  type FeedSample,
-  type ProbeState,
-} from "./device.ts";
+import { SCHEME, type AxNode, type Device, type FeedSample, type ProbeState } from "./device.ts";
 import { uuid, type EvalEnvironment } from "./environment.ts";
 import { feedMotion, frameStats, type Metrics } from "./grade.ts";
 
@@ -297,7 +290,7 @@ export const SCENARIOS = {
     // A link back to the thread foregrounds the running app; a plain open would reload its JS.
     yield* ctx.device.run([
       "open",
-      APP_ID,
+      ctx.device.appId,
       "--launch-url",
       `${SCHEME}://${threadPath(ctx, threadId)}`,
     ]);

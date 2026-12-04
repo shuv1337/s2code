@@ -8,15 +8,19 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { APP_DIR, MOBILE, MOBILE_T3_HOME } from "../e2e.config.ts";
+import {
+  MOBILE_VARIANTS,
+  mobileDevClientAppId,
+  mobileDevClientUrl,
+} from "../lib/mobile-release-identity.ts";
+import { loadRepoEnv } from "../lib/public-config.ts";
 import { run, ScenarioError } from "./shell.ts";
 import { makeState, runPromise, type T3State } from "./t3.ts";
-
-const APP_ID = "com.t3tools.t3code.dev";
-const SCHEME = "t3code-dev";
 
 export interface MobileT3 extends T3State {
   /** Installs the dev client if the device lacks it, loads it from Metro, and pairs it. */
   readonly open: () => Promise<void>;
+  readonly openLink: (url: string) => Promise<void>;
 }
 
 const decodePrepared = Schema.decodeUnknownEffect(
@@ -46,6 +50,12 @@ let paired = false;
 
 export const test = base.extend<{ t3: MobileT3 }>({
   t3: async ({ device, screen }, use) => {
+    const appId = mobileDevClientAppId("ios", loadRepoEnv({ repoRoot: APP_DIR }));
+    const openLink = async (url: string) => {
+      await device.openLink(url, { app: appId });
+      // iOS asks before a link opens another app.
+      await device.alert("accept").catch(() => {});
+    };
     const { state, cli, cleanup } = makeState(MOBILE_T3_HOME, {
       T3CODE_PORT: String(MOBILE.serverPort),
     });
@@ -58,20 +68,13 @@ export const test = base.extend<{ t3: MobileT3 }>({
     });
     await use({
       ...state,
+      openLink,
       open: async () => {
         if (!installed) {
           await device.installApp(await runPromise(devClientPath));
           installed = true;
         }
-        // iOS asks before a link opens another app.
-        const openLink = async (url: string) => {
-          await device.openLink(url, { app: APP_ID });
-          await device.alert("accept").catch(() => {});
-        };
-        const metro = encodeURIComponent(`http://${MOBILE.host}:${MOBILE.metroPort}`);
-        await openLink(
-          `${SCHEME}://expo-development-client/?url=${metro}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
-        );
+        await openLink(mobileDevClientUrl(`http://${MOBILE.host}:${MOBILE.metroPort}`));
         // The first load bundles the app; the pairing link only works once it is on screen.
         if (paired) return;
         await expect(screen.getByRole("button", "Add environment")).toBeVisible({
@@ -81,7 +84,7 @@ export const test = base.extend<{ t3: MobileT3 }>({
           pairingUrl: await runPromise(pairingUrl),
           autoConnect: "1",
         });
-        await openLink(`${SCHEME}://connections/new?${query.toString()}`);
+        await openLink(`${MOBILE_VARIANTS.development.scheme}://connections/new?${query}`);
         paired = true;
       },
     });

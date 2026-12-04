@@ -14,7 +14,8 @@ import {
   type SnapshotNode,
   tabBarRect,
 } from "./checks.ts";
-import { BUNDLE_ID, delay, type Device } from "./device.ts";
+import { MOBILE_VARIANTS } from "../lib/mobile-release-identity.ts";
+import { delay, type Device } from "./device.ts";
 import { lagCheck } from "./video.ts";
 
 export interface StepResult {
@@ -97,7 +98,7 @@ export async function runJourney(
     await device.screenshot(screenshot);
     const step = {
       name,
-      checks: [...layoutChecks(snapshot, BUNDLE_ID), ...expectations],
+      checks: [...layoutChecks(snapshot, device.appId), ...expectations],
       screenshot,
       ...extra,
     };
@@ -143,7 +144,7 @@ export async function runJourney(
   let threads: Snapshot | null = null;
   for (let attempt = 1; attempt <= 2 && !threads; attempt++) {
     const pairing = new URLSearchParams({ pairingUrl: await pair(), autoConnect: "1" });
-    await device.openUrl(`t3code-dev://connections/new?${pairing}`);
+    await device.openUrl(`${MOBILE_VARIANTS.development.scheme}://connections/new?${pairing}`);
     threads = await settle(
       (snapshot) => threadRow(snapshot) !== undefined,
       "the paired thread list",
@@ -197,7 +198,7 @@ export async function runJourney(
     video: opening,
     ...(openLag?.frame ? { lagFrame: openLag.frame } : {}),
     checks: [
-      ...layoutChecks(thread, BUNDLE_ID),
+      ...layoutChecks(thread, device.appId),
       check(
         "composer inside the screen",
         inside(composer(thread)?.rect, thread),
@@ -274,7 +275,7 @@ export async function runJourney(
       video: back,
       ...(backLag?.frame ? { lagFrame: backLag.frame } : {}),
       checks: [
-        ...layoutChecks(list, BUNDLE_ID),
+        ...layoutChecks(list, device.appId),
         check("tab bar back", inside(tabBarRect(list), list), describeRect(tabBarRect(list))),
         ...(backLag ? [backLag.check] : []),
       ],

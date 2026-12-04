@@ -1,13 +1,14 @@
 import { expect } from "e2e";
 
 import { MOBILE } from "../e2e.config.ts";
+import { MOBILE_VARIANTS } from "../lib/mobile-release-identity.ts";
 import { environmentId, runPromise } from "./t3.ts";
 import { IOS, test } from "./t3-mobile.ts";
 
 test(
   "A latched terminal ctrl key reads as selected to iOS accessibility",
   IOS,
-  async ({ t3, app, screen, device }) => {
+  async ({ t3, app, screen }) => {
     const project = await t3.project("demo");
     const { threadId } = await t3.thread({ project, title: "Latched keys", messages: ["hello"] });
     await t3.open();
@@ -16,10 +17,9 @@ test(
     const environment = await runPromise(
       environmentId(`http://${MOBILE.host}:${MOBILE.serverPort}`),
     );
-    await device.openLink(`t3code-dev://threads/${environment}/${threadId}/terminal`, {
-      app: "com.t3tools.t3code.dev",
-    });
-    await device.alert("accept").catch(() => {});
+    await t3.openLink(
+      `${MOBILE_VARIANTS.development.scheme}://threads/${environment}/${threadId}/terminal`,
+    );
 
     // The keyboard toolbar shows with the software keyboard; ctrl starts past its right edge.
     const esc = screen.getByRole("button", "esc");

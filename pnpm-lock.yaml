@@ -2771,6 +2771,9 @@ importers:
       agent-device:
         specifier: 0.21.41
         version: 0.21.41(ai@7.0.187(zod@4.6.7))
+      bplist-parser:
+        specifier: 0.3.2
+        version: 0.3.2
       e2e:
         specifier: 0.24.0
         version: 0.24.0(ai@7.0.187(zod@4.6.7))

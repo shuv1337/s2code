@@ -11,6 +11,7 @@ import * as Path from "effect/Path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schedule from "effect/Schedule";
 
+import { MOBILE_VARIANTS } from "./lib/mobile-release-identity.ts";
 import { run, ScenarioError } from "./scenarios/shell.ts";
 
 // e2e loads this module for its values, so the paths and the host are resolved once, here.
@@ -19,6 +20,8 @@ const resolved = await Effect.gen(function* () {
   const env = yield* HostProcess.Environment;
   const scripts = yield* path.fromFileUrl(new URL(".", import.meta.url));
   const home = path.resolve(scripts, "../.t3/scenarios");
+  // `prove-scenario.ts` points this at a base or head worktree.
+  const appDir = path.resolve(scripts, env.T3_SCENARIO_APP_DIR ?? "..");
   // A pooled device reaches this machine over the tailnet, not localhost.
   const host = yield* run("tailscale", ["ip", "-4"]).pipe(
     Effect.map((result) => result.stdout.trim().split("\n")[0] ?? ""),
@@ -27,8 +30,7 @@ const resolved = await Effect.gen(function* () {
   return {
     node: yield* HostProcess.ExecutablePath,
     scripts,
-    /** The checkout whose app runs. `prove-scenario.ts` points it at a base or head worktree. */
-    appDir: path.resolve(scripts, env.T3_SCENARIO_APP_DIR ?? ".."),
+    appDir,
     home,
     startApp: path.join(scripts, "scenarios/start-app.ts"),
     // e2e gives the app only PATH, HOME and the temp directory. A scenario that needs more names
@@ -177,7 +179,8 @@ export default {
         session: "t3-scenarios",
       }),
       app: {
-        bundleId: "com.t3tools.t3code.dev",
+        // The engine accepts a display name; iOS fixtures resolve the exact bundle ID when run.
+        bundleId: MOBILE_VARIANTS.development.displayName,
         // Metro starts after the server listens, so it answering means both are up.
         readyUrl: `http://127.0.0.1:${MOBILE.metroPort}/status`,
         command: {

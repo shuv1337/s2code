@@ -31,6 +31,71 @@ export const MOBILE_VARIANTS = {
 type Environment = Readonly<Record<string, string | undefined>>;
 // @effect-diagnostics-next-line extendsNativeError:off -- Thrown synchronously from Expo config and release preflight, outside Effect.
 export class MobileReleaseConfigurationError extends Error {}
+
+const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+
+export function resolveMobileIosBundleIdentifier(
+  variant: keyof typeof MOBILE_VARIANTS,
+  env: Environment,
+) {
+  const setting = (key: string) => {
+    const read = (name: string) =>
+      env[name] ?? Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
+    const fork = read(`S2CODE_${key}`);
+    const legacy = read(`SHUV2CODE_${key}`);
+    // Match applyDevelopmentProductOverrides without importing it into the APK mirror.
+    return fork !== undefined || legacy !== undefined
+      ? fork?.trim() || legacy?.trim()
+      : env[`T3CODE_${key}`];
+  };
+  const personalTeamBundleIdentifier = setting("IOS_PERSONAL_TEAM_BUNDLE_ID")?.trim();
+  const isPersonalTeam = setting("IOS_PERSONAL_TEAM") === "1";
+  if (
+    isPersonalTeam &&
+    (!personalTeamBundleIdentifier ||
+      !IOS_BUNDLE_IDENTIFIER_PATTERN.test(personalTeamBundleIdentifier))
+  ) {
+    throw new MobileReleaseConfigurationError(
+      "T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID must be a reverse-DNS identifier such as com.example.t3code when T3CODE_IOS_PERSONAL_TEAM=1.",
+    );
+  }
+  const forkBundleIdentifier = setting("IOS_BUNDLE_IDENTIFIER")?.trim();
+  if (forkBundleIdentifier && !IOS_BUNDLE_IDENTIFIER_PATTERN.test(forkBundleIdentifier)) {
+    throw new MobileReleaseConfigurationError(
+      "T3CODE_IOS_BUNDLE_IDENTIFIER must be a reverse-DNS identifier such as com.example.t3code.",
+    );
+  }
+  const variantBundleIdentifier = MOBILE_VARIANTS[variant].iosBundleIdentifier;
+  const iosBundleIdentifier = isPersonalTeam
+    ? personalTeamBundleIdentifier!
+    : forkBundleIdentifier
+      ? forkBundleIdentifier +
+        variantBundleIdentifier.slice(MOBILE_VARIANTS.production.iosBundleIdentifier.length)
+      : variantBundleIdentifier;
+  if (iosBundleIdentifier.startsWith("com.t3tools."))
+    throw new MobileReleaseConfigurationError(
+      "Upstream iOS bundle identifiers cannot be used for fork builds.",
+    );
+  return iosBundleIdentifier;
+}
+
+// Cached iOS dev clients target the simulator, so they opt out of Personal Team signing.
+export const MOBILE_NATIVE_CLIENT_ENV = {
+  S2CODE_IOS_PERSONAL_TEAM: "0",
+  SHUV2CODE_IOS_PERSONAL_TEAM: "0",
+  T3CODE_IOS_PERSONAL_TEAM: "0",
+} as const;
+
+export function mobileDevClientAppId(platform: "ios" | "android", env: Environment) {
+  return platform === "android"
+    ? MOBILE_VARIANTS.development.androidPackage
+    : resolveMobileIosBundleIdentifier("development", { ...env, ...MOBILE_NATIVE_CLIENT_ENV });
+}
+
+export function mobileDevClientUrl(metro: string) {
+  return `${MOBILE_VARIANTS.development.scheme}://expo-development-client/?url=${encodeURIComponent(metro)}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`;
+}
+
 export const requiredMobileSetting = (env: Environment, key: string) => {
   const value = env[key]?.trim();
   if (!value)

@@ -139,6 +139,19 @@ For the separate production installation, use `APP_VARIANT=production`, workspac
 
 ## Share an install link with Sqim
 
+Sqim v0.2.4 device uploads require an Apple Development provisioning profile
+that includes the recipient device. Sqim rejects Ad Hoc IPAs.
+
+Check the profile before packaging:
+
+```bash
+PROFILE_GET_TASK_ALLOW=$(security cms -D -i "$APP/embedded.mobileprovision" |
+  plutil -extract Entitlements.get-task-allow raw -o - -)
+test "$PROFILE_GET_TASK_ALLOW" = true
+```
+
+If the check fails, rebuild with a Development profile.
+
 `sqim upload --device --build` archives and exports on its own, which fails for this
 project because of the T3Watch watch target. Build with the `xcodebuild` command above.
 
@@ -181,67 +194,29 @@ Signing needs a macOS desktop (Aqua) session: over plain SSH, codesign fails wit
 ## Build a push-enabled Nightly IPA for Sqim
 
 Keep `APP_VARIANT=preview`, bundle ID `dev.shuv.shuv2code.nightly`, and the
-`Release` Xcode configuration for either signing method. The Nightly main-app
-App ID and provisioning profile must have Push Notifications enabled. Use
+`Release` Xcode configuration. Sign with Apple Development and use APNs sandbox
+(`MOBILE_IOS_APS_ENVIRONMENT=development`). The Nightly main-app App ID and
+Development provisioning profile must have Push Notifications enabled. Use
 matching signing profiles for the widget, share, and watch targets. Leave
 `MOBILE_WIDGET_PUSH_ENABLED` unset or set it to `0` so the main app's
 `ExpoWidgets_EnablePushNotifications` flag stays off and remotely updated Live
 Activities remain disabled.
 
-| Signing for the Sqim IPA    | `MOBILE_IOS_APS_ENVIRONMENT` | Signed `aps-environment` | APNs gateway |
-| --------------------------- | ---------------------------- | ------------------------ | ------------ |
-| Apple Development           | `development`                | `development`            | Sandbox      |
-| Ad Hoc (Apple Distribution) | `production`                 | `production`             | Production   |
-
-From the fresh checkout in `apps/mobile`, select the signing method **before**
-running a clean prebuild. Keep the same exports through the Xcode build (do not
-run the push-off `! grep ... aps-environment` or `pushEnabled !== false` checks
-from the section above; use the push-enabled verification block below instead):
+From the fresh checkout in `apps/mobile`, set the APNs environment **before**
+running a clean prebuild and keep the same exports through the Xcode build:
 
 ```bash
 export APP_VARIANT=preview APPLE_TEAM_ID=7H54B326YZ
 export MOBILE_RELEASE_PLATFORM=ios MOBILE_PUSH_ENABLED=1 MOBILE_WIDGET_PUSH_ENABLED=0
-export MOBILE_IOS_APS_ENVIRONMENT=development  # Use production for an Ad Hoc IPA.
+export MOBILE_IOS_APS_ENVIRONMENT=development
 CI=1 EXPO_NO_GIT_STATUS=1 vp exec expo prebuild --clean --platform ios
 ```
 
-For a **Development-signed IPA**, run only the `xcodebuild … build` command
-above (skipping the push-off prebuild and `pushEnabled !== false` checks) with
-the installed Apple Development identity and the push-enabled Development
-profile. Use the resulting `Release-iphoneos/S2CodeNightly.app` as `APP`.
-
-For an **Ad Hoc-signed IPA**, set `MOBILE_IOS_APS_ENVIRONMENT=production` and
-prebuild again. Archive and export with a `release-testing` export options plist
-for team `7H54B326YZ`. For manual export signing, set `signingStyle` to `manual`
-and map each of `dev.shuv.shuv2code.nightly`, `.widgets`, `.sharing`, and
-`.watchkitapp` (with the full bundle ID as each key) to its installed Ad Hoc
-profile in `provisioningProfiles`. If Xcode selects a Development profile for
-the archive and rejects the production entitlement, select Apple Distribution
-and the installed Ad Hoc profiles per target in Xcode's Signing & Capabilities
-before archiving. The recipient device must be listed on the device profiles.
-
-```bash
-xcodebuild \
-  -workspace ios/S2CodeNightly.xcworkspace \
-  -scheme S2CodeNightly \
-  -configuration Release \
-  -destination 'generic/platform=iOS' \
-  -derivedDataPath "$DERIVED" \
-  -archivePath "$DERIVED/S2CodeNightly.xcarchive" \
-  DEVELOPMENT_TEAM="$APPLE_TEAM_ID" archive
-
-xcodebuild -exportArchive \
-  -archivePath "$DERIVED/S2CodeNightly.xcarchive" \
-  -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
-  -exportPath "$DERIVED/adhoc"
-EXPORTED_IPA=$(find "$DERIVED/adhoc" -maxdepth 1 -name '*.ipa' -print -quit)
-unzip -q "$EXPORTED_IPA" -d "$DERIVED/adhoc-unpacked"
-APP="$DERIVED/adhoc-unpacked/Payload/S2CodeNightly.app"
-```
-
-For either method, verify the **final** signed `.app` before packaging it. This
-replaces both the push-off `app.config` check and the entitlement comparison in
-the device install steps:
+Run the `xcodebuild … build` command from [Build, install, and verify](#build-install-and-verify).
+Use the Apple Development identity and the push-enabled Development profile.
+Set `APP` to the resulting `Release-iphoneos/S2CodeNightly.app`. Verify the
+signed app before packaging it. These checks replace the push-off `app.config`
+check and entitlement comparison in the device install steps:
 
 ```bash
 codesign --verify --deep --strict "$APP"
@@ -267,6 +242,42 @@ test "$PROFILE_APS_ENVIRONMENT" = "$SIGNED_APS_ENVIRONMENT"
 ```
 
 Package `APP` using the [Sqim commands above](#share-an-install-link-with-sqim)
-for both methods, including after Ad Hoc export. The main app's `Info.plist`
-and `embedded.mobileprovision` must be the first two ZIP entries; uploading
-Xcode's exported IPA directly can select the watch bundle in Sqim.
+and verify the generated install manifest before sharing the link.
+
+## Export a push-enabled Nightly IPA for Ad Hoc distribution
+
+Use this only with a distribution path that accepts Ad Hoc IPAs. Set
+`MOBILE_IOS_APS_ENVIRONMENT=production` for APNs production, keep the other
+push-enabled Nightly exports above, and run the clean prebuild again.
+
+Archive and export with a `release-testing` export options plist for team
+`7H54B326YZ`. For manual export signing, set `signingStyle` to `manual` and map
+the main app, `.widgets`, `.sharing`, and `.watchkitapp` to their installed Ad Hoc
+profiles in `provisioningProfiles`, using each target's full bundle ID as its
+key. If Xcode selects a Development profile for the archive and rejects the
+production entitlement, select Apple Distribution and the installed Ad Hoc
+profiles per target in Xcode's Signing & Capabilities before archiving. The
+recipient device must be listed on the device profiles.
+
+```bash
+xcodebuild \
+  -workspace ios/S2CodeNightly.xcworkspace \
+  -scheme S2CodeNightly \
+  -configuration Release \
+  -destination 'generic/platform=iOS' \
+  -derivedDataPath "$DERIVED" \
+  -archivePath "$DERIVED/S2CodeNightly.xcarchive" \
+  DEVELOPMENT_TEAM="$APPLE_TEAM_ID" archive
+
+xcodebuild -exportArchive \
+  -archivePath "$DERIVED/S2CodeNightly.xcarchive" \
+  -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
+  -exportPath "$DERIVED/adhoc"
+EXPORTED_IPA=$(find "$DERIVED/adhoc" -maxdepth 1 -name '*.ipa' -print -quit)
+unzip -q "$EXPORTED_IPA" -d "$DERIVED/adhoc-unpacked"
+APP="$DERIVED/adhoc-unpacked/Payload/S2CodeNightly.app"
+```
+
+Run the signed-app checks above against this exported `APP`. The app and profile
+must both report `aps-environment=production`. Distribute `EXPORTED_IPA` through
+the Ad Hoc-capable path.
