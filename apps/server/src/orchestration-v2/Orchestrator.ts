@@ -3747,7 +3747,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const hasUnsettledCheckpointCapture = Effect.fn("Orchestrator.hasUnsettledCheckpointCapture")(
     (threadId: ThreadId) =>
       effectOutbox
-        .hasUnsettledCheckpointCapture(threadId)
+        .hasUnsettledEffect(threadId, "checkpoint.capture")
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
   );
 

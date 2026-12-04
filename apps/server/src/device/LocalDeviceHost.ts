@@ -37,7 +37,11 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
+import {
+  agentSessionIdleTimeout,
+  listAgentDeviceSessions,
+  releaseAgentDeviceSession,
+} from "./AgentDeviceTarget.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { deviceHubNodeArgs } from "./deviceHubNodeArgs.ts";
@@ -585,6 +589,16 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     return yield* decodeDaemonFile(raw);
   });
 
+  const daemonAnswersHealth = (httpPort: number) =>
+    HttpClient.withScope(httpClient)
+      .get(`http://127.0.0.1:${httpPort}/health`)
+      .pipe(
+        Effect.flatMap((response) => response.arrayBuffer.pipe(Effect.as(response.status === 200))),
+        Effect.timeout(Duration.seconds(2)),
+        Effect.scoped,
+        Effect.orElseSucceed(() => false),
+      );
+
   const startAgentDeviceDaemon = Effect.fn("LocalDeviceHost.startAgentDeviceDaemon")(function* (
     agentTool: Pick<DeviceToolPaths, "entryPath">,
     nodePath: string,
@@ -603,6 +617,9 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       AGENT_DEVICE_DAEMON_SERVER_MODE: "http",
       // Disable the five-minute idle timeout; the server owns shutdown.
       AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS: "0",
+      AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS: agentSessionIdleTimeout(
+        environment.AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS,
+      ),
       AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1",
       FORCE_COLOR: "0",
       NO_COLOR: "1",
@@ -614,17 +631,9 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       token: file.token,
       entryPath: agentTool.entryPath,
     });
-    const daemonAnswersHealth = (httpPort: number) =>
-      HttpClient.withScope(httpClient)
-        .get(`http://127.0.0.1:${httpPort}/health`)
-        .pipe(
-          Effect.flatMap((response) =>
-            response.arrayBuffer.pipe(Effect.as(response.status === 200)),
-          ),
-          Effect.timeout(Duration.seconds(2)),
-          Effect.scoped,
-          Effect.orElseSucceed(() => false),
-        );
+    delete daemonEnvironment.AGENT_DEVICE_DAEMON_BASE_URL;
+    delete daemonEnvironment.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
+    delete daemonEnvironment.AGENT_DEVICE_CONFIG;
     if (existing._tag === "Some") {
       const alive = yield* daemonAnswersHealth(existing.value.httpPort);
       const samePin =
@@ -947,7 +956,10 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     run,
     helpers: running.helpers,
     ...(running.agentDevice
-      ? { releaseAgentSession: releaseAgentDeviceSession(httpClient, running.agentDevice) }
+      ? {
+          releaseAgentSession: releaseAgentDeviceSession(httpClient, running.agentDevice),
+          listAgentSessions: listAgentDeviceSessions(httpClient, running.agentDevice),
+        }
       : {}),
   });
 
@@ -990,6 +1002,14 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     ensureReady,
     ensureAgentReady,
     current,
+    reapOrphanedAgentDaemon: startLock.withPermit(
+      Effect.gen(function* () {
+        if ((yield* Ref.get(runningRef))?.agentDevice) return;
+        const daemon = yield* readDaemonFile().pipe(Effect.option);
+        if (Option.isSome(daemon) && (yield* daemonAnswersHealth(daemon.value.httpPort)))
+          yield* stopAgentDeviceDaemon;
+      }),
+    ),
     stopAgent,
     stop,
   };

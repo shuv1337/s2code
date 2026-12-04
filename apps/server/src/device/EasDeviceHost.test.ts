@@ -104,6 +104,13 @@ const fakeExpo = (
           const rpc = JSON.parse(new TextDecoder().decode(request.body.body)) as {
             params: { command: string; session: string };
           };
+          if (rpc.params.command === "session_list")
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                result: { ok: true, data: { sessions: [{ name: "manual", id: "UDID-1" }] } },
+              }),
+            );
           if (rpc.params.command === "close") releases.push(rpc.params.session);
         }
         if (options.failAgent?.())
@@ -719,7 +726,10 @@ describe("Expo Simulators host", () => {
       const firstSession = yield* sessionOf(first);
       const secondSession = yield* sessionOf(second);
 
-      yield* service.close({ threadId: first });
+      expect(yield* (yield* host.current)!.listAgentSessions!).toEqual([
+        { name: "manual", deviceId: opened.deviceId },
+      ]);
+      yield* service.releaseThreadSessions(first);
       expect(expo.releases).toEqual([firstSession]);
       expect((yield* service.state).sessions.map((entry) => entry.threadId)).toEqual([second]);
 

@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import {
   agentDeviceCloseOutcome,
   bindAgentDeviceLauncher,
@@ -19,6 +20,8 @@ import {
 import {
   agentDeviceConfigPath,
   agentDeviceSession,
+  listAgentDeviceSessions,
+  T3_AGENT_DEVICE_SESSION_PATTERN,
   writeAgentDeviceConfig,
 } from "./AgentDeviceTarget.ts";
 
@@ -37,6 +40,57 @@ const listeningPort = Effect.acquireRelease(
 ).pipe(Effect.map((server) => (server.address() as NodeNet.AddressInfo).port));
 
 describe("host-bound agent commands", () => {
+  it.effect(
+    "lists only through the supplied authenticated daemon and rejects malformed lists",
+    () =>
+      Effect.gen(function* () {
+        let status = 200;
+        let result: unknown = {
+          ok: true,
+          data: {
+            sessions: [
+              { name: "one", id: "primary", device_id: "secondary" },
+              { name: "two", device_id: "fallback" },
+              { name: "three" },
+            ],
+          },
+        };
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            expect(request.method).toBe("POST");
+            expect(request.url).toBe("http://fixture/rpc");
+            expect(request.headers.authorization).toBe("Bearer fixture-token");
+            if (request.body._tag !== "Uint8Array") throw new Error("Missing RPC body");
+            expect(JSON.parse(new TextDecoder().decode(request.body.body))).toMatchObject({
+              jsonrpc: "2.0",
+              method: "agent_device.command",
+              params: { command: "session_list", session: "default", positionals: [], flags: {} },
+            });
+            return HttpClientResponse.fromWeb(request, Response.json({ result }, { status }));
+          }),
+        );
+        const list = listAgentDeviceSessions(http, {
+          baseUrl: "http://fixture",
+          token: "fixture-token",
+        });
+        expect(yield* list).toEqual([
+          { name: "one", deviceId: "primary" },
+          { name: "two", deviceId: "fallback" },
+          { name: "three", deviceId: "" },
+        ]);
+        status = 401;
+        expect(yield* list.pipe(Effect.flip)).toMatchObject({
+          operation: "list sessions",
+          reason: "request_failed",
+        });
+        status = 200;
+        result = { ok: true };
+        expect(yield* list.pipe(Effect.flip)).toMatchObject({
+          operation: "list sessions",
+          reason: "request_failed",
+        });
+      }),
+  );
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "runs both desktop hops as Node with a stripped environment, preserving arguments and exit code",
     () =>
@@ -458,9 +512,9 @@ if (process.env.AGENT_DEVICE_DAEMON_BASE_URL) process.exit(2);`,
         agentDeviceConfigPath(dir, "eas", path, device),
       );
       expect(new Set([...perDevice, yield* agentDeviceConfigPath(dir, "eas", path)]).size).toBe(3);
-      expect(yield* agentDeviceSession("thread", "mini", "same-id")).not.toBe(
-        yield* agentDeviceSession("thread", "android", "same-id"),
-      );
+      const session = yield* agentDeviceSession("thread", "mini", "same-id");
+      expect(session).toMatch(T3_AGENT_DEVICE_SESSION_PATTERN);
+      expect(session).not.toBe(yield* agentDeviceSession("thread", "android", "same-id"));
       for (const args of [
         ["snapshot"],
         ["snapshot", "--config", files[0]!],

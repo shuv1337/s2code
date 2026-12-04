@@ -12,6 +12,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { NodeRuntimeUnavailableError } from "@t3tools/shared/nodeRuntime";
+import type { AgentDeviceDaemonSession } from "./AgentDeviceTarget.ts";
 
 export class DeviceHostError extends Schema.TaggedError<DeviceHostError>()("DeviceHostError", {
   hostId: Schema.String,
@@ -148,6 +149,10 @@ export interface DeviceOperations {
 }
 
 export interface DeviceHostReady {
+  readonly listAgentSessions?: Effect.Effect<
+    ReadonlyArray<AgentDeviceDaemonSession>,
+    DeviceOperationError
+  >;
   readonly nodePath: string;
   /**
    * Ends an agent-device session on the daemon that serves `deviceId`. Hosts
@@ -208,6 +213,7 @@ export class DeviceHost extends Context.Service<
       DeviceHostError | DeviceHostTimeoutError | AgentDeviceStartError | NodeRuntimeUnavailableError
     >;
     readonly current: Effect.Effect<DeviceHostReady | null>;
+    readonly reapOrphanedAgentDaemon?: Effect.Effect<void>;
     readonly stopAgent: Effect.Effect<void>;
     /** Stops helpers. Devices themselves keep running; the user owns those. */
     readonly stop: Effect.Effect<void>;

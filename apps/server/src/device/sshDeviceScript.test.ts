@@ -7,7 +7,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
+import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
 import { quoteRemoteArg, remoteDeviceEnvironment, remoteDeviceScript } from "./sshDeviceScript.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
@@ -232,6 +232,87 @@ if (fs.existsSync(${JSON.stringify(failMarker)})) process.exitCode = 1;`,
       }
     });
   }),
+);
+
+it.effect(
+  "rotates the owner's existing daemon on agent-start only when its session timeout changes",
+  () =>
+    Effect.gen(function* () {
+      const platform = yield* HostProcess.Platform;
+      if (platform === "win32") return;
+      yield* Effect.promise(async () => {
+        const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "device-idle-"));
+        try {
+          const root = NodePath.join(home, ".t3/device");
+          const state = NodePath.join(root, "hosts/fixture");
+          const sdk = NodePath.join(home, "sdk");
+          await completeSdk(sdk);
+          const install = async (name: string, version: string, relative: string, code: string) => {
+            const directory = NodePath.join(root, "tools", `${name}@${version}`);
+            const entry = NodePath.join(directory, "node_modules", name, relative);
+            await NodeFSP.mkdir(NodePath.dirname(entry), { recursive: true });
+            await NodeFSP.writeFile(entry, code);
+            await NodeFSP.writeFile(NodePath.join(directory, ".install-complete"), version);
+            return entry;
+          };
+          const hub = await install(
+            "expo-device-hub",
+            DEVICE_HUB_VERSION,
+            "dist/server/cli.mjs",
+            "throw Error('hub must not start')",
+          );
+          const agent = await install(
+            "agent-device",
+            AGENT_DEVICE_VERSION,
+            "bin/agent-device.mjs",
+            `
+import * as fs from 'node:fs';
+const action = process.argv[2];
+fs.appendFileSync(${JSON.stringify(NodePath.join(home, "calls"))}, [action, process.env.AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS, process.env.AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS].join(':')+'\\n');
+if (action === 'devices') fs.writeFileSync(process.env.AGENT_DEVICE_STATE_DIR+'/daemon.json', JSON.stringify({httpPort: 2, token:'test'}));`,
+          );
+          await NodeFSP.mkdir(state, { recursive: true });
+          const write = (name: string, value: object) =>
+            NodeFSP.writeFile(NodePath.join(state, name), JSON.stringify(value));
+          await write("hub.json", {
+            owner: "fixture",
+            token: "test",
+            entryPath: hub,
+            port: 1,
+            platform: platform === "darwin" ? undefined : "android",
+            emulatorExtraArgs: "",
+          });
+          await write("agent.json", { entryPath: agent });
+          await write("daemon.json", { httpPort: 2, token: "old" });
+          const script = NodePath.join(home, "bootstrap.cjs");
+          const start = async (timeout?: string) => {
+            await NodeFSP.writeFile(
+              script,
+              `global.fetch = async () => ({ok:true});\n${remoteDeviceScript("fixture", "agent-start", timeout)}`,
+            );
+            return exec(process.execPath, [script], {
+              env: {
+                HOME: home,
+                ANDROID_HOME: sdk,
+                PATH: sdk,
+              },
+            });
+          };
+          await start();
+          await start("  ");
+          await start("12garbage");
+          await start(" 120000 ");
+          expect(
+            (await NodeFSP.readFile(NodePath.join(home, "calls"), "utf8")).trim().split("\n"),
+          ).toEqual(["daemon::", "devices:0:0", "daemon::", "devices:0:120000"]);
+          expect(
+            JSON.parse(await NodeFSP.readFile(NodePath.join(state, "agent.json"), "utf8")),
+          ).toMatchObject({ sessionIdleTimeoutMs: "120000" });
+        } finally {
+          await NodeFSP.rm(home, { recursive: true, force: true });
+        }
+      });
+    }),
 );
 
 it.effect("keeps a daemon record its missing agent CLI cannot stop", () =>

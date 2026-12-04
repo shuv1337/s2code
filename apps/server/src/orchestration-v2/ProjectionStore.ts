@@ -387,6 +387,7 @@ const PROMPT_NARROWING_BLOCKING_FILTERS = [
   "runIds",
   "scheduledRunMessageId",
   "runStatuses",
+  "unsettledRunsOnly",
   "latestRunLimit",
   "turnItemRunId",
   "turnItemRunIds",
@@ -416,6 +417,8 @@ export interface ProjectionRecordFilter {
   readonly scheduledRunMessageId?: MessageId;
   /** Without `includeLatestRun`, reads through a status index and sorts the matches, so keep it to statuses few runs hold. */
   readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]>;
+  /** A terminal run still holds work while its delegated completion is waiting for delivery. */
+  readonly unsettledRunsOnly?: true;
   /** Keeps the thread's highest-ordinal run even when `runStatuses` excludes it. */
   readonly includeLatestRun?: true;
   /** The thread's N highest-ordinal runs, plus any run `runStatuses` matches. Ignores `includeLatestRun`. */
@@ -4393,6 +4396,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   )`
               }
               ${filter?.runIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.runIds)}))`}
+              ${
+                filter?.unsettledRunsOnly
+                  ? sql`AND (status IN ('queued','preparing','starting','running','waiting')
+                OR json_type(payload_json, '$.delegatedCompletion.delivery') = 'object')`
+                  : sql``
+              }
               ${
                 filter?.scheduledRunMessageId === undefined
                   ? sql``

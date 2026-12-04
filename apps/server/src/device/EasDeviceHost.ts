@@ -35,7 +35,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
-import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
+import { listAgentDeviceSessions, releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { findEasProjectId } from "./easProjectId.ts";
 import { type ExpoApi, makeExpoApi, resolveExpoCredential } from "./ExpoApi.ts";
@@ -846,6 +846,23 @@ export const make = Effect.fn("EasDeviceHost.make")(function* (config: EasDevice
       hub: { origin: "https://api.expo.dev" },
       devices,
       upstream,
+      listAgentSessions: Effect.suspend(() =>
+        Effect.forEach(
+          [...sessions.values()].filter((running) => !running.stopping),
+          (running) =>
+            listAgentDeviceSessions(http, running.agent).pipe(
+              Effect.map((claims) =>
+                claims.map(({ name }) => ({ name, deviceId: running.sessionId })),
+              ),
+              Effect.catch((error) =>
+                sessions.get(running.sessionId) === running && !running.stopping
+                  ? Effect.fail(error)
+                  : Effect.succeed([]),
+              ),
+            ),
+          { concurrency: 4 },
+        ).pipe(Effect.map((lists) => lists.flat())),
+      ),
       // Each session runs its own daemon, so one that has ended holds no agent sessions.
       releaseAgentSession: (session, deviceId) =>
         Option.match(sessionFor(deviceId), {

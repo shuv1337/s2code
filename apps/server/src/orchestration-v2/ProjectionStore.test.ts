@@ -663,6 +663,15 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
           modelSelection,
           providerThreadId: selected,
           userMessageId: MessageId.make(`message:idle-compaction:${ordinal}`),
+          ...(ordinal === 2
+            ? {
+                delegatedCompletion: {
+                  disposition: "open" as const,
+                  nextGeneration: 2,
+                  delivery: { generation: 1, messageId: MessageId.make("wake"), taskIds: [nodeId] },
+                },
+              }
+            : {}),
           rootNodeId: nodeId,
           activeAttemptId: null,
           status,
@@ -674,6 +683,13 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
         },
       });
     }
+    const unsettled = yield* store.getThreadRecords(threadId, ["runs"], {
+      unsettledRunsOnly: true,
+    });
+    assert.deepEqual(
+      unsettled.runs.map((run) => run.ordinal),
+      [2],
+    );
     for (const [id, providerThreadId, ordinal, usageAt] of [
       ["turn:idle-old", selected, 1, minutes(1)],
       ["turn:idle-newest", selected, 2, minutes(3)],
