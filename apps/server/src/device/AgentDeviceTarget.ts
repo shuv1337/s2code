@@ -10,6 +10,59 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import type { AgentDaemonEndpoint } from "./DeviceHost.ts";
 
+export const T3_AGENT_DEVICE_SESSION_PATTERN = /^t3-[0-9a-f]{24}$/;
+export const isT3AgentDeviceSession = (name: string) => T3_AGENT_DEVICE_SESSION_PATTERN.test(name);
+
+export interface AgentDeviceDaemonSession {
+  readonly name: string;
+  readonly deviceId: string;
+}
+
+const SessionList = Schema.Struct({
+  result: Schema.Struct({
+    ok: Schema.Literal(true),
+    data: Schema.Struct({
+      sessions: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          id: Schema.optionalKey(Schema.String),
+          device_id: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    }),
+  }),
+});
+
+export const listAgentDeviceSessions = Effect.fn("AgentDeviceTarget.listSessions")(
+  function* (http: HttpClient.HttpClient, endpoint: AgentDaemonEndpoint) {
+    const request = yield* HttpClientRequest.post(`${endpoint.baseUrl}/rpc`).pipe(
+      HttpClientRequest.bearerToken(endpoint.token),
+      HttpClientRequest.bodyJson({
+        jsonrpc: "2.0",
+        id: "session_list",
+        method: "agent_device.command",
+        params: { command: "session_list", session: "default", positionals: [], flags: {} },
+      }),
+    );
+    const response = yield* HttpClient.withScope(http)
+      .execute(request)
+      .pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(SessionList)),
+      );
+    return response.result.data.sessions.map(({ name, id, device_id }) => ({
+      name,
+      deviceId: id ?? device_id ?? "",
+    }));
+  },
+  Effect.scoped,
+  Effect.timeout("5 seconds"),
+  Effect.mapError(
+    (cause) =>
+      new DeviceOperationError({ operation: "list sessions", reason: "request_failed", cause }),
+  ),
+);
+
 const encodeEndpoint = Schema.encodeEffect(
   Schema.fromJsonString(
     Schema.Struct({

@@ -121,7 +121,8 @@ it.effect("keeps hosts independent when serials collide and another host fails",
       .pipe(Effect.forkChild);
     yield* Deferred.await(writeStarted);
     const replacing = yield* service
-      .withLifecycleLock(
+      .hostLock(hosts.get("b")!)
+      .withPermit(
         Effect.gen(function* () {
           order.push("replace");
           hosts.set("b", host("b"));

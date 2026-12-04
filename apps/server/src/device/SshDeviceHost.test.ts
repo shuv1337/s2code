@@ -109,7 +109,7 @@ it.effect("preserves installed status after probes and cleans failed agent activ
         });
       }),
     );
-    const host = yield* SshDeviceHost.make(
+    const makeHost = SshDeviceHost.make(
       { kind: "ssh", id: "test", label: "Test", target: "test.example" },
       () =>
         rejectConfig
@@ -136,6 +136,9 @@ it.effect("preserves installed status after probes and cleans failed agent activ
         ),
       ),
     );
+    const host = yield* makeHost;
+    yield* host.reapOrphanedAgentDaemon;
+    expect(modes).toEqual([]);
     yield* host.ensureReady(() => Effect.void);
     yield* SshDeviceHost.probe({
       kind: "ssh",
@@ -174,6 +177,14 @@ it.effect("preserves installed status after probes and cleans failed agent activ
     const agentReady = yield* host.current;
     yield* agentReady!.releaseAgentSession!("t3-session", "device");
     expect(releases).toEqual(["Bearer fixture"]);
+    const modeCount = modes.length;
+    yield* host.reapOrphanedAgentDaemon;
+    expect(modes).toHaveLength(modeCount);
+    // A fresh server sees the persisted marker even before its first tunnel.
+    const restarted = yield* makeHost;
+    yield* restarted.reapOrphanedAgentDaemon;
+    yield* restarted.reapOrphanedAgentDaemon;
+    expect(modes.slice(modeCount)).toEqual(["stop-agent"]);
     yield* host.stopAgent;
     expect(forwards).toBe(1);
     const multiplexingOff = ["ControlMaster=no", "ControlPath=none", "ControlPersist=no"];
@@ -424,12 +435,16 @@ it.effect(
       const home = yield* fs.makeTempDirectoryScoped();
       let forwardSpawns = 0;
       let hubAnswers = true;
+      const reconnected = yield* Deferred.make<void>();
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.gen(function* () {
           if (command._tag !== "StandardCommand") return yield* Effect.die("Unexpected command");
           const forwarding = command.args.includes("-L");
           // A fresh forward reaches a working hub again.
-          if (forwarding && ++forwardSpawns > 1) hubAnswers = true;
+          if (forwarding && ++forwardSpawns > 1) {
+            hubAnswers = true;
+            yield* Deferred.succeed(reconnected, undefined);
+          }
           const output = JSON.stringify({
             nodePath: "/node",
             platforms: [{ platform: "ios", available: true }],
@@ -488,6 +503,7 @@ it.effect(
       yield* TestClock.adjust("30 seconds");
       expect(forwardSpawns).toBe(1);
       yield* TestClock.adjust("30 seconds");
+      yield* Deferred.await(reconnected);
       expect(forwardSpawns).toBe(2);
       yield* host.stop;
     }).pipe(

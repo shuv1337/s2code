@@ -194,6 +194,7 @@ const fixture = Effect.fn("fixture")(function* (
   options: {
     readonly endsDevices?: boolean;
     readonly routesStreams?: boolean;
+    readonly listAgentSessions?: DeviceHost.DeviceHostReady["listAgentSessions"];
     readonly onClose?: Effect.Effect<"ok" | "missing" | "reject" | "http_error" | "malformed">;
     readonly onPlatformAvailability?: Effect.Effect<void>;
   } = {},
@@ -414,6 +415,9 @@ const fixture = Effect.fn("fixture")(function* (
             ...ready,
             ...(agentStarts.length > agentStops.length
               ? {
+                  ...(options.listAgentSessions
+                    ? { listAgentSessions: options.listAgentSessions }
+                    : {}),
                   releaseAgentSession: releaseAgentDeviceSession(http, {
                     baseUrl: "http://agent.test",
                     token: "test",
@@ -1568,6 +1572,7 @@ it.effect("leaves a session its host leases to every thread open when one thread
       yield* service.agentClaims({ threadId: threads[0]!, hostId: LOCAL_DEVICE_HOST_ID, deviceId }),
     ).toEqual([]);
     yield* service.close({ threadId: threads[0]! });
+    yield* service.releaseThreadSessions(threads[1]!);
     expect(released).toEqual([]);
   }).pipe(
     Effect.provide(
@@ -2274,6 +2279,101 @@ describe("agent session release on close", () => {
       expect((yield* service.state).sessions).toHaveLength(0);
       expect(closedSessions).toHaveLength(1);
     }),
+  );
+  it.effect.each([false, true])(
+    "retires an offline thread claim and retries only if it was not reopened (reopen=%s)",
+    (reopen) =>
+      Effect.gen(function* () {
+        const { service, connection, closedSessions, requests } = yield* fixture();
+        connection.kind = "ssh";
+        yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        const threadId = ThreadId.make("finished");
+        const session = yield* openClaim(service, threadId);
+        connection.online = false;
+        yield* service.releaseThreadSessions(threadId);
+        expect(yield* service.sessionsForThread(threadId)).toEqual([]);
+        expect(closedSessions).toEqual([]);
+        connection.online = true;
+        if (reopen) yield* openClaim(service, threadId, session.deviceId);
+        yield* service.reconcileRunningHosts;
+        yield* service.reconcileRunningHosts;
+        expect(closedSessions).toHaveLength(reopen ? 0 : 1);
+        expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
+      }),
+  );
+  it.effect("reconciles only generated orphan names on an already-running daemon", () =>
+    Effect.gen(function* () {
+      const listed: Array<{ name: string; deviceId: string }> = [];
+      let lists = 0;
+      const { service, closedSessions, requests, starts, agentStarts } = yield* fixture(
+        Effect.void,
+        undefined,
+        false,
+        undefined,
+        false,
+        undefined,
+        {
+          listAgentSessions: Effect.sync(() => {
+            lists++;
+            return listed;
+          }),
+        },
+      );
+      yield* service.reconcileRunningHosts;
+      expect([lists, starts.length, agentStarts.length]).toEqual([0, 0, 0]);
+      yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      const session = yield* openClaim(service, ThreadId.make("active"));
+      const name = yield* agentDeviceSession(
+        session.threadId,
+        session.hostId,
+        session.deviceId,
+      ).pipe(Effect.provide(NodeCrypto.layer));
+      const orphan = `t3-${"a".repeat(24)}`;
+      listed.push(
+        ...[orphan, name, "manual", "t3-a3d104", `t3-${"Z".repeat(24)}`].map((name) => ({
+          name,
+          deviceId: session.deviceId,
+        })),
+      );
+      yield* service.reconcileRunningHosts;
+      expect(closedSessions).toEqual([expect.objectContaining({ id: orphan })]);
+      expect((yield* service.state).sessions).toEqual([session]);
+      expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
+    }),
+  );
+  it.effect.each(["retry", "max attempts", "disable", "revoke"] as const)(
+    "bounds deferred releases after a failed RPC: %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        let fail = true;
+        const { service, closedSessions, requests } = yield* fixture(
+          Effect.void,
+          undefined,
+          false,
+          undefined,
+          false,
+          undefined,
+          {
+            onClose: Effect.sync(() => (fail ? "reject" : "missing")),
+          },
+        );
+        yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        const session = yield* openClaim(service, ThreadId.make("finished"));
+        yield* service.releaseThreadSessions(session.threadId);
+        expect(yield* service.sessionsForThread(session.threadId)).toEqual([]);
+        if (scenario === "disable" || scenario === "revoke") {
+          yield* service.configure(
+            scenario === "disable" ? { enabled: false } : { agentAccessEnabled: false },
+          );
+          yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        }
+        fail = scenario === "max attempts";
+        for (let attempt = 0; attempt < 4; attempt++) yield* service.reconcileRunningHosts;
+        expect(closedSessions).toHaveLength(
+          scenario === "retry" ? 2 : scenario === "max attempts" ? 4 : 1,
+        );
+        expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
+      }),
   );
   it.effect.each([false, true])(
     "queues a disconnected SSH shutdown until reconnect (reopen=%s)",

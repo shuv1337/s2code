@@ -23,7 +23,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../config.ts";
-import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
+import { listAgentDeviceSessions, releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { quoteRemoteArg, remoteDeviceEnvironment, remoteDeviceScript } from "./sshDeviceScript.ts";
@@ -261,6 +261,8 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
   const parentScope = yield* Scope.Scope;
   const ssh = yield* resolveSshCommand;
   const owner = yield* ownerFor(config.id);
+  const marker = path.join(server.stateDir, "device", "hosts", `${owner}.agent-active`);
+  const clearMarker = fs.remove(marker, { force: true }).pipe(Effect.ignore);
   const provide = <A, E>(
     effect: Effect.Effect<
       A,
@@ -280,6 +282,9 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       Effect.provideService(Digest.Digest, digest),
     );
   const lock = yield* Semaphore.make(1);
+  const stopRemoteAgent = provide(bootstrap(config, owner, "stop-agent")).pipe(
+    Effect.andThen(clearMarker),
+  );
   let stopped = false;
   let activated = false;
   let wantsAgent = false;
@@ -342,6 +347,19 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
   > {
     activated = true;
     const result = yield* provide(bootstrap(config, owner, wantsAgent ? "agent-start" : "start"));
+    if (wantsAgent)
+      yield* fs.makeDirectory(path.dirname(marker), { recursive: true }).pipe(
+        Effect.andThen(fs.writeFileString(marker, "", { mode: 0o600 })),
+        Effect.mapError(
+          (cause) =>
+            new DeviceHost.DeviceHostError({
+              hostId: config.id,
+              step: "recording active agent daemon",
+              cause,
+            }),
+        ),
+      );
+    else yield* clearMarker;
     yield* onStatus("starting");
     const remote = yield* decodeStarted(result.stdout.trim()).pipe(
       Effect.mapError(
@@ -489,7 +507,11 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
     }
     if (next.agentDevice) yield* onReady({ ...next, agentDevice: next.agentDevice });
     const connected = next.agentDevice
-      ? { ...next, releaseAgentSession: releaseAgentDeviceSession(http, next.agentDevice) }
+      ? {
+          ...next,
+          releaseAgentSession: releaseAgentDeviceSession(http, next.agentDevice),
+          listAgentSessions: listAgentDeviceSessions(http, next.agentDevice),
+        }
       : next;
     ready = connected;
     yield* onStatus("ready");
@@ -591,7 +613,11 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       ready = null;
       if (connectionScope) yield* Scope.close(connectionScope, Exit.void);
       connectionScope = null;
-      if (activated) yield* provide(bootstrap(config, owner, "stop")).pipe(Effect.ignore);
+      if (activated)
+        yield* provide(bootstrap(config, owner, "stop")).pipe(
+          Effect.andThen(clearMarker),
+          Effect.ignore,
+        );
       activated = false;
       wantsAgent = false;
     }),
@@ -606,15 +632,14 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         const previousScope = connectionScope;
         connectionScope = null;
         if (previousScope) yield* Scope.close(previousScope, Exit.void);
-        if (!enabled) yield* provide(bootstrap(config, owner, "stop-agent"));
+        if (!enabled) yield* stopRemoteAgent;
         return yield* connect().pipe(
           Effect.onError(() =>
             Effect.gen(function* () {
               const failedScope = connectionScope;
               connectionScope = null;
               if (failedScope) yield* Scope.close(failedScope, Exit.void);
-              if (enabled)
-                yield* provide(bootstrap(config, owner, "stop-agent")).pipe(Effect.ignore);
+              if (enabled) yield* stopRemoteAgent.pipe(Effect.ignore);
             }),
           ),
         );
@@ -633,6 +658,15 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       ),
     ),
     current: Effect.sync(() => ready),
+    reapOrphanedAgentDaemon: lock.withPermit(
+      Effect.gen(function* () {
+        if (!activated && !stopped && (yield* fs.exists(marker))) yield* stopRemoteAgent;
+      }).pipe(
+        Effect.catch(() =>
+          Effect.logWarning("Could not reap orphaned SSH device daemon", { hostId: config.id }),
+        ),
+      ),
+    ),
     ensureReady,
     ensureAgentReady: (onPhase) =>
       ensureReady(onPhase).pipe(

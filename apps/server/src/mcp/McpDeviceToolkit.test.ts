@@ -1,9 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   DeviceHostUnavailableError,
   DeviceId,
   EnvironmentId,
+  EventId,
+  MessageId,
+  NodeId,
+  RunId,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
   ProviderInstanceId,
   ThreadId,
@@ -13,10 +19,18 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as DeviceHost from "../device/DeviceHost.ts";
+import * as DeviceSessionReconciler from "../orchestration-v2/DeviceSessionReconciler.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
@@ -160,6 +174,180 @@ const layerTest = McpHttpServer.layerDeviceToolkit.pipe(
   Layer.provide(layerProjectsMock),
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-toolkit-test-" })),
   Layer.provide(NodeServices.layer),
+);
+
+it.effect.each(["run.updated", "thread.settled"] as const)(
+  "device_open releases the finished delegate's daemon claim on %s without shutting down its device",
+  (type) =>
+    Effect.gen(function* () {
+      const claims = new Set<string>();
+      const launchers = new Set<string>();
+      let shutdowns = 0;
+      const ready = {
+        ...readiness,
+        agentDevice: { baseUrl: "http://device.test", token: "fixture", entryPath: "/agent" },
+        releaseAgentSession: (name: string) =>
+          Effect.sync(() => {
+            expect(claims.delete(name)).toBe(true);
+          }),
+        devices: {
+          ...readiness.devices,
+          list: Effect.succeed({ devices: [device], detail: undefined }),
+          attach: () => Effect.void,
+          shutdown: () =>
+            Effect.sync(() => {
+              shutdowns++;
+            }),
+        },
+      };
+      const host = DeviceHost.DeviceHost.of({
+        id: "local",
+        label: "Local",
+        summary: Effect.succeed(state.hosts[0]!),
+        platformAvailability: (platform) => Effect.succeed({ platform, available: true }),
+        ensureReady: () => Effect.succeed(ready),
+        ensureAgentReady: () => Effect.succeed(ready),
+        current: Effect.succeed(ready),
+        stopAgent: Effect.void,
+        stop: Effect.void,
+      });
+      const devices = yield* DeviceService.makeWithHosts(
+        new Map([[host.id, host]]),
+        undefined,
+        () => Effect.succeed("/config"),
+        undefined,
+        {
+          bind: ({ session }) =>
+            Effect.sync(() => {
+              launchers.add(session);
+              return `/fixture/${session}`;
+            }),
+          prune: (live) =>
+            Effect.sync(() => {
+              for (const name of launchers) if (!live.has(name)) launchers.delete(name);
+            }),
+          release: () => Effect.die("RPC already closed the claim"),
+        },
+      );
+      const parent = ThreadId.make("parent");
+      const sibling = ThreadId.make("sibling");
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      for (const id of [parent, sibling, threadId]) {
+        const shell = McpToolAccessTestkit.liveThreadShell(id);
+        const { thread } = McpToolAccessTestkit.idleThreadProjection(shell);
+        yield* projections.apply({
+          type: "thread.created",
+          id: EventId.make(`create:${id}`),
+          threadId: id,
+          occurredAt: thread.createdAt,
+          payload: {
+            ...thread,
+            lineage:
+              id === parent
+                ? thread.lineage
+                : {
+                    rootThreadId: parent,
+                    parentThreadId: parent,
+                    relationshipToParent: "subagent",
+                  },
+          },
+        });
+      }
+      const names = yield* Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        return yield* Effect.forEach([parent, sibling, threadId], (id) =>
+          Effect.gen(function* () {
+            const scope = invocation(["device"]);
+            const opened = yield* server
+              .callTool({
+                name: "device_open",
+                arguments: { deviceId: device.id, hostId: "local" },
+              })
+              .pipe(
+                Effect.provideService(McpInvocationContext.McpInvocationContext, {
+                  ...scope,
+                  thread: { ...scope.thread, threadId: id },
+                }),
+                Effect.provideService(McpSchema.McpServerClient, client),
+              );
+            expect(opened.isError).toBe(false);
+            const { agentDevice } = opened.structuredContent as {
+              agentDevice: { session: string };
+            };
+            claims.add(agentDevice.session);
+            return agentDevice.session;
+          }),
+        );
+      }).pipe(
+        Effect.provide(
+          McpHttpServer.layerDeviceToolkit.pipe(
+            Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+            Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+            Layer.provide(layerProjectsMock),
+            Layer.provide(Layer.succeed(DeviceService.DeviceService, devices)),
+            Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "device-settle-" })),
+          ),
+        ),
+      );
+      const thread = yield* projections.getThread(threadId);
+      const event: OrchestrationV2DomainEvent = {
+        id: EventId.make("finish"),
+        threadId,
+        occurredAt: thread.createdAt,
+        ...(type === "thread.settled"
+          ? ({
+              type,
+              payload: { ...thread, settledOverride: "settled", settledAt: thread.createdAt },
+            } as const)
+          : ({
+              type,
+              payload: {
+                id: RunId.make("child-run"),
+                threadId,
+                ordinal: 1,
+                providerInstanceId: thread.providerInstanceId,
+                modelSelection: thread.modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make("child-message"),
+                rootNodeId: NodeId.make("child-node"),
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: thread.createdAt,
+                startedAt: thread.createdAt,
+                completedAt: thread.createdAt,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            } as const)),
+      };
+      yield* projections.apply(event);
+      const consumed = yield* Deferred.make<void>();
+      const worker = yield* DeviceSessionReconciler.make.pipe(
+        Effect.provideService(DeviceService.DeviceService, devices),
+        Effect.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.make(event).pipe(
+              Stream.ensuring(Deferred.succeed(consumed, undefined)),
+            ),
+          }),
+        ),
+      );
+      yield* Deferred.await(consumed);
+      yield* worker.drain;
+      expect(claims).toEqual(new Set(names.slice(0, 2)));
+      expect(launchers).toEqual(claims);
+      expect((yield* devices.state).sessions.map((s) => s.threadId)).toEqual([parent, sibling]);
+      expect(shutdowns).toBe(0);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          Layer.merge(ProjectionStore.layer, EffectOutbox.layer).pipe(
+            Layer.provide(SqlitePersistence.layerMemory),
+          ),
+          ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
+        ).pipe(Layer.provideMerge(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
+      ),
+    ),
 );
 
 it.effect("a failure whose result is only its message still reports its code", () => {

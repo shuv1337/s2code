@@ -209,6 +209,8 @@ describe("Simlock device host", () => {
       const scope = yield* Scope.make();
       const host = yield* makeHost(pool, config(), scope);
       const ready = yield* host.ensureReady(() => Effect.void);
+      expect(ready.releaseAgentSession).toBeUndefined();
+      expect(ready.listAgentSessions).toBeUndefined();
 
       const catalog = (yield* ready.devices.list).devices;
       // Only models a worker can make right now, and only phones and tablets.
