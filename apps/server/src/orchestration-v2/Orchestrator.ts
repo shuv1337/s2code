@@ -115,6 +115,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -239,8 +240,6 @@ import * as ServerSettings from "../serverSettings.ts";
 import { isSpentInstance, makeSpentInstanceResolver } from "../provider/spentInstanceResolver.ts";
 
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
-
-import * as FiberMap from "effect/FiberMap";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),

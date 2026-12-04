@@ -167,8 +167,7 @@ function widensMcpServerBinding(previous: McpServerReach, next: McpServerReach):
   return after.length === 0 || after.some((id) => !before.includes(id));
 }
 
-// Older builds named the Cursor SDK provider "Cursor". The flag is saved with the next write,
-// so the rename happens once and users can pick those names again.
+// S2Code keeps the "Cursor" name and records the upstream migration flag on the next save.
 function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
   if (settings.providerDisplayNamesMigrated) return settings;
   const providerInstances = Object.fromEntries(

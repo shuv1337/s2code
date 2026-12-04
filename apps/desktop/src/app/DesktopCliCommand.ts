@@ -344,7 +344,7 @@ export const make = Effect.gen(function* () {
           .writeFileString(pendingPathMarker, `${binDirectory}\n`)
           .pipe(
             Effect.mapError(() =>
-              fail("Could not record t3 on your PATH, so it was left unchanged."),
+              fail(`Could not record ${commandName} on your PATH, so it was left unchanged.`),
             ),
           );
         // PowerShell can fail after setting PATH (e.g. on the change notification), so the pending
@@ -438,7 +438,11 @@ export const make = Effect.gen(function* () {
     // A first launch put off for the shell PATH must not bring back what the user removed.
     yield* fs.writeFileString(firstLaunchMarker, "").pipe(Effect.ignore);
     if (windows) {
-      if (yield* exists(ownedPathMarker)) {
+      const pendingDirectory = yield* fs.readFileString(pendingPathMarker).pipe(Effect.option);
+      const ownsPendingEntry = Option.exists(pendingDirectory, (directory) =>
+        sameWindowsPath(directory.replace(/\r?\n$/, ""), binDirectory),
+      );
+      if (ownsPendingEntry || (yield* exists(ownedPathMarker))) {
         const entries = pathEntries(yield* readUserPath, ";");
         const kept = entries.filter((entry) => !sameWindowsPath(entry, binDirectory));
         if (kept.length !== entries.length) yield* writeUserPath(kept.join(";"));
@@ -450,7 +454,7 @@ export const make = Effect.gen(function* () {
         if (Option.isSome(content) && isOwnedCliShim(content.value))
           yield* fs.remove(shim).pipe(Effect.mapError(() => fail(`Could not remove ${shim}.`)));
       }
-      yield* fs.remove(pendingPathMarker).pipe(Effect.ignore);
+      if (ownsPendingEntry) yield* fs.remove(pendingPathMarker).pipe(Effect.ignore);
       return yield* state;
     }
     for (const directory of knownLocations(environment.homeDirectory, environment.platform)) {

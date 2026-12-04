@@ -1,3 +1,4 @@
+import { trimUnescapedCliArgEdges } from "@t3tools/contracts";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -12,8 +13,6 @@ import {
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
 } from "./mcpExtensionSource.ts";
-
-import { trimUnescapedCliArgEdges } from "@t3tools/contracts";
 
 const RESERVED_PI_LAUNCH_ARGUMENTS = new Set([
   "--continue",

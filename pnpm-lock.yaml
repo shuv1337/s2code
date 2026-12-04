@@ -408,7 +408,7 @@ pnpmfileChecksum: sha256-G0L7+qfid3Wo9BlLIlMyF/+fqBnAnqHKSe0HlWAtlg8=
 patchedDependencies:
   '@alchemy.run/test@2.0.0-beta.85': 29c0539ea71d9cc372f0b16558640599beb9bc609605feb2a493da268d72713e
   '@clerk/expo-native-components@0.4.8': 7a808b92da8460750b85818552e13be3fb73d111691c7db76965970351e124e4
-  '@cursor/sdk@1.5.4': 9529ee4b848cc051862fc1c44cc0262d10a34cd6e29552cf73596c72056b2435
+  '@cursor/sdk@1.5.4': 119400c1fe40df5a688656a4ae70b19eb5e69b337091892a466a06bc72545bbe
   '@effect/platform-node-shared@4.2.0': e69d12cb5b0e3e4fc68ed04887f42ff3502b703158c0c94f645bd7e4a5f0349e
   '@effect/vitest@4.2.0': ad2db0b4df808cf52800fb8320afbf7b7a008b16c9c5e3d19c97c489581b20c0
   '@exodus/bytes@1.15.1': ceab67463db8cb74dcb2ced48eff4cc8ae9de925ae4cd2173a59a0dfba667bd8
@@ -915,7 +915,7 @@ importers:
         version: 0.3.321(@anthropic-ai/sdk@0.93.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@8.1.1)(zod@4.6.7))(zod@4.6.7)
       '@cursor/sdk':
         specifier: 1.5.4
-        version: 1.5.4(patch_hash=9529ee4b848cc051862fc1c44cc0262d10a34cd6e29552cf73596c72056b2435)(zod@4.6.7)
+        version: 1.5.4(patch_hash=119400c1fe40df5a688656a4ae70b19eb5e69b337091892a466a06bc72545bbe)(zod@4.6.7)
       '@effect/platform-node':
         specifier: 4.2.0
         version: 4.2.0(bufferutil@4.1.0)(effect@4.2.0(patch_hash=15c9b2ba13f36064f7632ed935b162b6be2d9ac11b85ad81bcd5cef3b667e8ca))(redis@6.2.1)(utf-8-validate@6.0.6)
@@ -1904,7 +1904,7 @@ importers:
     dependencies:
       '@cursor/sdk':
         specifier: 1.5.4
-        version: 1.5.4(patch_hash=9529ee4b848cc051862fc1c44cc0262d10a34cd6e29552cf73596c72056b2435)(zod@4.6.7)
+        version: 1.5.4(patch_hash=119400c1fe40df5a688656a4ae70b19eb5e69b337091892a466a06bc72545bbe)(zod@4.6.7)
       '@napi-rs/keyring':
         specifier: ^1.3.0
         version: 1.3.0
@@ -14985,7 +14985,7 @@ snapshots:
   '@cursor/sdk-win32-x64@1.5.4':
     optional: true
 
-  '@cursor/sdk@1.5.4(patch_hash=9529ee4b848cc051862fc1c44cc0262d10a34cd6e29552cf73596c72056b2435)(zod@4.6.7)':
+  '@cursor/sdk@1.5.4(patch_hash=119400c1fe40df5a688656a4ae70b19eb5e69b337091892a466a06bc72545bbe)(zod@4.6.7)':
     dependencies:
       '@statsig/js-client': 3.31.0
       zod: 4.6.7

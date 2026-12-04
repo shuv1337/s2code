@@ -536,6 +536,40 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("removes the Windows PATH entry directly after a partial install", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const baseDir = path.join(home, ".t3");
+      const environment = environmentFor(path, { home, baseDir, platform: "win32" });
+      const launcherDir = path.dirname(DesktopCliShim.launcherPath(environment));
+      const pendingMarker = path.join(environment.stateDir, "cli-command-path-entry-pending");
+      const originalPath = "C:\\Tools";
+      const { registry, spawner } = fakePowerShell(originalPath);
+      const command = yield* commandIn({ home, baseDir, platform: "win32" }, spawner);
+
+      registry.failAfterWrite = true;
+      expect((yield* Effect.flip(command.install)).message).toContain("Could not update your PATH");
+      expect(registry.path).toBe(`${originalPath};${launcherDir}`);
+      expect(yield* fs.readFileString(pendingMarker)).toBe(`${launcherDir}\n`);
+
+      registry.failAfterWrite = false;
+      registry.failWrites = true;
+      expect((yield* Effect.flip(command.uninstall)).message).toContain(
+        "Could not update your PATH",
+      );
+      expect(registry.path).toBe(`${originalPath};${launcherDir}`);
+      expect(yield* fs.exists(pendingMarker)).toBe(true);
+
+      registry.failWrites = false;
+      registry.failReads = false;
+      yield* command.uninstall;
+      expect(registry.path).toBe(originalPath);
+      expect(yield* fs.exists(pendingMarker)).toBe(false);
+    }),
+  );
+
   it.effect("does not claim or remove a Windows PATH entry the user added", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
