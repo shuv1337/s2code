@@ -26,7 +26,7 @@ it.skipIf(platform === "win32" || (platform === "darwin" && arch !== "arm64"))(
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected TCP listener");
     try {
-      const home = NodePath.join(root, "home");
+      const home = NodePath.join(root, "user");
       const shared = NodePath.join(home, ".shuv2code-v2", "userdata");
       NodeFS.mkdirSync(shared, { recursive: true });
       NodeFS.writeFileSync(NodePath.join(shared, "statev2.sqlite"), "original-state");
@@ -60,12 +60,14 @@ it.skipIf(platform === "win32" || (platform === "darwin" && arch !== "arm64"))(
           mode: 0o755,
         });
         const archive = NodePath.join(release, `${stem}.tar.gz`);
-        NodeChildProcess.execFileSync("tar", ["-czf", archive, "-C", root, stem]);
+        NodeChildProcess.execFileSync("tar", ["-czf", archive, "-C", root, stem], {
+          env: installerTestEnv(root),
+        });
         const hash = NodeCrypto.createHash("sha256")
           .update(NodeFS.readFileSync(archive))
           .digest("hex");
         NodeFS.writeFileSync(NodePath.join(release, "SHA256SUMS"), `${hash}  ${stem}.tar.gz\n`);
-        const env = installerTestEnv(home, {
+        const env = installerTestEnv(root, {
           T3CODE_HOME: NodePath.join(root, ".t3"),
           S2CODE_HOME: "",
           SHUV2CODE_HOME: "",
@@ -123,7 +125,7 @@ it.skipIf(platform === "win32" || (platform === "darwin" && arch !== "arm64"))(
             ["--version"],
             {
               encoding: "utf8",
-              env: installerTestEnv(home, {
+              env: installerTestEnv(root, {
                 S2CODE_HOME: inheritedHome,
                 SHUV2CODE_HOME: inheritedHome,
                 SHUV2CODE_INSTALL_BIN_DIR: inheritedHome,
@@ -173,6 +175,7 @@ it.skipIf(platform === "win32")(
           ["-c", 'command -v "$1"', "sh", command],
           {
             encoding: "utf8",
+            env: installerTestEnv(root),
           },
         ).trim();
         NodeFS.symlinkSync(executable, NodePath.join(tools, command));

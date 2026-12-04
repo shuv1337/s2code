@@ -1,7 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off - Fixture for the dependency-free CLI bootstrap.
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Exercise the CLI before third-party code loads.
 import * as NodeChildProcess from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Create and remove disposable pnpm lock and link fixtures.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Use host paths for the CLI fixture.
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 import { dependencyPreflightProblem } from "./dependency-preflight.ts";
@@ -54,6 +56,19 @@ it("ignores pnpm's separate bootstrap metadata and Windows line endings", () => 
   expect(dependencyPreflightProblem(checkout.root)).toBeUndefined();
 });
 
+it("ignores YAML comments and accepts a filtered subset of installed importers and snapshots", () => {
+  using checkout = fixture();
+  checkout.write(
+    "pnpm-lock.yaml",
+    lockfile.replace("  scripts:", "  extras: {}\n  scripts:") + "  extra@1.0.0: {}\n",
+  );
+  checkout.write(
+    installedLockfile,
+    lockfile.replace("  scripts:", "  # script workspace\n  scripts: # installed"),
+  );
+  expect(dependencyPreflightProblem(checkout.root)).toBeUndefined();
+});
+
 it.each([
   ["importer versions", lockfile.replace("version: 1.0.0", "version: 1.1.0")],
   ["transitive snapshots", lockfile.replace("tool@1.0.0: {}", "tool@1.0.0:\n    optional: true")],
@@ -82,6 +97,21 @@ it("checks workspace dependencies even when the lockfiles agree", () => {
   expect(dependencyPreflightProblem(checkout.root)).toContain(
     "cannot resolve workspace dependency @example/tool",
   );
+});
+
+it("checks workspace links without virtual-store metadata and rejects links to another checkout", () => {
+  using checkout = fixture();
+  using other = fixture();
+  checkout.write("pnpm-workspace.yaml", "packages:\n  - scripts\n");
+  checkout.write("scripts/package.json", '{"dependencies":{"@example/tool":"workspace:*"}}');
+  expect(dependencyPreflightProblem(checkout.root)).toContain(
+    "cannot resolve workspace dependency",
+  );
+  other.write("packages/tool/package.json", "{}");
+  const link = NodePath.join(checkout.root, "scripts/node_modules/@example/tool");
+  NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
+  NodeFS.symlinkSync(NodePath.join(other.root, "packages/tool"), link, "junction");
+  expect(dependencyPreflightProblem(checkout.root)).toContain("points outside this checkout");
 });
 
 it.each(["check-changed.ts", "dev-runner.ts", "test-cached.ts"])(

@@ -79,14 +79,16 @@ import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIden
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { providerProbeEnvironment } from "@t3tools/provider-core/server/snapshotProbe";
 import {
+  bunGlobalPackageFromCommandPath,
   enrichProviderSnapshotWithVersionAdvisory,
   makeCachedProviderMaintenanceResolution,
   makeManualOnlyProviderMaintenanceCapabilities,
   makePackageManagedProviderMaintenanceResolver,
   makeProviderMaintenanceCapabilities,
   normalizeCommandPath,
-  readBunGlobalPackageName,
-  readPackageManifestName,
+  readBunGlobalPackage,
+  readPackageManifest,
+  readWrapperScript,
   resolveProviderMaintenanceCapabilitiesEffect,
   type ProviderMaintenanceCapabilities,
   type ProviderMaintenanceCapabilitiesResolver,
@@ -162,13 +164,19 @@ function shuvcodeUpdatePackage(packageName: string): "shuvcode" | "shuvcode-node
   return packageName.startsWith("shuvcode-node") ? "shuvcode-node" : "shuvcode";
 }
 
-function shuvcodePackageFromCommandPath(commandPath: string): "shuvcode" | "shuvcode-node" | null {
-  const packages = Array.from(
-    commandPath.replaceAll("\\", "/").matchAll(/\/node_modules\/([^/]+)/gi),
-    (match) => match[1]?.toLowerCase(),
-  ).filter((packageName): packageName is string => packageName !== undefined);
-  return packages.map(shuvcodeUpdatePackage).find((packageName) => packageName !== null) ?? null;
-}
+const shuvcodePackageFromCommandPath = Effect.fn("shuvcodePackageFromCommandPath")(function* (
+  commandPath: string,
+) {
+  const normalized = commandPath.replaceAll("\\", "/");
+  const match = Array.from(normalized.matchAll(/\/node_modules\/((?:@[^/]+\/)?[^/]+)(?=\/)/gi)).at(
+    -1,
+  );
+  if (!match?.[1] || !shuvcodeUpdatePackage(match[1].toLowerCase())) return null;
+  const manifest = yield* readPackageManifest(
+    `${normalized.slice(0, match.index + match[0].length)}/package.json`,
+  );
+  return manifest ? shuvcodeUpdatePackage(manifest.name.toLowerCase()) : null;
+});
 
 function isShuvcodeCommand(context: ProviderMaintenanceResolutionContext): boolean {
   return [context.binaryPath, context.resolvedCommandPath, context.realCommandPath].some(
@@ -176,17 +184,76 @@ function isShuvcodeCommand(context: ProviderMaintenanceResolutionContext): boole
   );
 }
 
+const npmCmdShimHeader = [
+  "@echo off",
+  "goto start",
+  ":find_dp0",
+  "set dp0=%~dp0",
+  "exit /b",
+  ":start",
+  "setlocal",
+  "call :find_dp0",
+  "",
+].join("\n");
+
+const npmNodeShimSetup = [
+  "",
+  'if exist "%dp0%/node.exe" (',
+  '  set "_prog=%dp0%/node.exe"',
+  ") else (",
+  '  set "_prog=node"',
+  ")",
+  "",
+  "",
+].join("\n");
+
+function shimBinaryReference(script: string) {
+  const normalized = script.replaceAll("\\", "/").replaceAll("\r\n", "\n").trim().toLowerCase();
+  const direct = /^(?:@?echo off\n)?"%~dp0\/?([^"]+)"[ \t]+%\*$/.exec(normalized);
+  if (direct) return direct[1];
+  if (!normalized.startsWith(npmCmdShimHeader)) return undefined;
+  const body = normalized.slice(npmCmdShimHeader.length);
+  const executable = /^"%dp0%\/([^"]+)"[ \t]+%\*$/.exec(body);
+  if (executable) return executable[1];
+  if (!body.startsWith(npmNodeShimSetup)) return undefined;
+  return /^endlocal & goto #_undefined_# 2>nul \|\| title %comspec% & (?:set pathext=%pathext:;\.js;=;% & )?"%_prog%"[ \t]+"%dp0%\/([^"]+)"[ \t]+%\*$/.exec(
+    body.slice(npmNodeShimSetup.length),
+  )?.[1];
+}
+
 const shuvcodePackageFromWindowsShim = Effect.fn("shuvcodePackageFromWindowsShim")(function* (
   context: ProviderMaintenanceResolutionContext,
 ) {
-  if (context.platform !== "win32" || !isShuvcodeCommand(context)) return null;
+  if (context.platform !== "win32" || !/[/\\]shuvcode\.cmd$/i.test(context.resolvedCommandPath))
+    return null;
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const shimDirectory = path.dirname(context.resolvedCommandPath);
+  const referenced = shimBinaryReference(yield* readWrapperScript(context.resolvedCommandPath));
+  if (!referenced) return null;
   for (const packageName of ["shuvcode", "shuvcode-node"] as const) {
-    const manifest = path.join(shimDirectory, "node_modules", packageName, "package.json");
-    if ((yield* readPackageManifestName(manifest)) === packageName) {
+    const directory = path.join(shimDirectory, "node_modules", packageName);
+    const manifest = yield* readPackageManifest(path.join(directory, "package.json"));
+    if (manifest?.name !== packageName) continue;
+    const bin =
+      typeof manifest.bin === "string"
+        ? packageName === "shuvcode"
+          ? manifest.bin
+          : undefined
+        : manifest.bin?.shuvcode;
+    if (!bin) continue;
+    const target = path.resolve(directory, bin.replaceAll("\\", "/"));
+    const targetRelative = path.relative(directory, target);
+    if (targetRelative.startsWith("..") || path.isAbsolute(targetRelative)) continue;
+    const expected = path.relative(shimDirectory, target).replaceAll("\\", "/");
+    if (
+      referenced.toLowerCase() === expected.toLowerCase() &&
+      (yield* fs.stat(target).pipe(
+        Effect.map((entry) => entry.type === "File"),
+        Effect.orElseSucceed(() => false),
+      ))
+    )
       return packageName;
-    }
   }
   return null;
 });
@@ -199,13 +266,13 @@ function makeOpenCodeMaintenanceResolver(
     "OpenCodeMaintenanceResolver.resolve",
   )(function* (context) {
     if (!context) return yield* upstream.resolve(context);
-    const bunPackage = yield* readBunGlobalPackageName(context.realCommandPath);
-    const shuvcodePackage =
-      (bunPackage === null ? null : shuvcodeUpdatePackage(bunPackage.toLowerCase())) ??
-      [context.resolvedCommandPath, context.realCommandPath]
-        .map(shuvcodePackageFromCommandPath)
-        .find((packageName) => packageName !== null) ??
-      (yield* shuvcodePackageFromWindowsShim(context));
+    const bunInstall = bunGlobalPackageFromCommandPath(context.realCommandPath);
+    const bunOwner = bunInstall ? yield* readBunGlobalPackage(context) : null;
+    if (bunOwner && bunOwner.key !== bunOwner.name) return yield* upstream.resolve(context);
+    const shuvcodePackage = bunInstall
+      ? shuvcodeUpdatePackage(bunOwner?.name.toLowerCase() ?? "")
+      : ((yield* shuvcodePackageFromCommandPath(context.realCommandPath)) ??
+        (yield* shuvcodePackageFromWindowsShim(context)));
     if (shuvcodePackage) {
       return makeProviderMaintenanceCapabilities({
         provider: definition.provider,

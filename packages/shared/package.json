@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./linuxRuntimeDirectory": {
+      "types": "./src/linuxRuntimeDirectory.ts",
+      "import": "./src/linuxRuntimeDirectory.ts"
+    },
     "./hostedConfig": {
       "types": "./src/hostedConfig.ts",
       "import": "./src/hostedConfig.ts"

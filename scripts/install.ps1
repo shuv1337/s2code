@@ -243,7 +243,25 @@ if (-not $env:S2CODE_HOME) {
 }
 $t3Home = [IO.Path]::GetFullPath($t3Home)
 Assert-ProductPath $t3Home
-if ($t3Home -match '(^|[\\/])\.t3([\\/]|$)') { Fail "Refusing an upstream .t3 home; choose a separate S2CODE_HOME." }
+function Refuse-Upstream { Fail "Refusing an upstream .t3 home; choose a separate S2CODE_HOME." }
+$caseInsensitive = [IO.Path]::DirectorySeparatorChar -eq '\' -or $IsMacOS
+$pathComparison = if ($caseInsensitive) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+$userHome = [IO.Path]::GetFullPath($HOME)
+$ancestor = $t3Home
+while ($ancestor) {
+  $leaf = [IO.Path]::GetFileName($ancestor)
+  if ($leaf -eq ".t3") {
+    if (-not $leaf.Equals(".t3", $pathComparison)) { Refuse-Upstream }
+    $suffix = $t3Home.Substring($ancestor.Length).Replace('\', '/')
+    if ($caseInsensitive) { $suffix = $suffix.ToLowerInvariant() }
+    if ($suffix -cnotmatch '^/worktrees/[^/]+/.+') {
+      $checkout = [IO.Path]::GetDirectoryName($ancestor)
+      if ($suffix -cnotmatch '^/tmp/.+' -or -not $checkout -or $checkout.Equals($userHome, $pathComparison) -or
+          -not (Test-Path -LiteralPath (Join-Path $checkout ".git"))) { Refuse-Upstream }
+    }
+  }
+  $ancestor = [IO.Path]::GetDirectoryName($ancestor)
+}
 $defaultForkHome = [IO.Path]::GetFullPath((Join-Path $HOME ".shuv2code-v2"))
 $homeMarker = Join-Path $t3Home ".product-identity"
 Assert-ProductPath $homeMarker

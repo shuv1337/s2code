@@ -260,7 +260,7 @@ function isBunGlobalCommandPath(commandPath: string): boolean {
  * does not show it, such as a Windows `.bunx` shim.
  */
 const bunGlobalPackagePath = (realCommandPath: string) =>
-  /^(.*?\/install\/global\/node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(
+  /^(.*?)\/install\/global\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(
     realCommandPath.replaceAll("\\", "/"),
   );
 
@@ -268,32 +268,73 @@ export function bunGlobalPackageFromCommandPath(realCommandPath: string): string
   return bunGlobalPackagePath(realCommandPath)?.[2] ?? null;
 }
 
-const decodePackageManifestName = Schema.decodeUnknownOption(
+const PackageName = Schema.String.check(
+  Schema.isPattern(/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i),
+);
+const decodePackageManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      name: Schema.String.check(Schema.isPattern(/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i)),
+      name: PackageName,
+      version: Schema.optional(Schema.String),
+      bin: Schema.optional(
+        Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.String)]),
+      ),
     }),
   ),
 );
 
-export const readPackageManifestName = Effect.fn("ProviderMaintenance.readPackageManifestName")(
-  function* (manifest: string) {
-    const fs = yield* FileSystem.FileSystem;
-    const contents = yield* fs.readFileString(manifest).pipe(Effect.option);
-    return contents.pipe(
-      Option.flatMap(decodePackageManifestName),
-      Option.map((metadata) => metadata.name),
-      Option.getOrNull,
-    );
-  },
-);
+export const readPackageManifest = Effect.fn("ProviderMaintenance.readPackageManifest")(function* (
+  manifest: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const contents = yield* fs.readFileString(manifest).pipe(Effect.option);
+  return contents.pipe(Option.flatMap(decodePackageManifest), Option.getOrNull);
+});
 
-export const readBunGlobalPackageName = Effect.fn("ProviderMaintenance.readBunGlobalPackageName")(
-  function* (realCommandPath: string) {
-    const [, directory, name] = bunGlobalPackagePath(realCommandPath) ?? [];
-    if (!directory || !name) return null;
+const decodeBunGlobalManifest = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ dependencies: Schema.Record(Schema.String, Schema.String) }),
+  ),
+);
+const isPackageName = Schema.is(PackageName);
+
+export const readBunGlobalPackage = Effect.fn("ProviderMaintenance.readBunGlobalPackage")(
+  function* (context: ProviderMaintenanceResolutionContext) {
+    const [, bunRoot, key] = bunGlobalPackagePath(context.realCommandPath) ?? [];
+    if (!bunRoot || !key || !isPackageName(key)) return null;
     const path = yield* Path.Path;
-    return (yield* readPackageManifestName(path.join(directory, "package.json"))) ?? name;
+    const fs = yield* FileSystem.FileSystem;
+    const bin = yield* fs
+      .realPath(path.dirname(context.resolvedCommandPath))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (!bin || path.relative(bin, path.join(bunRoot, "bin")) !== "") return null;
+    const global = path.join(bunRoot, "install", "global");
+    const installed = yield* readPackageManifest(
+      path.join(global, "node_modules", key, "package.json"),
+    );
+    if (!installed) return null;
+    const manifest = yield* fs
+      .readFileString(path.join(global, "package.json"))
+      .pipe(
+        Effect.option,
+        Effect.map(Option.flatMap(decodeBunGlobalManifest)),
+        Effect.map(Option.getOrNull),
+      );
+    const dependency = manifest?.dependencies[key];
+    if (!dependency) return null;
+    const isRegistryRange = (range: string) =>
+      range === "latest" ||
+      range === "*" ||
+      (installed.version !== undefined && satisfiesSemverRange(installed.version, range));
+    const aliasPrefix = `npm:${installed.name}@`;
+    if (
+      dependency.startsWith(aliasPrefix) &&
+      isRegistryRange(dependency.slice(aliasPrefix.length))
+    ) {
+      return { name: installed.name, key, bin, global, updateSpec: `${key}@${aliasPrefix}latest` };
+    }
+    if (key !== installed.name || !isRegistryRange(dependency)) return null;
+    return { name: installed.name, key, bin, global, updateSpec: `${key}@latest` };
   },
 );
 
@@ -1055,21 +1096,26 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
       ].join("\0"),
     };
   }
-  if (commandPaths.some(isBunGlobalCommandPath)) {
-    // A fork published under its own name (shuvcode for OpenCode) must update that package, or
-    // the configured binary stays untouched. It is trusted because Bun silently skips untrusted
-    // install scripts, leaving its postinstall-placed native binary as a failing stub.
-    const bunPackageName =
-      (yield* readBunGlobalPackageName(context.realCommandPath)) ?? packageName;
+  if (
+    commandPaths.some(isBunGlobalCommandPath) ||
+    bunGlobalPackageFromCommandPath(context.realCommandPath)
+  ) {
+    const owner = yield* readBunGlobalPackage(context);
+    if (!owner) return manual;
     const services = yield* Effect.context<ProviderMaintenanceResolverServices>();
+    const env = {
+      ...context.env,
+      BUN_INSTALL_GLOBAL_DIR: owner.global,
+      BUN_INSTALL_BIN: owner.bin,
+    };
     return makeProviderMaintenanceCapabilities({
       provider: definition.provider,
-      packageName: bunPackageName,
+      packageName: owner.name,
       updateExecutable: "bun",
-      updateArgs: ["i", "-g", "--trust", `${bunPackageName}@latest`],
+      updateArgs: ["i", "-g", "--trust", owner.updateSpec],
       updateLockKey: "bun-global",
-      env: context.env,
-      lookupLatestVersion: resolveBunGlobalLatestVersion(bunPackageName, context.env).pipe(
+      env,
+      lookupLatestVersion: resolveBunGlobalLatestVersion(owner.key, env).pipe(
         Effect.provideContext(services),
       ),
     });
@@ -1224,10 +1270,10 @@ export const resolveHomebrewProviderMaintenance = Effect.fn("resolveHomebrewProv
 );
 
 /** The command's text when it is small enough to be a wrapper script, else "". */
-const readWrapperScript = Effect.fn("readWrapperScript")(function* (commandPath: string) {
+export const readWrapperScript = Effect.fn("readWrapperScript")(function* (commandPath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const size = yield* fileSystem.stat(commandPath).pipe(
-    Effect.map((info) => Number(info.size)),
+    Effect.map((info) => (info.type === "File" ? Number(info.size) : Infinity)),
     Effect.orElseSucceed(() => Infinity),
   );
   if (size > WRAPPER_SCRIPT_MAX_BYTES) return "";

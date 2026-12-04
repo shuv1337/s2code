@@ -27,6 +27,7 @@ import { defaultDevMemoryLimitBytes, enforceDevMemoryLimit } from "./lib/dev-mem
 import { acquireDevRunnerLock } from "./lib/dev-runner-lock.ts";
 import { type DevShareError, shareDevServer, unshareDevServer } from "./lib/dev-share.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
+import { vitePlusTempEnv } from "./lib/vp-temp-env.ts";
 
 Object.assign(process.env, loadRepoEnv());
 
@@ -990,7 +991,8 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   });
 
   const args = [...(built ? BUILT_DEV_ARGS : MODE_ARGS[input.mode]), ...input.runArgs];
-  const spawnCommand = yield* resolveSpawnCommand("vp", args, { env });
+  const vpTemp = yield* Effect.acquireDisposable(Effect.sync(() => vitePlusTempEnv(env)));
+  const spawnCommand = yield* resolveSpawnCommand("vp", args, { env: vpTemp.env });
   const processContext = {
     mode: input.mode,
     executable: "vp" as const,
@@ -1001,7 +1003,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",
-    env,
+    env: vpTemp.env,
     extendEnv: false,
     shell: spawnCommand.shell,
     // Its own process group: teardown signals the whole group, because vp

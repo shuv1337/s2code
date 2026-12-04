@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Assert the child environment uses host-formatted paths.
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Assert the child environment uses host-formatted paths.
 import * as NodePath from "node:path";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { installerTestEnv } from "./installer-test-env.ts";
@@ -13,19 +13,24 @@ it("uses the fixture home and allows only explicit product settings", () => {
   vi.stubEnv("SHUV2CODE_HOME", "/live/.shuv2code-v2");
   vi.stubEnv("S2CODE_HOME", "/live/.s2code-v2");
   vi.stubEnv("S2CODE_PORT", "3773");
-  const home = NodePath.resolve("fixture-home");
-  const env = installerTestEnv(home, { S2CODE_HOME: NodePath.join(home, "product") });
+  const root = NodePath.resolve("fixture");
+  const home = NodePath.join(root, "user");
+  const env = installerTestEnv(root, { S2CODE_HOME: NodePath.join(home, "product") });
 
   expect(env).toMatchObject({
     HOME: home,
     USERPROFILE: home,
     XDG_CONFIG_HOME: NodePath.join(home, ".config"),
+    TMPDIR: root,
+    TEMP: root,
+    TMP: root,
+    VITEST: "true",
     S2CODE_HOME: NodePath.join(home, "product"),
   });
   expect(env.T3CODE_HOME).toBeUndefined();
   expect(env.SHUV2CODE_HOME).toBeUndefined();
   expect(env.S2CODE_PORT).toBeUndefined();
-  expect(installerTestEnv(home, { HOME: "", VITEST: "true" })).toMatchObject({
+  expect(installerTestEnv(root, { HOME: "", VITEST: "true" })).toMatchObject({
     HOME: "",
     VITEST: "true",
   });

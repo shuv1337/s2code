@@ -297,8 +297,37 @@ if [ -z "${S2CODE_HOME:-}" ]; then
   fi
 fi
 t3_home="$(canonical_dir "$t3_home")"
-case "$(printf '%s/' "$t3_home" | tr '[:upper:]' '[:lower:]')" in */.t3/*) fail "Refusing an upstream .t3 home; choose a separate S2CODE_HOME." ;; esac
 user_home="$(canonical_dir "$HOME")"
+refuse_upstream() { fail "Refusing an upstream .t3 home; choose a separate S2CODE_HOME."; }
+upstream="$user_home/.t3"
+resolved_upstream="$(canonical_dir "$upstream")"
+if [ "$resolved_upstream" != "$upstream" ]; then
+  case "$t3_home/" in "$resolved_upstream/"*) refuse_upstream ;; esac
+fi
+for child in userdata dev runtime caches; do
+  case "$t3_home/" in "$(canonical_dir "$upstream/$child")/"*) refuse_upstream ;; esac
+done
+ancestor="$t3_home"
+while [ -n "$ancestor" ]; do
+  leaf="${ancestor##*/}"
+  if [ "$(printf '%s' "$leaf" | tr '[:upper:]' '[:lower:]')" = ".t3" ]; then
+    suffix="${t3_home#"$ancestor"}"
+    if [ "$platform" = darwin ]; then
+      leaf="$(printf '%s' "$leaf" | tr '[:upper:]' '[:lower:]')"
+      suffix="$(printf '%s' "$suffix" | tr '[:upper:]' '[:lower:]')"
+    fi
+    [ "$leaf" = ".t3" ] || refuse_upstream
+    case "$suffix" in
+      /worktrees/*/*) ;;
+      /tmp/*)
+        checkout="${ancestor%/*}"
+        [ "$checkout" != "$user_home" ] && [ -e "$checkout/.git" ] || refuse_upstream
+        ;;
+      *) refuse_upstream ;;
+    esac
+  fi
+  ancestor="${ancestor%/*}"
+done
 default_fork_home=false
 case "$t3_home" in "$user_home/.shuv2code-v2") default_fork_home=true ;; esac
 [ ! -L "$t3_home/.product-identity" ] || fail "Refusing linked product metadata."

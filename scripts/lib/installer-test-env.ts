@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Spawn fixtures need host-formatted paths for the child environment.
 import * as HostProcess from "@t3tools/shared/HostProcess";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Spawn fixtures need host-formatted paths for the child environment.
 import * as NodePath from "node:path";
 
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";
@@ -18,9 +18,10 @@ const inheritedKeys = new Set([
 ]);
 
 export function installerTestEnv(
-  home: string,
+  tempRoot: string,
   overrides: NodeJS.ProcessEnv = {},
 ): NodeJS.ProcessEnv {
+  const home = NodePath.join(tempRoot, "user");
   const inherited = Object.fromEntries(
     Object.entries(process.env)
       .map(([key, value]) => [windowsHost ? key.toUpperCase() : key, value] as const)
@@ -38,9 +39,10 @@ export function installerTestEnv(
     XDG_DATA_HOME: NodePath.join(home, ".local", "share"),
     XDG_STATE_HOME: NodePath.join(home, ".local", "state"),
     XDG_RUNTIME_DIR: NodePath.join(home, "run"),
-    TMPDIR: home,
-    TEMP: home,
-    TMP: home,
+    TMPDIR: tempRoot,
+    TEMP: tempRoot,
+    TMP: tempRoot,
+    VITEST: "true",
     ...overrides,
   };
 }

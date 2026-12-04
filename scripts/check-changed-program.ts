@@ -40,6 +40,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
+import { vitePlusTempEnv } from "./lib/vp-temp-env.ts";
 
 const GiB = 1024 ** 3;
 
@@ -245,6 +246,17 @@ export const docReaderTests = (files: ReadonlyArray<string>) =>
     ? ["apps/server/src/cloud/ConnectReachability.test.ts"]
     : [];
 
+const programTests = new Map([
+  ["scripts/check-changed-program.ts", ["scripts/check-changed.test.ts"]],
+  [
+    "scripts/dev-runner-program.ts",
+    ["scripts/dev-runner.test.ts", "scripts/dev-runner.isolation.test.ts"],
+  ],
+]);
+
+export const movedProgramTests = (files: ReadonlyArray<string>) =>
+  files.flatMap((file) => programTests.get(file) ?? []);
+
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
@@ -356,6 +368,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
   }
   for (const test of docReaderTests(files)) tests.add(test);
+  for (const test of movedProgramTests(files)) tests.add(test);
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const { vitestTests, nodeTests } = splitTests(tests);
@@ -415,16 +428,19 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   );
 
   // Output is piped, so keep the colors a terminal would get.
-  const env = process.stdout.isTTY ? { FORCE_COLOR: "1" } : {};
+  const hostEnv = yield* HostProcess.Environment;
   const vp = (args: ReadonlyArray<string>, cwd = root) =>
     Effect.scoped(
       Effect.gen(function* () {
+        const temp = yield* Effect.acquireDisposable(
+          Effect.sync(() => vitePlusTempEnv(hostEnv, platform)),
+        );
         const [command, commandArgs] = vitePlusCommand(args, platform);
         const handle = yield* spawner.spawn(
           ChildProcess.make(command, commandArgs, {
             cwd,
-            env,
-            extendEnv: true,
+            env: process.stdout.isTTY ? { ...temp.env, FORCE_COLOR: "1" } : temp.env,
+            extendEnv: false,
             forceKillAfter: "5 seconds",
           }),
         );

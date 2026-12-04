@@ -17,9 +17,9 @@ S2Code detects your installed version automatically. OpenCode 1.x has **Limited 
 
 ### S2Code orchestration tools
 
-Local external OpenCode **2.x** servers automatically receive the per-thread S2Code MCP tools (`t3-code`). External OpenCode **1.x** servers use a global MCP configuration, so S2Code does not register thread-scoped tools there. A remote external server cannot reach S2Code's loopback MCP endpoint, so `t3-code` is unavailable there on either version.
+Managed OpenCode **1.x** and **2.x** servers automatically receive per-thread S2Code MCP tools (`t3-code`). External **2.x** servers receive them when the server runs in S2Code's network namespace and its URL uses a recognized local address: loopback or an IP assigned to one of the host's network interfaces. External **1.x** servers use global MCP configuration, so S2Code leaves their MCP setup alone. Remote external servers cannot reach S2Code's loopback MCP endpoint.
 
-If you need S2Code's MCP orchestration tools with OpenCode, use a local **2.x** server. Leave **Server URL** empty to let S2Code manage it, or use a loopback URL for your own local **2.x** service.
+If you need S2Code's MCP orchestration tools, leave **Server URL** empty to let S2Code manage OpenCode, or use a recognized local address for your own **2.x** service.
 
 ## Compaction, approvals, and catalog refresh
 

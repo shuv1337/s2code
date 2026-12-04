@@ -115,6 +115,25 @@ function linkIntoPackage(tempDir: string, name: string, packageSegments: Readonl
   return link;
 }
 
+function linkBunGlobalPackage(
+  tempDir: string,
+  command: string,
+  key: string,
+  dependency: string,
+  manifest?: string,
+) {
+  const bunDir = NodePath.join(tempDir, ".bun");
+  const global = NodePath.join(bunDir, "install", "global");
+  const link = linkIntoPackage(bunDir, command, ["install", "global", "node_modules", key]);
+  NodeFS.writeFileSync(
+    NodePath.join(global, "package.json"),
+    JSON.stringify({ dependencies: { [key]: dependency } }),
+  );
+  if (manifest !== undefined)
+    NodeFS.writeFileSync(NodePath.join(global, "node_modules", key, "package.json"), manifest);
+  return link;
+}
+
 const noSpawn = ChildProcessSpawner.make(() =>
   Effect.die("maintenance resolution should not spawn a process here"),
 );
@@ -1875,7 +1894,13 @@ it.layer(
         const tempDir = yield* makeTempDir("t3-bun-latest");
         const bunBinDir = NodePath.join(tempDir, ".bun", "bin");
         writeExecutable(NodePath.join(bunBinDir, "bun"));
-        writeExecutable(NodePath.join(bunBinDir, "package-tool"));
+        linkBunGlobalPackage(
+          tempDir,
+          "package-tool",
+          "@example/package-tool",
+          "^1.0.0",
+          '{"name":"@example/package-tool","version":"1.0.0"}',
+        );
         const outdated = [
           "bun outdated v1.3.3 (274e01c7)",
           ...(fixture.row === null ? [] : bunOutdatedTable(fixture.row)),
@@ -1917,11 +1942,11 @@ it.layer(
           latestVersion: fixture.expected,
         });
       }),
-    { skip: windowsHost },
+    { skip: windowsHost || !symlinksSupported },
   );
 
   it.effect.skipIf(windowsHost)(
-    "switches to bun updates when the resolved binary lives in bun's global bin",
+    "leaves an opaque bun global binary manual-only without a proven owner",
     () =>
       Effect.gen(function* () {
         const tempDir = yield* makeTempDir("t3-bun-capabilities");
@@ -1939,29 +1964,59 @@ it.layer(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
         );
 
-        expect(capabilities.update).toMatchObject({
-          command: "bun i -g --trust @example/package-tool@latest",
-          lockKey: "bun-global",
-        });
+        expect(capabilities.update).toBeNull();
       }),
   );
 
   it.effect.each([
-    { directory: "fork-tool", manifest: undefined },
-    { directory: "fork-alias", manifest: '{"name":"fork-tool"}' },
+    {
+      scenario: "direct",
+      key: "fork-tool",
+      dependency: "^1.0.0",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: "fork-tool@latest",
+    },
+    {
+      scenario: "alias",
+      key: "fork-alias",
+      dependency: "npm:fork-tool@^1.0.0",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: "fork-alias@npm:fork-tool@latest",
+    },
+    {
+      scenario: "mismatched alias",
+      key: "fork-alias",
+      dependency: "npm:other-tool@^1.0.0",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: null,
+    },
+    {
+      scenario: "missing manifest",
+      key: "fork-tool",
+      dependency: "^1.0.0",
+      manifest: undefined,
+      spec: null,
+    },
+    {
+      scenario: "invalid manifest",
+      key: "fork-tool",
+      dependency: "^1.0.0",
+      manifest: "{",
+      spec: null,
+    },
+    {
+      scenario: "local dependency",
+      key: "fork-tool",
+      dependency: "file:../fork-tool",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: null,
+    },
   ])(
-    "updates the published package behind a bun global link into $directory",
-    ({ directory, manifest }) =>
+    "verifies the owner of a $scenario bun global link",
+    ({ key, dependency, manifest, spec }) =>
       Effect.gen(function* () {
         const tempDir = yield* makeTempDir("t3-bun-fork-capabilities");
-        const bunDir = NodePath.join(tempDir, ".bun");
-        const packageDir = NodePath.join(bunDir, "install", "global", "node_modules", directory);
-        const target = NodePath.join(packageDir, "bin", "launcher.mjs");
-        writeExecutable(target);
-        if (manifest) NodeFS.writeFileSync(NodePath.join(packageDir, "package.json"), manifest);
-        const link = NodePath.join(bunDir, "bin", "fork-tool");
-        NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
-        NodeFS.symlinkSync(target, link);
+        const link = linkBunGlobalPackage(tempDir, "fork-tool", key, dependency, manifest);
 
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
           packageToolUpdate,
@@ -1971,11 +2026,15 @@ it.layer(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
         );
 
-        expect(capabilities.packageName).toBe("fork-tool");
-        expect(capabilities.update).toMatchObject({
-          args: ["i", "-g", "--trust", "fork-tool@latest"],
-          lockKey: "bun-global",
-        });
+        if (spec === null) {
+          expect(capabilities.update).toBeNull();
+        } else {
+          expect(capabilities.packageName).toBe("fork-tool");
+          expect(capabilities.update).toMatchObject({
+            args: ["i", "-g", "--trust", spec],
+            lockKey: "bun-global",
+          });
+        }
       }),
     { skip: !symlinksSupported },
   );

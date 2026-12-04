@@ -27,6 +27,15 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       );
       expect(runtimeDir).toBe(root);
 
+      const tempDir = yield* ProcessLauncher.selectProcessLauncherSocketDir().pipe(
+        Effect.provideService(HostProcess.Environment, {
+          ...env,
+          TMPDIR: root,
+          XDG_RUNTIME_DIR: longTemp,
+        }),
+      );
+      expect(tempDir).toBe(root);
+
       const notADirectory = path.join(root, "file");
       yield* fs.writeFileString(notADirectory, "");
       const fallbackDir = yield* ProcessLauncher.selectProcessLauncherSocketDir().pipe(
@@ -37,7 +46,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       yield* Effect.gen(function* () {
         const socketDir = yield* ProcessLauncher.selectProcessLauncherSocketDir();
         expect(socketDir).toBe("/tmp");
-        expect(Buffer.byteLength(path.join(socketDir, "effect-proxy-XXXXXX/socket"))).toBeLessThan(
+        expect(Buffer.byteLength(path.join(socketDir!, "effect-proxy-XXXXXX/socket"))).toBeLessThan(
           108,
         );
         yield* (yield* ProcessLauncher.ProcessLauncher).currentPid.pipe(

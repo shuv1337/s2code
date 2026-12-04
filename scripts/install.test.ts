@@ -149,7 +149,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer home
       const install = () =>
         NodeChildProcess.spawnSync("sh", [NodePath.resolve(import.meta.dirname, "install.sh")], {
           cwd: root,
-          env: installerTestEnv(root, {
+          env: installerTestEnv(temporaryRoot, {
             S2CODE_HOME: homeName,
             S2CODE_VERSION: version,
             S2CODE_INSTALL_BIN_DIR: NodePath.dirname(launcher),
@@ -170,7 +170,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer home
         NodeChildProcess.execFileSync(launcher, ["--version"], {
           cwd: NodeOS.tmpdir(),
           encoding: "utf8",
-          env: installerTestEnv(root),
+          env: installerTestEnv(temporaryRoot),
         }).trim(),
       ).toBe("t3 v1.2.3");
     } finally {
@@ -419,7 +419,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           script: "install.sh",
           home: NodePath.join(root, "alias"),
           binDir,
-          env: { HOME: root, SHELL: "/bin/zsh", PATH: "/usr/bin:/bin" },
+          env: { SHELL: "/bin/zsh", PATH: "/usr/bin:/bin" },
         });
         expect(upgrade.code, upgrade.output).toBe(0);
         expect(await NodeFSP.readlink(link)).toBe(NodePath.join(binDir, "shuv2code"));
@@ -434,7 +434,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           script: "install.sh",
           home,
           binDir,
-          env: { HOME: root, SHELL: undefined, PATH: "/usr/bin:/bin" },
+          env: { SHELL: undefined, PATH: "/usr/bin:/bin" },
         });
         expect(noShell.code, noShell.output).toBe(0);
         expect(noShell.output).toContain(`Add ${binDir} to your PATH`);
@@ -445,7 +445,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           script: "install.sh",
           home,
           binDir,
-          env: { HOME: root, PATH: `${binDir}/:/usr/bin:/bin` },
+          env: { PATH: `${binDir}/:/usr/bin:/bin` },
         });
         expect(slashed.code, slashed.output).toBe(0);
         expect(slashed.output).toContain(`Add ${binDir} to your PATH`);
@@ -457,7 +457,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           home,
           binDir: "bin",
           cwd: root,
-          env: { HOME: root, SHELL: "/bin/zsh", PATH: "/usr/bin:/bin" },
+          env: { SHELL: "/bin/zsh", PATH: "/usr/bin:/bin" },
         });
         expect(relative.code, relative.output).toBe(0);
         expect(relative.output).toContain(`Add ${binDir} to your PATH`);
@@ -598,12 +598,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chec
   )(
     "verifies home $homeName with valid checksum $validChecksum",
     async ({ homeName, validChecksum }) => {
-      const availableTools = ["sha256sum", "shasum"].filter(
-        (tool) =>
-          NodeChildProcess.spawnSync("sh", ["-c", 'command -v "$1"', "sh", tool]).status === 0,
-      );
-      expect(availableTools.length).toBeGreaterThan(0);
-      for (const checksumTool of availableTools) {
+      let availableTools = 0;
+      for (const checksumTool of ["sha256sum", "shasum"]) {
         const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-checksum-"));
         const home = NodePath.join(root, homeName);
         const version = "1.2.3";
@@ -611,6 +607,14 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chec
         const archiveName = `${stem}.tar.gz`;
         const server = NodeHttp.createServer();
         try {
+          const fixtureEnv = installerTestEnv(root);
+          if (
+            NodeChildProcess.spawnSync("sh", ["-c", 'command -v "$1"', "sh", checksumTool], {
+              env: fixtureEnv,
+            }).status !== 0
+          )
+            continue;
+          availableTools += 1;
           const tools = NodePath.join(root, "tools");
           await NodeFSP.mkdir(tools);
           for (const command of [
@@ -637,7 +641,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chec
             const executable = NodeChildProcess.execFileSync(
               "sh",
               ["-c", 'command -v "$1"', "sh", command],
-              { encoding: "utf8" },
+              { encoding: "utf8", env: fixtureEnv },
             ).trim();
             await NodeFSP.symlink(executable, NodePath.join(tools, command));
           }
@@ -648,7 +652,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chec
             { mode: 0o755 },
           );
           const archivePath = NodePath.join(root, archiveName);
-          NodeChildProcess.execFileSync("tar", ["-czf", archivePath, "-C", root, stem]);
+          NodeChildProcess.execFileSync("tar", ["-czf", archivePath, "-C", root, stem], {
+            env: fixtureEnv,
+          });
           const archive = await NodeFSP.readFile(archivePath);
           const digest = NodeCrypto.createHash("sha256").update(archive).digest("hex");
           server.on("request", (request, response) => {
@@ -708,6 +714,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chec
           await NodeFSP.rm(root, { recursive: true, force: true });
         }
       }
+      expect(availableTools).toBeGreaterThan(0);
     },
   );
 });
@@ -733,7 +740,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("concurrent ins
         mode: 0o755,
       });
       const archivePath = NodePath.join(root, archiveName);
-      NodeChildProcess.execFileSync("tar", ["-czf", archivePath, "-C", root, stem]);
+      NodeChildProcess.execFileSync("tar", ["-czf", archivePath, "-C", root, stem], {
+        env: installerTestEnv(root),
+      });
       const archive = await NodeFSP.readFile(archivePath);
       const digest = NodeCrypto.createHash("sha256").update(archive).digest("hex");
       server.on("request", (request, response) => {
@@ -755,6 +764,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("concurrent ins
       const origin = `http://127.0.0.1:${address.port}`;
       const realMv = NodeChildProcess.execFileSync("sh", ["-c", "command -v mv"], {
         encoding: "utf8",
+        env: installerTestEnv(root),
       }).trim();
       // Hold the runtime renames until both installers have reached publication.
       const wrapper = NodePath.join(tools, "mv.mjs");
@@ -781,8 +791,6 @@ if (publish && process.env.T3_TEST_INSTALLER === 'first') await fetch(process.en
             [NodePath.join(import.meta.dirname, "install.sh")],
             {
               env: installerTestEnv(root, {
-                VITEST: "true",
-                TMPDIR: NodeOS.tmpdir(),
                 PATH: `${tools}:${installerTestEnv(root).PATH}`,
                 S2CODE_VERSION: version,
                 S2CODE_HOME: home,

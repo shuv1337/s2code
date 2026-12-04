@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeCrypto from "node:crypto";
+import * as HostProcess from "./HostProcess.ts";
 import {
   DEFAULT_HOME_DIRECTORY,
   LEGACY_HOME_DIRECTORY,
@@ -47,6 +48,19 @@ function hasHomeState(directory: string) {
   }
 }
 
+const protectedStateDirectories = ["userdata", "dev", "runtime", "caches"];
+const platform = HostProcess.Platform.defaultValue();
+const caseInsensitive = platform === "win32" || platform === "darwin";
+const comparablePath = (path: string) => (caseInsensitive ? path.toLowerCase() : path);
+const includesPath = (parent: string, child: string) => {
+  const comparableParent = comparablePath(parent);
+  const comparableChild = comparablePath(child);
+  return (
+    comparableChild === comparableParent ||
+    comparableChild.startsWith(`${comparableParent}${NodePath.sep}`)
+  );
+};
+
 /** Existing V2 state stays in place; a spelling change must not start an empty environment. */
 export function resolveDefaultProductHome(
   homeDirectory: string,
@@ -75,19 +89,33 @@ export function ensureProductHome(directory: string, claim = true): void {
   const canonical = canonicalProductPath(directory);
   if (canonical === NodePath.parse(canonical).root)
     throw new Error("Cannot establish product ownership of a filesystem root.");
+  const userHome = canonicalProductPath(NodeOS.homedir());
+  const upstream = NodePath.join(userHome, ".t3");
+  const relocatedUpstream = canonicalProductPath(upstream);
+  const isCheckout = (parent: string) =>
+    comparablePath(parent) !== comparablePath(userHome) &&
+    NodeFS.existsSync(NodePath.join(parent, ".git"));
   const developmentHome =
-    NodePath.basename(canonical).toLowerCase() === ".t3" &&
-    NodePath.dirname(canonical).toLowerCase() !==
-      canonicalProductPath(NodeOS.homedir()).toLowerCase() &&
-    NodeFS.existsSync(NodePath.join(NodePath.dirname(canonical), ".git"));
-  const segments = canonical.toLowerCase().split(NodePath.sep);
+    comparablePath(NodePath.basename(canonical)) === ".t3" &&
+    isCheckout(NodePath.dirname(canonical));
+  const segments = canonical.split(NodePath.sep);
   const upstreamHome = segments.some((segment, index) => {
-    if (segment !== ".t3") return false;
+    if (segment.toLowerCase() !== ".t3") return false;
     if (index === segments.length - 1) return !developmentHome;
-    // Worktrees can host their own state and test fixtures; the upstream state tree cannot.
-    return segments[index + 1] !== "worktrees" || index + 3 >= segments.length;
+    if (comparablePath(segment) !== ".t3") return true;
+    const child = comparablePath(segments[index + 1]!);
+    if (child === "worktrees" && index + 3 < segments.length) return false;
+    const parent = NodePath.dirname(segments.slice(0, index + 1).join(NodePath.sep));
+    return child !== "tmp" || index + 2 >= segments.length || !isCheckout(parent);
   });
-  if (upstreamHome) {
+  if (
+    upstreamHome ||
+    (comparablePath(relocatedUpstream) !== comparablePath(upstream) &&
+      includesPath(relocatedUpstream, canonical)) ||
+    protectedStateDirectories.some((child) =>
+      includesPath(canonicalProductPath(NodePath.join(upstream, child)), canonical),
+    )
+  ) {
     throw new Error(
       "Refusing an upstream .t3 home. Choose a separate S2CODE_HOME; upstream import is not supported.",
     );
@@ -106,10 +134,7 @@ export function ensureProductHome(directory: string, claim = true): void {
     "desktop-settings.json",
   ];
   const protectedPaths = [
-    "userdata",
-    "dev",
-    "runtime",
-    "caches",
+    ...protectedStateDirectories,
     ...["userdata", "dev"].flatMap((state) => [
       NodePath.join(state, "secrets"),
       ...stateFiles.map((file) => NodePath.join(state, file)),

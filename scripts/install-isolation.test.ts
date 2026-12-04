@@ -9,12 +9,22 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { windowsForwarderShim } from "../apps/server/src/cli/windowsForwarderShim.ts";
 import { installerTestEnv } from "./lib/installer-test-env.ts";
 
-const hasPwsh =
-  NodeChildProcess.spawnSync(
-    "pwsh",
-    ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"],
-    { encoding: "utf8" },
-  ).status === 0;
+function hasPowerShell() {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "installer-pwsh-"));
+  try {
+    NodeFS.mkdirSync(NodePath.join(root, "user"));
+    return (
+      NodeChildProcess.spawnSync(
+        "pwsh",
+        ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"],
+        { encoding: "utf8", env: installerTestEnv(root) },
+      ).status === 0
+    );
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+}
+const hasPwsh = hasPowerShell();
 const version = "1.2.3";
 const platform = HostProcess.Platform.defaultValue();
 const arch = HostProcess.Architecture.defaultValue();
@@ -34,13 +44,11 @@ beforeEach(() => {
   NodeFS.writeFileSync(NodePath.join(assets, stem, "t3"), "#!/bin/sh\necho fork-runtime\n", {
     mode: 0o755,
   });
-  NodeChildProcess.execFileSync("tar", [
-    "-czf",
-    NodePath.join(assets, `${stem}.tar.gz`),
-    "-C",
-    assets,
-    stem,
-  ]);
+  NodeChildProcess.execFileSync(
+    "tar",
+    ["-czf", NodePath.join(assets, `${stem}.tar.gz`), "-C", assets, stem],
+    { env: installerTestEnv(root) },
+  );
   const archive = NodeFS.readFileSync(NodePath.join(assets, `${stem}.tar.gz`));
   NodeFS.writeFileSync(
     NodePath.join(assets, "SHA256SUMS"),
@@ -69,8 +77,8 @@ printf 200
 `,
     { mode: 0o755 },
   );
-  env = installerTestEnv(home, {
-    PATH: `${fixtureBin}:${installerTestEnv(home).PATH}`,
+  env = installerTestEnv(root, {
+    PATH: `${fixtureBin}:${installerTestEnv(root).PATH}`,
     TERM: "dumb",
     FIXTURE_ASSETS: assets,
     FIXTURE_REQUESTS: NodePath.join(root, "requests"),
@@ -226,7 +234,7 @@ describe
           expect(
             NodeChildProcess.execFileSync(command, ["--version"], {
               encoding: "utf8",
-              env: installerTestEnv(home),
+              env: installerTestEnv(root),
             }).trim(),
           ).toBe("legacy-updated-runtime");
         }
@@ -241,7 +249,7 @@ describe
         expect(
           NodeChildProcess.execFileSync(canonical, ["--version"], {
             encoding: "utf8",
-            env: installerTestEnv(home),
+            env: installerTestEnv(root),
           }).trim(),
         ).toBe("fork-runtime");
       }
@@ -573,16 +581,30 @@ describe
       expect(repeat.stderr).toContain("already downloaded");
     },
   );
-  it.skipIf(kind === "pwsh" && !hasPwsh)("installs into an empty explicit fork home", () => {
-    env.S2CODE_HOME = NodePath.join(root, "custom");
+  it
+    .skipIf(kind === "pwsh" && !hasPwsh)
+    .each(["custom", ".t3/tmp/custom", ".t3/worktrees/branch/tmp/custom"])(
+    "installs into an empty explicit fork home at %s",
+    (directory) => {
+      NodeFS.writeFileSync(NodePath.join(root, ".git"), "gitdir: fixture");
+      env.S2CODE_HOME = NodePath.join(root, directory);
+      const result = runInstaller(kind);
+      expect(result.status, result.stderr + result.stdout).toBe(0);
+      expect(
+        NodeFS.readFileSync(
+          NodePath.join(env.S2CODE_HOME, "runtime", "versions", version, ".install-complete"),
+          "utf8",
+        ).trim(),
+      ).toBe(version);
+    },
+  );
+  it.skipIf(kind === "pwsh" && !hasPwsh)("refuses .t3/tmp underneath the user's home", () => {
+    NodeFS.writeFileSync(NodePath.join(home, ".git"), "gitdir: fixture");
+    env.S2CODE_HOME = NodePath.join(home, ".t3/tmp/custom");
     const result = runInstaller(kind);
-    expect(result.status, result.stderr + result.stdout).toBe(0);
-    expect(
-      NodeFS.readFileSync(
-        NodePath.join(env.S2CODE_HOME, "runtime", "versions", version, ".install-complete"),
-        "utf8",
-      ).trim(),
-    ).toBe(version);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("upstream .t3 home");
+    expect(NodeFS.existsSync(env.S2CODE_HOME)).toBe(false);
   });
   it.skipIf(kind !== "pwsh" || !hasPwsh)(
     "falls back to a pre-rename Windows archive and its checksum entry",

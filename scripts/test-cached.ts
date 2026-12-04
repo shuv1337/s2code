@@ -28,6 +28,7 @@ if (values.help) {
   process.exit(0);
 }
 if (!runDependencyPreflight()) process.exit(1);
+const { vitePlusTempEnv } = await import("./lib/vp-temp-env.ts");
 const groupSize = Number(values["group-size"]);
 const concurrency = Number(values.concurrency);
 const verifyHits = Number(values["verify-hits"]);
@@ -70,7 +71,7 @@ console.log(
   `Cached tests: ${files.length} files, ${groupSize} per task, concurrency ${concurrency}`,
 );
 const run = NodeCrypto.randomBytes(16).toString("hex");
-const env = {
+using vpTemp = vitePlusTempEnv({
   ...process.env,
   T3_CACHED_TESTS: JSON.stringify({
     run,
@@ -78,7 +79,8 @@ const env = {
     groupSize,
     uncached: values.uncached.map((file) => NodePath.relative(root, NodePath.resolve(file))),
   }),
-};
+});
+const { env } = vpTemp;
 const started = performance.now();
 const result = NodeChildProcess.spawnSync(
   NodePath.join(root, "node_modules/.bin/vp"),
