@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   confirm: vi.fn(async (_message: string) => true),
   connectPairing: vi.fn(async (_input: { pairingUrl: string }) => ({ _tag: "Success" })),
   localEnvironmentDisabled: false,
+  primaryReady: true,
 }));
 
 // One connected primary environment that can read pull requests. Its project list and
@@ -37,8 +38,8 @@ vi.mock(import("../../state/environments"), async (original) => ({
       ? null
       : {
           environmentId: "local",
-          connection: { phase: "connected" },
-          serverConfig: {},
+          connection: { phase: state.primaryReady ? "connected" : "connecting" },
+          serverConfig: state.primaryReady ? {} : null,
         }) as never,
 }));
 vi.mock(import("../../localEnvironment"), () => ({
@@ -148,6 +149,7 @@ function setup() {
   vi.clearAllMocks();
   state.confirm.mockResolvedValue(true);
   state.localEnvironmentDisabled = false;
+  state.primaryReady = true;
   state.projects = [];
   state.routeParams = {};
   state.preview
@@ -328,6 +330,26 @@ it("pairs with Local environment disabled, where there is no primary environment
   await vi.waitFor(() =>
     expect(state.connectPairing).toHaveBeenCalledExactlyOnceWith({ pairingUrl }),
   );
+});
+
+it("opens a remote thread from a startup link with Local environment disabled", async () => {
+  setup();
+  state.localEnvironmentDisabled = true;
+  await using _coordinator = await mount("s2code://threads/remote-env/thread-one");
+  await vi.waitFor(() =>
+    expect(state.navigate).toHaveBeenCalledExactlyOnceWith({ href: "/remote-env/thread-one" }),
+  );
+  expect(state.openScratchProject).not.toHaveBeenCalled();
+});
+
+it("opens a remote startup thread while the enabled local environment is still connecting", async () => {
+  setup();
+  state.primaryReady = false;
+  await using _coordinator = await mount("s2code://threads/remote-env/thread-one");
+  await vi.waitFor(() =>
+    expect(state.navigate).toHaveBeenCalledExactlyOnceWith({ href: "/remote-env/thread-one" }),
+  );
+  expect(state.openScratchProject).not.toHaveBeenCalled();
 });
 
 it("holds a launch PR link with Local environment disabled until discovery settles", async () => {

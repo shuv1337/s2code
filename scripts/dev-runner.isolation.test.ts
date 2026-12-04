@@ -2,7 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { resolveProductEnvironment } from "@t3tools/shared/productIdentity";
 import * as Effect from "effect/Effect";
 import { expect, it } from "@effect/vitest";
-import { createDevRunnerEnv, resolveDevRunnerHome } from "./dev-runner.ts";
+import { createDevRunnerEnv, resolveDevRunnerHome } from "./dev-runner-program.ts";
 
 it("ignores inherited upstream homes outside worktrees and honors only explicit fork selections", () => {
   expect(resolveDevRunnerHome(undefined, undefined, { T3CODE_HOME: "/upstream" })).toBeUndefined();

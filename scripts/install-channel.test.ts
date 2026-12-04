@@ -7,6 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeHttp from "node:http";
 import { expect, it } from "vite-plus/test";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { installerTestEnv } from "./lib/installer-test-env.ts";
 const platform = HostProcess.Platform.defaultValue();
 const arch = HostProcess.Architecture.defaultValue();
 
@@ -25,7 +26,7 @@ it.skipIf(platform === "win32" || (platform === "darwin" && arch !== "arm64"))(
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected TCP listener");
     try {
-      const home = NodePath.join(root, "home");
+      const home = NodePath.join(root, "user");
       const shared = NodePath.join(home, ".shuv2code-v2", "userdata");
       NodeFS.mkdirSync(shared, { recursive: true });
       NodeFS.writeFileSync(NodePath.join(shared, "statev2.sqlite"), "original-state");
@@ -37,12 +38,6 @@ it.skipIf(platform === "win32" || (platform === "darwin" && arch !== "arm64"))(
       NodeFS.mkdirSync(inheritedHome);
       NodeFS.writeFileSync(NodePath.join(inheritedHome, ".product-identity"), "shuv2code\n");
       NodeFS.writeFileSync(NodePath.join(inheritedHome, "sentinel"), "untouched");
-      const inheritedEnv = {
-        ...process.env,
-        S2CODE_HOME: inheritedHome,
-        SHUV2CODE_HOME: inheritedHome,
-        SHUV2CODE_INSTALL_BIN_DIR: inheritedHome,
-      };
       for (const channel of ["stable", "nightly", "preview"]) {
         const suffix = channel === "stable" ? "" : `-${channel}`;
         const channelHome = NodePath.join(home, `.shuv2code-v2${suffix}`);
@@ -65,16 +60,14 @@ it.skipIf(platform === "win32" || (platform === "darwin" && arch !== "arm64"))(
           mode: 0o755,
         });
         const archive = NodePath.join(release, `${stem}.tar.gz`);
-        NodeChildProcess.execFileSync("tar", ["-czf", archive, "-C", root, stem]);
+        NodeChildProcess.execFileSync("tar", ["-czf", archive, "-C", root, stem], {
+          env: installerTestEnv(root),
+        });
         const hash = NodeCrypto.createHash("sha256")
           .update(NodeFS.readFileSync(archive))
           .digest("hex");
         NodeFS.writeFileSync(NodePath.join(release, "SHA256SUMS"), `${hash}  ${stem}.tar.gz\n`);
-        const env = {
-          ...Object.fromEntries(
-            Object.entries(inheritedEnv).filter(([name]) => !/^(?:S2CODE|SHUV2CODE)_/i.test(name)),
-          ),
-          HOME: home,
+        const env = installerTestEnv(root, {
           T3CODE_HOME: NodePath.join(root, ".t3"),
           S2CODE_HOME: "",
           SHUV2CODE_HOME: "",
@@ -82,7 +75,7 @@ it.skipIf(platform === "win32" || (platform === "darwin" && arch !== "arm64"))(
           S2CODE_VERSION: version,
           S2CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
           S2CODE_RELEASE_BASE_URL: `http://127.0.0.1:${address.port}`,
-        };
+        });
         const child = NodeChildProcess.spawn(
           "sh",
           [NodePath.join(import.meta.dirname, "install.sh")],
@@ -130,7 +123,14 @@ it.skipIf(platform === "win32" || (platform === "darwin" && arch !== "arm64"))(
           NodeChildProcess.execFileSync(
             NodePath.join(root, "bin", `s2code${suffix}`),
             ["--version"],
-            { encoding: "utf8" },
+            {
+              encoding: "utf8",
+              env: installerTestEnv(root, {
+                S2CODE_HOME: inheritedHome,
+                SHUV2CODE_HOME: inheritedHome,
+                SHUV2CODE_INSTALL_BIN_DIR: inheritedHome,
+              }),
+            },
           ).trim(),
         ).toBe(version);
       }
@@ -175,6 +175,7 @@ it.skipIf(platform === "win32")(
           ["-c", 'command -v "$1"', "sh", command],
           {
             encoding: "utf8",
+            env: installerTestEnv(root),
           },
         ).trim();
         NodeFS.symlinkSync(executable, NodePath.join(tools, command));
@@ -184,12 +185,11 @@ it.skipIf(platform === "win32")(
         [NodePath.resolve(import.meta.dirname, "install.sh")],
         {
           encoding: "utf8",
-          env: {
+          env: installerTestEnv(root, {
             PATH: tools,
-            HOME: root,
             S2CODE_HOME: NodePath.join(root, "home"),
             S2CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
-          },
+          }),
         },
       );
       expect(result.status).toBe(1);

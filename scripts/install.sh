@@ -68,6 +68,7 @@ canonical_dir() (
   path=$1 suffix=
   while case "$path" in ?*/) true ;; *) false ;; esac; do path="${path%/}"; done
   while [ ! -d "$path" ]; do
+    case "${path##*/}" in ..) fail "Refusing an unresolved parent component in $1." ;; esac
     case "$path" in
       */*) suffix="/${path##*/}$suffix"; path="${path%/*}"; [ -n "$path" ] || path=/ ;;
       *) suffix="/$path$suffix"; path=. ;;
@@ -297,8 +298,42 @@ if [ -z "${S2CODE_HOME:-}" ]; then
   fi
 fi
 t3_home="$(canonical_dir "$t3_home")"
-case "$(printf '%s/' "$t3_home" | tr '[:upper:]' '[:lower:]')" in */.t3/*) fail "Refusing an upstream .t3 home; choose a separate S2CODE_HOME." ;; esac
 user_home="$(canonical_dir "$HOME")"
+refuse_upstream() { fail "Refusing an upstream .t3 home; choose a separate S2CODE_HOME."; }
+upstream="$user_home/.t3"
+resolved_upstream="$(canonical_dir "$upstream")"
+compare_home_path() {
+  if [ "$platform" = darwin ]; then printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; else printf '%s' "$1"; fi
+}
+checked_home="$(compare_home_path "$t3_home")"
+checked_upstream="$(compare_home_path "$resolved_upstream")"
+if [ "$checked_upstream" != "$(compare_home_path "$upstream")" ]; then
+  case "$checked_home/" in "$checked_upstream/"*) refuse_upstream ;; esac
+fi
+for child in userdata dev runtime caches; do
+  case "$checked_home/" in "$(compare_home_path "$(canonical_dir "$upstream/$child")")/"*) refuse_upstream ;; esac
+done
+ancestor="$t3_home"
+while [ -n "$ancestor" ]; do
+  leaf="${ancestor##*/}"
+  if [ "$(printf '%s' "$leaf" | tr '[:upper:]' '[:lower:]')" = ".t3" ]; then
+    suffix="${t3_home#"$ancestor"}"
+    if [ "$platform" = darwin ]; then
+      leaf="$(printf '%s' "$leaf" | tr '[:upper:]' '[:lower:]')"
+      suffix="$(printf '%s' "$suffix" | tr '[:upper:]' '[:lower:]')"
+    fi
+    [ "$leaf" = ".t3" ] || refuse_upstream
+    case "$suffix" in
+      /worktrees/*/*) ;;
+      /tmp/*)
+        checkout="${ancestor%/*}"
+        [ "$checkout" != "$user_home" ] && [ -e "$checkout/.git" ] || refuse_upstream
+        ;;
+      *) refuse_upstream ;;
+    esac
+  fi
+  ancestor="${ancestor%/*}"
+done
 default_fork_home=false
 case "$t3_home" in "$user_home/.shuv2code-v2") default_fork_home=true ;; esac
 [ ! -L "$t3_home/.product-identity" ] || fail "Refusing linked product metadata."

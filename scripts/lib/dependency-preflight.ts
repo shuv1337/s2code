@@ -1,0 +1,88 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Resolve installed dependencies before loading Effect.
+import * as NodeFS from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Resolve checkout paths before loading Effect.
+import * as NodePath from "node:path";
+
+function readIfPresent(path: string): string | undefined {
+  try {
+    return NodeFS.readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
+function workspaceEntries(lockfile: string) {
+  const entries = new Map<string, string>();
+  let section: string | undefined;
+  let entry: string | undefined;
+  for (const rawLine of lockfile.split(/\r?\n/)) {
+    const line = rawLine
+      .replace(/'[^']*(?:''[^']*)*'|"(?:[^"\\]|\\.)*"|(?:^|\s+)#.*$/g, (token) =>
+        token.trimStart().startsWith("#") ? "" : token,
+      )
+      .trimEnd();
+    if (!line) continue;
+    if (line === "---") {
+      entries.clear();
+      section = undefined;
+      entry = undefined;
+    } else if (!line.startsWith(" ")) {
+      section = /^(importers|snapshots):$/.exec(line)?.[1];
+      entry = undefined;
+    } else if (section && /^ {2}\S/.test(line)) {
+      const [, name, value] = /^ {2}(.+?):(?: (.*))?$/.exec(line) ?? [];
+      if (!name) continue;
+      entry = `${section}/${name.replace(/^['"]|['"]$/g, "")}`;
+      entries.set(entry, value ?? "");
+    } else if (entry) {
+      entries.set(entry, `${entries.get(entry)}\n${line}`);
+    }
+  }
+  return entries;
+}
+
+export function dependencyPreflightProblem(root: string): string | undefined {
+  const installed = readIfPresent(NodePath.join(root, "node_modules", ".pnpm", "lock.yaml"));
+  const wanted = readIfPresent(NodePath.join(root, "pnpm-lock.yaml"));
+  if (installed !== undefined && wanted !== undefined) {
+    const wantedEntries = workspaceEntries(wanted);
+    const installedEntries = workspaceEntries(installed);
+    if (
+      (installedEntries.size === 0 && wantedEntries.size > 0) ||
+      [...installedEntries].some(([key, value]) => wantedEntries.get(key) !== value)
+    ) {
+      return "pnpm-lock.yaml differs from the installed workspace lockfile";
+    }
+  }
+
+  if (installed === undefined && !NodeFS.existsSync(NodePath.join(root, "pnpm-workspace.yaml")))
+    return;
+  const scripts = NodePath.join(root, "scripts");
+  const manifest = readIfPresent(NodePath.join(scripts, "package.json"));
+  if (manifest === undefined) return;
+  const { dependencies }: { dependencies?: Record<string, string> } = JSON.parse(manifest);
+  const windows = NodePath.sep === "\\";
+  const canonicalRoot = NodeFS.realpathSync(root);
+  const prefix = `${windows ? canonicalRoot.toLowerCase() : canonicalRoot}${NodePath.sep}`;
+  for (const [name, specifier] of Object.entries(dependencies ?? {})) {
+    if (!specifier.startsWith("workspace:")) continue;
+    const link = NodePath.join(scripts, "node_modules", name, "package.json");
+    try {
+      const target = NodeFS.realpathSync(link);
+      if (!(windows ? target.toLowerCase() : target).startsWith(prefix)) {
+        return `workspace dependency ${name} points outside this checkout`;
+      }
+    } catch {
+      return `scripts cannot resolve workspace dependency ${name}`;
+    }
+  }
+}
+
+export function runDependencyPreflight(): boolean {
+  const problem = dependencyPreflightProblem(NodePath.resolve(import.meta.dirname, "../.."));
+  if (problem === undefined) return true;
+  process.stderr.write(`Stale dependencies; run vp i --frozen-lockfile (${problem}).\n`);
+  process.exitCode = 1;
+  return false;
+}

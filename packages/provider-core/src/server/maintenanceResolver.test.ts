@@ -115,6 +115,25 @@ function linkIntoPackage(tempDir: string, name: string, packageSegments: Readonl
   return link;
 }
 
+function linkBunGlobalPackage(
+  tempDir: string,
+  command: string,
+  key: string,
+  dependency: string,
+  manifest?: string,
+) {
+  const bunDir = NodePath.join(tempDir, ".bun");
+  const global = NodePath.join(bunDir, "install", "global");
+  const link = linkIntoPackage(bunDir, command, ["install", "global", "node_modules", key]);
+  NodeFS.writeFileSync(
+    NodePath.join(global, "package.json"),
+    JSON.stringify({ dependencies: { [key]: dependency } }),
+  );
+  if (manifest !== undefined)
+    NodeFS.writeFileSync(NodePath.join(global, "node_modules", key, "package.json"), manifest);
+  return link;
+}
+
 const noSpawn = ChildProcessSpawner.make(() =>
   Effect.die("maintenance resolution should not spawn a process here"),
 );
@@ -1446,6 +1465,29 @@ it.layer(
     }),
   );
 
+  it.effect("keeps a Windows OpenCode root shim manual-only without a matching manifest", () =>
+    Effect.gen(function* () {
+      const prefix = yield* makeTempDir("t3-opencode-shim");
+      const shim = NodePath.join(prefix, "opencode.cmd");
+      const manifest = NodePath.join(prefix, "node_modules", "@opencode", "cli", "package.json");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(prefix, { recursive: true, force: true })),
+      );
+      writeExecutable(shim);
+      NodeFS.mkdirSync(NodePath.dirname(manifest), { recursive: true });
+      const provider = driver("opencode");
+      for (const contents of ['{"name":"shuvcode"}', "{"]) {
+        NodeFS.writeFileSync(manifest, contents);
+        const capabilities = yield* resolveInstall({
+          definition: { provider, npmPackageName: "@opencode/cli", nativeUpdate: null },
+          resolved: shim,
+          real: shim,
+        });
+        expect(capabilities.update).toBeNull();
+      }
+    }),
+  );
+
   it.effect("proves Windows npm ownership from the package manifest beside the shim", () =>
     Effect.gen(function* () {
       const tempDir = yield* makeTempDir("t3-npm-windows-capabilities");
@@ -1457,7 +1499,7 @@ it.layer(
       });
       NodeFS.writeFileSync(
         NodePath.join(tempDir, "node_modules", "@example", "package-tool", "package.json"),
-        "{}",
+        '{"name":"@example/package-tool"}',
       );
 
       const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
@@ -1491,7 +1533,10 @@ it.layer(
       const prefix = yield* makeTempDir("t3-npm-windows-native");
       const packageDir = NodePath.join(prefix, "node_modules", "@example", "package-tool");
       NodeFS.mkdirSync(packageDir, { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(packageDir, "package.json"), "{}");
+      NodeFS.writeFileSync(
+        NodePath.join(packageDir, "package.json"),
+        '{"name":"@example/package-tool"}',
+      );
       const nativeBinary = NodePath.join(
         packageDir,
         "node_modules",
@@ -1875,7 +1920,13 @@ it.layer(
         const tempDir = yield* makeTempDir("t3-bun-latest");
         const bunBinDir = NodePath.join(tempDir, ".bun", "bin");
         writeExecutable(NodePath.join(bunBinDir, "bun"));
-        writeExecutable(NodePath.join(bunBinDir, "package-tool"));
+        linkBunGlobalPackage(
+          tempDir,
+          "package-tool",
+          "@example/package-tool",
+          "^1.0.0",
+          '{"name":"@example/package-tool","version":"1.0.0"}',
+        );
         const outdated = [
           "bun outdated v1.3.3 (274e01c7)",
           ...(fixture.row === null ? [] : bunOutdatedTable(fixture.row)),
@@ -1917,11 +1968,11 @@ it.layer(
           latestVersion: fixture.expected,
         });
       }),
-    { skip: windowsHost },
+    { skip: windowsHost || !symlinksSupported },
   );
 
   it.effect.skipIf(windowsHost)(
-    "switches to bun updates when the resolved binary lives in bun's global bin",
+    "leaves an opaque bun global binary manual-only without a proven owner",
     () =>
       Effect.gen(function* () {
         const tempDir = yield* makeTempDir("t3-bun-capabilities");
@@ -1939,33 +1990,59 @@ it.layer(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
         );
 
-        expect(capabilities.update).toMatchObject({
-          command: "bun i -g --trust @example/package-tool@latest",
-          lockKey: "bun-global",
-        });
+        expect(capabilities.update).toBeNull();
       }),
   );
 
-  it.effect.skipIf(!symlinksSupported)(
-    "updates the bun global package the binary links into, not the driver's package",
-    () =>
+  it.effect.each([
+    {
+      scenario: "direct",
+      key: "fork-tool",
+      dependency: "^1.0.0",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: "fork-tool@latest",
+    },
+    {
+      scenario: "alias",
+      key: "fork-alias",
+      dependency: "npm:fork-tool@^1.0.0",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: "fork-alias@npm:fork-tool@latest",
+    },
+    {
+      scenario: "mismatched alias",
+      key: "fork-alias",
+      dependency: "npm:other-tool@^1.0.0",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: null,
+    },
+    {
+      scenario: "missing manifest",
+      key: "fork-tool",
+      dependency: "^1.0.0",
+      manifest: undefined,
+      spec: null,
+    },
+    {
+      scenario: "invalid manifest",
+      key: "fork-tool",
+      dependency: "^1.0.0",
+      manifest: "{",
+      spec: null,
+    },
+    {
+      scenario: "local dependency",
+      key: "fork-tool",
+      dependency: "file:../fork-tool",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: null,
+    },
+  ])(
+    "verifies the owner of a $scenario bun global link",
+    ({ key, dependency, manifest, spec }) =>
       Effect.gen(function* () {
-        // `~/.bun/bin/fork-tool` -> `~/.bun/install/global/node_modules/fork-tool/…`
         const tempDir = yield* makeTempDir("t3-bun-fork-capabilities");
-        const bunDir = NodePath.join(tempDir, ".bun");
-        const target = NodePath.join(
-          bunDir,
-          "install",
-          "global",
-          "node_modules",
-          "fork-tool",
-          "bin",
-          "launcher.mjs",
-        );
-        writeExecutable(target);
-        const link = NodePath.join(bunDir, "bin", "fork-tool");
-        NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
-        NodeFS.symlinkSync(target, link);
+        const link = linkBunGlobalPackage(tempDir, "fork-tool", key, dependency, manifest);
 
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
           packageToolUpdate,
@@ -1975,12 +2052,17 @@ it.layer(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
         );
 
-        expect(capabilities.packageName).toBe("fork-tool");
-        expect(capabilities.update).toMatchObject({
-          args: ["i", "-g", "--trust", "fork-tool@latest"],
-          lockKey: "bun-global",
-        });
+        if (spec === null) {
+          expect(capabilities.update).toBeNull();
+        } else {
+          expect(capabilities.packageName).toBe("fork-tool");
+          expect(capabilities.update).toMatchObject({
+            args: ["i", "-g", "--trust", spec],
+            lockKey: "bun-global",
+          });
+        }
       }),
+    { skip: !symlinksSupported },
   );
 
   it.effect.skipIf(windowsHost)("switches to native updates and runs the resolved executable", () =>

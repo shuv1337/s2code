@@ -1675,6 +1675,12 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         npmGlobalInstall(v1Prefix, ["opencode-ai"], "opencode"),
       );
       assert.strictEqual(v1.update?.args.at(-1), "opencode-ai@latest");
+      NodeFS.writeFileSync(
+        NodePath.join(v2Prefix, "lib/node_modules/@opencode/cli/package.json"),
+        '{"name":"shuvcode"}',
+      );
+      const fork = yield* resolveUpdate("v2", NodePath.join(v2Prefix, "bin", "opencode"));
+      assert.isNull(fork.update);
       assert.isNull(
         (yield* resolveUpdate("v2", NodePath.join(v1Prefix, "bin", "opencode"))).update,
       );
@@ -1705,10 +1711,23 @@ it.effect("recognizes owned and unowned Windows shuvcode shims without targeting
       NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-windows-shuvcode-update-")),
     );
     const ownedShim = NodePath.join(root, "shuvcode.cmd");
-    NodeFS.writeFileSync(ownedShim, "@echo off\r\n");
+    const stockCommand = [
+      "@ECHO off",
+      "GOTO start",
+      ":find_dp0",
+      "SET dp0=%~dp0",
+      "EXIT /b",
+      ":start",
+      "SETLOCAL",
+      "CALL :find_dp0",
+      '"%dp0%\\node_modules\\shuvcode-node\\launcher.exe"   %*',
+      "",
+    ].join("\r\n");
+    NodeFS.writeFileSync(ownedShim, stockCommand);
     const manifest = NodePath.join(root, "node_modules", "shuvcode-node", "package.json");
     NodeFS.mkdirSync(NodePath.dirname(manifest), { recursive: true });
-    NodeFS.writeFileSync(manifest, '{"name":"shuvcode-node"}');
+    NodeFS.writeFileSync(manifest, '{"name":"shuvcode-node","bin":{"shuvcode":"launcher.exe"}}');
+    NodeFS.writeFileSync(NodePath.join(NodePath.dirname(manifest), "launcher.exe"), "");
 
     const resolver = openCodeUpdateFor("v2");
     const owned = yield* resolver.resolve({
@@ -1721,6 +1740,35 @@ it.effect("recognizes owned and unowned Windows shuvcode shims without targeting
     assert.strictEqual(owned.packageName, "shuvcode-node");
     assert.deepStrictEqual(owned.update?.args, ["upgrade"]);
     assert.strictEqual(owned.update?.executable, ownedShim);
+
+    const context = {
+      binaryPath: "shuvcode.cmd",
+      resolvedCommandPath: ownedShim,
+      realCommandPath: ownedShim,
+      env: {},
+      platform: "win32" as const,
+    };
+    const stockNodeShim = stockCommand.replace(
+      /^"%dp0%.*$/m,
+      () => String.raw`
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%dp0%\node_modules\shuvcode-node\launcher.exe" %*`,
+    );
+    NodeFS.writeFileSync(ownedShim, stockNodeShim);
+    assert.deepStrictEqual((yield* resolver.resolve(context)).update?.args, ["upgrade"]);
+    NodeFS.writeFileSync(ownedShim, stockCommand.replace("launcher.exe", "unrelated.exe"));
+    assert.isNull((yield* resolver.resolve(context)).update);
+    NodeFS.writeFileSync(ownedShim, stockCommand.replace("SETLOCAL", "EXIT /b"));
+    assert.isNull((yield* resolver.resolve(context)).update);
+    NodeFS.writeFileSync(ownedShim, stockCommand);
+    NodeFS.writeFileSync(manifest, '{"name":"@opencode/cli","bin":{"shuvcode":"launcher.exe"}}');
+    assert.isNull((yield* resolver.resolve(context)).update);
 
     for (const extension of ["cmd", "bat", "exe", "ps1"] as const) {
       const unownedPath = NodePath.join(root, ".bun", "bin", `shuvcode.${extension}`);
@@ -1738,7 +1786,7 @@ it.effect("recognizes owned and unowned Windows shuvcode shims without targeting
 );
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-  "uses shuvcode's native updater for npm and bun package installs",
+  "uses shuvcode's native updater for npm and keeps Bun aliases intact",
   () =>
     Effect.gen(function* () {
       const root = NodeFS.realpathSync(
@@ -1750,6 +1798,15 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         "launcher.mjs",
         "shuvcode",
       );
+      const npmManifest = NodePath.join(
+        root,
+        "npm",
+        "lib",
+        "node_modules",
+        "shuvcode",
+        "package.json",
+      );
+      NodeFS.writeFileSync(npmManifest, '{"name":"shuvcode"}');
       const npm = yield* resolveUpdate("v2", npmBinary);
       assert.strictEqual(npm.packageName, "shuvcode");
       assert.deepStrictEqual(npm.update, {
@@ -1765,20 +1822,35 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         "install",
         "global",
         "node_modules",
-        "shuvcode-node-darwin-arm64",
+        "opencode-fork-alias",
         "bin",
-        "shuvcode",
+        "launcher",
       );
       NodeFS.mkdirSync(NodePath.dirname(bunTarget), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(NodePath.dirname(NodePath.dirname(bunTarget)), "package.json"),
+        '{"name":"shuvcode-node-darwin-arm64","version":"2.0.30"}',
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(bunRoot, "install", "global", "package.json"),
+        '{"dependencies":{"opencode-fork-alias":"npm:shuvcode-node-darwin-arm64@^2.0.0"}}',
+      );
       NodeFS.writeFileSync(bunTarget, "#!/bin/sh\n");
       NodeFS.chmodSync(bunTarget, 0o755);
-      const bunBinary = NodePath.join(bunRoot, "bin", "shuvcode");
+      const bunBinary = NodePath.join(bunRoot, "bin", "opencode");
       NodeFS.mkdirSync(NodePath.dirname(bunBinary), { recursive: true });
       NodeFS.symlinkSync(bunTarget, bunBinary);
       const bun = yield* resolveUpdate("v2", bunBinary);
-      assert.strictEqual(bun.packageName, "shuvcode-node");
-      assert.deepStrictEqual(bun.update?.args, ["upgrade"]);
-      assert.strictEqual(bun.update?.executable, bunBinary);
+      assert.strictEqual(bun.packageName, "shuvcode-node-darwin-arm64");
+      assert.deepStrictEqual(bun.update?.args, [
+        "i",
+        "-g",
+        "--trust",
+        "opencode-fork-alias@npm:shuvcode-node-darwin-arm64@latest",
+      ]);
+
+      NodeFS.writeFileSync(npmManifest, '{"name":"@opencode/cli"}');
+      assert.isNull((yield* resolveUpdate("v2", npmBinary)).update);
     }),
 );
 

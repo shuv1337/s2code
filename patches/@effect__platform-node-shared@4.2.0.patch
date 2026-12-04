@@ -31,6 +31,14 @@ index 8d4fbd9ac654d24110de00a3a50ed6b8668f8cb1..cebce918b00077ee7c7505bd80aead6f
  declare const ProxyProcess_base: Context.ServiceClass<ProxyProcess, "@effect/platform-node/NodeChildProcessSpawner/ProxyProcess", {
      readonly currentPid: Effect.Effect<Option.Option<ProcessId>>;
  }>;
+@@ -185,6 +200,7 @@ export declare const layerProxyProcess: (options?: {
+     readonly executable?: string | undefined;
+     readonly args?: ReadonlyArray<string> | undefined;
+     readonly env?: Record<string, string | undefined> | undefined;
++    readonly socketDir?: string | undefined;
+     readonly responseTimeout?: Duration.Input | undefined;
+ }) => Layer.Layer<ChildProcessSpawner | ProxyProcess, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path>;
+ /**
 diff --git a/dist/NodeChildProcessSpawner.js b/dist/NodeChildProcessSpawner.js
 index 3f8f1f1d151de7f87f23afebe74ca017d13e2fe9..4ecce2093977538686d806b58412aa53570e7ed8 100644
 --- a/dist/NodeChildProcessSpawner.js
@@ -95,6 +103,14 @@ index 3f8f1f1d151de7f87f23afebe74ca017d13e2fe9..4ecce2093977538686d806b58412aa53
  export const layerProxyProcess = options => Layer.effectContext(Effect.gen(function* () {
    if (globalThis.process.platform === "win32") {
      return yield* Effect.fail(PlatformError.systemError({
+@@ -866,6 +883,7 @@ export const layerProxyProcess = options => Layer.effectContext(Effect.gen(functi
+     executable: options?.executable,
+     args: options?.args,
+     env: options?.env,
++    socketDir: options?.socketDir,
+     responseTimeoutMillis: Duration.toMillis(options?.responseTimeout ?? "10 seconds")
+   })), proxy => proxy.close);
+   yield* proxy.ready;
 diff --git a/dist/internal/proxyProcess.js b/dist/internal/proxyProcess.js
 index aa481514522573c3d707c362e8bce49ac43af1fa..e20e49e4cdd26feefe52a28bc5e293a5bb259ebb 100644
 --- a/dist/internal/proxyProcess.js
@@ -110,11 +126,13 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..e20e49e4cdd26feefe52a28bc5e293a5
    constructor(options) {
      this.options = options;
      try {
-       this.directory = Fs.mkdtempSync(Path.join(Os.tmpdir(), "effect-proxy-"));
+-      this.directory = Fs.mkdtempSync(Path.join(Os.tmpdir(), "effect-proxy-"));
++      this.directory = Fs.mkdtempSync(Path.join(options.socketDir ?? Os.tmpdir(), "effect-proxy-"));
        const socketPath = Path.join(this.directory, "socket");
 +      this.socketPath = socketPath;
        if (Buffer.byteLength(socketPath) > maxSocketPathLength) {
-         throw new Error(`The proxy process socket path ${socketPath} exceeds ${maxSocketPathLength} bytes; set TMPDIR to a shorter directory`);
+-        throw new Error(`The proxy process socket path ${socketPath} exceeds ${maxSocketPathLength} bytes; set TMPDIR to a shorter directory`);
++        throw new Error(`The proxy process socket path ${socketPath} exceeds ${maxSocketPathLength} bytes; choose a shorter socketDir or TMPDIR`);
        }
 @@ -190,7 +195,7 @@ class Proxy {
        }

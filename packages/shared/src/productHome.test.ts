@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as HostProcess from "./HostProcess.ts";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { ensureProductHome, resolveDefaultProductHome } from "./productHome.ts";
 import { symlinksSupported } from "./testing/symlinks.ts";
@@ -160,6 +161,68 @@ it.each([".t3", ".T3"])("refuses the upstream home %s even when HOME is a git ch
   expect(() => ensureProductHome(home)).toThrow("upstream .t3 home");
   expect(NodeFS.existsSync(home)).toBe(false);
 });
+
+it.each(["userdata", "dev", "runtime", "caches", "other", "worktrees"])(
+  "refuses the direct upstream .t3/%s subdirectory as a product home",
+  (name) => {
+    const home = NodePath.join(root, ".t3", name);
+    expect(() => ensureProductHome(home)).toThrow("upstream .t3 home");
+    expect(NodeFS.existsSync(home)).toBe(false);
+  },
+);
+
+it("claims fixture homes inside upstream worktrees while protecting foreign .t3 directories", () => {
+  const worktree = NodePath.join(root, ".t3", "worktrees", "branch");
+  const home = NodePath.join(worktree, "tmp", "fixture-home");
+  ensureProductHome(home);
+  expect(NodeFS.readFileSync(NodePath.join(home, ".product-identity"), "utf8")).toBe("s2code\n");
+  expect(() => ensureProductHome(NodePath.join(worktree, "tmp", ".t3"))).toThrow(
+    "upstream .t3 home",
+  );
+  NodeFS.writeFileSync(NodePath.join(worktree, ".git"), "gitdir: disposable");
+  const devHome = NodePath.join(worktree, ".t3");
+  ensureProductHome(devHome);
+  expect(NodeFS.readFileSync(NodePath.join(devHome, ".product-identity"), "utf8")).toBe("s2code\n");
+});
+
+it("allows a checkout's .t3/tmp fixtures while protecting .t3/tmp in the user's home", () => {
+  const checkout = NodePath.join(root, "checkout");
+  NodeFS.mkdirSync(checkout);
+  vi.stubEnv("HOME", root);
+  vi.stubEnv("USERPROFILE", root);
+  NodeFS.writeFileSync(NodePath.join(root, ".git"), "gitdir: dotfiles");
+  const fixture = NodePath.join(checkout, ".t3", "tmp", "fixture");
+  expect(() => ensureProductHome(fixture)).toThrow("upstream .t3 home");
+  NodeFS.writeFileSync(NodePath.join(checkout, ".git"), "gitdir: fixture");
+  ensureProductHome(fixture);
+  expect(NodeFS.existsSync(NodePath.join(fixture, ".product-identity"))).toBe(true);
+  expect(() => ensureProductHome(NodePath.join(root, ".t3", "tmp", "fixture"))).toThrow(
+    "upstream .t3 home",
+  );
+});
+
+it.skipIf(!symlinksSupported)("rejects descendants of relocated upstream state", () => {
+  vi.stubEnv("HOME", root);
+  vi.stubEnv("USERPROFILE", root);
+  const relocated = NodePath.join(root, "relocated");
+  NodeFS.mkdirSync(NodePath.join(relocated, "userdata"), { recursive: true });
+  NodeFS.symlinkSync(relocated, NodePath.join(root, ".t3"), "junction");
+  const direct = NodePath.join(relocated, "userdata", "empty");
+  expect(() => ensureProductHome(direct)).toThrow("upstream .t3 home");
+  expect(() => ensureProductHome(NodePath.join(root, ".t3", "userdata", "empty"))).toThrow(
+    "upstream .t3 home",
+  );
+  expect(NodeFS.existsSync(direct)).toBe(false);
+});
+
+it.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "does not recognize uppercase WORKTREES on Linux",
+  () => {
+    const home = NodePath.join(root, ".t3", "WORKTREES", "branch", "tmp", "fixture");
+    expect(() => ensureProductHome(home)).toThrow("upstream .t3 home");
+    expect(NodeFS.existsSync(home)).toBe(false);
+  },
+);
 
 const writeOwnedHome = (name: string, identity: string) => {
   const directory = NodePath.join(root, name);

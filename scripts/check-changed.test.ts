@@ -14,6 +14,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
+import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
 import {
   comparisonBase,
@@ -21,11 +22,21 @@ import {
   docReaderTests,
   gitLines,
   ignoredCheckInputs,
+  movedProgramTests,
   runSteps,
   splitTests,
   type Step,
-} from "./check-changed.ts";
-import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
+} from "./check-changed-program.ts";
+
+it("selects the CLI tests when a preflighted program changes", () => {
+  expect(
+    movedProgramTests(["scripts/check-changed-program.ts", "scripts/dev-runner-program.ts"]),
+  ).toEqual([
+    "scripts/check-changed.test.ts",
+    "scripts/dev-runner.test.ts",
+    "scripts/dev-runner.isolation.test.ts",
+  ]);
+});
 
 const GiB = 1024 ** 3;
 
@@ -397,7 +408,10 @@ function launcherFixture() {
   };
   for (const file of [
     "scripts/check-changed.ts",
+    "scripts/check-changed-program.ts",
     "scripts/check-changed-command.ts",
+    "scripts/lib/dependency-preflight.ts",
+    "scripts/lib/vp-temp-env.ts",
     ".github/scripts/ci-changes.cjs",
   ]) {
     write(file, NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8"));
@@ -426,11 +440,11 @@ function launcherFixture() {
   );
   // Select the Windows launcher without changing the Effect runtime's host platform.
   write(
-    "scripts/check-changed.ts",
-    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check-changed.ts"), "utf8").replace(
-      "vitePlusCommand(args, platform)",
-      'vitePlusCommand(args, "win32")',
-    ),
+    "scripts/check-changed-program.ts",
+    NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "check-changed-program.ts"),
+      "utf8",
+    ).replace("vitePlusCommand(args, platform)", 'vitePlusCommand(args, "win32")'),
   );
   for (const name of ["effect", "@effect/platform-node", "@t3tools/shared"]) {
     const dest = NodePath.join(root, "node_modules", name);

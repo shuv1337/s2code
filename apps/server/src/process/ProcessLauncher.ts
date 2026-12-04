@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { selectLinuxRuntimeDirectory } from "@t3tools/shared/linuxRuntimeDirectory";
 
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 
@@ -19,6 +20,21 @@ export class ProcessLauncher extends Context.Reference<{
   defaultValue: () => ({ currentPid: Effect.undefined }),
 }) {}
 
+export const selectProcessLauncherSocketDir = Effect.fn("ProcessLauncher.selectSocketDir")(
+  function* () {
+    const { XDG_RUNTIME_DIR, TMPDIR } = yield* HostProcess.Environment;
+    return selectLinuxRuntimeDirectory(
+      [
+        [XDG_RUNTIME_DIR, "private"],
+        [TMPDIR, "temp"],
+        ["/tmp", "shared"],
+      ],
+      "effect-proxy-XXXXXX/socket",
+      103, // Effect's stricter limit for the complete socket path.
+    );
+  },
+);
+
 // On Linux, libuv forks the whole server for every spawn and blocks the event loop while the
 // kernel copies its page tables, so commands are launched by a small long-lived helper instead.
 export const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout?: Duration.Input) {
@@ -27,11 +43,17 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout
     yield* ChildProcessSpawner.ChildProcessSpawner,
   ).pipe(Context.add(ProcessLauncher, { currentPid: Effect.undefined }));
   if ((yield* HostProcess.Platform) !== "linux") return fallback;
+  const socketDir = yield* selectProcessLauncherSocketDir();
+  if (!socketDir) {
+    yield* Effect.logWarning("No safe short runtime directory for the process launcher.");
+    return fallback;
+  }
 
   const helper = NodeChildProcessSpawner.layerProxyProcess({
     executable: yield* HostProcess.ExecutablePath,
     // A single executable cannot run `-e`, so it hosts the helper as a hidden subcommand of bin.ts.
     args: (yield* HostProcess.IsExecutable) ? ["__process-launcher"] : undefined,
+    socketDir,
     env: {
       ...(yield* HostProcess.Environment),
       ELECTRON_RUN_AS_NODE: "1",
