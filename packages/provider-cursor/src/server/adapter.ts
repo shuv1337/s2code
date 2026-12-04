@@ -51,7 +51,7 @@ import { backgroundWorkNotification } from "@t3tools/provider-core/server/notifi
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import { CursorTransportFailure } from "./transportFailure.ts";
+import { CursorTransportFailure, cursorTransportFailureMessage } from "./transportFailure.ts";
 import { cursorContextWindowTokens, cursorSdkModelSelection } from "./sdkModel.ts";
 import {
   appendCursorInvokedSkills,
@@ -462,6 +462,9 @@ function cursorToolFailed(toolCall: ToolCall): boolean {
   // The SDK reports a shell command that exits non-zero as a success.
   if (toolCall.type === "shell" && toolCall.result?.status === "success") {
     return toolCall.result.value.exitCode !== 0;
+  }
+  if (toolCall.type === "mcp" && toolCall.result?.status === "success") {
+    return toolCall.result.value.isError;
   }
   return toolCall.type === "mcp" && toolCall.result?.status === "success"
     ? toolCall.result.value.isError
@@ -1065,6 +1068,8 @@ interface ActiveCursorTurn {
   finalized: boolean;
   /** The agent's latest turn ended and no new work has started since. */
   turnEnded: boolean;
+  toolFailed: boolean;
+  toolTransportFailure: string | undefined;
   readonly session: CursorAgentSdk.CursorAgentSdkSession;
   /** What Cursor billed for this run, summed over its turn-ended updates. */
   usage: CursorTurnUsage | undefined;
@@ -2470,6 +2475,18 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         ) {
           const completed = update.type === "tool-call-completed";
           const toolCall = update.toolCall;
+          if (completed && cursorToolFailed(toolCall)) {
+            context.toolFailed = true;
+            const message =
+              toolCall.result?.status === "error"
+                ? CursorAgentSdk.cursorSdkErrorDetails(toolCall.result.error).message
+                : toolCall.type === "mcp"
+                  ? cursorToolOutputText(toolCall)
+                  : undefined;
+            if (message !== undefined) {
+              context.toolTransportFailure ??= cursorTransportFailureMessage(message);
+            }
+          }
           switch (toolCall.type) {
             case "createPlan":
               yield* emitPlanArtifacts({
@@ -2829,14 +2846,10 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           yield* Deferred.succeed(input.context.completed, undefined);
         });
 
-        const isResumeFailureAfterTurnEnded = (context: ActiveCursorTurn, result: RunResult) =>
-          context.turnEnded &&
-          result.status === "error" &&
-          CURSOR_POST_TURN_RETRY_ERRORS.has(result.error?.message ?? "");
-
         const terminalStatus = (
           context: ActiveCursorTurn,
           result: RunResult,
+          recovered: boolean,
         ): Extract<
           OrchestrationV2ProviderTurn["status"],
           "completed" | "interrupted" | "failed" | "cancelled"
@@ -2850,7 +2863,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             case "cancelled":
               return "cancelled";
             case "error":
-              return isResumeFailureAfterTurnEnded(context, result) ? "completed" : "failed";
+              return recovered ? "completed" : "failed";
           }
         };
 
@@ -3308,6 +3321,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               interrupted: false,
               finalized: false,
               turnEnded: false,
+              toolFailed: false,
+              toolTransportFailure: undefined,
               session: agent.session,
               usage: undefined,
             };
@@ -3338,13 +3353,25 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             yield* sdkRun.wait.pipe(
               Effect.flatMap((result) =>
                 Effect.gen(function* () {
+                  const error = CursorAgentSdk.cursorSdkErrorDetails(result.error);
+                  const postTurnRetryFailed =
+                    context?.turnEnded === true &&
+                    result.status === "error" &&
+                    CURSOR_POST_TURN_RETRY_ERRORS.has(result.error?.message ?? "");
+                  const recovered =
+                    postTurnRetryFailed &&
+                    context !== null &&
+                    (context.assistant.nextSegment > 0 || context.compacted) &&
+                    context.tools.size === 0 &&
+                    !context.toolFailed &&
+                    error.message === result.error?.message;
                   if (
                     context !== null &&
                     context.assistant.nextSegment === 0 &&
                     // A summarize run's result is the summary, not an answer.
                     !compacted &&
                     // Text from a resume that made no progress is not the turn's answer.
-                    !isResumeFailureAfterTurnEnded(context, result) &&
+                    !postTurnRetryFailed &&
                     result.result !== undefined &&
                     result.result.length > 0
                   ) {
@@ -3356,7 +3383,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                       text: result.result,
                     });
                   }
-                  if (context !== null && isResumeFailureAfterTurnEnded(context, result)) {
+                  if (recovered) {
                     yield* Effect.logWarning(
                       "orchestration-v2.cursor-resume-failed-after-turn-ended",
                       {
@@ -3369,28 +3396,34 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   if (context !== null) {
                     const checkpointUncertain =
                       result.error?.message === CURSOR_CHECKPOINT_UNCERTAIN_MESSAGE;
-                    const transportFailure = context.assistantReply.failure;
+                    const transportFailure =
+                      context.assistantReply.failure ??
+                      context.toolTransportFailure ??
+                      (error.message === undefined
+                        ? undefined
+                        : cursorTransportFailureMessage(error.message));
+                    const resultStatus = terminalStatus(context, result, recovered);
                     const status =
-                      transportFailure === undefined ? terminalStatus(context, result) : "failed";
+                      transportFailure !== undefined && resultStatus === "completed"
+                        ? "failed"
+                        : resultStatus;
                     yield* finalizeTurn({
                       context,
                       status,
                       ...(checkpointUncertain ? { threadDisposition: "broken" } : {}),
                       ...(status === "failed"
                         ? {
-                            failure:
-                              transportFailure === undefined
-                                ? makeProviderFailure({
-                                    cause: result.error,
-                                    // makeProviderFailure never reads a cause's own text.
-                                    message: result.error?.message,
-                                    ...usageLimitFailure(result.error, "provider_error"),
-                                    ...(checkpointUncertain ? { retryable: false } : {}),
-                                  })
-                                : makeProviderFailure({
-                                    message: transportFailure,
-                                    class: "transport_error",
-                                  }),
+                            failure: makeProviderFailure({
+                              message: transportFailure ?? error.message,
+                              code: error.code,
+                              ...usageLimitFailure(
+                                result.error,
+                                transportFailure === undefined
+                                  ? "provider_error"
+                                  : "transport_error",
+                              ),
+                              ...(checkpointUncertain ? { retryable: false } : {}),
+                            }),
                           }
                         : {}),
                     });

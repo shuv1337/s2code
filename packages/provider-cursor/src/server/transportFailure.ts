@@ -1,8 +1,12 @@
 const maxLineLength = 4096;
-// Cursor also uses RetriableError for agent-loop failures; preserve those diagnostics.
 const transportError =
-  /^Error: (?:RetriableError: (?!\[internal\]).+|ConnectError: \[(?:unavailable|aborted|deadline_exceeded)\].*)$/;
+  /^(?:Error: )?(?:RetriableError: .+|ConnectError: \[(?:unavailable|aborted|deadline_exceeded)\].*)$/;
 const serverError = "Something went wrong communicating with the server. Please try again.";
+
+export function cursorTransportFailureMessage(text: string): string | undefined {
+  const message = text.trimEnd();
+  return transportError.test(message) || message === serverError ? message : undefined;
+}
 
 interface ReplyState {
   disqualified: boolean;
@@ -12,8 +16,9 @@ interface ReplyState {
 function consumeLine(state: ReplyState, line: string) {
   if (state.disqualified) return;
   const text = line.trimEnd();
-  if (transportError.test(text) || text === serverError) {
-    state.failure = text;
+  const diagnostic = cursorTransportFailureMessage(text);
+  if (diagnostic !== undefined) {
+    state.failure = diagnostic;
   } else if (text.trim() !== "" && !(state.failure && /^\s+at\s/.test(text))) {
     // Classify only whole-item dumps; explanations may quote the same diagnostic.
     state.disqualified = true;

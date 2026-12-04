@@ -258,6 +258,20 @@ describe("CursorAgentSdkWorkerProtocol", () => {
     const restored = deserializeWorkerError(serializeWorkerError(wrapped));
     assert.deepEqual(CursorAgentSdk.blockedInlineMcpServers(restored), ["t3-code"]);
   });
+
+  it("round-trips the details of an SDK error without a message", () => {
+    const error = {
+      code: "SERVICE_UNAVAILABLE",
+      statusCode: 503,
+      reason: "tool service unavailable",
+      cause: "socket closed",
+    };
+    const restored = deserializeWorkerError(serializeWorkerError(error));
+    assert.deepEqual(CursorAgentSdk.cursorSdkErrorDetails(restored), {
+      code: "SERVICE_UNAVAILABLE",
+      message: "SERVICE_UNAVAILABLE, HTTP 503: tool service unavailable: socket closed",
+    });
+  });
 });
 
 describe("scrubCursorWorkerEnvironment", () => {

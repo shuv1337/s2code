@@ -336,7 +336,12 @@ describe("CursorAdapterV2", () => {
         status: "error" as const,
         error: { message: "You've hit your usage limit", code: "PRO_USER_USAGE_LIMIT" },
       }),
-      failure: { class: "usage_limit", message: "You've hit your usage limit", retryable: false },
+      failure: {
+        class: "usage_limit",
+        message: "You've hit your usage limit (PRO_USER_USAGE_LIMIT)",
+        code: "PRO_USER_USAGE_LIMIT",
+        retryable: false,
+      },
     },
     {
       reason: "the quota message Cursor's run ended with, which carries no code",
@@ -410,6 +415,69 @@ describe("CursorAdapterV2", () => {
       },
     },
     {
+      reason: "a structured SDK error without its own message",
+      updates: [],
+      wait: Effect.succeed({
+        id: "native-cursor-run",
+        status: "error" as const,
+        error: {
+          message: "",
+          code: "TOOL_SERVICE_UNAVAILABLE",
+          status: 503,
+          reason: "tool service unavailable",
+          cause: { message: "connection closed; Authorization: Bearer secret-value" },
+        },
+      }),
+      failure: {
+        class: "provider_error",
+        code: "TOOL_SERVICE_UNAVAILABLE",
+        message:
+          "TOOL_SERVICE_UNAVAILABLE, HTTP 503: tool service unavailable: connection closed; Authorization: [REDACTED] [REDACTED]",
+      },
+    },
+    {
+      reason: "a standalone internal retry failure reported as a finished result",
+      updates: [],
+      wait: Effect.succeed({
+        id: "native-cursor-run",
+        status: "finished" as const,
+        result: "Error: RetriableError: [internal] Failed to run step, exceeded max retries",
+      }),
+      failure: {
+        class: "transport_error",
+        message: "Error: RetriableError: [internal] Failed to run step, exceeded max retries",
+      },
+    },
+    {
+      reason: "a tool service outage followed by a post-turn connection failure",
+      updates: [
+        { type: "text-delta", text: "Checking the build." },
+        {
+          type: "tool-call-completed",
+          callId: "tool-call",
+          modelCallId: "model-call",
+          toolCall: {
+            type: "mcp",
+            args: {},
+            result: {
+              status: "error",
+              error: { message: "RetriableError: [internal] Tool service unavailable" },
+            },
+          },
+        },
+        { type: "turn-ended" },
+      ] satisfies ReadonlyArray<InteractionUpdate>,
+      wait: Effect.succeed({
+        id: "native-cursor-run",
+        status: "error" as const,
+        error: { message: "Connection failed repeatedly" },
+      }),
+      failure: {
+        class: "transport_error",
+        message: "RetriableError: [internal] Tool service unavailable",
+      },
+    },
+    {
       reason: "no failure when Cursor's resume after the turn ended made no progress",
       // Cursor's SDK resumed from an older checkpoint after the answer was
       // delivered, regenerated the closing, then gave up on the run.
@@ -473,7 +541,7 @@ describe("CursorAdapterV2", () => {
       },
     },
     {
-      reason: "no answer from a resume after the turn ended that made no progress",
+      reason: "a turn-ended signal without a delivered answer",
       updates: [{ type: "turn-ended" }] satisfies ReadonlyArray<InteractionUpdate>,
       wait: Effect.succeed({
         id: "native-cursor-run",
@@ -484,7 +552,10 @@ describe("CursorAdapterV2", () => {
         model: { id: "claude-fable-5" },
         durationMs: 1,
       }),
-      failure: null,
+      failure: {
+        class: "provider_error",
+        message: "Agent turn stopped after repeated resume attempts made no progress",
+      },
       answers: [],
     },
     {
@@ -672,6 +743,9 @@ describe("CursorAdapterV2", () => {
         assert.equal(terminal?.status, failure === null ? "completed" : "failed");
         assert.equal(terminal?.failure?.class, failure?.class);
         assert.equal(terminal?.failure?.message, failure?.message);
+        if (failure !== null && "code" in failure) {
+          assert.equal(terminal?.failure?.code, failure.code);
+        }
         assert.equal(terminal?.threadDisposition, threadDisposition ?? "reusable");
         assert.equal(
           events.findLast((event) => event.type === "provider_thread.updated")?.providerThread

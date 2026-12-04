@@ -131,33 +131,38 @@ describe("OpenCode version probe", () => {
     }),
   );
 
-  it.effect("never puts the configured URL or its credentials in an error detail", () =>
-    Effect.gen(function* () {
-      const secret = "userinfo-secret";
-      const unreachable = HttpClient.make((request) =>
-        Effect.die(`should not be reached for ${request.url}`),
-      );
-      // A fetch failure that echoes the full request URL, as Node's does.
-      const refused = HttpClient.make((request) =>
-        Effect.fail(
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.TransportError({
-              request,
-              description: `connect ECONNREFUSED ${request.url}`,
+  it.effect(
+    "reports only the configured origin and recognized network code on transport failure",
+    () =>
+      Effect.gen(function* () {
+        const secret = "userinfo-secret";
+        const unreachable = HttpClient.make((request) =>
+          Effect.die(`should not be reached for ${request.url}`),
+        );
+        // A fetch failure that echoes the full request URL, as Node's does.
+        const refused = HttpClient.make((request) =>
+          Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request,
+                description: `connect ECONNREFUSED ${request.url}`,
+                cause: Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }),
+              }),
             }),
-          }),
-        ),
-      );
-      for (const [serverUrl, http] of [
-        [`127.0.0.1:4096?token=${secret}`, unreachable],
-        [`localhost:4096/${secret}`, unreachable],
-        [`http://user:${secret}@10.0.0.1:4096/?token=${secret}`, refused],
-      ] as const) {
-        const error = yield* Effect.flip(probeServer(serverUrl, secret, http));
-        assert.notInclude(error.detail, secret, serverUrl);
-        assert.notInclude(error.detail, "10.0.0.1", serverUrl);
-      }
-    }),
+          ),
+        );
+        for (const [serverUrl, http] of [
+          [`127.0.0.1:4096?token=${secret}`, unreachable],
+          [`localhost:4096/${secret}`, unreachable],
+          [`http://user:${secret}@10.0.0.1:4096/?token=${secret}`, refused],
+        ] as const) {
+          const error = yield* Effect.flip(probeServer(serverUrl, secret, http));
+          assert.notInclude(error.detail, secret, serverUrl);
+          if (http === refused) {
+            assert.include(error.detail, "http://10.0.0.1:4096 (ECONNREFUSED)");
+          }
+        }
+      }),
   );
 
   it.effect("remembers a probed 2.x runtime but re-probes 1.x and failures", () =>

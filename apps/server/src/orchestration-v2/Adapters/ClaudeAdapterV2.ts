@@ -5319,6 +5319,25 @@ function isOverloadedResult(result: SDKResultMessage): boolean {
   return result.subtype === "success" && result.api_error_status === 529;
 }
 
+function isClaudeBadRequest(result: SDKResultMessage): boolean {
+  if ("api_error_status" in result && result.api_error_status === 400) return true;
+  return (
+    result.subtype !== "success" &&
+    result.errors.some((error) => /^API Error:\s*400\b/i.test(error))
+  );
+}
+
+const CLAUDE_AUTH_REJECTION =
+  /\boauth\b|\bauthentication_(?:error|failed)\b|\b(?:invalid_grant|invalid_token)\b|\b(?:authentication failed|failed to authenticate)\b|\b(?:expired|invalid|revoked) (?:access |refresh |session )?token\b|\btoken (?:has expired|expired|is invalid|was revoked)\b/i;
+
+function isClaudeAuthBadRequest(result: SDKResultMessage, authFailure: string | undefined) {
+  if (!isClaudeBadRequest(result)) return false;
+  if (authFailure !== undefined) return true;
+  return result.subtype === "success"
+    ? CLAUDE_AUTH_REJECTION.test(result.result)
+    : result.errors.some((error) => CLAUDE_AUTH_REJECTION.test(error));
+}
+
 function terminalStatusFromResult(
   message: SDKResultMessage,
   failureHint?: string,
@@ -5333,6 +5352,7 @@ function terminalStatusFromResult(
   ) {
     return "interrupted";
   }
+  if (isClaudeBadRequest(message)) return "failed";
   if (message.subtype === "success") {
     // The SDK can report API failures as subtype "success" with is_error set.
     return isOverloadedResult(message) ||
@@ -5522,7 +5542,16 @@ function providerFailureFromResult(
   receivedAt: DateTime.Utc,
   failureHint?: string,
   usageLimited = false,
+  badRequestAuthMessage?: string,
 ): OrchestrationV2ProviderFailure | null {
+  if (badRequestAuthMessage !== undefined) {
+    return makeProviderFailure({
+      class: "provider_error",
+      code: "api_error_400",
+      message: badRequestAuthMessage,
+      retryable: false,
+    });
+  }
   const gatewayResetAt =
     failureHint === undefined &&
     message.subtype === "success" &&
@@ -5552,7 +5581,7 @@ function providerFailureFromResult(
   const listedError = resultUserFacingError(message);
   const apiErrorMessage =
     message.subtype === "success" &&
-    message.terminal_reason === "api_error" &&
+    (message.terminal_reason === "api_error" || isClaudeBadRequest(message)) &&
     message.result.trim().startsWith("API Error:")
       ? withoutTrailingHighSurrogate(
           makeProviderFailure({ message: message.result }).message.slice(0, 500),
@@ -5562,7 +5591,11 @@ function providerFailureFromResult(
     ? "Claude API is overloaded (529). Try again shortly."
     : message.subtype === "success" && message.api_error_status === 429
       ? "Claude API rate limit reached. Try again later."
-      : terminalResultError(message.terminal_reason, failureHint ?? apiErrorMessage);
+      : (terminalResultError(message.terminal_reason, failureHint ?? apiErrorMessage) ??
+        (isClaudeBadRequest(message)
+          ? (apiErrorMessage ??
+            "Claude rejected the request (HTTP 400). If your Claude login has expired, run `claude auth login` on this environment's machine, then start a new thread.")
+          : undefined));
   if (message.subtype !== "success") {
     return makeProviderFailure({
       message: listedError ?? structuredError ?? message.errors.join("\n"),
@@ -13304,6 +13337,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // The CLI also labels 403 authentication_failed; show its text because login cannot grant access.
             const permissionDenied =
               message.subtype === "success" && message.api_error_status === 403;
+            const badRequestAuthMessage = isClaudeAuthBadRequest(
+              message,
+              context.authenticationFailureMessage,
+            )
+              ? (context.authenticationFailureMessage ??
+                claudeSignedOutMessage({
+                  configDir: adapterOptions.environment.CLAUDE_CONFIG_DIR,
+                  cwd: path.resolve(context.input.runtimePolicy.cwd ?? "."),
+                }))
+              : undefined;
             const rewrittenVersion = claudeRewrittenVersion(message, liveQuery.claudeCodeVersion);
             const endpointHost =
               rewrittenVersion === undefined
@@ -13346,6 +13389,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     bufferedResultArrivals.get(message) ?? completedAt,
                     failureHint,
                     usageLimited,
+                    badRequestAuthMessage,
                   );
             const resultResetAt =
               resultFailure?.class === "usage_limit" ? resultFailure.resetAt : null;

@@ -68,6 +68,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
+import { httpFailureOf } from "../serverReachability.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
@@ -781,7 +782,7 @@ const isPermanentRecoveryError = (error: unknown) => {
   ) {
     return true;
   }
-  const http = OpenCode2Server.httpFailureOf(error);
+  const http = httpFailureOf(error);
   if (http !== undefined) {
     const status = http.response?.status;
     return (

@@ -12,6 +12,7 @@ import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { describe } from "vite-plus/test";
 
@@ -49,7 +50,7 @@ const verify = (httpClient: Layer.Layer<HttpClient.HttpClient>, url = "http://12
   Effect.gen(function* () {
     const opencode = yield* OpenCode2Client.OpenCode2Client;
     const { client } = yield* opencode.connect({ baseUrl: url, password: "secret" });
-    return yield* OpenCode2Server.verifyServer(client);
+    return yield* OpenCode2Server.verifyServer(client, url);
   }).pipe(Effect.provide(OpenCode2Client.layer.pipe(Layer.provide(httpClient))));
 
 describe("OpenCode2Server.verifyServer", () => {
@@ -96,7 +97,7 @@ describe("OpenCode2Server.verifyServer", () => {
 });
 
 describe("OpenCode2Server error details", () => {
-  const serverUrl = "http://user:url-secret@127.0.0.1:1/?token=query-secret";
+  const serverUrl = "http://user:url-secret@127.0.0.1:1/private/path?token=query-secret#private";
   const detailFor = (httpClient: Layer.Layer<HttpClient.HttpClient>) =>
     Effect.gen(function* () {
       const server = yield* OpenCode2Server.make({
@@ -117,40 +118,61 @@ describe("OpenCode2Server error details", () => {
       ),
     );
 
-  it.effect("never include the server URL", () =>
-    Effect.gen(function* () {
-      const dialing = yield* Deferred.make<void>();
-      const layerHanging = Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make(() =>
-          Deferred.succeed(dialing, undefined).pipe(Effect.andThen(Effect.never)),
-        ),
-      );
-      const timedOut = yield* detailFor(layerHanging).pipe(Effect.forkChild);
-      yield* Deferred.await(dialing);
-      yield* TestClock.adjust("10 seconds");
-      const details = [
-        yield* detailFor(FetchHttpClient.layer),
-        yield* detailFor(layerServerReplying({ status: 401, body: "" })),
-        yield* detailFor(layerServerReplying({ status: 502, contentType: "text/plain", body: "" })),
-        yield* detailFor(
-          layerServerReplying({ status: 200, contentType: "text/html", body: SPA_BODY }),
-        ),
-        yield* Fiber.join(timedOut),
-      ];
-      assert.deepStrictEqual(details, [
-        "Could not reach the OpenCode server.",
-        "The OpenCode server rejected the server password.",
-        "The OpenCode server returned HTTP 502.",
-        "The server is not an OpenCode 2 server.",
-        "Timed out waiting for the OpenCode server.",
-      ]);
-      for (const detail of details) {
-        assert.notInclude(detail, "url-secret");
-        assert.notInclude(detail, "query-secret");
-        assert.notInclude(detail, "127.0.0.1");
-      }
-    }).pipe(Effect.provide(TestClock.layer())),
+  it.effect(
+    "reports only the origin and transport code, never credentials or request details",
+    () =>
+      Effect.gen(function* () {
+        const dialing = yield* Deferred.make<void>();
+        const layerHanging = Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make(() =>
+            Deferred.succeed(dialing, undefined).pipe(Effect.andThen(Effect.never)),
+          ),
+        );
+        const refused = Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.fail(
+              new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({
+                  request,
+                  cause: new TypeError("fetch failed", {
+                    cause: Object.assign(new Error("Authorization: Basic hidden-header"), {
+                      code: "ECONNREFUSED",
+                    }),
+                  }),
+                }),
+              }),
+            ),
+          ),
+        );
+        const timedOut = yield* detailFor(layerHanging).pipe(Effect.forkChild);
+        yield* Deferred.await(dialing);
+        yield* TestClock.adjust("10 seconds");
+        const details = [
+          yield* detailFor(refused),
+          yield* detailFor(layerServerReplying({ status: 401, body: "" })),
+          yield* detailFor(
+            layerServerReplying({ status: 502, contentType: "text/plain", body: "" }),
+          ),
+          yield* detailFor(
+            layerServerReplying({ status: 200, contentType: "text/html", body: SPA_BODY }),
+          ),
+          yield* Fiber.join(timedOut),
+        ];
+        assert.deepStrictEqual(details, [
+          "Could not reach the OpenCode server at http://127.0.0.1:1 (ECONNREFUSED). Check that the server is running and reachable.",
+          "The OpenCode server rejected the server password.",
+          "The OpenCode server returned HTTP 502.",
+          "The server is not an OpenCode 2 server.",
+          "Could not reach the OpenCode server at http://127.0.0.1:1 (ETIMEDOUT). Check that the server is running and reachable.",
+        ]);
+        for (const detail of details) {
+          assert.notInclude(detail, "url-secret");
+          assert.notInclude(detail, "query-secret");
+          assert.notInclude(detail, "hidden-header");
+        }
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 });
 

@@ -132,36 +132,51 @@ export class CursorSdk extends Context.Service<
 >()("@t3tools/provider-cursor/server/CursorSdk") {}
 
 /** Provide once per process: a second guard would defer to the first and swallow real rejections. */
-export const layer = Layer.effect(
-  CursorSdk,
-  Effect.gen(function* () {
-    yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        process.on("unhandledRejection", onUnhandledRejection);
-      }),
-      () =>
+const makeLayer = (diagnosticLogs: boolean) =>
+  Layer.effect(
+    CursorSdk,
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(
         Effect.sync(() => {
-          process.off("unhandledRejection", onUnhandledRejection);
+          process.on("unhandledRejection", onUnhandledRejection);
         }),
-    );
-    // The SDK picks the agent transport per process, so no provider instance can own this.
-    const useHttp1ForAgent = yield* readCursorCliUseHttp1ForAgent;
-    let configured = false;
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        if (configured) loadCursorSdk().Cursor.configure({ local: { useHttp1ForAgent: null } });
-      }),
-    );
-    return CursorSdk.of({
-      load: () => {
-        const sdk = loadCursorSdk();
-        if (useHttp1ForAgent && !configured) {
-          sdk.Cursor.configure({ local: { useHttp1ForAgent: true } });
-          configured = true;
-        }
-        return sdk;
-      },
-      loadSqlite: loadCursorSqlite,
-    });
-  }),
-);
+        () =>
+          Effect.sync(() => {
+            process.off("unhandledRejection", onUnhandledRejection);
+          }),
+      );
+      // The SDK picks the agent transport per process, so no provider instance can own this.
+      const useHttp1ForAgent = yield* readCursorCliUseHttp1ForAgent;
+      let configured = false;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (configured)
+            loadCursorSdk().Cursor.configure({
+              local: {
+                ...(useHttp1ForAgent ? { useHttp1ForAgent: null } : {}),
+                ...(diagnosticLogs ? { diagnosticLogs: null } : {}),
+              },
+            });
+        }),
+      );
+      return CursorSdk.of({
+        load: () => {
+          const sdk = loadCursorSdk();
+          if ((useHttp1ForAgent || diagnosticLogs) && !configured) {
+            sdk.Cursor.configure({
+              local: {
+                ...(useHttp1ForAgent ? { useHttp1ForAgent: true } : {}),
+                ...(diagnosticLogs ? { diagnosticLogs: true } : {}),
+              },
+            });
+            configured = true;
+          }
+          return sdk;
+        },
+        loadSqlite: loadCursorSqlite,
+      });
+    }),
+  );
+
+export const layer = makeLayer(false);
+export const layerWithDiagnosticLogs = makeLayer(true);

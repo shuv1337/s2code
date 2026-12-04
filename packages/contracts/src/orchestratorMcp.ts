@@ -43,12 +43,14 @@ import {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
+  OrchestrationV2ProviderRetry,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
 } from "./orchestrationV2.ts";
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerProviderUsageWindow } from "./providerUsageLimits.ts";
+import { ServerProviderAuthStatus, ServerProviderState } from "./server.ts";
 
 import { ModelSelection } from "./modelSelection.ts";
 
@@ -235,6 +237,12 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
+const OrchestratorMcpRetryState = Schema.Struct({
+  ...OrchestrationV2ProviderRetry.fields,
+  resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  message: TrimmedNonEmptyString,
+});
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
@@ -250,6 +258,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
     description:
       "starting means the child's provider has not started its turn yet, so no work has begun.",
   }),
+  retryState: Schema.optional(OrchestratorMcpRetryState),
   workState: Schema.Literals(["working", "waiting_for_children", "result_available"]),
   hasPendingChildRuns: Schema.Boolean,
   latestTerminalRunId: Schema.NullOr(RunId),
@@ -615,6 +624,7 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
   runId: RunId,
   ordinal: PositiveInt,
   status: OrchestrationV2RunStatus,
+  retryState: Schema.optional(OrchestratorMcpRetryState),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
@@ -772,6 +782,13 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
   displayName: Schema.NullOr(Schema.String),
+  health: Schema.optional(
+    Schema.Struct({
+      status: ServerProviderState,
+      authStatus: ServerProviderAuthStatus,
+      message: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
   models: Schema.Array(
     Schema.Struct({
       id: Schema.String,

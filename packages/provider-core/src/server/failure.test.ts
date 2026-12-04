@@ -45,6 +45,27 @@ it("redacts credentials and URL secrets from provider failures", () => {
   assert.notInclude(failure.message, "sk-abcdefghijklmnop");
 });
 
+it("finds the curated OpenCode reachability diagnostic inside runtime and session wrappers", () => {
+  const message =
+    "Could not reach the OpenCode server at http://localhost:4096 (ECONNREFUSED). Check that the server is running and reachable.";
+  const runtime = {
+    _tag: "OpenCodeRuntimeError",
+    detail: "raw diagnostic with credentials",
+  };
+  const cause = new Error("Failed to open opencode provider session abc.", {
+    cause: {
+      ...runtime,
+      cause: {
+        _tag: "OpenCodeServerUnreachableError",
+        message,
+        cause: new Error("Authorization: Basic hidden-header"),
+      },
+    },
+  });
+  assert.equal(knownProviderFailureMessage(Cause.fail(cause)), message);
+  assert.isUndefined(knownProviderFailureMessage(runtime));
+});
+
 it("redacts credentials whose key names end in a credential word", () => {
   const failure = makeProviderFailure({
     code: '{"refresh_token":"code value"}',

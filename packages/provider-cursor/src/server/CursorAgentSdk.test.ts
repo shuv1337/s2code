@@ -1,6 +1,6 @@
 import type { ListRunsOptions } from "@cursor/sdk";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -8,12 +8,25 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
+import * as Sink from "effect/Sink";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
 
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
+import { runCursorSdkWorkerWithStdio } from "./CursorAgentSdkWorker.ts";
+import {
+  type CursorWorkerRequest,
+  encodeWorkerFrame,
+  decodeWorkerFrame,
+  type CursorWorkerMessage,
+} from "./CursorAgentSdkWorkerProtocol.ts";
 import * as CursorSdk from "./CursorSdk.ts";
+import { forwardCursorSdkDiagnosticLine } from "./cursorRetry.ts";
 
 const cursorSdkMock = vi.hoisted(() => {
   const closeExecutionOrder: Array<string> = [];
@@ -153,6 +166,89 @@ const layerTest = CursorAgentSdk.layer.pipe(
 );
 
 describe("CursorAgentSdkRunner", () => {
+  it.effect("forwards startup retries and in-flight SDK diagnostics on the worker protocol", () =>
+    Effect.gen(function* () {
+      const input = yield* Queue.unbounded<Uint8Array>();
+      const output = yield* Queue.unbounded<CursorWorkerMessage>();
+      const releaseRun = Promise.withResolvers<void>();
+      cursorSdkMock.send.mockImplementationOnce(async () => {
+        NodeDiagnosticsChannel.channel("s2code.cursor.retry").publish({
+          requestId: "request-worker",
+          originalRequestId: "request-worker",
+          attempt: 1,
+          decision: "retry",
+          turnEnded: false,
+          checkpoint: "none",
+          cause: new Error("Transport closed"),
+        });
+        const completion = releaseRun.promise.then(() => {
+          forwardCursorSdkDiagnosticLine(
+            "cursor-sdk WARN [AGENT_ERROR_DIAGNOSTICS] requestId=request-worker decision=THROW authorization=hidden-secret",
+          );
+          return cursorSdkMock.runWait();
+        });
+        return {
+          id: "run-worker",
+          agentId: "agent-cursor-agent-sdk-test",
+          wait: vi.fn(() => completion),
+          cancel: cursorSdkMock.runCancel,
+          steer: undefined,
+        };
+      });
+      const send = (frame: CursorWorkerRequest) =>
+        Queue.offer(input, new TextEncoder().encode(encodeWorkerFrame(frame)));
+      const worker = yield* runCursorSdkWorkerWithStdio().pipe(
+        Effect.provideService(
+          Stdio.Stdio,
+          Stdio.make({
+            args: Effect.succeed([]),
+            stdin: Stream.fromQueue(input),
+            stdout: () =>
+              Sink.forEach((line: string | Uint8Array) =>
+                Queue.offer(output, decodeWorkerFrame(String(line)) as CursorWorkerMessage),
+              ),
+            stderr: () => Sink.drain,
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      const providerSessionId = ProviderSessionId.make("cursor-worker-diagnostics");
+      yield* send({
+        id: 1,
+        type: "open",
+        operation: "create",
+        options: {},
+        threadId: ThreadId.make("cursor-worker-diagnostics"),
+        providerSessionId,
+      });
+      expect(yield* Queue.take(output)).toMatchObject({ type: "response", id: 1, ok: true });
+      yield* send({ id: 2, type: "send", sessionId: 1, message: "continue" });
+      expect(yield* Queue.take(output)).toMatchObject({
+        type: "protocolLog",
+        sessionId: 1,
+        providerSessionId,
+        event: { payload: { type: "run.retry", runId: "run-worker", diagnostic: { attempt: 1 } } },
+      });
+      expect(yield* Queue.take(output)).toMatchObject({ type: "response", id: 2, ok: true });
+      releaseRun.resolve();
+      expect(yield* Queue.take(output)).toMatchObject({
+        type: "protocolLog",
+        sessionId: 1,
+        event: {
+          payload: {
+            type: "run.diagnostic",
+            runId: "run-worker",
+            message:
+              "[AGENT_ERROR_DIAGNOSTICS] requestId=request-worker decision=THROW authorization=[REDACTED]",
+          },
+        },
+      });
+      expect(yield* Queue.take(output)).toMatchObject({ type: "runDone", sendId: 2, ok: true });
+      yield* send({ id: 3, type: "close" });
+      yield* Fiber.join(worker);
+    }).pipe(Effect.provide(CursorSdk.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
+  );
+
   it.effect("logs an early retry failure under its run without recording request state", () =>
     Effect.gen(function* () {
       const events: CursorAgentSdk.CursorAgentSdkProtocolLogEvent[] = [];

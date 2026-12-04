@@ -10248,6 +10248,22 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       expected: "Tool execution failed: EACCES",
     },
     {
+      name: "an OAuth rejection in a success envelope without an error flag",
+      isError: false,
+      result:
+        'API Error: 400 {"type":"authentication_error","message":"OAuth token expired","token":"hidden-token"}',
+      terminalReason: "completed" as const,
+      expectedAuth: true,
+    },
+    {
+      name: "a truncated success envelope carrying an unexplained HTTP 400",
+      isError: false,
+      result: "Partial output.",
+      terminalReason: "completed" as const,
+      expected:
+        "Claude rejected the request (HTTP 400). If your Claude login has expired, run `claude auth login` on this environment's machine, then start a new thread.",
+    },
+    {
       name: "an HTTP 529 overload",
       isError: true,
       result: "API Error: 529 Specific overload detail.",
@@ -10343,7 +10359,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const terminal = yield* Queue.take(harness.terminalReceipts);
       assert.equal(terminal.status, "failed");
       if (terminal.status !== "failed") return;
-      assert.equal(terminal.failure.message, input.expected);
+      if ("expectedAuth" in input) {
+        assert.include(terminal.failure.message, "run `claude auth login`");
+        assert.notInclude(terminal.failure.message, "hidden-token");
+        assert.isFalse(terminal.failure.retryable);
+      } else {
+        assert.equal(terminal.failure.message, input.expected);
+      }
       assert.equal(terminal.failure.code, `api_error_${apiErrorStatus}`);
       assert.equal(
         terminal.failure.class,

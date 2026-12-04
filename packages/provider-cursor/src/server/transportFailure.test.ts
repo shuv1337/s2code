@@ -14,6 +14,7 @@ describe("CursorTransportFailure", () => {
   it.each([
     diagnostic,
     "Error: ConnectError: [unavailable] transport closed",
+    "Error: RetriableError: [internal] Failed to run step, exceeded max retries",
     "Something went wrong communicating with the server. Please try again.",
   ])("recognizes a terminal diagnostic: %s", (message) => {
     expect(failureFor([message])).toBe(message);
@@ -28,7 +29,7 @@ describe("CursorTransportFailure", () => {
     "The error was " + diagnostic,
     "```text\n" + diagnostic + "\n```",
     "Error: ConnectError: [unauthenticated] sign in",
-    "Error: RetriableError: [internal] Failed to run step, exceeded max retries",
+    "The tool reported: Error: RetriableError: [internal] Failed to run step",
   ])("preserves prose, code and non-transport errors: %s", (message) => {
     expect(failureFor([...message])).toBeUndefined();
   });
