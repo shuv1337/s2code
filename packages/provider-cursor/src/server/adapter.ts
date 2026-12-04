@@ -3397,6 +3397,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                       kind: "assistant",
                       text: result.result,
                     });
+                    yield* completeAssistant(context);
                   }
                   if (recovered) {
                     yield* Effect.logWarning(

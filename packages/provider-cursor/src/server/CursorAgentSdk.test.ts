@@ -184,9 +184,9 @@ const layerTest = CursorAgentSdk.layer.pipe(
 describe("CursorAgentSdkRunner", () => {
   it.effect.each([
     { message: "", fallback: true },
-    { message: "Unknown error", fallback: true },
+    { message: "Unknown error", fallback: true, status: 503 },
     { message: "Explicit SDK failure", fallback: false },
-  ])("reports worker errors ($message)", ({ message, fallback }) =>
+  ])("reports worker errors ($message)", ({ message, fallback, status }) =>
     Effect.gen(function* () {
       const input = yield* Queue.unbounded<Uint8Array>();
       const output = yield* Queue.unbounded<CursorWorkerMessage>();
@@ -212,9 +212,12 @@ describe("CursorAgentSdkRunner", () => {
             decision: "throw",
             turnEnded: false,
             checkpoint: "none",
-            cause: new Error(
-              "RetriableError: [internal] Tool service unavailable. Authorization: Token hidden-credential",
-            ),
+            cause:
+              status === undefined
+                ? new Error(
+                    "RetriableError: [internal] Tool service unavailable. Authorization: Token hidden-credential",
+                  )
+                : { status },
           });
           return { ...(await cursorSdkMock.runWait()), status: "error", error: { message } };
         });
@@ -282,6 +285,7 @@ describe("CursorAgentSdkRunner", () => {
       });
       const done = yield* Queue.take(output);
       assert(done.type === "runDone" && done.ok);
+      if (status !== undefined) assert.equal(done.result.error?.status, status);
       const result = deserializeRunResult(done.result);
       yield* send({ id: 3, type: "close" });
       yield* Fiber.join(worker);
@@ -379,7 +383,9 @@ describe("CursorAgentSdkRunner", () => {
           failure: {
             class: fallback ? "transport_error" : "provider_error",
             message: fallback
-              ? "RetriableError: [internal] Tool service unavailable. Authorization: [REDACTED]"
+              ? status === undefined
+                ? "RetriableError: [internal] Tool service unavailable. Authorization: [REDACTED]"
+                : `HTTP ${status}`
               : message,
           },
         },

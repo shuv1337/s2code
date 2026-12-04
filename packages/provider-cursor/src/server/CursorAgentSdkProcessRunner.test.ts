@@ -268,6 +268,7 @@ describe("CursorAgentSdkWorkerProtocol", () => {
     };
     const restored = deserializeWorkerError(serializeWorkerError(error));
     assert.deepEqual(CursorAgentSdk.cursorSdkErrorDetails(restored), {
+      status: 503,
       code: "SERVICE_UNAVAILABLE",
       message: "SERVICE_UNAVAILABLE, HTTP 503: tool service unavailable: socket closed",
       serviceUnavailable: true,

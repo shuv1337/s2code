@@ -2563,7 +2563,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             status: "error",
             auth: { status: "unknown" },
             message:
-              "Authorization: Token hidden-credential\nCannot reach http:/user:password@example.test:4096/path?token=query-secret#fragment",
+              'Authorization: Token hidden-credential\nCannot reach http:/user:password@example.test:4096/path?token=query-secret#fragment\n{"Authorization":"Digest uri=\\"http://host/\\", response=\\"hidden-digest\\""}',
           },
         ];
         const result = yield* capabilitiesWith(undefined, providers);
@@ -2574,7 +2574,8 @@ describe("OrchestratorMcpService provider resolution", () => {
             {
               status: "error",
               authStatus: "unknown",
-              message: "Authorization: [REDACTED]\nCannot reach [REDACTED_URL]",
+              message:
+                'Authorization: [REDACTED]\nCannot reach [REDACTED_URL]\n{"Authorization":"[REDACTED]"}',
             },
           ],
         );

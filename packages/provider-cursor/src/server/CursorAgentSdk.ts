@@ -112,6 +112,7 @@ const GENERIC_RUN_ERROR = /^(?:error|unknown(?: error)?|run failed|provider turn
 export function cursorSdkErrorDetails(cause: unknown, maxDepth = 8) {
   const parts = new Set<string>();
   let code: string | undefined;
+  let httpStatus: number | undefined;
   let serviceUnavailable = false;
   for (let depth = 0; depth < maxDepth && cause != null; depth++) {
     if (typeof cause === "string") {
@@ -130,11 +131,12 @@ export function cursorSdkErrorDetails(cause: unknown, maxDepth = 8) {
     serviceUnavailable ||=
       status === 503 || errorCode?.toUpperCase() === "TOOL_SERVICE_UNAVAILABLE";
     const text = typeof message === "string" ? message.trim() : "";
+    const http =
+      typeof status === "number" && status >= 100 && status <= 599 && Number.isInteger(status);
+    if (http) httpStatus ??= status;
     const details = [
       ...(errorCode !== undefined && !text.includes(errorCode) ? [errorCode] : []),
-      ...(typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599
-        ? [`HTTP ${status}`]
-        : []),
+      ...(http && text !== `HTTP ${status}` ? [`HTTP ${status}`] : []),
     ];
     if (text) parts.add(details.length === 0 ? text : `${text} (${details.join(", ")})`);
     else if (details.length > 0) parts.add(details.join(", "));
@@ -143,6 +145,7 @@ export function cursorSdkErrorDetails(cause: unknown, maxDepth = 8) {
   }
   return {
     code,
+    status: httpStatus,
     message: parts.size === 0 ? undefined : [...parts].join(": "),
     serviceUnavailable,
   };
@@ -898,7 +901,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           };
           const onStartupPhase = sendInput.onStartupPhase;
           const pendingDiagnostics: Array<() => Promise<void>> = [];
-          let terminalRetryError: RunResult["error"];
+          let terminalRetryError: { message: string; code?: string; status?: number } | undefined;
           const dispatchDiagnostic = (
             payload: (
               runId: string,
@@ -931,11 +934,12 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
                   (diagnostic) => {
                     terminalRetryError = undefined;
                     if (diagnostic.decision === "throw") {
-                      const { message, code } = cursorSdkErrorDetails(diagnostic.cause);
+                      const { message, code, status } = cursorSdkErrorDetails(diagnostic.cause);
                       if (message !== undefined) {
                         terminalRetryError = {
                           message: sanitizeProviderDiagnostic(message),
                           ...(code === undefined ? {} : { code: sanitizeProviderDiagnostic(code) }),
+                          ...(status === undefined ? {} : { status }),
                         };
                       }
                     }

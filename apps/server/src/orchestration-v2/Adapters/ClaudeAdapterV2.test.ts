@@ -10267,9 +10267,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       name: "a validation error that mentions OAuth",
       isError: true,
       result:
-        'API Error: 400 {"type":"invalid_request_error","message":"OAuth settings are not valid input here."}',
+        'API Error: 400 {"type":"invalid_request_error","message":"Invalid token count for this OAuth request."}',
       expected:
-        'API Error: 400 {"type":"invalid_request_error","message":"OAuth settings are not valid input here."}',
+        'API Error: 400 {"type":"invalid_request_error","message":"Invalid token count for this OAuth request."}',
     },
     {
       name: "a truncated success envelope carrying an unexplained HTTP 400",

@@ -68,7 +68,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
-import { httpFailureOf, openCodeTransportFailure } from "../serverReachability.ts";
+import * as ServerReachability from "../serverReachability.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
@@ -782,7 +782,7 @@ const isPermanentRecoveryError = (error: unknown) => {
   ) {
     return true;
   }
-  const http = httpFailureOf(error);
+  const http = ServerReachability.httpFailureOf(error);
   if (http !== undefined) {
     const status = http.response?.status;
     return (
@@ -4188,13 +4188,30 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     });
 
+    const subscribe = Effect.fn("OpenCode2Adapter.subscribe")(function* (
+      target: OpenCode2Server.OpenCode2Connection,
+      scope: Scope.Scope,
+    ) {
+      const events = target.events.pipe(Effect.provideService(Scope.Scope, scope));
+      if (!target.external) return yield* events;
+      return yield* events.pipe(
+        Effect.withTracerEnabled(false),
+        Effect.mapError(
+          (cause) =>
+            ServerReachability.openCodeTransportFailure(target.url, cause) ??
+            new OpenCodeRuntime.OpenCodeRuntimeError({
+              operation: "event.subscribe",
+              detail: `OpenCode event subscription at ${ServerReachability.openCodeServerOrigin(target.url) ?? "the configured endpoint"} failed (HTTP ${cause.response?.status ?? "unknown"}).`,
+            }),
+        ),
+      );
+    });
     const reconnect = Effect.gen(function* () {
       // Release the borrow on every failure, including reconnect interruption, so spawned servers can idle-stop.
       const scope = yield* Scope.make();
       const { next, stream } = yield* Effect.gen(function* () {
         const next = yield* borrow.pipe(Effect.provideService(Scope.Scope, scope));
-        const events = next.events.pipe(Effect.provideService(Scope.Scope, scope));
-        return { next, stream: yield* whileAlive(next.processExit, events) };
+        return { next, stream: yield* whileAlive(next.processExit, subscribe(next, scope)) };
       }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
       const previous = currentScope;
       connection = next;
@@ -4303,13 +4320,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         ),
       );
     // Subscribed before any session or prompt call, so no event of theirs is missed.
-    const subscribe = connection.events.pipe(Effect.provideService(Scope.Scope, currentScope));
-    const initialStream = yield* connection.external
-      ? subscribe.pipe(
-          Effect.withTracerEnabled(false),
-          Effect.mapError((cause) => openCodeTransportFailure(connection.url, cause) ?? cause),
-        )
-      : subscribe;
+    const initialStream = yield* subscribe(connection, currentScope);
     yield* follow(initialStream).pipe(Effect.forkScoped);
 
     yield* Effect.gen(function* () {

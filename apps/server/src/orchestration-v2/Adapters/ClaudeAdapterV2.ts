@@ -5321,7 +5321,7 @@ function isOverloadedResult(result: SDKResultMessage): boolean {
 
 const CLAUDE_BAD_REQUEST_ENVELOPE = /^API Error:\s*400\b/i;
 const CLAUDE_AUTH_REJECTION =
-  /"type"\s*:\s*"authentication_(?:error|failed)"|\b(?:invalid_grant|invalid_token)\b|\b(?:authentication failed|failed to authenticate)\b|\b(?:expired|invalid|revoked) (?:(?:oauth|access|refresh|session) )*token\b|\btoken (?:has expired|expired|is invalid|was revoked)\b/i;
+  /"type"\s*:\s*"authentication_(?:error|failed)"|\b(?:invalid_grant|invalid_token)\b|\b(?:authentication failed|failed to authenticate)\b|\b(?:expired|invalid|revoked) (?:(?:oauth|access|refresh|session) )+token\b|\b(?:expired|invalid|revoked) token(?=[.!?",}]|$)|\btoken (?:has expired|expired|is invalid|was revoked)\b/i;
 
 function isClaudeAuthApiError(text: string): boolean {
   return text.trimStart().startsWith("API Error:") && CLAUDE_AUTH_REJECTION.test(text);

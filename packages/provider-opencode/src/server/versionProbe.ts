@@ -131,7 +131,6 @@ const probeOpenCodeServer = Effect.fn("probeOpenCodeServer")(function* (
             }),
           ),
         ),
-        // The request still needs its configured query, which must stay out of spans.
         Effect.withTracerEnabled(false),
         Effect.mapError((cause) => {
           const unreachable = openCodeTransportFailure(baseUrl.origin, cause);

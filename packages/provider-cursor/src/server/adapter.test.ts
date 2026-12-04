@@ -502,7 +502,7 @@ describe("CursorAdapterV2", () => {
         code: "TOOL_SERVICE_UNAVAILABLE",
       },
     },
-    ...(["tool", "assistant"] as const).map((recovery) => ({
+    ...(["tool", "assistant", "final-only"] as const).map((recovery) => ({
       reason: `a transient MCP outage recovered by ${recovery} progress`,
       updates: [
         {
@@ -531,12 +531,16 @@ describe("CursorAdapterV2", () => {
                 },
               },
             ] satisfies ReadonlyArray<InteractionUpdate>)
-          : ([
-              { type: "text-delta", text: "Recovered using a different source." },
-            ] satisfies ReadonlyArray<InteractionUpdate>)),
+          : recovery === "assistant"
+            ? [{ type: "text-delta" as const, text: "Recovered using a different source." }]
+            : []),
         { type: "turn-ended" },
       ] satisfies ReadonlyArray<InteractionUpdate>,
-      wait: Effect.succeed({ id: "native-cursor-run", status: "finished" as const }),
+      wait: Effect.succeed({
+        id: "native-cursor-run",
+        status: "finished" as const,
+        ...(recovery === "final-only" ? { result: "Recovered using a different source." } : {}),
+      }),
       failure: null,
       answers: undefined,
       threadDisposition: "reusable" as const,
