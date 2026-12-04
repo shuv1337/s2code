@@ -648,6 +648,7 @@ export interface ProviderAdapterV2InterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart?: boolean;
+  readonly preserveBackgroundWork?: boolean;
 }
 
 export interface ProviderAdapterV2RuntimeRequestResponseInput {

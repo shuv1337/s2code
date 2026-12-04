@@ -339,6 +339,7 @@ const CodexBackgroundTerminalsListResponse = Schema.Struct({
   data: Schema.Array(
     Schema.Struct({
       processId: Schema.String,
+      itemId: Schema.optional(Schema.String),
     }),
   ),
   nextCursor: Schema.NullOr(Schema.String),
@@ -3360,14 +3361,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.timeout("10 seconds"),
         );
 
-        /**
-         * Codex can end a turn without item/completed for a command whose shell already
-         * exited (openai/codex#53488). Only a live background terminal keeps a command
-         * running past its turn; the rest settle as cancelled since their result is unknown.
-         */
-        const settleExitedCommandItems = Effect.fn("CodexAdapterV2.settleExitedCommandItems")(
-          function* (nativeThreadId: string, nativeTurnId: string) {
-            const liveProcessIds = new Set<string>();
+        const listBackgroundTerminals = Effect.fn("CodexAdapterV2.listBackgroundTerminals")(
+          function* (nativeThreadId: string) {
+            const terminals: Array<CodexBackgroundTerminalsListPage["data"][number]> = [];
             let cursor: string | null = null;
             while (true) {
               const response: unknown = yield* client.raw.request(
@@ -3379,10 +3375,47 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
               const page: CodexBackgroundTerminalsListPage =
                 yield* decodeCodexBackgroundTerminalsListResponse(response);
-              for (const terminal of page.data) liveProcessIds.add(terminal.processId);
+              terminals.push(...page.data);
               if (page.nextCursor === null) break;
               cursor = page.nextCursor;
             }
+            return terminals;
+          },
+          Effect.timeout("10 seconds"),
+        );
+
+        const trackedTerminalIds = Effect.fn("CodexAdapterV2.trackedTerminalIds")(function* (
+          nativeThreadId: string,
+          nativeTurnId: string,
+        ) {
+          const items = (yield* Ref.get(runningCommandItemsByTurn)).get(nativeTurnId);
+          const ids = new Set<string>();
+          const missing = new Set<string>();
+          for (const item of items?.values() ?? []) {
+            if (item.processId === undefined) missing.add(item.id);
+            else ids.add(item.processId);
+          }
+          if (missing.size > 0) {
+            for (const terminal of yield* listBackgroundTerminals(nativeThreadId)) {
+              if (terminal.itemId !== undefined && missing.has(terminal.itemId))
+                ids.add(terminal.processId);
+            }
+          }
+          return ids;
+        });
+
+        /**
+         * Codex can end a turn without item/completed for a command whose shell already
+         * exited (openai/codex#53488). Only a live background terminal keeps a command
+         * running past its turn; the rest settle as cancelled since their result is unknown.
+         */
+        const settleExitedCommandItems = Effect.fn("CodexAdapterV2.settleExitedCommandItems")(
+          function* (nativeThreadId: string, nativeTurnId: string) {
+            const liveProcessIds = new Set(
+              (yield* listBackgroundTerminals(nativeThreadId)).map(
+                (terminal) => terminal.processId,
+              ),
+            );
             yield* turnTerminalizationPermit.withPermits(1)(
               Effect.gen(function* () {
                 const context = (yield* Ref.get(settledTurns)).get(nativeTurnId);
@@ -9463,17 +9496,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     string,
                     { readonly nativeThreadId: string; readonly processId: string }
                   >();
-                  const runningItems = yield* Ref.get(runningCommandItemsByTurn);
                   for (const target of targets) {
                     const nativeThreadId = yield* getNativeThreadId(target.context.providerThread);
-                    const items = runningItems.get(target.context.nativeTurnId);
-                    for (const item of items?.values() ?? []) {
-                      if (item.processId !== undefined) {
-                        trackedTerminals.set(`${nativeThreadId}:${item.processId}`, {
-                          nativeThreadId,
-                          processId: item.processId,
-                        });
-                      }
+                    for (const processId of yield* trackedTerminalIds(
+                      nativeThreadId,
+                      target.context.nativeTurnId,
+                    )) {
+                      trackedTerminals.set(`${nativeThreadId}:${processId}`, {
+                        nativeThreadId,
+                        processId,
+                      });
                     }
                   }
                   return trackedTerminals;
@@ -9991,12 +10023,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     );
                   }
                   // Codex leaves a turn's unified exec commands running after turn/interrupt.
-                  const runningItems = yield* Ref.get(runningCommandItemsByTurn);
                   for (const context of runningSubagentTurns) {
                     const subagentThreadId = yield* getNativeThreadId(context.providerThread);
-                    for (const item of runningItems.get(context.nativeTurnId)?.values() ?? []) {
-                      if (item.processId === undefined) continue;
-                      yield* terminateBackgroundTerminal(subagentThreadId, item.processId);
+                    for (const processId of yield* trackedTerminalIds(
+                      subagentThreadId,
+                      context.nativeTurnId,
+                    )) {
+                      yield* terminateBackgroundTerminal(subagentThreadId, processId);
                     }
                   }
                   const completedAt = yield* DateTime.now;

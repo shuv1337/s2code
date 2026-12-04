@@ -14229,7 +14229,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .filter((subagent) => subagent.origin === "app_owned")
         .map((subagent) => subagent.id),
     );
-    // Callers load only tool and message items; the request cards close with the requests below.
+    // Callers load only tool and message items; request cards must close with their requests.
     const requestCards = yield* projectionStore
       .getThreadRecords(run.threadId, ["turnItems"], {
         turnItemTypes: ["approval_request", "user_input_request"],
@@ -14272,24 +14272,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     }).pipe(mapDispatchError(input.command));
     yield* Ref.update(input.events, (events) => [...events, ...cascaded]);
-    for (const request of input.projection.runtimeRequests) {
-      if (
-        request.status !== "pending" ||
-        !input.projection.nodes.some((node) => node.id === request.nodeId && node.runId === run.id)
-      )
-        continue;
-      yield* emitEvent({
-        ...base,
-        nodeId: request.nodeId,
-        type: "runtime-request.updated",
-        payload: {
-          ...request,
-          status: "cancelled",
-          resolvedAt: input.now,
-          responseCapability: { type: "not_resumable", reason: "The run was interrupted." },
-        },
-      });
-    }
     if (providerThread !== undefined) {
       yield* emitEvent({
         ...base,

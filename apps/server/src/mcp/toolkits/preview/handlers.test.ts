@@ -81,7 +81,10 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
         connectionId: event.connectionId,
         requestId: event.request.requestId,
         ok: true,
-        result: event.request.operation === "open" ? { ...status, url: "about:blank" } : status,
+        result:
+          event.request.operation === "open"
+            ? { ...status, url: "about:blank", visibilityReason: "Opened in the background." }
+            : status,
       });
     }).pipe(Effect.forkScoped);
     yield* Deferred.await(connected);
@@ -96,7 +99,10 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
         reuseExistingTab: false,
       })
       .pipe(Stream.unwrap, Stream.runCollect);
-    expect(results.at(-1)?.result).toEqual(status);
+    expect(results.at(-1)?.result).toEqual({
+      ...status,
+      visibilityReason: "Opened in the background.",
+    });
     expect(requests.map(({ operation, input }) => ({ operation, input }))).toEqual([
       { operation: "open", input: { open: false, show: false, reuseExistingTab: false } },
       { operation: "navigate", input: { target } },

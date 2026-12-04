@@ -488,9 +488,10 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       }).pipe(Effect.provideService(HttpClient.HttpClient, http));
     }
     if (next.agentDevice) yield* onReady({ ...next, agentDevice: next.agentDevice });
-    ready = next.agentDevice
+    const connected = next.agentDevice
       ? { ...next, releaseAgentSession: releaseAgentDeviceSession(http, next.agentDevice) }
       : next;
+    ready = connected;
     yield* onStatus("ready");
     // Reconnect also repairs helpers that died while SSH itself stayed connected.
     // A loaded host can miss a probe or two while still working, and reconnecting
@@ -538,7 +539,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         delay = Math.min(delay * 2, 30000);
       }
     }).pipe(Effect.forkIn(parentScope));
-    return next;
+    return connected;
   });
 
   const closeConnection = Effect.suspend(() => {

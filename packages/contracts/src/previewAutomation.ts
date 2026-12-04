@@ -85,6 +85,7 @@ export type PreviewAutomationLoadError = typeof PreviewAutomationLoadError.Type;
 export const PreviewAutomationStatus = Schema.Struct({
   available: Schema.Boolean,
   visible: Schema.Boolean.annotate({ description: VISIBLE_DESCRIPTION }),
+  visibilityReason: Schema.optional(Schema.String),
   tabId: Schema.NullOr(PreviewTabId),
   url: Schema.NullOr(Schema.String),
   title: Schema.NullOr(Schema.String),

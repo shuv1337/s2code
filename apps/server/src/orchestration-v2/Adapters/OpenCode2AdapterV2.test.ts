@@ -1407,6 +1407,12 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
                   out("shell.remove", { id: shellID, "location[directory]": WORK }),
                   event("shell.exited", { id: shellID, exit: 143, status: "exited" }),
                   reply("shell.remove", null),
+                  ...(stop === "thread"
+                    ? [
+                        out("session.interrupt", { sessionID: SESSION }),
+                        reply("session.interrupt", { interrupted: false }),
+                      ]
+                    : []),
                 ]
               : []),
           ],
@@ -1493,7 +1499,6 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           yield* runtime.interruptTurn({
             providerThread: thread,
             providerTurnId: yield* providerTurnId,
-            requestRuntimeRestart: true,
           });
         else if (stopped) yield* runtime.stopTask!({ providerThread: thread, taskId: shellID });
         else gate.release("shell-exit");
@@ -1875,6 +1880,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       yield* runtime.interruptTurn({
         providerThread: thread,
         providerTurnId: yield* providerTurnId,
+        preserveBackgroundWork: true,
       });
       assert.equal((yield* watch.terminal)?.status, "interrupted");
       assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
@@ -1900,10 +1906,27 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       yield* runtime.interruptTurn({
         providerThread: thread,
         providerTurnId: yield* providerTurnId,
-        requestRuntimeRestart: true,
       });
       assert.equal((yield* watch.terminal)?.status, "interrupted");
       assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }),
+  );
+
+  it.effect("interrupts the backing session without stopping another turn's subagent", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        ...backgroundLaunch(CHILD),
+        out("session.interrupt", { sessionID: SESSION }),
+        reply("session.interrupt", { interrupted: false }),
+      ]);
+      const watch = yield* watchBackgroundTurn(runtime);
+      yield* runtime.startTurn(withLineage(thread));
+      yield* watch.attached;
+      yield* runtime.interruptTurn({
+        providerThread: thread,
+        providerTurnId: ProviderTurnId.make("another-turn"),
+      });
+      assert.isTrue(yield* runtime.hasPendingBackgroundWorkForThread!(thread));
     }),
   );
 
@@ -3121,6 +3144,26 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("interrupts a known backing session without a locally active turn", () =>
+    Effect.gen(function* () {
+      const reached = makeProviderReplayGate(["stopped"]);
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.interrupt", { sessionID: SESSION }),
+          reply("session.interrupt", { interrupted: true }),
+          event("session.execution.interrupted", { sessionID: SESSION }, "stopped"),
+        ],
+        { replayGate: reached },
+      );
+      yield* runtime.interruptTurn({
+        providerThread: thread,
+        providerTurnId: yield* providerTurnId,
+      });
+      assert.isTrue(yield* Effect.promise(() => reached.waitForReached("stopped")));
+      reached.release("stopped");
+    }),
+  );
+
   it.effect("stops a foreground subagent's background subagent after the turn ended", () =>
     Effect.gen(function* () {
       const offered = yield* Deferred.make<void>();
@@ -3131,6 +3174,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         event("session.execution.interrupted", { sessionID: DEEP }),
         deepReport("cancelled"),
         event("session.execution.started", { sessionID: MIDDLE }),
+        out("session.interrupt", { sessionID: SESSION }),
+        reply("session.interrupt", { interrupted: false }),
         out("session.interrupt", { sessionID: MIDDLE }),
         reply("session.interrupt", { interrupted: true }),
         event("session.execution.interrupted", { sessionID: MIDDLE }),
@@ -3174,6 +3219,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         out("session.interrupt", { sessionID: MIDDLE }),
         reply("session.interrupt", { interrupted: true }),
         event("session.execution.interrupted", { sessionID: MIDDLE }),
+        out("session.interrupt", { sessionID: SESSION }),
+        reply("session.interrupt", { interrupted: false }),
       ]);
       const watch = yield* watchNested(runtime);
       yield* runtime.startTurn(withLineage(thread));
@@ -3420,7 +3467,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       );
       yield* runtime.startTurn(withLineage(thread));
       yield* Deferred.await(attached);
-      const stop = { providerThread: thread, providerTurnId: yield* providerTurnId };
+      const stop = {
+        providerThread: thread,
+        providerTurnId: yield* providerTurnId,
+        preserveBackgroundWork: true,
+      };
       const interrupt = yield* runtime.interruptTurn(stop).pipe(Effect.flip, Effect.forkScoped);
       yield* TestClock.adjust("11 seconds");
       yield* Fiber.join(interrupt);
@@ -5149,7 +5200,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       yield* runtime.startTurn(withLineage(thread));
       yield* Deferred.await(reading);
       const stopping = yield* runtime
-        .interruptTurn({ providerThread: thread, providerTurnId: yield* providerTurnId })
+        .interruptTurn({
+          providerThread: thread,
+          providerTurnId: yield* providerTurnId,
+          preserveBackgroundWork: true,
+        })
         .pipe(Effect.forkScoped);
       yield* Fiber.join(stopping);
       yield* Deferred.succeed(resume, undefined);
@@ -9113,6 +9168,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             status: 500,
             body: { _tag: "UnknownError", message: "interrupt failed" },
           }),
+          out("session.interrupt", { sessionID: SESSION }),
+          reply("session.interrupt", { interrupted: false }),
           out("session.prompt", { sessionID: SESSION, text: "<any>" }),
           promptAccepted,
           event("session.execution.started", { sessionID: SESSION }),
@@ -9146,6 +9203,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           reply("session.interrupt", { interrupted: true }),
           out("session.interrupt", { sessionID: NESTED }),
           reply("session.interrupt", { interrupted: true }),
+          out("session.interrupt", { sessionID: SESSION }),
+          reply("session.interrupt", { interrupted: false }),
           event("session.execution.interrupted", { sessionID: SPAWNED }),
           event("session.inbox.enqueued", {
             inboxID: "msg_report_spawned",
@@ -9168,6 +9227,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           event("session.execution.started", { sessionID: SESSION }),
           out("session.interrupt", { sessionID: SESSION }),
           reply("session.interrupt", { interrupted: true }),
+          out("session.interrupt", { sessionID: SESSION }),
+          reply("session.interrupt", { interrupted: false }),
           event("session.execution.interrupted", { sessionID: SESSION }, "settled"),
         ],
         { replayGate: gate },
@@ -9437,6 +9498,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             sessionID: SESSION,
             model: { id: "buffered", providerID: "opencode" },
           }),
+          out("session.interrupt", { sessionID: SESSION }),
+          reply("session.interrupt", { interrupted: false }),
           out("session.switchModel", { sessionID: SESSION, model: "<any>" }),
           reply("session.switchModel", null),
           ...backgroundLaunch(CHILD),

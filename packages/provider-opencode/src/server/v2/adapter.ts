@@ -43,6 +43,7 @@ import {
   type ProviderApprovalDecision,
   mcpServerVariableRecord,
   type ProviderInstanceId,
+  type ProviderTurnId,
   type RunId,
   type RuntimeRequestId,
   ThreadId,
@@ -5151,25 +5152,39 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     });
 
-    const stopBackground = Effect.fnUntraced(function* (state: ThreadState) {
+    const stopBackground = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turnId?: ProviderTurnId,
+    ) {
+      const owned = (caller: ThreadState, turn?: ActiveTurn) => {
+        if (turnId === undefined || turn?.providerTurn.id === turnId) return true;
+        for (let call = caller.subagent?.call; call; call = call.state.subagent?.call)
+          if (call.turn.providerTurn.id === turnId) return true;
+        return false;
+      };
+      const callers = sessionsOf(state);
       for (const [id, shell] of shells) {
-        if (shell.running && sessionsOf(state).includes(shell.state))
+        if (shell.running && callers.includes(shell.state) && owned(shell.state, shell.turn))
           yield* lock.withPermit(stopShell(id)).pipe(Effect.ignore({ log: true }));
       }
-      const calls = runningCalls(state).filter((call) => call.background);
-      const callers = sessionsOf(state);
+      const calls = runningCalls(state).filter(
+        (call) => owned(call.state, call.turn) && isOrchestrationV2WorkActive(call.status),
+      );
       // Ended subagent calls can run again to answer their own background reports.
       const followUps = callers.filter(
         (caller) =>
           caller.subagent !== undefined &&
+          owned(caller) &&
           busy.has(caller.sessionId) &&
           !isOrchestrationV2WorkActive(caller.subagent.call.status),
       );
       // Child sessions are announced before call progress names them; use announcements to stop unnamed children.
       const announcedTo = (caller: ThreadState) =>
-        [...announced.values()].flatMap((info) =>
-          info.parentID === caller.sessionId ? [info.sessionID] : [],
-        );
+        [...announced.values()].flatMap((info) => {
+          if (info.parentID !== caller.sessionId) return [];
+          const child = threads.get(info.sessionID);
+          return child === undefined || owned(child) ? [info.sessionID] : [];
+        });
       const childrenOf = (call: SubagentCall) =>
         call.child === undefined ? announcedTo(call.state) : [call.child.sessionId];
       const children = new Map(
@@ -5206,20 +5221,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             if (childrenOf(call).some((childId) => unreached.has(childId))) continue;
             yield* settleCall(call, "interrupted");
           }
-          for (const caller of callers) {
+          for (const caller of callers.filter((caller) => owned(caller))) {
             for (const report of caller.reports.values()) {
               caller.stoppedChildren.add(report.childId);
             }
           }
-          const running = state.wakes.some((wake) => wake.running);
-          discardWakes(state, state.wakes.splice(0));
+          const running = turnId === undefined && state.wakes.some((wake) => wake.running);
+          if (turnId === undefined) discardWakes(state, state.wakes.splice(0));
           yield* syncRosterAncestors(state);
-          if (running) {
-            markUnsettled(state);
-            yield* client.session
-              .interrupt({ sessionID: Session.ID.make(state.sessionId) })
-              .pipe(Effect.timeout(INTERRUPT_TIMEOUT), Effect.ignore({ log: true }));
-          }
+          if (running) markUnsettled(state);
         }),
       );
       yield* stopStrays(state);
@@ -5809,26 +5819,30 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         function* (interruptInput) {
           const sessionId = yield* sessionIdOf(interruptInput.providerThread);
           const state = threads.get(sessionId);
-          if (state === undefined) return;
-          const turn = state.active;
-          // User Stop must end background children and their report execution; steering leaves them running.
-          if (interruptInput.requestRuntimeRestart === true) yield* stopBackground(state);
-          if (turn === undefined || turn.providerTurn.id !== interruptInput.providerTurnId) {
-            return;
-          }
-          turn.interrupted = true;
+          const turn =
+            state?.active?.providerTurn.id === interruptInput.providerTurnId
+              ? state.active
+              : undefined;
+          if (state !== undefined && !interruptInput.preserveBackgroundWork)
+            yield* stopBackground(
+              state,
+              interruptInput.requestRuntimeRestart === true
+                ? undefined
+                : interruptInput.providerTurnId,
+            );
+          if (turn !== undefined) turn.interrupted = true;
           const reply = yield* client.session
             .interrupt({ sessionID: Session.ID.make(sessionId) })
             .pipe(
               Effect.timeoutOption(INTERRUPT_TIMEOUT),
               Effect.tapError(() =>
                 Effect.sync(() => {
-                  turn.interrupted = false;
+                  if (turn !== undefined) turn.interrupted = false;
                 }),
               ),
             );
           if (reply._tag === "None") {
-            if (state.active !== turn) return;
+            if (turn !== undefined && state?.active !== turn) return;
             // The turn stays open: its tools may still run, and the user decides whether to Force stop.
             return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
               driver: OPENCODE_PROVIDER,
@@ -5837,6 +5851,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               timeoutMs: INTERRUPT_TIMEOUT,
             });
           }
+          if (state === undefined || turn === undefined) return;
           // Recovery may hold the terminal event behind a blocked history read.
           if (reply.value.interrupted && streamFailure !== undefined) {
             return yield* lock.withPermit(

@@ -440,6 +440,66 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   // Readiness phases replace the shown detail; this restores an incomplete listing's cause once ready.
   const discoveryDetails = new Map<DeviceHostId, string>();
+  const pendingShutdowns = new Map<
+    string,
+    {
+      hostId: DeviceHostId;
+      deviceId: DeviceId;
+      platform: DevicePlatform;
+      claims: ReadonlyArray<DeviceSession>;
+    }
+  >();
+  const shutdownKey = (hostId: DeviceHostId, deviceId: DeviceId) =>
+    JSON.stringify([hostId, deviceId]);
+
+  const queueShutdown = Effect.fn("DeviceService.queueShutdown")(function* (
+    hostId: DeviceHostId,
+    deviceId: DeviceId,
+    platform: DevicePlatform,
+    claims: ReadonlyArray<DeviceSession>,
+  ) {
+    const key = shutdownKey(hostId, deviceId);
+    if (pendingShutdowns.has(key)) return;
+    if (pendingShutdowns.size >= 128)
+      return yield* new DeviceHostUnavailableError({
+        hostId,
+        reason: "The remote device shutdown queue is full. Retry after a host reconnects.",
+      });
+    pendingShutdowns.set(key, { hostId, deviceId, platform, claims });
+    yield* Effect.logInfo("Queued device shutdown until the SSH host reconnects", {
+      hostId,
+      deviceId,
+    });
+  });
+
+  const drainShutdowns = Effect.fn("DeviceService.drainShutdowns")(function* (
+    ready: DeviceReadiness,
+  ) {
+    for (const [key, pending] of pendingShutdowns) {
+      if (pending.hostId !== ready.hostId) continue;
+      yield* Effect.gen(function* () {
+        if (ready.releaseAgentSession) {
+          for (const session of pending.claims) {
+            const name = yield* agentDeviceSession(
+              session.threadId,
+              session.hostId,
+              session.deviceId,
+            ).pipe(Effect.provideService(Digest.Digest, digest));
+            yield* ready.releaseAgentSession(name, session.deviceId);
+          }
+        }
+        yield* shutdownDevice(ready, pending.deviceId, pending.platform);
+        pendingShutdowns.delete(key);
+      }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Remote device shutdown remains queued", {
+            hostId: ready.hostId,
+            cause,
+          }),
+        ),
+      );
+    }
+  });
 
   const setHostStatus = (
     hostId: DeviceHostId,
@@ -525,6 +585,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       if (state.hostStatuses[host.id]?.status !== "ready") {
         yield* setHostStatus(host.id, { status: "ready" });
       }
+      yield* drainShutdowns({ hostId: host.id, ...ready });
       return { hostId: host.id, ...ready };
     },
     lifecycleLock.withPermit,
@@ -582,6 +643,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       const hostSummaries = yield* Effect.forEach(hosts.values(), (candidate) => candidate.summary);
       yield* publish((state) => ({ ...state, hosts: hostSummaries }));
       yield* setHostStatus(host.id, { status: "ready" });
+      yield* drainShutdowns({ hostId: host.id, ...ready });
       return { hostId: host.id, ...ready };
     }, lifecycleLock.withPermit);
 
@@ -807,6 +869,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     function* (input, context) {
       const host = yield* resolveHost(input.hostId);
       yield* ensurePlatform(host, input.platform);
+      yield* lifecycleLock.withPermit(
+        Effect.sync(() => pendingShutdowns.delete(shutdownKey(host.id, input.deviceId))),
+      );
       const ready = yield* readiness(host.id);
       let state = yield* refresh(ready);
       let device = findDevice(state, host.id, input.deviceId);
@@ -962,7 +1027,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             const host = yield* resolveHost(session.hostId);
             const ready = yield* host.current;
             // A lost SSH tunnel does not establish that the remote daemon stopped.
-            if (!ready && (yield* host.summary).kind === "ssh")
+            if (!ready && !input.shutdown && (yield* host.summary).kind === "ssh")
               return yield* new DeviceHostUnavailableError({
                 hostId: session.hostId,
                 hostLabel: host.label,
@@ -981,6 +1046,18 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           if (input.shutdown) {
             for (const session of closing) {
               const ready = yield* currentReadiness(session.hostId);
+              if (!ready && (yield* (yield* resolveHost(session.hostId)).summary).kind === "ssh") {
+                yield* queueShutdown(
+                  session.hostId,
+                  session.deviceId,
+                  session.platform,
+                  ending.filter(
+                    (claim) =>
+                      claim.hostId === session.hostId && claim.deviceId === session.deviceId,
+                  ),
+                );
+                continue;
+              }
               if (!ready)
                 return yield* new DeviceHostUnavailableError({
                   hostId: session.hostId,
@@ -1013,12 +1090,29 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const shutdown: DeviceService["Service"]["shutdown"] = Effect.fn("DeviceService.shutdown")(
     function* (input) {
       const host = yield* resolveHost(input.hostId);
-      yield* publish((current) => ({
-        ...current,
-        sessions: current.sessions.filter(
-          (session) => !(session.hostId === host.id && session.deviceId === input.deviceId),
-        ),
-      }));
+      const queued = yield* lifecycleLock.withPermit(
+        Effect.gen(function* () {
+          const { state } = yield* SynchronizedRef.get(stateRef);
+          const claims = state.sessions.filter(
+            (session) => session.hostId === host.id && session.deviceId === input.deviceId,
+          );
+          const status = state.hostStatuses[host.id]?.status;
+          const disconnected =
+            status !== undefined &&
+            status !== "idle" &&
+            status !== "disabled" &&
+            (yield* host.summary).kind === "ssh" &&
+            !(yield* host.current) &&
+            (yield* readDeviceSettings).enabled;
+          if (disconnected) yield* queueShutdown(host.id, input.deviceId, input.platform, claims);
+          yield* publish((current) => ({
+            ...current,
+            sessions: current.sessions.filter((session) => !claims.includes(session)),
+          }));
+          return disconnected;
+        }),
+      );
+      if (queued) return;
       const ready = yield* readiness(host.id);
       yield* shutdownDevice(ready, input.deviceId, input.platform);
       yield* refreshAfterShutdown(ready);
@@ -1327,11 +1421,19 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       releaseIdleClaim,
     }),
     setHostStatus,
+    drainHostShutdowns: (hostId: DeviceHostId) =>
+      lifecycleLock.withPermit(
+        currentReadiness(hostId).pipe(
+          Effect.flatMap((ready) => (ready ? drainShutdowns(ready) : Effect.void)),
+        ),
+      ),
     withLifecycleLock: lifecycleLock.withPermit,
     refreshHosts: Effect.gen(function* () {
       const summaries = yield* Effect.forEach(hosts.values(), (host) => host.summary);
       const unchanged = (id: DeviceHostId) =>
         hosts.has(id) && hosts.get(id) === publishedHosts.get(id);
+      for (const [key, pending] of pendingShutdowns)
+        if (!unchanged(pending.hostId)) pendingShutdowns.delete(key);
       yield* publish((state) => ({
         ...state,
         hosts: summaries,
@@ -1638,7 +1740,14 @@ export const make = Effect.gen(function* () {
             (status, detail) =>
               service
                 .setHostStatus(host.id, { status, ...(detail ? { detail } : {}) })
-                .pipe(Effect.asVoid),
+                .pipe(
+                  Effect.andThen(
+                    status === "ready"
+                      ? service.drainHostShutdowns(host.id).pipe(Effect.forkIn(hostScope))
+                      : Effect.void,
+                  ),
+                  Effect.asVoid,
+                ),
           ).pipe(Effect.provideService(Scope.Scope, hostScope), Effect.provide(hostContext));
           hosts.set(host.id, instance);
           configured.set(host.id, { config: host, scope: hostScope });

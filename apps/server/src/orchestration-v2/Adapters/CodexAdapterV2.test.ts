@@ -9129,19 +9129,59 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  const backgroundStopCases = [true, false, "still_running", "thread_unloaded"] as const;
+  const backgroundStopCases = [
+    true,
+    false,
+    "still_running",
+    "thread_unloaded",
+    "missing_pid",
+  ] as const;
   const makeBackgroundStopTranscript = (terminated: (typeof backgroundStopCases)[number]) => {
     const stillRunning = terminated === "still_running";
+    const missingPid = terminated === "missing_pid";
+    const terminateId = missingPid ? 6 : 5;
     return makeCodexReplayTranscript({
       scenario: `codex-bg-stop-${terminated}`,
       entries: [
-        ...backgroundExecTranscript.entries.slice(0, -1),
+        ...backgroundExecTranscript.entries.slice(0, -1).map((entry) =>
+          missingPid && entry.type === "emit_inbound" && entry.label === "item/started/command"
+            ? {
+                type: "emit_inbound" as const,
+                frame: {
+                  method: "item/started",
+                  params: {
+                    item: { ...backgroundCommandItem("inProgress"), processId: null },
+                    threadId: BG_NATIVE_THREAD,
+                    turnId: BG_NATIVE_TURN,
+                  },
+                },
+              }
+            : entry,
+        ),
         ...backgroundTerminalLive(4),
+        ...(missingPid
+          ? [
+              backgroundTerminalLive(5)[0]!,
+              {
+                type: "emit_inbound" as const,
+                frame: {
+                  id: 5,
+                  result: {
+                    data: [
+                      { itemId: "another-turns-command", processId: "4241" },
+                      { itemId: BG_COMMAND_ITEM, processId: "4242" },
+                    ],
+                    nextCursor: null,
+                  },
+                },
+              },
+            ]
+          : []),
         {
           type: "expect_outbound",
           label: "terminate-background-command",
           frame: {
-            id: 5,
+            id: terminateId,
             method: "thread/backgroundTerminals/terminate",
             params: { threadId: BG_NATIVE_THREAD, processId: "4242" },
           },
@@ -9155,7 +9195,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   id: 5,
                   error: { code: -32600, message: `thread not found: ${BG_NATIVE_THREAD}` },
                 }
-              : { id: 5, result: { terminated: terminated === true } },
+              : { id: terminateId, result: { terminated: terminated === true || missingPid } },
         },
         ...(terminated === false || stillRunning
           ? [
@@ -9213,6 +9253,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               {
                 type: "emit_inbound" as const,
                 frame: { id: 9, result: { terminated: true } },
+              },
+            ]
+          : []),
+        ...(missingPid
+          ? [
+              backgroundTerminalLive(7)[0]!,
+              {
+                type: "emit_inbound" as const,
+                frame: { id: 7, result: { data: [], nextCursor: null } },
               },
             ]
           : []),

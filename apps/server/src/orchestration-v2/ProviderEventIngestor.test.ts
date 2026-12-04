@@ -1524,7 +1524,10 @@ layer("ProviderEventIngestorV2", (it) => {
         const stored = yield* ingestor.ingestNormalized(input);
         const projection = yield* projectionStore.getThreadProjection(threadId);
         for (const fixture of fixtures) {
-          const closed = fixture.key === "native" || fixture.key === "unavailable";
+          const closed =
+            fixture.key === "native" ||
+            fixture.key === "unavailable" ||
+            (fixture.key === "approval" && terminal === "interrupted");
           const request = projection.runtimeRequests.find(
             (item) => item.id === fixture.request.id,
           )!;
@@ -1532,6 +1535,7 @@ layer("ProviderEventIngestorV2", (it) => {
           const item = projection.turnItems.find((item) => item.id === fixture.item.id)!;
           if (closed) {
             assert.equal(request.status, "cancelled");
+            assert.equal(request.responseCapability.type, "not_resumable");
             assert.isNotNull(request.resolvedAt);
             assert.equal(node.status, "cancelled");
             assert.isNotNull(node.completedAt);
@@ -1545,10 +1549,10 @@ layer("ProviderEventIngestorV2", (it) => {
         }
         assert.equal(
           stored.filter((entry) => entry.event.type === "runtime-request.updated").length,
-          2,
+          terminal === "interrupted" ? 3 : 2,
         );
         assert.deepEqual(
-          (yield* projectionStore.getPendingNativeUserInputs(
+          (yield* projectionStore.getPendingNativeRequests(
             threadId,
             providerTurnId,
           )).runtimeRequests.map((request) => request.id),
@@ -1561,7 +1565,7 @@ layer("ProviderEventIngestorV2", (it) => {
               entry.event.type === "runtime-request.updated" &&
               entry.event.payload.status === "cancelled",
           ).length,
-          2,
+          terminal === "interrupted" ? 3 : 2,
         );
         const repeated = yield* ingestor.ingestNormalized(input);
         assert.isFalse(repeated.some((entry) => entry.event.type === "runtime-request.updated"));

@@ -206,10 +206,18 @@ const handlers = {
         ),
       );
       if (target === undefined || opened.tabId === null) return opened;
-      return yield* invokeTargeted<PreviewAutomationStatus>("navigate", {
+      const navigated = yield* invokeTargeted<PreviewAutomationStatus>("navigate", {
         target,
         tabId: opened.tabId,
       });
+      if (navigated.visible) return navigated;
+      return {
+        ...navigated,
+        visibilityReason:
+          navigated.visibilityReason ??
+          opened.visibilityReason ??
+          "No viewer is showing the tab after navigation.",
+      };
     }),
   ),
   preview_navigate: McpToolAccess.actsAsCaller((input) =>

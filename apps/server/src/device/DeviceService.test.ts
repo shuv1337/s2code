@@ -2237,6 +2237,29 @@ describe("agent session release on close", () => {
       expect(closedSessions).toHaveLength(1);
     }),
   );
+  it.effect.each([false, true])(
+    "queues a disconnected SSH shutdown until reconnect (reopen=%s)",
+    (reopen) =>
+      Effect.gen(function* () {
+        const { service, connection, requests } = yield* fixture();
+        connection.kind = "ssh";
+        yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        const threadId = ThreadId.make("queued-shutdown");
+        const session = yield* openClaim(service, threadId);
+        connection.online = false;
+        if (reopen) yield* service.shutdown(session);
+        else yield* service.close({ threadId, shutdown: true });
+        yield* service.shutdown(session);
+        expect((yield* service.state).sessions).toHaveLength(0);
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(0);
+        connection.online = true;
+        if (reopen) yield* openClaim(service, threadId, session.deviceId);
+        yield* service.drainHostShutdowns(session.hostId);
+        yield* service.drainHostShutdowns(session.hostId);
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(reopen ? 0 : 1);
+      }),
+  );
+
   it.effect("releases peer claims before a close shuts down", () =>
     Effect.gen(function* () {
       const { service, closedSessions } = yield* fixture();
