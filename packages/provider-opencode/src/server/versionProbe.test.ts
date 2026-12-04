@@ -1,5 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Tracer from "effect/Tracer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -154,12 +157,46 @@ describe("OpenCode version probe", () => {
         for (const [serverUrl, http] of [
           [`127.0.0.1:4096?token=${secret}`, unreachable],
           [`localhost:4096/${secret}`, unreachable],
-          [`http://user:${secret}@10.0.0.1:4096/?token=${secret}`, refused],
+          [`http://user:${secret}@10.0.0.1:4096/?token=query-secret#fragment-secret`, refused],
         ] as const) {
-          const error = yield* Effect.flip(probeServer(serverUrl, secret, http));
+          const spans: Tracer.NativeSpan[] = [];
+          const error = yield* Effect.flip(probeServer(serverUrl, secret, http)).pipe(
+            Effect.provideService(
+              Tracer.Tracer,
+              Tracer.make({
+                span: (options) => {
+                  const span = new Tracer.NativeSpan(options);
+                  spans.push(span);
+                  return span;
+                },
+              }),
+            ),
+          );
           assert.notInclude(error.detail, secret, serverUrl);
           if (http === refused) {
             assert.include(error.detail, "http://10.0.0.1:4096 (ECONNREFUSED)");
+            assert.deepEqual(
+              { ...(error.cause as object) },
+              {
+                _tag: "OpenCodeServerUnreachableError",
+                origin: "http://10.0.0.1:4096",
+                code: "ECONNREFUSED",
+              },
+            );
+            const trace = JSON.stringify(
+              spans.map((span) => ({
+                attributes: [...span.attributes],
+                exit:
+                  span.status._tag === "Ended" && Exit.isFailure(span.status.exit)
+                    ? Cause.pretty(span.status.exit.cause)
+                    : undefined,
+              })),
+            );
+            assert.isNotEmpty(spans);
+            for (const credential of [secret, "query-secret", "fragment-secret"]) {
+              assert.notInclude(trace, credential);
+              assert.notInclude(Cause.pretty(Cause.fail(error)), credential);
+            }
           }
         }
       }),

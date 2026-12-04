@@ -27,6 +27,7 @@ import {
   RunId,
   RunAttemptId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -644,7 +645,7 @@ describe("OrchestratorMcpService", () => {
         nodeId: taskId,
         providerThreadId: ProviderThreadId.make("provider-thread:mcp-next-child"),
         providerTurnId: retryTurnId,
-        itemOrdinal: 1,
+        itemOrdinal: 2,
         failure: {
           class: "usage_limit",
           message: retryMessage,
@@ -713,7 +714,16 @@ describe("OrchestratorMcpService", () => {
                   },
                 ],
           nodes: [],
-          turnItems: [{ ...retryTurnItem, status: retrying ? "running" : "completed" }],
+          turnItems: [
+            {
+              ...retryTurnItem,
+              id: TurnItemId.make("item:mcp-next-older-retry"),
+              ordinal: 1,
+              retry: { ...retry, attempt: 1 },
+              status: retrying ? "running" : "completed",
+            },
+            { ...retryTurnItem, status: retrying ? "running" : "completed" },
+          ],
         }) as unknown as OrchestrationV2ThreadProjection;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -2552,7 +2562,8 @@ describe("OrchestratorMcpService provider resolution", () => {
             ...catalog[1]!,
             status: "error",
             auth: { status: "unknown" },
-            message: "Cannot reach https://user:password@example.test:4096/?token=query-secret",
+            message:
+              "Authorization: Token hidden-credential\nCannot reach http:/user:password@example.test:4096/path?token=query-secret#fragment",
           },
         ];
         const result = yield* capabilitiesWith(undefined, providers);
@@ -2563,7 +2574,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             {
               status: "error",
               authStatus: "unknown",
-              message: "Cannot reach https://example.test:4096/",
+              message: "Authorization: [REDACTED]\nCannot reach [REDACTED_URL]",
             },
           ],
         );

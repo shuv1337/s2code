@@ -300,12 +300,15 @@ function replaceUnsafeControlCharacters(value: string): string {
 
 function redactProviderFailureText(value: string): string {
   return replaceUnsafeControlCharacters(value)
-    .replace(/\bhttps?:\/\/[^\s<>"']+/giu, redactUrl)
-    .replace(/\b(Bearer|Basic)\s+[^\s,;]+/giu, "$1 [REDACTED]")
+    .replace(/\bhttps?:(?:[\\/]+[^\s<>"']+|[^\s<>"']+@[^\s<>"']+)/giu, (url) =>
+      /^https?:\/\/[^/\\]/iu.test(url) && !url.includes("\\") ? redactUrl(url) : "[REDACTED_URL]",
+    )
     .replace(
       /(["'][\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)["']\s*:\s*["'])[^"']*(["'])/giu,
       "$1[REDACTED]$2",
     )
+    .replace(/((?<![\w-])(?:proxy-)?authorization\b[ \t]*[:=][ \t]*)[^\r\n]*/giu, "$1[REDACTED]")
+    .replace(/\b(Bearer|Basic)\s+[^\s,;]+/giu, "$1 [REDACTED]")
     .replace(
       /((?<![\w-])[\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
       "$1[REDACTED]",

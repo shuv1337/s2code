@@ -1237,7 +1237,7 @@ function retryStateForRun(
   items: ReadonlyArray<OrchestrationV2TurnItem>,
 ): OrchestratorMcpDelegateTaskResult["retryState"] {
   if (run?.status !== "running" || run.activeAttemptId == null) return undefined;
-  const item = items.find(
+  const item = items.findLast(
     (item) =>
       item.type === "error" &&
       item.status === "running" &&

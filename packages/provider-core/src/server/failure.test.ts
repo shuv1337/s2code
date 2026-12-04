@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import {
   knownProviderFailureMessage,
   makeProviderFailure,
+  sanitizeProviderDiagnostic,
   makeProviderFailureTurnItem,
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
   ContextHandoffBudgetError,
@@ -28,7 +29,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 it("redacts credentials and URL secrets from provider failures", () => {
   const failure = makeProviderFailure({
     message:
-      'request failed: Authorization: Bearer bearer-secret https://user:pass@example.test/path?access_token=url-secret#fragment {"token":"json-secret"} api_key=key-secret sk-abcdefghijklmnop',
+      'request failed: Authorization: Bearer bearer-secret\nhttps://user:pass@example.test/path?access_token=url-secret#fragment {"token":"json-secret"} api_key=key-secret sk-abcdefghijklmnop',
     code: "provider_rejected",
     class: "provider_error",
   });
@@ -43,6 +44,15 @@ it("redacts credentials and URL secrets from provider failures", () => {
   assert.notInclude(failure.message, "json-secret");
   assert.notInclude(failure.message, "key-secret");
   assert.notInclude(failure.message, "sk-abcdefghijklmnop");
+});
+
+it("redacts a complete unquoted authorization value and a malformed endpoint", () => {
+  assert.equal(
+    sanitizeProviderDiagnostic(
+      "Authorization: Token key-part extra-data\nProxy-Authorization: Digest user=value, response=secret\nCould not reach http:/user:pass@host/path?token=x#frag",
+    ),
+    "Authorization: [REDACTED]\nProxy-Authorization: [REDACTED]\nCould not reach [REDACTED_URL]",
+  );
 });
 
 it("finds the curated OpenCode reachability diagnostic inside runtime and session wrappers", () => {

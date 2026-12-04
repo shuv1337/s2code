@@ -35,7 +35,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as OpenCodeAdapterV2 from "./adapter.ts";
 import * as OpenCode2AdapterV2 from "./v2/adapter.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
@@ -288,6 +288,7 @@ function workspaceModelsFor(
 function selectOpenCodeRuntimeAdapter(input: {
   readonly probe: OpenCodeRuntimeProbe;
   readonly resolve: Effect.Effect<ProbedOpenCode, OpenCodeRuntime.OpenCodeRuntimeError>;
+  readonly external: boolean;
   readonly v1: ProviderAdapter.ProviderAdapterV2["Service"];
   readonly v2: ProviderAdapter.ProviderAdapterV2["Service"];
 }): ProviderAdapter.ProviderAdapterV2["Service"] {
@@ -314,7 +315,22 @@ function selectOpenCodeRuntimeAdapter(input: {
     planSelectionTransition: (transition) =>
       Effect.flatMap(hot, (adapter) => adapter.planSelectionTransition(transition)),
     openSession: (session) =>
-      Effect.flatMap(pick(input.resolve), (adapter) => adapter.openSession(session)),
+      input.resolve.pipe(
+        Effect.catch((cause) =>
+          !input.external || cause.reason === "versionInconclusive"
+            ? Effect.undefined
+            : Effect.fail(
+                new ProviderAdapter.ProviderAdapterOpenSessionError({
+                  driver: DRIVER_KIND,
+                  providerSessionId: session.providerSessionId,
+                  cause,
+                }),
+              ),
+        ),
+        Effect.flatMap((probed) =>
+          (probed?.generation === "v2" ? input.v2 : input.v1).openSession(session),
+        ),
+      ),
   };
 }
 
@@ -550,6 +566,7 @@ export const OpenCodeDriver: ProviderDriver<
       ),
     );
     const orchestrationAdapter = selectOpenCodeRuntimeAdapter({
+      external: usesExternalServer,
       probe: runtimeProbe,
       resolve: resolveRuntime,
       v1: openCodeV1Adapter,

@@ -429,10 +429,10 @@ describe("CursorAdapterV2", () => {
         },
       }),
       failure: {
-        class: "provider_error",
+        class: "transport_error",
         code: "TOOL_SERVICE_UNAVAILABLE",
         message:
-          "TOOL_SERVICE_UNAVAILABLE, HTTP 503: tool service unavailable: connection closed; Authorization: [REDACTED] [REDACTED]",
+          "TOOL_SERVICE_UNAVAILABLE, HTTP 503: tool service unavailable: connection closed; Authorization: [REDACTED]",
       },
     },
     {
@@ -476,6 +476,98 @@ describe("CursorAdapterV2", () => {
         class: "transport_error",
         message: "RetriableError: [internal] Tool service unavailable",
       },
+    },
+    {
+      reason: "an unresolved structured MCP outage even when the SDK reports finished",
+      updates: [
+        {
+          type: "tool-call-completed",
+          callId: "mcp",
+          modelCallId: "model-call",
+          toolCall: {
+            type: "mcp",
+            args: {},
+            result: {
+              status: "error",
+              error: { message: "", code: "TOOL_SERVICE_UNAVAILABLE", status: 503 },
+            },
+          },
+        },
+        { type: "turn-ended" },
+      ] satisfies ReadonlyArray<InteractionUpdate>,
+      wait: Effect.succeed({ id: "native-cursor-run", status: "finished" as const }),
+      failure: {
+        class: "transport_error",
+        message: "TOOL_SERVICE_UNAVAILABLE, HTTP 503",
+        code: "TOOL_SERVICE_UNAVAILABLE",
+      },
+    },
+    ...(["tool", "assistant"] as const).map((recovery) => ({
+      reason: `a transient MCP outage recovered by ${recovery} progress`,
+      updates: [
+        {
+          type: "tool-call-completed",
+          callId: "mcp",
+          modelCallId: "model-call",
+          toolCall: {
+            type: "mcp",
+            args: {},
+            result: {
+              status: "error",
+              error: { message: "RetriableError: [internal] Tool service unavailable" },
+            },
+          },
+        },
+        ...(recovery === "tool"
+          ? ([
+              {
+                type: "tool-call-completed",
+                callId: "mcp-retry",
+                modelCallId: "model-call",
+                toolCall: {
+                  type: "mcp",
+                  args: {},
+                  result: { status: "success", value: { isError: false, content: [] } },
+                },
+              },
+            ] satisfies ReadonlyArray<InteractionUpdate>)
+          : ([
+              { type: "text-delta", text: "Recovered using a different source." },
+            ] satisfies ReadonlyArray<InteractionUpdate>)),
+        { type: "turn-ended" },
+      ] satisfies ReadonlyArray<InteractionUpdate>,
+      wait: Effect.succeed({ id: "native-cursor-run", status: "finished" as const }),
+      failure: null,
+      answers: undefined,
+      threadDisposition: "reusable" as const,
+      usage: undefined,
+      contextFill: undefined,
+    })),
+    {
+      reason: "a post-turn retry following an expected nonzero shell exit",
+      updates: [
+        { type: "text-delta", text: "Checking whether the file exists." },
+        {
+          type: "tool-call-completed",
+          callId: "shell",
+          modelCallId: "model-call",
+          toolCall: {
+            type: "shell",
+            args: { command: "test -f example.txt" },
+            result: {
+              status: "success",
+              value: { exitCode: 1, signal: "", stdout: "", stderr: "", executionTime: 1 },
+            },
+          },
+        },
+        { type: "turn-ended" },
+      ] satisfies ReadonlyArray<InteractionUpdate>,
+      wait: Effect.succeed({
+        id: "native-cursor-run",
+        status: "error" as const,
+        error: { message: "Connection failed repeatedly" },
+      }),
+      failure: null,
     },
     {
       reason: "no failure when Cursor's resume after the turn ended made no progress",

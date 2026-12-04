@@ -8,6 +8,7 @@ import type {
   SteerAckOutcome,
 } from "@cursor/sdk";
 import type { OrchestrationV2ProviderSession, ThreadId } from "@t3tools/contracts";
+import { sanitizeProviderDiagnostic } from "@t3tools/provider-core/server/failure";
 
 import type {
   CursorAgentSdkOpenInput,
@@ -325,6 +326,27 @@ export function deserializeRunResult(result: SerializedRunResult): RunResult {
     ...result,
     error: deserializeWorkerError(result.error),
   } as RunResult;
+}
+
+function diagnosticError(error: SerializedWorkerError): SerializedWorkerError {
+  return {
+    name: sanitizeProviderDiagnostic(error.name),
+    message: sanitizeProviderDiagnostic(error.message),
+    ...(error.code === undefined ? {} : { code: sanitizeProviderDiagnostic(error.code) }),
+    ...(error.status === undefined ? {} : { status: error.status }),
+    ...(error.reason === undefined ? {} : { reason: sanitizeProviderDiagnostic(error.reason) }),
+    ...(error.sdkErrorKind === undefined ? {} : { sdkErrorKind: error.sdkErrorKind }),
+    ...(error.servers === undefined
+      ? {}
+      : { servers: error.servers.map(sanitizeProviderDiagnostic) }),
+    ...(error.cause === undefined ? {} : { cause: diagnosticError(error.cause) }),
+  };
+}
+
+export function loggableRunResult(result: RunResult): SerializedRunResult {
+  return result.error === undefined
+    ? serializeRunResult(result)
+    : { ...result, error: diagnosticError(serializeWorkerError(result.error)) };
 }
 
 function jsonReplacer(_key: string, value: unknown): unknown {

@@ -17,9 +17,8 @@ import * as OpenCodeServerOwner from "../OpenCodeServerOwner.ts";
 import {
   httpFailureOf,
   isOpenCodeServerUnreachableError,
-  openCodeServerOrigin,
+  openCodeServerUnreachable,
   openCodeTransportFailure,
-  OpenCodeServerUnreachableError,
 } from "../serverReachability.ts";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 
@@ -118,23 +117,17 @@ export const verifyServer = (
   environment?: NodeJS.ProcessEnv,
 ) =>
   client.server.info().pipe(
+    Effect.withTracerEnabled(false),
     Effect.timeoutOrElse({
       duration: resolveProviderProbeTimeoutMs("opencode", INFO_TIMEOUT_MS, environment),
-      orElse: () =>
-        Effect.fail(
-          new OpenCodeServerUnreachableError({
-            serverUrl: openCodeServerOrigin(serverUrl) ?? "",
-            code: "ETIMEDOUT",
-          }),
-        ),
+      orElse: () => Effect.fail(openCodeServerUnreachable(serverUrl, "ETIMEDOUT")),
     }),
     Effect.catchTags({
-      UnauthorizedError: (cause) =>
+      UnauthorizedError: () =>
         Effect.fail(
           new OpenCodeRuntime.OpenCodeRuntimeError({
             operation: "server.info",
             detail: "The OpenCode server rejected the server password.",
-            cause,
           }),
         ),
     }),
@@ -146,7 +139,7 @@ export const verifyServer = (
       return new OpenCodeRuntime.OpenCodeRuntimeError({
         operation: "server.info",
         detail: unreachable?.message ?? describeInfoFailure(cause),
-        cause: unreachable ?? cause,
+        ...(unreachable === undefined ? {} : { cause: unreachable }),
       });
     }),
     Effect.map((info) => info.version),

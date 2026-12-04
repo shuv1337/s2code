@@ -28,6 +28,7 @@ import * as References from "effect/References";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as UrlParams from "effect/http/UrlParams";
@@ -37,6 +38,8 @@ import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderL
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
+import { ProviderAdapterOpenSessionError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderMaintenance from "@t3tools/provider-core/server/maintenanceResolver";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import {
@@ -379,6 +382,64 @@ const lazyMiseShim = {
 } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"];
 
 it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
+  it.effect.each([false, true])(
+    "reports the external endpoint from a failed session (cached: %s)",
+    (cached) =>
+      Effect.gen(function* () {
+        let online = cached;
+        const requests: string[] = [];
+        const http = HttpClient.make((request, url) => {
+          requests.push(url.pathname);
+          if (!online) {
+            return Effect.fail(
+              new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({
+                  request,
+                  cause: new TypeError("fetch failed", {
+                    cause: new AggregateError([
+                      new Error("IPv6 failed"),
+                      Object.assign(new Error("IPv4 refused"), { code: "ECONNREFUSED" }),
+                    ]),
+                  }),
+                }),
+              }),
+            );
+          }
+          const response =
+            url.pathname === "/api/event"
+              ? new Response(new ReadableStream(), {
+                  headers: { "content-type": "text/event-stream" },
+                })
+              : url.pathname === "/api/info"
+                ? Response.json(JSON.parse(OPENCODE_2_RESPONSES["/api/info"].body))
+                : Response.json({ location: { directory: "/work" }, data: [] });
+          return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+        });
+        const instance = yield* create({ serverUrl: "https://open.example.test:4096" }, http).pipe(
+          Effect.provide(TestProviderHost.layer({ runBackgroundWork: false })),
+        );
+        const open = (id: string) =>
+          instance.orchestrationAdapter.openSession({
+            threadId: ThreadId.make(id),
+            providerSessionId: ProviderSessionId.make(id),
+            modelSelection: { instanceId: instance.instanceId, model: "opencode/big-pickle" },
+            runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
+          });
+        if (cached) {
+          yield* Effect.scoped(open("opencode-first-session"));
+          online = false;
+        }
+        requests.length = 0;
+        const error = yield* Effect.scoped(open("opencode-unreachable-session")).pipe(Effect.flip);
+        assert.instanceOf(error, ProviderAdapterOpenSessionError);
+        assert.equal(
+          knownProviderFailureMessage(error),
+          "Could not reach the OpenCode server at https://open.example.test:4096 (ECONNREFUSED). Check that the server is running and reachable.",
+        );
+        assert.deepEqual(requests, [cached ? "/api/event" : "/api/info"]);
+      }),
+  );
+
   it.effect("never starts a 1.x server for an OpenCode 2 instance", () =>
     Effect.gen(function* () {
       serverStarts.length = 0;

@@ -463,9 +463,6 @@ function cursorToolFailed(toolCall: ToolCall): boolean {
   if (toolCall.type === "shell" && toolCall.result?.status === "success") {
     return toolCall.result.value.exitCode !== 0;
   }
-  if (toolCall.type === "mcp" && toolCall.result?.status === "success") {
-    return toolCall.result.value.isError;
-  }
   return toolCall.type === "mcp" && toolCall.result?.status === "success"
     ? toolCall.result.value.isError
     : false;
@@ -1068,8 +1065,13 @@ interface ActiveCursorTurn {
   finalized: boolean;
   /** The agent's latest turn ended and no new work has started since. */
   turnEnded: boolean;
-  toolFailed: boolean;
-  toolTransportFailure: string | undefined;
+  toolFailure:
+    | {
+        readonly message: string | undefined;
+        readonly code: string | undefined;
+        readonly transport: boolean;
+      }
+    | undefined;
   readonly session: CursorAgentSdk.CursorAgentSdkSession;
   /** What Cursor billed for this run, summed over its turn-ended updates. */
   usage: CursorTurnUsage | undefined;
@@ -1625,6 +1627,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         const completeAssistant = Effect.fnUntraced(function* (context: ActiveCursorTurn) {
           if (context.assistant.current === null) {
             return;
+          }
+          if (
+            context.assistant.current.text.trim() &&
+            context.assistantReply.failure === undefined
+          ) {
+            context.toolFailure = undefined;
           }
           yield* emitAssistant(parentTarget(context), context.assistant.current, true);
           context.assistant.current = null;
@@ -2475,16 +2483,23 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         ) {
           const completed = update.type === "tool-call-completed";
           const toolCall = update.toolCall;
-          if (completed && cursorToolFailed(toolCall)) {
-            context.toolFailed = true;
-            const message =
-              toolCall.result?.status === "error"
-                ? CursorAgentSdk.cursorSdkErrorDetails(toolCall.result.error).message
-                : toolCall.type === "mcp"
-                  ? cursorToolOutputText(toolCall)
-                  : undefined;
-            if (message !== undefined) {
-              context.toolTransportFailure ??= cursorTransportFailureMessage(message);
+          if (completed) {
+            const failed = cursorToolFailed(toolCall);
+            if (toolCall.result?.status === "success" && !failed) {
+              context.toolFailure = undefined;
+              context.assistantReply = new CursorTransportFailure();
+            } else if (toolCall.result?.status === "error" || (toolCall.type === "mcp" && failed)) {
+              const { message, code, serviceUnavailable } = CursorAgentSdk.cursorSdkErrorDetails(
+                toolCall.result?.status === "error"
+                  ? toolCall.result.error
+                  : cursorToolOutputText(toolCall),
+              );
+              const transport =
+                serviceUnavailable ||
+                (message !== undefined && cursorTransportFailureMessage(message) !== undefined);
+              if (transport || context.toolFailure?.transport !== true) {
+                context.toolFailure = { message, code, transport };
+              }
             }
           }
           switch (toolCall.type) {
@@ -3321,8 +3336,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               interrupted: false,
               finalized: false,
               turnEnded: false,
-              toolFailed: false,
-              toolTransportFailure: undefined,
+              toolFailure: undefined,
               session: agent.session,
               usage: undefined,
             };
@@ -3354,6 +3368,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               Effect.flatMap((result) =>
                 Effect.gen(function* () {
                   const error = CursorAgentSdk.cursorSdkErrorDetails(result.error);
+                  if (context !== null) yield* completeAssistant(context);
                   const postTurnRetryFailed =
                     context?.turnEnded === true &&
                     result.status === "error" &&
@@ -3363,7 +3378,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     context !== null &&
                     (context.assistant.nextSegment > 0 || context.compacted) &&
                     context.tools.size === 0 &&
-                    !context.toolFailed &&
+                    context.toolFailure === undefined &&
                     error.message === result.error?.message;
                   if (
                     context !== null &&
@@ -3396,17 +3411,19 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   if (context !== null) {
                     const checkpointUncertain =
                       result.error?.message === CURSOR_CHECKPOINT_UNCERTAIN_MESSAGE;
+                    const toolOutage =
+                      context.toolFailure?.transport === true ? context.toolFailure : undefined;
                     const transportFailure =
                       context.assistantReply.failure ??
-                      context.toolTransportFailure ??
+                      toolOutage?.message ??
                       (error.message === undefined
                         ? undefined
                         : cursorTransportFailureMessage(error.message));
+                    const isTransportFailure =
+                      error.serviceUnavailable || transportFailure !== undefined;
                     const resultStatus = terminalStatus(context, result, recovered);
                     const status =
-                      transportFailure !== undefined && resultStatus === "completed"
-                        ? "failed"
-                        : resultStatus;
+                      isTransportFailure && resultStatus === "completed" ? "failed" : resultStatus;
                     yield* finalizeTurn({
                       context,
                       status,
@@ -3414,13 +3431,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                       ...(status === "failed"
                         ? {
                             failure: makeProviderFailure({
-                              message: transportFailure ?? error.message,
-                              code: error.code,
+                              message:
+                                transportFailure ?? error.message ?? context.toolFailure?.message,
+                              code: toolOutage?.code ?? error.code,
                               ...usageLimitFailure(
                                 result.error,
-                                transportFailure === undefined
-                                  ? "provider_error"
-                                  : "transport_error",
+                                isTransportFailure ? "transport_error" : "provider_error",
                               ),
                               ...(checkpointUncertain ? { retryable: false } : {}),
                             }),

@@ -68,7 +68,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
-import { httpFailureOf } from "../serverReachability.ts";
+import { httpFailureOf, openCodeTransportFailure } from "../serverReachability.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
@@ -4303,9 +4303,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         ),
       );
     // Subscribed before any session or prompt call, so no event of theirs is missed.
-    yield* follow(
-      yield* connection.events.pipe(Effect.provideService(Scope.Scope, currentScope)),
-    ).pipe(Effect.forkScoped);
+    const subscribe = connection.events.pipe(Effect.provideService(Scope.Scope, currentScope));
+    const initialStream = yield* connection.external
+      ? subscribe.pipe(
+          Effect.withTracerEnabled(false),
+          Effect.mapError((cause) => openCodeTransportFailure(connection.url, cause) ?? cause),
+        )
+      : subscribe;
+    yield* follow(initialStream).pipe(Effect.forkScoped);
 
     yield* Effect.gen(function* () {
       const snapshots = yield* lock.withPermit(

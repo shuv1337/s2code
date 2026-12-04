@@ -10243,7 +10243,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     {
       name: "a listed non-diagnostic error",
       isError: true,
-      result: "API Error: 400 Request rejected.",
+      result: 'API Error: 400 {"type":"authentication_error","message":"OAuth token expired"}',
       errors: ["[ede_diagnostic] internal detail", "Tool execution failed: EACCES"],
       expected: "Tool execution failed: EACCES",
     },
@@ -10256,12 +10256,27 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       expectedAuth: true,
     },
     {
+      name: "an explicit OAuth rejection without a status field",
+      isError: false,
+      result: "  API Error: 400 OAuth access token has expired.",
+      terminalReason: "completed" as const,
+      omitStatus: true,
+      expectedAuth: true,
+    },
+    {
+      name: "a validation error that mentions OAuth",
+      isError: true,
+      result:
+        'API Error: 400 {"type":"invalid_request_error","message":"OAuth settings are not valid input here."}',
+      expected:
+        'API Error: 400 {"type":"invalid_request_error","message":"OAuth settings are not valid input here."}',
+    },
+    {
       name: "a truncated success envelope carrying an unexplained HTTP 400",
       isError: false,
-      result: "Partial output.",
+      result: "Partial output discussing why an OAuth token has expired.",
       terminalReason: "completed" as const,
-      expected:
-        "Claude rejected the request (HTTP 400). If your Claude login has expired, run `claude auth login` on this environment's machine, then start a new thread.",
+      expected: "Claude rejected the request (HTTP 400).",
     },
     {
       name: "an HTTP 529 overload",
@@ -10280,7 +10295,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     {
       name: "a different terminal reason",
       isError: true,
-      result: "API Error: 400 Request rejected.",
+      result: 'API Error: 400 {"type":"authentication_error","message":"OAuth token expired"}',
       terminalReason: "prompt_too_long" as const,
       expected:
         "Claude stopped: the prompt exceeds the model's context window. Run /compact or start a new thread.",
@@ -10350,7 +10365,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           uuid: "00000000-0000-4000-8000-000000000699",
           result: input.result,
           terminalReason: input.terminalReason ?? "api_error",
-          apiErrorStatus,
+          ...("omitStatus" in input ? {} : { apiErrorStatus }),
           isError: input.isError,
           ...(input.errors === undefined ? {} : { errors: input.errors }),
         }),

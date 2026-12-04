@@ -33,6 +33,8 @@ import {
   type CursorRetryDiagnostic,
 } from "./cursorRetry.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import { sanitizeProviderDiagnostic } from "@t3tools/provider-core/server/failure";
+import { loggableRunResult } from "./CursorAgentSdkWorkerProtocol.ts";
 
 export const CURSOR_AGENT_SDK_PROTOCOL = "cursor-agent-sdk.local" as const;
 export const CURSOR_PROVIDER = ProviderDriverKind.make("cursor");
@@ -105,10 +107,12 @@ export function cursorUsageLimit(cause: unknown): "quota" | "rate" | null {
 }
 
 const GENERIC_SDK_ERROR_CODES = new Set(["", "error", "unknown"]);
+const GENERIC_RUN_ERROR = /^(?:error|unknown(?: error)?|run failed|provider turn failed)\.?$/i;
 
 export function cursorSdkErrorDetails(cause: unknown, maxDepth = 8) {
   const parts = new Set<string>();
   let code: string | undefined;
+  let serviceUnavailable = false;
   for (let depth = 0; depth < maxDepth && cause != null; depth++) {
     if (typeof cause === "string") {
       if (cause.trim()) parts.add(cause.trim());
@@ -123,6 +127,8 @@ export function cursorSdkErrorDetails(cause: unknown, maxDepth = 8) {
       typeof rawCode === "string" || typeof rawCode === "number" ? String(rawCode).trim() : "";
     const errorCode = GENERIC_SDK_ERROR_CODES.has(candidate.toLowerCase()) ? undefined : candidate;
     code ??= errorCode;
+    serviceUnavailable ||=
+      status === 503 || errorCode?.toUpperCase() === "TOOL_SERVICE_UNAVAILABLE";
     const text = typeof message === "string" ? message.trim() : "";
     const details = [
       ...(errorCode !== undefined && !text.includes(errorCode) ? [errorCode] : []),
@@ -135,7 +141,11 @@ export function cursorSdkErrorDetails(cause: unknown, maxDepth = 8) {
     if (typeof reason === "string" && reason.trim()) parts.add(reason.trim());
     cause = Reflect.get(cause, "cause");
   }
-  return { code, message: parts.size === 0 ? undefined : [...parts].join(": ") };
+  return {
+    code,
+    message: parts.size === 0 ? undefined : [...parts].join(": "),
+    serviceUnavailable,
+  };
 }
 
 export const isCursorAgentSdkRunnerError = Schema.is(CursorAgentSdkRunnerError);
@@ -524,7 +534,13 @@ export function makeCursorAgentSdkProtocolLogger(input: {
           protocol: CURSOR_AGENT_SDK_PROTOCOL,
           kind: "protocol",
           providerSessionId: input.providerSessionId,
-          event,
+          event:
+            event.payload.type === "run.completed"
+              ? {
+                  ...event,
+                  payload: { ...event.payload, result: loggableRunResult(event.payload.result) },
+                }
+              : event,
         },
         input.threadId,
       )
@@ -882,6 +898,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           };
           const onStartupPhase = sendInput.onStartupPhase;
           const pendingDiagnostics: Array<() => Promise<void>> = [];
+          let terminalRetryError: RunResult["error"];
           const dispatchDiagnostic = (
             payload: (
               runId: string,
@@ -911,12 +928,23 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
             Effect.tryPromise({
               try: () =>
                 withCursorRetryDiagnostics(
-                  (diagnostic) =>
+                  (diagnostic) => {
+                    terminalRetryError = undefined;
+                    if (diagnostic.decision === "throw") {
+                      const { message, code } = cursorSdkErrorDetails(diagnostic.cause);
+                      if (message !== undefined) {
+                        terminalRetryError = {
+                          message: sanitizeProviderDiagnostic(message),
+                          ...(code === undefined ? {} : { code: sanitizeProviderDiagnostic(code) }),
+                        };
+                      }
+                    }
                     dispatchDiagnostic((runId) => ({
                       type: "run.retry",
                       runId,
                       diagnostic: { ...diagnostic, cause: cursorRetryCause(diagnostic.cause) },
-                    })),
+                    }));
+                  },
                   () =>
                     onStartupPhase === undefined
                       ? startSdkRun()
@@ -1007,7 +1035,11 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
                 if (callbackFailure !== undefined) {
                   throw callbackFailure.cause;
                 }
-                return result;
+                if (result.status !== "error" || terminalRetryError === undefined) return result;
+                const detail = cursorSdkErrorDetails(result.error).message;
+                return detail === undefined || GENERIC_RUN_ERROR.test(detail)
+                  ? { ...result, error: terminalRetryError }
+                  : result;
               },
               catch: (cause) => runnerError(cause, "run.wait"),
             }).pipe(

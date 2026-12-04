@@ -5319,23 +5319,41 @@ function isOverloadedResult(result: SDKResultMessage): boolean {
   return result.subtype === "success" && result.api_error_status === 529;
 }
 
-function isClaudeBadRequest(result: SDKResultMessage): boolean {
-  if ("api_error_status" in result && result.api_error_status === 400) return true;
-  return (
-    result.subtype !== "success" &&
-    result.errors.some((error) => /^API Error:\s*400\b/i.test(error))
-  );
+const CLAUDE_BAD_REQUEST_ENVELOPE = /^API Error:\s*400\b/i;
+const CLAUDE_AUTH_REJECTION =
+  /"type"\s*:\s*"authentication_(?:error|failed)"|\b(?:invalid_grant|invalid_token)\b|\b(?:authentication failed|failed to authenticate)\b|\b(?:expired|invalid|revoked) (?:(?:oauth|access|refresh|session) )*token\b|\btoken (?:has expired|expired|is invalid|was revoked)\b/i;
+
+function isClaudeAuthApiError(text: string): boolean {
+  return text.trimStart().startsWith("API Error:") && CLAUDE_AUTH_REJECTION.test(text);
 }
 
-const CLAUDE_AUTH_REJECTION =
-  /\boauth\b|\bauthentication_(?:error|failed)\b|\b(?:invalid_grant|invalid_token)\b|\b(?:authentication failed|failed to authenticate)\b|\b(?:expired|invalid|revoked) (?:access |refresh |session )?token\b|\btoken (?:has expired|expired|is invalid|was revoked)\b/i;
+function isClaudeBadRequest(result: SDKResultMessage): boolean {
+  if ("api_error_status" in result && result.api_error_status != null) {
+    return result.api_error_status === 400;
+  }
+  if (result.subtype === "success") {
+    return (
+      CLAUDE_BAD_REQUEST_ENVELOPE.test(result.result.trimStart()) &&
+      isClaudeAuthApiError(result.result)
+    );
+  }
+  return result.errors.some((error) => CLAUDE_BAD_REQUEST_ENVELOPE.test(error.trimStart()));
+}
 
 function isClaudeAuthBadRequest(result: SDKResultMessage, authFailure: string | undefined) {
   if (!isClaudeBadRequest(result)) return false;
+  if (
+    result.terminal_reason !== "api_error" &&
+    terminalResultError(result.terminal_reason) !== undefined
+  ) {
+    return false;
+  }
+  const listedError = resultUserFacingError(result);
+  if (listedError !== undefined && !isClaudeAuthApiError(listedError)) return false;
   if (authFailure !== undefined) return true;
   return result.subtype === "success"
-    ? CLAUDE_AUTH_REJECTION.test(result.result)
-    : result.errors.some((error) => CLAUDE_AUTH_REJECTION.test(error));
+    ? isClaudeAuthApiError(result.result) || listedError !== undefined
+    : listedError !== undefined;
 }
 
 function terminalStatusFromResult(
@@ -5593,8 +5611,7 @@ function providerFailureFromResult(
       ? "Claude API rate limit reached. Try again later."
       : (terminalResultError(message.terminal_reason, failureHint ?? apiErrorMessage) ??
         (isClaudeBadRequest(message)
-          ? (apiErrorMessage ??
-            "Claude rejected the request (HTTP 400). If your Claude login has expired, run `claude auth login` on this environment's machine, then start a new thread.")
+          ? (apiErrorMessage ?? "Claude rejected the request (HTTP 400).")
           : undefined));
   if (message.subtype !== "success") {
     return makeProviderFailure({
@@ -13367,7 +13384,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : `The custom API endpoint ${endpointHost} reported Claude Code ${rewrittenVersion}, but this session runs Claude Code ${liveQuery.claudeCodeVersion}. Running claude update will not fix this; the endpoint or a proxy behind it rewrote the version.`;
             const failureHint = permissionDenied
               ? message.result
-              : (context.authenticationFailureMessage ??
+              : ((isClaudeBadRequest(message) ? undefined : context.authenticationFailureMessage) ??
                 (usageLimited
                   ? "Claude usage limit reached. Send the message again once the limit resets."
                   : rewrittenVersionError));

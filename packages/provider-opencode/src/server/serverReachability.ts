@@ -14,13 +14,11 @@ export class OpenCodeServerUnreachableError extends Schema.TaggedError<
   OpenCodeServerUnreachableError,
   { readonly brand: unique symbol }
 >()("OpenCodeServerUnreachableError", {
-  serverUrl: Schema.String,
+  origin: Schema.NullOr(Schema.String),
   code: Schema.optional(Schema.String),
-  cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
-    const origin = openCodeServerOrigin(this.serverUrl);
-    const endpoint = origin === undefined ? "" : ` at ${origin}`;
+    const endpoint = this.origin === null ? "" : ` at ${this.origin}`;
     const code = this.code !== undefined && NETWORK_CODE.test(this.code) ? ` (${this.code})` : "";
     return `Could not reach the OpenCode server${endpoint}${code}. Check that the server is running and reachable.`;
   }
@@ -40,26 +38,39 @@ export const httpFailureOf = (cause: unknown): HttpClientError.HttpClientError |
   return undefined;
 };
 
+function networkCode(error: unknown, depth = 0): string | undefined {
+  if (depth >= 8 || typeof error !== "object" || error === null) return undefined;
+  if (
+    P.hasProperty(error, "code") &&
+    typeof error.code === "string" &&
+    NETWORK_CODE.test(error.code)
+  ) {
+    return error.code;
+  }
+  if (error instanceof AggregateError) {
+    for (const nested of error.errors) {
+      const code = networkCode(nested, depth + 1);
+      if (code !== undefined) return code;
+    }
+  }
+  return P.hasProperty(error, "cause") ? networkCode(error.cause, depth + 1) : undefined;
+}
+
+export function openCodeServerUnreachable(serverUrl: string, code?: string) {
+  return new OpenCodeServerUnreachableError({
+    origin: openCodeServerOrigin(serverUrl) ?? null,
+    ...(code === undefined ? {} : { code }),
+  });
+}
+
 export function openCodeTransportFailure(serverUrl: string, cause: unknown) {
   const reason = httpFailureOf(cause)?.reason;
-  if (reason?._tag !== "TransportError") return undefined;
-  let error = reason.cause;
-  for (let depth = 0; depth < 8 && typeof error === "object" && error !== null; depth++) {
-    if (
-      P.hasProperty(error, "code") &&
-      typeof error.code === "string" &&
-      NETWORK_CODE.test(error.code)
-    ) {
-      return new OpenCodeServerUnreachableError({
-        serverUrl: openCodeServerOrigin(serverUrl) ?? "",
-        code: error.code,
-        cause,
-      });
-    }
-    error = P.hasProperty(error, "cause") ? error.cause : undefined;
+  if (reason?._tag === "TransportError") {
+    return openCodeServerUnreachable(serverUrl, networkCode(reason.cause));
   }
-  return new OpenCodeServerUnreachableError({
-    serverUrl: openCodeServerOrigin(serverUrl) ?? "",
-    cause,
-  });
+  const code = networkCode(cause);
+  if (code !== undefined || (cause instanceof TypeError && cause.message === "fetch failed")) {
+    return openCodeServerUnreachable(serverUrl, code);
+  }
+  return undefined;
 }
