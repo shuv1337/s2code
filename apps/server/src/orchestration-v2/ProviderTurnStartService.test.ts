@@ -3678,6 +3678,7 @@ effectIt.effect("terminalizes a starting run when its provider session cannot op
     expect(harness.startRootRun).not.toHaveBeenCalled();
     expect(harness.writeIfRunCurrent).toHaveBeenCalledWith(
       expect.objectContaining({
+        cancelPendingRunRequests: true,
         activeAttemptId: harness.attemptId,
         expectedStatus: "starting",
       }),

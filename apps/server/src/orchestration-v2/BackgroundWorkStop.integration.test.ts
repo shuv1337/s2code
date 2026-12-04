@@ -51,7 +51,11 @@ const stopEarlierBackgroundWork = ({
   readonly stopWithQueue?: "thread.stop" | "run.interrupt";
   readonly olderStart?: boolean;
   readonly workflowMember?: boolean;
-  readonly stalledRun?: "missing-session-terminal" | "returned-interrupt" | "superseded-attempt";
+  readonly stalledRun?:
+    | "missing-session-terminal"
+    | "returned-interrupt"
+    | "superseded-attempt"
+    | "provider-interrupted";
 }) =>
   Effect.gen(function* () {
     const cwd = yield* checkpointWorkspace("background-work-stop");
@@ -390,7 +394,7 @@ const stopEarlierBackgroundWork = ({
         const approvalRequestId = RuntimeRequestId.make("request:stalled-approval");
         const approvalNodeId = NodeId.make("node:stalled-approval");
         const approvalItemId = TurnItemId.make("turn-item:stalled-approval");
-        if (stalledRun === "returned-interrupt") {
+        if (stalledRun === "returned-interrupt" || stalledRun === "provider-interrupted") {
           yield* sink.write({
             events: [
               {
@@ -417,7 +421,7 @@ const stopEarlierBackgroundWork = ({
                 payload: {
                   id: approvalRequestId,
                   nodeId: approvalNodeId,
-                  providerTurnId: codexTurn.id,
+                  providerTurnId: stalledRun === "provider-interrupted" ? null : codexTurn.id,
                   nativeRequestRef: { driver, nativeId: "approval", strength: "strong" },
                   kind: "command",
                   status: "pending",
@@ -458,6 +462,36 @@ const stopEarlierBackgroundWork = ({
               },
             ],
           });
+        }
+        if (stalledRun === "provider-interrupted") {
+          const settled = yield* watch(
+            (event) => event.type === "run.updated" && event.payload.status === "interrupted",
+          );
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: codexTurn.providerThreadId,
+            providerTurnId: codexTurn.id,
+            runOrdinal: first.runOrdinal,
+            status: "interrupted",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(settled);
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(after.nodes.find((node) => node.id === approvalNodeId)?.status, "cancelled");
+          assert.equal(
+            after.turnItems.find((item) => item.id === approvalItemId)?.status,
+            "cancelled",
+          );
+          assert.deepInclude(
+            after.runtimeRequests.find((request) => request.id === approvalRequestId),
+            {
+              status: "cancelled",
+              responseCapability: { type: "not_resumable", reason: "The run was interrupted." },
+            },
+          );
+          return;
         }
         if (stalledRun === "superseded-attempt") {
           yield* sink.write({
@@ -1144,4 +1178,8 @@ it.effect.each(["missing-session-terminal", "returned-interrupt", "superseded-at
 
 it.effect("Stop holds a provider wake that queues before the stopped turn ends", () =>
   stopEarlierBackgroundWork({ wakeAfterStop: true }),
+);
+
+it.effect("a live interrupted run retires approvals the provider did not resolve", () =>
+  stopEarlierBackgroundWork({ stalledRun: "provider-interrupted" }),
 );

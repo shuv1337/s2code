@@ -1,5 +1,7 @@
 import {
   CommandId,
+  EventId,
+  isOrchestrationV2WorkActive,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -117,7 +119,7 @@ export interface EventSinkV2Shape {
     >;
     /** Return no events unless this holds at commit time. */
     readonly onlyIf?: Effect.Effect<boolean>;
-    readonly guardPendingUserInputCancellations?: boolean;
+    readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly moveTurnItemToEnd?: OrchestrationV2TurnItem["id"];
@@ -128,18 +130,22 @@ export interface EventSinkV2Shape {
      * The batch must not also change that run's lifecycle.
      */
     readonly updateDelegatedCompletionOnly?: boolean;
+    readonly cancelPendingRunRequests?: boolean;
+    readonly retainedRuntimeRequestIds?: ReadonlyArray<RuntimeRequestId>;
     readonly unlessNativeThreadOwned?: Pick<
       OrchestrationV2ProviderThread,
       "driver" | "providerInstanceId" | "appThreadId" | "nativeThreadRef"
     >;
     readonly onlyIf?: Effect.Effect<boolean>;
-    readonly guardPendingUserInputCancellations?: boolean;
+    readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeIfRunCurrent: (input: {
-    readonly guardPendingUserInputCancellations?: boolean;
+    readonly cancelPendingRunRequests?: boolean;
+    readonly retainedRuntimeRequestIds?: ReadonlyArray<RuntimeRequestId>;
+    readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly threadId: ThreadId;
     readonly runId: RunId;
@@ -161,7 +167,7 @@ export interface EventSinkV2Shape {
   >;
   /** Commits only if the expected attempt and ordinal still own the provider thread, protecting newer attempts. */
   readonly writeIfProviderThreadOwner: (input: {
-    readonly guardPendingUserInputCancellations?: boolean;
+    readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly providerThreadId: ProviderThreadId;
     readonly runId: RunId;
@@ -366,17 +372,13 @@ const layerBase: Layer.Layer<
 
     // A user can answer after terminal normalization reads the pending request.
     // Recheck inside the write transaction so stale cleanup cannot erase answers.
-    const guardUserInputCancellations =
+    const guardRequestCancellations =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
         const staleRequests = new Set<RuntimeRequestId>();
         const staleNodes = new Set<NodeId>();
         for (const event of events) {
-          if (
-            event.type !== "runtime-request.updated" ||
-            event.payload.kind !== "user_input" ||
-            event.payload.status !== "cancelled"
-          )
+          if (event.type !== "runtime-request.updated" || event.payload.status !== "cancelled")
             continue;
           const current = yield* projectionStore.getRuntimeRequest(
             event.threadId,
@@ -384,7 +386,6 @@ const layerBase: Layer.Layer<
           );
           if (
             current?.status !== "pending" ||
-            current.kind !== "user_input" ||
             current.providerTurnId !== event.payload.providerTurnId ||
             current.responseCapability.type === "message"
           ) {
@@ -400,7 +401,8 @@ const layerBase: Layer.Layer<
               return event.payload.status !== "cancelled" || !staleNodes.has(event.payload.id);
             case "turn-item.updated":
               return (
-                event.payload.type !== "user_input_request" ||
+                (event.payload.type !== "user_input_request" &&
+                  event.payload.type !== "approval_request") ||
                 event.payload.status !== "cancelled" ||
                 !staleRequests.has(event.payload.requestId)
               );
@@ -410,10 +412,13 @@ const layerBase: Layer.Layer<
         });
       });
 
-    const normalizeEvents = (
+    // The enclosing write transaction owns both position normalization and request settlement.
+    const normalizeEvents = Effect.fnUntraced(function* (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
-    ) => {
+      cancelPendingRunRequests = false,
+      retainedRuntimeRequestIds?: ReadonlyArray<RuntimeRequestId>,
+    ) {
       const runOrdinals = new Map(
         events.flatMap((event) =>
           event.type === "run.created" || event.type === "run.updated"
@@ -421,7 +426,7 @@ const layerBase: Layer.Layer<
             : [],
         ),
       );
-      return Effect.forEach(
+      const normalized = yield* Effect.forEach(
         events,
         (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> =>
           event.type === "turn-item.updated"
@@ -435,7 +440,103 @@ const layerBase: Layer.Layer<
             : Effect.succeed(event),
         { concurrency: 1 },
       );
-    };
+      if (!cancelPendingRunRequests) return normalized;
+      // Read on the writer connection: a response committed before terminalization must win.
+      for (const event of events) {
+        if (event.type !== "run.updated") continue;
+        const { status } = event.payload;
+        if (status !== "interrupted" && status !== "failed" && status !== "cancelled") continue;
+        const pending = yield* sql<{ readonly payload_json: string; readonly node_json: string }>`
+          SELECT request.payload_json, node.payload_json AS node_json FROM orchestration_v2_projection_runtime_requests request
+          JOIN orchestration_v2_projection_nodes node ON node.node_id = request.node_id
+          WHERE request.thread_id = ${event.threadId} AND request.status = 'pending'
+            AND node.run_id = ${event.payload.id}
+        `;
+        for (const row of pending) {
+          const request = yield* ProjectionStore.decodeRuntimeRequestPayload(row.payload_json);
+          if (
+            request.responseCapability.type === "message" ||
+            retainedRuntimeRequestIds?.includes(request.id) ||
+            normalized.some(
+              (e) =>
+                e.type === "runtime-request.updated" &&
+                e.payload.id === request.id &&
+                (e.payload.status !== "pending" || e.payload.responseCapability.type === "message"),
+            )
+          )
+            continue;
+          const base = {
+            threadId: event.threadId,
+            runId: event.payload.id,
+            nodeId: request.nodeId,
+            providerInstanceId: event.payload.providerInstanceId,
+            occurredAt: event.occurredAt,
+          };
+          normalized.push({
+            ...base,
+            id: EventId.make(`${event.id}:cancel:${request.id}`),
+            type: "runtime-request.updated",
+            payload: {
+              ...request,
+              status: "cancelled",
+              resolvedAt: event.occurredAt,
+              responseCapability: {
+                type: "not_resumable",
+                reason: status === "failed" ? "The run failed." : `The run was ${status}.`,
+              },
+            },
+          });
+          const node = yield* ProjectionStore.decodeNodePayload(row.node_json);
+          if (
+            (node.status === "idle" || isOrchestrationV2WorkActive(node.status)) &&
+            !normalized.some(
+              (e) =>
+                e.type === "node.updated" &&
+                e.payload.id === node.id &&
+                e.payload.status !== "idle" &&
+                !isOrchestrationV2WorkActive(e.payload.status),
+            )
+          ) {
+            normalized.push({
+              ...base,
+              id: EventId.make(`${event.id}:cancel-node:${node.id}`),
+              type: "node.updated",
+              payload: { ...node, status: "cancelled", completedAt: event.occurredAt },
+            });
+          }
+          const cards = yield* sql<{ readonly payload_json: string }>`
+            SELECT payload_json FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${event.threadId} AND node_id = ${node.id}
+              AND status IN ('pending','waiting','running') AND type IN ('approval_request','user_input_request')
+              AND json_extract(payload_json, '$.requestId') = ${request.id}
+          `;
+          for (const card of cards) {
+            const item = yield* ProjectionStore.decodeTurnItemPayload(card.payload_json);
+            if (
+              normalized.some(
+                (e) =>
+                  e.type === "turn-item.updated" &&
+                  e.payload.id === item.id &&
+                  !isOrchestrationV2WorkActive(e.payload.status),
+              )
+            )
+              continue;
+            normalized.push({
+              ...base,
+              id: EventId.make(`${event.id}:cancel-item:${item.id}`),
+              type: "turn-item.updated",
+              payload: {
+                ...item,
+                status: "cancelled",
+                completedAt: event.occurredAt,
+                updatedAt: event.occurredAt,
+              },
+            });
+          }
+        }
+      }
+      return normalized;
+    });
 
     // The enclosing write or commit span already traces this projection bookkeeping.
     const recordProjectedSequence = Effect.fnUntraced(function* (sequence: number) {
@@ -537,10 +638,12 @@ const layerBase: Layer.Layer<
             ? yield* updateDelegatedCompletionOnly(input.events, () => true)
             : input.events;
           const normalized = yield* normalizeEvents(
-            input.guardPendingUserInputCancellations === true
-              ? yield* guardUserInputCancellations(events)
+            input.guardPendingRequestCancellations === true
+              ? yield* guardRequestCancellations(events)
               : events,
             input.moveTurnItemToEnd,
+            input.cancelPendingRunRequests,
+            input.retainedRuntimeRequestIds,
           );
           const committed = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -616,9 +719,12 @@ const layerBase: Layer.Layer<
             }
 
             const normalized = yield* normalizeEvents(
-              input.guardPendingUserInputCancellations === true
-                ? yield* guardUserInputCancellations(input.events)
+              input.guardPendingRequestCancellations === true
+                ? yield* guardRequestCancellations(input.events)
                 : input.events,
+              undefined,
+              input.cancelPendingRunRequests,
+              input.retainedRuntimeRequestIds,
             );
             const storedEvents = yield* eventStore.append({
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -682,8 +788,8 @@ const layerBase: Layer.Layer<
           }
 
           const normalized = yield* normalizeEvents(
-            input.guardPendingUserInputCancellations === true
-              ? yield* guardUserInputCancellations(input.events)
+            input.guardPendingRequestCancellations === true
+              ? yield* guardRequestCancellations(input.events)
               : input.events,
           );
           const storedEvents = yield* eventStore.append({
@@ -867,6 +973,8 @@ const layerBase: Layer.Layer<
             runId === undefined
               ? input.events
               : yield* updateDelegatedCompletionOnly(input.events, (id) => id === runId),
+            undefined,
+            true,
           );
           const storedEvents = yield* eventStore.append({
             commandId: input.commandId,

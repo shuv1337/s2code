@@ -216,6 +216,7 @@ const fixture = Effect.fn("fixture")(function* (
     online: true,
     kind: "local" as "local" | "ssh",
     failShutdown: false,
+    shutdownUnavailable: false,
     shutdownDelay: undefined as Duration.Input | undefined,
     adbDevices: undefined as { code: number; stdout: string; stderr: string } | undefined,
   };
@@ -258,6 +259,8 @@ const fixture = Effect.fn("fixture")(function* (
       }
       if (request.url.endsWith("/shutdown")) {
         yield* Deferred.succeed(shutdownRequested, undefined);
+        if (connection.shutdownUnavailable)
+          return HttpClientResponse.fromWeb(request, new Response("Unavailable", { status: 503 }));
         if (connection.shutdownDelay !== undefined) yield* Effect.sleep(connection.shutdownDelay);
         if (connection.failShutdown)
           return HttpClientResponse.fromWeb(request, Response.json({ ok: false }));
@@ -374,6 +377,12 @@ const fixture = Effect.fn("fixture")(function* (
       ),
     ensureReady: (onPhase) =>
       Effect.gen(function* () {
+        if (connection.kind === "ssh" && !connection.online)
+          return yield* new DeviceHost.DeviceHostError({
+            hostId: LOCAL_DEVICE_HOST_ID,
+            step: "probe",
+            cause: new Error("offline"),
+          });
         if (runtimeFailure && runtimeFailure._tag !== "AgentDeviceStartError")
           return yield* runtimeFailure;
         starts.push("start");
@@ -2237,6 +2246,29 @@ describe("agent session release on close", () => {
       expect(closedSessions).toHaveLength(1);
     }),
   );
+  it.effect.each([false, true])(
+    "queues a disconnected SSH shutdown until reconnect (reopen=%s)",
+    (reopen) =>
+      Effect.gen(function* () {
+        const { service, connection, requests } = yield* fixture();
+        connection.kind = "ssh";
+        yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        const threadId = ThreadId.make("queued-shutdown");
+        const session = yield* openClaim(service, threadId);
+        connection.online = false;
+        if (reopen) yield* service.shutdown(session);
+        else yield* service.close({ threadId, shutdown: true });
+        yield* service.shutdown(session);
+        expect((yield* service.state).sessions).toHaveLength(0);
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(0);
+        connection.online = true;
+        if (reopen) yield* openClaim(service, threadId, session.deviceId);
+        yield* service.drainHostShutdowns(session.hostId);
+        yield* service.drainHostShutdowns(session.hostId);
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(reopen ? 0 : 1);
+      }),
+  );
+
   it.effect("releases peer claims before a close shuts down", () =>
     Effect.gen(function* () {
       const { service, closedSessions } = yield* fixture();
@@ -2256,6 +2288,40 @@ describe("agent session release on close", () => {
         closedSessions.map((body) => (body as { params: { session: string } }).params.session),
       ).toEqual(names);
     }),
+  );
+
+  it.effect.each(["failed reopen", "disable", "release fails", "hub rejects"] as const)(
+    "preserves the queued SSH shutdown lifecycle when %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const { service, connection, requests } = yield* fixture(
+          Effect.void,
+          undefined,
+          false,
+          undefined,
+          false,
+          undefined,
+          { onClose: Effect.succeed(scenario === "release fails" ? "reject" : "ok") },
+        );
+        connection.kind = "ssh";
+        yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        const threadId = ThreadId.make("pending-shutdown");
+        const session = yield* openClaim(service, threadId);
+        connection.online = false;
+        yield* service.close({ threadId, shutdown: true });
+        if (scenario === "failed reopen")
+          expect(
+            (yield* openClaim(service, threadId, session.deviceId).pipe(Effect.result))._tag,
+          ).toBe("Failure");
+        if (scenario === "disable") yield* service.configure({ enabled: false });
+        connection.online = true;
+        connection.failShutdown = scenario === "hub rejects";
+        yield* service.drainHostShutdowns(session.hostId);
+        yield* service.drainHostShutdowns(session.hostId);
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(
+          scenario === "disable" ? 0 : 1,
+        );
+      }),
   );
 
   it.effect("keeps an idle claim whose thread resumed while its release waited for the lock", () =>
@@ -2297,6 +2363,53 @@ describe("agent session release on close", () => {
       expect(yield* service.releaseIdleClaim(reopened, idle)).toBe(true);
       expect((yield* service.state).sessions).toEqual([]);
       expect(closedSessions).toHaveLength(2);
+    }),
+  );
+
+  it.effect(
+    "bounds queued transport retries without holding the lifecycle lock while draining",
+    () =>
+      Effect.gen(function* () {
+        const { service, connection, requests, shutdownRequested } = yield* fixture();
+        connection.kind = "ssh";
+        yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        const claim = yield* openClaim(service, ThreadId.make("retry-budget"));
+        connection.online = false;
+        yield* service.shutdown(claim);
+        connection.online = true;
+        connection.shutdownDelay = "5 seconds";
+        const drain = yield* service.drainHostShutdowns(claim.hostId).pipe(Effect.forkChild);
+        yield* Deferred.await(shutdownRequested);
+        yield* service.withLifecycleLock(Effect.void);
+        yield* TestClock.adjust("5 seconds");
+        yield* Fiber.join(drain);
+        yield* openClaim(service, claim.threadId);
+        connection.online = false;
+        yield* service.shutdown(claim);
+        connection.online = true;
+        connection.shutdownUnavailable = true;
+        for (let i = 0; i < 4; i++) yield* service.drainHostShutdowns(claim.hostId);
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(4);
+      }),
+  );
+
+  it.effect("does not queue close or shutdown for a failed SSH host", () =>
+    Effect.gen(function* () {
+      const { service, connection, requests } = yield* fixture();
+      connection.kind = "ssh";
+      yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      const threadId = ThreadId.make("failed-host");
+      const claim = yield* openClaim(service, threadId);
+      connection.online = false;
+      yield* service.setHostStatus(claim.hostId, {
+        status: "failed",
+        detail: "SSH authentication failed",
+      });
+      yield* service.close({ threadId, shutdown: true }).pipe(Effect.flip);
+      yield* service.shutdown(claim).pipe(Effect.flip);
+      connection.online = true;
+      yield* service.drainHostShutdowns(claim.hostId);
+      expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(0);
     }),
   );
 

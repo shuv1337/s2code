@@ -657,6 +657,7 @@ export const layer: Layer.Layer<
           }),
         );
         const written = yield* eventSink.writeIfRunCurrent({
+          cancelPendingRunRequests: status !== "completed",
           threadId: run.threadId,
           runId,
           activeAttemptId: attempt.id,

@@ -2986,12 +2986,11 @@ const make = Effect.gen(function* () {
                   force: reveal === true,
                 }),
               );
-              // Only an explicit show is sure to reach a client; desktop tabs are visible without a viewer.
               const remainingMs = deadlineMs - performance.now();
-              if (reveal === true && tab.viewers.size === 0 && tab.desktop === null)
+              if (tab.viewers.size === 0 && tab.desktop === null)
                 shown = awaitViewer(tab, Math.min(REVEAL_VIEWER_WAIT_MS, remainingMs));
               // A desktop panel reports the revealed tab shown a few hops after the reveal.
-              else if (reveal === true && !isVisible(tab))
+              else if (!isVisible(tab))
                 shown = runPromise(
                   desktopChannel.awaitShown(
                     tab,
@@ -3000,7 +2999,15 @@ const make = Effect.gen(function* () {
                 ).then(constVoid);
             }
             await shown;
-            return statusWithTitle(tab, request.agentSessionId);
+            const status = await statusWithTitle(tab, request.agentSessionId);
+            if (status.visible) return status;
+            const visibilityReason =
+              reveal === false
+                ? "Opened in the background."
+                : reveal === true
+                  ? "No viewer confirmed showing the tab before the reveal timeout."
+                  : "No viewer confirmed showing the tab. The client's floating preview auto-show setting may be off.";
+            return { ...status, visibilityReason };
           },
           deadlineMs,
         );

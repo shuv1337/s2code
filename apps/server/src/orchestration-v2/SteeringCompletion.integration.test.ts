@@ -13,6 +13,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RuntimeRequestId,
@@ -4495,55 +4496,104 @@ it.effect.each(["next", "/goal ship it", "fresh next"])(
     }),
 );
 
-it.effect("stops a turn that is still starting when a goal is sent into it", () =>
-  Effect.gen(function* () {
-    const { cwd, layer, send, started } = yield* goalHarness("goal-during-start");
-    yield* Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const threadId = ThreadId.make("thread:goal-during-start");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create"),
-        threadId,
-        projectId: ProjectId.make("project:goal-during-start"),
-        title: "Goal during start",
-        modelSelection: runSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      // The stopped run's end starts the queue, which then needs one more drain.
-      const goalStarting = yield* orchestrator.streamDomainEvents.pipe(
-        Stream.filter(
-          (event) => event.type === "run.updated" && event.payload.status === "starting",
-        ),
-        Stream.take(1),
-        Stream.runDrain,
-        Effect.forkScoped({ startImmediately: true }),
-      );
-      yield* send("first", "first", "auto");
-      yield* send("goal", "/goal all tests pass", "auto");
-      yield* worker.drain();
-      yield* Fiber.join(goalStarting);
-      yield* worker.drain();
+it.effect.each(["auto", "promote"] as const)(
+  "a goal sent by %s stops the starting turn and cancels its live approval",
+  (delivery) =>
+    Effect.gen(function* () {
+      const { cwd, layer, send, started } = yield* goalHarness("goal-during-start");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make("thread:goal-during-start");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:goal-during-start"),
+          title: "Goal during start",
+          modelSelection: runSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        // The stopped run's end starts the queue, which then needs one more drain.
+        const goalStarting = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "run.updated" && event.payload.status === "starting",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* send("first", "first", "auto");
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        const requestId = RuntimeRequestId.make("goal-interrupted-approval");
+        const sink = yield* EventSink.EventSinkV2;
+        yield* sink.write({
+          events: [
+            {
+              type: "runtime-request.updated",
+              id: EventId.make("goal-approval"),
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                id: requestId,
+                nodeId: run.rootNodeId!,
+                kind: "command",
+                status: "pending",
+                providerTurnId: null,
+                nativeRequestRef: null,
+                responseCapability: {
+                  type: "live",
+                  providerSessionId: ProviderSessionId.make("pre-start-session"),
+                },
+                createdAt: now,
+                resolvedAt: null,
+              },
+            },
+          ],
+        });
+        yield* send("goal", "/goal all tests pass", delivery === "auto" ? "auto" : "queue");
+        if (delivery === "promote") {
+          const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+            (r) => r.status === "queued",
+          )!;
+          yield* orchestrator.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("promote-goal"),
+            threadId,
+            queuedRunId: queued.id,
+            targetRunId: run.id,
+          });
+        }
+        const approval = (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.find(
+          (request) => request.id === requestId,
+        );
+        assert.equal(approval?.status, "cancelled");
+        assert.equal(approval?.responseCapability.type, "not_resumable");
+        yield* worker.drain();
+        yield* Fiber.join(goalStarting);
+        yield* worker.drain();
 
-      const projection = yield* orchestrator.getThreadProjection(threadId);
-      const statusOf = (text: string) =>
-        projection.runs.find(
-          (run) =>
-            projection.messages.find((message) => message.id === run.userMessageId)?.text === text,
-        )?.status;
-      assert.equal(statusOf("first"), "interrupted");
-      assert.deepEqual(
-        started.map((turn) => turn.message.text),
-        ["/goal all tests pass"],
-      );
-    }).pipe(Effect.provide(layer));
-  }),
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const statusOf = (text: string) =>
+          projection.runs.find(
+            (run) =>
+              projection.messages.find((message) => message.id === run.userMessageId)?.text ===
+              text,
+          )?.status;
+        assert.equal(statusOf("first"), "interrupted");
+        assert.deepEqual(
+          started.map((turn) => turn.message.text),
+          ["/goal all tests pass"],
+        );
+      }).pipe(Effect.provide(layer));
+    }),
 );
 
 it.effect("stops the running turn when a goal clear ends the goal driving it", () =>

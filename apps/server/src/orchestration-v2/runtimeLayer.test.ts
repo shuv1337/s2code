@@ -13095,6 +13095,35 @@ it.layer(layerSharedApplicationDataPlaneTest)("pending provider interruption", (
       assert.isDefined(run);
       assert.equal(run.status, "starting");
 
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const requestId = RuntimeRequestId.make("request:pre-start");
+      assert.isNotNull(run.rootNodeId);
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:pre-start-request"),
+            type: "runtime-request.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: requestId,
+              nodeId: run.rootNodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("session:pre-start"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        ],
+      });
       const interrupt = yield* threadManagement.interruptThread({
         projectId,
         commandId: CommandId.make("runtime-layer-pending-interrupt-command"),
@@ -13105,6 +13134,13 @@ it.layer(layerSharedApplicationDataPlaneTest)("pending provider interruption", (
       assert.equal(interrupt.type, "interrupt_requested");
 
       const interrupted = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepInclude(
+        interrupted.runtimeRequests.find((request) => request.id === requestId),
+        {
+          status: "cancelled",
+          responseCapability: { type: "not_resumable", reason: "The run was interrupted." },
+        },
+      );
       assert.equal(interrupted.runs[0]?.status, "interrupted");
       assert.equal(interrupted.attempts[0]?.status, "interrupted");
       assert.equal(

@@ -4218,7 +4218,7 @@ it.effect("preview_open reports a tab it shows as visible once the client attach
       const opened = yield* broker.invoke<PreviewAutomationStatus>({
         scope,
         operation: "open",
-        input: { reuseExistingTab: false, open: true },
+        input: { reuseExistingTab: false },
       });
 
       expect(opened.visible).toBe(true);
@@ -4242,6 +4242,7 @@ it.effect("preview_open reports a hidden desktop tab it reveals as visible", () 
       });
       const tabId = PreviewTabId.make(created.tabId!);
       expect(created.visible).toBe(false);
+      expect(created.visibilityReason).toContain("background");
       // Like the desktop renderer, the docked panel reports the tab shown after the reveal arrives.
       yield* Effect.gen(function* () {
         let event;
@@ -4256,11 +4257,37 @@ it.effect("preview_open reports a hidden desktop tab it reveals as visible", () 
         scope,
         tabId,
         operation: "open",
-        input: { open: true },
+        input: {},
       });
 
       expect(opened.visible).toBe(true);
       expect(opened.tabs).toEqual([expect.objectContaining({ tabId, visible: true })]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  { input: {}, reason: "auto-show", force: false },
+  { input: { open: true }, reason: "timeout", force: true },
+])("preview_open explains an unconfirmed reveal (force=$force)", ({ input, reason, force }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* ServerBrowser.ServerBrowser;
+      const broker = yield* Broker.PreviewAutomationBroker;
+      const manager = yield* Manager.PreviewManager;
+      const events = yield* manager.subscribeEvents;
+      yield* Effect.yieldNow;
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input,
+      });
+      let event;
+      do event = yield* PubSub.take(events);
+      while (event.type !== "navigated" || !event.snapshot.revealRequest);
+      expect(event.snapshot.revealRequest.force).toBe(force);
+      expect(opened.visible).toBe(false);
+      expect(opened.visibilityReason).toContain(reason);
     }),
   ).pipe(Effect.provide(layer)),
 );
