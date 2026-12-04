@@ -259,13 +259,43 @@ function isBunGlobalCommandPath(commandPath: string): boolean {
  * `<bun install>/install/global/node_modules/<pkg>/…`. Null when the real path
  * does not show it, such as a Windows `.bunx` shim.
  */
-export function bunGlobalPackageFromCommandPath(realCommandPath: string): string | null {
-  return (
-    /\/install\/global\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(
-      realCommandPath.replaceAll("\\", "/"),
-    )?.[1] ?? null
+const bunGlobalPackagePath = (realCommandPath: string) =>
+  /^(.*?\/install\/global\/node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(
+    realCommandPath.replaceAll("\\", "/"),
   );
+
+export function bunGlobalPackageFromCommandPath(realCommandPath: string): string | null {
+  return bunGlobalPackagePath(realCommandPath)?.[2] ?? null;
 }
+
+const decodePackageManifestName = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      name: Schema.String.check(Schema.isPattern(/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i)),
+    }),
+  ),
+);
+
+export const readPackageManifestName = Effect.fn("ProviderMaintenance.readPackageManifestName")(
+  function* (manifest: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const contents = yield* fs.readFileString(manifest).pipe(Effect.option);
+    return contents.pipe(
+      Option.flatMap(decodePackageManifestName),
+      Option.map((metadata) => metadata.name),
+      Option.getOrNull,
+    );
+  },
+);
+
+export const readBunGlobalPackageName = Effect.fn("ProviderMaintenance.readBunGlobalPackageName")(
+  function* (realCommandPath: string) {
+    const [, directory, name] = bunGlobalPackagePath(realCommandPath) ?? [];
+    if (!directory || !name) return null;
+    const path = yield* Path.Path;
+    return (yield* readPackageManifestName(path.join(directory, "package.json"))) ?? name;
+  },
+);
 
 function isYarnGlobalCommandPath(commandPath: string): boolean {
   return /\/yarn\/(?:data\/)?global\/node_modules\//.test(normalizeCommandPath(commandPath));
@@ -1029,7 +1059,8 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
     // A fork published under its own name (shuvcode for OpenCode) must update that package, or
     // the configured binary stays untouched. It is trusted because Bun silently skips untrusted
     // install scripts, leaving its postinstall-placed native binary as a failing stub.
-    const bunPackageName = bunGlobalPackageFromCommandPath(context.realCommandPath) ?? packageName;
+    const bunPackageName =
+      (yield* readBunGlobalPackageName(context.realCommandPath)) ?? packageName;
     const services = yield* Effect.context<ProviderMaintenanceResolverServices>();
     return makeProviderMaintenanceCapabilities({
       provider: definition.provider,

@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { windowsForwarderShim } from "../apps/server/src/cli/windowsForwarderShim.ts";
+import { installerTestEnv } from "./lib/installer-test-env.ts";
 
 const hasPwsh =
   NodeChildProcess.spawnSync(
@@ -68,9 +69,8 @@ printf 200
 `,
     { mode: 0o755 },
   );
-  env = {
-    PATH: `${fixtureBin}:${process.env.PATH}`,
-    HOME: home,
+  env = installerTestEnv(home, {
+    PATH: `${fixtureBin}:${installerTestEnv(home).PATH}`,
     TERM: "dumb",
     FIXTURE_ASSETS: assets,
     FIXTURE_REQUESTS: NodePath.join(root, "requests"),
@@ -82,12 +82,7 @@ printf 200
     T3CODE_VERSION: "9.9.9",
     T3CODE_RELEASE_BASE_URL: "https://upstream.invalid",
     PROCESSOR_ARCHITECTURE: "AMD64",
-    ...Object.fromEntries(
-      ["SystemRoot", "TMPDIR", "TEMP", "TMP"]
-        .filter((key) => process.env[key])
-        .map((key) => [key, process.env[key]]),
-    ),
-  };
+  });
 });
 afterEach(() => NodeFS.rmSync(root, { recursive: true, force: true }));
 
@@ -229,7 +224,10 @@ describe
         NodeFS.symlinkSync(updatedRuntime, legacy);
         for (const command of [canonical, legacy]) {
           expect(
-            NodeChildProcess.execFileSync(command, ["--version"], { encoding: "utf8" }).trim(),
+            NodeChildProcess.execFileSync(command, ["--version"], {
+              encoding: "utf8",
+              env: installerTestEnv(home),
+            }).trim(),
           ).toBe("legacy-updated-runtime");
         }
       } else {
@@ -241,7 +239,10 @@ describe
       expect(reinstalled.stderr).toContain("already downloaded");
       if (kind === "sh") {
         expect(
-          NodeChildProcess.execFileSync(canonical, ["--version"], { encoding: "utf8" }).trim(),
+          NodeChildProcess.execFileSync(canonical, ["--version"], {
+            encoding: "utf8",
+            env: installerTestEnv(home),
+          }).trim(),
         ).toBe("fork-runtime");
       }
     },

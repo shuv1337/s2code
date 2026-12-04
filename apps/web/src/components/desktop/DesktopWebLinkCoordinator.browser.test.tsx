@@ -330,6 +330,16 @@ it("pairs with Local environment disabled, where there is no primary environment
   );
 });
 
+it("opens a remote thread from a startup link with Local environment disabled", async () => {
+  setup();
+  state.localEnvironmentDisabled = true;
+  await using _coordinator = await mount("s2code://threads/remote-env/thread-one");
+  await vi.waitFor(() =>
+    expect(state.navigate).toHaveBeenCalledExactlyOnceWith({ href: "/remote-env/thread-one" }),
+  );
+  expect(state.openScratchProject).not.toHaveBeenCalled();
+});
+
 it("holds a launch PR link with Local environment disabled until discovery settles", async () => {
   setup();
   state.localEnvironmentDisabled = true;

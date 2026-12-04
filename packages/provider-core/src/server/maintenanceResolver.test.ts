@@ -1946,23 +1946,19 @@ it.layer(
       }),
   );
 
-  it.effect.skipIf(!symlinksSupported)(
-    "updates the bun global package the binary links into, not the driver's package",
-    () =>
+  it.effect.each([
+    { directory: "fork-tool", manifest: undefined },
+    { directory: "fork-alias", manifest: '{"name":"fork-tool"}' },
+  ])(
+    "updates the published package behind a bun global link into $directory",
+    ({ directory, manifest }) =>
       Effect.gen(function* () {
-        // `~/.bun/bin/fork-tool` -> `~/.bun/install/global/node_modules/fork-tool/…`
         const tempDir = yield* makeTempDir("t3-bun-fork-capabilities");
         const bunDir = NodePath.join(tempDir, ".bun");
-        const target = NodePath.join(
-          bunDir,
-          "install",
-          "global",
-          "node_modules",
-          "fork-tool",
-          "bin",
-          "launcher.mjs",
-        );
+        const packageDir = NodePath.join(bunDir, "install", "global", "node_modules", directory);
+        const target = NodePath.join(packageDir, "bin", "launcher.mjs");
         writeExecutable(target);
+        if (manifest) NodeFS.writeFileSync(NodePath.join(packageDir, "package.json"), manifest);
         const link = NodePath.join(bunDir, "bin", "fork-tool");
         NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
         NodeFS.symlinkSync(target, link);
@@ -1981,6 +1977,7 @@ it.layer(
           lockKey: "bun-global",
         });
       }),
+    { skip: !symlinksSupported },
   );
 
   it.effect.skipIf(windowsHost)("switches to native updates and runs the resolved executable", () =>

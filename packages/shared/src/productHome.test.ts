@@ -161,6 +161,29 @@ it.each([".t3", ".T3"])("refuses the upstream home %s even when HOME is a git ch
   expect(NodeFS.existsSync(home)).toBe(false);
 });
 
+it.each(["userdata", "dev", "runtime", "caches", "other", "worktrees"])(
+  "refuses the direct upstream .t3/%s subdirectory as a product home",
+  (name) => {
+    const home = NodePath.join(root, ".t3", name);
+    expect(() => ensureProductHome(home)).toThrow("upstream .t3 home");
+    expect(NodeFS.existsSync(home)).toBe(false);
+  },
+);
+
+it("claims fixture homes inside upstream worktrees while protecting foreign .t3 directories", () => {
+  const worktree = NodePath.join(root, ".t3", "worktrees", "branch");
+  const home = NodePath.join(worktree, "tmp", "fixture-home");
+  ensureProductHome(home);
+  expect(NodeFS.readFileSync(NodePath.join(home, ".product-identity"), "utf8")).toBe("s2code\n");
+  expect(() => ensureProductHome(NodePath.join(worktree, "tmp", ".t3"))).toThrow(
+    "upstream .t3 home",
+  );
+  NodeFS.writeFileSync(NodePath.join(worktree, ".git"), "gitdir: disposable");
+  const devHome = NodePath.join(worktree, ".t3");
+  ensureProductHome(devHome);
+  expect(NodeFS.readFileSync(NodePath.join(devHome, ".product-identity"), "utf8")).toBe("s2code\n");
+});
+
 const writeOwnedHome = (name: string, identity: string) => {
   const directory = NodePath.join(root, name);
   NodeFS.mkdirSync(NodePath.join(directory, "userdata"), { recursive: true });

@@ -15,6 +15,12 @@ S2Code detects your installed version automatically. OpenCode 1.x has **Limited 
 - **External server**: Set **Server URL** and password in provider settings (does not forward local `OPENCODE_SERVER_PASSWORD`).
 - **Updating a local service**: When **Server URL** points to a local OpenCode background service (using its exact host/port—`127.0.0.1` for `0.0.0.0`, `[::1]` for `[::]`, not `localhost`), S2Code upgrades the CLI and restarts the service (interrupting active turns; configure service env vars with `opencode service set env <name> <value>`). Other external servers must be restarted manually.
 
+### S2Code orchestration tools
+
+Local external OpenCode **2.x** servers automatically receive the per-thread S2Code MCP tools (`t3-code`). External OpenCode **1.x** servers use a global MCP configuration, so S2Code does not register thread-scoped tools there. A remote external server cannot reach S2Code's loopback MCP endpoint, so `t3-code` is unavailable there on either version.
+
+If you need S2Code's MCP orchestration tools with OpenCode, use a local **2.x** server. Leave **Server URL** empty to let S2Code manage it, or use a loopback URL for your own local **2.x** service.
+
 ## Compaction, approvals, and catalog refresh
 
 - **Compaction**: Send `/compact` manually, or configure `compaction` (`auto`, `buffer`, `keep.tokens`) in `opencode.json` on OpenCode 2.

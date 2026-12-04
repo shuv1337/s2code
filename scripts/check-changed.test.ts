@@ -24,7 +24,7 @@ import {
   runSteps,
   splitTests,
   type Step,
-} from "./check-changed.ts";
+} from "./check-changed-program.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
 const GiB = 1024 ** 3;
@@ -397,7 +397,9 @@ function launcherFixture() {
   };
   for (const file of [
     "scripts/check-changed.ts",
+    "scripts/check-changed-program.ts",
     "scripts/check-changed-command.ts",
+    "scripts/lib/dependency-preflight.ts",
     ".github/scripts/ci-changes.cjs",
   ]) {
     write(file, NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8"));
@@ -426,11 +428,11 @@ function launcherFixture() {
   );
   // Select the Windows launcher without changing the Effect runtime's host platform.
   write(
-    "scripts/check-changed.ts",
-    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check-changed.ts"), "utf8").replace(
-      "vitePlusCommand(args, platform)",
-      'vitePlusCommand(args, "win32")',
-    ),
+    "scripts/check-changed-program.ts",
+    NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "check-changed-program.ts"),
+      "utf8",
+    ).replace("vitePlusCommand(args, platform)", 'vitePlusCommand(args, "win32")'),
   );
   for (const name of ["effect", "@effect/platform-node", "@t3tools/shared"]) {
     const dest = NodePath.join(root, "node_modules", name);

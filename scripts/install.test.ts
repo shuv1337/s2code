@@ -7,17 +7,14 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
+import { installerTestEnv } from "./lib/installer-test-env.ts";
 
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer terminal", () => {
   it.each([false, true])(
     "preserves download and install behavior (HTTP failure: %s)",
     async (fail) => {
       const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-progress-"));
-      const fixtureEnv = {
-        PATH: process.env.PATH ?? "/usr/bin:/bin",
-        HOME: root,
-        USERPROFILE: root,
-      };
+      const fixtureEnv = installerTestEnv(root);
       const version = "1.2.3";
       const stem = `s2code-${version}-linux-${HostProcess.Architecture.defaultValue()}`;
       const archiveName = `${stem}.tar.gz`;
@@ -152,14 +149,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer home
       const install = () =>
         NodeChildProcess.spawnSync("sh", [NodePath.resolve(import.meta.dirname, "install.sh")], {
           cwd: root,
-          env: {
-            ...process.env,
-            HOME: root,
+          env: installerTestEnv(root, {
             S2CODE_HOME: homeName,
             S2CODE_VERSION: version,
             S2CODE_INSTALL_BIN_DIR: NodePath.dirname(launcher),
             S2CODE_RELEASE_BASE_URL: "http://127.0.0.1:1",
-          },
+          }),
           encoding: "utf8",
         });
       // The second run replaces the launcher the first wrote, newlines in its path and all.
@@ -175,6 +170,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer home
         NodeChildProcess.execFileSync(launcher, ["--version"], {
           cwd: NodeOS.tmpdir(),
           encoding: "utf8",
+          env: installerTestEnv(root),
         }).trim(),
       ).toBe("t3 v1.2.3");
     } finally {
@@ -228,9 +224,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
       const { code, output } = await new Promise<{ code: number | null; output: string }>(
         (resolve, reject) => {
           const child = NodeChildProcess.spawn("sh", [installer], {
-            env: {
-              ...process.env,
-              HOME: root,
+            env: installerTestEnv(root, {
               S2CODE_VERSION: "",
               SHUV2CODE_VERSION: "",
               S2CODE_CHANNEL: channel,
@@ -242,7 +236,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
               // A wrong version must fail here instead of downloading a real release.
               S2CODE_RELEASE_BASE_URL: origin,
               SHUV2CODE_RELEASE_BASE_URL: "",
-            },
+            }),
             stdio: ["ignore", "pipe", "pipe"],
           });
           let output = "";
@@ -285,9 +279,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
               "sh",
               [NodePath.resolve(import.meta.dirname, "install.sh")],
               {
-                env: {
-                  ...process.env,
-                  HOME: root,
+                env: installerTestEnv(root, {
                   S2CODE_CHANNEL: "",
                   SHUV2CODE_CHANNEL: "",
                   S2CODE_VERSION: "1.2.3",
@@ -298,7 +290,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
                   SHUV2CODE_INSTALL_BIN_DIR: "",
                   S2CODE_RELEASE_BASE_URL: `http://127.0.0.1:${address.port}`,
                   SHUV2CODE_RELEASE_BASE_URL: "",
-                },
+                }),
                 stdio: ["ignore", "pipe", "pipe"],
               },
             );
@@ -347,10 +339,7 @@ async function installOver(input: {
   const result = NodeChildProcess.spawnSync(command, args, {
     encoding: "utf8",
     ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-    env: {
-      ...process.env,
-      HOME: input.root,
-      USERPROFILE: input.root,
+    env: installerTestEnv(input.root, {
       SHUV2CODE_CHANNEL: "",
       S2CODE_CHANNEL: "",
       S2CODE_VERSION: "1.2.3",
@@ -358,7 +347,7 @@ async function installOver(input: {
       S2CODE_INSTALL_BIN_DIR: input.binDir,
       S2CODE_RELEASE_BASE_URL: "http://127.0.0.1:9",
       ...input.env,
-    },
+    }),
   });
   return { code: result.status, output: `${result.stdout}${result.stderr}`, target };
 }
@@ -563,15 +552,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         const otherBin = NodePath.join(root, "other");
         await NodeFSP.mkdir(otherBin);
         await NodeFSP.writeFile(NodePath.join(otherBin, "s2code.cmd"), "@echo off\r\n");
-        // Windows spells it Path; a second PATH key would be ambiguous.
-        const pathKey =
-          Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+        const { PATH } = installerTestEnv(root);
         const shadowed = await installOver({
           root,
           script: "install.ps1",
           home,
           binDir,
-          env: { [pathKey]: `${otherBin};${process.env[pathKey] ?? ""}` },
+          env: { PATH: `${otherBin};${PATH ?? ""}` },
         });
         expect(shadowed.code, shadowed.output).toBe(0);
         expect(shadowed.output).toContain(`Add ${binDir} to your PATH`);
@@ -582,7 +569,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
           script: "install.ps1",
           home,
           binDir,
-          env: { [pathKey]: `${binDir}\\;${process.env[pathKey] ?? ""}` },
+          env: { PATH: `${binDir}\\;${PATH ?? ""}` },
         });
         expect(slashed.code, slashed.output).toBe(0);
         expect(slashed.output).toContain(`Add ${binDir} to your PATH`);
@@ -592,7 +579,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
           script: "install.ps1",
           home,
           binDir: `${binDir}\\`,
-          env: { [pathKey]: `${binDir}\\;${process.env[pathKey] ?? ""}` },
+          env: { PATH: `${binDir}\\;${PATH ?? ""}` },
         });
         expect(bothSlashed.code, bothSlashed.output).toBe(0);
         expect(bothSlashed.output).toContain(`Add ${binDir} to your PATH`);
@@ -680,15 +667,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chec
                 "sh",
                 [NodePath.resolve(import.meta.dirname, "install.sh")],
                 {
-                  env: {
-                    ...process.env,
-                    HOME: root,
+                  env: installerTestEnv(root, {
                     PATH: tools,
                     S2CODE_VERSION: version,
                     S2CODE_HOME: home,
                     S2CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
                     S2CODE_RELEASE_BASE_URL: `http://127.0.0.1:${address.port}`,
-                  },
+                  }),
                   stdio: ["ignore", "pipe", "pipe"],
                 },
               );
@@ -708,6 +693,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chec
             expect(
               NodeChildProcess.execFileSync(NodePath.join(root, "bin/s2code"), ["--version"], {
                 encoding: "utf8",
+                env: installerTestEnv(root),
               }).trim(),
             ).toBe("t3 v1.2.3");
           } else {
@@ -794,18 +780,17 @@ if (publish && process.env.T3_TEST_INSTALLER === 'first') await fetch(process.en
             "sh",
             [NodePath.join(import.meta.dirname, "install.sh")],
             {
-              env: {
-                HOME: root,
+              env: installerTestEnv(root, {
                 VITEST: "true",
                 TMPDIR: NodeOS.tmpdir(),
-                PATH: `${tools}:${process.env.PATH}`,
+                PATH: `${tools}:${installerTestEnv(root).PATH}`,
                 S2CODE_VERSION: version,
                 S2CODE_HOME: home,
                 S2CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin", id),
                 S2CODE_RELEASE_BASE_URL: origin,
                 T3_TEST_ORIGIN: origin,
                 T3_TEST_INSTALLER: id,
-              },
+              }),
               stdio: ["ignore", "pipe", "pipe"],
             },
           );

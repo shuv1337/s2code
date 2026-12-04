@@ -80,10 +80,14 @@ export function ensureProductHome(directory: string, claim = true): void {
     NodePath.dirname(canonical).toLowerCase() !==
       canonicalProductPath(NodeOS.homedir()).toLowerCase() &&
     NodeFS.existsSync(NodePath.join(NodePath.dirname(canonical), ".git"));
-  if (
-    canonical.split(NodePath.sep).some((segment) => segment.toLowerCase() === ".t3") &&
-    !developmentHome
-  ) {
+  const segments = canonical.toLowerCase().split(NodePath.sep);
+  const upstreamHome = segments.some((segment, index) => {
+    if (segment !== ".t3") return false;
+    if (index === segments.length - 1) return !developmentHome;
+    // Worktrees can host their own state and test fixtures; the upstream state tree cannot.
+    return segments[index + 1] !== "worktrees" || index + 3 >= segments.length;
+  });
+  if (upstreamHome) {
     throw new Error(
       "Refusing an upstream .t3 home. Choose a separate S2CODE_HOME; upstream import is not supported.",
     );

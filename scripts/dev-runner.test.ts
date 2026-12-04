@@ -28,7 +28,7 @@ import {
   findFirstAvailableOffset,
   resolveModePortOffsets,
   runDevRunnerWithInput,
-} from "./dev-runner.ts";
+} from "./dev-runner-program.ts";
 
 const emptyConfigLayer = ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }));
 const netServiceLayer = Layer.succeed(NetService.NetService, {

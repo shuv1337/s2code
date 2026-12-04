@@ -85,6 +85,8 @@ import {
   makePackageManagedProviderMaintenanceResolver,
   makeProviderMaintenanceCapabilities,
   normalizeCommandPath,
+  readBunGlobalPackageName,
+  readPackageManifestName,
   resolveProviderMaintenanceCapabilitiesEffect,
   type ProviderMaintenanceCapabilities,
   type ProviderMaintenanceCapabilitiesResolver,
@@ -155,14 +157,17 @@ const SHUVCODE_PACKAGE_PATTERN =
   /^shuvcode(?:-node)?(?:-(?:darwin|linux|windows)-(?:x64|arm64|arm)(?:-baseline)?(?:-musl)?)?$/;
 
 /** Map shuvcode's wrapper and platform packages back to the package whose `latest` tag it follows. */
+function shuvcodeUpdatePackage(packageName: string): "shuvcode" | "shuvcode-node" | null {
+  if (!SHUVCODE_PACKAGE_PATTERN.test(packageName)) return null;
+  return packageName.startsWith("shuvcode-node") ? "shuvcode-node" : "shuvcode";
+}
+
 function shuvcodePackageFromCommandPath(commandPath: string): "shuvcode" | "shuvcode-node" | null {
   const packages = Array.from(
     commandPath.replaceAll("\\", "/").matchAll(/\/node_modules\/([^/]+)/gi),
     (match) => match[1]?.toLowerCase(),
   ).filter((packageName): packageName is string => packageName !== undefined);
-  const ownedPackage = packages.find((packageName) => SHUVCODE_PACKAGE_PATTERN.test(packageName));
-  if (!ownedPackage) return null;
-  return ownedPackage.startsWith("shuvcode-node") ? "shuvcode-node" : "shuvcode";
+  return packages.map(shuvcodeUpdatePackage).find((packageName) => packageName !== null) ?? null;
 }
 
 function isShuvcodeCommand(context: ProviderMaintenanceResolutionContext): boolean {
@@ -175,12 +180,11 @@ const shuvcodePackageFromWindowsShim = Effect.fn("shuvcodePackageFromWindowsShim
   context: ProviderMaintenanceResolutionContext,
 ) {
   if (context.platform !== "win32" || !isShuvcodeCommand(context)) return null;
-  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const shimDirectory = path.dirname(context.resolvedCommandPath);
   for (const packageName of ["shuvcode", "shuvcode-node"] as const) {
     const manifest = path.join(shimDirectory, "node_modules", packageName, "package.json");
-    if (yield* fileSystem.exists(manifest).pipe(Effect.orElseSucceed(() => false))) {
+    if ((yield* readPackageManifestName(manifest)) === packageName) {
       return packageName;
     }
   }
@@ -195,7 +199,9 @@ function makeOpenCodeMaintenanceResolver(
     "OpenCodeMaintenanceResolver.resolve",
   )(function* (context) {
     if (!context) return yield* upstream.resolve(context);
+    const bunPackage = yield* readBunGlobalPackageName(context.realCommandPath);
     const shuvcodePackage =
+      (bunPackage === null ? null : shuvcodeUpdatePackage(bunPackage.toLowerCase())) ??
       [context.resolvedCommandPath, context.realCommandPath]
         .map(shuvcodePackageFromCommandPath)
         .find((packageName) => packageName !== null) ??

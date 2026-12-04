@@ -2,8 +2,10 @@ import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChild
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -19,6 +21,29 @@ export class ProcessLauncher extends Context.Reference<{
   defaultValue: () => ({ currentPid: Effect.undefined }),
 }) {}
 
+export const selectProcessLauncherSocketDir = Effect.fn("ProcessLauncher.selectSocketDir")(
+  function* () {
+    const { XDG_RUNTIME_DIR: runtime } = yield* HostProcess.Environment;
+    const path = yield* Path.Path;
+    const fs = yield* FileSystem.FileSystem;
+    // Linux sun_path is 108 bytes including the terminator; Effect enforces a 103-byte limit.
+    if (
+      runtime &&
+      path.isAbsolute(runtime) &&
+      Buffer.byteLength(path.join(runtime, "effect-proxy-XXXXXX", "socket")) <= 103
+    ) {
+      const directory = path.normalize(runtime);
+      // Access through "/." requires a searchable directory as well as write permission.
+      const usable = yield* fs.access(`${directory}/.`, { writable: true }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (usable) return directory;
+    }
+    return "/tmp";
+  },
+);
+
 // On Linux, libuv forks the whole server for every spawn and blocks the event loop while the
 // kernel copies its page tables, so commands are launched by a small long-lived helper instead.
 export const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout?: Duration.Input) {
@@ -32,6 +57,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout
     executable: yield* HostProcess.ExecutablePath,
     // A single executable cannot run `-e`, so it hosts the helper as a hidden subcommand of bin.ts.
     args: (yield* HostProcess.IsExecutable) ? ["__process-launcher"] : undefined,
+    socketDir: yield* selectProcessLauncherSocketDir(),
     env: {
       ...(yield* HostProcess.Environment),
       ELECTRON_RUN_AS_NODE: "1",

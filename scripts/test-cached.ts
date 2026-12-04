@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 import { matchesTestPath, readRunSummary } from "./lib/cached-tests.ts";
-import { shardedTestFiles } from "./lib/sharded-tests.ts";
+import { runDependencyPreflight } from "./lib/dependency-preflight.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "..");
 const { values, positionals } = NodeUtil.parseArgs({
@@ -27,6 +27,7 @@ if (values.help) {
   );
   process.exit(0);
 }
+if (!runDependencyPreflight()) process.exit(1);
 const groupSize = Number(values["group-size"]);
 const concurrency = Number(values.concurrency);
 const verifyHits = Number(values["verify-hits"]);
@@ -39,9 +40,11 @@ if (values.shard && positionals.length !== 1) {
   throw new Error("Sharding requires exactly one test project directory");
 }
 const candidates = values.shard
-  ? (await shardedTestFiles(NodePath.resolve(positionals[0]!), values.shard)).map((file) =>
-      NodePath.relative(root, file),
-    )
+  ? (
+      await (
+        await import("./lib/sharded-tests.ts")
+      ).shardedTestFiles(NodePath.resolve(positionals[0]!), values.shard)
+    ).map((file) => NodePath.relative(root, file))
   : NodeChildProcess.execFileSync(
       "git",
       ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
