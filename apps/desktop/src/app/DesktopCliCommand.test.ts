@@ -570,6 +570,31 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }),
   );
 
+  it.effect("does not claim a Windows PATH entry using a pending marker from another home", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const baseDir = path.join(home, ".t3");
+      const environment = environmentFor(path, { home, baseDir, platform: "win32" });
+      const launcherDir = path.dirname(DesktopCliShim.launcherPath(environment));
+      const pendingMarker = path.join(environment.stateDir, "cli-command-path-entry-pending");
+      const ownedMarker = path.join(environment.stateDir, "cli-command-path-entry");
+      const userPath = `C:\\Tools;${launcherDir}`;
+      const { registry, spawner } = fakePowerShell(userPath);
+      const command = yield* commandIn({ home, baseDir, platform: "win32" }, spawner);
+      const oldMarker = "C:\\OldHome\\.t3\\bin\n";
+      yield* fs.writeFileString(pendingMarker, oldMarker);
+
+      yield* command.uninstall;
+      expect(yield* fs.readFileString(pendingMarker)).toBe(oldMarker);
+      yield* command.install;
+      expect(yield* fs.exists(ownedMarker)).toBe(false);
+      yield* command.uninstall;
+      expect(registry).toMatchObject({ path: userPath, writes: 0 });
+    }),
+  );
+
   it.effect("does not claim or remove a Windows PATH entry the user added", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

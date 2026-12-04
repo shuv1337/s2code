@@ -98,6 +98,14 @@ export const make = Effect.gen(function* () {
 
   const fail = (message: string) => new DesktopCliCommandError({ message });
   const exists = (target: string) => fs.exists(target).pipe(Effect.orElseSucceed(() => false));
+  const pendingPathMatches = fs.readFileString(pendingPathMarker).pipe(
+    Effect.option,
+    Effect.map((directory) =>
+      Option.exists(directory, (value) =>
+        sameWindowsPath(value.replace(/\r?\n$/, ""), binDirectory),
+      ),
+    ),
+  );
   // Read before this launch writes either one: an app that ran before left its launcher or
   // settings. Its user may have removed t3 or chosen another, so only Settings installs there.
   const freshInstall =
@@ -364,7 +372,7 @@ export const make = Effect.gen(function* () {
         );
       }
       // An entry already present is ours only if an earlier install began adding it.
-      if (!present || (!(yield* exists(ownedPathMarker)) && (yield* exists(pendingPathMarker)))) {
+      if (!present || (!(yield* exists(ownedPathMarker)) && (yield* pendingPathMatches))) {
         yield* fs
           .writeFileString(ownedPathMarker, `${binDirectory}\n`)
           .pipe(Effect.mapError(() => fail("Added s2code to your PATH but could not record it.")));
@@ -438,10 +446,7 @@ export const make = Effect.gen(function* () {
     // A first launch put off for the shell PATH must not bring back what the user removed.
     yield* fs.writeFileString(firstLaunchMarker, "").pipe(Effect.ignore);
     if (windows) {
-      const pendingDirectory = yield* fs.readFileString(pendingPathMarker).pipe(Effect.option);
-      const ownsPendingEntry = Option.exists(pendingDirectory, (directory) =>
-        sameWindowsPath(directory.replace(/\r?\n$/, ""), binDirectory),
-      );
+      const ownsPendingEntry = yield* pendingPathMatches;
       if (ownsPendingEntry || (yield* exists(ownedPathMarker))) {
         const entries = pathEntries(yield* readUserPath, ";");
         const kept = entries.filter((entry) => !sameWindowsPath(entry, binDirectory));
