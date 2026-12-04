@@ -1363,11 +1363,13 @@ const resolveNpmGlobalPrefix = Effect.fn("resolveNpmGlobalPrefix")(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const exists = (file: string) => fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false));
-  const hasManifest = (prefix: string) =>
-    exists(path.join(prefix, "node_modules", ...packageName.split("/"), "package.json"));
+  const hasMatchingManifest = (prefix: string) =>
+    readPackageManifest(path.join(prefix, "node_modules", packageName, "package.json")).pipe(
+      Effect.map((manifest) => manifest?.name === packageName),
+    );
   // Windows npm shims sit beside node_modules; POSIX project checkouts can mimic this layout.
   const shimDir = path.dirname(context.resolvedCommandPath);
-  if (yield* hasManifest(shimDir)) {
+  if (yield* hasMatchingManifest(shimDir)) {
     return shimDir;
   }
   // A native binary sits below `<prefix>\node_modules\<pkg>\`. Only a global install also has
@@ -1382,7 +1384,7 @@ const resolveNpmGlobalPrefix = Effect.fn("resolveNpmGlobalPrefix")(function* (
   const prefix = context.realCommandPath.slice(0, packageIndex);
   const commandName = path.parse(context.realCommandPath).name;
   const hasRootShim = yield* exists(path.join(prefix, `${commandName}.cmd`));
-  return hasRootShim && (yield* hasManifest(prefix)) ? prefix : null;
+  return hasRootShim && (yield* hasMatchingManifest(prefix)) ? prefix : null;
 });
 
 export function makePackageManagedProviderMaintenanceResolver(

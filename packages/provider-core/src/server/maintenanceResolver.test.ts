@@ -1465,6 +1465,29 @@ it.layer(
     }),
   );
 
+  it.effect("keeps a Windows OpenCode root shim manual-only without a matching manifest", () =>
+    Effect.gen(function* () {
+      const prefix = yield* makeTempDir("t3-opencode-shim");
+      const shim = NodePath.join(prefix, "opencode.cmd");
+      const manifest = NodePath.join(prefix, "node_modules", "@opencode", "cli", "package.json");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(prefix, { recursive: true, force: true })),
+      );
+      writeExecutable(shim);
+      NodeFS.mkdirSync(NodePath.dirname(manifest), { recursive: true });
+      const provider = driver("opencode");
+      for (const contents of ['{"name":"shuvcode"}', "{"]) {
+        NodeFS.writeFileSync(manifest, contents);
+        const capabilities = yield* resolveInstall({
+          definition: { provider, npmPackageName: "@opencode/cli", nativeUpdate: null },
+          resolved: shim,
+          real: shim,
+        });
+        expect(capabilities.update).toBeNull();
+      }
+    }),
+  );
+
   it.effect("proves Windows npm ownership from the package manifest beside the shim", () =>
     Effect.gen(function* () {
       const tempDir = yield* makeTempDir("t3-npm-windows-capabilities");
@@ -1476,7 +1499,7 @@ it.layer(
       });
       NodeFS.writeFileSync(
         NodePath.join(tempDir, "node_modules", "@example", "package-tool", "package.json"),
-        "{}",
+        '{"name":"@example/package-tool"}',
       );
 
       const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
@@ -1510,7 +1533,10 @@ it.layer(
       const prefix = yield* makeTempDir("t3-npm-windows-native");
       const packageDir = NodePath.join(prefix, "node_modules", "@example", "package-tool");
       NodeFS.mkdirSync(packageDir, { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(packageDir, "package.json"), "{}");
+      NodeFS.writeFileSync(
+        NodePath.join(packageDir, "package.json"),
+        '{"name":"@example/package-tool"}',
+      );
       const nativeBinary = NodePath.join(
         packageDir,
         "node_modules",
