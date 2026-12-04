@@ -17,6 +17,42 @@ Unified release workflow: `.github/workflows/release.yml`. Beta is a product lab
 - **Smoke fixture:** `scripts/fixtures/desktop-launch` is intentionally an old SQLite snapshot to verify forward migrations on packaged builds—never regenerate it on schema changes.
 - **Hosted web & marketing:** Vercel Git auto-deployments stay disabled (`apps/{web,marketing}/vercel.ts`). Releases build with `--skip-domain` and alias `app.t3.codes` / `latest.app.t3.codes` (stable) or `nightly.app.t3.codes` + marketing (nightly) only after publication.
 
+## Stage and smoke-test a CLI archive on local Linux
+
+From an installed checkout on a glibc Linux host, use its native architecture
+(`x64` or `arm64`). The build needs a Rust toolchain, C build tools, `tar`, `ldd`,
+`patchelf`, and the host's `libatomic.so.1` (`libatomic1` on Ubuntu/Debian,
+`libatomic` on current Arch). Run as your normal user. Pin Vite+ to the root
+checkout's exact Node version so nested commands don't select the server's
+broader Node range:
+
+```bash
+export VP_NODE_VERSION="$(node -p 'require("./package.json").engines.node')"
+arch="$(vp exec node -p 'process.arch')"
+version="$(vp exec node -p 'require("./apps/server/package.json").version')"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+mkdir -p "$cache"
+stage="$(mktemp -d "$cache/s2code-cli.XXXXXX")"
+mkdir "$stage/tmp"
+export TMPDIR="$stage/tmp"
+
+vp run --filter @t3tools/web build
+vp exec node apps/server/scripts/cli.ts build
+vp exec node apps/server/scripts/cli.ts build-exe
+cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml \
+  --target-dir "$stage/cargo"
+install -Dm755 "$stage/cargo/release/t3-resource-monitor" \
+  "$stage/resource-monitor/t3-resource-monitor"
+vp exec node scripts/build-cli-archive.ts --platform linux --arch "$arch" \
+  --version "$version" --resource-monitor-dir "$stage/resource-monitor" --output-dir "$stage"
+vp exec node scripts/smoke-cli-archive.ts \
+  --archive "$stage/s2code-$version-linux-$arch.tar.gz" --expect-version "$version"
+```
+
+The smoke test extracts the archive, verifies that the executable loads its
+bundled libatomic, and starts the packaged server. Local archives use the host's
+glibc baseline. Use release CI for published artifacts.
+
 ## Update feed
 
 Nightly installs check `releases.atom` (the 10 newest git tags), then the `update-feed` release's `nightly.json` pointer, then the GitHub API as fallback. **Never delete the `update-feed` release.**

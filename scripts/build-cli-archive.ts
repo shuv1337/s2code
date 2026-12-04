@@ -289,8 +289,75 @@ const stageWebClient = Effect.fn("stageWebClient")(function* (source: string, ta
   }
 });
 
+const packageQuery = Effect.fn("cliArchive.packageQuery")(
+  function* (program: string, args: ReadonlyArray<string>) {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const child = yield* spawner.spawn(
+      ChildProcess.make(program, args, {
+        extendEnv: true,
+        env: { LC_ALL: "C" },
+        stderr: "ignore",
+      }),
+    );
+    const [stdout, exitCode] = yield* Effect.all(
+      [Stream.mkString(Stream.decodeText(child.stdout)), child.exitCode],
+      { concurrency: "unbounded" },
+    );
+    return Number(exitCode) === 0 ? stdout.trim() : undefined;
+  },
+  Effect.scoped,
+  Effect.orElseSucceed(() => undefined),
+);
+
+const libatomicLicenseHeader = Effect.fn("cliArchive.libatomicLicenseHeader")(function* (
+  source: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const owner = yield* packageQuery("dpkg-query", ["-S", source]);
+  // Keep the arch qualifier so a second installed arch cannot add its own line.
+  const [, qualifiedPkg, pkg] = /^(([\w.+-]+)(?::[\w-]+)?): [^\n]+$/.exec(owner ?? "") ?? [];
+  const missingDpkgMetadata = new CliArchiveInputMissingError({
+    inputPath: `dpkg package for ${source}`,
+    hint: "Install libatomic1 and ensure dpkg-query can report its owning package and source version.",
+  });
+  if (qualifiedPkg && pkg) {
+    const versions = yield* packageQuery("dpkg-query", [
+      "-W",
+      "-f=${Version} ${source:Package} ${source:Version}",
+      qualifiedPkg,
+    ]);
+    const [, version, sourcePackage, sourceVersion] =
+      /^(\S+) (\S+) (\S+)$/.exec(versions ?? "") ?? [];
+    if (!version || !sourcePackage || !sourceVersion) return yield* missingDpkgMetadata;
+    return [
+      `libatomic.so.1 is copied from the Ubuntu package ${pkg} ${version}.`,
+      `Source: https://launchpad.net/ubuntu/+source/${sourcePackage}/${sourceVersion}`,
+    ].join("\n");
+  }
+
+  const ci = yield* Config.String("CI").pipe(Config.withDefault(""));
+  const osRelease = yield* fs
+    .readFileString("/etc/os-release")
+    .pipe(Effect.orElseSucceed(() => ""));
+  const isDebianBased = [...osRelease.matchAll(/^ID(?:_LIKE)?=["']?([^"'\r\n]+)/gm)].some(
+    ([, ids]) => ids?.split(/\s+/).some((id) => id === "ubuntu" || id === "debian"),
+  );
+  if (isDebianBased || /^(?:true|1)$/i.test(ci)) return yield* missingDpkgMetadata;
+
+  const pacmanOwner = yield* packageQuery("pacman", ["-Qoq", "--", source]);
+  const pacmanPackage = pacmanOwner
+    ? (yield* packageQuery("pacman", ["-Q", "--", pacmanOwner])) || pacmanOwner
+    : undefined;
+  return [
+    pacmanPackage
+      ? `libatomic.so.1 is copied from the pacman package ${pacmanPackage}.`
+      : "libatomic.so.1 is copied from the build host. Package ownership could not be determined.",
+    "Source (upstream GCC libatomic): https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libatomic",
+  ].join("\n");
+});
+
 /** Node links libatomic.so.1, which Ubuntu server and container images lack, so t3 carries its own. */
-const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input: {
+export const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input: {
   readonly repoRoot: string;
   readonly contentDir: string;
   readonly executablePath: string;
@@ -299,42 +366,18 @@ const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input:
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const ldd = yield* spawner.string(ChildProcess.make("ldd", [input.executablePath]));
-  const source = /libatomic\.so\.1 => (\/\S+)/.exec(ldd)?.[1];
+  const source = /libatomic\.so\.1 => (\/.*?) \(0x[0-9a-f]+\)/.exec(ldd)?.[1];
   if (source === undefined) {
     return yield* new CliArchiveInputMissingError({
       inputPath: "libatomic.so.1",
-      hint: `ldd did not resolve it for ${input.executablePath}. Install libatomic1 on the build host.`,
+      hint: `ldd did not resolve it for ${input.executablePath}. Install your distro's libatomic runtime (libatomic1 on Ubuntu/Debian).`,
     });
   }
+  const header = yield* libatomicLicenseHeader(yield* fs.realPath(source));
   yield* fs.makeDirectory(path.join(input.contentDir, "lib"));
   yield* fs.copyFile(source, path.join(input.contentDir, "lib/libatomic.so.1"));
 
   // libatomic is GPL-3.0-or-later WITH GCC-exception-3.1, so its terms and source travel with it.
-  const owner = yield* spawner.string(
-    ChildProcess.make("dpkg-query", ["-S", yield* fs.realPath(source)]),
-  );
-  // Keep the arch qualifier so a second installed arch cannot add its own line.
-  const [, qualifiedPkg, pkg] = /^(([^:\s]+)(?::[^:\s]+)?): /.exec(owner) ?? [];
-  const versions = qualifiedPkg
-    ? yield* spawner.string(
-        ChildProcess.make("dpkg-query", [
-          "-W",
-          "-f=${Version} ${source:Package} ${source:Version}",
-          qualifiedPkg,
-        ]),
-      )
-    : "";
-  const [version, sourcePackage, sourceVersion] = versions.trim().split(" ");
-  if (!pkg || !version || !sourcePackage || !sourceVersion) {
-    return yield* new CliArchiveInputMissingError({
-      inputPath: `dpkg package for ${source}`,
-      hint: "The archive copies libatomic's license and source reference from its Ubuntu package.",
-    });
-  }
-  const header = [
-    `libatomic.so.1 is copied from the Ubuntu package ${pkg} ${version}.`,
-    `Source: https://launchpad.net/ubuntu/+source/${sourcePackage}/${sourceVersion}`,
-  ].join("\n");
   // Vendored because CI runner images strip /usr/share/doc.
   const license = yield* fs.readFileString(
     path.join(input.repoRoot, "scripts/licenses/libatomic.LICENSE"),
@@ -348,6 +391,15 @@ const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input:
   yield* runCommand(
     ChildProcess.make("patchelf", ["--set-rpath", "$ORIGIN/lib", input.executablePath]),
     "patchelf --set-rpath",
+  ).pipe(
+    Effect.mapError((error) =>
+      error._tag === "PlatformError" && error.reason._tag === "NotFound"
+        ? new CliArchiveInputMissingError({
+            inputPath: "patchelf",
+            hint: "Install patchelf on the build host and ensure it is on PATH.",
+          })
+        : error,
+    ),
   );
   yield* Effect.log(`[cli-archive] Bundled ${source} as lib/libatomic.so.1.`);
 });

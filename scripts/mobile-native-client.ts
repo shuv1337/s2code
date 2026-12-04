@@ -19,6 +19,14 @@ import { Argument, Command, Flag } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import {
+  MOBILE_NATIVE_CLIENT_ENV,
+  MOBILE_VARIANTS,
+  mobileDevClientAppId,
+  mobileDevClientUrl,
+} from "./lib/mobile-release-identity.ts";
+import { loadRepoEnv } from "./lib/public-config.ts";
+
 export type NativePlatform = "ios" | "android";
 const NativeClientRecord = Schema.Struct({ fingerprint: Schema.String, binary: Schema.String });
 const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(NativeClientRecord));
@@ -135,11 +143,18 @@ export const hashBundle = Effect.fn("hashBundle")(function* (root: string) {
 });
 type FileSystemError = import("effect/PlatformError").PlatformError;
 
-const bundleId = "com.t3tools.t3code.dev";
 const roots = Effect.gen(function* () {
   const path = yield* Path.Path;
   const repo = yield* path.fromFileUrl(new URL("../", import.meta.url));
   return { repo, mobile: path.join(repo, "apps/mobile") };
+});
+const devClientAppId = Effect.fn("nativeClient.devClientAppId")(function* (
+  platform: NativePlatform,
+) {
+  if (platform === "android") return MOBILE_VARIANTS.development.androidPackage;
+  const baseEnv = yield* HostProcess.Environment;
+  const { repo } = yield* roots;
+  return mobileDevClientAppId(platform, loadRepoEnv({ baseEnv, repoRoot: repo }));
 });
 const collect = <E>(stream: Stream.Stream<Uint8Array, E>) =>
   stream.pipe(
@@ -215,7 +230,7 @@ const command = Effect.fn("nativeClient.command")(function* (
         ...(sdk ? { ANDROID_HOME: sdk } : {}),
         APP_VARIANT: "development",
         MOBILE_VERSION_POLICY: "appVersion",
-        T3CODE_IOS_PERSONAL_TEAM: "0",
+        ...MOBILE_NATIVE_CLIENT_ENV,
         CI: "1",
         EXPO_NO_GIT_STATUS: "1",
         // macOS tar otherwise adds AppleDouble entries that change the extracted bundle.
@@ -370,6 +385,7 @@ export const installedBinary = Effect.fn("installedBinary")(function* (
   device: string,
   run: typeof command = command,
 ) {
+  const bundleId = yield* devClientAppId(platform);
   if (platform === "ios") {
     const apps = yield* run("xcrun", ["simctl", "listapps", device]);
     if (!apps.includes(`"${bundleId}"`)) return null;
@@ -736,6 +752,7 @@ const build = Effect.fn("nativeClient.build")(function* (
       yield* buildIosOnEas(staging);
     } else if (platform === "ios") {
       const output = yield* fs.makeTempDirectoryScoped({ prefix: "t3-native-client-" });
+      const projectName = MOBILE_VARIANTS.development.appName.replaceAll(" ", "");
       yield* command("pod", ["install"], true, path.join(mobile, "ios"));
       // One device-independent arm64 simulator build installs on every iPhone and iPad simulator.
       yield* command(
@@ -743,9 +760,9 @@ const build = Effect.fn("nativeClient.build")(function* (
         [
           "xcodebuild",
           "-workspace",
-          path.join(mobile, "ios/T3CodeDev.xcworkspace"),
+          path.join(mobile, `ios/${projectName}.xcworkspace`),
           "-scheme",
-          "T3CodeDev",
+          projectName,
           "-configuration",
           "Debug",
           "-destination",
@@ -759,7 +776,7 @@ const build = Effect.fn("nativeClient.build")(function* (
         true,
       );
       yield* command("ditto", [
-        path.join(output, "Build/Products/Debug-iphonesimulator", artifactNames.ios),
+        path.join(output, "Build/Products/Debug-iphonesimulator", `${projectName}.app`),
         path.join(staging, artifactNames.ios),
       ]);
     } else {
@@ -1061,7 +1078,7 @@ const install = Effect.fn("nativeClient.install")(function* (
         Effect.fail(
           error.message.includes("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
             ? new NativeClientError({
-                message: `The installed client has a different signature. Remove it with adb -s ${device} uninstall ${bundleId} (this clears its pairings), then run ensure again.`,
+                message: `The installed client has a different signature. Remove it with adb -s ${device} uninstall ${MOBILE_VARIANTS.development.androidPackage} (this clears its pairings), then run ensure again.`,
               })
             : error,
         ),
@@ -1146,6 +1163,7 @@ const installIntoSession = Effect.fn("nativeClient.installIntoSession")(function
   const deviceAbi = platform === "android" ? abi : null;
   const task = deviceAbi ? `native-client:android-${deviceAbi}` : `native-client:${platform}`;
   const current = yield* fingerprint(platform);
+  const bundleId = yield* devClientAppId(platform);
   const key = `${platform}/${deviceAbi ? `development-${deviceAbi}` : "development"}/${current}`;
   const source = yield* sharedSource(home, key);
   // The session's host downloads the client itself; uploading a 166 MB APK through a
@@ -1186,16 +1204,9 @@ const installIntoSession = Effect.fn("nativeClient.installIntoSession")(function
         return local;
       });
   if (metro) {
-    const url = encodeURIComponent(metro);
     yield* command(
       node,
-      [
-        agentDevice,
-        "open",
-        bundleId,
-        `t3code-dev://expo-development-client/?url=${url}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
-        ...target,
-      ],
+      [agentDevice, "open", bundleId, mobileDevClientUrl(metro), ...target],
       true,
       workspace,
       agentDeviceEnvironment,

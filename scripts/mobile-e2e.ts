@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 
+import { MOBILE_VARIANTS } from "./lib/mobile-release-identity.ts";
 import { Device, type Pool, poolError, run } from "./mobile-e2e/device.ts";
 import { runJourney, type StepResult } from "./mobile-e2e/journey.ts";
 import { POSES, type Pose } from "./mobile-e2e/poses.ts";
@@ -220,7 +221,7 @@ async function main() {
         "start",
         "--dev-client",
         "--scheme",
-        "t3code-dev",
+        MOBILE_VARIANTS.development.scheme,
         "--lan",
         "--port",
         String(metroPort),

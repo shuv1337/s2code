@@ -1,19 +1,71 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import {
+  mobileDevClientAppId,
+  mobileDevClientUrl,
+  resolveMobileIosBundleIdentifier,
+} from "./lib/mobile-release-identity.ts";
+import {
   androidSdk,
   buildRunTitle,
+  installedBinary,
   NativeClientError,
   prebuildAndroid,
   remoteBuildState,
 } from "./mobile-native-client.ts";
 
 const caches = [".gradle/history", "app/.cxx/object"];
+
+it.layer(Layer.merge(NodeCrypto.layer, NodeServices.layer))("installedBinary", (it) => {
+  it.effect("finds the fork's installed Android package even with an iOS bundle override", () =>
+    Effect.gen(function* () {
+      const binary = yield* installedBinary("android", "device", (program, args) => {
+        assert.strictEqual(program, "adb");
+        switch (args[4]) {
+          case "list":
+            return Effect.succeed(
+              args.at(-1) === "dev.shuv.shuv2code.dev" ? "package:dev.shuv.shuv2code.dev" : "",
+            );
+          case "path":
+            assert.strictEqual(args.at(-1), "dev.shuv.shuv2code.dev");
+            return Effect.succeed("package:/data/app/base.apk");
+          default:
+            assert.strictEqual(args[3], "sha256sum");
+            return Effect.succeed(`${"a".repeat(64)}  /data/app/base.apk`);
+        }
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_IOS_BUNDLE_IDENTIFIER: "dev.example.app",
+        }),
+      );
+      assert.match(binary ?? "", /^[a-f0-9]{64}$/);
+    }),
+  );
+});
+
+it("opens the fork's development client and matches its iOS simulator bundle", () => {
+  const metro = "http://192.0.2.1:8081/?a=b&c=d";
+  const url = new URL(mobileDevClientUrl(metro));
+  assert.strictEqual(url.protocol, "s2code-dev:");
+  assert.strictEqual(url.hostname, "expo-development-client");
+  assert.strictEqual(url.searchParams.get("url"), metro);
+  assert.strictEqual(mobileDevClientAppId("ios", {}), "dev.shuv.shuv2code.dev");
+
+  const env = {
+    T3CODE_IOS_BUNDLE_IDENTIFIER: " dev.example.fork ",
+    T3CODE_IOS_PERSONAL_TEAM: "1",
+    T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID: "dev.example.personal",
+  };
+  assert.strictEqual(mobileDevClientAppId("ios", env), "dev.example.fork.dev");
+  assert.strictEqual(resolveMobileIosBundleIdentifier("development", env), "dev.example.personal");
+});
 
 const fixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;

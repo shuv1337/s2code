@@ -11,6 +11,7 @@ import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import {
   MOBILE_SLUG,
   MOBILE_VARIANTS,
+  resolveMobileIosBundleIdentifier,
   resolveExpoIdentity,
   mobileAuthDomains,
   assertEnabledMobileFeatures,
@@ -59,23 +60,10 @@ const localBuildNumber = process.env.EAS_BUILD
       }).trim(),
     );
 
-const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
-const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
-
 const relayOrigin = forkHostedOrigin(repoEnv.MOBILE_RELAY_URL);
 
 const fromRepoRoot = (relativePath: string) => `../../${relativePath}`;
 const androidAdaptiveForeground = "./assets/android-icon-foreground.png";
-
-if (
-  isIosPersonalTeamBuild &&
-  (!personalTeamBundleIdentifier ||
-    !IOS_BUNDLE_IDENTIFIER_PATTERN.test(personalTeamBundleIdentifier))
-) {
-  throw new Error(
-    "T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID must be a reverse-DNS identifier such as com.example.t3code when T3CODE_IOS_PERSONAL_TEAM=1.",
-  );
-}
 
 const DEVELOPMENT_ASSETS = {
   appIcon: fromRepoRoot(BRAND_ASSET_PATHS.developmentIosIconPng),
@@ -134,23 +122,10 @@ function resolveAppVariant(value: string | undefined): AppVariant {
 // A fork signing with its own paid team cannot use upstream's App IDs. These
 // override just the identity; every derived ID (widgets, app group, watch)
 // follows. Release preflight requires the registered fork production identity.
-const forkBundleIdentifier = repoEnv.T3CODE_IOS_BUNDLE_IDENTIFIER?.trim();
-if (forkBundleIdentifier && !IOS_BUNDLE_IDENTIFIER_PATTERN.test(forkBundleIdentifier)) {
-  throw new Error(
-    "T3CODE_IOS_BUNDLE_IDENTIFIER must be a reverse-DNS identifier such as com.example.t3code.",
-  );
-}
+const iosBundleIdentifier = resolveMobileIosBundleIdentifier(APP_VARIANT, repoEnv);
 const appleTeamId = repoEnv.APPLE_TEAM_ID?.trim() ?? repoEnv.T3CODE_IOS_TEAM_ID?.trim();
 
 const variant = VARIANT_CONFIG[APP_VARIANT];
-const iosBundleIdentifier = isIosPersonalTeamBuild
-  ? personalTeamBundleIdentifier!
-  : forkBundleIdentifier
-    ? forkBundleIdentifier +
-      variant.iosBundleIdentifier.slice(VARIANT_CONFIG.production.iosBundleIdentifier.length)
-    : variant.iosBundleIdentifier;
-if (iosBundleIdentifier.startsWith("com.t3tools."))
-  throw new Error("Upstream iOS bundle identifiers cannot be used for fork builds.");
 const googleServicesFile =
   pushEnabled && releasePlatform !== "ios"
     ? materializeMobileFirebaseConfig(
