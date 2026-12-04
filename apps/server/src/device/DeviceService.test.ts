@@ -2284,11 +2284,34 @@ describe("agent session release on close", () => {
     "retires an offline thread claim and retries only if it was not reopened (reopen=%s)",
     (reopen) =>
       Effect.gen(function* () {
-        const { service, connection, closedSessions, requests } = yield* fixture();
+        let listed: Array<{ name: string; deviceId: string }> = [];
+        const { service, connection, closedSessions, requests } = yield* fixture(
+          Effect.void,
+          undefined,
+          false,
+          undefined,
+          false,
+          undefined,
+          {
+            listAgentSessions: Effect.sync(() => listed),
+            onClose: Effect.sync(() => {
+              listed = [];
+              return "ok" as const;
+            }),
+          },
+        );
         connection.kind = "ssh";
         yield* service.configure({ enabled: true, agentAccessEnabled: true });
         const threadId = ThreadId.make("finished");
         const session = yield* openClaim(service, threadId);
+        listed = [
+          {
+            name: yield* agentDeviceSession(threadId, session.hostId, session.deviceId).pipe(
+              Effect.provide(NodeCrypto.layer),
+            ),
+            deviceId: session.deviceId,
+          },
+        ];
         connection.online = false;
         yield* service.releaseThreadSessions(threadId);
         expect(yield* service.sessionsForThread(threadId)).toEqual([]);
@@ -2323,6 +2346,10 @@ describe("agent session release on close", () => {
       expect([lists, starts.length, agentStarts.length]).toEqual([0, 0, 0]);
       yield* service.configure({ enabled: true, agentAccessEnabled: true });
       const session = yield* openClaim(service, ThreadId.make("active"));
+      expect(lists).toBe(1);
+      yield* service.agentTarget(session);
+      yield* service.agentTarget(session);
+      expect(lists).toBe(1);
       const name = yield* agentDeviceSession(
         session.threadId,
         session.hostId,
@@ -2341,38 +2368,102 @@ describe("agent session release on close", () => {
       expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
     }),
   );
-  it.effect.each(["retry", "max attempts", "disable", "revoke"] as const)(
-    "bounds deferred releases after a failed RPC: %s",
-    (scenario) =>
+  it.effect("releases a failed close on a later sweep using the daemon inventory", () =>
+    Effect.gen(function* () {
+      let fail = true;
+      const listed: Array<{ name: string; deviceId: string }> = [];
+      const { service, closedSessions, requests } = yield* fixture(
+        Effect.void,
+        undefined,
+        false,
+        undefined,
+        false,
+        undefined,
+        {
+          listAgentSessions: Effect.succeed(listed),
+          onClose: Effect.sync(() => {
+            if (fail) return "reject";
+            listed.length = 0;
+            return "ok";
+          }),
+        },
+      );
+      yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      const session = yield* openClaim(service, ThreadId.make("finished"));
+      listed.push({
+        name: yield* agentDeviceSession(session.threadId, session.hostId, session.deviceId).pipe(
+          Effect.provide(NodeCrypto.layer),
+        ),
+        deviceId: session.deviceId,
+      });
+      yield* service.releaseThreadSessions(session.threadId);
+      expect(yield* service.sessionsForThread(session.threadId)).toEqual([]);
+      fail = false;
+      yield* service.reconcileRunningHosts;
+      yield* service.reconcileRunningHosts;
+      expect(closedSessions).toHaveLength(2);
+      expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
+    }),
+  );
+  it.effect("disable waits for a release holding the host lock and leaves no claim", () =>
+    Effect.gen(function* () {
+      const closing = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      const { service, closedSessions } = yield* fixture(
+        Effect.void,
+        undefined,
+        false,
+        undefined,
+        false,
+        undefined,
+        {
+          onClose: Deferred.succeed(closing, undefined).pipe(
+            Effect.andThen(Deferred.await(finish)),
+            Effect.as("ok" as const),
+          ),
+        },
+      );
+      yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      const session = yield* openClaim(service, ThreadId.make("disable-during-release"));
+      const release = yield* service.releaseThreadSessions(session.threadId).pipe(Effect.forkChild);
+      yield* Deferred.await(closing);
+      const disable = yield* service.configure({ enabled: false }).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(finish, undefined);
+      yield* Fiber.join(release);
+      expect((yield* Fiber.join(disable)).hostStatus).toBe("disabled");
+      expect((yield* service.state).sessions).toEqual([]);
+      expect(closedSessions).toHaveLength(1);
+    }),
+  );
+  it.effect(
+    "a settle check overlapping unsettle and reopen leaves the replacement claim live",
+    () =>
       Effect.gen(function* () {
-        let fail = true;
-        const { service, closedSessions, requests } = yield* fixture(
-          Effect.void,
-          undefined,
-          false,
-          undefined,
-          false,
-          undefined,
-          {
-            onClose: Effect.sync(() => (fail ? "reject" : "missing")),
-          },
-        );
+        const { service, closedSessions } = yield* fixture();
         yield* service.configure({ enabled: true, agentAccessEnabled: true });
-        const session = yield* openClaim(service, ThreadId.make("finished"));
-        yield* service.releaseThreadSessions(session.threadId);
-        expect(yield* service.sessionsForThread(session.threadId)).toEqual([]);
-        if (scenario === "disable" || scenario === "revoke") {
-          yield* service.configure(
-            scenario === "disable" ? { enabled: false } : { agentAccessEnabled: false },
-          );
-          yield* service.configure({ enabled: true, agentAccessEnabled: true });
-        }
-        fail = scenario === "max attempts";
-        for (let attempt = 0; attempt < 4; attempt++) yield* service.reconcileRunningHosts;
-        expect(closedSessions).toHaveLength(
-          scenario === "retry" ? 2 : scenario === "max attempts" ? 4 : 1,
+        const first = yield* openClaim(service, ThreadId.make("reopened"));
+        let settled = true;
+        const checking = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const release = yield* service
+          .releaseThreadSessionsIf(first.threadId, () =>
+            Deferred.succeed(checking, undefined).pipe(
+              Effect.andThen(Deferred.await(resume)),
+              Effect.map(() => settled),
+            ),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(checking);
+        settled = false;
+        const reopening = yield* openClaim(service, first.threadId, first.deviceId).pipe(
+          Effect.forkChild,
         );
-        expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
+        yield* Deferred.succeed(resume, undefined);
+        yield* Fiber.join(release);
+        const replacement = yield* Fiber.join(reopening);
+        expect((yield* service.state).sessions[0]).toBe(replacement);
+        expect(closedSessions).toEqual([]);
       }),
   );
   it.effect.each([false, true])(
@@ -2455,7 +2546,7 @@ describe("agent session release on close", () => {
 
   it.effect("keeps an idle claim whose thread resumed while its release waited for the lock", () =>
     Effect.gen(function* () {
-      const { service, closedSessions } = yield* fixture();
+      const { service, host, closedSessions } = yield* fixture();
       yield* service.configure({ enabled: true, agentAccessEnabled: true });
       const holder = ThreadId.make("holder");
       const claim = yield* openClaim(service, holder);
@@ -2468,7 +2559,8 @@ describe("agent session release on close", () => {
       const locked = yield* Deferred.make<void>();
       const unlock = yield* Deferred.make<void>();
       const blocker = yield* service
-        .withLifecycleLock(
+        .hostLock(host)
+        .withPermit(
           Deferred.succeed(locked, undefined).pipe(Effect.andThen(Deferred.await(unlock))),
         )
         .pipe(Effect.forkChild);
@@ -2495,31 +2587,28 @@ describe("agent session release on close", () => {
     }),
   );
 
-  it.effect(
-    "bounds queued transport retries without holding the lifecycle lock while draining",
-    () =>
-      Effect.gen(function* () {
-        const { service, connection, requests, shutdownRequested } = yield* fixture();
-        connection.kind = "ssh";
-        yield* service.configure({ enabled: true, agentAccessEnabled: true });
-        const claim = yield* openClaim(service, ThreadId.make("retry-budget"));
-        connection.online = false;
-        yield* service.shutdown(claim);
-        connection.online = true;
-        connection.shutdownDelay = "5 seconds";
-        const drain = yield* service.drainHostShutdowns(claim.hostId).pipe(Effect.forkChild);
-        yield* Deferred.await(shutdownRequested);
-        yield* service.withLifecycleLock(Effect.void);
-        yield* TestClock.adjust("5 seconds");
-        yield* Fiber.join(drain);
-        yield* openClaim(service, claim.threadId);
-        connection.online = false;
-        yield* service.shutdown(claim);
-        connection.online = true;
-        connection.shutdownUnavailable = true;
-        for (let i = 0; i < 4; i++) yield* service.drainHostShutdowns(claim.hostId);
-        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(4);
-      }),
+  it.effect("bounds queued transport retries while draining", () =>
+    Effect.gen(function* () {
+      const { service, connection, requests, shutdownRequested } = yield* fixture();
+      connection.kind = "ssh";
+      yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      const claim = yield* openClaim(service, ThreadId.make("retry-budget"));
+      connection.online = false;
+      yield* service.shutdown(claim);
+      connection.online = true;
+      connection.shutdownDelay = "5 seconds";
+      const drain = yield* service.drainHostShutdowns(claim.hostId).pipe(Effect.forkChild);
+      yield* Deferred.await(shutdownRequested);
+      yield* TestClock.adjust("5 seconds");
+      yield* Fiber.join(drain);
+      yield* openClaim(service, claim.threadId);
+      connection.online = false;
+      yield* service.shutdown(claim);
+      connection.online = true;
+      connection.shutdownUnavailable = true;
+      for (let i = 0; i < 4; i++) yield* service.drainHostShutdowns(claim.hostId);
+      expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(4);
+    }),
   );
 
   it.effect("does not queue close or shutdown for a failed SSH host", () =>

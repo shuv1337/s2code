@@ -12,6 +12,10 @@ import type { AgentDaemonEndpoint } from "./DeviceHost.ts";
 
 export const T3_AGENT_DEVICE_SESSION_PATTERN = /^t3-[0-9a-f]{24}$/;
 export const isT3AgentDeviceSession = (name: string) => T3_AGENT_DEVICE_SESSION_PATTERN.test(name);
+export const agentSessionIdleTimeout = (value?: string) => {
+  const trimmed = value?.trim();
+  return trimmed && /^\d+$/.test(trimmed) ? trimmed : "0";
+};
 
 export interface AgentDeviceDaemonSession {
   readonly name: string;

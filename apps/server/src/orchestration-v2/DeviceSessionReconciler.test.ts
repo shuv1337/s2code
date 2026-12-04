@@ -89,6 +89,9 @@ const fixture = Effect.fn("DeviceSessionReconcilerTest.fixture")(function* (inpu
   shell?: OrchestrationV2ThreadShell | null;
   event?: OrchestrationV2DomainEvent;
   activeChild?: boolean;
+  claimedWake?: boolean;
+  runWake?: boolean;
+  openedAt?: string;
   queued?: boolean;
   restart?: boolean;
   readFails?: boolean;
@@ -119,8 +122,29 @@ const fixture = Effect.fn("DeviceSessionReconcilerTest.fixture")(function* (inpu
           getThreadRecords: () =>
             Effect.succeed({
               ...idleThreadProjection(shell),
-              runs: input.queued ? [{ ...run, status: "queued" }] : [run],
-              subagents: input.activeChild ? [{ ...task, threadId: child, status: "running" }] : [],
+              runs: input.queued
+                ? [{ ...run, status: "queued" }]
+                : input.runWake
+                  ? [
+                      {
+                        ...run,
+                        delegatedCompletion: {
+                          disposition: "open",
+                          nextGeneration: 2,
+                          delivery: {
+                            generation: 1,
+                            taskIds: [task.id],
+                            messageId: run.userMessageId!,
+                          },
+                        },
+                      },
+                    ]
+                  : [run],
+              subagents: input.activeChild
+                ? [{ ...task, threadId: child, status: "running" }]
+                : input.claimedWake
+                  ? [{ ...task, completionDelivery: { state: "claimed", observedByRunId: null } }]
+                  : [],
             }),
         }),
         Layer.mock(EffectOutbox.EffectOutboxV2)({
@@ -141,7 +165,12 @@ const fixture = Effect.fn("DeviceSessionReconcilerTest.fixture")(function* (inpu
           sessionsForThread: (id) => Effect.succeed(held && id === child ? [session] : []),
           releaseThreadSessionsIf: (id, check) =>
             Effect.gen(function* () {
-              if (id === child && held && (yield* check)) held = false;
+              if (
+                id === child &&
+                held &&
+                (yield* check({ ...session, openedAt: input.openedAt ?? session.openedAt }))
+              )
+                held = false;
             }),
           reconcileRunningHosts: Effect.sync(() => {
             hostSweeps++;
@@ -193,6 +222,8 @@ it.effect.each([
   ["starting turn", { shell: { ...shell, latestUserMessageAt: now } }],
   ["queued run", { queued: true }],
   ["active child", { activeChild: true }],
+  ["claimed grandchild wake", { claimedWake: true }],
+  ["pending run delivery", { runWake: true }],
   ["restart continuation", { restart: true }],
   ["read failure", { readFails: true }],
 ] as const)("keeps a claim on child completion: %s", ([, input]) =>
@@ -206,6 +237,40 @@ it.effect("checks the child, not the parent, and skips projections when it has n
     expect((yield* fixture({})).held()).toBe(false);
     expect((yield* fixture({ noSession: true })).reads()).toBe(0);
   }),
+);
+
+it.effect("rechecks a delegated parent when its grandchild finishes", () =>
+  Effect.gen(function* () {
+    const event = {
+      ...finished,
+      threadId: child,
+      payload: { ...task, threadId: child, childThreadId: ThreadId.make("grandchild") },
+    };
+    expect((yield* fixture({ event })).held()).toBe(false);
+  }),
+);
+
+it.effect.each(["settled", "archived", "interactive"] as const)(
+  "the drift sweep preserves an explicit reopen: %s",
+  (kind) =>
+    Effect.gen(function* () {
+      const closed =
+        kind === "interactive"
+          ? liveThreadShell(child, { activeRunId: null })
+          : {
+              ...shell,
+              archivedAt: kind === "archived" ? now : null,
+              settledOverride: kind === "settled" ? ("settled" as const) : null,
+              settledAt: now,
+            };
+      const state = yield* fixture({
+        shell: closed,
+        openedAt: DateTime.formatIso(DateTime.makeUnsafe(1)),
+      });
+      yield* TestClock.adjust("5 minutes");
+      yield* state.drain;
+      expect(state.held()).toBe(true);
+    }),
 );
 
 it.effect(
@@ -243,5 +308,34 @@ it.effect.each(["thread.settled", "thread.archived", "thread.deleted"] as const)
         deletedAt: type === "thread.deleted" ? now : null,
       };
       expect((yield* fixture({ event, shell: current })).held()).toBe(false);
+    }),
+);
+
+it.effect(
+  "auto-settle releases claims through the commit time even with a historical settledAt",
+  () =>
+    Effect.gen(function* () {
+      const event = {
+        type: "thread.settled" as const,
+        id: EventId.make("auto-settle"),
+        threadId: child,
+        occurredAt: DateTime.makeUnsafe(2),
+        payload: idleThreadProjection(shell).thread,
+      };
+      const closed = { ...shell, settledAt: now, settledOverride: "settled" as const };
+      expect(
+        (yield* fixture({
+          shell: closed,
+          event,
+          openedAt: DateTime.formatIso(DateTime.makeUnsafe(1)),
+        })).held(),
+      ).toBe(false);
+      expect(
+        (yield* fixture({
+          shell: closed,
+          event,
+          openedAt: DateTime.formatIso(DateTime.makeUnsafe(3)),
+        })).held(),
+      ).toBe(true);
     }),
 );

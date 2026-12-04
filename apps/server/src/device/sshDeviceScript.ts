@@ -1,4 +1,5 @@
 import { deviceToolMaintenanceScript } from "./deviceToolMaintenance.ts";
+import { agentSessionIdleTimeout } from "./AgentDeviceTarget.ts";
 import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
 
 export const quoteRemoteArg = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
@@ -22,10 +23,12 @@ if [ -n "$JAVA_HOME" ]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
 export const remoteDeviceScript = (
   owner: string,
   mode: "probe" | "start" | "agent-start" | "stop-agent" | "stop",
+  sessionIdleTimeout?: string,
 ) =>
   `
 const owner = ${JSON.stringify(owner)};
 const mode = ${JSON.stringify(mode)};
+const sessionIdleTimeoutMs = ${JSON.stringify(agentSessionIdleTimeout(sessionIdleTimeout))};
 const hubVersion = ${JSON.stringify(DEVICE_HUB_VERSION)};
 const agentVersion = ${JSON.stringify(AGENT_DEVICE_VERSION)};
 ` +
@@ -245,7 +248,6 @@ async function install(name, version, entry) {
   const agentEntry = await install('agent-device', agentVersion, 'bin/agent-device.mjs');
   const previous = read(agentFile);
   const previousAgent = previous?.entryPath;
-  const sessionIdleTimeoutMs = process.env.AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS ?? '3600000';
   let daemon = read(daemonFile);
   if (daemon && (previousAgent !== agentEntry || previous?.sessionIdleTimeoutMs !== sessionIdleTimeoutMs || !await healthy(daemon.httpPort, '/health'))) {
     const stopped = run(process.execPath, [previousAgent || agentEntry, 'daemon', 'stop', '--state-dir', state]);

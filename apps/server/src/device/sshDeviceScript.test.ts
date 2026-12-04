@@ -285,25 +285,26 @@ if (action === 'devices') fs.writeFileSync(process.env.AGENT_DEVICE_STATE_DIR+'/
           await write("agent.json", { entryPath: agent });
           await write("daemon.json", { httpPort: 2, token: "old" });
           const script = NodePath.join(home, "bootstrap.cjs");
-          await NodeFSP.writeFile(
-            script,
-            `global.fetch = async () => ({ok:true});\n${remoteDeviceScript("fixture", "agent-start")}`,
-          );
-          const start = (timeout?: string) =>
-            exec(process.execPath, [script], {
+          const start = async (timeout?: string) => {
+            await NodeFSP.writeFile(
+              script,
+              `global.fetch = async () => ({ok:true});\n${remoteDeviceScript("fixture", "agent-start", timeout)}`,
+            );
+            return exec(process.execPath, [script], {
               env: {
                 HOME: home,
                 ANDROID_HOME: sdk,
                 PATH: sdk,
-                ...(timeout ? { AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS: timeout } : {}),
               },
             });
+          };
           await start();
-          await start();
-          await start("120000");
+          await start("  ");
+          await start("12garbage");
+          await start(" 120000 ");
           expect(
             (await NodeFSP.readFile(NodePath.join(home, "calls"), "utf8")).trim().split("\n"),
-          ).toEqual(["daemon::", "devices:0:3600000", "daemon::120000", "devices:0:120000"]);
+          ).toEqual(["daemon::", "devices:0:0", "daemon::", "devices:0:120000"]);
           expect(
             JSON.parse(await NodeFSP.readFile(NodePath.join(state, "agent.json"), "utf8")),
           ).toMatchObject({ sessionIdleTimeoutMs: "120000" });

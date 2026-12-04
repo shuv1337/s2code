@@ -24,6 +24,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../config.ts";
 import { listAgentDeviceSessions, releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { quoteRemoteArg, remoteDeviceEnvironment, remoteDeviceScript } from "./sshDeviceScript.ts";
@@ -104,13 +105,14 @@ const bootstrap = (
   config: SshDeviceHostConfig,
   owner: string,
   mode: "probe" | "start" | "agent-start" | "stop-agent" | "stop",
+  sessionIdleTimeout?: string,
 ) =>
   runSshCommand(targetFor(config), {
     preHostArgs: identityArgs(config),
     remoteCommandArgs: commandArgs(
       'command -v node >/dev/null 2>&1 || { echo "Node is missing from the non-interactive SSH PATH" >&2; exit 1; }; exec node',
     ),
-    stdin: remoteDeviceScript(owner, mode),
+    stdin: remoteDeviceScript(owner, mode, sessionIdleTimeout),
     timeoutMs: mode === "start" || mode === "agent-start" ? 1_300_000 : 45_000,
   }).pipe(
     Effect.mapError(
@@ -261,6 +263,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
   const parentScope = yield* Scope.Scope;
   const ssh = yield* resolveSshCommand;
   const owner = yield* ownerFor(config.id);
+  const environment = yield* HostProcess.Environment;
   const marker = path.join(server.stateDir, "device", "hosts", `${owner}.agent-active`);
   const clearMarker = fs.remove(marker, { force: true }).pipe(Effect.ignore);
   const provide = <A, E>(
@@ -346,7 +349,6 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
     DeviceHost.DeviceHostError
   > {
     activated = true;
-    const result = yield* provide(bootstrap(config, owner, wantsAgent ? "agent-start" : "start"));
     if (wantsAgent)
       yield* fs.makeDirectory(path.dirname(marker), { recursive: true }).pipe(
         Effect.andThen(fs.writeFileString(marker, "", { mode: 0o600 })),
@@ -359,7 +361,15 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
             }),
         ),
       );
-    else yield* clearMarker;
+    const result = yield* provide(
+      bootstrap(
+        config,
+        owner,
+        wantsAgent ? "agent-start" : "start",
+        environment.AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS,
+      ),
+    );
+    if (!wantsAgent) yield* clearMarker;
     yield* onStatus("starting");
     const remote = yield* decodeStarted(result.stdout.trim()).pipe(
       Effect.mapError(
@@ -632,7 +642,14 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         const previousScope = connectionScope;
         connectionScope = null;
         if (previousScope) yield* Scope.close(previousScope, Exit.void);
-        if (!enabled) yield* stopRemoteAgent;
+        if (!enabled)
+          yield* stopRemoteAgent.pipe(
+            Effect.catch(() =>
+              Effect.logWarning("Could not stop remote agent daemon before reconnecting", {
+                hostId: config.id,
+              }),
+            ),
+          );
         return yield* connect().pipe(
           Effect.onError(() =>
             Effect.gen(function* () {

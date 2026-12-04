@@ -12,6 +12,8 @@ import * as DeviceService from "../device/DeviceService.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import { lifecycleReleasesSession } from "./deviceSessionLifecycle.ts";
 
 export class ResourceCleanupError extends Schema.TaggedError<ResourceCleanupError>()(
   "ResourceCleanupError",
@@ -48,6 +50,7 @@ export const layer = Layer.effect(
     const terminals = yield* TerminalManager.TerminalManager;
     const previews = yield* PreviewManager.PreviewManager;
     const devices = yield* DeviceService.DeviceService;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
     const fileSystem = yield* FileSystem.FileSystem;
     const config = yield* ServerConfig.ServerConfig;
     const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -86,7 +89,18 @@ export const layer = Layer.effect(
             ),
           );
       }),
-      cleanupDevices: devices.releaseThreadSessions,
+      cleanupDevices: Effect.fn("ResourceCleanupService.cleanupDevices")((threadId: ThreadId) =>
+        devices.releaseThreadSessionsIf(threadId, (session) =>
+          projections.getThreadShell(threadId).pipe(
+            Effect.map((shell) => lifecycleReleasesSession(shell, session)),
+            Effect.catch(() =>
+              Effect.logWarning("Could not check device claim before cleanup", { threadId }).pipe(
+                Effect.as(false),
+              ),
+            ),
+          ),
+        ),
+      ),
       cleanupAttachments: Effect.fn("ResourceCleanupService.cleanupAttachments")(function (
         attachmentIds: ReadonlyArray<string>,
       ) {

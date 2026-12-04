@@ -2,10 +2,12 @@ import {
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   type ThreadId,
+  type DeviceSession,
 } from "@t3tools/contracts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Clock from "effect/Clock";
+import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -16,8 +18,13 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 import { threadHasQueuedTurnStart } from "./ThreadSettlementService.ts";
+import { lifecycleReleasesSession } from "./deviceSessionLifecycle.ts";
 
-type Check = { readonly threadId: ThreadId; readonly mode: "lifecycle" | "delegated-terminal" };
+type Check = {
+  readonly threadId: ThreadId;
+  readonly mode: "lifecycle" | "delegated-terminal";
+  readonly eventAt?: DateTime.Utc | undefined;
+};
 
 export const make = Effect.gen(function* () {
   const devices = yield* DeviceService.DeviceService;
@@ -26,7 +33,7 @@ export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
 
   const shouldReleaseThread = Effect.fn("DeviceSessionReconciler.shouldReleaseThread")(
-    function* ({ threadId, mode }: Check) {
+    function* ({ threadId, mode, eventAt }: Check, session: DeviceSession) {
       const shell = yield* projections.getThreadShell(threadId);
       if (
         !shell ||
@@ -34,7 +41,7 @@ export const make = Effect.gen(function* () {
         shell.archivedAt !== null ||
         shell.settledOverride === "settled"
       )
-        return true;
+        return lifecycleReleasesSession(shell, session, eventAt);
       if (
         mode === "lifecycle" ||
         !isDelegatedAppThread(shell) ||
@@ -48,14 +55,19 @@ export const make = Effect.gen(function* () {
         threadId,
         ["runs", "subagents"],
         {
-          runStatuses: ["queued"],
-          includeLatestRun: true,
+          unsettledRunsOnly: true,
           omitSettledSubagents: true,
         },
       );
       if (
-        runs.some((run) => !isTerminalRunStatus(run.status)) ||
-        subagents.some((task) => isOrchestrationV2WorkActive(task.status))
+        runs.some(
+          (run) => !isTerminalRunStatus(run.status) || run.delegatedCompletion?.delivery != null,
+        ) ||
+        subagents.some(
+          (task) =>
+            isOrchestrationV2WorkActive(task.status) ||
+            task.completionDelivery?.state === "claimed",
+        )
       )
         return false;
       return !(yield* outbox.hasUnsettledEffect(threadId, "provider-runtime.continue"));
@@ -70,8 +82,8 @@ export const make = Effect.gen(function* () {
       ),
   );
 
-  const check = ({ threadId, mode }: Check) =>
-    devices.releaseThreadSessionsIf(threadId, shouldReleaseThread({ threadId, mode }));
+  const check = (item: Check) =>
+    devices.releaseThreadSessionsIf(item.threadId, (session) => shouldReleaseThread(item, session));
   const worker = yield* makeDrainableWorker((item: Check | "sweep") => {
     if (item !== "sweep") return check(item);
     return Effect.gen(function* () {
@@ -80,12 +92,12 @@ export const make = Effect.gen(function* () {
       yield* devices.reconcileRunningHosts;
     });
   });
-  const enqueue = (threadId: ThreadId, mode: Check["mode"]) =>
+  const enqueue = (threadId: ThreadId, mode: Check["mode"], eventAt?: DateTime.Utc) =>
     devices
       .sessionsForThread(threadId)
       .pipe(
         Effect.flatMap((sessions) =>
-          sessions.length ? worker.enqueue({ threadId, mode }) : Effect.void,
+          sessions.length ? worker.enqueue({ threadId, mode, eventAt }) : Effect.void,
         ),
       );
   yield* forkParked(
@@ -94,15 +106,20 @@ export const make = Effect.gen(function* () {
         case "thread.settled":
         case "thread.archived":
         case "thread.deleted":
-          return enqueue(event.threadId, "lifecycle");
+          return enqueue(event.threadId, "lifecycle", event.occurredAt);
         case "run.updated":
           return isTerminalRunStatus(event.payload.status)
             ? enqueue(event.threadId, "delegated-terminal")
             : Effect.void;
         case "subagent.updated":
-          return event.payload.childThreadId && !isOrchestrationV2WorkActive(event.payload.status)
-            ? enqueue(event.payload.childThreadId, "delegated-terminal")
-            : Effect.void;
+          if (isOrchestrationV2WorkActive(event.payload.status)) return Effect.void;
+          return enqueue(event.threadId, "delegated-terminal").pipe(
+            Effect.andThen(
+              event.payload.childThreadId
+                ? enqueue(event.payload.childThreadId, "delegated-terminal")
+                : Effect.void,
+            ),
+          );
         default:
           return Effect.void;
       }

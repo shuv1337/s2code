@@ -183,7 +183,10 @@ describe("AgentDevice startup", () => {
       expect(hub.spawnedArgs).toEqual([]);
       yield* host.ensureReady(() => Effect.void);
       yield* host.reapOrphanedAgentDaemon!;
-      expect(runs.filter((run) => run.args.includes("daemon"))).toHaveLength(1);
+      expect(runs.filter((run) => run.args.includes("daemon"))).toHaveLength(2);
+      yield* host.ensureAgentReady(() => Effect.void);
+      yield* host.reapOrphanedAgentDaemon!;
+      expect(runs.filter((run) => run.args.includes("daemon"))).toHaveLength(2);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
   it.effect("restarts a cached daemon that no longer answers its health check", () =>
@@ -219,36 +222,44 @@ describe("AgentDevice startup", () => {
   );
 
   // regression: #41190 a daemon left by the previous pin keeps answering /health
-  it.effect("hands a daemon recorded at another agent-device version to the pinned client", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const previous = { httpPort: 12345, token: "previous-token", version: "0.21.36" };
-      const { host, runs } = yield* agentFixture(
-        (stateDir) =>
-          fs
-            .writeFileString(
-              `${stateDir}/daemon.json`,
-              JSON.stringify({
-                httpPort: 23456,
-                token: "next-token",
-                version: AGENT_DEVICE_VERSION,
-              }),
-            )
-            .pipe(Effect.orDie, Effect.as(processOutput(0))),
-        processOutput(0),
-        previous,
-      );
-      const ready = yield* host.ensureAgentReady(() => Effect.void);
-      expect(runs.filter((run) => run.args.includes("devices"))).toHaveLength(1);
-      expect(runs.find((run) => run.args.includes("devices"))?.env).toMatchObject({
-        AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS: "0",
-        AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS: "3600000",
-      });
-      expect(ready.agentDevice).toMatchObject({
-        baseUrl: "http://127.0.0.1:23456",
-        token: "next-token",
-      });
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  it.effect.each([
+    { value: undefined, expected: "0" },
+    { value: " \t", expected: "0" },
+    { value: "-4", expected: "0" },
+    { value: " 120000 ", expected: "120000" },
+  ])(
+    "hands an old daemon to the pinned client with a validated idle timeout: $value",
+    ({ value, expected }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const previous = { httpPort: 12345, token: "previous-token", version: "0.21.36" };
+        const { host, runs } = yield* agentFixture(
+          (stateDir) =>
+            fs
+              .writeFileString(
+                `${stateDir}/daemon.json`,
+                JSON.stringify({
+                  httpPort: 23456,
+                  token: "next-token",
+                  version: AGENT_DEVICE_VERSION,
+                }),
+              )
+              .pipe(Effect.orDie, Effect.as(processOutput(0))),
+          processOutput(0),
+          previous,
+          { PATH: "", AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS: value },
+        );
+        const ready = yield* host.ensureAgentReady(() => Effect.void);
+        expect(runs.filter((run) => run.args.includes("devices"))).toHaveLength(1);
+        expect(runs.find((run) => run.args.includes("devices"))?.env).toMatchObject({
+          AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS: "0",
+          AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS: expected,
+        });
+        expect(ready.agentDevice).toMatchObject({
+          baseUrl: "http://127.0.0.1:23456",
+          token: "next-token",
+        });
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("keeps a busy daemon from another version that the pinned client leaves running", () =>

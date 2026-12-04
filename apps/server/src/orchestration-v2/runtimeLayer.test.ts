@@ -470,6 +470,7 @@ const bootedSimulatorHost = DeviceHost.DeviceHost.of({
   stop: Effect.void,
 });
 const layerResourceCleanupTest = ResourceCleanupService.layer.pipe(
+  Layer.provide(ProjectionStore.layer),
   Layer.provideMerge(layerScheduledTasksTest),
   Layer.provideMerge(
     Layer.effect(
@@ -655,8 +656,8 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       }),
   );
 
-  it.effect.each(["archive", "thread delete", "project delete"] as const)(
-    "%s releases the thread's devices and keeps them booted",
+  it.effect.each(["archive", "unarchive and reopen", "thread delete", "project delete"] as const)(
+    "%s cleans up only eligible thread devices and keeps them booted",
     (lifecycle) =>
       Effect.gen(function* () {
         const projects = yield* ProjectService.ProjectService;
@@ -697,14 +698,25 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           yield* projects.delete({ commandId, projectId, force: true });
         } else {
           yield* orchestrator.dispatch({
-            type: lifecycle === "archive" ? "thread.archive" : "thread.delete",
+            type: lifecycle === "thread delete" ? "thread.delete" : "thread.archive",
             commandId,
             threadId,
           });
         }
+        const reopened =
+          lifecycle === "unarchive and reopen"
+            ? yield* Effect.gen(function* () {
+                yield* orchestrator.dispatch({
+                  type: "thread.unarchive",
+                  threadId,
+                  commandId: CommandId.make("device-cleanup-unarchive"),
+                });
+                return yield* devices.open({ threadId, deviceId: "phone", platform: "ios" });
+              })
+            : null;
         yield* worker.drain();
 
-        assert.deepEqual(yield* devices.sessionsForThread(threadId), []);
+        assert.deepEqual(yield* devices.sessionsForThread(threadId), reopened ? [reopened] : []);
         assert.deepEqual(yield* devices.sessionsForThread(otherThreadId), otherSessions);
         assert.isTrue((yield* devices.state).devices[0]?.booted);
       }),

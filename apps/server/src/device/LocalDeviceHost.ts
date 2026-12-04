@@ -37,7 +37,11 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { listAgentDeviceSessions, releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
+import {
+  agentSessionIdleTimeout,
+  listAgentDeviceSessions,
+  releaseAgentDeviceSession,
+} from "./AgentDeviceTarget.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { deviceHubNodeArgs } from "./deviceHubNodeArgs.ts";
@@ -613,8 +617,9 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       AGENT_DEVICE_DAEMON_SERVER_MODE: "http",
       // Disable the five-minute idle timeout; the server owns shutdown.
       AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS: "0",
-      AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS:
-        environment.AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS ?? "3600000",
+      AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS: agentSessionIdleTimeout(
+        environment.AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS,
+      ),
       AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1",
       FORCE_COLOR: "0",
       NO_COLOR: "1",
@@ -999,7 +1004,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     current,
     reapOrphanedAgentDaemon: startLock.withPermit(
       Effect.gen(function* () {
-        if (yield* Ref.get(runningRef)) return;
+        if ((yield* Ref.get(runningRef))?.agentDevice) return;
         const daemon = yield* readDaemonFile().pipe(Effect.option);
         if (Option.isSome(daemon) && (yield* daemonAnswersHealth(daemon.value.httpPort)))
           yield* stopAgentDeviceDaemon;

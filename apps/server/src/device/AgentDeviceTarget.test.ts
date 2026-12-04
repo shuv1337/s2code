@@ -44,6 +44,7 @@ describe("host-bound agent commands", () => {
     "lists only through the supplied authenticated daemon and rejects malformed lists",
     () =>
       Effect.gen(function* () {
+        let status = 200;
         let result: unknown = {
           ok: true,
           data: {
@@ -65,7 +66,7 @@ describe("host-bound agent commands", () => {
               method: "agent_device.command",
               params: { command: "session_list", session: "default", positionals: [], flags: {} },
             });
-            return HttpClientResponse.fromWeb(request, Response.json({ result }));
+            return HttpClientResponse.fromWeb(request, Response.json({ result }, { status }));
           }),
         );
         const list = listAgentDeviceSessions(http, {
@@ -77,6 +78,12 @@ describe("host-bound agent commands", () => {
           { name: "two", deviceId: "fallback" },
           { name: "three", deviceId: "" },
         ]);
+        status = 401;
+        expect(yield* list.pipe(Effect.flip)).toMatchObject({
+          operation: "list sessions",
+          reason: "request_failed",
+        });
+        status = 200;
         result = { ok: true };
         expect(yield* list.pipe(Effect.flip)).toMatchObject({
           operation: "list sessions",

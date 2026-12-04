@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Net from "@t3tools/shared/Net";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -30,6 +31,8 @@ it.effect("preserves installed status after probes and cleans failed agent activ
     let forwards = 0;
     let failForward = true;
     let rejectConfig = true;
+    let failStop = false;
+    let failStopAgent = false;
     const releases: Array<string | undefined> = [];
     const spawner = ChildProcessSpawner.make((command) =>
       Effect.gen(function* () {
@@ -73,6 +76,10 @@ it.effect("preserves installed status after probes and cleans failed agent activ
           );
           const mode = /const mode = "([^"]+)"/.exec(script)?.[1] ?? "";
           modes.push(mode);
+          if (mode === "stop" && failStop) exitCode = 1;
+          if (mode === "stop-agent" && failStopAgent) exitCode = 1;
+          if (mode === "agent-start")
+            expect(script).toContain('const sessionIdleTimeoutMs = "120000";');
           owners.push(/const owner = "([^"]+)"/.exec(script)?.[1] ?? "");
           output = JSON.stringify({
             nodePath: "/node",
@@ -123,6 +130,9 @@ it.effect("preserves installed status after probes and cleans failed agent activ
           : Effect.void,
     ).pipe(
       Effect.provide(Layer.mergeAll(ServerConfig.layerTest(home, home), Net.layer)),
+      Effect.provideService(HostProcess.Environment, {
+        AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS: " 120000 ",
+      }),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(
         HttpClient.HttpClient,
@@ -185,7 +195,10 @@ it.effect("preserves installed status after probes and cleans failed agent activ
     yield* restarted.reapOrphanedAgentDaemon;
     yield* restarted.reapOrphanedAgentDaemon;
     expect(modes.slice(modeCount)).toEqual(["stop-agent"]);
+    failStopAgent = true;
     yield* host.stopAgent;
+    failStopAgent = false;
+    expect(modes.slice(-2)).toEqual(["stop-agent", "start"]);
     expect(forwards).toBe(1);
     const multiplexingOff = ["ControlMaster=no", "ControlPath=none", "ControlPersist=no"];
     expect(tunnelArgs.length).toBeGreaterThan(0);
@@ -208,8 +221,15 @@ it.effect("preserves installed status after probes and cleans failed agent activ
     for (const args of commandArgs) {
       for (const option of multiplexingOff) expect(args).not.toContain(option);
     }
+    yield* host.ensureAgentReady(() => Effect.void);
+    failStop = true;
     yield* host.stop;
     expect(forwards).toBe(0);
+    const afterStop = modes.length;
+    const next = yield* makeHost;
+    yield* next.reapOrphanedAgentDaemon;
+    yield* next.reapOrphanedAgentDaemon;
+    expect(modes.slice(afterStop)).toEqual(["stop-agent"]);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
