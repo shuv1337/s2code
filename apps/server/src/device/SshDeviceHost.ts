@@ -300,6 +300,8 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       })
     | null = null;
   let connectionScope: Scope.Closeable | null = null;
+  // The dropped connection a reconnect loop is replacing, until it reconnects or something takes over.
+  let reconnectingFrom: Scope.Closeable | null = null;
   let summary: DeviceHostSummary = {
     id: config.id,
     label: config.label,
@@ -595,25 +597,37 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       yield* Effect.raceFirst(child.exitCode.pipe(Effect.ignore), unhealthy);
       if (stopped || connectionScope !== scope) return;
       ready = null;
+      reconnectingFrom = scope;
       yield* onStatus("starting", "Reconnecting to device host…");
       yield* Scope.close(scope, Exit.void);
       let delay = 1000;
       while (true) {
-        if (stopped || connectionScope !== scope) return;
         yield* Effect.sleep(delay);
-        const result = yield* lock
-          .withPermit(
-            Effect.suspend(() => (stopped || ready ? Effect.void : connect().pipe(Effect.asVoid))),
-          )
-          .pipe(Effect.result);
-        if (result._tag === "Success") return;
-        yield* onStatus("failed", result.failure.message);
-        if (connectionScope && connectionScope !== scope)
-          yield* Scope.close(connectionScope, Exit.void);
-        connectionScope = scope;
+        // Ownership is checked under the permit: a successful ensureReady (ready is set), a
+        // changed agent, or stop ends the loop, and an attempt never touches a newer scope.
+        const settled = yield* lock.withPermit(
+          Effect.gen(function* () {
+            if (stopped || ready || reconnectingFrom !== scope) return true;
+            const result = yield* connect().pipe(Effect.result);
+            if (result._tag === "Success") return true;
+            yield* onStatus("failed", result.failure.message);
+            if (connectionScope && connectionScope !== scope)
+              yield* Scope.close(connectionScope, Exit.void);
+            connectionScope = scope;
+            return false;
+          }),
+        );
+        if (settled) return;
         delay = Math.min(delay * 2, 30000);
       }
-    }).pipe(Effect.forkIn(parentScope));
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (reconnectingFrom === scope) reconnectingFrom = null;
+        }),
+      ),
+      Effect.forkIn(parentScope),
+    );
     return connected;
   });
 
@@ -646,6 +660,9 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       Effect.gen(function* () {
         stopped = false;
         if (ready) return ready;
+        // Do not clear reconnectingFrom here: a probe that fails during an outage must leave
+        // the reconnect loop owning its scope, otherwise it stands down for good and queued
+        // shutdowns are stranded. A successful start sets ready, which ends the loop.
         summary = yield* provide(probe(config, owner));
         yield* onPhase(
           summary.hubInstalled ? "starting" : "installing",
@@ -664,6 +681,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
     Effect.gen(function* () {
       stopped = true;
       ready = null;
+      reconnectingFrom = null;
       if (connectionScope) yield* Scope.close(connectionScope, Exit.void);
       connectionScope = null;
       if (activated)
@@ -682,6 +700,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         if (enabled && ready?.agentDevice) return { ...ready, agentDevice: ready.agentDevice };
         if (!enabled && !ready?.agentDevice) return null;
         ready = null;
+        reconnectingFrom = null;
         const previousScope = connectionScope;
         connectionScope = null;
         if (previousScope) yield* Scope.close(previousScope, Exit.void);
@@ -718,6 +737,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       ),
     ),
     current: Effect.sync(() => ready),
+    reconnecting: Effect.sync(() => reconnectingFrom !== null),
     reapOrphanedAgentDaemon: lock.withPermit(
       Effect.gen(function* () {
         if (!activated && !stopped && (yield* fs.exists(marker))) yield* stopRemoteAgent;

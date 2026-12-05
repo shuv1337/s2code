@@ -184,19 +184,23 @@ export function makeTargetedProviderUpdateAction(
     )
   )
     return null;
-  const packageIndex = update.args.findIndex(
-    (arg) => arg === `${packageName}@latest` || arg === packageName,
-  );
+  const aliasSuffix = `@npm:${packageName}@latest`;
+  const pinnedArg = (arg: string) => {
+    if (arg === `${packageName}@latest` || arg === packageName) return `${packageName}@${version}`;
+    // A bun alias install (`alias@npm:pkg@latest`) keeps its verified alias key.
+    const alias = arg.endsWith(aliasSuffix) ? arg.slice(0, -aliasSuffix.length) : null;
+    return alias && isPackageName(alias) ? `${alias}@npm:${packageName}@${version}` : null;
+  };
+  const packageIndex = update.args.findIndex((arg) => pinnedArg(arg) !== null);
   if (packageIndex < 0) return null;
-  const args = update.args.map((arg, index) =>
-    index === packageIndex ? `${packageName}@${version}` : arg,
-  );
   const previous = update.args[packageIndex]!;
+  const pinned = pinnedArg(previous)!;
+  const args = update.args.map((arg, index) => (index === packageIndex ? pinned : arg));
   const commandIndex = update.command.lastIndexOf(previous);
   const command =
     commandIndex < 0
       ? update.command
-      : `${update.command.slice(0, commandIndex)}${packageName}@${version}${update.command.slice(commandIndex + previous.length)}`;
+      : `${update.command.slice(0, commandIndex)}${pinned}${update.command.slice(commandIndex + previous.length)}`;
   return { ...update, args, command };
 }
 
@@ -291,6 +295,154 @@ export const readPackageManifest = Effect.fn("ProviderMaintenance.readPackageMan
   return contents.pipe(Option.flatMap(decodePackageManifest), Option.getOrNull);
 });
 
+// Strict npm semver grammar (node-semver's default, non-loose mode).
+const NPM_NUMBER = "0|[1-9]\\d*";
+const NPM_PART = `${NPM_NUMBER}|[xX*]`;
+const NPM_PRERELEASE_ID = `${NPM_NUMBER}|\\d*[A-Za-z-][0-9A-Za-z-]*`;
+const NPM_QUALIFIER = `(?:-((?:${NPM_PRERELEASE_ID})(?:\\.(?:${NPM_PRERELEASE_ID}))*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?`;
+const NPM_PARTIAL = `v?(${NPM_PART})(?:\\.(${NPM_PART})(?:\\.(${NPM_PART})${NPM_QUALIFIER})?)?`;
+const NPM_VERSION = new RegExp(
+  `^(${NPM_NUMBER})\\.(${NPM_NUMBER})\\.(${NPM_NUMBER})${NPM_QUALIFIER}$`,
+);
+const NPM_COMPARATOR = new RegExp(`^(\\^|~>?|>=|<=|>|<|=)?${NPM_PARTIAL}$`);
+const NPM_HYPHEN_RANGE = new RegExp(`^${NPM_PARTIAL}\\s+-\\s+${NPM_PARTIAL}$`);
+
+interface NpmPartialVersion {
+  readonly major: number | null;
+  readonly minor: number | null;
+  readonly patch: number | null;
+  readonly prerelease: string | undefined;
+}
+
+interface NpmBound {
+  readonly operator: "<" | "<=" | ">" | ">=";
+  readonly version: string;
+}
+
+function npmPartialVersion(parts: ReadonlyArray<string | undefined>): NpmPartialVersion | null {
+  const [major, minor, patch] = parts
+    .slice(0, 3)
+    .map((part) => (part === undefined || /^[xX*]$/.test(part) ? null : Number(part)));
+  const prerelease = parts[3];
+  // A wildcard only trails (`1.x`, not `1.x.3`), and a prerelease needs a full version.
+  if ((major === null && minor !== null) || (minor === null && patch !== null)) return null;
+  if (prerelease !== undefined && patch === null) return null;
+  return { major: major ?? null, minor: minor ?? null, patch: patch ?? null, prerelease };
+}
+
+// node-semver's desugaring without includePrerelease: `^1.2.3` is `>=1.2.3 <2.0.0-0`.
+function npmComparatorBounds(
+  operator: string,
+  version: NpmPartialVersion,
+): ReadonlyArray<NpmBound> {
+  const { major, minor, patch, prerelease } = version;
+  if (major === null) {
+    return operator === ">" || operator === "<" ? [{ operator: "<", version: "0.0.0-0" }] : [];
+  }
+  const floor = `${major}.${minor ?? 0}.${patch ?? 0}${prerelease ? `-${prerelease}` : ""}`;
+  const partial = minor === null || patch === null;
+  const next = minor === null ? `${major + 1}.0.0` : `${major}.${minor + 1}.0`;
+  switch (operator) {
+    case "":
+    case "=":
+      return partial
+        ? [
+            { operator: ">=", version: floor },
+            { operator: "<", version: `${next}-0` },
+          ]
+        : [
+            { operator: ">=", version: floor },
+            { operator: "<=", version: floor },
+          ];
+    case "~":
+    case "~>":
+      return [
+        { operator: ">=", version: floor },
+        { operator: "<", version: `${next}-0` },
+      ];
+    case "^":
+      return [
+        { operator: ">=", version: floor },
+        {
+          operator: "<",
+          version:
+            major > 0 || minor === null
+              ? `${major + 1}.0.0-0`
+              : minor > 0 || patch === null
+                ? `0.${minor + 1}.0-0`
+                : `0.0.${patch + 1}-0`,
+        },
+      ];
+    case ">=":
+      return [{ operator: ">=", version: floor }];
+    case ">":
+      return [partial ? { operator: ">=", version: next } : { operator: ">", version: floor }];
+    case "<":
+      return [{ operator: "<", version: partial ? `${floor}-0` : floor }];
+    default:
+      return [
+        partial ? { operator: "<", version: `${next}-0` } : { operator: "<=", version: floor },
+      ];
+  }
+}
+
+function npmRangeBranch(branch: string) {
+  const text = branch.trim().replace(/(\^|~>?|>=|<=|>|<|=)\s+/g, "$1");
+  if (!text) return null;
+  const hyphen = NPM_HYPHEN_RANGE.exec(text);
+  const comparators: Array<{ operator: string; version: NpmPartialVersion | null }> = hyphen
+    ? [
+        { operator: ">=", version: npmPartialVersion(hyphen.slice(1, 5)) },
+        { operator: "<=", version: npmPartialVersion(hyphen.slice(5, 9)) },
+      ]
+    : text.split(/\s+/).map((token) => {
+        const match = NPM_COMPARATOR.exec(token);
+        return {
+          operator: match?.[1] ?? "",
+          version: match ? npmPartialVersion(match.slice(2)) : null,
+        };
+      });
+  const bounds: NpmBound[] = [];
+  const prereleases: string[] = [];
+  for (const { operator, version } of comparators) {
+    if (!version) return null;
+    bounds.push(...npmComparatorBounds(operator, version));
+    if (version.prerelease !== undefined)
+      prereleases.push(`${version.major}.${version.minor}.${version.patch}`);
+  }
+  return { bounds, prereleases };
+}
+
+/**
+ * node-semver `satisfies` for the specs bun records in its global manifest. Every `||`
+ * branch must parse, so a URL, git, `file:`, `workspace:`, `link:`, or tarball spec never does.
+ */
+function satisfiesNpmRange(rawVersion: string, range: string): boolean {
+  // npm and CLIs reporting `vX.Y.Z` both allow a leading `v`.
+  const installed = rawVersion.replace(/^v/, "");
+  const version = NPM_VERSION.exec(installed);
+  if (!version) return false;
+  const branches = range.split("||").map(npmRangeBranch);
+  if (branches.some((branch) => branch === null)) return false;
+  const release = `${version[1]}.${version[2]}.${version[3]}`;
+  return branches.some(
+    (branch) =>
+      branch !== null &&
+      // A prerelease matches only through a comparator on its own release.
+      (version[4] === undefined || branch.prereleases.includes(release)) &&
+      branch.bounds.every(({ operator, version: bound }) => {
+        const compared = compareSemverVersions(installed, bound);
+        return operator === ">="
+          ? compared >= 0
+          : operator === ">"
+            ? compared > 0
+            : operator === "<"
+              ? compared < 0
+              : compared <= 0;
+      }),
+  );
+}
+
 const decodeBunGlobalManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({ dependencies: Schema.Record(Schema.String, Schema.String) }),
@@ -324,8 +476,9 @@ export const readBunGlobalPackage = Effect.fn("ProviderMaintenance.readBunGlobal
     if (!dependency) return null;
     const isRegistryRange = (range: string) =>
       range === "latest" ||
-      range === "*" ||
-      (installed.version !== undefined && satisfiesSemverRange(installed.version, range));
+      (installed.version === undefined
+        ? range === "*"
+        : satisfiesNpmRange(installed.version, range));
     const aliasPrefix = `npm:${installed.name}@`;
     if (
       dependency.startsWith(aliasPrefix) &&

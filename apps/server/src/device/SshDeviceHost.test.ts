@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
@@ -565,6 +566,101 @@ it.effect(
       Effect.scoped,
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestClock.layer())),
     ),
+);
+
+it.effect("stays reconnecting through backoff after a failed reconnect attempt", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped();
+    let hubAnswers = true;
+    let hostUnreachable = false;
+    let bootstraps = 0;
+    const statuses = yield* Queue.unbounded<string>();
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.sync(() => {
+        const forwarding = command._tag === "StandardCommand" && command.args.includes("-L");
+        if (!forwarding) bootstraps++;
+        const failing = !forwarding && hostUnreachable;
+        const code = ChildProcessSpawner.ExitCode(failing ? 255 : 0);
+        const output = forwarding
+          ? FORWARDS_HELD
+          : failing
+            ? ""
+            : JSON.stringify({
+                nodePath: "/node",
+                platforms: [{ platform: "ios", available: true }],
+                hubPort: 1234,
+                hubToken: "hub-token",
+                helpers: { serveSimAxSettings: null, serveSimCli: null },
+              });
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(123),
+          stdout: Stream.make(new TextEncoder().encode(output)),
+          stderr: failing
+            ? Stream.make(new TextEncoder().encode("ssh: connect to host test.example: refused\n"))
+            : Stream.empty,
+          all: Stream.empty,
+          exitCode: forwarding ? Effect.never : Effect.succeed(code),
+          exitStatus: forwarding ? Effect.never : Effect.succeed({ _tag: "Exited", code }),
+          isRunning: Effect.succeed(forwarding),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        });
+      }),
+    );
+    const host = yield* SshDeviceHost.make(
+      { kind: "ssh", id: "test", label: "Test", target: "test.example" },
+      undefined,
+      (status) => Queue.offer(statuses, status).pipe(Effect.asVoid),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(ServerConfig.layerTest(home, home), Net.layer)),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          hubAnswers
+            ? Effect.succeed(HttpClientResponse.fromWeb(request, new Response("ok")))
+            : Effect.never,
+        ),
+      ),
+    );
+    yield* host.ensureReady(() => Effect.void);
+    expect(yield* host.reconnecting).toBe(false);
+
+    hubAnswers = false;
+    hostUnreachable = true;
+    // Three missed probes drop the forward, and the first reconnect attempt fails.
+    yield* TestClock.adjust("1 minute");
+    while ((yield* Queue.take(statuses)) !== "failed");
+    // The host reports "failed" through the backoff sleep, yet it is still reconnecting.
+    expect(yield* host.current).toBeNull();
+    expect(yield* host.reconnecting).toBe(true);
+
+    // A caller hitting its own failed start (the probe fails) must not end the reconnect:
+    // the caller sees the failure, but the loop keeps ownership and retries on its own.
+    expect((yield* host.ensureReady(() => Effect.void).pipe(Effect.result))._tag).toBe("Failure");
+    expect(yield* host.reconnecting).toBe(true);
+    const attemptsBeforeRetry = bootstraps;
+    yield* TestClock.adjust("1 minute");
+    expect(bootstraps).toBeGreaterThan(attemptsBeforeRetry);
+    expect(yield* host.reconnecting).toBe(true);
+
+    // stop still ends the loop for good, even when a later start fails as well.
+    yield* host.stop;
+    expect(yield* host.reconnecting).toBe(false);
+    expect((yield* host.ensureReady(() => Effect.void).pipe(Effect.result))._tag).toBe("Failure");
+    expect(yield* host.reconnecting).toBe(false);
+    // The stopped loop wakes from its backoff without another attempt.
+    const attempts = bootstraps;
+    yield* TestClock.adjust("2 minutes");
+    expect(bootstraps).toBe(attempts);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestClock.layer())),
+  ),
 );
 
 it.effect.each([
