@@ -821,6 +821,9 @@ class OpenCode2ServerExitedError extends Schema.TaggedError<OpenCode2ServerExite
 const LOST_BACKGROUND =
   "S2Code lost its connection to OpenCode while this subagent ran, so its result is not shown.";
 const INVENTORY_TIMEOUT = "5 seconds";
+// A directory OpenCode has not opened lists no MCP status for about half a second while it boots.
+const COLD_MCP_STATUS_SPACING = "100 millis";
+const COLD_MCP_STATUS_RETRIES = 20;
 const MCP_TOOL_RELOAD_SETTLE = "250 millis";
 const ACTIVE_CHECK_TIMEOUT = "5 seconds";
 // Other failures may still have admitted the prompt.
@@ -1006,6 +1009,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     },
   ) {
     let connection = initial.connection;
+    const mcpStatusDirectories = new Set<string>();
     const withoutNativeExecutor = Effect.fnUntraced(function* (
       servers: ReadonlyArray<McpProviderSession.SharedMcpServer>,
       directory: string,
@@ -1025,29 +1029,48 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             launchEnvironment.runtimeDirectory !== hostExecutorEnvironment.runtimeDirectory))
       )
         return servers;
-      const snapshot = yield* connection.nativeMcpSnapshot(directory);
+      let snapshot = yield* connection.nativeMcpSnapshot(directory);
       if (snapshot === undefined) return servers;
 
       const origins = new Set(candidates.map(({ origin }) => origin));
-      const native = [...snapshot.servers].flatMap(([name, server]) => {
-        const status = snapshot.statusByName.get(name);
-        if (
-          server === undefined ||
-          server.disabled === true ||
-          (status !== "connected" && status !== "pending") ||
-          /^(shared-|t3-code-|t3u-)/.test(name)
-        )
-          return [];
-        const [command, ...args] = server.command;
-        if (connection.external && !paths.isAbsolute(command)) return [];
-        const target = parseExecutorCliStdioTarget({
-          command,
-          args,
-          platform,
-          ...(server.cwd === undefined ? {} : { cwd: server.cwd }),
-          ...(server.environment === undefined ? {} : { env: server.environment }),
+      const configured = ({ servers: native }: OpenCode2Client.NativeMcpSnapshot) =>
+        [...native].flatMap(([name, server]) => {
+          if (
+            server === undefined ||
+            server.disabled === true ||
+            /^(shared-|t3-code-|t3u-)/.test(name)
+          )
+            return [];
+          const [command, ...args] = server.command;
+          if (connection.external && !paths.isAbsolute(command)) return [];
+          const target = parseExecutorCliStdioTarget({
+            command,
+            args,
+            platform,
+            ...(server.cwd === undefined ? {} : { cwd: server.cwd }),
+            ...(server.environment === undefined ? {} : { env: server.environment }),
+          });
+          return target !== null && origins.has(target.origin) ? [{ name, target }] : [];
         });
-        return target !== null && origins.has(target.origin) ? [target] : [];
+      if (snapshot.statusByName.size > 0) {
+        mcpStatusDirectories.add(directory);
+      } else if (!mcpStatusDirectories.has(directory) && configured(snapshot).length > 0) {
+        // A policy-denied server never gets a status either, so wait out the boot once per directory.
+        for (
+          let retry = 0;
+          retry < COLD_MCP_STATUS_RETRIES && snapshot?.statusByName.size === 0;
+          retry++
+        ) {
+          yield* Effect.sleep(COLD_MCP_STATUS_SPACING);
+          snapshot = yield* connection.nativeMcpSnapshot(directory);
+        }
+        if (snapshot === undefined) return servers;
+        mcpStatusDirectories.add(directory);
+      }
+      const { statusByName } = snapshot;
+      const native = configured(snapshot).flatMap(({ name, target }) => {
+        const status = statusByName.get(name);
+        return status === "connected" || status === "pending" ? [target] : [];
       });
       if (native.length === 0) return servers;
 
@@ -4217,6 +4240,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const previous = currentScope;
       connection = next;
       client = next.client;
+      mcpStatusDirectories.clear();
       nativeGoalSupport = supportsNativeGoals();
       session = {
         ...session,
