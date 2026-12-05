@@ -50,7 +50,10 @@ const OpenCode2ReplayTranscript = Schema.Struct({
 type OpenCode2ReplayTranscript = typeof OpenCode2ReplayTranscript.Type;
 const decodeOpenCode2ReplayTranscript = Schema.decodeUnknownEffect(OpenCode2ReplayTranscript);
 
-type NativeMcpReplay = (resource: "config" | "mcp", directory: string | null) => Response;
+type NativeMcpReplay = (
+  resource: "config" | "mcp",
+  directory: string | null,
+) => Response | Promise<Response>;
 
 const operationOf = (
   method: string,
