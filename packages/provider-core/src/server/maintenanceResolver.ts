@@ -13,7 +13,7 @@ import {
   type ServerProvider,
   type ServerProviderVersionAdvisory,
 } from "@t3tools/contracts";
-import { compareSemverVersions, satisfiesSemverRange } from "@t3tools/shared/semver";
+import { compareSemverVersions, parseSemver, satisfiesSemverRange } from "@t3tools/shared/semver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -184,19 +184,23 @@ export function makeTargetedProviderUpdateAction(
     )
   )
     return null;
-  const packageIndex = update.args.findIndex(
-    (arg) => arg === `${packageName}@latest` || arg === packageName,
-  );
+  const aliasSuffix = `@npm:${packageName}@latest`;
+  const pinnedArg = (arg: string) => {
+    if (arg === `${packageName}@latest` || arg === packageName) return `${packageName}@${version}`;
+    // A bun alias install (`alias@npm:pkg@latest`) keeps its verified alias key.
+    const alias = arg.endsWith(aliasSuffix) ? arg.slice(0, -aliasSuffix.length) : null;
+    return alias && isPackageName(alias) ? `${alias}@npm:${packageName}@${version}` : null;
+  };
+  const packageIndex = update.args.findIndex((arg) => pinnedArg(arg) !== null);
   if (packageIndex < 0) return null;
-  const args = update.args.map((arg, index) =>
-    index === packageIndex ? `${packageName}@${version}` : arg,
-  );
   const previous = update.args[packageIndex]!;
+  const pinned = pinnedArg(previous)!;
+  const args = update.args.map((arg, index) => (index === packageIndex ? pinned : arg));
   const commandIndex = update.command.lastIndexOf(previous);
   const command =
     commandIndex < 0
       ? update.command
-      : `${update.command.slice(0, commandIndex)}${packageName}@${version}${update.command.slice(commandIndex + previous.length)}`;
+      : `${update.command.slice(0, commandIndex)}${pinned}${update.command.slice(commandIndex + previous.length)}`;
   return { ...update, args, command };
 }
 
@@ -291,6 +295,114 @@ export const readPackageManifest = Effect.fn("ProviderMaintenance.readPackageMan
   return contents.pipe(Option.flatMap(decodePackageManifest), Option.getOrNull);
 });
 
+const NPM_RANGE_COMPARATOR =
+  /^(\^|~|>=|<=|>|<|=)?v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+
+type NpmRangeBounds = {
+  readonly lower?: { readonly version: string; readonly inclusive: boolean };
+  readonly upper?: { readonly version: string; readonly inclusive: boolean };
+  readonly prerelease?: string;
+};
+
+function npmComparatorBounds(comparator: string): NpmRangeBounds | null {
+  const match = NPM_RANGE_COMPARATOR.exec(comparator);
+  if (!match) return null;
+  const part = (value: string | undefined) =>
+    value === undefined || /^[xX*]$/.test(value) ? null : Number(value);
+  const operator = match[1] ?? "=";
+  const major = part(match[2]);
+  const minor = part(match[3]);
+  const patch = part(match[4]);
+  const pre = match[5];
+  // An x-range part (`1.x.3`) only makes sense trailing, and a prerelease needs a full version.
+  if ((major === null && minor !== null) || (minor === null && patch !== null)) return null;
+  if (pre !== undefined && patch === null) return null;
+  if (major === null) {
+    return operator === ">" || operator === "<"
+      ? { upper: { version: "0.0.0", inclusive: false } }
+      : {};
+  }
+  const full = `${major}.${minor ?? 0}.${patch ?? 0}${pre ? `-${pre}` : ""}`;
+  const nextMajor = { version: `${major + 1}.0.0`, inclusive: false };
+  const nextMinor = { version: `${major}.${(minor ?? 0) + 1}.0`, inclusive: false };
+  const prerelease = pre ? `${major}.${minor}.${patch}` : undefined;
+  const withPrerelease = (bounds: NpmRangeBounds) =>
+    prerelease ? { ...bounds, prerelease } : bounds;
+  const partialUpper = minor === null ? nextMajor : patch === null ? nextMinor : undefined;
+  switch (operator) {
+    case "=":
+      return withPrerelease({
+        lower: { version: full, inclusive: true },
+        upper: partialUpper ?? { version: full, inclusive: true },
+      });
+    case "~":
+      return withPrerelease({
+        lower: { version: full, inclusive: true },
+        upper: minor === null ? nextMajor : nextMinor,
+      });
+    case "^":
+      return withPrerelease({
+        lower: { version: full, inclusive: true },
+        upper:
+          major > 0 || minor === null
+            ? nextMajor
+            : minor > 0 || patch === null
+              ? nextMinor
+              : { version: `0.0.${(patch ?? 0) + 1}`, inclusive: false },
+      });
+    case ">=":
+      return withPrerelease({ lower: { version: full, inclusive: true } });
+    case ">":
+      return withPrerelease({
+        lower: partialUpper
+          ? { ...partialUpper, inclusive: true }
+          : { version: full, inclusive: false },
+      });
+    case "<":
+      return withPrerelease({ upper: { version: full, inclusive: false } });
+    default:
+      return withPrerelease({ upper: partialUpper ?? { version: full, inclusive: true } });
+  }
+}
+
+/**
+ * npm range semantics for the specs bun records in its global manifest, so a URL,
+ * git, `file:`, `workspace:`, `link:`, or tarball dependency never parses as one.
+ */
+function satisfiesNpmRange(rawVersion: string, range: string): boolean {
+  const version = parseSemver(rawVersion);
+  if (!version) return false;
+  const release = `${version.major}.${version.minor}.${version.patch}`;
+  return range.split("||").some((group) => {
+    const comparators = group
+      .trim()
+      .replace(/(\^|~|>=|<=|>|<|=)\s+/g, "$1")
+      .split(/\s+/)
+      .filter(Boolean);
+    const bounds = comparators.map(npmComparatorBounds);
+    if (bounds.length === 0 || bounds.some((bound) => bound === null)) return false;
+    // npm matches a prerelease only through a comparator on the same release.
+    if (version.prerelease.length > 0 && !bounds.some((bound) => bound?.prerelease === release)) {
+      return false;
+    }
+    return bounds.every((bound) => {
+      if (!bound) return false;
+      const { lower, upper } = bound;
+      const aboveLower =
+        !lower ||
+        (lower.inclusive
+          ? compareSemverVersions(rawVersion, lower.version) >= 0
+          : compareSemverVersions(rawVersion, lower.version) > 0);
+      const belowUpper =
+        !upper ||
+        (upper.inclusive
+          ? compareSemverVersions(rawVersion, upper.version) <= 0
+          : compareSemverVersions(rawVersion, upper.version) < 0);
+      return aboveLower && belowUpper;
+    });
+  });
+}
+
 const decodeBunGlobalManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({ dependencies: Schema.Record(Schema.String, Schema.String) }),
@@ -325,7 +437,7 @@ export const readBunGlobalPackage = Effect.fn("ProviderMaintenance.readBunGlobal
     const isRegistryRange = (range: string) =>
       range === "latest" ||
       range === "*" ||
-      (installed.version !== undefined && satisfiesSemverRange(installed.version, range));
+      (installed.version !== undefined && satisfiesNpmRange(installed.version, range));
     const aliasPrefix = `npm:${installed.name}@`;
     if (
       dependency.startsWith(aliasPrefix) &&

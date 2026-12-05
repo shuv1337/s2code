@@ -28,7 +28,7 @@ function workspaceEntries(lockfile: string) {
       section = undefined;
       entry = undefined;
     } else if (!line.startsWith(" ")) {
-      section = /^(importers|snapshots):$/.exec(line)?.[1];
+      section = /^(importers|packages|snapshots):$/.exec(line)?.[1];
       entry = undefined;
     } else if (section && /^ {2}\S/.test(line)) {
       const [, name, value] = /^ {2}(.+?):(?: (.*))?$/.exec(line) ?? [];
@@ -68,13 +68,23 @@ export function dependencyPreflightProblem(root: string): string | undefined {
   for (const [name, specifier] of Object.entries(dependencies ?? {})) {
     if (!specifier.startsWith("workspace:")) continue;
     const link = NodePath.join(scripts, "node_modules", name, "package.json");
+    let target: string;
     try {
-      const target = NodeFS.realpathSync(link);
-      if (!(windows ? target.toLowerCase() : target).startsWith(prefix)) {
-        return `workspace dependency ${name} points outside this checkout`;
-      }
+      target = NodeFS.realpathSync(link);
     } catch {
       return `scripts cannot resolve workspace dependency ${name}`;
+    }
+    if (!(windows ? target.toLowerCase() : target).startsWith(prefix)) {
+      return `workspace dependency ${name} points outside this checkout`;
+    }
+    let linked: { name?: unknown } | undefined;
+    try {
+      linked = JSON.parse(NodeFS.readFileSync(target, "utf8"));
+    } catch {
+      // A malformed manifest cannot prove the link's identity.
+    }
+    if (linked?.name !== name) {
+      return `workspace dependency ${name} links to a different package`;
     }
   }
 }

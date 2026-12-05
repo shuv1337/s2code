@@ -213,6 +213,8 @@ export class DeviceHost extends Context.Service<
       DeviceHostError | DeviceHostTimeoutError | AgentDeviceStartError | NodeRuntimeUnavailableError
     >;
     readonly current: Effect.Effect<DeviceHostReady | null>;
+    /** True while the host retries a dropped connection, including the backoff between failed attempts. */
+    readonly reconnecting?: Effect.Effect<boolean>;
     readonly reapOrphanedAgentDaemon?: Effect.Effect<void>;
     readonly stopAgent: Effect.Effect<void>;
     /** Stops helpers. Devices themselves keep running; the user owns those. */

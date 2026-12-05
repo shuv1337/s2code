@@ -17,6 +17,10 @@ importers:
         specifier: ^1.0.0
         version: 1.0.0
 
+packages:
+  tool@1.0.0:
+    resolution: {integrity: sha512-tool}
+
 snapshots:
   tool@1.0.0: {}
 `;
@@ -72,6 +76,7 @@ it("ignores YAML comments and accepts a filtered subset of installed importers a
 it.each([
   ["importer versions", lockfile.replace("version: 1.0.0", "version: 1.1.0")],
   ["transitive snapshots", lockfile.replace("tool@1.0.0: {}", "tool@1.0.0:\n    optional: true")],
+  ["package resolutions", lockfile.replace("sha512-tool", "sha512-other")],
 ])("rejects drift in %s", (_section, stale) => {
   using checkout = fixture();
   checkout.write("pnpm-lock.yaml", lockfile);
@@ -90,9 +95,13 @@ it("checks workspace dependencies even when the lockfiles agree", () => {
   const target = NodePath.join(checkout.root, "packages/tool");
   const link = NodePath.join(checkout.root, "scripts/node_modules/@example/tool");
   NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
-  checkout.write("packages/tool/package.json", "{}");
+  checkout.write("packages/tool/package.json", '{"name":"@example/tool"}');
   NodeFS.symlinkSync(target, link, "junction");
   expect(dependencyPreflightProblem(checkout.root)).toBeUndefined();
+  checkout.write("packages/tool/package.json", '{"name":"@example/other"}');
+  expect(dependencyPreflightProblem(checkout.root)).toContain(
+    "workspace dependency @example/tool links to a different package",
+  );
   NodeFS.rmSync(NodePath.join(target, "package.json"));
   expect(dependencyPreflightProblem(checkout.root)).toContain(
     "cannot resolve workspace dependency @example/tool",

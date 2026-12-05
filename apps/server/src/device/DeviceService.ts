@@ -555,8 +555,14 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   ) {
     const { state } = yield* SynchronizedRef.get(stateRef);
     const status = state.hostStatuses[host.id]?.status;
+    // A failed reconnect attempt reports "failed" through its backoff while the host keeps retrying.
+    const connecting =
+      status === "ready" ||
+      status === "starting" ||
+      status === "installing" ||
+      (status === "failed" && (yield* host.reconnecting ?? Effect.succeed(false)));
     return (
-      (status === "ready" || status === "starting" || status === "installing") &&
+      connecting &&
       (yield* host.summary).kind === "ssh" &&
       !(yield* host.current) &&
       (yield* readDeviceSettings).enabled

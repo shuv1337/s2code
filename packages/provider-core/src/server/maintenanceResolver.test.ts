@@ -2037,6 +2037,62 @@ it.layer(
       manifest: '{"name":"fork-tool","version":"1.2.3"}',
       spec: null,
     },
+    {
+      scenario: "tilde range",
+      key: "fork-tool",
+      dependency: "~1.2.0",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: "fork-tool@latest",
+    },
+    {
+      scenario: "x-range alias",
+      key: "fork-alias",
+      dependency: "npm:fork-tool@1.x",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: "fork-alias@npm:fork-tool@latest",
+    },
+    {
+      scenario: "prerelease range",
+      key: "fork-tool",
+      dependency: "^1.2.3-beta.1",
+      manifest: '{"name":"fork-tool","version":"1.2.3-beta.2"}',
+      spec: "fork-tool@latest",
+    },
+    {
+      scenario: "exact prerelease alias",
+      key: "fork-alias",
+      dependency: "npm:fork-tool@1.2.3-beta.1",
+      manifest: '{"name":"fork-tool","version":"1.2.3-beta.1"}',
+      spec: "fork-alias@npm:fork-tool@latest",
+    },
+    {
+      scenario: "unsatisfied tilde range",
+      key: "fork-tool",
+      dependency: "~1.3.0",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: null,
+    },
+    {
+      scenario: "prerelease outside its range's release",
+      key: "fork-tool",
+      dependency: "^1.0.0",
+      manifest: '{"name":"fork-tool","version":"1.2.4-beta.1"}',
+      spec: null,
+    },
+    {
+      scenario: "git dependency",
+      key: "fork-tool",
+      dependency: "github:fork/tool#1.2.3",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: null,
+    },
+    {
+      scenario: "tarball alias",
+      key: "fork-alias",
+      dependency: "npm:fork-tool@https://example.com/fork-tool-1.2.3.tgz",
+      manifest: '{"name":"fork-tool","version":"1.2.3"}',
+      spec: null,
+    },
   ])(
     "verifies the owner of a $scenario bun global link",
     ({ key, dependency, manifest, spec }) =>
@@ -2059,6 +2115,10 @@ it.layer(
           expect(capabilities.update).toMatchObject({
             args: ["i", "-g", "--trust", spec],
             lockKey: "bun-global",
+          });
+          expect(makeTargetedProviderUpdateAction(capabilities, "2.0.0")).toMatchObject({
+            args: ["i", "-g", "--trust", spec.replace(/@latest$/, "@2.0.0")],
+            command: expect.stringContaining(spec.replace(/@latest$/, "@2.0.0")),
           });
         }
       }),

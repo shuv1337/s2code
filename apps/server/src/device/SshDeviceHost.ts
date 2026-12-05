@@ -300,6 +300,8 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       })
     | null = null;
   let connectionScope: Scope.Closeable | null = null;
+  // The dropped connection a reconnect loop is replacing, until it reconnects or something takes over.
+  let reconnectingFrom: Scope.Closeable | null = null;
   let summary: DeviceHostSummary = {
     id: config.id,
     label: config.label,
@@ -595,6 +597,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       yield* Effect.raceFirst(child.exitCode.pipe(Effect.ignore), unhealthy);
       if (stopped || connectionScope !== scope) return;
       ready = null;
+      reconnectingFrom = scope;
       yield* onStatus("starting", "Reconnecting to device host…");
       yield* Scope.close(scope, Exit.void);
       let delay = 1000;
@@ -613,7 +616,14 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         connectionScope = scope;
         delay = Math.min(delay * 2, 30000);
       }
-    }).pipe(Effect.forkIn(parentScope));
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (reconnectingFrom === scope) reconnectingFrom = null;
+        }),
+      ),
+      Effect.forkIn(parentScope),
+    );
     return connected;
   });
 
@@ -646,6 +656,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       Effect.gen(function* () {
         stopped = false;
         if (ready) return ready;
+        reconnectingFrom = null;
         summary = yield* provide(probe(config, owner));
         yield* onPhase(
           summary.hubInstalled ? "starting" : "installing",
@@ -664,6 +675,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
     Effect.gen(function* () {
       stopped = true;
       ready = null;
+      reconnectingFrom = null;
       if (connectionScope) yield* Scope.close(connectionScope, Exit.void);
       connectionScope = null;
       if (activated)
@@ -682,6 +694,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         if (enabled && ready?.agentDevice) return { ...ready, agentDevice: ready.agentDevice };
         if (!enabled && !ready?.agentDevice) return null;
         ready = null;
+        reconnectingFrom = null;
         const previousScope = connectionScope;
         connectionScope = null;
         if (previousScope) yield* Scope.close(previousScope, Exit.void);
@@ -718,6 +731,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       ),
     ),
     current: Effect.sync(() => ready),
+    reconnecting: Effect.sync(() => reconnectingFrom !== null),
     reapOrphanedAgentDaemon: lock.withPermit(
       Effect.gen(function* () {
         if (!activated && !stopped && (yield* fs.exists(marker))) yield* stopRemoteAgent;
