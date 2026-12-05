@@ -603,8 +603,8 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       let delay = 1000;
       while (true) {
         yield* Effect.sleep(delay);
-        // Ownership is checked under the permit, so an attempt superseded by ensureReady, a
-        // changed agent, or stop neither retries nor touches the newer connection's scope.
+        // Ownership is checked under the permit: a successful ensureReady (ready is set), a
+        // changed agent, or stop ends the loop, and an attempt never touches a newer scope.
         const settled = yield* lock.withPermit(
           Effect.gen(function* () {
             if (stopped || ready || reconnectingFrom !== scope) return true;
@@ -660,7 +660,9 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       Effect.gen(function* () {
         stopped = false;
         if (ready) return ready;
-        reconnectingFrom = null;
+        // Do not clear reconnectingFrom here: a probe that fails during an outage must leave
+        // the reconnect loop owning its scope, otherwise it stands down for good and queued
+        // shutdowns are stranded. A successful start sets ready, which ends the loop.
         summary = yield* provide(probe(config, owner));
         yield* onPhase(
           summary.hubInstalled ? "starting" : "installing",

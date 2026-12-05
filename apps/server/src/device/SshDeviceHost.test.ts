@@ -639,10 +639,21 @@ it.effect("stays reconnecting through backoff after a failed reconnect attempt",
     expect(yield* host.current).toBeNull();
     expect(yield* host.reconnecting).toBe(true);
 
-    // A caller taking over with its own failed start ends the reconnect for good.
+    // A caller hitting its own failed start (the probe fails) must not end the reconnect:
+    // the caller sees the failure, but the loop keeps ownership and retries on its own.
+    expect((yield* host.ensureReady(() => Effect.void).pipe(Effect.result))._tag).toBe("Failure");
+    expect(yield* host.reconnecting).toBe(true);
+    const attemptsBeforeRetry = bootstraps;
+    yield* TestClock.adjust("1 minute");
+    expect(bootstraps).toBeGreaterThan(attemptsBeforeRetry);
+    expect(yield* host.reconnecting).toBe(true);
+
+    // stop still ends the loop for good, even when a later start fails as well.
+    yield* host.stop;
+    expect(yield* host.reconnecting).toBe(false);
     expect((yield* host.ensureReady(() => Effect.void).pipe(Effect.result))._tag).toBe("Failure");
     expect(yield* host.reconnecting).toBe(false);
-    // The superseded loop wakes from its backoff without another attempt.
+    // The stopped loop wakes from its backoff without another attempt.
     const attempts = bootstraps;
     yield* TestClock.adjust("2 minutes");
     expect(bootstraps).toBe(attempts);
