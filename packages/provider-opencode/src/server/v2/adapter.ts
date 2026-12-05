@@ -823,7 +823,8 @@ const LOST_BACKGROUND =
 const INVENTORY_TIMEOUT = "5 seconds";
 // A directory OpenCode has not opened lists no MCP status for about half a second while it boots.
 const COLD_MCP_STATUS_SPACING = "100 millis";
-const COLD_MCP_STATUS_RETRIES = 20;
+const COLD_MCP_STATUS_RETRIES = 19;
+const COLD_MCP_STATUS_BUDGET = "2 seconds";
 const MCP_TOOL_RELOAD_SETTLE = "250 millis";
 const ACTIVE_CHECK_TIMEOUT = "5 seconds";
 // Other failures may still have admitted the prompt.
@@ -1009,7 +1010,43 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     },
   ) {
     let connection = initial.connection;
-    const mcpStatusDirectories = new Set<string>();
+    const newMcpStatusProbes = () => ({
+      probed: new Set<string>(),
+      inFlight: new Map<string, Deferred.Deferred<OpenCode2Client.NativeMcpSnapshot | undefined>>(),
+    });
+    // Replaced on reconnect so a probe against the old server cannot mark the new one's directories.
+    let mcpStatusProbes = newMcpStatusProbes();
+    const waitForMcpStatus = (
+      activeConnection: OpenCode2Server.OpenCode2Connection,
+      probes: ReturnType<typeof newMcpStatusProbes>,
+      directory: string,
+    ) => {
+      const running = probes.inFlight.get(directory);
+      if (running !== undefined) return Deferred.await(running);
+      const probe = Deferred.makeUnsafe<OpenCode2Client.NativeMcpSnapshot | undefined>();
+      probes.inFlight.set(directory, probe);
+      return Effect.gen(function* () {
+        let snapshot: OpenCode2Client.NativeMcpSnapshot | undefined;
+        for (let retry = 0; retry < COLD_MCP_STATUS_RETRIES; retry++) {
+          yield* Effect.sleep(COLD_MCP_STATUS_SPACING);
+          snapshot = yield* activeConnection.nativeMcpSnapshot(directory);
+          if (snapshot === undefined || snapshot.statusByName.size > 0) break;
+        }
+        if (snapshot !== undefined) probes.probed.add(directory);
+        return snapshot;
+      }).pipe(
+        Effect.timeoutOption(COLD_MCP_STATUS_BUDGET),
+        Effect.map((settled) => {
+          if (Option.isSome(settled)) return settled.value;
+          probes.probed.add(directory);
+          return undefined;
+        }),
+        Effect.onExit((exit) =>
+          Deferred.succeed(probe, Exit.isSuccess(exit) ? exit.value : undefined),
+        ),
+        Effect.ensuring(Effect.sync(() => probes.inFlight.delete(directory))),
+      );
+    };
     const withoutNativeExecutor = Effect.fnUntraced(function* (
       servers: ReadonlyArray<McpProviderSession.SharedMcpServer>,
       directory: string,
@@ -1018,8 +1055,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         executorCli === undefined ? [] : [executorCli],
       );
       if (candidates.length === 0) return servers;
+      const activeConnection = connection;
+      const probes = mcpStatusProbes;
       const hostExecutorEnvironment = OpenCode2Server.executorLaunchEnvironment(environment);
-      const launchEnvironment = connection.executorLaunchEnvironment;
+      const launchEnvironment = activeConnection.executorLaunchEnvironment;
       if (
         hostExecutorEnvironment.hasCredentialOverride ||
         (launchEnvironment !== undefined &&
@@ -1029,7 +1068,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             launchEnvironment.runtimeDirectory !== hostExecutorEnvironment.runtimeDirectory))
       )
         return servers;
-      let snapshot = yield* connection.nativeMcpSnapshot(directory);
+      let snapshot = yield* activeConnection.nativeMcpSnapshot(directory);
       if (snapshot === undefined) return servers;
 
       const origins = new Set(candidates.map(({ origin }) => origin));
@@ -1042,7 +1081,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           )
             return [];
           const [command, ...args] = server.command;
-          if (connection.external && !paths.isAbsolute(command)) return [];
+          if (activeConnection.external && !paths.isAbsolute(command)) return [];
           const target = parseExecutorCliStdioTarget({
             command,
             args,
@@ -1053,19 +1092,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           return target !== null && origins.has(target.origin) ? [{ name, target }] : [];
         });
       if (snapshot.statusByName.size > 0) {
-        mcpStatusDirectories.add(directory);
-      } else if (!mcpStatusDirectories.has(directory) && configured(snapshot).length > 0) {
+        probes.probed.add(directory);
+      } else if (!probes.probed.has(directory) && configured(snapshot).length > 0) {
         // A policy-denied server never gets a status either, so wait out the boot once per directory.
-        for (
-          let retry = 0;
-          retry < COLD_MCP_STATUS_RETRIES && snapshot?.statusByName.size === 0;
-          retry++
-        ) {
-          yield* Effect.sleep(COLD_MCP_STATUS_SPACING);
-          snapshot = yield* connection.nativeMcpSnapshot(directory);
-        }
+        snapshot = yield* waitForMcpStatus(activeConnection, probes, directory);
         if (snapshot === undefined) return servers;
-        mcpStatusDirectories.add(directory);
       }
       const { statusByName } = snapshot;
       const native = configured(snapshot).flatMap(({ name, target }) => {
@@ -4240,7 +4271,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const previous = currentScope;
       connection = next;
       client = next.client;
-      mcpStatusDirectories.clear();
+      mcpStatusProbes = newMcpStatusProbes();
       nativeGoalSupport = supportsNativeGoals();
       session = {
         ...session,

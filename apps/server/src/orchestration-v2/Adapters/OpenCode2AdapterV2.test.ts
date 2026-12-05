@@ -5246,6 +5246,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       suppress: true,
     },
     { label: "cold directory that boots to a failed status", status: "failed", coldReads: 2 },
+    { label: "cold directory whose status read outlasts the 2 second budget", hangRead: 1 },
     {
       label: "cold directory that boots without the native Executor status",
       status: "connected",
@@ -5317,9 +5318,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const includeExecutor = scenario.suppress !== true;
       const requests: Array<readonly [string, string | null]> = [];
       let statusReads = 0;
-      // Signals each cold-directory retry once its sleep is registered, so the clock moves only then.
+      // Announces each 100ms retry sleep as the adapter starts it, so the test moves the clock only
+      // once the adapter is waiting on it.
       const clock = yield* Clock.Clock;
       const retrySleeps = yield* Queue.unbounded<void>();
+      const hungReads = yield* Queue.unbounded<void>();
       const observedClock: Clock.Clock = {
         ...clock,
         sleep: (duration) => {
@@ -5378,6 +5381,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             if (resource === "config") {
               return Response.json(config, { status: scenario.unavailable === true ? 503 : 200 });
             }
+            if (statusReads === scenario.hangRead) {
+              statusReads++;
+              Queue.offerUnsafe(hungReads, undefined);
+              return new Promise<Response>(() => {});
+            }
             const booting = statusReads++ < (scenario.coldReads ?? 0);
             const statusName = scenario.otherStatus === true ? "native-docs" : name;
             return Response.json({
@@ -5389,12 +5397,16 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           },
         },
       ).pipe(Effect.provideService(Clock.Clock, observedClock), Effect.forkScoped);
-      const retries = scenario.waits === true ? 20 : (scenario.coldReads ?? 0);
+      const retries = scenario.waits === true ? 19 : (scenario.hangRead ?? scenario.coldReads ?? 0);
       yield* Effect.forEach(
         Array.from({ length: retries }),
         () => Queue.take(retrySleeps).pipe(Effect.andThen(TestClock.adjust("100 millis"))),
         { discard: true },
       );
+      if (scenario.hangRead !== undefined) {
+        yield* Queue.take(hungReads);
+        yield* TestClock.adjust(`${2000 - 100 * scenario.hangRead} millis`);
+      }
       const { thread, runtime } = yield* Fiber.join(opened);
       const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
       yield* runtime.startTurn({
@@ -5404,7 +5416,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       assert.equal((yield* Fiber.join(terminal))?.status, "completed");
       const calls = (resource: string) =>
         requests.filter(([path]) => path === resource).map(([, directory]) => directory);
-      // Resume reads through the cold boot; the turn after it reads once.
+      // Resume reads through the cold boot or its budget; the turn after it reads once.
       const resumeReads = 1 + retries;
       const expected =
         scenario.noCandidate === true ||
