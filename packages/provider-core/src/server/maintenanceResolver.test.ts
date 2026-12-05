@@ -2108,6 +2108,13 @@ it.layer(
       spec: null,
     },
     {
+      scenario: "v-prefixed installed version",
+      key: "fork-tool",
+      dependency: "^1.0.0",
+      manifest: '{"name":"fork-tool","version":"v1.2.3"}',
+      spec: "fork-tool@latest",
+    },
+    {
       scenario: "malformed installed version",
       key: "fork-tool",
       dependency: "^1.0.0",

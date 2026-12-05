@@ -63,8 +63,9 @@ export function dependencyPreflightProblem(root: string): string | undefined {
   if (manifest === undefined) return;
   const { dependencies }: { dependencies?: Record<string, string> } = JSON.parse(manifest);
   const windows = NodePath.sep === "\\";
+  const comparablePath = (path: string) => (windows ? path.toLowerCase() : path);
   const canonicalRoot = NodeFS.realpathSync(root);
-  const prefix = `${windows ? canonicalRoot.toLowerCase() : canonicalRoot}${NodePath.sep}`;
+  const prefix = `${comparablePath(canonicalRoot)}${NodePath.sep}`;
   for (const [name, specifier] of Object.entries(dependencies ?? {})) {
     if (!specifier.startsWith("workspace:")) continue;
     const link = NodePath.join(scripts, "node_modules", name, "package.json");
@@ -74,7 +75,7 @@ export function dependencyPreflightProblem(root: string): string | undefined {
     } catch {
       return `scripts cannot resolve workspace dependency ${name}`;
     }
-    if (!(windows ? target.toLowerCase() : target).startsWith(prefix)) {
+    if (!comparablePath(target).startsWith(prefix)) {
       return `workspace dependency ${name} points outside this checkout`;
     }
     // pnpm also accepts `workspace:<package>@<range>` aliases and `workspace:<relative path>`.
@@ -82,11 +83,13 @@ export function dependencyPreflightProblem(root: string): string | undefined {
     if (/^\.{1,2}(?:[/\\]|$)/.test(workspaceSpec)) {
       let expected: string | undefined;
       try {
-        expected = NodeFS.realpathSync(NodePath.join(scripts, workspaceSpec, "package.json"));
+        expected = comparablePath(
+          NodeFS.realpathSync(NodePath.join(scripts, workspaceSpec, "package.json")),
+        );
       } catch {
         // A missing path target cannot match the installed link.
       }
-      if (target !== expected) {
+      if (comparablePath(target) !== expected) {
         return `workspace dependency ${name} links to a different package`;
       }
       continue;

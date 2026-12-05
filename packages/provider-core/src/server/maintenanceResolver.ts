@@ -418,7 +418,9 @@ function npmRangeBranch(branch: string) {
  * branch must parse, so a URL, git, `file:`, `workspace:`, `link:`, or tarball spec never does.
  */
 function satisfiesNpmRange(rawVersion: string, range: string): boolean {
-  const version = NPM_VERSION.exec(rawVersion);
+  // npm and CLIs reporting `vX.Y.Z` both allow a leading `v`.
+  const installed = rawVersion.replace(/^v/, "");
+  const version = NPM_VERSION.exec(installed);
   if (!version) return false;
   const branches = range.split("||").map(npmRangeBranch);
   if (branches.some((branch) => branch === null)) return false;
@@ -429,7 +431,7 @@ function satisfiesNpmRange(rawVersion: string, range: string): boolean {
       // A prerelease matches only through a comparator on its own release.
       (version[4] === undefined || branch.prereleases.includes(release)) &&
       branch.bounds.every(({ operator, version: bound }) => {
-        const compared = compareSemverVersions(rawVersion, bound);
+        const compared = compareSemverVersions(installed, bound);
         return operator === ">="
           ? compared >= 0
           : operator === ">"
