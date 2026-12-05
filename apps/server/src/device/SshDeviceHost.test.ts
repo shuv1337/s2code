@@ -574,10 +574,12 @@ it.effect("stays reconnecting through backoff after a failed reconnect attempt",
     const home = yield* fs.makeTempDirectoryScoped();
     let hubAnswers = true;
     let hostUnreachable = false;
+    let bootstraps = 0;
     const statuses = yield* Queue.unbounded<string>();
     const spawner = ChildProcessSpawner.make((command) =>
       Effect.sync(() => {
         const forwarding = command._tag === "StandardCommand" && command.args.includes("-L");
+        if (!forwarding) bootstraps++;
         const failing = !forwarding && hostUnreachable;
         const code = ChildProcessSpawner.ExitCode(failing ? 255 : 0);
         const output = forwarding
@@ -640,6 +642,10 @@ it.effect("stays reconnecting through backoff after a failed reconnect attempt",
     // A caller taking over with its own failed start ends the reconnect for good.
     expect((yield* host.ensureReady(() => Effect.void).pipe(Effect.result))._tag).toBe("Failure");
     expect(yield* host.reconnecting).toBe(false);
+    // The superseded loop wakes from its backoff without another attempt.
+    const attempts = bootstraps;
+    yield* TestClock.adjust("2 minutes");
+    expect(bootstraps).toBe(attempts);
   }).pipe(
     Effect.scoped,
     Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestClock.layer())),

@@ -602,18 +602,22 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       yield* Scope.close(scope, Exit.void);
       let delay = 1000;
       while (true) {
-        if (stopped || connectionScope !== scope) return;
         yield* Effect.sleep(delay);
-        const result = yield* lock
-          .withPermit(
-            Effect.suspend(() => (stopped || ready ? Effect.void : connect().pipe(Effect.asVoid))),
-          )
-          .pipe(Effect.result);
-        if (result._tag === "Success") return;
-        yield* onStatus("failed", result.failure.message);
-        if (connectionScope && connectionScope !== scope)
-          yield* Scope.close(connectionScope, Exit.void);
-        connectionScope = scope;
+        // Ownership is checked under the permit, so an attempt superseded by ensureReady, a
+        // changed agent, or stop neither retries nor touches the newer connection's scope.
+        const settled = yield* lock.withPermit(
+          Effect.gen(function* () {
+            if (stopped || ready || reconnectingFrom !== scope) return true;
+            const result = yield* connect().pipe(Effect.result);
+            if (result._tag === "Success") return true;
+            yield* onStatus("failed", result.failure.message);
+            if (connectionScope && connectionScope !== scope)
+              yield* Scope.close(connectionScope, Exit.void);
+            connectionScope = scope;
+            return false;
+          }),
+        );
+        if (settled) return;
         delay = Math.min(delay * 2, 30000);
       }
     }).pipe(

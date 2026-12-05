@@ -77,13 +77,28 @@ export function dependencyPreflightProblem(root: string): string | undefined {
     if (!(windows ? target.toLowerCase() : target).startsWith(prefix)) {
       return `workspace dependency ${name} points outside this checkout`;
     }
+    // pnpm also accepts `workspace:<package>@<range>` aliases and `workspace:<relative path>`.
+    const workspaceSpec = specifier.slice("workspace:".length);
+    if (/^\.{1,2}(?:[/\\]|$)/.test(workspaceSpec)) {
+      let expected: string | undefined;
+      try {
+        expected = NodeFS.realpathSync(NodePath.join(scripts, workspaceSpec, "package.json"));
+      } catch {
+        // A missing path target cannot match the installed link.
+      }
+      if (target !== expected) {
+        return `workspace dependency ${name} links to a different package`;
+      }
+      continue;
+    }
+    const expectedName = /^((?:@[^/@]+\/)?[^/@]+)@/.exec(workspaceSpec)?.[1] ?? name;
     let linked: { name?: unknown } | undefined;
     try {
       linked = JSON.parse(NodeFS.readFileSync(target, "utf8"));
     } catch {
       // A malformed manifest cannot prove the link's identity.
     }
-    if (linked?.name !== name) {
+    if (linked?.name !== expectedName) {
       return `workspace dependency ${name} links to a different package`;
     }
   }

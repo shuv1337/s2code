@@ -108,6 +108,32 @@ it("checks workspace dependencies even when the lockfiles agree", () => {
   );
 });
 
+it("verifies pnpm workspace aliases by their target package or path", () => {
+  using checkout = fixture();
+  checkout.write("pnpm-lock.yaml", lockfile);
+  checkout.write(installedLockfile, lockfile);
+  checkout.write("packages/tool/package.json", '{"name":"@example/tool"}');
+  checkout.write("packages/other/package.json", '{"name":"@example/other"}');
+  for (const alias of ["tool", "near"]) {
+    const link = NodePath.join(checkout.root, "scripts/node_modules", alias);
+    NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
+    NodeFS.symlinkSync(NodePath.join(checkout.root, "packages/tool"), link, "junction");
+  }
+  const dependOn = (near: string) =>
+    checkout.write(
+      "scripts/package.json",
+      JSON.stringify({ dependencies: { tool: "workspace:@example/tool@*", near } }),
+    );
+  dependOn("workspace:../packages/tool");
+  expect(dependencyPreflightProblem(checkout.root)).toBeUndefined();
+  for (const stale of ["workspace:../packages/other", "workspace:@example/other@^1.0.0"]) {
+    dependOn(stale);
+    expect(dependencyPreflightProblem(checkout.root)).toContain(
+      "workspace dependency near links to a different package",
+    );
+  }
+});
+
 it("checks workspace links without virtual-store metadata and rejects links to another checkout", () => {
   using checkout = fixture();
   using other = fixture();

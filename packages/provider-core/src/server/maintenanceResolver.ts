@@ -13,7 +13,7 @@ import {
   type ServerProvider,
   type ServerProviderVersionAdvisory,
 } from "@t3tools/contracts";
-import { compareSemverVersions, parseSemver, satisfiesSemverRange } from "@t3tools/shared/semver";
+import { compareSemverVersions, satisfiesSemverRange } from "@t3tools/shared/semver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -295,112 +295,150 @@ export const readPackageManifest = Effect.fn("ProviderMaintenance.readPackageMan
   return contents.pipe(Option.flatMap(decodePackageManifest), Option.getOrNull);
 });
 
-const NPM_RANGE_COMPARATOR =
-  /^(\^|~|>=|<=|>|<|=)?v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+// Strict npm semver grammar (node-semver's default, non-loose mode).
+const NPM_NUMBER = "0|[1-9]\\d*";
+const NPM_PART = `${NPM_NUMBER}|[xX*]`;
+const NPM_PRERELEASE_ID = `${NPM_NUMBER}|\\d*[A-Za-z-][0-9A-Za-z-]*`;
+const NPM_QUALIFIER = `(?:-((?:${NPM_PRERELEASE_ID})(?:\\.(?:${NPM_PRERELEASE_ID}))*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?`;
+const NPM_PARTIAL = `v?(${NPM_PART})(?:\\.(${NPM_PART})(?:\\.(${NPM_PART})${NPM_QUALIFIER})?)?`;
+const NPM_VERSION = new RegExp(
+  `^(${NPM_NUMBER})\\.(${NPM_NUMBER})\\.(${NPM_NUMBER})${NPM_QUALIFIER}$`,
+);
+const NPM_COMPARATOR = new RegExp(`^(\\^|~>?|>=|<=|>|<|=)?${NPM_PARTIAL}$`);
+const NPM_HYPHEN_RANGE = new RegExp(`^${NPM_PARTIAL}\\s+-\\s+${NPM_PARTIAL}$`);
 
-type NpmRangeBounds = {
-  readonly lower?: { readonly version: string; readonly inclusive: boolean };
-  readonly upper?: { readonly version: string; readonly inclusive: boolean };
-  readonly prerelease?: string;
-};
+interface NpmPartialVersion {
+  readonly major: number | null;
+  readonly minor: number | null;
+  readonly patch: number | null;
+  readonly prerelease: string | undefined;
+}
 
-function npmComparatorBounds(comparator: string): NpmRangeBounds | null {
-  const match = NPM_RANGE_COMPARATOR.exec(comparator);
-  if (!match) return null;
-  const part = (value: string | undefined) =>
-    value === undefined || /^[xX*]$/.test(value) ? null : Number(value);
-  const operator = match[1] ?? "=";
-  const major = part(match[2]);
-  const minor = part(match[3]);
-  const patch = part(match[4]);
-  const pre = match[5];
-  // An x-range part (`1.x.3`) only makes sense trailing, and a prerelease needs a full version.
+interface NpmBound {
+  readonly operator: "<" | "<=" | ">" | ">=";
+  readonly version: string;
+}
+
+function npmPartialVersion(parts: ReadonlyArray<string | undefined>): NpmPartialVersion | null {
+  const [major, minor, patch] = parts
+    .slice(0, 3)
+    .map((part) => (part === undefined || /^[xX*]$/.test(part) ? null : Number(part)));
+  const prerelease = parts[3];
+  // A wildcard only trails (`1.x`, not `1.x.3`), and a prerelease needs a full version.
   if ((major === null && minor !== null) || (minor === null && patch !== null)) return null;
-  if (pre !== undefined && patch === null) return null;
+  if (prerelease !== undefined && patch === null) return null;
+  return { major: major ?? null, minor: minor ?? null, patch: patch ?? null, prerelease };
+}
+
+// node-semver's desugaring without includePrerelease: `^1.2.3` is `>=1.2.3 <2.0.0-0`.
+function npmComparatorBounds(
+  operator: string,
+  version: NpmPartialVersion,
+): ReadonlyArray<NpmBound> {
+  const { major, minor, patch, prerelease } = version;
   if (major === null) {
-    return operator === ">" || operator === "<"
-      ? { upper: { version: "0.0.0", inclusive: false } }
-      : {};
+    return operator === ">" || operator === "<" ? [{ operator: "<", version: "0.0.0-0" }] : [];
   }
-  const full = `${major}.${minor ?? 0}.${patch ?? 0}${pre ? `-${pre}` : ""}`;
-  const nextMajor = { version: `${major + 1}.0.0`, inclusive: false };
-  const nextMinor = { version: `${major}.${(minor ?? 0) + 1}.0`, inclusive: false };
-  const prerelease = pre ? `${major}.${minor}.${patch}` : undefined;
-  const withPrerelease = (bounds: NpmRangeBounds) =>
-    prerelease ? { ...bounds, prerelease } : bounds;
-  const partialUpper = minor === null ? nextMajor : patch === null ? nextMinor : undefined;
+  const floor = `${major}.${minor ?? 0}.${patch ?? 0}${prerelease ? `-${prerelease}` : ""}`;
+  const partial = minor === null || patch === null;
+  const next = minor === null ? `${major + 1}.0.0` : `${major}.${minor + 1}.0`;
   switch (operator) {
+    case "":
     case "=":
-      return withPrerelease({
-        lower: { version: full, inclusive: true },
-        upper: partialUpper ?? { version: full, inclusive: true },
-      });
+      return partial
+        ? [
+            { operator: ">=", version: floor },
+            { operator: "<", version: `${next}-0` },
+          ]
+        : [
+            { operator: ">=", version: floor },
+            { operator: "<=", version: floor },
+          ];
     case "~":
-      return withPrerelease({
-        lower: { version: full, inclusive: true },
-        upper: minor === null ? nextMajor : nextMinor,
-      });
+    case "~>":
+      return [
+        { operator: ">=", version: floor },
+        { operator: "<", version: `${next}-0` },
+      ];
     case "^":
-      return withPrerelease({
-        lower: { version: full, inclusive: true },
-        upper:
-          major > 0 || minor === null
-            ? nextMajor
-            : minor > 0 || patch === null
-              ? nextMinor
-              : { version: `0.0.${(patch ?? 0) + 1}`, inclusive: false },
-      });
+      return [
+        { operator: ">=", version: floor },
+        {
+          operator: "<",
+          version:
+            major > 0 || minor === null
+              ? `${major + 1}.0.0-0`
+              : minor > 0 || patch === null
+                ? `0.${minor + 1}.0-0`
+                : `0.0.${patch + 1}-0`,
+        },
+      ];
     case ">=":
-      return withPrerelease({ lower: { version: full, inclusive: true } });
+      return [{ operator: ">=", version: floor }];
     case ">":
-      return withPrerelease({
-        lower: partialUpper
-          ? { ...partialUpper, inclusive: true }
-          : { version: full, inclusive: false },
-      });
+      return [partial ? { operator: ">=", version: next } : { operator: ">", version: floor }];
     case "<":
-      return withPrerelease({ upper: { version: full, inclusive: false } });
+      return [{ operator: "<", version: partial ? `${floor}-0` : floor }];
     default:
-      return withPrerelease({ upper: partialUpper ?? { version: full, inclusive: true } });
+      return [
+        partial ? { operator: "<", version: `${next}-0` } : { operator: "<=", version: floor },
+      ];
   }
 }
 
+function npmRangeBranch(branch: string) {
+  const text = branch.trim().replace(/(\^|~>?|>=|<=|>|<|=)\s+/g, "$1");
+  if (!text) return null;
+  const hyphen = NPM_HYPHEN_RANGE.exec(text);
+  const comparators: Array<{ operator: string; version: NpmPartialVersion | null }> = hyphen
+    ? [
+        { operator: ">=", version: npmPartialVersion(hyphen.slice(1, 5)) },
+        { operator: "<=", version: npmPartialVersion(hyphen.slice(5, 9)) },
+      ]
+    : text.split(/\s+/).map((token) => {
+        const match = NPM_COMPARATOR.exec(token);
+        return {
+          operator: match?.[1] ?? "",
+          version: match ? npmPartialVersion(match.slice(2)) : null,
+        };
+      });
+  const bounds: NpmBound[] = [];
+  const prereleases: string[] = [];
+  for (const { operator, version } of comparators) {
+    if (!version) return null;
+    bounds.push(...npmComparatorBounds(operator, version));
+    if (version.prerelease !== undefined)
+      prereleases.push(`${version.major}.${version.minor}.${version.patch}`);
+  }
+  return { bounds, prereleases };
+}
+
 /**
- * npm range semantics for the specs bun records in its global manifest, so a URL,
- * git, `file:`, `workspace:`, `link:`, or tarball dependency never parses as one.
+ * node-semver `satisfies` for the specs bun records in its global manifest. Every `||`
+ * branch must parse, so a URL, git, `file:`, `workspace:`, `link:`, or tarball spec never does.
  */
 function satisfiesNpmRange(rawVersion: string, range: string): boolean {
-  const version = parseSemver(rawVersion);
+  const version = NPM_VERSION.exec(rawVersion);
   if (!version) return false;
-  const release = `${version.major}.${version.minor}.${version.patch}`;
-  return range.split("||").some((group) => {
-    const comparators = group
-      .trim()
-      .replace(/(\^|~|>=|<=|>|<|=)\s+/g, "$1")
-      .split(/\s+/)
-      .filter(Boolean);
-    const bounds = comparators.map(npmComparatorBounds);
-    if (bounds.length === 0 || bounds.some((bound) => bound === null)) return false;
-    // npm matches a prerelease only through a comparator on the same release.
-    if (version.prerelease.length > 0 && !bounds.some((bound) => bound?.prerelease === release)) {
-      return false;
-    }
-    return bounds.every((bound) => {
-      if (!bound) return false;
-      const { lower, upper } = bound;
-      const aboveLower =
-        !lower ||
-        (lower.inclusive
-          ? compareSemverVersions(rawVersion, lower.version) >= 0
-          : compareSemverVersions(rawVersion, lower.version) > 0);
-      const belowUpper =
-        !upper ||
-        (upper.inclusive
-          ? compareSemverVersions(rawVersion, upper.version) <= 0
-          : compareSemverVersions(rawVersion, upper.version) < 0);
-      return aboveLower && belowUpper;
-    });
-  });
+  const branches = range.split("||").map(npmRangeBranch);
+  if (branches.some((branch) => branch === null)) return false;
+  const release = `${version[1]}.${version[2]}.${version[3]}`;
+  return branches.some(
+    (branch) =>
+      branch !== null &&
+      // A prerelease matches only through a comparator on its own release.
+      (version[4] === undefined || branch.prereleases.includes(release)) &&
+      branch.bounds.every(({ operator, version: bound }) => {
+        const compared = compareSemverVersions(rawVersion, bound);
+        return operator === ">="
+          ? compared >= 0
+          : operator === ">"
+            ? compared > 0
+            : operator === "<"
+              ? compared < 0
+              : compared <= 0;
+      }),
+  );
 }
 
 const decodeBunGlobalManifest = Schema.decodeUnknownOption(
@@ -436,8 +474,9 @@ export const readBunGlobalPackage = Effect.fn("ProviderMaintenance.readBunGlobal
     if (!dependency) return null;
     const isRegistryRange = (range: string) =>
       range === "latest" ||
-      range === "*" ||
-      (installed.version !== undefined && satisfiesNpmRange(installed.version, range));
+      (installed.version === undefined
+        ? range === "*"
+        : satisfiesNpmRange(installed.version, range));
     const aliasPrefix = `npm:${installed.name}@`;
     if (
       dependency.startsWith(aliasPrefix) &&
