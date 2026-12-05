@@ -34,7 +34,11 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
-import { makeProviderRetryTurnItem } from "@t3tools/provider-core/server/failure";
+import {
+  makeProviderFailureTurnItem,
+  makeProviderRetryTurnItem,
+  PROVIDER_EVENT_STREAM_CLOSED_CODE,
+} from "@t3tools/provider-core/server/failure";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -1727,6 +1731,154 @@ describe("OrchestratorMcpService provider resolution", () => {
     runtimeRequests: [],
     turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
+
+  it.effect(
+    "leaves a dropped-stream result pending after a raw read and gives recovery via task_status",
+    () =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const runId = RunId.make("run:failed-delegate");
+        const rootNodeId = NodeId.make("node:failed-delegate");
+        const providerThreadId = ProviderThreadId.make("provider-thread:failed-delegate");
+        const providerTurnId = ProviderTurnId.make("provider-turn:failed-delegate");
+        const modelSelection = { instanceId: codexInstanceId, model: "test-model" };
+        const childShell = {
+          ...liveThreadShell(childThreadId, { activeRunId: null }),
+          lineage: {
+            rootThreadId: parentThreadId,
+            parentThreadId,
+            relationshipToParent: "subagent",
+          },
+        } as const;
+        const error = makeProviderFailureTurnItem({
+          driver: ProviderDriverKind.make("codex"),
+          threadId: childThreadId,
+          runId,
+          nodeId: rootNodeId,
+          providerThreadId,
+          providerTurnId,
+          itemOrdinal: 1,
+          failure: {
+            code: PROVIDER_EVENT_STREAM_CLOSED_CODE,
+            message: "The provider event stream closed unexpectedly.",
+            class: "unknown",
+            retryable: null,
+          },
+          occurredAt: now,
+        });
+        const child = {
+          ...idleThreadProjection(childShell),
+          runs: [
+            {
+              id: runId,
+              threadId: childThreadId,
+              ordinal: 1,
+              status: "failed",
+              delegatedTaskId: taskId,
+              providerInstanceId: codexInstanceId,
+              modelSelection,
+              providerThreadId,
+              userMessageId: MessageId.make("message:failed-delegate"),
+              rootNodeId,
+              activeAttemptId: RunAttemptId.make("attempt:failed-delegate"),
+              requestedAt: now,
+              startedAt: now,
+              completedAt: now,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          ],
+          turnItems: [error],
+          contextTransfers: [
+            {
+              id: ContextTransferId.make("transfer:failed-delegate"),
+              type: "subagent_result",
+              sourceThreadId: childThreadId,
+              targetThreadId: parentThreadId,
+              sourcePoint: { runId, threadId: childThreadId },
+              basePoint: null,
+              sourceProviderInstanceId: codexInstanceId,
+              targetProviderInstanceId: codexInstanceId,
+              targetRunId: parentRunId,
+              status: "consumed",
+              resolution: null,
+              createdBy: "system",
+              error: null,
+              createdAt: now,
+              updatedAt: now,
+              consumedAt: now,
+            },
+          ],
+        } satisfies OrchestrationV2ThreadProjection;
+        const acknowledgements = yield* Ref.make(0);
+        const disposed = yield* Ref.make(false);
+        const parent = Ref.get(disposed).pipe(
+          Effect.map((cancelled) =>
+            parentProjection([
+              {
+                id: taskId,
+                threadId: parentThreadId,
+                runId: parentRunId,
+                childThreadId,
+                origin: "app_owned",
+                status: "failed",
+                result: error.failure.message,
+                mayStillBeRunning: true,
+                completionDelivery: { state: cancelled ? "disposed" : "pending" },
+              },
+            ]),
+          ),
+        );
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () => Effect.succeed(childShell),
+            getProjectThreadRecords: () => Effect.succeed(child),
+            getThreadRecords: (id) => (id === parentThreadId ? parent : Effect.succeed(child)),
+            getTimelinePage: () =>
+              Effect.succeed({
+                totalItems: 1,
+                hasEarlier: false,
+                hasMore: false,
+                items: [
+                  {
+                    position: 0,
+                    visibility: "local",
+                    sourceThreadId: childThreadId,
+                    sourceItemId: error.id,
+                    item: error,
+                  },
+                ],
+              }),
+            dispatch: () =>
+              Ref.update(acknowledgements, (count) => count + 1).pipe(
+                Effect.as({ sequence: 1, storedEvents: [] }),
+              ),
+          }),
+          ServerSettings.layerTest(),
+          providerRegistryLayer([]),
+          adapterRegistryLayer([]),
+          Layer.mock(ProjectService.ProjectService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const page = yield* mcp.readThread(scope, { threadId: childThreadId, view: "activity" });
+          assert.equal(page.items[0]?.text, error.failure.message);
+          assert.equal(yield* Ref.get(acknowledgements), 0);
+          const result = yield* mcp.taskStatus(scope, taskId);
+          assert.equal(result.summary, error.failure.message);
+          assert.include(result.next ?? "", "task_cancel");
+          assert.equal(yield* Ref.get(acknowledgements), 1);
+          yield* Ref.set(disposed, true);
+          assert.isUndefined((yield* mcp.taskStatus(scope, taskId)).next);
+          assert.equal(yield* Ref.get(acknowledgements), 1);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+  );
 
   it.effect.each([
     "parent completion",

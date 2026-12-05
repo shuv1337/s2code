@@ -14,8 +14,16 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { makeProviderFailure, makeProviderFailureTurnItem } from "./failure.ts";
-import { subagentResultForRun, subagentThreadTitle } from "./subagentProjection.ts";
+import {
+  makeProviderFailure,
+  makeProviderFailureTurnItem,
+  PROVIDER_EVENT_STREAM_CLOSED_CODE,
+} from "./failure.ts";
+import {
+  delegatedRunMayStillBeRunning,
+  subagentResultForRun,
+  subagentThreadTitle,
+} from "./subagentProjection.ts";
 
 describe("subagentThreadTitle", () => {
   it("clips a long prompt without splitting a surrogate pair", () => {
@@ -30,24 +38,31 @@ describe("subagentThreadTitle", () => {
 describe("subagentResultForRun", () => {
   it.each([
     {
-      name: "a stream drop with a settled provider turn",
-      message: "The provider event stream closed unexpectedly. Retry the turn.",
-      turnRunning: false,
+      name: "a wrapped stream drop without a recorded provider turn",
+      code: PROVIDER_EVENT_STREAM_CLOSED_CODE,
+      turnStatus: null,
       warns: true,
     },
     {
+      name: "a stream drop after a confirmed interrupt",
+      code: PROVIDER_EVENT_STREAM_CLOSED_CODE,
+      turnStatus: "interrupted",
+      warns: false,
+    },
+    {
       name: "a failure with a still-running provider turn",
-      message: "Provider turn failed.",
-      turnRunning: true,
+      code: null,
+      turnStatus: "running",
       warns: true,
     },
     {
       name: "an ordinary failure",
-      message: "Provider turn failed.",
-      turnRunning: false,
+      code: null,
+      turnStatus: "failed",
       warns: false,
     },
-  ])("reports $name", ({ message, turnRunning, warns }) => {
+  ] as const)("keeps the result clean and classifies $name", ({ code, turnStatus, warns }) => {
+    const message = "Provider turn failed.";
     const now = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
     const instanceId = ProviderInstanceId.make("codex");
     const run: OrchestrationV2Run = {
@@ -74,9 +89,9 @@ describe("subagentResultForRun", () => {
       runAttemptId: run.activeAttemptId,
       nativeTurnRef: null,
       ordinal: 1,
-      status: turnRunning ? "running" : "failed",
+      status: turnStatus ?? "failed",
       startedAt: now,
-      completedAt: turnRunning ? null : now,
+      completedAt: turnStatus === "running" ? null : now,
     };
     const failure = makeProviderFailureTurnItem({
       driver: ProviderDriverKind.make("codex"),
@@ -86,21 +101,19 @@ describe("subagentResultForRun", () => {
       providerThreadId: providerTurn.providerThreadId,
       providerTurnId: providerTurn.id,
       itemOrdinal: 1,
-      failure: makeProviderFailure({ message }),
+      failure: makeProviderFailure({ message, code }),
       occurredAt: now,
     });
-    const result = subagentResultForRun(
-      { messages: [], turnItems: [failure], providerTurns: [providerTurn] },
-      run,
-    );
-    expect(result).toMatchObject({ messageId: null, turnItemId: failure.id });
-    if (warns) {
-      expect(result.text).toMatch(
-        /^.+\n\nWarning: .*may still be running.*Confirm it stopped or call task_cancel before replacing it.*isolation: "worktree".*edits or builds/s,
-      );
-      expect(result.text.startsWith(message)).toBe(true);
-    } else {
-      expect(result.text).toBe(message);
-    }
+    const projection = {
+      messages: [],
+      turnItems: [failure],
+      providerTurns: turnStatus === null ? [] : [providerTurn],
+    };
+    expect(subagentResultForRun(projection, run)).toEqual({
+      messageId: null,
+      turnItemId: failure.id,
+      text: message,
+    });
+    expect(delegatedRunMayStillBeRunning(projection, run)).toBe(warns);
   });
 });

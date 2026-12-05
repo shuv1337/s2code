@@ -126,6 +126,7 @@ interface BoxThread {
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
+  readonly orphanedTurn: Ref.Ref<boolean>;
   readonly reply: Ref.Ref<string | null>;
   readonly error: Ref.Ref<string | null>;
   readonly laterError: Ref.Ref<string | null>;
@@ -188,6 +189,7 @@ const makeBoxThread = Effect.gen(function* () {
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
+    orphanedTurn: yield* Ref.make(false),
     reply: yield* Ref.make<string | null>("Working…"),
     error: yield* Ref.make<string | null>(null),
     laterError: yield* Ref.make<string | null>(null),
@@ -327,6 +329,7 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
       const status = yield* Ref.get(thread.status);
       const runless = yield* Ref.get(thread.runless);
       const model = yield* Ref.get(thread.executedModel);
+      const orphanedTurn = yield* Ref.get(thread.orphanedTurn);
       const sent = yield* Ref.get(thread.sent);
       const laterEnded = yield* Deferred.isDone(thread.laterFinished);
       return shell === null
@@ -347,9 +350,16 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
                         },
                       ]),
                 ],
-            providerTurns: (model === null
+            providerTurns: (model === null && !orphanedTurn
               ? []
-              : [{ runAttemptId: "attempt:box", ordinal: 1, model }]) as never,
+              : [
+                  {
+                    runAttemptId: "attempt:box",
+                    ordinal: 1,
+                    ...(model === null ? {} : { model }),
+                    status: orphanedTurn ? "running" : "completed",
+                  },
+                ]) as never,
           };
     });
   // One record per command id, as its receipt replays a repeat.
@@ -2429,9 +2439,9 @@ it.effect("the same key from another provider session is another task", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect.each([null, "Working before the provider failed."])(
-  "reports the failed remote run's error instead of its earlier reply (%s)",
-  (reply) =>
+it.effect.each([false, true])(
+  "reports the failed remote run's error and distinguishes a still-running turn (%s)",
+  (orphanedTurn) =>
     Effect.scoped(
       Effect.gen(function* () {
         const thread = yield* makeBoxThread;
@@ -2444,10 +2454,12 @@ it.effect.each([null, "Working before the provider failed."])(
         yield* linkTo(a.links, b, "full-access");
         yield* seedParent(a);
         const delegated = yield* delegateToBox(a);
-        yield* Ref.set(thread.reply, reply);
-        const error = "Provider failed: authentication expired on the destination.";
+        const error = orphanedTurn
+          ? "The provider event stream closed unexpectedly."
+          : "Provider failed: authentication expired on the destination.";
         yield* Ref.set(thread.error, error);
         yield* Ref.set(thread.status, "failed");
+        yield* Ref.set(thread.orphanedTurn, orphanedTurn);
         yield* Deferred.succeed(thread.finished, undefined);
         expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
           status: "failed",
@@ -2459,6 +2471,19 @@ it.effect.each([null, "Working before the provider failed."])(
           summary: error,
           latestTerminalSummary: error,
         });
+        if (orphanedTurn) {
+          expect(status.structuredContent).toHaveProperty(
+            "next",
+            expect.stringContaining("t3_thread_launch"),
+          );
+          const cancelled = yield* a.call("task_cancel", { taskId: delegated.taskId });
+          expect(cancelled.isError).toBe(false);
+          expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
+          const stopped = yield* a.call("task_status", { taskId: delegated.taskId });
+          expect(stopped.structuredContent).not.toHaveProperty("next");
+        } else {
+          expect(status.structuredContent).not.toHaveProperty("next");
+        }
         const offered = yield* SubscriptionRef.changes(offers).pipe(
           Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
           Stream.runHead,
@@ -2999,9 +3024,8 @@ it.effect("a follower that keeps hitting defects fails the task and wakes the pa
       expect(yield* Ref.get(attempts)).toBe(3);
       expect(task?.status).toBe("failed");
       expect(task?.result).toContain(delegated.remoteChild.threadId);
-      expect(task?.result).toMatch(
-        /may still be running there.*task_cancel before replacing it.*isolation: "worktree".*edits or builds/s,
-      );
+      expect(task?.mayStillBeRunning).toBe(true);
+      expect(task?.remoteChild?.stoppedThere).toBeUndefined();
       expect(task?.result).not.toContain("defect-detail-4f1c9e");
       const offered = yield* SubscriptionRef.changes(offers).pipe(
         Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),

@@ -63,7 +63,7 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly providerThreadId: ProviderThreadId;
     readonly providerTurnId: ProviderTurnId;
   }) => Effect.Effect<
-    void | ProviderAdapter.ProviderAdapterV2SubagentOutcome,
+    void | "accepted" | ProviderAdapter.ProviderAdapterV2SubagentOutcome,
     ProviderTurnControlError
   >;
   readonly steer: (input: {
@@ -135,7 +135,10 @@ export const layer: Layer.Layer<
       readonly operation: "interrupt" | "restart" | "steer";
       readonly messageId?: MessageId;
     }) {
-      const context = yield* projections.getProviderControlContext(input.threadId, input);
+      const context = yield* projections.getProviderControlContext(input.threadId, {
+        ...input,
+        includeRun: input.operation === "interrupt",
+      });
       const { providerThread, providerTurn } = context;
       const targetsRecordedSession = providerThread?.providerSessionId === input.providerSessionId;
       const targetsCommittedReplacement =
@@ -330,7 +333,10 @@ export const layer: Layer.Layer<
                   ),
               }),
             );
-          if (loaded.providerTurn.status === "running") {
+          if (
+            loaded.providerTurn.status === "running" &&
+            loaded.context.run?.status === "running"
+          ) {
             // Let native terminal ingestion finalize the attempt before the Stop follow-up repairs it.
             const { runAttemptId } = loaded.providerTurn;
             yield* awaitSettled(input.threadId, {
@@ -339,6 +345,7 @@ export const layer: Layer.Layer<
               ...(runAttemptId === null ? {} : { attemptId: runAttemptId }),
             }).pipe(Effect.timeoutOption("2 seconds"));
           }
+          return "accepted" as const;
         },
         (effect, input) =>
           effect.pipe(

@@ -50,6 +50,7 @@ const REQUEST_TOO_LARGE_MESSAGE =
   "This thread's request is too large for the provider (HTTP 413), so retrying fails the same way. Start a fresh session with /clear, or continue in a new thread.";
 
 export const PROVIDER_EVENT_STREAM_CLOSED_SUMMARY = "The provider event stream closed unexpectedly";
+export const PROVIDER_EVENT_STREAM_CLOSED_CODE = "provider_event_stream_closed";
 
 const PROVIDER_FAILURE_CATEGORIES: Partial<
   Record<string, { readonly summary: string; readonly guidance: string }>
@@ -110,16 +111,19 @@ const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
 function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
+  readonly streamDropped: boolean;
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
   let reason: string | undefined;
+  let streamDropped = false;
   const categoryMessage = () => {
     if (category === undefined) return undefined;
     return reason
       ? `${category.summary}: ${reason}. ${category.guidance}`
       : `${category.summary}. ${category.guidance}`;
   };
+  const messages = (known?: string) => ({ known, category: categoryMessage(), streamDropped });
   for (let depth = 0; depth < 16 && cause != null && !seen.has(cause); depth++) {
     seen.add(cause);
     try {
@@ -130,13 +134,13 @@ function curatedCauseMessages(cause: unknown): {
       if (typeof cause !== "object") break;
       const tag = (cause as Record<string, unknown>)._tag;
       switch (tag) {
+        case "ProviderAdapterEventStreamError":
+          streamDropped ||= (cause as Record<string, unknown>).detachedThreadId === undefined;
+          break;
         case "ContextHandoffBudgetError":
-          return { known: new ContextHandoffBudgetError().message, category: categoryMessage() };
+          return messages(new ContextHandoffBudgetError().message);
         case "ContextHandoffBackgroundWorkError":
-          return {
-            known: new ContextHandoffBackgroundWorkError().message,
-            category: categoryMessage(),
-          };
+          return messages(new ContextHandoffBackgroundWorkError().message);
         case "AcpModelSelectionError":
         case "ClaudeBackgroundWorkBlocksQueryReplacementError":
         case "ClaudeAppendSystemPromptFileError":
@@ -154,7 +158,7 @@ function curatedCauseMessages(cause: unknown): {
         case "ProviderSetupError":
         case "ProviderAdapterThreadInUseError":
         case "ProviderCompactionUnsupportedError":
-          return { known: stringField(cause, "message"), category: categoryMessage() };
+          return messages(stringField(cause, "message"));
         case "CodexAppServerRequestError": {
           // Only Codex's fixed-shape goal validation and managed-requirements
           // text is actionable and safe to show; other request error text stays hidden.
@@ -164,15 +168,14 @@ function curatedCauseMessages(cause: unknown): {
             rejection !== undefined &&
             CODEX_GOAL_VALIDATION_MESSAGE.test(rejection)
           ) {
-            return { known: `Codex rejected the goal: ${rejection}.`, category: categoryMessage() };
+            return messages(`Codex rejected the goal: ${rejection}.`);
           }
           const access =
             rejection === undefined ? null : CODEX_ACCESS_REQUIREMENT_REJECTION.exec(rejection);
           if (access !== null) {
-            return {
-              known: `Codex's managed requirements do not allow \`${access[1]}\` \`${access[2]}\`, which this thread's access mode uses. Switch the thread to an access mode the policy allows.`,
-              category: categoryMessage(),
-            };
+            return messages(
+              `Codex's managed requirements do not allow \`${access[1]}\` \`${access[2]}\`, which this thread's access mode uses. Switch the thread to an access mode the policy allows.`,
+            );
           }
           break;
         }
@@ -183,13 +186,12 @@ function curatedCauseMessages(cause: unknown): {
             break;
           }
           if (OPENCODE_GOAL_LENGTH_REJECTION.test(rejection)) {
-            return {
-              known: `OpenCode rejected the goal: ${rejection} Shorten it and send /goal again.`,
-              category: categoryMessage(),
-            };
+            return messages(
+              `OpenCode rejected the goal: ${rejection} Shorten it and send /goal again.`,
+            );
           }
           if (rejection === "No paused goal to resume.") {
-            return { known: "OpenCode has no paused goal to resume.", category: categoryMessage() };
+            return messages("OpenCode has no paused goal to resume.");
           }
           break;
         }
@@ -198,25 +200,19 @@ function curatedCauseMessages(cause: unknown): {
           const exit = `provider process exited${processExitStatus(cause)}`;
           const stage = category === undefined ? `The ${exit}` : `${category.summary}: the ${exit}`;
           const guidance = providerProcessExitGuidance((cause as Record<string, unknown>).stderr);
-          return {
-            known: `${stage}. ${guidance}`,
-            category: categoryMessage(),
-          };
+          streamDropped = false;
+          return messages(`${stage}. ${guidance}`);
         }
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
         case "AcpRequestError":
           if ((cause as Record<string, unknown>).code !== -32000) break;
-          return {
-            known:
-              "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
-            category: categoryMessage(),
-          };
+          return messages(
+            "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
+          );
         case "ContextHandoffDeliveryUncertainError":
-          return {
-            known:
-              "T3 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.",
-            category: categoryMessage(),
-          };
+          return messages(
+            "T3 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.",
+          );
         case "ProviderAdapterProtocolError": {
           const typedReason = (cause as Record<string, unknown>).reason;
           if (
@@ -238,7 +234,7 @@ function curatedCauseMessages(cause: unknown): {
       break;
     }
   }
-  return { known: undefined, category: categoryMessage() };
+  return messages();
 }
 
 // Only the structured status; stderr and the spawner cause can carry provider output.
@@ -353,7 +349,10 @@ export function makeProviderFailure(input: {
     ? REQUEST_TOO_LARGE_MESSAGE
     : (input.message ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
   const message = sanitizeProviderDiagnostic(rawMessage);
-  const rawCode = input.code ?? stringField(input.cause, "code") ?? null;
+  const rawCode =
+    input.code ??
+    stringField(input.cause, "code") ??
+    (curated.streamDropped ? PROVIDER_EVENT_STREAM_CLOSED_CODE : null);
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));

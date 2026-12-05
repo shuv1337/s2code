@@ -625,6 +625,7 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
   ordinal: PositiveInt,
   status: OrchestrationV2RunStatus,
   retryState: Schema.optional(OrchestratorMcpRetryState),
+  mayStillBeRunning: Schema.optional(Schema.Literal(true)),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),

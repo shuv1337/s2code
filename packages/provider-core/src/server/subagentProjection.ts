@@ -10,6 +10,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderRef,
   OrchestrationV2Run,
+  OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
   ProviderInstanceId,
@@ -19,12 +20,15 @@ import type {
   TurnItemId,
 } from "@t3tools/contracts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  latestRootProviderFailureItem,
+  runRanAfter,
+} from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { derive } from "./IdAllocator.ts";
 import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3tools/contracts";
-import { PROVIDER_EVENT_STREAM_CLOSED_SUMMARY } from "./failure.ts";
+import { PROVIDER_EVENT_STREAM_CLOSED_CODE } from "./failure.ts";
 
 function trimmed(value: string | null | undefined): string | undefined {
   const result = value?.trim();
@@ -203,6 +207,44 @@ export const SUBAGENT_RESULT_TURN_ITEM_TYPES = [
   "run_interrupt_result",
 ] as const satisfies ReadonlyArray<OrchestrationV2TurnItem["type"]>;
 
+export function delegatedRunMayStillBeRunning(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerTurns" | "turnItems">,
+  run: OrchestrationV2Run,
+): boolean {
+  if (run.status !== "failed") return false;
+  const failure = latestRootProviderFailureItem(run, projection.turnItems);
+  const turns = projection.providerTurns.filter(
+    (turn) =>
+      (run.activeAttemptId !== null && turn.runAttemptId === run.activeAttemptId) ||
+      turn.id === failure?.providerTurnId,
+  );
+  return (
+    turns.some((turn) => turn.status === "running") ||
+    (failure?.failure.code === PROVIDER_EVENT_STREAM_CLOSED_CODE &&
+      turns.every((turn) => turn.status === "pending"))
+  );
+}
+
+export function delegatedTaskRecoveryWarning(
+  task: Pick<
+    OrchestrationV2Subagent,
+    "status" | "completionDelivery" | "cancelledRunId" | "remoteChild" | "mayStillBeRunning"
+  >,
+  mayStillBeRunning = task.mayStillBeRunning === true,
+): string | null {
+  if (
+    task.status !== "failed" ||
+    !mayStillBeRunning ||
+    task.cancelledRunId !== undefined ||
+    task.completionDelivery?.state === "disposed" ||
+    task.remoteChild?.stoppedThere === true
+  )
+    return null;
+  return task.remoteChild === undefined
+    ? 'The child process may still be running. Call task_cancel before replacing it. Use isolation: "worktree" for a replacement that edits or builds in the repo.'
+    : "The child process may still be running in the linked checkout. Call task_cancel and confirm it stopped before reusing that checkout. If the user asks for a new thread, use t3_thread_launch with the linked environmentId and a worktree workspaceStrategy for an isolated checkout.";
+}
+
 /** The item carrying a provider's stop reason for a run, which its delegated result ends with. */
 export function subagentStopNotice(
   projection: Pick<OrchestrationV2ThreadProjection, "turnItems">,
@@ -368,7 +410,7 @@ function resultOfRun(
       : undefined;
   const report = message?.text ?? turnItem?.text;
   const failureMessage = failure?.type === "error" ? failure.failure.message : undefined;
-  const resultText =
+  const text =
     (failureMessage !== undefined
       ? reportBeforeFailure === undefined
         ? failureMessage
@@ -382,16 +424,6 @@ function resultOfRun(
           ? "Child task completed without an assistant result."
           : `Child task ended with status ${run.status}.`),
     );
-  const mayStillBeRunning =
-    run.status === "failed" &&
-    (failureMessage?.startsWith(PROVIDER_EVENT_STREAM_CLOSED_SUMMARY) ||
-      (run.activeAttemptId !== null &&
-        projection.providerTurns.some(
-          (turn) => turn.runAttemptId === run.activeAttemptId && turn.status === "running",
-        )));
-  const text = mayStillBeRunning
-    ? `${resultText}\n\nWarning: The child process may still be running after the event stream dropped. Confirm it stopped or call task_cancel before replacing it. Use isolation: "worktree" for a replacement that edits or builds in the repo.`
-    : resultText;
   const executedModel = latestProviderTurnForAttempt(
     projection.providerTurns,
     run.activeAttemptId,

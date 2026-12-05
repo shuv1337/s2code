@@ -56,7 +56,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { makeCapturingCodexAdapter, type CapturedTurn } from "./testkit/CapturingCodexAdapter.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 declare module "node:sqlite" {
   interface StatementSync {
@@ -1130,11 +1130,11 @@ it.effect("implements a proposed plan that the command projection leaves out", (
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect.each([true, false])(
-  "Stop retries a failed run's still-running provider turn only with a live session (%s)",
-  (liveSession) =>
+it.effect.each(["live", "missing", "released before interrupt", "unresponsive"] as const)(
+  "Stop settles a failed run's provider turn only after a live adapter accepts the interrupt (%s)",
+  (sessionState) =>
     Effect.gen(function* () {
-      const interrupted = yield* Deferred.make<ProviderTurnId>();
+      const interrupted = yield* Ref.make<ReadonlyArray<ProviderTurnId>>([]);
       const provider = makeCapturingCodexAdapter(yield* Ref.make<ReadonlyArray<CapturedTurn>>([]), {
         modelSelection,
         response: "",
@@ -1146,9 +1146,21 @@ it.effect.each([true, false])(
             Effect.map((runtime) => ({
               ...runtime,
               interruptTurn: ({
+                providerThread,
                 providerTurnId,
               }: ProviderAdapter.ProviderAdapterV2InterruptInput) =>
-                Deferred.succeed(interrupted, providerTurnId).pipe(Effect.asVoid),
+                Ref.update(interrupted, (turns) => [...turns, providerTurnId]).pipe(
+                  Effect.andThen(
+                    sessionState === "unresponsive"
+                      ? new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+                          driver: runtime.driver,
+                          providerThreadId: providerThread.id,
+                          providerTurnId,
+                          timeoutMs: 1,
+                        })
+                      : Effect.void,
+                  ),
+                ),
             })),
           ),
       };
@@ -1193,7 +1205,7 @@ it.effect.each([true, false])(
         const attempt = before.attempts[0]!;
         const node = before.nodes.find((candidate) => candidate.id === run.rootNodeId)!;
         const providerThread = before.providerThreads[0]!;
-        if (liveSession) {
+        if (sessionState !== "missing") {
           yield* sessions.open({
             threadId,
             providerSessionId,
@@ -1256,7 +1268,7 @@ it.effect.each([true, false])(
         const effects = yield* outbox.listByCommandId(commandId);
         assert.deepEqual(
           effects.map((effect) => effect.request),
-          liveSession
+          sessionState !== "missing"
             ? [
                 {
                   type: "provider-turn.interrupt",
@@ -1267,17 +1279,24 @@ it.effect.each([true, false])(
               ]
             : [],
         );
-        if (liveSession) {
-          const draining = yield* Effect.forkChild(worker.drain());
-          assert.equal(yield* Deferred.await(interrupted), providerTurnId);
-          // With ingestion gone, the control service's terminal-event wait expires.
-          yield* TestClock.adjust("2 seconds");
-          yield* Fiber.join(draining);
+        if (sessionState === "released before interrupt") {
+          yield* sessions.release({ providerSessionId, reason: "runtime_error" });
+        }
+        yield* worker.drain();
+        if (sessionState !== "missing") {
           assert.equal((yield* outbox.listByCommandId(commandId))[0]?.status, "succeeded");
         }
+        assert.deepEqual(
+          yield* Ref.get(interrupted),
+          sessionState === "live" || sessionState === "unresponsive" ? [providerTurnId] : [],
+        );
         const stopped = yield* projections.getThreadProjection(threadId);
         assert.equal(stopped.runs[0]?.status, "failed");
-        if (!liveSession) assert.equal(stopped.providerTurns[0]?.status, "running");
+        assert.equal(stopped.attempts[0]?.status, "failed");
+        assert.equal(
+          stopped.providerTurns[0]?.status,
+          sessionState === "live" ? "interrupted" : "running",
+        );
       }).pipe(Effect.provide(makeTestLayer(undefined, stopAdapter)));
     }),
 );

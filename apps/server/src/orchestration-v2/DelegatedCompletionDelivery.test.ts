@@ -982,6 +982,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
             id,
             result,
             status,
+            ...(status === "failed" ? { mayStillBeRunning: true as const } : {}),
             title: "Inspect regression",
             childThreadId: ThreadId.make(`thread:inline-budget-child:${id}`),
           },
@@ -1013,6 +1014,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         `Delegated task ${deferredTaskId} (Inspect regression) in child thread thread:inline-budget-child:${deferredTaskId} [${testCase.inlineFirst ? "cancelled" : "failed"}]`,
       );
       assert.include(message.text, `Use task_status with taskId ${deferredTaskId}`);
+      assert.include(message.text, "Call task_cancel before replacing it.");
       assert.deepEqual(message.delegatedCompletion?.taskIds, [firstTaskId, secondTaskId]);
       assert.equal(
         projection.subagents.find((candidate) => candidate.id === deferredTaskId)?.result,
