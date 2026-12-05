@@ -130,7 +130,3 @@ describe("resolveProviderProbeTimeoutMs", () => {
     ).toBe(25000);
   });
 });
-
-describe("spawnAndCollect", () => {
-  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32");
-});

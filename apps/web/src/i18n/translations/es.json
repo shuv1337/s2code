@@ -22709,7 +22709,7 @@
   "7d15dc75ec276b91": "Leyendo las configuraciones de tus agentes…",
   "14f96c8b70800339": "No se pudieron leer las configuraciones de tus agentes",
   "afa0931235ed3081": "No se encontraron servidores MCP",
-  "4002187b09b9de57": "Ni Claude, Codex, Grok Build, Kiro, Antigravity ni fx nombran ninguno en su configuración.",
+  "6e5b81568b42fc06": "Ni Claude, Codex, Cursor, Kiro, Antigravity ni fx nombran ninguno en su configuración.",
   "d0a704131bf21945": "herramientas tools mcp servidor añadir editar quitar iniciar sesión cerrar sesión oauth gateway conector token revocar",
   "152ac21fae301582": "importar mcp servidores claude codex grok cursor kiro antigravity configuración",
   "ca1bdac0c5379462": ["Volver a comprobar ", ["server"]],

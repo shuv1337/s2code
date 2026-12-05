@@ -320,8 +320,14 @@ function swiftTestEntries(source: string) {
   );
 }
 
+const conditionalTestFactories = new Set(["skipIf", "runIf"]);
+
 function callPath(callee: ts.Expression): string[] {
   if (ts.isIdentifier(callee)) return [callee.text];
+  if (ts.isCallExpression(callee)) {
+    const path = callPath(callee.expression);
+    return conditionalTestFactories.has(path.at(-1) ?? "") ? path : [];
+  }
   if (!ts.isPropertyAccessExpression(callee)) return [];
   const receiver = callPath(callee.expression);
   return receiver.length === 0 ? [] : [...receiver, callee.name.text];
@@ -340,7 +346,10 @@ function scriptTestEntries(file: string, source: string) {
       const [name, ...modifiers] = callPath(factory ?? callee);
       const title = node.arguments[0];
       const literal = title && ts.isStringLiteralLike(title) ? title.text : undefined;
-      if ((factory !== undefined) === modifiers.includes("each") && !modifiers.includes("layer")) {
+      const usesFactory =
+        modifiers.includes("each") ||
+        modifiers.some((modifier) => conditionalTestFactories.has(modifier));
+      if ((factory !== undefined) === usesFactory && !modifiers.includes("layer")) {
         if (name === "describe" && literal !== undefined) scopes = [...scopes, literal];
         if (name === "it" || name === "test") {
           entries.push(literal === undefined ? undefined : JSON.stringify([...scopes, literal]));

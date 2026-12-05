@@ -28,6 +28,7 @@ describe("decodePreferences", () => {
           toolCallVisibility: "zen",
           baseFontSize: 99,
           codeWordBreak: true,
+          connectionTracesEnabled: true,
         }),
       ),
     ).toEqual({
@@ -97,7 +98,6 @@ describe("decodePreferences", () => {
         hidden: ["projectName", "environment:wide", "pullRequest", "issues", "subagents"],
         keep: [],
       },
-      connectionTracesEnabled: false,
       threadListWorkingShelfExpanded: true,
       threadListSnoozedShelfExpanded: true,
       threadListSettledShelfExpanded: false,

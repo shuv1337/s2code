@@ -22433,7 +22433,7 @@
   "7d15dc75ec276b91": "Reading your agents' configs…",
   "14f96c8b70800339": "Couldn't read your agents' configs",
   "afa0931235ed3081": "No MCP servers found",
-  "4002187b09b9de57": "None of Claude, Codex, Grok Build, Kiro, Antigravity or fx names one in its config.",
+  "6e5b81568b42fc06": "None of Claude, Codex, Cursor, Kiro, Antigravity or fx names one in its config.",
   "d0a704131bf21945": "tools mcp server add edit remove sign in sign out oauth gateway connector token revoke",
   "152ac21fae301582": "import mcp servers claude codex grok cursor kiro antigravity config",
   "ca1bdac0c5379462": ["Check ", ["server"], " again"],

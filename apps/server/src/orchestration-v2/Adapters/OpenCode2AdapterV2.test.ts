@@ -5483,24 +5483,47 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
   );
 
   const userMcpName = (server: string) => `t3u-c26f2f1f-${server}`;
-  const setUserTools = (servers: ReadonlyArray<string>, disabledSkills: ReadonlyArray<string>) =>
+  const setUserTools = (
+    servers: ReadonlyArray<string>,
+    disabledSkills: ReadonlyArray<string>,
+    includeGateway = false,
+  ) =>
     Effect.gen(function* () {
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const endpoint = "http://127.0.0.1:3773/mcp";
+      const authorizationHeader = "Bearer thread-credential";
       yield* mcpSessions.set({
         environmentId: EnvironmentId.make("environment:opencode2-adapter"),
         threadId,
         providerSessionId: "mcp:opencode2-adapter",
         providerInstanceId: instanceId,
-        endpoint: "http://127.0.0.1:3773/mcp",
-        authorizationHeader: "Bearer thread-credential",
+        endpoint,
+        authorizationHeader,
         browserToolsAvailable: false,
         tools: {
-          servers: servers.map((name) => ({
-            name,
-            transport: { type: "http" as const, url: `https://${name}.example/mcp`, headers: [] },
-          })),
+          servers: [
+            ...servers.map((name) => ({
+              name,
+              transport: { type: "http" as const, url: `https://${name}.example/mcp`, headers: [] },
+            })),
+            ...(includeGateway
+              ? [
+                  {
+                    name: "signed-in",
+                    viaLocalGateway: true as const,
+                    transport: {
+                      type: "http" as const,
+                      url: `${endpoint}/up/signed-in`,
+                      headers: [
+                        { name: "Authorization", value: authorizationHeader, sensitive: true },
+                      ],
+                    },
+                  },
+                ]
+              : []),
+          ],
           disabledSkills,
-          fingerprint: [...servers, ...disabledSkills].join(","),
+          fingerprint: [...servers, ...disabledSkills, String(includeGateway)].join(","),
         },
       });
     });
@@ -5607,6 +5630,51 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       }
       yield* runtime.unloadThread!({ providerThread: thread });
     }),
+  );
+
+  it.effect(
+    "keeps gateway registrations and permissions local while adding direct servers remotely",
+    () =>
+      Effect.gen(function* () {
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
+        yield* setUserTools(["docs"], [], true);
+        const runtime = yield* openCode2ReplayRuntime(
+          [
+            ...opening,
+            out("session.get", { sessionID: SESSION }),
+            replyData("session.get", sessionInfo()),
+            ...noOpenRequests,
+            userToolRules(["docs"], []),
+            reply("session.update", null),
+            ...addUserMcp("docs"),
+            out("session.instructions.entry.put", {
+              sessionID: SESSION,
+              key: "t3-code",
+              value: "<any>",
+            }),
+            reply("session.instructions.entry.put", null),
+            out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" }),
+            promptAccepted,
+            event("session.execution.succeeded", { sessionID: SESSION }),
+            removeUserMcp("docs"),
+            reply("mcp.remove", null),
+          ],
+          { external: true, mcpReachable: false },
+        );
+        const thread = yield* runtime.resumeThread({
+          providerThread: providerThread(yield* DateTime.now),
+          threadId,
+          modelSelection: bigPickle,
+          runtimePolicy: policy(),
+        });
+        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        const started = yield* runtime.startTurn(turnInput(thread)).pipe(Effect.forkScoped);
+        yield* TestClock.adjust("250 millis");
+        yield* Fiber.join(started);
+        assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+        yield* runtime.unloadThread!({ providerThread: thread });
+      }),
   );
 
   it.effect("removes a thread's MCP server whose add the session closing cut short", () =>

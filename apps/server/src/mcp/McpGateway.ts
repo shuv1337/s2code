@@ -173,6 +173,7 @@ const make = Effect.gen(function* () {
       routed.add(server.name);
       servers.push({
         name: server.name,
+        viaLocalGateway: true,
         transport: {
           type: "http",
           url: `${input.endpoint}/up/${server.name}`,

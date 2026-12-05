@@ -1,5 +1,5 @@
 {
-  "name": "S2Code Nitro",
+  "name": "S2CodeNitro",
   "modules": ["Modules/*", "node_modules/nitro-ui-glass"],
   "s2Connect": {
     "clerkPublishableKey": "",

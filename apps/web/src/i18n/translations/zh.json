@@ -21191,7 +21191,7 @@
   "7d15dc75ec276b91": "正在读取智能体的配置…",
   "14f96c8b70800339": "无法读取智能体的配置",
   "afa0931235ed3081": "未找到 MCP 服务器",
-  "4002187b09b9de57": "Claude、Codex、Grok Build、Kiro、Antigravity 和 fx 的配置中都没有服务器。",
+  "6e5b81568b42fc06": "Claude、Codex、Cursor、Kiro、Antigravity 和 fx 的配置中都没有服务器。",
   "d0a704131bf21945": "工具 tools mcp 服务器 添加 编辑 移除 登录 退出 oauth 网关 连接器 令牌 撤销",
   "152ac21fae301582": "导入 mcp 服务器 claude codex grok cursor kiro antigravity 配置",
   "ca1bdac0c5379462": ["重新检查 ", ["server"]],

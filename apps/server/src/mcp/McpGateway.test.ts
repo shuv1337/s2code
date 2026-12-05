@@ -412,6 +412,7 @@ it.live("points every agent at the gateway while Labs is on", () =>
     {
       const tools = yield* route();
       const routed = tools.servers.find((server) => server.name === "logs");
+      assert.isTrue(routed?.viaLocalGateway);
       assert.deepStrictEqual(routed?.transport, {
         type: "http",
         url: "http://127.0.0.1:3773/mcp/up/logs",

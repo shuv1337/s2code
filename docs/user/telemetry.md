@@ -79,15 +79,15 @@ restart that environment's server. Nothing is exported until you configure an en
 The receiver must be reachable from the server's machine. **Test** sends an empty export from the
 server to check an endpoint before or after you save it; saved endpoints are checked when the
 section opens. Checks send authentication headers only to the signal's currently running endpoint
-and do not follow redirects. To check a new endpoint that requires authentication, save it and
-restart the server first.
+and do not follow redirects.
 
 `S2CODE_OTLP_*_URL` and standard `OTEL_EXPORTER_OTLP_*` environment variables override the saved
 settings. An overridden signal shows **Set by environment** and names the variable that set it, and its
-**Test** checks the running endpoint instead of the field. For endpoints saved here or set with
-`S2CODE_OTLP_*_URL`, set `S2CODE_OTLP_HEADERS` for receivers that need authentication and
-`S2CODE_OTLP_PROTOCOL=http/protobuf` for receivers that do not accept JSON. An endpoint set with
-`OTEL_EXPORTER_OTLP_*` takes its headers and protocol from `OTEL_EXPORTER_OTLP_HEADERS` and
+**Test** checks the running endpoint instead of the field. Saved endpoints do not receive operator
+authorization headers. For a receiver that requires authentication, set its URL and headers
+together using `S2CODE_OTLP_*_URL` and `S2CODE_OTLP_HEADERS`, or the matching `OTEL_EXPORTER_OTLP_*`
+variables, then restart the server before testing. Set `S2CODE_OTLP_PROTOCOL=http/protobuf` for
+receivers that do not accept JSON; endpoints set with `OTEL_EXPORTER_OTLP_*` use
 `OTEL_EXPORTER_OTLP_PROTOCOL` instead.
 
 ### Agent activity for mobile notifications
@@ -126,7 +126,3 @@ connections do not contact the relay.
   nothing. Background analytics and relay tracing cannot be re-enabled.
 - Setting `S2CODE_TELEMETRY_ENABLED=false` (or a managed policy with `limits.telemetry: false`)
   remains supported as an explicit kill switch that blocks opt-in **Agent feedback** delivery.
-
-Saved OTLP endpoints are sent without operator authorization headers. For a collector that
-requires authentication, configure its endpoint and matching headers together through
-`S2CODE_OTLP_*_URL` and `S2CODE_OTLP_HEADERS`, or the matching `OTEL_EXPORTER_OTLP_*` variables.

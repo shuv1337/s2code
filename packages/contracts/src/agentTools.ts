@@ -160,6 +160,7 @@ export type ThreadToolOverrides = typeof ThreadToolOverrides.Type;
 export interface ResolvedMcpServer {
   readonly name: McpServerName;
   readonly transport: McpServerTransport;
+  readonly viaLocalGateway?: true;
 }
 
 /** Variables as a provider needs them; a redacted value that never materialized is dropped. */
