@@ -170,6 +170,7 @@ import {
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
 import { EventSinkV2 } from "./EventSink.ts";
+import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -1036,7 +1037,8 @@ function legacyPullRequestLink(
 
 const DELEGATED_RESULT_INLINE_BYTES = 16_000;
 
-function delegatedCompletionWakeDetail(
+function formatDelegatedCompletionWakeDetail(
+  localEnvironmentId: string | undefined,
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
 ): string {
@@ -1047,8 +1049,10 @@ function delegatedCompletionWakeDetail(
       // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
       const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
       const label = `Delegated task ${taskId}${task?.title == null ? "" : ` (${task.title})`}${thread}${task === undefined ? " reached a terminal state" : ` [${task.status}]`}`;
-      const warning = task === undefined ? null : delegatedTaskRecoveryWarning(task);
-      const recovery = warning === null ? "" : `\n\nWarning: ${warning}`;
+      const linked =
+        task?.remoteChild !== undefined && task.remoteChild.environmentId !== localEnvironmentId;
+      const warning = task && delegatedTaskRecoveryWarning(task, undefined, linked);
+      const recovery = warning ? `\n\nWarning: ${warning}` : "";
       if (task?.result != null) {
         const detail = `${label}:\n${task.result}`;
         const bytes = Buffer.byteLength(detail);
@@ -1772,6 +1776,11 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
   );
 
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
+  const identity = Option.getOrUndefined(yield* Effect.serviceOption(ServerEnvironmentIdentity));
+  const delegatedCompletionWakeDetail = formatDelegatedCompletionWakeDetail.bind(
+    null,
+    yield* identity?.getEnvironmentId ?? Effect.undefined,
+  );
   const checkpointService = yield* CheckpointServiceV2;
   const commandPolicy = yield* CommandPolicyV2;
   const contextHandoffService = yield* ContextHandoffServiceV2;
@@ -11006,6 +11015,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       status: run.status === "queued" ? (run.queueHeld === true ? "idle" : "pending") : "running",
       progress: undefined,
       cancelledRunId: undefined,
+      mayStillBeRunning: undefined,
       result: null,
       startedAt: now,
       completedAt: null,
@@ -11478,7 +11488,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: task.id,
         driver: task.driver,
         occurredAt: now,
-        payload: { ...task, remoteChild, updatedAt: now },
+        payload: { ...task, remoteChild, mayStillBeRunning: undefined, updatedAt: now },
       });
       return;
     }
@@ -14711,8 +14721,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         return;
       }
-      const stoppedRunId = projection.attempts.find(
-        (attempt) => attempt.id === stopped.providerTurn?.runAttemptId,
+      const stoppedRunId = (
+        projection.attempts.find((attempt) => attempt.id === stopped.providerTurn?.runAttemptId) ??
+        projection.attempts.findLast(
+          (attempt) => attempt.providerTurnId === stopped.providerTurn?.id,
+        )
       )?.runId;
       const stoppedRun = projection.runs.find((run) => run.id === stoppedRunId);
       if (
@@ -14756,7 +14769,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: { ...stopped.providerTurn, status: "interrupted", completedAt: now },
         });
-        return;
       }
       // A new turn may have started since Stop; its work is not this Stop's.
       if (
@@ -14941,7 +14953,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? undefined
         : projection.providerThreads.find((candidate) => candidate.id === run?.providerThreadId);
     const hasBackgroundWork =
-      run?.id === projection.runs.findLast((candidate) => candidate.status !== "queued")?.id &&
+      run?.id === latestExecutedRun(projection.runs)?.id &&
       derivePendingBackgroundWork({
         latestRun: run,
         providerThreads: projection.providerThreads,
@@ -15550,7 +15562,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
         ? Effect.void
         : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
-    const latestRun = projection.runs.findLast((run) => run.status !== "queued");
+    const latestRun = latestExecutedRun(projection.runs) ?? undefined;
     let target =
       projection.runs.findLast(
         (run) =>
@@ -15635,10 +15647,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     // Record that Stop reached the turn it could not interrupt and the thread's last executed
     // run, so a late tool call from their agent starts nothing.
-    const executed = latestExecutedRun(projection.runs);
     const reached = new Map<RunId, OrchestrationV2Run>();
     if (target !== undefined) reached.set(target.id, target);
-    if (executed !== null && !hasLiveRun({ runs: [executed] })) reached.set(executed.id, executed);
+    if (latestRun !== undefined && !hasLiveRun({ runs: [latestRun] }))
+      reached.set(latestRun.id, latestRun);
     for (const run of reached.values()) {
       yield* markStoppedRun({ command, events, thread: projection.thread, run, now });
     }
@@ -16481,9 +16493,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
         result: result.text,
-        ...(delegatedRunMayStillBeRunning(childProjection, resultRun)
-          ? { mayStillBeRunning: true }
-          : {}),
+        mayStillBeRunning: delegatedRunMayStillBeRunning(childProjection, resultRun)
+          ? true
+          : undefined,
         completedAt: now,
         updatedAt: now,
         // The cancelling parent gets no wake, and the task records the run it settled from.

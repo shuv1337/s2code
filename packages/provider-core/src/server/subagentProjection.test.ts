@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   MessageId,
   NodeId,
   type OrchestrationV2ProviderTurn,
@@ -21,9 +22,21 @@ import {
 } from "./failure.ts";
 import {
   delegatedRunMayStillBeRunning,
+  delegatedTaskRecoveryWarning,
   subagentResultForRun,
   subagentThreadTitle,
 } from "./subagentProjection.ts";
+
+it("distinguishes local cross-project recovery from linked environments", () => {
+  const remoteChild = {
+    environmentId: EnvironmentId.make("peer"),
+    threadId: ThreadId.make("child"),
+    label: "Box",
+  };
+  const task = { status: "failed", mayStillBeRunning: true, remoteChild } as const;
+  expect(delegatedTaskRecoveryWarning(task, undefined, false)).toContain('isolation: "worktree"');
+  expect(delegatedTaskRecoveryWarning(task, undefined, true)).toContain("t3_thread_launch");
+});
 
 describe("subagentThreadTitle", () => {
   it("clips a long prompt without splitting a surrogate pair", () => {

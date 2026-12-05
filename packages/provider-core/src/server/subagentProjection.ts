@@ -231,6 +231,7 @@ export function delegatedTaskRecoveryWarning(
     "status" | "completionDelivery" | "cancelledRunId" | "remoteChild" | "mayStillBeRunning"
   >,
   mayStillBeRunning = task.mayStillBeRunning === true,
+  isLinkedEnvironment = task.remoteChild !== undefined,
 ): string | null {
   if (
     task.status !== "failed" ||
@@ -240,7 +241,7 @@ export function delegatedTaskRecoveryWarning(
     task.remoteChild?.stoppedThere === true
   )
     return null;
-  return task.remoteChild === undefined
+  return !isLinkedEnvironment
     ? 'The child process may still be running. Call task_cancel before replacing it. Use isolation: "worktree" for a replacement that edits or builds in the repo.'
     : "The child process may still be running in the linked checkout. Call task_cancel and confirm it stopped before reusing that checkout. If the user asks for a new thread, use t3_thread_launch with the linked environmentId and a worktree workspaceStrategy for an isolated checkout.";
 }

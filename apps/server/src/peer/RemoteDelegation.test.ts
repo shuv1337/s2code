@@ -25,6 +25,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import { delegatedTaskRecoveryWarning } from "@t3tools/provider-core/server/subagentProjection";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -2461,7 +2462,8 @@ it.effect.each([false, true])(
         yield* Ref.set(thread.status, "failed");
         yield* Ref.set(thread.orphanedTurn, orphanedTurn);
         yield* Deferred.succeed(thread.finished, undefined);
-        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+        const task = (yield* taskResult(a, delegated.taskId))!;
+        expect(task).toMatchObject({
           status: "failed",
           result: error,
         });
@@ -2472,13 +2474,16 @@ it.effect.each([false, true])(
           latestTerminalSummary: error,
         });
         if (orphanedTurn) {
-          expect(status.structuredContent).toHaveProperty(
-            "next",
-            expect.stringContaining("t3_thread_launch"),
-          );
+          const next = delegatedTaskRecoveryWarning(task);
+          expect(status.structuredContent).toHaveProperty("next", next);
           const cancelled = yield* a.call("task_cancel", { taskId: delegated.taskId });
           expect(cancelled.isError).toBe(false);
           expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
+          expect(
+            (yield* a.call("task_status", { taskId: delegated.taskId })).structuredContent,
+          ).toHaveProperty("next", next);
+          yield* Ref.set(thread.orphanedTurn, false);
+          yield* a.call("task_cancel", { taskId: delegated.taskId });
           const stopped = yield* a.call("task_status", { taskId: delegated.taskId });
           expect(stopped.structuredContent).not.toHaveProperty("next");
         } else {

@@ -2503,7 +2503,9 @@ const make = Effect.gen(function* () {
             .getThreadRecords(task.remoteChild.threadId, ["runs", "nodes", "runtimeRequests"])
             .pipe(Effect.mapError(threadManagementFailure))
         : null;
-    const recovery = delegatedTaskRecoveryWarning(task);
+    const linked =
+      task.remoteChild !== undefined && task.remoteChild.environmentId !== scope.environmentId;
+    const recovery = delegatedTaskRecoveryWarning(task, undefined, linked);
     return {
       taskId: task.id,
       childThreadId:

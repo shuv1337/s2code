@@ -865,7 +865,8 @@ const make = Effect.gen(function* () {
       return {
         text: run === undefined ? undefined : subagentResultForRun(records, run).text,
         executedModel,
-        mayStillBeRunning: run !== undefined && delegatedRunMayStillBeRunning(records, run),
+        mayStillBeRunning:
+          run && (!isTerminal(run.status) || delegatedRunMayStillBeRunning(records, run)),
       };
     }
     let reply: OrchestratorMcpThreadTimelineItem | undefined;
@@ -925,7 +926,7 @@ const make = Effect.gen(function* () {
     }
     reply = error ?? reply;
     const executedModel = run?.executedModel ?? undefined;
-    const mayStillBeRunning = run?.mayStillBeRunning === true;
+    const mayStillBeRunning = run && (!isTerminal(run.status) || run.mayStillBeRunning === true);
     if (reply === undefined) return { text: undefined, executedModel, mayStillBeRunning };
     let text = reply.text ?? "";
     let textOffset = reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
@@ -1149,7 +1150,7 @@ const make = Effect.gen(function* () {
       {
         stoppedThere: result.mayStillBeRunning ? undefined : "ran-out",
         executedModel: result.executedModel,
-        mayStillBeRunning: result.mayStillBeRunning,
+        mayStillBeRunning: result.mayStillBeRunning === true,
       },
     );
     return yield* settled(parentThreadId, taskId);
@@ -1218,13 +1219,19 @@ const make = Effect.gen(function* () {
         input.clientRequestId ?? (yield* random.uuidV4())
       }`;
       if (task.result !== null) {
+        const confirmed =
+          task.mayStillBeRunning !== true
+            ? Effect.succeed(true)
+            : lastReply(there, remote, remote.runId ?? null, true, false).pipe(
+                Effect.map((reply) => reply.mayStillBeRunning === false),
+              );
         // Best effort: the result stands whether or not the stop gets there.
         yield* stopThere(there, remote, key, reason).pipe(
           Effect.andThen(
             complete(task.threadId, task.id, terminalStatus(task.status), task.result, {
               stoppedThere: "stopped",
               stopCount: remote.stopCount,
-            }),
+            }).pipe(Effect.when(confirmed)),
           ),
           Effect.ignoreCause({ log: true }),
         );

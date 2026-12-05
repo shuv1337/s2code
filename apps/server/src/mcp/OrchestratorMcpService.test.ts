@@ -40,6 +40,7 @@ import {
   PROVIDER_EVENT_STREAM_CLOSED_CODE,
 } from "@t3tools/provider-core/server/failure";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
+import { delegatedTaskRecoveryWarning } from "@t3tools/provider-core/server/subagentProjection";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -1871,7 +1872,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(yield* Ref.get(acknowledgements), 0);
           const result = yield* mcp.taskStatus(scope, taskId);
           assert.equal(result.summary, error.failure.message);
-          assert.include(result.next ?? "", "task_cancel");
+          assert.equal(result.next, delegatedTaskRecoveryWarning((yield* parent).subagents[0]!));
           assert.equal(yield* Ref.get(acknowledgements), 1);
           yield* Ref.set(disposed, true);
           assert.isUndefined((yield* mcp.taskStatus(scope, taskId)).next);

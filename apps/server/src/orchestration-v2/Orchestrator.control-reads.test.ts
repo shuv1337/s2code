@@ -1130,10 +1130,12 @@ it.effect("implements a proposed plan that the command projection leaves out", (
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect.each(["live", "missing", "released before interrupt", "unresponsive"] as const)(
+it.effect.each(["live", "missing", "released", "unresponsive", "steered"] as const)(
   "Stop settles a failed run's provider turn only after a live adapter accepts the interrupt (%s)",
   (sessionState) =>
     Effect.gen(function* () {
+      const steered = sessionState === "steered";
+      const accepted = sessionState === "live" || steered;
       const interrupted = yield* Ref.make<ReadonlyArray<ProviderTurnId>>([]);
       const provider = makeCapturingCodexAdapter(yield* Ref.make<ReadonlyArray<CapturedTurn>>([]), {
         modelSelection,
@@ -1214,6 +1216,7 @@ it.effect.each(["live", "missing", "released before interrupt", "unresponsive"] 
           });
         }
         const now = yield* DateTime.now;
+        const commandItemId = TurnItemId.make("item:orphaned-build");
         // Ingestion failed and the inline interrupt could not settle the provider turn.
         const events = [
           {
@@ -1244,7 +1247,7 @@ it.effect.each(["live", "missing", "released before interrupt", "unresponsive"] 
               id: providerTurnId,
               providerThreadId: providerThread.id,
               nodeId: node.id,
-              runAttemptId: attempt.id,
+              runAttemptId: steered ? null : attempt.id,
               nativeTurnRef: null,
               ordinal: 1,
               status: "running",
@@ -1252,13 +1255,38 @@ it.effect.each(["live", "missing", "released before interrupt", "unresponsive"] 
               completedAt: null,
             },
           },
+          {
+            type: "run.created",
+            payload: {
+              ...run,
+              id: RunId.make("run:cancelled-queue"),
+              ordinal: 2,
+              status: "cancelled",
+              startedAt: null,
+            },
+          },
+          {
+            type: "turn-item.updated",
+            payload: {
+              ...before.turnItems.find((item) => item.type === "user_message")!,
+              id: commandItemId,
+              type: "command_execution",
+              input: "build",
+              providerThreadId: providerThread.id,
+              providerTurnId,
+              status: "running",
+              ordinal: 2,
+            },
+          },
         ] as const;
         for (const event of events) {
+          if (event.type === "run.created" && !steered) continue;
+          if (event.type === "turn-item.updated" && sessionState !== "live") continue;
           yield* projections.apply({
             ...event,
             id: EventId.make(`failed-stream:${event.type}`),
             threadId,
-            runId: run.id,
+            runId: event.type === "run.created" ? event.payload.id : run.id,
             occurredAt: now,
           });
         }
@@ -1279,7 +1307,7 @@ it.effect.each(["live", "missing", "released before interrupt", "unresponsive"] 
               ]
             : [],
         );
-        if (sessionState === "released before interrupt") {
+        if (sessionState === "released") {
           yield* sessions.release({ providerSessionId, reason: "runtime_error" });
         }
         yield* worker.drain();
@@ -1288,15 +1316,17 @@ it.effect.each(["live", "missing", "released before interrupt", "unresponsive"] 
         }
         assert.deepEqual(
           yield* Ref.get(interrupted),
-          sessionState === "live" || sessionState === "unresponsive" ? [providerTurnId] : [],
+          accepted || sessionState === "unresponsive" ? [providerTurnId] : [],
         );
         const stopped = yield* projections.getThreadProjection(threadId);
         assert.equal(stopped.runs[0]?.status, "failed");
         assert.equal(stopped.attempts[0]?.status, "failed");
-        assert.equal(
-          stopped.providerTurns[0]?.status,
-          sessionState === "live" ? "interrupted" : "running",
-        );
+        assert.equal(stopped.providerTurns[0]?.status, accepted ? "interrupted" : "running");
+        if (sessionState === "live")
+          assert.equal(
+            stopped.turnItems.find((item) => item.id === commandItemId)?.status,
+            "interrupted",
+          );
       }).pipe(Effect.provide(makeTestLayer(undefined, stopAdapter)));
     }),
 );
