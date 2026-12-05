@@ -15,6 +15,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -60,6 +61,7 @@ import {
   decodeJsonReply,
 } from "@t3tools/provider-core/server/textGenerationOperations";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { VcsAutomaticFetchInterval } from "../vcs/VcsAutomaticFetchInterval.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
@@ -710,10 +712,16 @@ function preparePullRequestThread(
   return manager.preparePullRequestThread(input);
 }
 
+const layerNoAutomaticFetch = Layer.succeed(
+  VcsAutomaticFetchInterval,
+  Effect.succeed(Duration.zero),
+);
+
 function makeManager(input?: {
   providerScenario?: FakeProviderScenario;
   pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   sourceControlProvider?: SourceControlProvider["Service"];
+  providersByKind?: Readonly<Record<string, SourceControlProvider["Service"]>>;
   providerDiscovery?: SourceControlManagedCliDiscoverySpec;
   textGeneration?: Partial<FakeGitTextGeneration>;
   providers?: ReadonlyArray<ServerProvider>;
@@ -792,6 +800,7 @@ function makeManager(input?: {
       )
     : GitVcsDriver.layer;
   const layerVcsDriver = (watchesGitSpawns ? Layer.fresh(gitVcsDriver) : gitVcsDriver).pipe(
+    Layer.provide(layerNoAutomaticFetch),
     Layer.provide(layerGitDriverSpawner),
     Layer.provideMerge(VcsProcess.layer),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -821,8 +830,15 @@ function makeManager(input?: {
       }
       return SourceControlProviderRegistry.SourceControlProviderRegistry.of({
         resolveLink: (input) => provider.resolveLink?.(input),
-        get: () => Effect.succeed(provider),
-        resolveHandle: () => Effect.succeed({ provider, context: null }),
+        get: (kind) => Effect.succeed(input?.providersByKind?.[kind] ?? provider),
+        resolveHandle: ({ context }) => {
+          const other = context ? input?.providersByKind?.[context.provider.kind] : undefined;
+          return Effect.succeed(
+            other === undefined
+              ? { provider, context: null }
+              : { provider: other, context: context ?? null },
+          );
+        },
         resolve: () => Effect.succeed(provider),
         discover: Effect.succeed([]),
       });
@@ -884,7 +900,7 @@ function testGitHubDiscovery(customHost?: string): SourceControlManagedCliDiscov
 const asThreadId = (threadId: string) => threadId as ThreadId;
 
 const layerGitManagerTest = layerGitFixtureTemplates.pipe(
-  Layer.provideMerge(GitVcsDriver.layer),
+  Layer.provideMerge(GitVcsDriver.layer.pipe(Layer.provide(layerNoAutomaticFetch))),
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-manager-test-" })),
   Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -10059,6 +10075,162 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           label: "Creating pull request...",
         }),
       ]);
+    }),
+  );
+
+  it.effect("reads a TanStack Source pull request URL with Source in a GitHub checkout", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const url = "https://source.tanstack.com/@pingdotgg/t3code/pull/49038";
+      const source = createFakeSourceControlProvider({
+        kind: "tanstack-source",
+        pullRequest: {
+          number: 49038,
+          title: "Private fix",
+          url,
+          baseRefName: "main",
+          headRefName: "t3/fix",
+          state: "open",
+        },
+      });
+      const { manager, providerCalls } = yield* makeManager({
+        providersByKind: { "tanstack-source": source.service },
+      });
+      const { pullRequest } = yield* manager.resolvePullRequest({ cwd: repoDir, reference: url });
+      expect(pullRequest.url).toBe(url);
+      expect(source.calls.map((call) => call.operation)).toContain("getChangeRequest");
+      expect(providerCalls).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "finds a branch's TanStack Source PR when it tracks a Source remote in a GitHub checkout",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const originDir = yield* createBareRemote();
+        const companionDir = yield* createBareRemote();
+        const companionUrl = "https://source.tanstack.com/@pingdotgg/t3code.private.git";
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "https://github.com/pingdotgg/t3code.git",
+          originDir,
+        );
+        yield* runGit(repoDir, ["push", "origin", "main"]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "pingdotgg",
+          companionUrl,
+          companionDir,
+        );
+        yield* runGit(repoDir, [
+          "config",
+          "remote.pingdotgg.fetch",
+          "+refs/heads/*:refs/remotes/pingdotgg/*",
+        ]);
+        yield* runGit(repoDir, ["checkout", "-b", "t3/private-fix"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "private.txt"), "private\n");
+        yield* runGit(repoDir, ["add", "private.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "Private fix"]);
+        yield* runGit(repoDir, ["push", "-u", "pingdotgg", "t3/private-fix"]);
+        const url = "https://source.tanstack.com/@pingdotgg/t3code/pull/42";
+        const source = createFakeSourceControlProvider({
+          kind: "tanstack-source",
+          prListOtherwise: [
+            {
+              number: 42,
+              title: "Private fix",
+              url,
+              baseRefName: "main",
+              headRefName: "t3/private-fix",
+              state: "open",
+              isCrossRepository: true,
+              headRepositoryNameWithOwner: "pingdotgg/t3code.private",
+              headRepositoryOwnerLogin: "pingdotgg",
+            },
+          ],
+        });
+        const { manager, providerCalls } = yield* makeManager({
+          providersByKind: {
+            "tanstack-source": {
+              ...source.service,
+              // Source spells the owner `@owner` in its URLs; its provider reads past that.
+              repositoryNameFromRemoteUrl: (remoteUrl) =>
+                remoteUrl === companionUrl ? "pingdotgg/t3code.private" : null,
+            },
+          },
+        });
+        const remote = yield* manager.remoteStatus({ cwd: repoDir });
+        expect(remote?.pr).toMatchObject({ number: 42, url });
+        expect(providerCalls.some((call) => call.operation === "listChangeRequests")).toBe(false);
+      }),
+  );
+
+  it.effect("fetches a Source pull ref head from Source in a GitHub checkout's worktree", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const originDir = yield* createBareRemote();
+      const sourceDir = yield* createBareRemote();
+      yield* configureVisibleRemoteUrlWithLocalRewrite(
+        repoDir,
+        "origin",
+        "https://github.com/acme/web.git",
+        originDir,
+      );
+      yield* runGit(repoDir, ["push", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "github-pr-42"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "github.txt"), "unrelated\n");
+      yield* runGit(repoDir, ["add", "github.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Unrelated GitHub PR"]);
+      yield* runGit(repoDir, ["push", "origin", "HEAD:refs/pull/42/head"]);
+      yield* runGit(repoDir, ["checkout", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "source-pr-42"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "source.txt"), "source head\n");
+      yield* runGit(repoDir, ["add", "source.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Source PR head"]);
+      const expectedHead = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      const sourceUrl = "https://source.tanstack.com/@acme/web.git";
+      yield* runGit(repoDir, ["config", `url.${sourceDir}.insteadOf`, sourceUrl]);
+      yield* runGit(repoDir, ["push", sourceUrl, "HEAD:refs/pull/42/head"]);
+      yield* runGit(repoDir, ["checkout", "main"]);
+      yield* runGit(repoDir, ["branch", "-D", "github-pr-42", "source-pr-42"]);
+
+      const url = "https://source.tanstack.com/@acme/web/pull/42";
+      const source = createFakeSourceControlProvider({
+        kind: "tanstack-source",
+        pullRequest: {
+          number: 42,
+          title: "Synced fork PR",
+          url,
+          baseRefName: "main",
+          headRefName: "refs/pull/42/head",
+          state: "open",
+          isCrossRepository: true,
+          headRepositoryNameWithOwner: "fork/web",
+          headRepositoryOwnerLogin: "fork",
+        },
+        repositoryCloneUrls: {
+          "source.tanstack.com/acme/web": { url: sourceUrl, sshUrl: sourceUrl },
+          "source.tanstack.com/fork/web": { url: sourceUrl, sshUrl: sourceUrl },
+        },
+      });
+      const { manager } = yield* makeManager({
+        providersByKind: { "tanstack-source": source.service },
+      });
+      const result = yield* preparePullRequestThread(manager, {
+        cwd: repoDir,
+        reference: url,
+        mode: "worktree",
+      });
+      const head = (yield* runGit(result.worktreePath ?? repoDir, [
+        "rev-parse",
+        "HEAD",
+      ])).stdout.trim();
+      expect(head).toBe(expectedHead);
     }),
   );
 });

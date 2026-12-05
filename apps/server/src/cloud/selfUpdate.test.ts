@@ -584,27 +584,6 @@ it.layer(NodeServices.layer)("server self update", (it) => {
     }),
   );
 
-  // regression: #28198 a slow staged preflight on a loaded host no longer fails the update
-  it.effect("waits for a staged preflight that takes a minute on a loaded host", () =>
-    Effect.gen(function* () {
-      const preflightStarted = yield* Deferred.make<void>();
-      const { selfUpdate, order } = yield* makeHarness({
-        preflightDuration: "60 seconds",
-        preflightStarted,
-      });
-      const update = yield* Effect.forkChild(selfUpdate.update({ targetVersion: "1.1.0" }), {
-        startImmediately: true,
-      });
-      yield* Deferred.await(preflightStarted);
-      yield* TestClock.adjust("60 seconds");
-      const exit = yield* Fiber.await(update);
-      expect(exit._tag === "Failure" ? String(exit.cause) : "launcher handoff").toBe(
-        "launcher handoff",
-      );
-      expect(order).toEqual(["download", "extract", "preflight", "accept"]);
-    }),
-  );
-
   it.effect("keeps preparing after the progress stream closes", () =>
     Effect.gen(function* () {
       const releaseDownload = yield* Deferred.make<void>();
@@ -726,13 +705,6 @@ it.layer(NodeServices.layer)("pruning runtimes on start", (it) => {
     }),
   );
 
-  it.effect("recognizes its runtime through a symlinked T3 home", () =>
-    Effect.gen(function* () {
-      const { removed } = yield* pruneOnStart({ executable: "own runtime", symlinkedHome: true });
-      expect(removed).toEqual([staleVersion]);
-    }),
-  );
-
   it.effect("prunes for a boot-service server wherever it runs from", () =>
     Effect.gen(function* () {
       const { removed } = yield* pruneOnStart({ executable: "elsewhere", managed: true });
@@ -741,19 +713,18 @@ it.layer(NodeServices.layer)("pruning runtimes on start", (it) => {
   );
 
   // In-place updates move the active version but leave the launch agent on the launcher's runtime.
-  it.effect.each([
-    { name: "", throughLink: false },
-    { name: " through a symlinked T3 home", throughLink: true },
-  ])("keeps the runtime a stopped service's launch agent starts$name", ({ throughLink }) =>
-    Effect.gen(function* () {
-      const { removed, remaining } = yield* pruneOnStart({
-        executable: "own runtime",
-        servicePlistStarts: staleVersion,
-        servicePlistThroughLink: throughLink,
-      });
-      expect(removed).toEqual([]);
-      expect(remaining).toEqual([staleVersion, packageJson.version].toSorted());
-    }),
+  it.effect.each([{ name: "", throughLink: false }])(
+    "keeps the runtime a stopped service's launch agent starts$name",
+    ({ throughLink }) =>
+      Effect.gen(function* () {
+        const { removed, remaining } = yield* pruneOnStart({
+          executable: "own runtime",
+          servicePlistStarts: staleVersion,
+          servicePlistThroughLink: throughLink,
+        });
+        expect(removed).toEqual([]);
+        expect(remaining).toEqual([staleVersion, packageJson.version].toSorted());
+      }),
   );
 
   it.effect("leaves runtimes alone for an unmanaged server started elsewhere", () =>

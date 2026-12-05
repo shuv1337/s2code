@@ -1,5 +1,4 @@
 // @effect-diagnostics nodeBuiltinImport:off - The test observes a real cleanup-shell spawn failure.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -25,6 +24,7 @@ import {
   spawnWindowsRemoval,
   uninstallCommand,
 } from "./uninstall.ts";
+import * as NodeChildProcess from "node:child_process";
 
 vi.mock("node:child_process", { spy: true });
 
@@ -64,13 +64,15 @@ it.live(
       const spawn = actual.spawn;
       const spawned: Array<Parameters<typeof spawn>> = [];
       const failedSpawn = new Promise<Error>((resolve) => {
-        vi.spyOn(NodeChildProcess, "spawn").mockImplementation((...args) => {
-          spawned.push(args);
-          const child = spawn(...args);
-          // Observe the real spawn error without letting it terminate the test runner.
-          child.once("error", resolve);
-          return child;
-        });
+        vi.spyOn(NodeChildProcess, "spawn").mockImplementation(
+          (...args: Parameters<typeof spawn>) => {
+            spawned.push(args);
+            const child = spawn(...args);
+            // Observe the real spawn error without letting it terminate the test runner.
+            child.once("error", resolve);
+            return child;
+          },
+        );
       });
       const result = yield* Command.runWith(uninstallCommand, { version: packageJson.version })([
         "--base-dir",

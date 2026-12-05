@@ -36,6 +36,7 @@ const BASE_WEB_PORT = 5733;
 const MAX_HASH_OFFSET = 3000;
 const MAX_PORT = 65535;
 const DESKTOP_DEV_LOOPBACK_HOST = "127.0.0.1";
+const DEV_WEB_LOOPBACK_HOST = "127.0.0.1";
 // Browsers block these ports before networking even when curl accepts them.
 // https://fetch.spec.whatwg.org/#port-blocking
 const FETCH_BAD_PORTS = new Set([
@@ -65,11 +66,10 @@ export function isProxiableBindHost(host: string): boolean {
   );
 }
 
-function sharedBackendTargetHost(host: string | undefined): string {
-  const normalized = host?.trim() ?? "";
-  if (normalized === "::1" || normalized === "[::1]") return "[::1]";
-  if (normalized === "localhost") return "localhost";
-  return "127.0.0.1";
+function backendLoopbackHost(host: string | undefined): string {
+  const normalized = host?.trim().replace(/^\[|\]$/gu, "") ?? "";
+  // A `::` wildcard can be IPv6-only (bindv6only), but it always answers on ::1.
+  return normalized === "::1" || normalized === "::" ? "[::1]" : "127.0.0.1";
 }
 
 export const DEFAULT_T3_HOME = Effect.map(Effect.service(Path.Path), (path) =>
@@ -341,9 +341,8 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   const output: NodeJS.ProcessEnv = {
     ...baseEnv,
     PORT: String(webPort),
-    VITE_DEV_SERVER_URL:
-      devUrl?.toString() ??
-      `http://${isDesktopMode ? DESKTOP_DEV_LOOPBACK_HOST : "localhost"}:${webPort}`,
+    VITE_DEV_SERVER_URL: devUrl?.toString() ?? `http://${DEV_WEB_LOOPBACK_HOST}:${webPort}`,
+    T3CODE_DEV_WEB_HOST: DEV_WEB_LOOPBACK_HOST,
   };
 
   const path = yield* Path.Path;
@@ -400,8 +399,8 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
       // single-origin mode.
       output.T3CODE_SINGLE_ORIGIN_DEV = "1";
     } else {
-      output.VITE_HTTP_URL = `http://localhost:${serverPort}`;
-      output.VITE_WS_URL = `ws://localhost:${serverPort}`;
+      output.VITE_HTTP_URL = `http://${backendLoopbackHost(host)}:${serverPort}`;
+      output.VITE_WS_URL = `ws://${backendLoopbackHost(host)}:${serverPort}`;
       delete output.T3CODE_SINGLE_ORIGIN_DEV;
     }
   } else {
@@ -921,7 +920,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
             ? {
                 localTarget: {
                   port: Number(env.T3CODE_PORT),
-                  host: sharedBackendTargetHost(input.host),
+                  host: backendLoopbackHost(input.host),
                 },
               }
             : {}),

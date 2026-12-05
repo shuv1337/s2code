@@ -474,6 +474,12 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       fork: forkAddition,
       upstream: "",
     },
+    {
+      label: "a removed regular-expression assertion",
+      ancestor: 'const matches = /^ok$/.test("ok");\n',
+      fork: forkAddition,
+      upstream: "",
+    },
   ])("checks test identities for $label", ({ ancestor = "", fork, upstream }) =>
     Effect.gen(function* () {
       const { root, git, write } = yield* fixture(survivingTest + ancestor);

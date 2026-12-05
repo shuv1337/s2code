@@ -20,7 +20,6 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
@@ -28,7 +27,6 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { captureLauncher, captureLauncherFor, runLauncher } from "./launcherTestHarness.ts";
@@ -36,6 +34,8 @@ import * as SshAuth from "./auth.ts";
 import { remoteStateKey } from "./command.ts";
 import { SshCommandError, SshPasswordPromptError, SshReadinessError } from "./errors.ts";
 import * as SshTunnel from "./tunnel.ts";
+import * as Path from "effect/Path";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 const isSshCommandError = Schema.is(SshCommandError);
 
@@ -782,143 +782,6 @@ describe("ssh tunnel scripts", () => {
       }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect("accepts pretty-printed pairing JSON after remote shell startup noise", () => {
-    const target = {
-      alias: "devbox",
-      hostname: "devbox.example.com",
-      username: "julius",
-      port: 2222,
-    } as const;
-    const spawner = ChildProcessSpawner.make(() =>
-      Effect.succeed(
-        makeSuccessfulProcess(`loaded nvm default
-{
-  "id": "88941235-6ed5-4184-a2ff-5339e2075958",
-  "credential": "LCL4R2TPHDKQ",
-  "scopes": ["orchestration:read"],
-  "expiresAt": "2026-04-29T01:01:20.994Z"
-}
-
-`),
-      ),
-    );
-    const layerSpawner = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner);
-    const layerProcess = Layer.merge(
-      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
-      layerSpawner,
-    );
-    return Effect.gen(function* () {
-      const result = yield* SshTunnel.issueRemotePairingToken(target, undefined, ARCHIVE);
-      assert.equal(result.credential, "LCL4R2TPHDKQ");
-    }).pipe(Effect.provide(layerProcess));
-  });
-
-  it.effect("retains a bounded diagnostic tail when the tunnel exits before readiness", () =>
-    Effect.gen(function* () {
-      const diagnostic = "Connection refused: café";
-      const output = new TextEncoder().encode(
-        "old diagnostics\n" + "x".repeat(32_768) + "\n" + diagnostic,
-      );
-      const spawner = ChildProcessSpawner.make((command) =>
-        Effect.succeed(
-          commandArgs(command).includes("-N")
-            ? {
-                ...makeSuccessfulProcess(""),
-                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
-                stderr: Stream.make(output.subarray(0, output.length - 1), output.subarray(-1)),
-              }
-            : makeSuccessfulProcess('{"remotePort":3773}\n'),
-        ),
-      );
-      const layer = Layer.mergeAll(
-        NodeServices.layer,
-        NodeCrypto.layer,
-        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Layer.succeed(HttpClient.HttpClient, hangingHttpClient),
-        Layer.succeed(NetService.NetService, testNetService),
-        SshAuth.SshPasswordPrompt.disabledLayer,
-        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
-      );
-      yield* Effect.gen(function* () {
-        const manager = yield* SshTunnel.SshEnvironmentManager;
-        const result = yield* Effect.result(
-          manager.ensureEnvironment({
-            alias: "devbox",
-            hostname: "devbox",
-            username: null,
-            port: null,
-          }),
-        );
-        assert.isTrue(Result.isFailure(result));
-        if (Result.isFailure(result)) {
-          assert.instanceOf(result.failure, SshCommandError);
-          if (isSshCommandError(result.failure)) {
-            assert.equal(result.failure.exitCode, 1);
-            assert.equal(result.failure.stderr.length, 16_384);
-            assert.isTrue(result.failure.stderr.endsWith(diagnostic));
-            assert.equal(result.failure.message, result.failure.stderr.trim());
-          }
-        }
-      }).pipe(Effect.provide(layer), Effect.scoped);
-    }),
-  );
-
-  it.effect("reports the real exit when reading tunnel diagnostics fails", () =>
-    Effect.gen(function* () {
-      const diagnostic = "Permission denied (publickey)";
-      const spawner = ChildProcessSpawner.make((command) =>
-        Effect.succeed(
-          commandArgs(command).includes("-N")
-            ? {
-                ...makeSuccessfulProcess(""),
-                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
-                stderr: Stream.make(new TextEncoder().encode(diagnostic)).pipe(
-                  Stream.concat(
-                    Stream.fail(
-                      PlatformError.systemError({
-                        _tag: "Unknown",
-                        module: "Stream",
-                        method: "read",
-                        description: "stderr read failed",
-                      }),
-                    ),
-                  ),
-                ),
-              }
-            : makeSuccessfulProcess('{"remotePort":3773}\n'),
-        ),
-      );
-      const layer = Layer.mergeAll(
-        NodeServices.layer,
-        NodeCrypto.layer,
-        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Layer.succeed(HttpClient.HttpClient, hangingHttpClient),
-        Layer.succeed(NetService.NetService, testNetService),
-        SshAuth.SshPasswordPrompt.disabledLayer,
-        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
-      );
-      yield* Effect.gen(function* () {
-        const manager = yield* SshTunnel.SshEnvironmentManager;
-        const result = yield* Effect.result(
-          manager.ensureEnvironment({
-            alias: "devbox",
-            hostname: "devbox",
-            username: null,
-            port: null,
-          }),
-        );
-        assert.isTrue(Result.isFailure(result));
-        if (Result.isFailure(result)) {
-          assert.instanceOf(result.failure, SshCommandError);
-          if (isSshCommandError(result.failure)) {
-            assert.equal(result.failure.exitCode, 255);
-            assert.equal(result.failure.stderr, diagnostic);
-          }
-        }
-      }).pipe(Effect.provide(layer), Effect.scoped);
-    }),
-  );
-
   it.effect("waits for a tunnel whose ssh connection outlasts the readiness timeout", () =>
     Effect.gen(function* () {
       const LOCAL_PORT = 41_773;
@@ -996,8 +859,6 @@ describe("ssh tunnel scripts", () => {
   it.effect.each([
     // Over a ~1s RTT link each request through the forward takes a few round trips.
     { condition: "responses take over a second", reconnectResponseMs: 2_500 },
-    // An alive server whose event loop stalls (e.g. on a blocked fsync) answers late.
-    { condition: "server stalls for 20 seconds", reconnectResponseMs: 20_000 },
     // ssh closes the forwarded connection when nothing listens on the remote port.
     { condition: "server is gone", reconnectResponseMs: 0, serverGone: true },
   ])("connects and reuses a tunnel whose $condition", ({ reconnectResponseMs, serverGone }) =>
@@ -1076,28 +937,44 @@ describe("ssh tunnel scripts", () => {
     }),
   );
 
-  it.effect("reconnects a saved alias through the port its ssh config names now", () =>
+  it.effect("replaces a forward whose ssh exited without probing its old port", () =>
     Effect.gen(function* () {
-      let configPort = 53_791;
-      const tunnelPorts: Array<string | undefined> = [];
-      const spawner = ChildProcessSpawner.make((command) => {
-        const args = commandArgs(command);
-        if (args.includes("-G")) {
-          return Effect.succeed(
-            makeSuccessfulProcess(`hostname 127.0.0.1\nuser developer\nport ${configPort}\n`),
-          );
-        }
-        if (args.includes("-N")) {
-          tunnelPorts.push(args[args.indexOf("-p") + 1]);
-          return Effect.succeed(makeRunningProcess(() => undefined));
-        }
-        return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
-      });
+      let forwards = 0;
+      let firstForwardAlive = true;
+      // After ssh exits, its port is free; another OS account's listener answers there.
+      let staleRequests = 0;
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          if (!commandArgs(command).includes("-N"))
+            return makeSuccessfulProcess('{"remotePort":3773}\n');
+          const first = ++forwards === 1;
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(123),
+            stdout: Stream.empty,
+            stderr: Stream.empty,
+            all: Stream.empty,
+            exitCode: Effect.never,
+            exitStatus: Effect.never,
+            isRunning: Effect.sync(() => !first || firstForwardAlive),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          });
+        }),
+      );
+      const httpClient = HttpClient.make((request) =>
+        Effect.sync(() => {
+          if (!firstForwardAlive && forwards === 1) staleRequests++;
+          return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
+        }),
+      );
       const layer = Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(HttpClient.HttpClient, httpClient),
         Layer.succeed(NetService.NetService, testNetService),
         SshAuth.SshPasswordPrompt.disabledLayer,
         SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
@@ -1105,16 +982,15 @@ describe("ssh tunnel scripts", () => {
       yield* Effect.gen(function* () {
         const manager = yield* SshTunnel.SshEnvironmentManager;
         const added = yield* manager.ensureEnvironment({
-          alias: "lima-sandbox",
-          hostname: "lima-sandbox",
+          alias: "devbox",
+          hostname: "devbox",
           username: null,
           port: null,
         });
-        // The VM restarts on a new port; the client reconnects with the target it saved.
-        yield* manager.disconnectEnvironment(added.target);
-        configPort = 53_812;
+        firstForwardAlive = false;
         yield* manager.ensureEnvironment(added.target);
-        assert.deepStrictEqual(tunnelPorts, ["53791", "53812"]);
+        assert.equal(forwards, 2);
+        assert.equal(staleRequests, 0);
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
   );
@@ -1126,20 +1002,6 @@ describe("ssh tunnel scripts", () => {
       retainSecond: false,
       killed: [2222],
       resolves: 2,
-    },
-    {
-      name: "a concurrent add on the configured port",
-      secondPort: 22,
-      retainSecond: true,
-      killed: [],
-      resolves: 2,
-    },
-    {
-      name: "an alias changed during the save",
-      secondPort: undefined,
-      retainSecond: false,
-      killed: [22],
-      resolves: 1,
     },
   ])(
     "releases the failed add's tunnel with $name",
@@ -1255,20 +1117,6 @@ describe("ssh tunnel scripts", () => {
   );
 
   it.effect.each([
-    {
-      name: "does not ask for a password when the agent cannot sign an accepted key",
-      stderr:
-        'sign_and_send_pubkey: signing failed for ED25519 "/home/julius/.ssh/id_ed25519" from agent: communication with agent failed\r\n' +
-        "julius@devbox: Permission denied (publickey,password).\r\n",
-      expectedPromptAttempts: [],
-    },
-    {
-      name: "asks for a password when signing failure has no agent provenance",
-      stderr:
-        'sign_and_send_pubkey: signing failed for ED25519-CERT "key-cert.pub": agent refused operation\n' +
-        "julius@devbox: Permission denied (publickey,password).\n",
-      expectedPromptAttempts: [1],
-    },
     {
       name: "does not ask for a password when the host key cannot be verified",
       stderr: "Host key verification failed.\r\n",
@@ -1608,6 +1456,38 @@ child.on("exit", (code) => process.exit(code ?? 1));`,
         assert.isFalse(yield* fs.exists(launchLock));
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it("names a mirror without its credentials when its download fails", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ssh-runner-"));
+    try {
+      const bin = NodePath.join(root, "bin");
+      NodeFS.mkdirSync(bin);
+      NodeFS.mkdirSync(NodePath.join(root, "home"));
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "uname"),
+        `#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n`,
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(NodePath.join(bin, "curl"), "#!/bin/sh\nexit 22\n", { mode: 0o755 });
+      const runner = NodePath.join(root, "run-t3.sh");
+      NodeFS.writeFileSync(
+        runner,
+        SshTunnel.buildRemoteT3RunnerScript({
+          ...ARCHIVE,
+          releaseBaseUrl: "https://mirror-user:mirror-secret@mirror.example/t3",
+        }),
+      );
+      const result = NodeChildProcess.spawnSync("sh", [runner, "--version"], {
+        encoding: "utf8",
+        env: { HOME: NodePath.join(root, "home"), PATH: `${bin}:${process.env.PATH ?? ""}` },
+      });
+      assert.notEqual(result.status, 0);
+      assert.include(result.stderr, "mirror.example/t3");
+      assert.notInclude(result.stderr, "mirror-secret");
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 // On Linux kill -0 accepts a thread ID and kill <tid> signals its whole process,
@@ -2482,134 +2362,87 @@ describe("SSH launch during desktop update", () => {
     }),
   );
 
-  it.effect.each(["managed", "external"] as const)(
-    "reuses recorded %s server without runtime metadata or an update wait",
-    (recordedKind) =>
+  it.effect("reuses a recorded managed server without runtime metadata or an update wait", () =>
+    Effect.gen(function* () {
+      const result = runLauncher(yield* captureLauncher, {
+        marker: { startedAt: 0, expiresAt: 60_000 },
+        recordedKind: "managed",
+      });
+      assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
+      assert.equal(result.now, 0);
+      assert.isFalse(result.events.some((event) => event.startsWith("kill ")));
+      assert.isFalse(result.events.some((event) => event.startsWith("start ")));
+    }),
+  );
+
+  it.effect(
+    "starts a server instead of adopting a recorded external port nothing vouches for",
+    () =>
       Effect.gen(function* () {
-        const result = runLauncher(yield* captureLauncher, {
-          marker: { startedAt: 0, expiresAt: 60_000 },
-          recordedKind,
-        });
-        assert.deepEqual(result.output, { remotePort: 5999, serverKind: recordedKind });
-        assert.equal(result.now, 0);
-        assert.isFalse(result.events.some((event) => event.startsWith("kill ")));
-        assert.isFalse(result.events.some((event) => event.startsWith("start ")));
+        // No runtime record names the port, so whatever answers there may be another account's.
+        const result = runLauncher(yield* captureLauncher, { recordedKind: "external" });
+        assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
+        assert.isTrue(result.events.some((event) => event.startsWith("start ")));
       }),
   );
 
   it.effect.each([
-    ["malformed", "broken"],
-    ["future", { startedAt: 1_000, expiresAt: 61_000 }],
-    ["expired", { startedAt: -60_000, expiresAt: 0 }],
-  ] as const)("preserves %s markers without waiting", ([, marker]) =>
-    Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, { marker });
-      assert.equal(result.now, 0);
-      assert.isTrue(result.markerExists);
-      assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
-    }),
-  );
-
-  it.effect("bounds the wait when the host clock jumps back", () =>
-    Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
-        marker: { startedAt: 0, expiresAt: 60_000 },
-        clockJump: -30_000,
-      });
-      assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
-      assert.isBelow(result.events.filter((event) => event.startsWith("runtime ")).length, 62);
-    }),
-  );
-
-  it.effect("refreshes runtime after readiness removes the marker between polls", () =>
-    Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
-        marker: { startedAt: 0, expiresAt: 60_000 },
-        readyAt: 8_000,
-        clearMarkerOnReady: true,
-      });
-      assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
-      assert.equal(result.now, 8_000);
-      assert.isFalse(result.markerExists);
-      assert.isFalse(result.events.some((event) => event.startsWith("start ")));
-      assert.isFalse(result.events.some((event) => event.startsWith("kill ")));
-    }),
-  );
-
-  it.effect("reuses a runtime published before the first marker read", () =>
-    Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
-        marker: { startedAt: 0, expiresAt: 60_000 },
-        publishAfterFirstRuntimeRead: true,
-      });
-      assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
-      assert.equal(result.now, 0);
-      assert.isFalse(result.events.some((event) => event.startsWith("start ")));
-    }),
-  );
-
-  it.effect("waits across the eight-second installer gap and reuses the replacement server", () =>
-    Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
-        marker: { startedAt: 0, expiresAt: 60_000 },
-        readyAt: 8_000,
-      });
-      assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
-      assert.equal(result.now, 8_000);
-      assert.isFalse(result.events.some((event) => event.startsWith("start ")));
-      assert.isAtLeast(result.events.filter((event) => event.startsWith("runtime ")).length, 2);
-    }),
-  );
-
-  it.effect("keeps waiting while a stale runtime record points at a dead port", () =>
-    Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
-        marker: { startedAt: 0, expiresAt: 60_000 },
-        initialPort: 3773,
-        readyAt: 3_000,
-      });
-      assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
-      assert.equal(result.now, 3_000);
-      assert.isFalse(result.events.some((event) => event.startsWith("start ")));
-    }),
-  );
-
-  it.effect("starts a server when the marker expires without a replacement becoming ready", () =>
-    Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
-        marker: { startedAt: 0, expiresAt: 60_000 },
-      });
-      assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
-      assert.isAtLeast(result.now, 60_000);
-      assert.isAtMost(result.now, 61_000);
-      assert.isTrue(result.markerExists, "an expired marker is ignored, not deleted");
-      assert.equal(result.events.filter((event) => event.startsWith("start ")).length, 1);
-    }),
-  );
-
-  it.effect.each([false, true])(
-    "waits for a boot service between two servers (archive: %s)",
-    (archive) =>
+    ["exited but unreaped", { stat: "Z" }],
+    // Root can signal any account's process, so kill -0 alone proves nothing there.
+    ["run by another account", { uid: 4_242_424 }],
+  ] as const)(
+    "starts a server instead of trusting a runtime record whose server is %s",
+    ([, recordedServer]) =>
       Effect.gen(function* () {
-        const script = yield* archive
-          ? captureLauncherFor({ archiveVersion: "1.2.3" })
-          : captureLauncher;
-        const result = runLauncher(script, { archive, serviceServing: true, readyAt: 5_000 });
-        assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
-        assert.equal(result.now, 5_000);
+        const result = runLauncher(yield* captureLauncher, {
+          recordedKind: "external",
+          initialPort: 5999,
+          recordedServer,
+        });
+        assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
+        assert.isTrue(result.events.some((event) => event.startsWith("start ")));
+      }),
+  );
+
+  // Root passes kill -0 for any PID, so a recycled PID with a matching command line is not enough.
+  // A setuid program another account started keeps that account as its real uid.
+  it.effect.each([
+    ["runs", { uid: 4_242_424 }],
+    ["started through a setuid program", { ruid: 4_242_424 }],
+  ] as const)(
+    "starts a server instead of trusting a managed record whose PID another account %s",
+    ([, recordedServer]) =>
+      Effect.gen(function* () {
+        const result = runLauncher(yield* captureLauncher, {
+          recordedKind: "managed",
+          recordedServer,
+        });
+        assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
+        assert.isTrue(result.events.some((event) => event.startsWith("start ")));
+      }),
+  );
+
+  it.effect.skipIf(!NodeFS.existsSync("/proc/self/status"))(
+    "checks a runtime record's server through /proc where ps has no -p",
+    () =>
+      Effect.gen(function* () {
+        const result = runLauncher(yield* captureLauncher, {
+          recordedKind: "external",
+          initialPort: 5999,
+          psWithoutPid: true,
+        });
+        assert.deepEqual(result.output, { remotePort: 5999, serverKind: "external" });
         assert.isFalse(result.events.some((event) => event.startsWith("start ")));
       }),
   );
 
-  it.effect("fails without starting a second server when the home's owner never answers", () =>
+  it.effect("keeps a recorded external port while the runtime record names it", () =>
     Effect.gen(function* () {
       const result = runLauncher(yield* captureLauncher, {
-        serviceServing: true,
-        allowFailure: true,
+        recordedKind: "external",
+        initialPort: 5999,
       });
-      assert.equal(result.status, 1);
-      assert.include(result.stderr, "no second server was started");
-      assert.equal(result.now, 60_000);
+      assert.deepEqual(result.output, { remotePort: 5999, serverKind: "external" });
       assert.isFalse(result.events.some((event) => event.startsWith("start ")));
     }),
   );

@@ -1,11 +1,9 @@
-import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  threadDetailErrorIsCurrent,
-  threadRouteIsHydrating,
-  threadRouteOpensDraft,
-} from "./thread-route-hydration";
+import { threadRouteIsHydrating } from "./thread-route-hydration";
+import { threadRouteOpensDraft } from "./thread-route-hydration";
+import * as Option from "effect/Option";
+import { threadDetailErrorIsCurrent } from "./thread-route-hydration";
 
 const settled = {
   isLoadingConnections: false,

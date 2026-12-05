@@ -1,24 +1,11 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
-import {
-  CommandId,
-  EnvironmentId,
-  MessageId,
-  OrchestrationV2DispatchCommandError,
-  ThreadId,
-} from "@t3tools/contracts";
-import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
-import {
-  formatComposerContextReference,
-  toComposerContextId,
-} from "@t3tools/shared/composerContextReferences";
-import * as Cause from "effect/Cause";
-import * as DateTime from "effect/DateTime";
+import { RunId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
-import { createRef, Profiler, useState, type ComponentProps } from "react";
+import { createRef, Profiler, type ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { page } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   threadState: null as unknown as Atom.Writable<AsyncResult.AsyncResult<EnvironmentThreadState>>,
@@ -90,13 +77,19 @@ vi.mock(import("../../assets/assetUrls"), async (importOriginal) => ({
 import "~/index.css";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/threads";
 
-import { act, fakeTimers, render as renderUi } from "../../../test/render";
+import { act, render as renderUi } from "../../../test/render";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
-import { SharedTooltipProvider } from "../ui/shared-tooltip";
-import { ToastProvider } from "../ui/toast";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
-import { ExpandedImageDialog } from "./ExpandedImageDialog";
+import { useState } from "react";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
+import { MessageId } from "@t3tools/contracts";
+import { ExpandedImageDialog } from "./ExpandedImageDialog";
+import { EnvironmentId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { toComposerContextId } from "@t3tools/shared/composerContextReferences";
+import * as DateTime from "effect/DateTime";
 
 function setup() {
   state.workflow = null;
@@ -446,103 +439,38 @@ it("does not re-render while assistant text streams into the thread", async () =
   expect(renders).toBeGreaterThan(settled);
 });
 
-it("tells the user why Send now was rejected", async () => {
+it("keeps the send shortcut without sending while editing the first queued message", async () => {
   setup();
-  const reason = "Target run run:active is stopping and cannot be steered.";
+  const firstRunId = RunId.make("run:first");
+  const secondRunId = RunId.make("run:second");
   state.workflow = {
     activeRun: { id: "run:active" },
     canPromoteToSteer: true,
     queuedRuns: [
       {
-        run: { id: "run:queued", userMessageId: "message:queued" },
-        text: "Follow up",
+        run: { id: firstRunId, userMessageId: "message:first" },
+        text: "First follow up",
         attachments: [],
+        stopBlocksPromotion: false,
       },
-    ],
-  };
-  state.commandResult = AsyncResult.failure(
-    Cause.fail(
-      new OrchestrationV2DispatchCommandError({
-        commandId: CommandId.make("command:promote"),
-        commandType: "queued-message.promote-to-steer",
-        message: reason,
-        detail: reason,
-      }),
-    ),
-  );
-  await using _screen = await renderUi(
-    <ToastProvider timeout={0}>
-      <QueuedRunsControl {...baseProps} />
-    </ToastProvider>,
-  );
-
-  await page.getByRole("button", { name: "Send now" }).click();
-  await vi.waitFor(() => expect(page.getByText(reason).element()).toBeVisible());
-});
-
-it("keeps the send shortcut from the composer while Stop blocks the queued message", async () => {
-  setup();
-  state.workflow = {
-    activeRun: { id: "run:active" },
-    canPromoteToSteer: true,
-    queuedRuns: [
       {
-        run: { id: "run:queued", userMessageId: "message:queued" },
-        text: "Follow up",
+        run: { id: secondRunId, userMessageId: "message:second" },
+        text: "Second follow up",
         attachments: [],
-        stopBlocksPromotion: true,
+        stopBlocksPromotion: false,
       },
     ],
   };
   const ref = createRef<QueuedRunsControlHandle>();
-  await using _screen = await renderQueue({ ref });
+  await using screen = await renderQueue({ ref, editingRunId: firstRunId });
 
-  await expect.element(page.getByText("Follow up", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("First follow up", { exact: true })).toBeVisible();
   expect(ref.current?.steerNext(false)).toBe(true);
   expect(state.commandCalls).toBe(0);
-});
 
-it("shares the hover tooltip between Remove and Edit and keeps it when Edit is disabled", async () => {
-  setup();
-  const reason = "Answer the question to edit queued messages";
-  state.workflow = {
-    activeRun: { id: "run:active" },
-    canPromoteToSteer: true,
-    queuedRuns: [
-      {
-        run: { id: "run:queued", userMessageId: "message:queued" },
-        text: "Follow up",
-        attachments: [],
-      },
-    ],
-  };
-  await using screen = await renderUi(
-    <SharedTooltipProvider>
-      <QueuedRunsControl {...baseProps} editBlockedReason={reason} />
-    </SharedTooltipProvider>,
-  );
-  using _timers = fakeTimers();
-
-  const editButton = screen.getByRole("button", { name: "Edit queued message", exact: true });
-  const removeButton = screen.getByRole("button", { name: "Remove queued message", exact: true });
-  expect(editButton.element()).toBeDisabled();
-
-  await userEvent.hover(editButton.element().parentElement!);
-  await act(() => vi.advanceTimersByTime(600));
-  expect(page.getByText(reason).element()).toBeVisible();
-
-  await userEvent.hover(removeButton);
-  await act(() => vi.advanceTimersByTime(1));
-  expect(page.getByText("Remove from queue").element()).toBeVisible();
-  expect(page.getByText(reason).query()).toBeNull();
-
-  await screen.rerender(
-    <SharedTooltipProvider>
-      <QueuedRunsControl {...baseProps} />
-    </SharedTooltipProvider>,
-  );
-  await userEvent.hover(editButton);
-  await act(() => vi.advanceTimersByTime(1));
-  expect(page.getByText("Edit in the composer").element()).toBeVisible();
-  expect(page.getByText("Remove from queue").query()).toBeNull();
+  await screen.rerender(<QueuedRunsControl {...baseProps} ref={ref} editingRunId={secondRunId} />);
+  await act(async () => {
+    expect(ref.current?.steerNext(false)).toBe(true);
+  });
+  expect(state.commandCalls).toBe(1);
 });

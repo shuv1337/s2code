@@ -26,7 +26,8 @@ import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import { __resetDesktopPrimaryAuthForTests } from "../environments/primary/desktopAuth";
 
-import { readCloudLinkState, unlinkEnvironmentFromCloud } from "./linkEnvironment";
+import { readCloudLinkState } from "./linkEnvironment";
+import { unlinkEnvironmentFromCloud } from "./linkEnvironment";
 
 const TARGET = {
   environmentId: "environment-1",

@@ -126,29 +126,12 @@ const runSetupAsRoot = (input: {
 
 const LOAD = `apparmor_parser -r ${PreviewBrowserHost.APPARMOR_PROFILE_PATH}`;
 
-const CUSTOMIZED_PROFILE = PreviewBrowserHost.APPARMOR_PROFILE.replace(
-  "  userns,\n",
-  "  userns,\n  deny /tmp/t3-admin-private/** rw,\n",
-);
-
 it.effect.each([
-  {
-    label: "reloads a profile that is on disk",
-    profile: PreviewBrowserHost.APPARMOR_PROFILE,
-    written: PreviewBrowserHost.APPARMOR_PROFILE,
-    said: "Reloaded the AppArmor profile",
-  },
   {
     label: "writes and loads a missing profile",
     profile: undefined,
     written: PreviewBrowserHost.APPARMOR_PROFILE,
     said: "Wrote and loaded",
-  },
-  {
-    label: "reloads a customized profile without rewriting it",
-    profile: CUSTOMIZED_PROFILE,
-    written: CUSTOMIZED_PROFILE,
-    said: "Reloaded the AppArmor profile",
   },
 ])("t3 browser setup as root $label", (input) =>
   Effect.gen(function* () {

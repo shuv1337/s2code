@@ -150,7 +150,7 @@ out-of-memory killer takes effect after `s2code service restart`. `s2code servic
 the protection is in place, and `s2code service protect --undo` removes it.
 
 When the host is in trouble, the sidebar (or a pill at the bottom of the thread
-list on mobile) says so: **Memory is slowing agents down** (this can happen before
+list on mobile) says so: **Low on memory** (this can happen before
 memory runs out), **Almost out of disk space** (where S2Code keeps its data and
 worktrees), or **Machine overloaded** (work waiting for a CPU or for the disk).
 A machine that is merely busy shows nothing. With several machines in trouble,

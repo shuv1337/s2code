@@ -1,23 +1,23 @@
-import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../test/render";
+import { render } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
-import { dispatchCommandPalette, useCommandPaletteStore } from "../commandPaletteStore";
+import { useCommandPaletteStore } from "../commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../hooks/useLocalStorage";
 import { VoiceProvider } from "../voice/VoiceProvider";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Project, Thread } from "../types";
 import { CommandPalette } from "./CommandPalette";
+import { act } from "../../test/render";
+import { dispatchCommandPalette } from "../commandPaletteStore";
 
 const entities = vi.hoisted(() => ({
   projects: [] as ReadonlyArray<Project>,
   threads: [] as ReadonlyArray<Thread>,
   activeThread: undefined as Thread | undefined,
-  delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   handleNewThread: vi.fn(async () => undefined),
 }));
 vi.mock("../state/server", async (original) => {
@@ -49,7 +49,6 @@ vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => entities.projects,
   useVisibleThreadShells: () => entities.threads,
-  useDelegatedUnderParent: () => entities.delegatedUnderParent,
 }));
 
 function setup(state: Partial<typeof entities> = {}) {
@@ -60,7 +59,6 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.projects = state.projects ?? [];
   entities.threads = state.threads ?? [];
   entities.activeThread = state.activeThread;
-  entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
   entities.handleNewThread.mockClear();
 }
 
@@ -79,6 +77,132 @@ function makeProject(title: string): Project {
 }
 
 describe("CommandPalette open intents", () => {
+  it("opens a searched project's latest listed thread, not a newer subagent, delegated task, or parked thread", async () => {
+    const environmentId = EnvironmentId.make("local");
+    const projectId = ProjectId.make("acme");
+    const parentId = ThreadId.make("parent");
+    const delegatedId = ThreadId.make("delegated");
+    setup({
+      projects: [
+        {
+          id: projectId,
+          environmentId,
+          title: "Acme",
+          workspaceRoot: "/work/acme",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: "2026-03-01T00:00:00.000Z",
+          updatedAt: "2026-03-01T00:00:00.000Z",
+          scripts: [],
+        },
+      ],
+      threads: [
+        makeThreadFixture({
+          id: parentId,
+          environmentId,
+          projectId,
+          latestUserMessageAt: "2026-03-02T00:00:00.000Z",
+        }),
+        makeThreadFixture({
+          id: ThreadId.make("subagent"),
+          environmentId,
+          projectId,
+          updatedAt: "2026-03-03T00:00:00.000Z",
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+          },
+        }),
+        makeThreadFixture({
+          id: delegatedId,
+          environmentId,
+          projectId,
+          latestUserMessageAt: "2026-03-04T00:00:00.000Z",
+          delegatedFrom: {
+            environmentId,
+            threadId: parentId,
+            title: "Parent",
+          },
+        }),
+        makeThreadFixture({
+          id: ThreadId.make("settled"),
+          environmentId,
+          projectId,
+          latestUserMessageAt: "2026-03-05T00:00:00.000Z",
+          settledOverride: "settled",
+        }),
+        makeThreadFixture({
+          id: ThreadId.make("snoozed"),
+          environmentId,
+          projectId,
+          latestUserMessageAt: "2026-03-06T00:00:00.000Z",
+          snoozedUntil: "2999-01-01T00:00:00.000Z",
+        }),
+      ],
+    });
+    await using screen = await render(
+      <VoiceProvider>
+        <CommandPalette>{null}</CommandPalette>
+      </VoiceProvider>,
+    );
+
+    openCommandPalette({ query: "Acme" });
+    await page.getByRole("option", { name: /Acme/ }).first().click();
+
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/parent"));
+  });
+
+  it("numbers filtered New thread in... rows from 1 and jumps to them", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    setup({ projects: [makeProject("server"), makeProject("lima")] });
+    await using _screen = await render(
+      <VoiceProvider>
+        <CommandPalette>{null}</CommandPalette>
+      </VoiceProvider>,
+    );
+
+    openCommandPalette({ open: "new-thread-in" });
+    await userEvent.fill(page.getByPlaceholder("Search..."), "li");
+    await expect.element(page.getByRole("option", { name: /server/ })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("option", { name: /lima/ })).toMatchTextContent("Ctrl+1");
+    await userEvent.keyboard("{Control>}1{/Control}");
+
+    await vi.waitFor(() =>
+      expect(entities.handleNewThread).toHaveBeenCalledWith({
+        environmentId: EnvironmentId.make("local"),
+        projectId: ProjectId.make("lima"),
+      }),
+    );
+  });
+
+  it("shows the environment label on scratch threads without a project", async () => {
+    const environmentId = EnvironmentId.make("remote");
+    setup({
+      projects: [],
+      threads: [
+        makeThreadFixture({
+          id: ThreadId.make("scratch-thread"),
+          environmentId,
+          projectId: ProjectId.make("missing-scratch-project"),
+          title: "Scratchpad investigation",
+          branch: null,
+        }),
+      ],
+    });
+    await using _screen = await render(
+      <VoiceProvider>
+        <CommandPalette>{null}</CommandPalette>
+      </VoiceProvider>,
+    );
+
+    openCommandPalette({ query: "Scratchpad" });
+
+    const option = page.getByRole("option", { name: /Scratchpad investigation/ });
+    await expect.element(option).toBeVisible();
+    await expect.element(option.getByText("Remote")).toBeVisible();
+  });
+
   it("drags a searched thread into the current composer without navigating", async () => {
     const environmentId = EnvironmentId.make("remote");
     const threadId = ThreadId.make("dragged-thread");
@@ -198,78 +322,6 @@ describe("CommandPalette open intents", () => {
     await expect.element(input).toHaveValue("acme");
   });
 
-  it("opens a searched project's latest listed thread, not a newer subagent, delegated task, or parked thread", async () => {
-    const environmentId = EnvironmentId.make("local");
-    const projectId = ProjectId.make("acme");
-    const parentId = ThreadId.make("parent");
-    const delegatedId = ThreadId.make("delegated");
-    setup({
-      delegatedUnderParent: new Set([threadKey({ environmentId, threadId: delegatedId })]),
-      projects: [
-        {
-          id: projectId,
-          environmentId,
-          title: "Acme",
-          workspaceRoot: "/work/acme",
-          repositoryIdentity: null,
-          defaultModelSelection: null,
-          createdAt: "2026-03-01T00:00:00.000Z",
-          updatedAt: "2026-03-01T00:00:00.000Z",
-          scripts: [],
-        },
-      ],
-      threads: [
-        makeThreadFixture({
-          id: parentId,
-          environmentId,
-          projectId,
-          latestUserMessageAt: "2026-03-02T00:00:00.000Z",
-        }),
-        makeThreadFixture({
-          id: ThreadId.make("subagent"),
-          environmentId,
-          projectId,
-          updatedAt: "2026-03-03T00:00:00.000Z",
-          lineage: {
-            rootThreadId: parentId,
-            parentThreadId: parentId,
-            relationshipToParent: "subagent",
-          },
-        }),
-        makeThreadFixture({
-          id: delegatedId,
-          environmentId,
-          projectId,
-          latestUserMessageAt: "2026-03-04T00:00:00.000Z",
-        }),
-        makeThreadFixture({
-          id: ThreadId.make("settled"),
-          environmentId,
-          projectId,
-          latestUserMessageAt: "2026-03-05T00:00:00.000Z",
-          settledOverride: "settled",
-        }),
-        makeThreadFixture({
-          id: ThreadId.make("snoozed"),
-          environmentId,
-          projectId,
-          latestUserMessageAt: "2026-03-06T00:00:00.000Z",
-          snoozedUntil: "2999-01-01T00:00:00.000Z",
-        }),
-      ],
-    });
-    await using screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
-
-    openCommandPalette({ query: "Acme" });
-    await page.getByRole("option", { name: /Acme/ }).first().click();
-
-    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/parent"));
-  });
-
   it("starts a thread in an open copy when the current project's copy is archived", async () => {
     const repositoryIdentity = {
       canonicalKey: "github.com/example/acme",
@@ -309,29 +361,6 @@ describe("CommandPalette open intents", () => {
       expect(entities.handleNewThread).toHaveBeenCalledWith({
         environmentId: open.environmentId,
         projectId: open.id,
-      }),
-    );
-  });
-
-  it("numbers filtered New thread in... rows from 1 and jumps to them", async () => {
-    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
-    setup({ projects: [makeProject("server"), makeProject("lima")] });
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
-
-    openCommandPalette({ open: "new-thread-in" });
-    await userEvent.fill(page.getByPlaceholder("Search..."), "li");
-    await expect.element(page.getByRole("option", { name: /server/ })).not.toBeInTheDocument();
-    await expect.element(page.getByRole("option", { name: /lima/ })).toMatchTextContent("Ctrl+1");
-    await userEvent.keyboard("{Control>}1{/Control}");
-
-    await vi.waitFor(() =>
-      expect(entities.handleNewThread).toHaveBeenCalledWith({
-        environmentId: EnvironmentId.make("local"),
-        projectId: ProjectId.make("lima"),
       }),
     );
   });

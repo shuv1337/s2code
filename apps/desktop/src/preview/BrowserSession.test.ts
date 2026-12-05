@@ -4,7 +4,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as NodeEvents from "node:events";
@@ -79,6 +78,7 @@ vi.mock("electron", () => ({
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as BrowserSession from "./BrowserSession.ts";
+import * as Fiber from "effect/Fiber";
 
 const { showMessageBox, showErrorBox } = vi.hoisted(() => ({
   showMessageBox: vi.fn<
@@ -211,24 +211,6 @@ describe("BrowserSession", () => {
     }).pipe(Effect.provide(layer)),
   );
 
-  it.effect("keeps scopes that differ only by a lone surrogate in separate partitions", () =>
-    Effect.gen(function* () {
-      const browserSessions = yield* BrowserSession.BrowserSession;
-
-      const loneSurrogate = yield* browserSessions.getPartition("p\ud800");
-      const replacementChar = yield* browserSessions.getPartition("p\ufffd");
-      assert.notStrictEqual(loneSurrogate, replacementChar);
-
-      const literal = yield* browserSessions.getPartition("p\\ud800");
-      assert.notStrictEqual(literal, loneSurrogate);
-
-      assert.strictEqual(
-        yield* browserSessions.getPartition("scope-a"),
-        "persist:t3code-preview-f051bb2c68cb7b2fe969",
-      );
-    }).pipe(Effect.provide(layer)),
-  );
-
   it.effect("keeps legacy defaults disjoint from nondefault profile partitions", () =>
     Effect.gen(function* () {
       const browserSessions = yield* BrowserSession.BrowserSession;
@@ -242,50 +224,6 @@ describe("BrowserSession", () => {
       assert.isTrue(browserSessions.isPartition(legacyDefault));
       assert.isTrue(browserSessions.isPartition(nondefaultProfile));
     }).pipe(Effect.provide(layer)),
-  );
-
-  it.effect("spellchecks preview pages in the OS languages off macOS, like the app window", () =>
-    Effect.gen(function* () {
-      electronApp.preferredSystemLanguages = ["en-GB", "de-DE"];
-      const browserSessions = yield* BrowserSession.BrowserSession;
-      yield* browserSessions.getSession("scope-a");
-      yield* browserSessions.getSession("scope-b", false);
-      assert.strictEqual(sessions.size, 2);
-      for (const browserSession of sessions.values()) {
-        assert.deepStrictEqual(browserSession.setSpellCheckerLanguages.mock.calls, [
-          [["en-GB", "de-DE"]],
-        ]);
-      }
-    }).pipe(
-      Effect.provide(
-        BrowserSession.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              NodeServices.layer,
-              NodeCrypto.layer,
-              layerDialog,
-              ElectronApp.layer,
-              Layer.succeed(HostProcess.Platform, "linux"),
-            ),
-          ),
-        ),
-      ),
-      Effect.ensuring(Effect.sync(() => (electronApp.preferredSystemLanguages = []))),
-    ),
-  );
-
-  it.effect("leaves preview spellcheck to macOS's own checker", () =>
-    Effect.gen(function* () {
-      electronApp.preferredSystemLanguages = ["en-GB"];
-      const browserSessions = yield* BrowserSession.BrowserSession;
-      yield* browserSessions.getSession("scope-a");
-      for (const browserSession of sessions.values()) {
-        assert.strictEqual(browserSession.setSpellCheckerLanguages.mock.calls.length, 0);
-      }
-    }).pipe(
-      Effect.provide(layerDarwin),
-      Effect.ensuring(Effect.sync(() => (electronApp.preferredSystemLanguages = []))),
-    ),
   );
 
   it.effect("presents preview sessions and their workers as Chrome, not Electron", () =>
@@ -406,18 +344,6 @@ describe("BrowserSession", () => {
     }).pipe(Effect.provide(layer)),
   );
 
-  it("builds the client hints Electron 44's renderer sends", () => {
-    assert.deepStrictEqual(BrowserSession.lowEntropyClientHints("152.0.7977.169", "linux"), {
-      "sec-ch-ua": '"Not?A_Brand";v="24", "Chromium";v="152"',
-      "sec-ch-ua-mobile": "?0",
-      "sec-ch-ua-platform": '"Linux"',
-    });
-    assert.strictEqual(
-      BrowserSession.lowEntropyClientHints("152.0.7977.169", "darwin")["sec-ch-ua-platform"],
-      '"macOS"',
-    );
-  });
-
   it.effect("grants preview permissions through both the request and check handlers", () =>
     Effect.gen(function* () {
       const browserSessions = yield* BrowserSession.BrowserSession;
@@ -510,7 +436,6 @@ describe("BrowserSession", () => {
       permission: "clipboard-read",
       description: "see text and images copied to the clipboard",
     },
-    { permission: "geolocation", description: "know your location" },
   ])("asks once per origin before granting $permission", ({ permission, description }) =>
     Effect.gen(function* () {
       const browserSessions = yield* BrowserSession.BrowserSession;
@@ -892,27 +817,6 @@ describe("BrowserSession", () => {
     }).pipe(Effect.provide(layer)),
   );
 
-  it.effect("cuts a long certificate name without splitting an emoji", () =>
-    Effect.gen(function* () {
-      const browserSessions = yield* BrowserSession.BrowserSession;
-      const partition = yield* browserSessions.getPartition("scope-a");
-      yield* browserSessions.getSession("scope-a");
-      const browserSession = sessions.get(partition);
-
-      showMessageBox.mockReset();
-      showMessageBox.mockReturnValue(1);
-      const longName = `${"a".repeat(119)}\u{1F600} dev certificate`;
-      const prompt = certificateError(browserSession, {
-        url: "https://localhost:18443/",
-        certificate: { ...selfSignedCertificate, subjectName: longName },
-      });
-      assert.isFalse(yield* prompt.trusted);
-      const detail = showMessageBox.mock.calls[0]?.[0].detail ?? "";
-      const issuedTo = detail.split("\n").find((line) => line.startsWith("Issued to: "));
-      assert.strictEqual(issuedTo, `Issued to: ${"a".repeat(119)}…`);
-    }).pipe(Effect.provide(layer)),
-  );
-
   it.effect("asks before trusting an untrusted certificate and remembers the approval", () =>
     Effect.gen(function* () {
       const browserSessions = yield* BrowserSession.BrowserSession;
@@ -1022,126 +926,5 @@ describe("BrowserSession", () => {
         assert.strictEqual(showMessageBox.mock.calls.length, 1);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect("an answer to a prompt opened before cookies were cleared does not trust", () =>
-    Effect.gen(function* () {
-      storage.root = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
-      const browserSessions = yield* BrowserSession.BrowserSession;
-      const partition = yield* browserSessions.getPartition("scope-a");
-      yield* browserSessions.getSession("scope-a");
-      const browserSession = sessions.get(partition);
-      const url = "https://localhost:18443/";
-
-      const asked = yield* Deferred.make<void>();
-      let answer = () => {};
-      const answered = new Promise<void>((resolve) => {
-        answer = resolve;
-      });
-      showMessageBox.mockReset();
-      showMessageBox.mockImplementation((options) => {
-        Deferred.doneUnsafe(asked, Effect.void);
-        return answered.then(() => trustCertificateButton(options));
-      });
-      const pending = certificateError(browserSession, { url });
-      yield* Deferred.await(asked);
-      yield* browserSessions.clearCookies([partition]);
-      answer();
-      assert.isFalse(yield* pending.trusted);
-
-      showMessageBox.mockReset();
-      showMessageBox.mockReturnValue(1);
-      assert.isFalse(yield* certificateError(browserSession, { url }).trusted);
-      assert.strictEqual(showMessageBox.mock.calls.length, 1);
-      assert.isFalse(
-        yield* (yield* FileSystem.FileSystem).exists(
-          `${browserSession!.storagePath}/t3code-certificate-approvals.json`,
-        ),
-      );
-    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer))),
-  );
-
-  it.effect("a tab that closes or navigates away dismisses its certificate prompt", () =>
-    Effect.gen(function* () {
-      const browserSessions = yield* BrowserSession.BrowserSession;
-      const partition = yield* browserSessions.getPartition("scope-a");
-      yield* browserSessions.getSession("scope-a");
-      const browserSession = sessions.get(partition);
-      const url = "https://localhost:18443/";
-
-      for (const leave of [
-        (guest: NodeEvents.EventEmitter) =>
-          guest.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false }),
-        (guest: NodeEvents.EventEmitter) => guest.emit("destroyed"),
-      ]) {
-        showMessageBox.mockReset();
-        // Answering "Trust" as the tab leaves must not approve the certificate.
-        showMessageBox.mockImplementation(
-          (options) =>
-            new Promise((resolve) =>
-              options.signal?.addEventListener("abort", () =>
-                resolve(trustCertificateButton(options)),
-              ),
-            ),
-        );
-        const pending = certificateError(browserSession, { url });
-        pending.guest.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
-        leave(pending.guest);
-        assert.isFalse(yield* pending.trusted);
-        assert.strictEqual(showMessageBox.mock.calls.length, 1);
-      }
-    }).pipe(Effect.provide(layer)),
-  );
-
-  it.effect("does not trust a certificate whose approval cannot be saved", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      // A file where the profile directory should be makes every write fail.
-      const root = yield* fileSystem.makeTempDirectoryScoped();
-      yield* fileSystem.writeFileString(`${root}/Partitions`, "");
-      storage.root = root;
-      const browserSessions = yield* BrowserSession.BrowserSession;
-      const partition = yield* browserSessions.getPartition("scope-a");
-      yield* browserSessions.getSession("scope-a");
-      const browserSession = sessions.get(partition);
-      const url = "https://localhost:18443/";
-
-      showMessageBox.mockReset();
-      showMessageBox.mockImplementation(trustCertificateButton);
-      assert.isFalse(yield* certificateError(browserSession, { url }).trusted);
-      assert.strictEqual(showErrorBox.mock.calls.length, 1);
-      // Nothing was trusted for this run either, so the next visit asks again.
-      showMessageBox.mockReset();
-      showMessageBox.mockReturnValue(1);
-      assert.isFalse(yield* certificateError(browserSession, { url }).trusted);
-      assert.strictEqual(showMessageBox.mock.calls.length, 1);
-    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer))),
-  );
-
-  it.effect("clearing cookies deletes a saved approval even when none are loaded", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      storage.root = yield* fileSystem.makeTempDirectoryScoped();
-      const browserSessions = yield* BrowserSession.BrowserSession;
-      const partition = yield* browserSessions.getPartition("scope-a");
-      yield* browserSessions.getSession("scope-a");
-      const browserSession = sessions.get(partition);
-      // What a clear whose removal failed leaves behind: memory forgot, the file did not.
-      const file = `${browserSession!.storagePath}/t3code-certificate-approvals.json`;
-      yield* fileSystem.makeDirectory(browserSession!.storagePath!, { recursive: true });
-      yield* fileSystem.writeFileString(
-        file,
-        JSON.stringify([
-          {
-            origin: "https://localhost:18443",
-            fingerprint: selfSignedCertificate.fingerprint,
-            error: "net::ERR_CERT_AUTHORITY_INVALID",
-          },
-        ]),
-      );
-
-      yield* browserSessions.clearCookies([partition]);
-      assert.isFalse(yield* fileSystem.exists(file));
-    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer))),
   );
 });

@@ -55,7 +55,7 @@ const mobileEndorsementRows = [
 
       <p class="hero-sub" data-rise style="--d:300ms">
         Orchestrate Claude Code, Codex, Antigravity, OpenCode, Cursor, and Grok from one surface.
-        S2Code is a branded fork of T3 Code. Bring your own subscription.
+        S2Code is a branded fork of S2Code. Bring your own subscription.
       </p>
 
       <div class="hero-actions" data-rise style="--d:400ms">
@@ -93,7 +93,7 @@ const mobileEndorsementRows = [
                 src={desktopScreenshot.src}
                 srcset={`${screenshot.srcSet.attribute}, ${desktopScreenshot.src} ${desktopScreenshot.width}w`}
                 sizes="(max-width: 960px) min(864px, calc(100vw - 20px)), min(1180px, calc(100vw - 60px))"
-                alt="T3 Code running Claude, Codex, Muse, and Gemini subagents in one thread"
+                alt="S2Code running Claude, Codex, Muse, and Gemini subagents in one thread"
                 width={desktopScreenshot.width}
                 height={desktopScreenshot.height}
                 loading="eager"
@@ -109,8 +109,8 @@ const mobileEndorsementRows = [
   <section id="endorsements" class="sec-endorsements" aria-labelledby="endorsements-title">
     <div class="container">
       <div class="endorsements-head">
-        <h2 id="endorsements-title">Built on T3 Code</h2>
-        <p>Upstream serves {MARKETING_STATS.users} developers. These are their experiences with T3 Code.</p>
+        <h2 id="endorsements-title">Built on S2Code</h2>
+        <p>Upstream serves {MARKETING_STATS.users} developers. These are their experiences with S2Code.</p>
       </div>
     </div>
 
@@ -239,6 +239,13 @@ const mobileEndorsementRows = [
           </div>
         </div>
         <div class="harness">
+          <div class="harness-mark"><img src="/harnesses/meta.svg" alt="" /></div>
+          <div class="harness-meta">
+            <div class="harness-name">Muse Code</div>
+            <div class="harness-tag">muse login</div>
+          </div>
+        </div>
+        <div class="harness">
           <div class="harness-mark"><img src="/harnesses/antigravity.svg" alt="" /></div>
           <div class="harness-meta">
             <div class="harness-name">Antigravity</div>
@@ -260,7 +267,7 @@ const mobileEndorsementRows = [
       <div
         class="git-visual"
         role="img"
-        aria-label="Illustration of the T3 Code Git workflow: review a diff, commit and push changes, and open a pull request."
+        aria-label="Illustration of the S2Code Git workflow: review a diff, commit and push changes, and open a pull request."
       >
         <div class="pr-card tile">
           <div class="pr-head">
@@ -409,16 +416,15 @@ const mobileEndorsementRows = [
 <script>
   import { fetchLatestRelease, RELEASES_URL, type ReleaseAsset } from "../lib/releases";
   import { startHomeMotion } from "../lib/homeMotion";
+  import { detectPlatform, getMobileStoreUrl, type Platform } from "../lib/platform";
 
-  type Platform = { os: "mac" | "win" | "linux"; label: string };
-
-  function detectPlatform(): Platform | null {
-    const ua = navigator.userAgent;
-    if (/Win/i.test(ua)) return { os: "win", label: "Download for Windows" };
-    if (/Mac/i.test(ua)) return { os: "mac", label: "Download for macOS" };
-    if (/Linux/i.test(ua)) return { os: "linux", label: "Download for Linux" };
-    return null;
-  }
+  const platformLabels = {
+    win: "Download for Windows",
+    mac: "Download for macOS",
+    linux: "Download for Linux",
+    ios: "Join the TestFlight beta",
+    android: "Other download options",
+  };
 
   // Browser architecture hints are unreliable; serve arm64; Intel Macs are no longer built.
   function pickAsset(assets: ReleaseAsset[], platform: Platform): string | null {
@@ -429,7 +435,8 @@ const mobileEndorsementRows = [
       return assets.find((a) => a.name.endsWith("-arm64.dmg"))?.browser_download_url ?? null;
     }
     if (platform.os === "linux") {
-      return assets.find((a) => a.name.endsWith("-x86_64.AppImage"))?.browser_download_url ?? null;
+      const suffix = platform.arch === "arm64" ? "-arm64.AppImage" : "-x86_64.AppImage";
+      return assets.find((a) => a.name.endsWith(suffix))?.browser_download_url ?? null;
     }
     return null;
   }
@@ -441,12 +448,19 @@ const mobileEndorsementRows = [
     const ctaLabel = document.getElementById("cta-download-label");
     const kbd = document.getElementById("pr-button-kbd");
 
-    const platform = detectPlatform();
+    const platform = detectPlatform(navigator.userAgent, navigator.maxTouchPoints);
     if (!platform) return;
     document.documentElement.dataset.platform = platform.os;
-    if (label) label.textContent = platform.label;
-    if (ctaLabel) ctaLabel.textContent = platform.label;
-    if (kbd && platform.os !== "mac") kbd.textContent = "Ctrl ⏎";
+    if (label) label.textContent = platformLabels[platform.os];
+    if (ctaLabel) ctaLabel.textContent = platformLabels[platform.os];
+    if (kbd && platform.os !== "mac" && platform.os !== "ios") kbd.textContent = "Ctrl ⏎";
+
+    if (platform.os === "ios" || platform.os === "android") {
+      const url = getMobileStoreUrl(platform) ?? "/download";
+      if (btn) btn.href = url;
+      if (ctaBtn) ctaBtn.href = url;
+      return;
+    }
 
     try {
       const release = await fetchLatestRelease();
@@ -1203,6 +1217,12 @@ const mobileEndorsementRows = [
     display: flex; gap: 10px;
     justify-content: center; flex-wrap: wrap;
     margin-bottom: 24px;
+  }
+
+  @media (max-width: 1180px) {
+    .harness-grid { grid-template-columns: repeat(3, 1fr); }
+    .harness:nth-child(3n) { border-right: 0; }
+    .harness:nth-child(-n+3) { border-bottom: 1px solid var(--border); }
   }
 
   @media (max-width: 960px) {

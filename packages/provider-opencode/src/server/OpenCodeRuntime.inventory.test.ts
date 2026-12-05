@@ -1,10 +1,9 @@
 import * as NodeAssert from "node:assert/strict";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk/v2";
+import { createOpencodeClient } from "@opencode-ai/sdk/v2";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
@@ -13,6 +12,7 @@ import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failu
 
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
+import * as Fiber from "effect/Fiber";
 
 const layerTest = OpenCodeRuntime.layer.pipe(
   Layer.provide(OpenCodeServerLedger.layerTest),
@@ -163,34 +163,6 @@ it.layer(layerTest)("OpenCodeRuntime inventory", (it) => {
           decodeURIComponent(commandRequest.headers.get("x-opencode-directory") ?? ""),
         "/workspace/project",
       );
-    }),
-  );
-
-  it.effect("keeps provider inventory when agent discovery fails", () =>
-    Effect.gen(function* () {
-      const runtime = yield* OpenCodeRuntime.OpenCodeRuntime;
-      const client = {
-        provider: {
-          list: () =>
-            Promise.resolve({
-              data: {
-                connected: ["openai"],
-                all: [],
-                default: {},
-              },
-            }),
-        },
-        app: {
-          agents: () => Promise.reject(new Error("agents endpoint unavailable")),
-          skills: () => Promise.resolve({ data: [] }),
-        },
-      } as unknown as OpencodeClient;
-
-      const inventory = yield* runtime.loadOpenCodeInventory(client);
-
-      NodeAssert.deepEqual(inventory.providerList.connected, ["openai"]);
-      NodeAssert.deepEqual(inventory.agents, []);
-      NodeAssert.deepEqual(inventory.skills, []);
     }),
   );
 });

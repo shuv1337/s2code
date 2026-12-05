@@ -322,9 +322,9 @@ function swiftTestEntries(source: string) {
 
 function callPath(callee: ts.Expression): string[] {
   if (ts.isIdentifier(callee)) return [callee.text];
-  return ts.isPropertyAccessExpression(callee)
-    ? [...callPath(callee.expression), callee.name.text]
-    : [];
+  if (!ts.isPropertyAccessExpression(callee)) return [];
+  const receiver = callPath(callee.expression);
+  return receiver.length === 0 ? [] : [...receiver, callee.name.text];
 }
 
 function scriptTestEntries(file: string, source: string) {

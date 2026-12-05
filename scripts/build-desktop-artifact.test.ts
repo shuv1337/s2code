@@ -46,6 +46,7 @@ import {
   MAC_APPLE_SPEECH_EXTRA_RESOURCES,
   LINUX_CAPTURE_EXTRA_RESOURCES,
   LINUX_FILE_EXCLUSIONS,
+  LINUX_REQUIRED_RESOURCE_EXECUTABLES,
   MAC_FILE_EXCLUSIONS,
   bundlesWslRuntime,
   STAGE_INSTALL_ARGS,
@@ -106,6 +107,57 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { BRAND_ASSET_PATHS } from "./lib/brand-assets.ts";
 import { WindowsPreparedServerCacheError } from "./windows-prepared-server-cache.ts";
+import * as Cause from "effect/Cause";
+
+const elfHeader = (machine: number) => {
+  const header = new Uint8Array(64);
+  header.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+  header[16] = 3;
+  header[18] = machine & 0xff;
+  header[19] = machine >> 8;
+  return header;
+};
+
+const makeLinuxPackagedAppFixture = Effect.fn("test.makeLinuxPackagedAppFixture")(
+  function* (input: {
+    readonly arch?: "x64" | "arm64";
+    readonly nativeElfMachine?: number;
+    readonly serverEntrySource?: string;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-linux-payload-test-" });
+    const sourceDir = path.join(tempDir, "app-source");
+    const serverEntryPath = path.join(sourceDir, "apps/server/dist/bin.mjs");
+    yield* fs.makeDirectory(path.dirname(serverEntryPath), { recursive: true });
+    yield* fs.writeFileString(
+      serverEntryPath,
+      input.serverEntrySource ?? "console.log('server');\n",
+    );
+    const machine = input.arch === "arm64" ? ELF_MACHINE_AARCH64 : 0x3e;
+    const nativePath = path.join(sourceDir, "node_modules/native/addon.node");
+    yield* fs.makeDirectory(path.dirname(nativePath), { recursive: true });
+    yield* fs.writeFile(nativePath, elfHeader(input.nativeElfMachine ?? machine));
+
+    // x64 is electron-builder's default Linux arch, staged as plain linux-unpacked.
+    const stageDistDir = path.join(tempDir, "dist");
+    const appDir = input.arch === "arm64" ? "linux-arm64-unpacked" : "linux-unpacked";
+    const resourcesDir = path.join(stageDistDir, appDir, "resources");
+    yield* fs.makeDirectory(resourcesDir, { recursive: true });
+    const asarPath = path.join(resourcesDir, "app.asar");
+    yield* Effect.promise(() =>
+      createPackageWithOptions(sourceDir, asarPath, { unpack: "*.node" }),
+    );
+    for (const helper of LINUX_REQUIRED_RESOURCE_EXECUTABLES) {
+      const helperPath = path.join(resourcesDir, helper);
+      yield* fs.makeDirectory(path.dirname(helperPath), { recursive: true });
+      yield* fs.writeFile(helperPath, elfHeader(machine));
+    }
+    return { stageDistDir } as const;
+  },
+);
+
+const ELF_MACHINE_AARCH64 = 0xb7;
 
 const encodeModuleUrl = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
 const decodePackageVersion = Schema.decodeUnknownEffect(
@@ -2428,8 +2480,9 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const fixture = yield* makePackagedAppFixture({
-          resourcesPath: "linux-arm64-unpacked/resources",
+        const hostArch = yield* HostProcess.Architecture;
+        const fixture = yield* makeLinuxPackagedAppFixture({
+          arch: hostArch === "arm64" ? "arm64" : "x64",
           serverEntrySource: 'import "t3code-deliberately-missing-package";\n',
         });
         const error = yield* validateLinuxPackagedPayload({
@@ -2830,6 +2883,24 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(resolved.verbose, false);
       assert.equal(resolved.mockUpdates, false);
     }),
+  );
+
+  it.effect("rejects a Linux x64 app whose unpacked native is an aarch64 ELF", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* makeLinuxPackagedAppFixture({
+          nativeElfMachine: ELF_MACHINE_AARCH64,
+        });
+        const exit = yield* validateLinuxPackagedPayload({
+          stageDistDir: fixture.stageDistDir,
+        }).pipe(Effect.exit);
+
+        assert.isTrue(Exit.isFailure(exit), "validation accepted an aarch64 native in the x64 app");
+        if (Exit.isFailure(exit)) {
+          assert.include(Cause.pretty(exit.cause), "node_modules/native/addon.node");
+        }
+      }),
+    ),
   );
 });
 

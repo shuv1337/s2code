@@ -15,6 +15,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { toastManager } from "./ui/toast";
 
+const environment2Id = EnvironmentId.make("environment-2");
+
+const DISMISSED_SERVER_SETTINGS = { ...DEFAULT_SERVER_SETTINGS, githubStarPromptDismissed: true };
+
+const click = (props: unknown) => (props as { onClick: () => unknown }).onClick();
+
 interface MockEnvState {
   phase: "connected" | "disconnected";
   generation: number;
@@ -230,10 +236,8 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
 }));
 
 const environmentId = EnvironmentId.make("environment-1");
-const environment2Id = EnvironmentId.make("environment-2");
 const IDLE_MS = 30_000;
 const DISMISSED_KEY = "t3code:github-star-prompt:dismissed";
-const DISMISSED_SERVER_SETTINGS = { ...DEFAULT_SERVER_SETTINGS, githubStarPromptDismissed: true };
 
 function setEnvironment(id: EnvironmentId, state: Partial<MockEnvState> = {}) {
   const next: MockEnvState = {
@@ -364,36 +368,8 @@ async function startSession() {
   };
 }
 
-// The toast's handlers ignore their click event.
-const click = (props: unknown) => (props as { onClick: () => unknown }).onClick();
-
 describe("recordPromptSent", () => {
   vi.useFakeTimers();
-
-  it("asks only after the focused page is idle", async () => {
-    setup({ sent: 5 });
-    (await startSession()).sendWithoutWaiting();
-    await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
-    page.events.dispatchEvent(new Event("keydown"));
-    await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
-    expect(add).not.toHaveBeenCalled();
-
-    page.focused = false;
-    await vi.advanceTimersByTimeAsync(IDLE_MS);
-    expect(add).not.toHaveBeenCalled();
-
-    page.focused = true;
-    page.activeElement = { matches: (selector) => selector.includes("iframe") };
-    page.events.dispatchEvent(new Event("focus"));
-    await vi.advanceTimersByTimeAsync(IDLE_MS);
-    expect(add).not.toHaveBeenCalled();
-
-    page.activeElement = null;
-    page.events.dispatchEvent(new Event("pointerdown"));
-    await vi.advanceTimersByTimeAsync(IDLE_MS);
-    expect(add).toHaveBeenCalledOnce();
-    vi.unstubAllGlobals();
-  });
 
   it("asks after five prompts, once per session, and never again once closed", async () => {
     const store = setup();

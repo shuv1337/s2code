@@ -126,3 +126,7 @@ connections do not contact the relay.
   nothing. Background analytics and relay tracing cannot be re-enabled.
 - Setting `S2CODE_TELEMETRY_ENABLED=false` (or a managed policy with `limits.telemetry: false`)
   remains supported as an explicit kill switch that blocks opt-in **Agent feedback** delivery.
+
+Saved OTLP endpoints are sent without operator authorization headers. For a collector that
+requires authentication, configure its endpoint and matching headers together through
+`S2CODE_OTLP_*_URL` and `S2CODE_OTLP_HEADERS`, or the matching `OTEL_EXPORTER_OTLP_*` variables.
