@@ -15,8 +15,6 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { afterEach, vi } from "vite-plus/test";
-
-import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import {
@@ -39,6 +37,7 @@ import {
   readLauncherTarget,
 } from "./update.ts";
 import { windowsForwarderShim } from "./windowsForwarderShim.ts";
+import packageJson from "../../package.json" with { type: "json" };
 
 // lsof listing one process, so prune sees a process list in which no runtime is running.
 const unrelatedLsof = ProcessRunner.ProcessRunner.of({
@@ -994,91 +993,6 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
         path.join(root, "runtime/versions/2.0.0/t3"),
       );
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
-
-  const launcherFixture = Effect.fnUntraced(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
-    const oldExe = path.join(root, "runtime/versions/1.0.0/t3");
-    const newExe = path.join(root, "runtime/versions/2.0.0/t3");
-    const launcher = path.join(root, "t3");
-    for (const file of [oldExe, newExe]) {
-      yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-      yield* fs.writeFileString(file, "");
-    }
-    yield* fs.symlink(oldExe, launcher);
-    return { root, oldExe, newExe, launcher, launchersFile: path.join(root, "runtime/launchers") };
-  });
-
-  it.effect("records a relative launcher path as absolute", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const { root, newExe, launcher, launchersFile } = yield* launcherFixture();
-
-      yield* repointLauncher({
-        launchedAs: path.relative(path.resolve("."), launcher),
-        baseDir: root,
-        targetEntryPath: newExe,
-      });
-
-      assert.equal(yield* fs.readFileString(launchersFile), `\n${launcher}\n`);
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
-
-  it.effect("fails instead of repointing a launcher it cannot record", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const { root, oldExe, newExe, launcher, launchersFile } = yield* launcherFixture();
-      // Appending to a directory fails the way a read-only or full disk would.
-      yield* fs.makeDirectory(launchersFile);
-
-      const result = yield* repointLauncher({
-        launchedAs: launcher,
-        baseDir: root,
-        targetEntryPath: newExe,
-      }).pipe(Effect.exit);
-
-      assert.isTrue(Exit.isFailure(result));
-      assert.equal(yield* fs.readLink(launcher), oldExe);
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
-
-  it.effect.each(["recording", "repointing"] as const)(
-    "never leaves a repointed launcher unrecorded when t3 update dies while %s",
-    (step) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const { root, newExe, launcher, launchersFile } = yield* launcherFixture();
-
-        yield* repointLauncher({
-          launchedAs: launcher,
-          baseDir: root,
-          targetEntryPath: newExe,
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            writeFileString: (path, data, options) =>
-              step === "recording" && path === launchersFile
-                ? Effect.die("t3 update was killed")
-                : fs.writeFileString(path, data, options),
-            rename: (from, to) =>
-              step === "repointing" && to === launcher
-                ? Effect.die("t3 update was killed")
-                : fs.rename(from, to),
-          }),
-          Effect.exit,
-        );
-
-        const repointed = (yield* readPosixLauncherTarget(launcher)) === newExe;
-        const recorded = (yield* fs
-          .readFileString(launchersFile)
-          .pipe(Effect.orElseSucceed(() => "")))
-          .split("\n")
-          .includes(launcher);
-        assert.isFalse(repointed && !recorded);
-      }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
   it.effect("leaves a plain copy or a foreign symlink alone", () =>

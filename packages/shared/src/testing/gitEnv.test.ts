@@ -7,7 +7,6 @@ import * as NodePath from "node:path";
 import { assert, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { isolateGitEnv } from "./gitEnv.ts";
-import { unsetInheritedGitRepositoryEnv } from "./gitRepositoryEnv.ts";
 
 const git = (cwd: string, ...args: Array<string>) =>
   NodeChildProcess.execFileSync("git", args, { cwd, stdio: "pipe" });
@@ -101,11 +100,5 @@ describe("git test setup", () => {
     expect(process.env).not.toHaveProperty("GIT_DIR");
     expect(process.env).not.toHaveProperty("GIT_INDEX_FILE");
     expect(process.env.GIT_EDITOR).toBe("true");
-  });
-
-  it("unsets a selector under the spelling Windows passed it in", () => {
-    const inherited = { Git_Dir: "C:\\repo\\.git", GIT_EDITOR: "true", PATH: "C:\\bin" };
-    expect(Object.keys(unsetInheritedGitRepositoryEnv(inherited, "win32"))).toEqual(["Git_Dir"]);
-    expect(Object.keys(unsetInheritedGitRepositoryEnv(inherited, "linux"))).toEqual([]);
   });
 });

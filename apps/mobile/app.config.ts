@@ -256,7 +256,7 @@ const config: ExpoConfig = {
   slug: MOBILE_SLUG,
   platforms: ["ios", "android"],
   scheme: [variant.scheme, variant.legacyScheme],
-  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.4.0",
+  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.5.0",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
     policy: runtimeVersionPolicy,
@@ -465,7 +465,7 @@ const config: ExpoConfig = {
           backgroundColor: "#0a0a0a",
         },
         android: {
-          // Android 12+ masks the central two thirds of the 288dp canvas; adaptive layers avoid clipped corners.
+          // Android 12+ masks the central two thirds of the 288dp canvas.
           image: variant.assets.androidSplashIcon,
           imageWidth: 288,
           dark: { image: variant.assets.androidSplashIcon },

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Exit from "effect/Exit";
-import * as Scope from "effect/Scope";
-import * as TestClock from "effect/testing/TestClock";
 
 import { makeAcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import * as TestClock from "effect/testing/TestClock";
 
 describe("AcpMcpOverAcpBridge", () => {
   it.effect("forwards authenticated MCP requests and closes the negotiated session", () =>

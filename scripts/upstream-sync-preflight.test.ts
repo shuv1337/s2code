@@ -474,6 +474,18 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       fork: forkAddition,
       upstream: "",
     },
+    {
+      label: "a removed regular-expression assertion",
+      ancestor: 'const matches = /^ok$/.test("ok");\n',
+      fork: forkAddition,
+      upstream: "",
+    },
+    {
+      label: "guarded tests and an unused conditional factory",
+      ancestor: "it.live.skipIf(true);\n",
+      fork: 'it.live.skipIf(false)("fork-guarded", () => {});\n',
+      upstream: 'test.runIf(true).each([1])("upstream-guarded", () => {});\n',
+    },
   ])("checks test identities for $label", ({ ancestor = "", fork, upstream }) =>
     Effect.gen(function* () {
       const { root, git, write } = yield* fixture(survivingTest + ancestor);

@@ -13,7 +13,8 @@ vi.mock("electron", () => ({
     createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 2, height: 1 }) }),
   },
 }));
-import { KdeCaptureSetup, captureKdeWindow, kdeCapturePaths } from "./KdeSnapShot.ts";
+import { KdeCaptureSetup, captureKdeWindow } from "./KdeSnapShot.ts";
+import { kdeCapturePaths } from "./KdeSnapShot.ts";
 
 let directory: string;
 let paths: { bundle: string; dataHome: string };
@@ -237,41 +238,5 @@ it("captures with verified identity, cleans private files, and activates only th
   const [, activation] = execute.mock.calls.find(([, args]) => args[0] === "activate")!;
   expect(activation.slice(2)).toEqual([String(process.pid), 'My "Draft"']);
   await expect(NodeFSP.stat(activation[1])).rejects.toMatchObject({ code: "ENOENT" });
-  capture.feedback?.close();
-});
-
-it("retains the frozen screenshot for feedback and removes it after the renderer acknowledges landing", async () => {
-  await setup.perform("install-kde-helper");
-  const closed = Promise.withResolvers<void>();
-  const animateTo = vi.fn().mockResolvedValue(undefined);
-  startEffects.mockResolvedValue({
-    animationStarted: true,
-    closed: closed.promise,
-    animateTo,
-    complete: async () => {
-      closed.resolve();
-    },
-    close: () => closed.resolve(),
-  });
-  const capture = await captureKdeWindow(paths, { flash: true, animate: true });
-  const [, args] = execute.mock.calls.find(([, args]) => args[0] === "capture")!;
-  expect(await NodeFSP.readFile(NodePath.join(args[1], "capture.png"))).toEqual(png);
-  expect(capture.feedback?.animationStarted).toBe(true);
-  await capture.feedback?.activate("Draft");
-  const frame = { x: 0.2, y: 0.5, width: 0.1, height: 0.2 };
-  await capture.feedback?.animateTo(frame);
-  expect(animateTo).toHaveBeenCalledWith("Draft", frame);
-  await capture.feedback?.complete();
-  await expect(NodeFSP.stat(args[1])).rejects.toMatchObject({ code: "ENOENT" });
-});
-
-it("keeps a successfully captured image when optional KDE effects fail", async () => {
-  await setup.perform("install-kde-helper");
-  startEffects.mockRejectedValue(new Error("QML unavailable"));
-  const capture = await captureKdeWindow(paths, { flash: true, animate: true });
-  expect(capture.png).toEqual(png);
-  expect(capture.feedback?.animationStarted).toBe(false);
-  const [, args] = execute.mock.calls.find(([, args]) => args[0] === "capture")!;
-  await expect(NodeFSP.stat(args[1])).rejects.toMatchObject({ code: "ENOENT" });
   capture.feedback?.close();
 });

@@ -6,7 +6,7 @@ export const pl: Messages = {
     defaultTitle: "S2Code",
     defaultDescription: "S2Code. Open source'owa płaszczyzna sterowania dla agentów kodujących.",
     socialImageAlt:
-      "S2Code: open source'owa płaszczyzna sterowania dla agentów kodujących, z Claude Code, Codex, OpenCode, Grok Build i Antigravity.",
+      "S2Code: open source'owa płaszczyzna sterowania dla agentów kodujących, z Claude Code, Codex, OpenCode, Grok Build, Muse Code i Antigravity.",
     homeLabel: "Strona główna S2Code",
     docs: "Dokumentacja",
     download: "Pobierz",
@@ -25,7 +25,7 @@ export const pl: Messages = {
     description: "S2Code. Open source'owa płaszczyzna sterowania dla agentów kodujących.",
     heroTitle: ["Open source'owa", "płaszczyzna sterowania", "dla agentów kodujących."],
     heroSub:
-      "Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok Build z jednego miejsca. Używaj własnej subskrypcji. Sforkuj całość.",
+      "Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok Build i Muse Code z jednego miejsca. Używaj własnej subskrypcji. Sforkuj całość.",
     downloadForMac: "Pobierz na macOS",
     downloadForWindows: "Pobierz na Windows",
     downloadForLinux: "Pobierz na Linuksa",
@@ -40,7 +40,7 @@ export const pl: Messages = {
     readPost: "Przeczytaj post {handle} na X",
     harnessTitle: "Przynieś własną subskrypcję",
     harnessBody:
-      "S2Code nie odsprzedaje tokenów. Podłącz Claude Code, Codex, Antigravity, OpenCode lub Grok Build z danymi uwierzytelniającymi, które już masz. My nimi orkiestrujemy, a Ty zachowujesz swój plan.",
+      "S2Code nie odsprzedaje tokenów. Podłącz Claude Code, Codex, Antigravity, OpenCode, Grok Build lub Muse Code z danymi uwierzytelniającymi, które już masz. My nimi orkiestrujemy, a Ty zachowujesz swój plan.",
     googleSignIn: "Logowanie Google",
     harnessPoints: [
       "Bez odsprzedaży kluczy. Bez limitów.",

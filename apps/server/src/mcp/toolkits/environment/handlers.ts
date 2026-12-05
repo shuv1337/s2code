@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
+import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
@@ -445,18 +446,26 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
           return mcpServersView(saved.projectSettingsOverrides[projectId]?.mcpServers ?? {});
         }
         // Checked and resolved on the snapshot being written, so a concurrent repoint can't take a kept secret.
-        const saved = yield* settings
-          .modifySettings((current) =>
-            server === null
-              ? Effect.succeed({ agentMcpServers: { [name]: null } })
-              : mcpServerConfig(server, current.agentMcpServers[name], caller?.projectId).pipe(
-                  Effect.map((config) => ({ agentMcpServers: { [name]: config } })),
-                ),
-          )
+        const saved = yield* (yield* McpSignIn.McpSignIn)
+          .saveServer({
+            threadId: scope.thread?.threadId,
+            name,
+            config: (previous) =>
+              server === null
+                ? Effect.succeed(null)
+                : mcpServerConfig(server, previous, caller?.projectId),
+          })
           .pipe(
-            Effect.mapError((error) =>
-              error._tag === "OrchestratorMcpFailure" ? error : unavailable(),
-            ),
+            Effect.mapError((error) => {
+              if (error._tag === "OrchestratorMcpFailure") return error;
+              if (error._tag === "ProviderMcpSignInError") {
+                return new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: error.detail,
+                });
+              }
+              return unavailable();
+            }),
           );
         return mcpServersView(saved.agentMcpServers);
       });

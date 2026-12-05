@@ -13,6 +13,7 @@
         ".coderabbit.config.ts",
         ".github/scripts/thread-transfer-report.cjs",
         ".github/scripts/pr-limits.cjs",
+        ".github/scripts/test-delta.cjs",
       ],
       "vite": { "entry": [".github/**/*.test.cjs"] },
       "vitest": { "entry": [".github/**/*.test.cjs"] },
@@ -33,7 +34,9 @@
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
         "knip-schemas.ts",
+        "generate-release-notes.ts",
         "linux-after-pack.ts",
+        "mobile-behavior/fake-fx.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
         "resolve-nightly-release.ts",
@@ -117,6 +120,12 @@
     "apps/marketing": {
       // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
       "ignoreDependencies": ["@astrojs/check"],
+    },
+    "apps/mobile-nitro": {
+      // Nitro loads its entry by convention; the release identity command runs standalone.
+      "entry": ["src/index.tsx!", "scripts/ios-release-identity.ts"],
+      // A ui primitive the trial's thread and PR screens adopt next; nothing renders it yet.
+      "ignore": ["src/ui/EnvironmentConnectionNotice.tsx"],
     },
     "apps/mobile": {
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.

@@ -29,7 +29,7 @@ import {
   type ThreadFeedCache,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
-} from "./threadActivity";
+} from "@t3tools/client-runtime/work-log/thread-feed";
 
 const threadId = ThreadId.make("thread-1");
 const sourceThreadId = ThreadId.make("thread-source");

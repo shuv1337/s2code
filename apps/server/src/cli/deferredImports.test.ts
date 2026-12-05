@@ -1,25 +1,22 @@
-// @effect-diagnostics nodeBuiltinImport:off - CLI integration uses temporary Node paths.
-import * as NodePath from "node:path";
-
+// @effect-diagnostics nodeBuiltinImport:off - Runtime paths in fixtures stand in for the CLI process boundary.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as NetService from "@t3tools/shared/Net";
 import { PRODUCT_HOME_MARKER, PRODUCT_ID } from "@t3tools/shared/productIdentity";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { Command } from "effect/cli";
-import { FetchHttpClient } from "effect/http";
 import { vi } from "vite-plus/test";
 
 import { cli } from "../binCli.ts";
-import {
-  makePersistedServerRuntimeState,
-  persistServerRuntimeState,
-} from "../serverRuntimeState.ts";
+import * as FileSystem from "effect/FileSystem";
+import * as NodePath from "node:path";
+import { persistServerRuntimeState } from "../serverRuntimeState.ts";
+import { makePersistedServerRuntimeState } from "../serverRuntimeState.ts";
+import { FetchHttpClient } from "effect/http";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 
 const hooks = vi.hoisted(() => ({
   importsAttempted: [] as string[],

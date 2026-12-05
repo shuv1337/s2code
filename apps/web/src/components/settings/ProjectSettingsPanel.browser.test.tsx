@@ -4,7 +4,6 @@ import type {
   UpdateProjectInput,
 } from "@t3tools/client-runtime/state/projects";
 import {
-  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
@@ -24,7 +23,6 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import * as Cause from "effect/Cause";
-import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -137,15 +135,17 @@ vi.mock(import("../files/projectFilesQueryState"), async (original) => ({
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { assetEnvironment } from "../../state/assets";
-import { filesystemEnvironment } from "../../state/filesystem";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { ProjectsSettings } from "./ProjectsSettings";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
-import { SettingsScopeNotice } from "./SettingsScopeNotice";
 import { validateSettingsScopeSearch, type SettingsScopeSearch } from "./settingsScope";
 import { retainSettingsScope, validateSettingsRouteSearch } from "./settingsScopeNavigation";
+import { assetEnvironment } from "../../state/assets";
+import { SettingsScopeNotice } from "./SettingsScopeNotice";
+import { AuthFilesystemReadScope } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { filesystemEnvironment } from "../../state/filesystem";
 
 const primaryId = EnvironmentId.make("primary");
 const remoteId = EnvironmentId.make("remote");

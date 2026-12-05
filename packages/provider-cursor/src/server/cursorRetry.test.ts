@@ -29,7 +29,7 @@ interface Attempt {
 function loadRetryLoop(format: "cjs" | "esm") {
   const require = NodeModule.createRequire(import.meta.url);
   const directory = NodePath.dirname(require.resolve("@cursor/sdk"));
-  const source = NodeFS.readFileSync(NodePath.join(directory, "..", format, "614.js"), "utf8");
+  const source = NodeFS.readFileSync(NodePath.join(directory, "..", format, "977.js"), "utf8");
   const marker = source.indexOf(
     "checkpointHandler:r,runOptions:n,requestId:o,hooks:s,cancellation:",
   );

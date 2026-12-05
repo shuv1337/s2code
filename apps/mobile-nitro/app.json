@@ -1,0 +1,13 @@
+{
+  "name": "S2CodeNitro",
+  "modules": ["Modules/*", "node_modules/nitro-ui-glass"],
+  "s2Connect": {
+    "clerkPublishableKey": "",
+    "jwtTemplate": "",
+    "relayUrl": ""
+  },
+  "ios": {
+    "project": "ios/ReactNitro.xcodeproj",
+    "scheme": "ReactNitro"
+  }
+}

@@ -5,7 +5,7 @@ export const ptBR: Messages = {
     defaultTitle: "S2Code",
     defaultDescription: "S2Code. O painel de controle open source para agentes de programação.",
     socialImageAlt:
-      "S2Code: o painel de controle open source para agentes de programação, com Claude Code, Codex, OpenCode, Grok Build e Antigravity.",
+      "S2Code: o painel de controle open source para agentes de programação, com Claude Code, Codex, OpenCode, Grok Build, Muse Code e Antigravity.",
     homeLabel: "Página inicial do S2Code",
     docs: "Docs",
     download: "Baixar",
@@ -24,7 +24,7 @@ export const ptBR: Messages = {
     description: "S2Code. O painel de controle open source para agentes de programação.",
     heroTitle: ["O painel de controle", "open source para", "agentes de código."],
     heroSub:
-      "Orquestre Claude Code, Codex, Antigravity, OpenCode, Grok Build em um só lugar. Use a sua própria assinatura. Faça um fork do projeto inteiro.",
+      "Orquestre Claude Code, Codex, Antigravity, OpenCode, Grok Build e Muse Code em um só lugar. Use a sua própria assinatura. Faça um fork do projeto inteiro.",
     downloadForMac: "Baixar para macOS",
     downloadForWindows: "Baixar para Windows",
     downloadForLinux: "Baixar para Linux",
@@ -40,7 +40,7 @@ export const ptBR: Messages = {
     readPost: "Ler o post de {handle} no X",
     harnessTitle: "Traga sua própria assinatura",
     harnessBody:
-      "O S2Code não revende tokens. Conecte Claude Code, Codex, Antigravity, OpenCode ou Grok Build com as credenciais que você já tem. Nós orquestramos, você mantém seu plano.",
+      "O S2Code não revende tokens. Conecte Claude Code, Codex, Antigravity, OpenCode, Grok Build ou Muse Code com as credenciais que você já tem. Nós orquestramos, você mantém seu plano.",
     googleSignIn: "Login com Google",
     harnessPoints: [
       "Sem revenda de chaves. Sem limite de cota.",

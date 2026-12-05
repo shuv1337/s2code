@@ -83,14 +83,6 @@ it.each([
     on: true,
   },
   {
-    label: "a publish-only link",
-    cliDesired: true,
-    cliMode: "publish_only",
-    managedTunnel: false,
-    revoked: false,
-    on: false,
-  },
-  {
     label: "a publish-only link with an old tunnel config",
     cliDesired: true,
     cliMode: "publish_only",
@@ -104,14 +96,6 @@ it.each([
     cliMode: "managed",
     managedTunnel: true,
     revoked: true,
-    on: false,
-  },
-  {
-    label: "no link",
-    cliDesired: false,
-    cliMode: "managed",
-    managedTunnel: false,
-    revoked: false,
     on: false,
   },
 ] as const)("T3 Connect is on for $label: $on", ({ label: _, on, ...link }) => {

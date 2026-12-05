@@ -5,7 +5,7 @@ import iconStable from "../../../../assets/prod/black-universal-1024.png";
 import iconNightly from "../../../../assets/nightly/nightly-universal-1024.png";
 import Layout from "../layouts/Layout.astro";
 import { RELEASES_URL } from "../lib/releases";
-import { ANDROID_PLAY_STORE_URL, IOS_APP_STORE_URL } from "../lib/site";
+import { PRODUCT_TESTFLIGHT_URL } from "@t3tools/shared/productIdentity";
 
 const imageProps = {
   alt: "",
@@ -121,16 +121,10 @@ const imageProps = {
           <h2 class="platform-name">Mobile</h2>
         </div>
         <div class="download-cards">
-          <a class="download-card" href={IOS_APP_STORE_URL} target="_blank" rel="noopener noreferrer">
+          <a class="download-card" href={PRODUCT_TESTFLIGHT_URL} target="_blank" rel="noopener noreferrer">
             <span class="card-text">
               <span class="card-arch">iPhone &amp; iPad</span>
-              <span class="card-format">App Store</span>
-            </span>
-          </a>
-          <a class="download-card" href={ANDROID_PLAY_STORE_URL} target="_blank" rel="noopener noreferrer">
-            <span class="card-text">
-              <span class="card-arch">Android</span>
-              <span class="card-format">Google Play</span>
+              <span class="card-format">TestFlight beta</span>
             </span>
           </a>
         </div>
@@ -161,7 +155,13 @@ const imageProps = {
 </Layout>
 
 <script>
-  import { fetchLatestRelease, RELEASES_URL, NIGHTLY_RELEASES_URL, type ReleaseChannel } from "../lib/releases";
+  import {
+    createLatestReleaseLoader,
+    RELEASES_URL,
+    NIGHTLY_RELEASES_URL,
+    withChannel,
+    type ReleaseChannel,
+  } from "../lib/releases";
 
   const page = document.getElementById("download-page")!;
   const versionLabel = document.getElementById("version-label")!;
@@ -170,6 +170,8 @@ const imageProps = {
   const tabs = page.querySelectorAll<HTMLButtonElement>(".channel-toggle button");
   // Only release-asset links; mobile store cards have no data-asset and keep their href.
   const cards = page.querySelectorAll<HTMLAnchorElement>("a[data-asset]");
+  const languageLinks = document.querySelectorAll<HTMLAnchorElement>(".nav-lang-menu a");
+  const loadLatestRelease = createLatestReleaseLoader();
 
   function readChannel(): ReleaseChannel {
     return new URLSearchParams(location.search).get("channel") === "nightly" ? "nightly" : "stable";
@@ -186,8 +188,15 @@ const imageProps = {
   async function load(channel: ReleaseChannel) {
     const fallback = channel === "nightly" ? NIGHTLY_RELEASES_URL : RELEASES_URL;
     page.dataset.channel = channel;
-    tabs.forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.channel === channel)));
+    tabs.forEach((tab) => {
+      const selected = tab.dataset.channel === channel;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    });
     releasesPageLink.href = fallback;
+    languageLinks.forEach((link) => {
+      link.href = withChannel(link.href, channel);
+    });
     changelogLink.href = fallback;
     versionLabel.textContent = "\u00a0";
     cards.forEach((card) => {
@@ -195,9 +204,9 @@ const imageProps = {
     });
 
     try {
-      const release = await fetchLatestRelease(channel);
+      const release = await loadLatestRelease(channel);
       // A toggle click while the fetch was in flight wins; drop the stale result.
-      if (page.dataset.channel !== channel) return;
+      if (!release) return;
 
       versionLabel.textContent =
         channel === "nightly"
@@ -216,11 +225,14 @@ const imageProps = {
   tabs.forEach((tab) => {
     tab.addEventListener("click", () => {
       const channel = tab.dataset.channel as ReleaseChannel;
-      const url = new URL(location.href);
-      if (channel === "nightly") url.searchParams.set("channel", "nightly");
-      else url.searchParams.delete("channel");
-      history.replaceState(null, "", url);
+      history.replaceState(null, "", withChannel(location.href, channel));
       load(channel);
+    });
+    tab.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      // Two tabs, so either arrow moves focus to the other one; Enter or Space activates it.
+      [...tabs].find((other) => other !== tab)?.focus();
     });
   });
 

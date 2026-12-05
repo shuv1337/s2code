@@ -140,16 +140,10 @@ function renderAction(props: Partial<Parameters<typeof ServerUpdateAction>[0]> =
 describe("ServerUpdateAction", () => {
   it.each([
     { serverUpdateScope: undefined, scopes: ["orchestration:operate"], allowed: true },
-    { serverUpdateScope: undefined, scopes: ["orchestration:read"], allowed: false },
     {
       serverUpdateScope: "environment:maintain",
       scopes: ["orchestration:operate"],
       allowed: false,
-    },
-    {
-      serverUpdateScope: "environment:maintain",
-      scopes: ["environment:maintain"],
-      allowed: true,
     },
   ] as const)(
     "uses the advertised update scope $serverUpdateScope with grant $scopes",

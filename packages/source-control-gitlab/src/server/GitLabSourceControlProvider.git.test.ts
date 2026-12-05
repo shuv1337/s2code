@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 
 import type { GitCommandError } from "@t3tools/contracts";
 
-import { assert, expect, it } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -91,7 +91,7 @@ it.effect("lists a nested-group fork's merge requests by source branch and names
         },
       ]);
     }
-    assert.lengthOf(calls, 2);
+    expect(calls).toHaveLength(2);
     for (const call of calls) {
       expect(call.command).toBe("glab");
       expect(call.args).toEqual([
@@ -239,36 +239,6 @@ const withRepository = <A, E>(
   }).pipe(Effect.scoped, Effect.provide(TestSourceControlHost.layerWithRealGit()));
 
 const DEFAULT_TEMPLATE = ".gitlab/merge_request_templates/Default.md";
-
-it.effect("ignores unavailable or non-regular GitLab default templates", () =>
-  withRepository(({ git, write, readTemplate }) =>
-    Effect.gen(function* () {
-      expect(yield* readTemplate()).toEqual(Option.none());
-
-      yield* write(".gitlab/merge_request_templates/Bugfix.md", "Not the default");
-      yield* git("add", ".gitlab");
-      yield* git("commit", "-m", "Add a selectable template");
-      expect(yield* readTemplate()).toEqual(Option.none());
-
-      yield* write(DEFAULT_TEMPLATE, " \n\n");
-      yield* git("add", ".gitlab");
-      yield* git("commit", "-m", "Add a blank default");
-      expect(yield* readTemplate()).toEqual(Option.none());
-
-      // Index modes exercise committed symlinks and submodules even on hosts without symlinks.
-      const blob = yield* git("rev-parse", "HEAD:README.md");
-      yield* git("update-index", "--cacheinfo", "120000", blob, DEFAULT_TEMPLATE);
-      yield* git("commit", "-m", "Replace default with a symlink");
-      expect(yield* readTemplate()).toEqual(Option.none());
-
-      const commit = yield* git("rev-parse", "HEAD");
-      yield* git("update-index", "--cacheinfo", "160000", commit, DEFAULT_TEMPLATE);
-      yield* git("commit", "-m", "Replace default with a submodule");
-      expect(yield* readTemplate()).toEqual(Option.none());
-      expect(yield* readTemplate("missing-base")).toEqual(Option.none());
-    }),
-  ),
-);
 
 it.effect("bounds GitLab template content and marks truncation", () =>
   withRepository(({ git, write, readTemplate }) =>

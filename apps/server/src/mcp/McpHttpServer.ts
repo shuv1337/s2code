@@ -132,6 +132,8 @@ import { routineSpan } from "@t3tools/shared/observability";
 
 import * as ToolFailures from "./ToolFailures.ts";
 
+import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
+
 /** Launched agents cannot open OAuth browsers; OAuth would mint credentials outliving their session. */
 const unauthorized = (input: {
   readonly url: Option.Option<URL>;
@@ -1604,7 +1606,7 @@ const layerFeedbackToolkit = toolkitRegistration(FeedbackToolkit, FeedbackHandle
 export const layerAttachmentToolkit = toolkitRegistration(
   AttachmentToolkit,
   AttachmentHandlers.layer,
-);
+).pipe(Layer.provide(PendingUploadOwners.layer));
 
 export const layerPullRequestsToolkit = toolkitRegistration(
   PullRequestsToolkit,

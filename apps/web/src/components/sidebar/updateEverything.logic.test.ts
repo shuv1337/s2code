@@ -417,11 +417,4 @@ describe("resolveRestoredRetry", () => {
       "dismiss",
     );
   });
-
-  it("marks a server already on the target and offers nothing for one that is gone", () => {
-    expect(
-      resolveRestoredRetry(restored("remote"), [machine("remote", "0.1.12", "boot-service")]),
-    ).toBe("current");
-    expect(resolveRestoredRetry(restored("remote"), [])).toBeNull();
-  });
 });

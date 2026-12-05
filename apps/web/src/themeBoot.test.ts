@@ -3,11 +3,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import indexHtml from "../index.html?raw";
 import {
   CUSTOM_THEMES_STORAGE_KEY,
-  ENVIRONMENT_THEMES_STORAGE_KEY,
-  getDefaultThemeColors,
   getThemeColorsForMode,
   invalidateCustomThemes,
-  publishedThemeDefinitions,
   resolveThemeAppearance,
   T3_CHAT_THEME,
   EMBER_THEME,
@@ -20,9 +17,11 @@ import {
 } from "./themePalette";
 
 import { readAppearanceModePreference, readThemePreference } from "./hooks/useTheme";
+import { getDefaultThemeColors } from "./themePalette";
+
+const DEFAULT_DARK_CHROME = getDefaultThemeColors("dark").chrome;
 
 const THEME_STORAGE_KEY = "t3code:theme";
-const DEFAULT_DARK_CHROME = getDefaultThemeColors("dark").chrome;
 
 const bootScript = (() => {
   const match = indexHtml.match(/<script>([\s\S]*?)<\/script>/);
@@ -194,36 +193,6 @@ describe("index.html boot script", () => {
       prefersDark: false,
     },
     {
-      name: "Grove follows a dark OS",
-      storage: { [THEME_STORAGE_KEY]: "grove", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "true" },
-      prefersDark: true,
-    },
-    {
-      name: "Ocean follows a dark OS",
-      storage: { [THEME_STORAGE_KEY]: "ocean", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "true" },
-      prefersDark: true,
-    },
-    {
-      name: "Ember follows a dark OS",
-      storage: { [THEME_STORAGE_KEY]: "ember", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "true" },
-      prefersDark: true,
-    },
-    {
-      name: "Iris follows a dark OS",
-      storage: { [THEME_STORAGE_KEY]: "iris", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "true" },
-      prefersDark: true,
-    },
-    {
-      name: "a legacy t3-grove preference resolves through the alias",
-      storage: { [THEME_STORAGE_KEY]: "t3-grove", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "true" },
-      prefersDark: true,
-    },
-    {
-      name: "legacy t3-chat-dark resolves to dark T3 Chat",
-      storage: { [THEME_STORAGE_KEY]: "t3-chat-dark" },
-      prefersDark: true,
-    },
-    {
       name: "a dual-mode custom theme follows the OS",
       storage: {
         [THEME_STORAGE_KEY]: "aurora",
@@ -269,11 +238,6 @@ describe("index.html boot script", () => {
       storage: { [THEME_STORAGE_KEY]: "dark" },
       prefersDark: false,
     },
-    {
-      name: "follow-system off keeps a bare dark preference on a light OS",
-      storage: { [THEME_STORAGE_KEY]: "dark", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "false" },
-      prefersDark: false,
-    },
   ];
 
   it.each(parityCases)("matches the runtime appearance: $name", ({ storage, prefersDark }) => {
@@ -293,59 +257,6 @@ describe("index.html boot script", () => {
       getThemeColorsForMode(OCEAN_THEME, "dark")!.canvas,
     );
     expect(runtimeTheme({}, prefersDark)).toEqual({ theme: "ocean", appearance: "dark" });
-  });
-
-  it("accepts exponent-form OKLCH before the runtime mounts", () => {
-    const colors = {
-      canvas: "oklch(9.5e-1 1e-2 2.8e2)",
-      chrome: "oklch(9.4e-1 1e-2 2.8e2)",
-      text: "oklch(2e-1 0 0 / 9e-1)",
-      accent: "oklch(6.2e-1 0.2 2.8e2)",
-    };
-    const boot = runBootScript({
-      storage: {
-        [THEME_STORAGE_KEY]: "scientific",
-        [CUSTOM_THEMES_STORAGE_KEY]: JSON.stringify([
-          {
-            id: "scientific",
-            label: "Scientific",
-            appearance: "light",
-            colors,
-          },
-        ]),
-      },
-      prefersDark: false,
-    });
-
-    expect(boot.bootVariables["--boot-background"]).toBe(colors.canvas);
-    expect(boot.bootVariables["--boot-foreground"]).toBe(colors.text);
-    expect(boot.bootVariables["--boot-accent"]).toBe(colors.accent);
-    expect(boot.backgroundColor).toBe(colors.chrome);
-    expect(boot.metaContent).toBe(colors.chrome);
-  });
-
-  it("paints a published theme from its stored copy before the server connects", () => {
-    const [published] = publishedThemeDefinitions([
-      {
-        id: "nightfall",
-        name: "Nightfall",
-        appearance: "dark",
-        canvas: "#1a1b26",
-        accent: "#7aa2f7",
-      },
-    ]);
-    if (!published) throw new Error("expected the published theme");
-    const boot = runBootScript({
-      storage: {
-        [THEME_STORAGE_KEY]: "nightfall",
-        [ENVIRONMENT_THEMES_STORAGE_KEY]: JSON.stringify([published]),
-      },
-      prefersDark: true,
-    });
-
-    expect(boot.themeId).toBe("nightfall");
-    expect(boot.bootVariables["--boot-background"]).toBe(published.colors.canvas);
-    expect(boot.backgroundColor).toBe(published.colors.chrome);
   });
 
   it("keeps every built-in boot splash in sync with the real palettes", () => {

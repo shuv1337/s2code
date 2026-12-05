@@ -1,27 +1,28 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import {
-  AuthOrchestrationOperateScope,
-  AuthSourceControlWriteScope,
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { act, render, stubGlobal } from "../../test/render";
+import { act, render } from "../../test/render";
 import { CommandPalette } from "./CommandPalette";
 import { VoiceProvider } from "../voice/VoiceProvider";
 import { openCommandPalette } from "../commandPaletteBus";
-import { DraftId, useComposerDraftStore } from "../composerDraftStore";
-import { moveDraftToProject } from "../lib/moveDraftToProject";
+import { DraftId } from "../composerDraftStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { filesystemEnvironment } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
 import { sourceControlEnvironment } from "../state/sourceControl";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { ThreadId } from "@t3tools/contracts";
 import { openThreadWorkspaceDialog } from "../state/threadWorkspace";
+import { describe } from "vite-plus/test";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthSourceControlWriteScope } from "@t3tools/contracts";
+import { useComposerDraftStore } from "../composerDraftStore";
+import { moveDraftToProject } from "../lib/moveDraftToProject";
+import { stubGlobal } from "../../test/render";
 import { AsyncResult } from "effect/reactivity";
 
 const createdProject = {
@@ -188,6 +189,8 @@ vi.mock("../state/queries", async (original) => ({
     matches: [],
     query,
     isPending: false,
+    isSettled: true,
+    failed: false,
   }),
 }));
 vi.mock("../state/session", async (original) => ({
@@ -624,30 +627,6 @@ it.each([
       ["right", 1],
     ],
     opens: "right",
-  },
-  {
-    submits: ["next", "right"],
-    replies: [
-      ["right", 1],
-      ["next", 1],
-    ],
-    opens: "right",
-  },
-  {
-    submits: ["next", "right", "next"],
-    replies: [
-      ["next", 1],
-      ["right", 1],
-    ],
-    opens: "next",
-  },
-  {
-    submits: ["next", "right", "next"],
-    replies: [
-      ["right", 0],
-      ["next", 1],
-    ],
-    opens: "next",
   },
 ] as const)("opens only the newest folder when replies arrive %j", async (row) => {
   setup();

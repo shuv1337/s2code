@@ -4440,6 +4440,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       return [...paths.values()];
     });
 
+    const userMcpServers = (tools: McpProviderSession.McpProviderSessionTools | undefined) => {
+      const servers = tools?.servers ?? [];
+      if (!servers.some((server) => server.viaLocalGateway === true))
+        return Effect.succeed(servers);
+      // Gateway registrations carry the thread's own credential and stay on this machine.
+      return Effect.map(connection.mcpReachable, (reachable) =>
+        reachable ? servers : servers.filter((server) => server.viaLocalGateway !== true),
+      );
+    };
+
     const rulesFor = Effect.fnUntraced(function* (
       thread: Pick<ThreadState, "directory" | "agent" | "grants">,
       policy: RulesPolicy,
@@ -4456,7 +4466,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         appThreadId === null
           ? undefined
           : (yield* mcpSessions.read(ThreadId.make(appThreadId)))?.tools;
-      const servers = tools?.servers ?? [];
+      const servers = yield* userMcpServers(tools);
       const prefix =
         appThreadId === null || servers.length === 0
           ? undefined
@@ -4868,9 +4878,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       directory: string,
       mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
     ) {
-      // Unlike T3's own endpoint, the user's servers do not depend on reaching
-      // T3, so an external OpenCode server gets them too.
-      const servers = mcpSession?.tools?.servers ?? [];
+      const servers = yield* userMcpServers(mcpSession?.tools);
       if (servers.length === 0 && state.userMcp.length === 0) return;
       const prefix = yield* userMcpPrefixFor(threadId);
       const wanted = new Set(servers.map((server) => `${prefix}-${server.name}`));
