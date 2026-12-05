@@ -2999,6 +2999,9 @@ it.effect("a follower that keeps hitting defects fails the task and wakes the pa
       expect(yield* Ref.get(attempts)).toBe(3);
       expect(task?.status).toBe("failed");
       expect(task?.result).toContain(delegated.remoteChild.threadId);
+      expect(task?.result).toMatch(
+        /may still be running there.*task_cancel before replacing it.*isolation: "worktree".*edits or builds/s,
+      );
       expect(task?.result).not.toContain("defect-detail-4f1c9e");
       const offered = yield* SubscriptionRef.changes(offers).pipe(
         Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),

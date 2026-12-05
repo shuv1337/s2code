@@ -995,7 +995,7 @@ const make = Effect.gen(function* () {
               const remote = task?.remoteChild;
               // A task with its result keeps it; completing it again would owe another stop there.
               if (remote === undefined || task?.result !== null) return;
-              const result = `Following the thread ${remote.threadId} in ${remote.label} failed repeatedly, so it may still run there (task_cancel stops it).`;
+              const result = `Following the thread ${remote.threadId} in ${remote.label} failed repeatedly. The child may still be running there. Call task_cancel before replacing it. Use isolation: "worktree" for a replacement that edits or builds in the repo.`;
               yield* complete(parentThreadId, taskId, "failed", result, undefined);
             },
             failOnDefect,

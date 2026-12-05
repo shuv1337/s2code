@@ -15502,10 +15502,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     const projection = yield* projectionStore
-      .getThreadRecords(command.threadId, ["runs", "providerThreads", "turnItems", "subagents"], {
-        turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
-        turnItemStatuses: ["pending", "running", "waiting"],
-      })
+      .getThreadRecords(
+        command.threadId,
+        ["runs", "providerThreads", "providerTurns", "turnItems", "subagents"],
+        {
+          turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+          turnItemStatuses: ["pending", "running", "waiting"],
+        },
+      )
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
@@ -15523,7 +15527,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? Effect.void
         : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
     const latestRun = projection.runs.findLast((run) => run.status !== "queued");
-    const target =
+    let target =
       projection.runs.findLast(
         (run) =>
           run.status === "preparing" || run.status === "starting" || run.status === "running",
@@ -15537,6 +15541,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }).length > 0
         ? latestRun
         : undefined);
+    if (
+      target === undefined &&
+      latestRun?.status === "failed" &&
+      latestRun.activeAttemptId !== null
+    ) {
+      const turn = projection.providerTurns.findLast(
+        (candidate) =>
+          candidate.runAttemptId === latestRun.activeAttemptId && candidate.status === "running",
+      );
+      const sessionId = projection.providerThreads.find(
+        (candidate) => candidate.id === turn?.providerThreadId,
+      )?.providerSessionId;
+      // If ingestion and its interrupt both failed, Stop can still reach a live adapter.
+      // Without one, leave the turn running in storage so the next start can retry.
+      if (
+        sessionId != null &&
+        Option.isSome(
+          yield* providerSessions.get(sessionId).pipe(Effect.orElseSucceed(Option.none)),
+        )
+      ) {
+        target = latestRun;
+      }
+    }
     if (target !== undefined) {
       const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);

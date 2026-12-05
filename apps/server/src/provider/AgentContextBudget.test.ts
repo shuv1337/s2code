@@ -145,6 +145,13 @@ const codexAdditionalContext = () =>
     .map((entry) => entry.value)
     .join("");
 
+it.each([
+  { provider: "Claude", context: claudeSystemAppend },
+  { provider: "Codex", context: codexAdditionalContext },
+])("$provider receives dropped-stream delegate recovery guidance", ({ context }) => {
+  expect(context()).toMatch(/Stream drops[^\n]*`task_cancel`[^\n]*`isolation:"worktree"`/);
+});
+
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(toolHandlerServices),

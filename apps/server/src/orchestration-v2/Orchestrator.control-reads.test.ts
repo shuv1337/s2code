@@ -32,6 +32,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -47,10 +48,13 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { makeCapturingCodexAdapter, type CapturedTurn } from "./testkit/CapturingCodexAdapter.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -75,6 +79,7 @@ const makeTestLayer = (
   wrapProjectionStore?: (
     store: ProjectionStore.ProjectionStoreV2Shape,
   ) => ProjectionStore.ProjectionStoreV2Shape,
+  providerAdapter = adapter,
 ) =>
   Layer.mergeAll(
     layerDatabase,
@@ -82,7 +87,7 @@ const makeTestLayer = (
     EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
     ProviderReplayHarness.layerWithRegistry(
       { name: "control-reads" },
-      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      ProviderAdapterRegistry.layerFromAdapters([providerAdapter]),
       {
         databaseLayer: layerDatabase,
         runEffectWorker: false,
@@ -1123,6 +1128,158 @@ it.effect("implements a proposed plan that the command projection leaves out", (
 
     assert.equal((yield* projections.getPlan(threadId, planId))?.status, "completed");
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([true, false])(
+  "Stop retries a failed run's still-running provider turn only with a live session (%s)",
+  (liveSession) =>
+    Effect.gen(function* () {
+      const interrupted = yield* Deferred.make<ProviderTurnId>();
+      const provider = makeCapturingCodexAdapter(yield* Ref.make<ReadonlyArray<CapturedTurn>>([]), {
+        modelSelection,
+        response: "",
+      });
+      const stopAdapter = {
+        ...provider,
+        openSession: (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) =>
+          provider.openSession(input).pipe(
+            Effect.map((runtime) => ({
+              ...runtime,
+              interruptTurn: ({
+                providerTurnId,
+              }: ProviderAdapter.ProviderAdapterV2InterruptInput) =>
+                Deferred.succeed(interrupted, providerTurnId).pipe(Effect.asVoid),
+            })),
+          ),
+      };
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make("thread:failed-stream");
+        const providerSessionId = ProviderSessionId.make("session:failed-stream");
+        const providerTurnId = ProviderTurnId.make("provider-turn:failed-stream");
+        const runtimeMode = "full-access";
+        const interactionMode = "default";
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-failed-stream"),
+          threadId,
+          projectId: ProjectId.make("project:failed-stream"),
+          title: "Child task",
+          modelSelection,
+          runtimeMode,
+          interactionMode,
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("start-failed-stream"),
+          threadId,
+          messageId: MessageId.make("message:failed-stream"),
+          text: "Build the app",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const before = yield* projections.getThreadProjection(threadId);
+        const run = before.runs[0]!;
+        const attempt = before.attempts[0]!;
+        const node = before.nodes.find((candidate) => candidate.id === run.rootNodeId)!;
+        const providerThread = before.providerThreads[0]!;
+        if (liveSession) {
+          yield* sessions.open({
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy: { runtimeMode, interactionMode, cwd: process.cwd() },
+          });
+        }
+        const now = yield* DateTime.now;
+        // Ingestion failed and the inline interrupt could not settle the provider turn.
+        const events = [
+          {
+            type: "run.updated",
+            payload: { ...run, status: "failed", startedAt: now, completedAt: now },
+          },
+          {
+            type: "run-attempt.updated",
+            payload: {
+              ...attempt,
+              providerTurnId,
+              status: "failed",
+              startedAt: now,
+              completedAt: now,
+            },
+          },
+          {
+            type: "node.updated",
+            payload: { ...node, status: "failed", startedAt: now, completedAt: now },
+          },
+          {
+            type: "provider-thread.updated",
+            payload: { ...providerThread, providerSessionId, status: "idle", lastRunOrdinal: 1 },
+          },
+          {
+            type: "provider-turn.updated",
+            payload: {
+              id: providerTurnId,
+              providerThreadId: providerThread.id,
+              nodeId: node.id,
+              runAttemptId: attempt.id,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "running",
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+        ] as const;
+        for (const event of events) {
+          yield* projections.apply({
+            ...event,
+            id: EventId.make(`failed-stream:${event.type}`),
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+          });
+        }
+
+        const commandId = CommandId.make("stop-failed-stream");
+        yield* orchestrator.dispatch({ type: "thread.stop", commandId, threadId });
+        const effects = yield* outbox.listByCommandId(commandId);
+        assert.deepEqual(
+          effects.map((effect) => effect.request),
+          liveSession
+            ? [
+                {
+                  type: "provider-turn.interrupt",
+                  providerSessionId,
+                  providerThreadId: providerThread.id,
+                  providerTurnId,
+                },
+              ]
+            : [],
+        );
+        if (liveSession) {
+          const draining = yield* Effect.forkChild(worker.drain());
+          assert.equal(yield* Deferred.await(interrupted), providerTurnId);
+          // With ingestion gone, the control service's terminal-event wait expires.
+          yield* TestClock.adjust("2 seconds");
+          yield* Fiber.join(draining);
+          assert.equal((yield* outbox.listByCommandId(commandId))[0]?.status, "succeeded");
+        }
+        const stopped = yield* projections.getThreadProjection(threadId);
+        assert.equal(stopped.runs[0]?.status, "failed");
+        if (!liveSession) assert.equal(stopped.providerTurns[0]?.status, "running");
+      }).pipe(Effect.provide(makeTestLayer(undefined, stopAdapter)));
+    }),
 );
 
 it.effect("settles only the stopped run's background work, once", () =>

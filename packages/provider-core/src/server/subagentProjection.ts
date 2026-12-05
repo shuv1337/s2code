@@ -24,6 +24,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { derive } from "./IdAllocator.ts";
 import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3tools/contracts";
+import { PROVIDER_EVENT_STREAM_CLOSED_SUMMARY } from "./failure.ts";
 
 function trimmed(value: string | null | undefined): string | undefined {
   const result = value?.trim();
@@ -366,11 +367,12 @@ function resultOfRun(
       ? (message?.text ?? turnItem.text)
       : undefined;
   const report = message?.text ?? turnItem?.text;
-  const text =
-    (failure?.type === "error"
+  const failureMessage = failure?.type === "error" ? failure.failure.message : undefined;
+  const resultText =
+    (failureMessage !== undefined
       ? reportBeforeFailure === undefined
-        ? failure.failure.message
-        : `${failure.failure.message}\n\nLast assistant message before the run failed:\n\n${reportBeforeFailure}`
+        ? failureMessage
+        : `${failureMessage}\n\nLast assistant message before the run failed:\n\n${reportBeforeFailure}`
       : undefined) ??
     withStopNotice(
       projection,
@@ -380,6 +382,16 @@ function resultOfRun(
           ? "Child task completed without an assistant result."
           : `Child task ended with status ${run.status}.`),
     );
+  const mayStillBeRunning =
+    run.status === "failed" &&
+    (failureMessage?.startsWith(PROVIDER_EVENT_STREAM_CLOSED_SUMMARY) ||
+      (run.activeAttemptId !== null &&
+        projection.providerTurns.some(
+          (turn) => turn.runAttemptId === run.activeAttemptId && turn.status === "running",
+        )));
+  const text = mayStillBeRunning
+    ? `${resultText}\n\nWarning: The child process may still be running after the event stream dropped. Confirm it stopped or call task_cancel before replacing it. Use isolation: "worktree" for a replacement that edits or builds in the repo.`
+    : resultText;
   const executedModel = latestProviderTurnForAttempt(
     projection.providerTurns,
     run.activeAttemptId,

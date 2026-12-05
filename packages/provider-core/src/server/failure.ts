@@ -49,6 +49,8 @@ const REQUEST_TOO_LARGE_REASON = /\b(?:Request Entity|Payload|Content) Too Large
 const REQUEST_TOO_LARGE_MESSAGE =
   "This thread's request is too large for the provider (HTTP 413), so retrying fails the same way. Start a fresh session with /clear, or continue in a new thread.";
 
+export const PROVIDER_EVENT_STREAM_CLOSED_SUMMARY = "The provider event stream closed unexpectedly";
+
 const PROVIDER_FAILURE_CATEGORIES: Partial<
   Record<string, { readonly summary: string; readonly guidance: string }>
 > = {
@@ -57,7 +59,7 @@ const PROVIDER_FAILURE_CATEGORIES: Partial<
     guidance: "Retry the turn; if it keeps failing, check the provider setup and server logs.",
   },
   ProviderAdapterEventStreamError: {
-    summary: "The provider event stream closed unexpectedly",
+    summary: PROVIDER_EVENT_STREAM_CLOSED_SUMMARY,
     guidance: "Retry the turn; if it keeps failing, check the provider and server logs.",
   },
   ProviderAdapterOpenSessionError: {
