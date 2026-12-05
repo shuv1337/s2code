@@ -217,6 +217,7 @@ const fixture = Effect.fn("fixture")(function* (
   const connection = {
     online: true,
     kind: "local" as "local" | "ssh",
+    reconnecting: false,
     failShutdown: false,
     shutdownUnavailable: false,
     shutdownDelay: undefined as Duration.Input | undefined,
@@ -427,6 +428,7 @@ const fixture = Effect.fn("fixture")(function* (
           }
         : null,
     ),
+    reconnecting: Effect.sync(() => connection.reconnecting),
     stopAgent: Effect.sync(() => {
       agentStops.push("stop");
     }),
@@ -2611,24 +2613,32 @@ describe("agent session release on close", () => {
     }),
   );
 
-  it.effect("does not queue close or shutdown for a failed SSH host", () =>
-    Effect.gen(function* () {
-      const { service, connection, requests } = yield* fixture();
-      connection.kind = "ssh";
-      yield* service.configure({ enabled: true, agentAccessEnabled: true });
-      const threadId = ThreadId.make("failed-host");
-      const claim = yield* openClaim(service, threadId);
-      connection.online = false;
-      yield* service.setHostStatus(claim.hostId, {
-        status: "failed",
-        detail: "SSH authentication failed",
-      });
-      yield* service.close({ threadId, shutdown: true }).pipe(Effect.flip);
-      yield* service.shutdown(claim).pipe(Effect.flip);
-      connection.online = true;
-      yield* service.drainHostShutdowns(claim.hostId);
-      expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(0);
-    }),
+  it.effect.each([false, true])(
+    "queues close and shutdown for a failed SSH host only while it reconnects (reconnecting=%s)",
+    (reconnecting) =>
+      Effect.gen(function* () {
+        const { service, connection, requests } = yield* fixture();
+        connection.kind = "ssh";
+        yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        const threadId = ThreadId.make("failed-host");
+        const claim = yield* openClaim(service, threadId);
+        connection.online = false;
+        connection.reconnecting = reconnecting;
+        yield* service.setHostStatus(claim.hostId, {
+          status: "failed",
+          detail: "SSH authentication failed",
+        });
+        const close = yield* service.close({ threadId, shutdown: true }).pipe(Effect.result);
+        const shutdown = yield* service.shutdown(claim).pipe(Effect.result);
+        expect([close._tag, shutdown._tag]).toEqual(
+          reconnecting ? ["Success", "Success"] : ["Failure", "Failure"],
+        );
+        connection.online = true;
+        yield* service.drainHostShutdowns(claim.hostId);
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(
+          reconnecting ? 1 : 0,
+        );
+      }),
   );
 
   it.effect("publishes a reopened session only after the old claim is released and removed", () =>

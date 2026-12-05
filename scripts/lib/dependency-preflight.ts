@@ -28,7 +28,7 @@ function workspaceEntries(lockfile: string) {
       section = undefined;
       entry = undefined;
     } else if (!line.startsWith(" ")) {
-      section = /^(importers|snapshots):$/.exec(line)?.[1];
+      section = /^(importers|packages|snapshots):$/.exec(line)?.[1];
       entry = undefined;
     } else if (section && /^ {2}\S/.test(line)) {
       const [, name, value] = /^ {2}(.+?):(?: (.*))?$/.exec(line) ?? [];
@@ -63,18 +63,46 @@ export function dependencyPreflightProblem(root: string): string | undefined {
   if (manifest === undefined) return;
   const { dependencies }: { dependencies?: Record<string, string> } = JSON.parse(manifest);
   const windows = NodePath.sep === "\\";
+  const comparablePath = (path: string) => (windows ? path.toLowerCase() : path);
   const canonicalRoot = NodeFS.realpathSync(root);
-  const prefix = `${windows ? canonicalRoot.toLowerCase() : canonicalRoot}${NodePath.sep}`;
+  const prefix = `${comparablePath(canonicalRoot)}${NodePath.sep}`;
   for (const [name, specifier] of Object.entries(dependencies ?? {})) {
     if (!specifier.startsWith("workspace:")) continue;
     const link = NodePath.join(scripts, "node_modules", name, "package.json");
+    let target: string;
     try {
-      const target = NodeFS.realpathSync(link);
-      if (!(windows ? target.toLowerCase() : target).startsWith(prefix)) {
-        return `workspace dependency ${name} points outside this checkout`;
-      }
+      target = NodeFS.realpathSync(link);
     } catch {
       return `scripts cannot resolve workspace dependency ${name}`;
+    }
+    if (!comparablePath(target).startsWith(prefix)) {
+      return `workspace dependency ${name} points outside this checkout`;
+    }
+    // pnpm also accepts `workspace:<package>@<range>` aliases and `workspace:<relative path>`.
+    const workspaceSpec = specifier.slice("workspace:".length);
+    if (/^\.{1,2}(?:[/\\]|$)/.test(workspaceSpec)) {
+      let expected: string | undefined;
+      try {
+        expected = comparablePath(
+          NodeFS.realpathSync(NodePath.join(scripts, workspaceSpec, "package.json")),
+        );
+      } catch {
+        // A missing path target cannot match the installed link.
+      }
+      if (comparablePath(target) !== expected) {
+        return `workspace dependency ${name} links to a different package`;
+      }
+      continue;
+    }
+    const expectedName = /^((?:@[^/@]+\/)?[^/@]+)@/.exec(workspaceSpec)?.[1] ?? name;
+    let linked: { name?: unknown } | undefined;
+    try {
+      linked = JSON.parse(NodeFS.readFileSync(target, "utf8"));
+    } catch {
+      // A malformed manifest cannot prove the link's identity.
+    }
+    if (linked?.name !== expectedName) {
+      return `workspace dependency ${name} links to a different package`;
     }
   }
 }
