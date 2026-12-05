@@ -32,6 +32,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -47,12 +48,15 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { makeCapturingCodexAdapter, type CapturedTurn } from "./testkit/CapturingCodexAdapter.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 declare module "node:sqlite" {
   interface StatementSync {
@@ -75,6 +79,7 @@ const makeTestLayer = (
   wrapProjectionStore?: (
     store: ProjectionStore.ProjectionStoreV2Shape,
   ) => ProjectionStore.ProjectionStoreV2Shape,
+  providerAdapter = adapter,
 ) =>
   Layer.mergeAll(
     layerDatabase,
@@ -82,7 +87,7 @@ const makeTestLayer = (
     EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
     ProviderReplayHarness.layerWithRegistry(
       { name: "control-reads" },
-      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      ProviderAdapterRegistry.layerFromAdapters([providerAdapter]),
       {
         databaseLayer: layerDatabase,
         runEffectWorker: false,
@@ -1123,6 +1128,207 @@ it.effect("implements a proposed plan that the command projection leaves out", (
 
     assert.equal((yield* projections.getPlan(threadId, planId))?.status, "completed");
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["live", "missing", "released", "unresponsive", "steered"] as const)(
+  "Stop settles a failed run's provider turn only after a live adapter accepts the interrupt (%s)",
+  (sessionState) =>
+    Effect.gen(function* () {
+      const steered = sessionState === "steered";
+      const accepted = sessionState === "live" || steered;
+      const interrupted = yield* Ref.make<ReadonlyArray<ProviderTurnId>>([]);
+      const provider = makeCapturingCodexAdapter(yield* Ref.make<ReadonlyArray<CapturedTurn>>([]), {
+        modelSelection,
+        response: "",
+      });
+      const stopAdapter = {
+        ...provider,
+        openSession: (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) =>
+          provider.openSession(input).pipe(
+            Effect.map((runtime) => ({
+              ...runtime,
+              interruptTurn: ({
+                providerThread,
+                providerTurnId,
+              }: ProviderAdapter.ProviderAdapterV2InterruptInput) =>
+                Ref.update(interrupted, (turns) => [...turns, providerTurnId]).pipe(
+                  Effect.andThen(
+                    sessionState === "unresponsive"
+                      ? new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+                          driver: runtime.driver,
+                          providerThreadId: providerThread.id,
+                          providerTurnId,
+                          timeoutMs: 1,
+                        })
+                      : Effect.void,
+                  ),
+                ),
+            })),
+          ),
+      };
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make("thread:failed-stream");
+        const providerSessionId = ProviderSessionId.make("session:failed-stream");
+        const providerTurnId = ProviderTurnId.make("provider-turn:failed-stream");
+        const runtimeMode = "full-access";
+        const interactionMode = "default";
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-failed-stream"),
+          threadId,
+          projectId: ProjectId.make("project:failed-stream"),
+          title: "Child task",
+          modelSelection,
+          runtimeMode,
+          interactionMode,
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("start-failed-stream"),
+          threadId,
+          messageId: MessageId.make("message:failed-stream"),
+          text: "Build the app",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const before = yield* projections.getThreadProjection(threadId);
+        const run = before.runs[0]!;
+        const attempt = before.attempts[0]!;
+        const node = before.nodes.find((candidate) => candidate.id === run.rootNodeId)!;
+        const providerThread = before.providerThreads[0]!;
+        if (sessionState !== "missing") {
+          yield* sessions.open({
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy: { runtimeMode, interactionMode, cwd: process.cwd() },
+          });
+        }
+        const now = yield* DateTime.now;
+        const commandItemId = TurnItemId.make("item:orphaned-build");
+        // Ingestion failed and the inline interrupt could not settle the provider turn.
+        const events = [
+          {
+            type: "run.updated",
+            payload: { ...run, status: "failed", startedAt: now, completedAt: now },
+          },
+          {
+            type: "run-attempt.updated",
+            payload: {
+              ...attempt,
+              providerTurnId,
+              status: "failed",
+              startedAt: now,
+              completedAt: now,
+            },
+          },
+          {
+            type: "node.updated",
+            payload: { ...node, status: "failed", startedAt: now, completedAt: now },
+          },
+          {
+            type: "provider-thread.updated",
+            payload: { ...providerThread, providerSessionId, status: "idle", lastRunOrdinal: 1 },
+          },
+          {
+            type: "provider-turn.updated",
+            payload: {
+              id: providerTurnId,
+              providerThreadId: providerThread.id,
+              nodeId: node.id,
+              runAttemptId: steered ? null : attempt.id,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "running",
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+          {
+            type: "run.created",
+            payload: {
+              ...run,
+              id: RunId.make("run:cancelled-queue"),
+              ordinal: 2,
+              status: "cancelled",
+              startedAt: null,
+            },
+          },
+          {
+            type: "turn-item.updated",
+            payload: {
+              ...before.turnItems.find((item) => item.type === "user_message")!,
+              id: commandItemId,
+              type: "command_execution",
+              input: "build",
+              providerThreadId: providerThread.id,
+              providerTurnId,
+              status: "running",
+              ordinal: 2,
+            },
+          },
+        ] as const;
+        for (const event of events) {
+          if (event.type === "run.created" && !steered) continue;
+          if (event.type === "turn-item.updated" && sessionState !== "live") continue;
+          yield* projections.apply({
+            ...event,
+            id: EventId.make(`failed-stream:${event.type}`),
+            threadId,
+            runId: event.type === "run.created" ? event.payload.id : run.id,
+            occurredAt: now,
+          });
+        }
+
+        const commandId = CommandId.make("stop-failed-stream");
+        yield* orchestrator.dispatch({ type: "thread.stop", commandId, threadId });
+        const effects = yield* outbox.listByCommandId(commandId);
+        assert.deepEqual(
+          effects.map((effect) => effect.request),
+          sessionState !== "missing"
+            ? [
+                {
+                  type: "provider-turn.interrupt",
+                  providerSessionId,
+                  providerThreadId: providerThread.id,
+                  providerTurnId,
+                },
+              ]
+            : [],
+        );
+        if (sessionState === "released") {
+          yield* sessions.release({ providerSessionId, reason: "runtime_error" });
+        }
+        yield* worker.drain();
+        if (sessionState !== "missing") {
+          assert.equal((yield* outbox.listByCommandId(commandId))[0]?.status, "succeeded");
+        }
+        assert.deepEqual(
+          yield* Ref.get(interrupted),
+          accepted || sessionState === "unresponsive" ? [providerTurnId] : [],
+        );
+        const stopped = yield* projections.getThreadProjection(threadId);
+        assert.equal(stopped.runs[0]?.status, "failed");
+        assert.equal(stopped.attempts[0]?.status, "failed");
+        assert.equal(stopped.providerTurns[0]?.status, accepted ? "interrupted" : "running");
+        if (sessionState === "live")
+          assert.equal(
+            stopped.turnItems.find((item) => item.id === commandItemId)?.status,
+            "interrupted",
+          );
+      }).pipe(Effect.provide(makeTestLayer(undefined, stopAdapter)));
+    }),
 );
 
 it.effect("settles only the stopped run's background work, once", () =>

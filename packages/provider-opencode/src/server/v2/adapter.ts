@@ -5870,12 +5870,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               ),
             );
           if (reply._tag === "None") {
-            if (turn === undefined)
+            if (turn === undefined && interruptInput.requestRuntimeRestart !== true)
               return yield* Effect.logWarning(
                 "Timed out interrupting an inactive OpenCode session",
                 { sessionId },
               );
-            if (state?.active !== turn) return;
+            if (turn !== undefined && state?.active !== turn) return;
             // The turn stays open: its tools may still run, and the user decides whether to Force stop.
             return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
               driver: OPENCODE_PROVIDER,

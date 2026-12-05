@@ -101,6 +101,8 @@ import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
   subagentStopNotice,
+  delegatedRunMayStillBeRunning,
+  delegatedTaskRecoveryWarning,
   delegatedTaskProgress,
   delegatedTaskReportRuns,
   monitorUpdateRunIds,
@@ -859,6 +861,14 @@ function pageIncludesTerminalTaskResult(input: {
       ? delegatedTaskRun(input.target, input.task)
       : input.target.runs.find((run) => run.id === transfer.sourcePoint.runId);
   if (run === undefined || !isTerminalTaskStatus(taskStatusForRun(run))) return false;
+  if (
+    run.status === "failed" &&
+    delegatedTaskRecoveryWarning(
+      { ...input.task, status: "failed" },
+      delegatedRunMayStillBeRunning(input.target, run),
+    ) !== null
+  )
+    return false;
 
   const result = subagentResultForRun(input.target, run);
   if (result.messageId === null && result.turnItemId === null) return false;
@@ -1261,14 +1271,17 @@ function retryStateForRun(
 function threadRun(
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: OrchestrationV2Run,
-  retryItems: ReadonlyArray<OrchestrationV2TurnItem>,
+  runErrors: ReadonlyArray<OrchestrationV2TurnItem>,
 ): OrchestratorMcpThreadRun {
-  const retryState = retryStateForRun(projection, run, retryItems);
+  const retryState = retryStateForRun(projection, run, runErrors);
   return {
     runId: run.id,
     ordinal: run.ordinal,
     status: run.status,
     ...(retryState === undefined ? {} : { retryState }),
+    ...(delegatedRunMayStillBeRunning({ ...projection, turnItems: runErrors }, run)
+      ? { mayStillBeRunning: true }
+      : {}),
     providerInstanceId: run.modelSelection.instanceId,
     model: run.modelSelection.model,
     executedModel: runExecutedModel(projection, run),
@@ -2182,11 +2195,13 @@ const make = Effect.gen(function* () {
         ? delegatedTaskReportRuns(childControls, taskResultRun)
         : [];
     const retryRun = taskResultRun?.status === "running" ? taskResultRun : childRun;
+    const resultTransfer = taskResultTransfer(scope.thread.threadId, childControls, task) ?? null;
     const resultRunIds = [
       ...new Set(
         [
           taskResultRun?.id,
           terminalRun?.id,
+          resultTransfer?.sourcePoint.runId,
           retryRun?.status === "running" ? retryRun.id : undefined,
           ...reportRuns.map((run) => run.id),
         ].filter((id): id is RunId => id !== undefined),
@@ -2251,7 +2266,6 @@ const make = Effect.gen(function* () {
             ? resultTransfers.find((transfer) => transfer.sourcePoint.runId === undefined)
             : undefined) ??
           null);
-    const resultTransfer = taskResultTransfer(scope.thread.threadId, childProjection, task) ?? null;
     const terminalStatus = terminalRun === undefined ? null : taskStatusForRun(terminalRun);
     const latestTerminalSummary = canExposeTaskRunResult(terminalRun)
       ? terminalRun.id === childRun?.id
@@ -2315,10 +2329,20 @@ const make = Effect.gen(function* () {
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
+    const recovery =
+      status === "failed" && executionRun !== undefined
+        ? delegatedTaskRecoveryWarning(
+            { ...task, status },
+            delegatedRunMayStillBeRunning(childProjection, executionRun),
+          )
+        : null;
+    const next =
+      recovery ??
+      (endsTaskWait(result) || task.completionDelivery?.state === "disposed"
+        ? null
+        : ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
     const response: OrchestratorMcpDelegateTaskResult =
-      endsTaskWait(result) || task.completionDelivery?.state === "disposed"
-        ? result
-        : { ...result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
+      next === null ? result : { ...result, next };
     if (
       acknowledgeTerminal &&
       isTerminalTaskStatus(status) &&
@@ -2479,6 +2503,9 @@ const make = Effect.gen(function* () {
             .getThreadRecords(task.remoteChild.threadId, ["runs", "nodes", "runtimeRequests"])
             .pipe(Effect.mapError(threadManagementFailure))
         : null;
+    const linked =
+      task.remoteChild !== undefined && task.remoteChild.environmentId !== scope.environmentId;
+    const recovery = delegatedTaskRecoveryWarning(task, undefined, linked);
     return {
       taskId: task.id,
       childThreadId:
@@ -2504,6 +2531,7 @@ const make = Effect.gen(function* () {
       model: task.model,
       executedModel: task.executedModel ?? null,
       summary: task.result,
+      ...(recovery === null ? {} : { next: recovery }),
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal
@@ -4318,20 +4346,23 @@ const make = Effect.gen(function* () {
       const visibleRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, runLimit);
-      const activeRunIds = visibleRuns.flatMap((run) =>
-        run.status === "running" && run.activeAttemptId != null ? [run.id] : [],
+      const errorRunIds = visibleRuns.flatMap((run) =>
+        (run.status === "running" && run.activeAttemptId != null) ||
+        (view === "activity" && run.status === "failed")
+          ? [run.id]
+          : [],
       );
-      const retryItems =
-        activeRunIds.length === 0
+      const runErrors =
+        errorRunIds.length === 0
           ? []
           : (yield* threadManagement
               .getThreadRecords(input.threadId, ["turnItems"], {
-                turnItemRunIds: activeRunIds,
+                turnItemRunIds: errorRunIds,
                 turnItemTypes: ["error"],
-                turnItemStatuses: ["running"],
+                turnItemStatuses: ["running", "failed"],
               })
               .pipe(Effect.mapError(threadManagementFailure))).turnItems;
-      const recentRuns = visibleRuns.map((run) => threadRun(target, run, retryItems));
+      const recentRuns = visibleRuns.map((run) => threadRun(target, run, runErrors));
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,

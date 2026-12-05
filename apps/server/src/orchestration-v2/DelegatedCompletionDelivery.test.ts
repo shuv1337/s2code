@@ -61,7 +61,10 @@ import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.tes
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { PROVIDER_STOP_REASON_SIGNAL } from "@t3tools/provider-core/server/subagentProjection";
+import {
+  delegatedTaskRecoveryWarning,
+  PROVIDER_STOP_REASON_SIGNAL,
+} from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 
 const layerPlatformTest = Layer.merge(
@@ -982,6 +985,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
             id,
             result,
             status,
+            ...(status === "failed" ? { mayStillBeRunning: true as const } : {}),
             title: "Inspect regression",
             childThreadId: ThreadId.make(`thread:inline-budget-child:${id}`),
           },
@@ -1013,6 +1017,8 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         `Delegated task ${deferredTaskId} (Inspect regression) in child thread thread:inline-budget-child:${deferredTaskId} [${testCase.inlineFirst ? "cancelled" : "failed"}]`,
       );
       assert.include(message.text, `Use task_status with taskId ${deferredTaskId}`);
+      const warning = delegatedTaskRecoveryWarning({ status: "failed", mayStillBeRunning: true });
+      assert.include(message.text, warning!);
       assert.deepEqual(message.delegatedCompletion?.taskIds, [firstTaskId, secondTaskId]);
       assert.equal(
         projection.subagents.find((candidate) => candidate.id === deferredTaskId)?.result,

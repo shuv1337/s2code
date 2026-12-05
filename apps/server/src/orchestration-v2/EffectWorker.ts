@@ -341,7 +341,8 @@ export const layerExecutor: Layer.Layer<
                       : threads.dispatch({
                           type: "thread.background-work.settle",
                           commandId: CommandId.make(`${effect.id}:background-work-settled`),
-                          ...(request.subagent === undefined || outcome === undefined
+                          ...(outcome === "accepted" ? { providerInterruptConfirmed: true } : {}),
+                          ...(request.subagent === undefined || typeof outcome !== "object"
                             ? {}
                             : {
                                 subagent: {

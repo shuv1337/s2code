@@ -3289,12 +3289,13 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     );
 
   // regression: #30193 an unanswered Stop showed the turn interrupted while its tool kept running
-  it.effect("reports a Stop OpenCode never answers as an interrupt timeout", () =>
+  it.effect.each([false, true])("times out OpenCode Stop (inactive restart: %s)", (restart) =>
     Effect.gen(function* () {
-      const { runtime, thread } = yield* resumed(stopTimedOut);
-      yield* runtime.startTurn(turnInput(thread));
+      const { runtime, thread } = yield* resumed(restart ? stopTimedOut.slice(2) : stopTimedOut);
+      if (!restart) yield* runtime.startTurn(turnInput(thread));
+      const input = { providerThread: thread, providerTurnId: yield* providerTurnId };
       const interrupt = yield* runtime
-        .interruptTurn({ providerThread: thread, providerTurnId: yield* providerTurnId })
+        .interruptTurn({ ...input, requestRuntimeRestart: restart })
         .pipe(Effect.exit, Effect.forkScoped);
       yield* TestClock.adjust("11 seconds");
       const exit = yield* Fiber.join(interrupt);

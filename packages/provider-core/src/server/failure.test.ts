@@ -22,6 +22,8 @@ import {
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
   ContextHandoffBudgetError,
   ContextHandoffBackgroundWorkError,
+  PROVIDER_EVENT_STREAM_CLOSED_CODE,
+  PROVIDER_EVENT_STREAM_CLOSED_SUMMARY,
 } from "./failure.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -167,12 +169,11 @@ it("preserves actionable T3 errors wrapped by turn startup", () => {
     _tag: "CodexAppServerUnresponsiveError",
     message: "Codex app-server did not answer turn/start within 2 minutes.",
   };
-  assert.equal(
-    makeProviderFailure({
-      cause: Cause.fail({ _tag: "ProviderAdapterEventStreamError", cause: unanswered }),
-    }).message,
-    unanswered.message,
-  );
+  const cause = Cause.fail({ _tag: "ProviderAdapterEventStreamError", cause: unanswered });
+  const dropped = makeProviderFailure({ cause });
+  assert.equal(dropped.message, unanswered.message);
+  assert.equal(dropped.code, PROVIDER_EVENT_STREAM_CLOSED_CODE);
+  assert.equal(makeProviderFailure({ cause, code: "specific_code" }).code, "specific_code");
 });
 
 it("names how the provider process exited and the stage it failed in, without its output", () => {
@@ -214,6 +215,14 @@ it("names how the provider process exited and the stage it failed in, without it
   assert.include(denied, "The provider process exited with code 1. It was denied access");
   assert.include(denied, "Files and Folders");
   assert.notInclude(denied, "/Users/private");
+  assert.isNull(
+    makeProviderFailure({
+      cause: {
+        _tag: "ProviderAdapterEventStreamError",
+        cause: { _tag: "CodexAppServerProcessExitedError", code: 0 },
+      },
+    }).code,
+  );
 });
 
 it("tells the user to sign in only when an ACP agent answers auth_required", () => {
@@ -330,7 +339,7 @@ it("does not expose defect text nested inside a known error category", () => {
       ),
     },
   });
-  assert.include(failure.message, "provider event stream closed unexpectedly");
+  assert.isTrue(failure.message.startsWith(PROVIDER_EVENT_STREAM_CLOSED_SUMMARY));
   assert.notInclude(failure.message, "Session rejected:");
   assert.notInclude(failure.message, "nested-secret");
   assert.notInclude(failure.message, "user:pass");

@@ -22,7 +22,11 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
+import {
+  delegatedRunMayStillBeRunning,
+  subagentResultForRun,
+  withExecutedModelNote,
+} from "@t3tools/provider-core/server/subagentProjection";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -35,7 +39,6 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
-import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -643,9 +646,17 @@ const make = Effect.gen(function* () {
     taskId: NodeId,
     status: "completed" | "failed" | "cancelled" | "interrupted",
     result: string,
-    stoppedThere: "ran-out" | "stopped" | undefined,
-    stopCount?: number,
-    executedModel?: string,
+    {
+      stoppedThere,
+      stopCount,
+      executedModel,
+      mayStillBeRunning,
+    }: {
+      readonly stoppedThere?: "ran-out" | "stopped" | undefined;
+      readonly stopCount?: number | undefined;
+      readonly executedModel?: string | undefined;
+      readonly mayStillBeRunning?: boolean;
+    } = {},
   ) {
     const attempt = yield* random.uuidV4();
     yield* threads
@@ -659,6 +670,7 @@ const make = Effect.gen(function* () {
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
+        ...(mayStillBeRunning ? { mayStillBeRunning: true } : {}),
       })
       .pipe(
         Effect.catch((error) =>
@@ -853,6 +865,8 @@ const make = Effect.gen(function* () {
       return {
         text: run === undefined ? undefined : subagentResultForRun(records, run).text,
         executedModel,
+        mayStillBeRunning:
+          run && (!isTerminal(run.status) || delegatedRunMayStillBeRunning(records, run)),
       };
     }
     let reply: OrchestratorMcpThreadTimelineItem | undefined;
@@ -912,7 +926,8 @@ const make = Effect.gen(function* () {
     }
     reply = error ?? reply;
     const executedModel = run?.executedModel ?? undefined;
-    if (reply === undefined) return { text: undefined, executedModel };
+    const mayStillBeRunning = run && (!isTerminal(run.status) || run.mayStillBeRunning === true);
+    if (reply === undefined) return { text: undefined, executedModel, mayStillBeRunning };
     let text = reply.text ?? "";
     let textOffset = reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
     while (textOffset !== null) {
@@ -930,6 +945,7 @@ const make = Effect.gen(function* () {
     return {
       text: run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel),
       executedModel,
+      mayStillBeRunning,
     };
   });
 
@@ -977,7 +993,10 @@ const make = Effect.gen(function* () {
             // Gone there, or no link to reach it by: nothing left to stop there.
             const { task } = yield* readTask(parentThreadId, taskId);
             const stopCount = task?.remoteChild?.stopCount;
-            yield* complete(parentThreadId, taskId, "failed", reason, "stopped", stopCount);
+            yield* complete(parentThreadId, taskId, "failed", reason, {
+              stoppedThere: "stopped",
+              stopCount,
+            });
           }),
         }),
         Effect.tapError(() => noDefect),
@@ -995,8 +1014,10 @@ const make = Effect.gen(function* () {
               const remote = task?.remoteChild;
               // A task with its result keeps it; completing it again would owe another stop there.
               if (remote === undefined || task?.result !== null) return;
-              const result = `Following the thread ${remote.threadId} in ${remote.label} failed repeatedly, so it may still run there (task_cancel stops it).`;
-              yield* complete(parentThreadId, taskId, "failed", result, undefined);
+              const result = `Following the thread ${remote.threadId} in ${remote.label} failed repeatedly.`;
+              yield* complete(parentThreadId, taskId, "failed", result, {
+                mayStillBeRunning: true,
+              });
             },
             failOnDefect,
             Effect.retry(followRetry),
@@ -1045,14 +1066,10 @@ const make = Effect.gen(function* () {
             }),
           ),
         );
-        yield* complete(
-          parentThreadId,
-          taskId,
-          terminalStatus(task.status),
-          task.result,
-          "stopped",
-          remote.stopCount,
-        );
+        yield* complete(parentThreadId, taskId, terminalStatus(task.status), task.result, {
+          stoppedThere: "stopped",
+          stopCount: remote.stopCount,
+        });
         return yield* settled(parentThreadId, taskId);
       }
       return true;
@@ -1088,7 +1105,7 @@ const make = Effect.gen(function* () {
         taskId,
         reply.text === undefined ? "failed" : "completed",
         reply.text ?? "The delegated thread has no run to follow.",
-        "ran-out",
+        { stoppedThere: "ran-out" },
       );
       return yield* settled(parentThreadId, taskId);
     }
@@ -1130,9 +1147,11 @@ const make = Effect.gen(function* () {
       taskId,
       terminalStatus(resultRun.status),
       result.text ?? noReply,
-      "ran-out",
-      undefined,
-      result.executedModel,
+      {
+        stoppedThere: result.mayStillBeRunning ? undefined : "ran-out",
+        executedModel: result.executedModel,
+        mayStillBeRunning: result.mayStillBeRunning === true,
+      },
     );
     return yield* settled(parentThreadId, taskId);
   });
@@ -1200,17 +1219,19 @@ const make = Effect.gen(function* () {
         input.clientRequestId ?? (yield* random.uuidV4())
       }`;
       if (task.result !== null) {
+        const confirmed =
+          task.mayStillBeRunning !== true
+            ? Effect.succeed(true)
+            : lastReply(there, remote, remote.runId ?? null, true, false).pipe(
+                Effect.map((reply) => reply.mayStillBeRunning === false),
+              );
         // Best effort: the result stands whether or not the stop gets there.
         yield* stopThere(there, remote, key, reason).pipe(
           Effect.andThen(
-            complete(
-              task.threadId,
-              task.id,
-              terminalStatus(task.status),
-              task.result,
-              "stopped",
-              remote.stopCount,
-            ),
+            complete(task.threadId, task.id, terminalStatus(task.status), task.result, {
+              stoppedThere: "stopped",
+              stopCount: remote.stopCount,
+            }).pipe(Effect.when(confirmed)),
           ),
           Effect.ignoreCause({ log: true }),
         );
@@ -1236,8 +1257,10 @@ const make = Effect.gen(function* () {
         unstopped === undefined
           ? cancelled
           : `${cancelled} It could not be stopped in ${remote.label} and may still run there: ${unstopped}`,
-        unstopped === undefined ? "stopped" : undefined,
-        remote.stopCount,
+        {
+          stoppedThere: unstopped === undefined ? "stopped" : undefined,
+          stopCount: remote.stopCount,
+        },
       ).pipe(
         Effect.tapError((cause) =>
           Effect.logWarning("remote-delegation.cancel-record-failed", { taskId: task.id, cause }),

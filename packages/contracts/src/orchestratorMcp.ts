@@ -225,7 +225,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
-// Set only on results for still-running tasks whose completion will wake the parent.
+// The next step for active tasks or failed tasks whose delegate may still be running.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
 // A string, not a literal: linked environments on other versions send their own wording.
@@ -625,6 +625,7 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
   ordinal: PositiveInt,
   status: OrchestrationV2RunStatus,
   retryState: Schema.optional(OrchestratorMcpRetryState),
+  mayStillBeRunning: Schema.optional(Schema.Literal(true)),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),

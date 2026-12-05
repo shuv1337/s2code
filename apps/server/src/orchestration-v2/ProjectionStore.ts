@@ -350,6 +350,7 @@ export interface ProjectionProviderControlTarget {
   readonly providerTurnId: ProviderTurnId;
   readonly attemptId?: RunAttemptId;
   readonly messageId?: MessageId;
+  readonly includeRun?: boolean;
 }
 
 export type ProjectionRuntimeRecoveryState = Pick<
@@ -6478,6 +6479,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 yield* sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_runs
             WHERE thread_id = ${threadId} AND json_extract(payload_json, '$.activeAttemptId') IS ${providerTurn.runAttemptId}
             ORDER BY ordinal ASC LIMIT 1`;
+              if (rows[0] !== undefined) run = yield* decodeRunPayload(rows[0].payload_json);
+            } else if (target.includeRun === true && providerTurn?.runAttemptId != null) {
+              const rows = yield* sql<PayloadRow>`
+                SELECT run.payload_json FROM orchestration_v2_projection_run_attempts AS attempt
+                JOIN orchestration_v2_projection_runs AS run ON run.run_id = attempt.run_id
+                WHERE attempt.attempt_id = ${providerTurn.runAttemptId} AND run.thread_id = ${threadId}`;
               if (rows[0] !== undefined) run = yield* decodeRunPayload(rows[0].payload_json);
             }
             return { providerThread, providerTurn, attempt, message, run };
