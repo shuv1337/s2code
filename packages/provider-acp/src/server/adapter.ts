@@ -276,6 +276,7 @@ export interface AcpAdapterV2RuntimeInput {
   readonly mcpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+  readonly httpMcpFallbacks?: ReadonlyMap<string, EffectAcpSchema.McpServer>;
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly resumeSessionId?: string;
   readonly interruptPromptOnCancel?: boolean;
@@ -1179,9 +1180,9 @@ interface AcpMcpContext {
   readonly acpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly processEnvironment?: NodeJS.ProcessEnv;
-  readonly endpoints?: ReadonlyMap<string, string>;
+  readonly httpFallbacks?: ReadonlyMap<string, EffectAcpSchema.McpServer>;
+  readonly endpoint?: string;
   readonly authorization?: string;
-  readonly hasSharedMcpServers: boolean;
   readonly bridgeToolExposure?: McpProviderSession.McpToolExposureMode;
 }
 
@@ -1263,20 +1264,16 @@ export function acpMcpContext(
   resolveCommand: (server: string, command: string) => string = (_server, command) => command,
 ): AcpMcpContext {
   if (session === undefined) {
-    return { servers: [], acpServers: [], httpServers: [], hasSharedMcpServers: false };
+    return { servers: [], acpServers: [], httpServers: [] };
   }
-  const bridged = [
-    { name: "t3-code", endpoint: session.endpoint },
-    ...(session.sharedMcpServers ?? []),
-  ];
   const bridgeToolExposure = bridgedMcpToolExposure(mcpToolExposure);
+  // Both lists carry them: an agent that takes T3's server over ACP or HTTP
+  // gets only that list, so the user's servers would otherwise be lost.
+  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
   // The MCP gateway serves servers T3 signed in to at `<endpoint>/up/<name>`, with the session's
   // own bearer. Agents without HTTP MCP drop those, so they reach them through the stdio bridge.
   const gatewayPrefix = `${session.endpoint}/up/`;
-  const sourceServers = (session.tools?.servers ?? []).filter(
-    (server) => !bridged.some(({ name }) => name === server.name),
-  );
-  const userServers = acpUserMcpServers(sourceServers, resolveCommand);
+  const sourceServers = session.tools?.servers ?? [];
   const isRouted = (server: ResolvedMcpServer) =>
     server.transport.type === "http" && server.transport.url.startsWith(gatewayPrefix);
   const bridgedUserServers: ReadonlyArray<EffectAcpSchema.McpServer> = [
@@ -1298,48 +1295,65 @@ export function acpMcpContext(
       ],
     })),
   ];
+  // An agent without HTTP MCP would drop a server reached with only a static Authorization header
+  // (an API key or bearer, no OAuth), so it gets the same stdio bridge instead.
+  const httpFallbacks = new Map<string, EffectAcpSchema.McpServer>();
+  for (const server of sourceServers) {
+    if (server.transport.type !== "http" || isRouted(server) || server.transport.oauth) continue;
+    const headers = Object.entries(mcpServerVariableRecord(server.transport.headers));
+    const [name, authorization] = headers[0] ?? [];
+    if (headers.length !== 1 || name?.toLowerCase() !== "authorization" || !authorization) continue;
+    httpFallbacks.set(server.name, {
+      name: server.name,
+      command: self.command,
+      args: [...selfInvocationArgs(self, ["acp-mcp-bridge"])],
+      env: [
+        { name: "ELECTRON_RUN_AS_NODE", value: "1" },
+        { name: "T3_ACP_MCP_ENDPOINT", value: server.transport.url },
+        { name: "T3_ACP_MCP_AUTHORIZATION", value: authorization },
+      ],
+    });
+  }
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
-  // Agents inherit processEnvironment, so each entry's env must name its own endpoint.
   return {
     servers: [
-      ...bridged.map(({ name, endpoint }) => ({
-        name,
+      {
+        name: "t3-code",
         command: self.command,
         args: [...selfInvocationArgs(self, ["acp-mcp-bridge"])],
         env: [
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
-          { name: "T3_ACP_MCP_ENDPOINT", value: endpoint },
+          { name: "T3_ACP_MCP_ENDPOINT", value: session.endpoint },
           { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
-          ...(name === "t3-code" && bridgeToolExposure !== undefined
-            ? [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: bridgeToolExposure }]
-            : []),
+          ...(bridgeToolExposure === undefined
+            ? []
+            : [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: bridgeToolExposure }]),
         ],
-      })),
+      },
       ...bridgedUserServers,
     ],
-    acpServers: [
-      ...bridged.map(({ name }) => ({ type: "acp" as const, name, serverId: name })),
-      ...bridgedUserServers,
-    ],
+    acpServers: [{ type: "acp", name: "t3-code", serverId: "t3-code" }, ...bridgedUserServers],
     httpServers:
       mcpOverHttp === true
         ? [
-            ...bridged.map(({ name, endpoint }) => ({
-              type: "http" as const,
-              name,
-              url: endpoint,
+            {
+              type: "http",
+              name: "t3-code",
+              url: session.endpoint,
               headers: [
                 { name: "Authorization", value: session.authorizationHeader },
-                // Shared servers reach T3's proxy, which has no `tool_search` to defer to.
-                ...(mcpToolExposure !== undefined && name === "t3-code"
-                  ? [{ name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: mcpToolExposure }]
-                  : []),
+                ...(mcpToolExposure === undefined
+                  ? []
+                  : [
+                      { name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: mcpToolExposure },
+                    ]),
               ],
-            })),
+            },
             ...userServers,
           ]
         : [],
-    endpoints: new Map(bridged.map(({ name, endpoint }) => [name, endpoint])),
+    ...(httpFallbacks.size === 0 ? {} : { httpFallbacks }),
+    endpoint: session.endpoint,
     authorization: session.authorizationHeader,
     ...(bridgeToolExposure === undefined ? {} : { bridgeToolExposure }),
     processEnvironment: {
@@ -1354,7 +1368,6 @@ export function acpMcpContext(
       ...(self.entrypoint === undefined ? {} : { T3_ACP_MCP_ENTRYPOINT: self.entrypoint }),
       ...(callLauncher === undefined ? {} : { T3_ACP_MCP_CALL: callLauncher }),
     },
-    hasSharedMcpServers: (session.sharedMcpServers?.length ?? 0) > 0,
   };
 }
 
@@ -1363,6 +1376,7 @@ function acpMcpActivation(context: AcpMcpContext) {
     mcpServers: context.servers,
     acpMcpServers: context.acpServers,
     httpMcpServers: context.httpServers,
+    ...(context.httpFallbacks === undefined ? {} : { httpMcpFallbacks: context.httpFallbacks }),
   };
 }
 
@@ -2798,18 +2812,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           readonly claimUnknownSession: boolean;
           readonly sessionId: string | null;
         }
-        // Sticky: the agent keeps servers it was given even after Settings or the registry drop them.
-        let sharedMcpServersInjected = false;
-        const readSessionMcpContext = (threadId: ThreadId | null) =>
-          readMcpContext(threadId).pipe(
-            Effect.tap((context) =>
-              Effect.sync(() => {
-                sharedMcpServersInjected ||= context.hasSharedMcpServers;
-              }),
-            ),
-          );
         let pendingTerminalEnvironment: PendingTerminalEnvironment | null = {
-          environment: (yield* readSessionMcpContext(input.threadId)).processEnvironment,
+          environment: (yield* readMcpContext(input.threadId)).processEnvironment,
           claimUnknownSession: input.initialNativeThreadId === undefined,
           sessionId: input.initialNativeThreadId ?? null,
         };
@@ -3780,6 +3784,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             mcpServers: mcpContext.servers,
             acpMcpServers: mcpContext.acpServers,
             httpMcpServers: mcpContext.httpServers,
+            ...(mcpContext.httpFallbacks === undefined
+              ? {}
+              : { httpMcpFallbacks: mcpContext.httpFallbacks }),
             ...(mcpContext.processEnvironment === undefined
               ? {}
               : { processEnvironment: mcpContext.processEnvironment }),
@@ -9466,7 +9473,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       context.input.runtimePolicy,
                       params,
                       transportRequestId,
-                      sharedMcpServersInjected,
                     );
                     if (disposition === undefined || disposition === "ask") {
                       return disposition;
@@ -9682,11 +9688,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           mcpContext: AcpMcpContext,
           scope: Scope.Scope,
         ) {
-          if (mcpContext.endpoints === undefined || mcpContext.authorization === undefined) {
+          if (mcpContext.endpoint === undefined || mcpContext.authorization === undefined) {
             return undefined;
           }
           const mcpBridge = yield* makeAcpMcpOverAcpBridge({
-            endpoints: mcpContext.endpoints,
+            endpoint: mcpContext.endpoint,
             authorization: mcpContext.authorization,
             toolExposure: mcpContext.bridgeToolExposure,
             allocateConnectionId: random.uuidV4(),
@@ -9703,7 +9709,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* Scope.close(runtimeScope, Exit.void);
           }
           runtimeScope = yield* Scope.make();
-          const mcpContext = yield* readSessionMcpContext(threadId);
+          const mcpContext = yield* readMcpContext(threadId);
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
           openAgentRequests = new Set();
@@ -9783,7 +9789,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             });
           let replacementMcpBridge: AcpMcpOverAcpBridge | undefined;
           const startup = Effect.gen(function* () {
-            const mcpContext = yield* readSessionMcpContext(threadId);
+            const mcpContext = yield* readMcpContext(threadId);
             replacementMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, replacementScope);
             const replacementRuntime = yield* flavor
               .makeRuntime(
@@ -9856,7 +9862,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   openAgentRequests = replacementAgentRequests;
                   yield* Ref.set(runtimeCallbackGeneration, replacementGeneration);
                   prepareTerminalEnvironment(
-                    yield* readSessionMcpContext(threadId),
+                    yield* readMcpContext(threadId),
                     replacementExit.value.started.sessionId,
                   );
                   yield* wireAcpRuntimeTerminalHandlers(replacementExit.value.replacementRuntime);
@@ -9917,10 +9923,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             threadId: ThreadId | null,
             candidate: AcpSessionRuntime.AcpSessionRuntimeStartResult,
           ) {
-            rememberTerminalEnvironment(
-              candidate.sessionId,
-              yield* readSessionMcpContext(threadId),
-            );
+            rememberTerminalEnvironment(candidate.sessionId, yield* readMcpContext(threadId));
             yield* Ref.set(runtimeRestartRequired, false);
             yield* reportStartupPhase(undefined);
             yield* Ref.set(activeSessionId, candidate.sessionId);
@@ -9985,16 +9988,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
               itemIdentityVersion = 2;
               yield* Ref.set(runtimeRestartRequired, false);
-              prepareClaimableTerminalEnvironment(yield* readSessionMcpContext(input.threadId));
+              prepareClaimableTerminalEnvironment(yield* readMcpContext(input.threadId));
               return yield* startAcpRuntime(input.threadId);
             });
         yield* Ref.set(activeSessionId, started.sessionId);
         yield* Ref.set(loadingSessionId, null);
         yield* setActiveSessionSetup(started);
-        rememberTerminalEnvironment(
-          started.sessionId,
-          yield* readSessionMcpContext(input.threadId),
-        );
+        rememberTerminalEnvironment(started.sessionId, yield* readMcpContext(input.threadId));
         yield* runtime.drainEvents;
         const steersWithPrompt = flavor.steersWithPrompt?.(started.initializeResult) === true;
         const capabilities = negotiatedCapabilities(
@@ -10023,7 +10023,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (initialFailure !== undefined) {
             return yield* initialFailure;
           }
-          const mcpContext = yield* readSessionMcpContext(threadId);
+          const mcpContext = yield* readMcpContext(threadId);
           const activationOptions = acpMcpActivation(mcpContext);
           prepareTerminalEnvironment(mcpContext, sessionId);
           yield* Ref.set(loadingSessionId, sessionId);
@@ -10047,7 +10047,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             Effect.onError(() => Ref.set(loadingSessionId, null)),
             Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))),
           );
-          rememberTerminalEnvironment(activated.sessionId, yield* readSessionMcpContext(threadId));
+          rememberTerminalEnvironment(activated.sessionId, yield* readMcpContext(threadId));
           return activated;
         });
 
@@ -12612,7 +12612,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     yield* awaitRuntimeTeardown();
                     const previousItemIdentityVersion = itemIdentityVersion;
                     itemIdentityVersion = 2;
-                    prepareTerminalEnvironment(yield* readSessionMcpContext(threadInput.threadId));
+                    prepareTerminalEnvironment(yield* readMcpContext(threadInput.threadId));
                     yield* startReplacementAcpRuntime(threadInput.threadId, (candidate) =>
                       commitReplacementSession(threadInput.threadId, candidate),
                     ).pipe(
@@ -13331,7 +13331,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       });
                     }
                     yield* Ref.set(snapshot, emptySnapshotState());
-                    const mcpContext = yield* readSessionMcpContext(
+                    const mcpContext = yield* readMcpContext(
                       snapshotInput.providerThread.appThreadId,
                     );
                     prepareTerminalEnvironment(mcpContext, sessionId);
@@ -13341,7 +13341,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       .pipe(Effect.onError(() => Ref.set(loadingSessionId, null)));
                     rememberTerminalEnvironment(
                       activated.sessionId,
-                      yield* readSessionMcpContext(snapshotInput.providerThread.appThreadId),
+                      yield* readMcpContext(snapshotInput.providerThread.appThreadId),
                     );
                     yield* Ref.set(activeSessionId, activated.sessionId);
                     yield* Ref.set(loadingSessionId, null);
@@ -13400,7 +13400,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   yield* awaitRuntimeTeardown();
                   itemIdentityVersion = 2;
                   prepareTerminalEnvironment(
-                    yield* readSessionMcpContext(rollbackInput.providerThread.appThreadId),
+                    yield* readMcpContext(rollbackInput.providerThread.appThreadId),
                   );
                   const replacement = yield* startReplacementAcpRuntime(
                     rollbackInput.providerThread.appThreadId,
@@ -13471,7 +13471,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     driver,
                     forkInput.sourceProviderThread,
                   );
-                  const mcpContext = yield* readSessionMcpContext(forkInput.targetThreadId);
+                  const mcpContext = yield* readMcpContext(forkInput.targetThreadId);
                   prepareTerminalEnvironment(mcpContext);
                   const forked = yield* runtime.forkSession(
                     sourceSessionId,
@@ -13480,7 +13480,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   );
                   rememberTerminalEnvironment(
                     forked.sessionId,
-                    yield* readSessionMcpContext(forkInput.targetThreadId),
+                    yield* readMcpContext(forkInput.targetThreadId),
                   );
                   yield* Ref.set(activeSessionId, forked.sessionId);
                   yield* setActiveSessionSetup(forked);

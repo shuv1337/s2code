@@ -1,4 +1,4 @@
-import { ProviderInstanceId, sharedMcpServerHarnessName, ThreadId } from "@t3tools/contracts";
+import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -12,13 +12,7 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import type { ExecutorCliStdioTarget } from "@t3tools/provider-core/server/executorCliStdio";
 import { routineSpan } from "@t3tools/shared/observability";
-
-export interface SharedMcpServerDescriptor {
-  readonly name: string;
-  readonly executorCli?: ExecutorCliStdioTarget;
-}
 
 export interface McpCredentialRequest {
   readonly threadId: ThreadId;
@@ -27,22 +21,7 @@ export interface McpCredentialRequest {
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
-  /** Settings MCP servers this session reaches through `/mcp/servers/<name>`. */
-  readonly sharedMcpServers?: ReadonlyArray<string | SharedMcpServerDescriptor>;
 }
-
-export const sharedMcpServersAt = (
-  endpoint: string,
-  servers: ReadonlyArray<string | SharedMcpServerDescriptor>,
-): ReadonlyArray<McpProviderSession.SharedMcpServer> =>
-  servers.map((server) => {
-    const { name, executorCli } = typeof server === "string" ? { name: server } : server;
-    return {
-      name: sharedMcpServerHarnessName(name),
-      endpoint: `${endpoint}/servers/${name}`,
-      ...(executorCli === undefined ? {} : { executorCli }),
-    };
-  });
 
 export interface McpIssuedCredential {
   readonly config: McpProviderSession.McpProviderSessionConfig;
@@ -181,9 +160,6 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           authorizationHeader: `Bearer ${rawToken}`,
           browserToolsAvailable: scope.capabilities.has("preview"),
           capabilities: scope.capabilities,
-          ...(request.sharedMcpServers === undefined || request.sharedMcpServers.length === 0
-            ? {}
-            : { sharedMcpServers: sharedMcpServersAt(endpoint, request.sharedMcpServers) }),
         },
       };
     },

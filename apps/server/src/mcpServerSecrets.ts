@@ -1,10 +1,10 @@
 /**
  * Sensitive MCP server variables live in the secret store, never in settings.json or on
  * the wire, as `{value: "", valueRedacted: true}`; sending that back keeps the secret.
- * Servers sit in the environment's `agentMcpServers` and each project's entry; helpers walk both.
+ * Servers sit in the environment's `mcpServers` and each project's entry; helpers walk both.
  */
 import type {
-  AgentMcpServerConfig,
+  McpServerConfig,
   McpServerOAuth,
   McpServerProjectOverride,
   McpServerVariable,
@@ -15,12 +15,12 @@ import type {
 /** Where a server lives: the environment, or one project's overrides. */
 type McpServerOwner = { readonly kind: "environment" } | { readonly kind: "project"; id: string };
 
-type ServerEntry = AgentMcpServerConfig | McpServerProjectOverride;
+type ServerEntry = McpServerConfig | McpServerProjectOverride;
 
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
 
 /** Deterministic per (owner, server, variable kind, variable name). */
-function mcpServerSecretName(input: {
+export function mcpServerSecretName(input: {
   readonly owner: McpServerOwner;
   readonly server: string;
   readonly variableKind: VariableKind;
@@ -77,7 +77,7 @@ function variablesOf(
 }
 
 function* variableSites(settings: ServerSettings): Generator<VariableSite> {
-  for (const [server, entry] of Object.entries(settings.agentMcpServers)) {
+  for (const [server, entry] of Object.entries(settings.mcpServers)) {
     for (const { kind, variable } of variablesOf(entry)) {
       yield { owner: { kind: "environment" }, server, variableKind: kind, variable };
     }
@@ -153,12 +153,12 @@ function mapVariables(
       },
     };
   };
-  const agentMcpServers = Object.fromEntries(
-    Object.entries(settings.agentMcpServers).map(([server, entry]) => [
+  const mcpServers = Object.fromEntries(
+    Object.entries(settings.mcpServers).map(([server, entry]) => [
       server,
       mapEntry({ kind: "environment" }, server, entry),
     ]),
-  ) as ServerSettings["agentMcpServers"];
+  ) as ServerSettings["mcpServers"];
   const projectSettingsOverrides = Object.fromEntries(
     Object.entries(settings.projectSettingsOverrides).map(([id, overrides]) => [
       id,
@@ -175,7 +175,7 @@ function mapVariables(
           } satisfies ProjectSettingsOverrides),
     ]),
   ) as ServerSettings["projectSettingsOverrides"];
-  return { ...settings, agentMcpServers, projectSettingsOverrides };
+  return { ...settings, mcpServers, projectSettingsOverrides };
 }
 
 /** What a client sees: sensitive values blanked, with a flag that one is stored. */

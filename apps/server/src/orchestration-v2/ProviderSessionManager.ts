@@ -71,7 +71,6 @@ import {
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
-import * as SharedMcpServers from "../mcp/SharedMcpServers.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -771,22 +770,10 @@ export const layerWithOptions = (
                 if (Option.getOrElse(backgroundWait, () => false)) {
                   capabilities.add("background-wait");
                 }
-                const thread = yield* projectionStore
-                  .getThread(threadId)
-                  .pipe(Effect.orElseSucceed(() => undefined));
-                const audience =
-                  thread === undefined
-                    ? undefined
-                    : SharedMcpServers.sharedMcpServerAudience(thread);
-                const subagent = thread?.lineage.relationshipToParent === "subagent";
-                const sharedMcpServers = Option.isNone(serverSettings)
-                  ? []
-                  : yield* serverSettings.value.getSettings.pipe(
-                      Effect.map((settings) =>
-                        SharedMcpServers.enabledSharedMcpServerDescriptors(settings, audience),
-                      ),
-                      Effect.orElseSucceed(() => []),
-                    );
+                const subagent = yield* projectionStore.getThread(threadId).pipe(
+                  Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
+                  Effect.orElseSucceed(() => false),
+                );
                 const existing = yield* mcpSessions.read(threadId);
                 if (existing !== undefined) {
                   // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -819,17 +806,8 @@ export const layerWithOptions = (
                     // secret store, so an interruption before the caller gets the credential
                     // releases the reservation, as during resolution.
                     yield* Effect.gen(function* () {
-                      const { sharedMcpServers: _previous, ...session } = existing;
                       yield* mcpSessions.set({
-                        ...session,
-                        ...(sharedMcpServers.length === 0
-                          ? {}
-                          : {
-                              sharedMcpServers: McpSessionRegistry.sharedMcpServersAt(
-                                existing.endpoint,
-                                sharedMcpServers,
-                              ),
-                            }),
+                        ...existing,
                         ...gatewaySignInRequiredFor(threadId),
                         tools: yield* routeThroughGateway(
                           threadId,
@@ -867,7 +845,6 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
-                  sharedMcpServers,
                 });
                 yield* mcpSessions.set({
                   ...credential.config,

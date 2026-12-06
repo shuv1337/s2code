@@ -4,7 +4,7 @@ import {
   type McpServerIcons as McpServerIconsResult,
   type McpGatewaySignInCompleteInput,
   type McpGatewaySignInStartResult,
-  type AgentMcpServerConfig,
+  type McpServerConfig,
   type McpServerTransport,
   type McpServerName,
   type ServerSettings as ServerSettingsValue,
@@ -85,11 +85,9 @@ export class McpSignIn extends Context.Service<
       readonly threadId: ThreadId | undefined;
       readonly name: McpServerName;
       readonly config:
-        | AgentMcpServerConfig
+        | McpServerConfig
         | null
-        | ((
-            previous: AgentMcpServerConfig | undefined,
-          ) => Effect.Effect<AgentMcpServerConfig | null, E, R>);
+        | ((previous: McpServerConfig | undefined) => Effect.Effect<McpServerConfig | null, E, R>);
     }) => Effect.Effect<ServerSettingsValue, ServerSettingsError | ProviderMcpSignInError | E, R>;
   }
 >()("t3/mcpApps/McpSignIn") {}
@@ -429,7 +427,7 @@ const make = Effect.gen(function* () {
     const switchedOn = new Set(
       resolveAgentTools(current, null).servers.map((server) => server.name),
     );
-    const saved = Object.entries(current.agentMcpServers)
+    const saved = Object.entries(current.mcpServers)
       .map(([name, config]) => ({ name, transport: config.transport }))
       .toSorted((left, right) => left.name.localeCompare(right.name));
     const servers = yield* expanded(saved);
@@ -697,8 +695,8 @@ const make = Effect.gen(function* () {
   const beforeServerSaved = Effect.fn("McpSignIn.beforeServerSaved")(function* (input: {
     readonly current: ServerSettingsValue;
     readonly name: string;
-    readonly previous: AgentMcpServerConfig | undefined;
-    readonly next: AgentMcpServerConfig | null;
+    readonly previous: McpServerConfig | undefined;
+    readonly next: McpServerConfig | null;
   }) {
     const before = input.previous?.transport;
     const after = input.next?.transport;
@@ -720,8 +718,8 @@ const make = Effect.gen(function* () {
     readonly current: ServerSettingsValue;
     readonly threadId: ThreadId | undefined;
     readonly name: string;
-    readonly previous: AgentMcpServerConfig | undefined;
-    readonly next: AgentMcpServerConfig | null;
+    readonly previous: McpServerConfig | undefined;
+    readonly next: McpServerConfig | null;
   }) {
     if (Option.isNone(oauth)) return;
     const before = input.previous?.transport;
@@ -775,11 +773,9 @@ const make = Effect.gen(function* () {
       readonly threadId: ThreadId | undefined;
       readonly name: McpServerName;
       readonly config:
-        | AgentMcpServerConfig
+        | McpServerConfig
         | null
-        | ((
-            previous: AgentMcpServerConfig | undefined,
-          ) => Effect.Effect<AgentMcpServerConfig | null, E, R>);
+        | ((previous: McpServerConfig | undefined) => Effect.Effect<McpServerConfig | null, E, R>);
     }) {
       if (Option.isNone(settings)) {
         return yield* fail(input.name, "This environment's settings aren't available.");
@@ -791,8 +787,8 @@ const make = Effect.gen(function* () {
           let applied: Parameters<typeof serverSaved>[0] | undefined;
           const saved = yield* settings.value.modifySettings((current) =>
             Effect.gen(function* () {
-              const previous = Object.hasOwn(current.agentMcpServers, input.name)
-                ? current.agentMcpServers[input.name]
+              const previous = Object.hasOwn(current.mcpServers, input.name)
+                ? current.mcpServers[input.name]
                 : undefined;
               const next =
                 typeof input.config === "function"
@@ -800,7 +796,7 @@ const make = Effect.gen(function* () {
                   : input.config;
               applied = { current, threadId: input.threadId, name: input.name, previous, next };
               yield* restore(beforeServerSaved(applied));
-              return { agentMcpServers: { [input.name]: next } };
+              return { mcpServers: { [input.name]: next } };
             }),
           );
           if (applied !== undefined) yield* serverSaved(applied);

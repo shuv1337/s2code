@@ -1,7 +1,7 @@
 import {
   type DisabledSkills,
   type DisabledSkillsProjectOverride,
-  type AgentMcpServerConfig,
+  type McpServerConfig,
   type McpServerProjectOverrides,
   type McpServers,
   type ModelSelection,
@@ -146,10 +146,7 @@ function resolveProjectOverrides(
     // environment's entries instead of replacing the whole value, so a server
     // or skill added to the environment later still reaches the project.
     if (key === "mcpServers") {
-      effective.agentMcpServers = mergeProjectMcpServers(
-        settings.agentMcpServers,
-        overrides.mcpServers,
-      );
+      effective[key] = mergeProjectMcpServers(settings.mcpServers, overrides.mcpServers);
       sources[key] = "project";
       continue;
     }
@@ -214,7 +211,7 @@ function mergeProjectMcpServers(
   project: McpServerProjectOverrides | undefined,
 ): McpServers {
   if (project === undefined) return environment;
-  const merged: Record<string, AgentMcpServerConfig> = { ...environment };
+  const merged: Record<string, McpServerConfig> = { ...environment };
   for (const [name, entry] of Object.entries(project)) {
     if (entry.transport !== undefined) {
       merged[name] = { enabled: entry.enabled, transport: entry.transport };

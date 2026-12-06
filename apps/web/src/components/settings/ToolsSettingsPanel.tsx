@@ -7,7 +7,7 @@ import {
   type AgentMcpServerSource,
   type EnvironmentId,
   type McpGatewayServer,
-  type AgentMcpServerConfig,
+  type McpServerConfig,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
@@ -40,7 +40,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
-import { useMcpServerDialog } from "./AgentMcpServerDialog";
+import { useMcpServerDialog } from "./McpServerDialog";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
@@ -96,7 +96,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
   const canManage = useAtomValue(
     serverEnvironment.mcpGatewaySignInStart.permissionAtom(environmentId),
   );
-  const configs = settings?.agentMcpServers ?? {};
+  const configs = settings?.mcpServers ?? {};
   const names = new Set(Object.keys(configs));
   // A server just added at an address signs in as soon as its row shows it offers one.
   const [signInNext, setSignInNext] = useState<string | null>(null);
@@ -122,8 +122,8 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
   // A locked server keeps its sign-in too: removing it would sign out, then fail to save.
   const managed = policy && gt`Managed by ${{ organization: policy.organization }}.`;
   const lockedReason = (name: string) =>
-    isManagedSettingPath(policy, `agentMcpServers.${name}`) ? managed : undefined;
-  const addLockedReason = policy?.lockedSettings.includes("agentMcpServers") ? managed : undefined;
+    isManagedSettingPath(policy, `mcpServers.${name}`) ? managed : undefined;
+  const addLockedReason = policy?.lockedSettings.includes("mcpServers") ? managed : undefined;
 
   return (
     <SettingsPageContainer>
@@ -180,13 +180,13 @@ function McpServerRows({
   onSignInNextHandled,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly configs: Readonly<Record<string, AgentMcpServerConfig>>;
+  readonly configs: Readonly<Record<string, McpServerConfig>>;
   readonly canManage: boolean;
   readonly canEdit: boolean;
   readonly editDisabledReason: string | undefined;
   /** Why an administrator's policy keeps this server as it is, if it does. */
   readonly lockedReason: (name: string) => string | undefined;
-  readonly onEdit: (name: string, config: AgentMcpServerConfig) => void;
+  readonly onEdit: (name: string, config: McpServerConfig) => void;
   readonly signInNext: string | null;
   readonly onSignInNextHandled: () => void;
 }) {
@@ -380,7 +380,7 @@ function McpGatewayServerRow({
 }: {
   readonly environmentId: EnvironmentId;
   readonly server: McpGatewayServer;
-  readonly config: AgentMcpServerConfig | undefined;
+  readonly config: McpServerConfig | undefined;
   readonly canManage: boolean;
   /** Changing the server also needs settings:write, and the environment selected. */
   readonly canEdit: boolean;
@@ -390,7 +390,7 @@ function McpGatewayServerRow({
   /** Its settings are locked: no Edit or Remove, since Remove signs out before saving. */
   readonly lockedReason: string | undefined;
   readonly editDisabledReason: string | undefined;
-  readonly onEdit: (name: string, config: AgentMcpServerConfig) => void;
+  readonly onEdit: (name: string, config: McpServerConfig) => void;
   /** It was just added: start its sign-in if it offers one. */
   readonly signInNext: boolean;
   readonly onSignInNextHandled: () => void;
@@ -447,7 +447,7 @@ function McpGatewayServerRow({
         ? signedOut
         : await save({
             environmentId,
-            input: { patch: { agentMcpServers: { [server.name]: null } } },
+            input: { patch: { mcpServers: { [server.name]: null } } },
           });
     setRemoving(null);
     toastManager.add(
@@ -784,7 +784,7 @@ function AgentMcpServerRows({
   onImport,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly configs: Readonly<Record<string, AgentMcpServerConfig>>;
+  readonly configs: Readonly<Record<string, McpServerConfig>>;
   readonly canAdd: boolean;
   readonly addLockedReason: string | undefined;
   readonly editDisabledReason: string | undefined;

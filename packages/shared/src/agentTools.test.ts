@@ -5,7 +5,7 @@ import {
   ProjectId,
   requiredScopesForServerSettingsPatch,
   ServerSettings,
-  type AgentMcpServerConfig,
+  type McpServerConfig,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
@@ -16,11 +16,11 @@ import { applyServerSettingsPatch } from "./serverSettings.ts";
 
 const projectId = ProjectId.make("project-a");
 
-const linear: AgentMcpServerConfig = {
+const linear: McpServerConfig = {
   enabled: true,
   transport: { type: "http", url: "https://mcp.linear.app/mcp", headers: [] },
 };
-const supabase: AgentMcpServerConfig = {
+const supabase: McpServerConfig = {
   enabled: true,
   transport: {
     type: "stdio",
@@ -32,13 +32,13 @@ const supabase: AgentMcpServerConfig = {
 
 describe("project tools overrides", () => {
   it("merges servers per name so environment servers still reach the project", () => {
-    const projectSupabase: AgentMcpServerConfig = {
+    const projectSupabase: McpServerConfig = {
       enabled: true,
       transport: { ...supabase.transport, args: ["--project-ref", "project-db"] } as never,
     };
     const settings = {
       ...DEFAULT_SERVER_SETTINGS,
-      agentMcpServers: { linear, supabase, sentry: linear },
+      mcpServers: { linear, supabase, sentry: linear },
       projectSettingsOverrides: {
         [projectId]: {
           mcpServers: {
@@ -62,7 +62,7 @@ describe("project tools overrides", () => {
     const resolved = resolveProjectSettings(settings, projectId);
 
     expect(resolved.sources.mcpServers).toBe("project");
-    expect(resolved.settings.agentMcpServers).toEqual({
+    expect(resolved.settings.mcpServers).toEqual({
       linear,
       supabase: projectSupabase,
       sentry: { ...linear, enabled: false },
@@ -96,7 +96,7 @@ describe("project tools overrides", () => {
 describe("thread tool overrides", () => {
   const effective = {
     disabledSkills: ["Playwright"],
-    agentMcpServers: { linear: { ...linear, enabled: false }, supabase },
+    mcpServers: { linear: { ...linear, enabled: false }, supabase },
   };
 
   it("lets a thread switch servers and skills either way, skipping servers settings lack", () => {
@@ -107,29 +107,29 @@ describe("thread tool overrides", () => {
       }),
     ).toEqual({
       disabledSkills: ["grill-me"],
-      agentMcpServers: { linear, supabase: { ...supabase, enabled: false } },
+      mcpServers: { linear, supabase: { ...supabase, enabled: false } },
     });
   });
 });
 
-describe("agentMcpServers patches", () => {
+describe("mcpServers patches", () => {
   it("replaces one server at a time and removes it with null", () => {
-    const current = { ...DEFAULT_SERVER_SETTINGS, agentMcpServers: { linear, supabase } };
-    const switched: AgentMcpServerConfig = {
+    const current = { ...DEFAULT_SERVER_SETTINGS, mcpServers: { linear, supabase } };
+    const switched: McpServerConfig = {
       enabled: true,
       transport: { type: "http", url: "https://example.com/mcp", headers: [] },
     };
 
     const next = applyServerSettingsPatch(current, {
-      agentMcpServers: { supabase: switched, linear: null },
+      mcpServers: { supabase: switched, linear: null },
     });
 
     // A stdio server edited into an http one keeps no stdio fields.
-    expect(next.agentMcpServers).toEqual({ supabase: switched });
+    expect(next.mcpServers).toEqual({ supabase: switched });
   });
 
   it("needs provider management to define a server, not to switch one for a project", () => {
-    expect(requiredScopesForServerSettingsPatch({ agentMcpServers: { linear } })).toEqual([
+    expect(requiredScopesForServerSettingsPatch({ mcpServers: { linear } })).toEqual([
       AuthProvidersManageScope,
     ]);
     expect(
@@ -149,7 +149,7 @@ describe("agentMcpServers patches", () => {
 
   it("rejects T3's own server name", () => {
     const decode = Schema.decodeUnknownExit(ServerSettings);
-    expect(decode({ agentMcpServers: { "t3-code": linear } })._tag).toBe("Failure");
-    expect(decode({ agentMcpServers: { linear } })._tag).toBe("Success");
+    expect(decode({ mcpServers: { "t3-code": linear } })._tag).toBe("Failure");
+    expect(decode({ mcpServers: { linear } })._tag).toBe("Success");
   });
 });

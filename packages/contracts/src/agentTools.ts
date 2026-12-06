@@ -104,11 +104,11 @@ export type McpHttpTransport = typeof McpHttpTransport.Type;
 export const McpServerTransport = Schema.Union([McpStdioTransport, McpHttpTransport]);
 export type McpServerTransport = typeof McpServerTransport.Type;
 
-export const AgentMcpServerConfig = Schema.Struct({
+export const McpServerConfig = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   transport: McpServerTransport,
 });
-export type AgentMcpServerConfig = typeof AgentMcpServerConfig.Type;
+export type McpServerConfig = typeof McpServerConfig.Type;
 
 /**
  * One server in a project's overrides. With a transport it adds a server to
@@ -121,7 +121,7 @@ export const McpServerProjectOverride = Schema.Struct({
 });
 export type McpServerProjectOverride = typeof McpServerProjectOverride.Type;
 
-export const McpServers = Schema.Record(McpServerName, AgentMcpServerConfig);
+export const McpServers = Schema.Record(McpServerName, McpServerConfig);
 export type McpServers = typeof McpServers.Type;
 
 export const McpServerProjectOverrides = Schema.Record(McpServerName, McpServerProjectOverride);

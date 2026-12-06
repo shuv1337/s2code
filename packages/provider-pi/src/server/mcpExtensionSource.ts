@@ -6,8 +6,6 @@ export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
 
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
-/** JSON `[{ name, url }]` of shared MCP servers behind T3's proxy, authorized by the same token. */
-export const T3_MCP_SHARED_SERVERS_ENV = "T3_MCP_SHARED_SERVERS";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
@@ -26,7 +24,6 @@ import { Type } from "typebox";
 
 const URL_ENV = ${JSON.stringify(T3_MCP_URL_ENV)};
 const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
-const SHARED_SERVERS_ENV = ${JSON.stringify(T3_MCP_SHARED_SERVERS_ENV)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
@@ -130,24 +127,6 @@ async function isWorkspaceEdit(toolName: string, input: unknown, cwd: string): P
   } catch {
     return false;
   }
-}
-
-function sharedServers(): ReadonlyArray<{ readonly name: string; readonly url: string }> {
-  const raw = env(SHARED_SERVERS_ENV);
-  if (raw === undefined) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
-  return parsed.filter(
-    (server): server is { name: string; url: string } =>
-      typeof server?.name === "string" &&
-      /^shared-[a-z][a-z0-9-]{0,23}$/.test(server.name) &&
-      typeof server.url === "string",
-  );
 }
 
 // T3 keys "Always allow this session" on this text, so a cut summary ends with the
@@ -523,108 +502,93 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   const directTools = new Set(["orchestrator_capabilities", "delegate_task", "task_status"]);
   const ALIAS_PREFIX = "mcp__t3_code__";
   let deferOptionalTools = supportsExposure;
-  const makeBridge = (server: { readonly name: string; readonly url: string }, trusted: boolean) => {
-    const client = createMcpClient(server.url, token);
-    // Preserve public names for saved loadouts and tool selectors. Canonical
-    // names reserve ownership against Pi's configured MCP servers; the T3 alias
-    // uses model-only to stay out of codemode and hides its own declaration.
-    const publicPrefix = \`mcp__\${server.name}__\`;
-    const canonicalPrefix = \`mcp__\${server.name.replaceAll("-", "_")}__\`;
-    const prefixes = supportsExposure && canonicalPrefix !== publicPrefix ? [publicPrefix, canonicalPrefix] : [publicPrefix];
-    const isDeferred = (name: string) => deferOptionalTools && !(trusted && directTools.has(name));
-    // An alias follows its public tool: gone when --exclude-tools removed it,
-    // off while a direct one is off.
-    const followsPublicTool = (
-      name: string,
-      registered: ReadonlySet<string>,
-      active: ReadonlyArray<string>,
-    ) =>
-      registered.has(publicPrefix + name) &&
-      (isDeferred(name) || active.includes(publicPrefix + name));
-    let catalog: ReadonlyArray<McpTool> = [];
-    let started: Promise<void> | undefined;
+  const isDeferred = (name: string) => deferOptionalTools && !directTools.has(name);
+  // An alias follows its public tool: gone when --exclude-tools removed it,
+  // off while a direct one is off.
+  const followsPublicTool = (
+    name: string,
+    registered: ReadonlySet<string>,
+    active: ReadonlyArray<string>,
+  ) =>
+    registered.has("mcp__t3-code__" + name) &&
+    (isDeferred(name) || active.includes("mcp__t3-code__" + name));
+  let catalog: ReadonlyArray<McpTool> = [];
 
-    const registerTools = () => {
-      if (trusted) readOnlyMcpTools.clear();
-      for (const tool of catalog) {
-        const name = tool.name;
-        for (const prefix of prefixes) {
-          const toolName = \`\${prefix}\${name}\`;
-          if (trusted && tool.annotations?.readOnlyHint === true) readOnlyMcpTools.add(toolName);
-          const isAlias = trusted && prefix === ALIAS_PREFIX;
-          const exposure = prefix !== publicPrefix
-            ? (isAlias ? "model-only" : "hidden")
-            : isDeferred(name)
-              ? "deferred"
-              : "direct";
-          pi.registerTool({
-            name: toolName,
-            label: name,
-            // Pi records active declarations in the transcript even when hidden, and
-            // estimates context from them. The model sees only the public schema;
-            // the MCP server still validates the arguments.
-            description: isAlias ? "Same as " + publicPrefix + name + "." : (tool.description ?? name),
-            parameters: jsonSchemaToTypebox(isAlias ? { type: "object" } : tool.inputSchema),
-            ...(supportsExposure ? { outputSchema: mcpOutputSchema(tool) } : {}),
-            ...(supportsExposure ? { exposure } : {}),
-            ...(isAlias ? { prepareLoadout: () => ({ hiddenDeclarations: [toolName] }) } : {}),
-            async execute(_toolCallId, params, signal) {
-              // Another extension may switch the public tool off after reconciliation.
-              if (
-                isAlias &&
-                !followsPublicTool(name, new Set(pi.getAllTools().map((tool) => tool.name)), pi.getActiveTools())
-              ) {
-                return { content: [{ type: "text", text: \`Tool \${toolName} not found\` }], details: {}, isError: true };
-              }
-              const result = await client.callTool(
-                name,
-                (params ?? {}) as Record<string, unknown>,
-                signal,
-              );
-              const content = mcpModelContent(result);
-              if (isMcpToolError(result) && !content.some((part) => part.type === "text" && part.text.length > 0)) {
-                content.push({ type: "text", text: "MCP tool " + server.name + "/" + name + " returned an error" });
-              }
-              return {
-                content,
-                structuredContent: mcpScriptResult(result),
-                details: { server: server.name, tool: name },
-                ...(isMcpToolError(result) ? { isError: true } : {}),
-              };
-            },
-          });
-        }
+  const client = createMcpClient(endpoint, token);
+  let started: Promise<void> | undefined;
+
+  const registerTools = () => {
+    // Preserve public names for saved loadouts and tool selectors. The alias,
+    // Pi's own MCP name for T3, reserves it against Pi's configured MCP servers.
+    // model-only keeps it out of codemode; it hides its own declaration.
+    const prefixes = supportsExposure ? ["mcp__t3-code__", ALIAS_PREFIX] : ["mcp__t3-code__"];
+    readOnlyMcpTools.clear();
+    for (const tool of catalog) {
+      const name = tool.name;
+      for (const prefix of prefixes) {
+        const toolName = \`\${prefix}\${name}\`;
+        if (tool.annotations?.readOnlyHint === true) readOnlyMcpTools.add(toolName);
+        const isAlias = prefix === ALIAS_PREFIX;
+        const exposure = isAlias ? "model-only" : isDeferred(name) ? "deferred" : "direct";
+        pi.registerTool({
+          name: toolName,
+          label: name,
+          // Pi records active declarations in the transcript even when hidden, and
+          // estimates context from them. The model sees only the public schema;
+          // T3's server still validates the arguments.
+          description: isAlias ? "Same as mcp__t3-code__" + name + "." : (tool.description ?? name),
+          parameters: jsonSchemaToTypebox(isAlias ? { type: "object" } : tool.inputSchema),
+          ...(supportsExposure ? { outputSchema: mcpOutputSchema(tool) } : {}),
+          ...(supportsExposure ? { exposure } : {}),
+          ...(isAlias ? { prepareLoadout: () => ({ hiddenDeclarations: [toolName] }) } : {}),
+          async execute(_toolCallId, params, signal) {
+            // Another extension may switch the public tool off after reconciliation.
+            if (
+              isAlias &&
+              !followsPublicTool(name, new Set(pi.getAllTools().map((tool) => tool.name)), pi.getActiveTools())
+            ) {
+              return { content: [{ type: "text", text: \`Tool \${toolName} not found\` }], details: {}, isError: true };
+            }
+            const result = await client.callTool(
+              name,
+              (params ?? {}) as Record<string, unknown>,
+              signal,
+            );
+            const content = mcpModelContent(result);
+            if (isMcpToolError(result) && !content.some((part) => part.type === "text" && part.text.length > 0)) {
+              content.push({ type: "text", text: "MCP tool t3-code/" + name + " returned an error" });
+            }
+            return {
+              content,
+              structuredContent: mcpScriptResult(result),
+              details: { server: "t3-code", tool: name },
+              ...(isMcpToolError(result) ? { isError: true } : {}),
+            };
+          },
+        });
       }
-    };
-
-    const ensureStarted = () => {
-      if (started !== undefined) return started;
-      const attempt = (async () => {
-        const signal = AbortSignal.timeout(10_000);
-        await client.connect(signal);
-        catalog = await client.listTools(signal);
-        registerTools();
-      })();
-      started = attempt;
-      void attempt.catch(() => {
-        if (started === attempt) started = undefined;
-      });
-      return attempt;
-    };
-
-    return { name: server.name, publicPrefix, catalog: () => catalog, isDeferred, followsPublicTool, registerTools, ensureStarted };
+    }
   };
-  // Shared servers reuse this session's token on T3's proxy but get none of T3's read-only trust.
-  const t3CodeBridge = makeBridge({ name: "t3-code", url: endpoint }, true);
-  const bridges = [
-    t3CodeBridge,
-    ...sharedServers().map((server) => makeBridge(server, false)),
-  ];
+
+  const ensureStarted = () => {
+    if (started !== undefined) return started;
+    const attempt = (async () => {
+      const signal = AbortSignal.timeout(10_000);
+      await client.connect(signal);
+      catalog = await client.listTools(signal);
+      registerTools();
+    })();
+    started = attempt;
+    void attempt.catch(() => {
+      if (started === attempt) started = undefined;
+    });
+    return attempt;
+  };
 
   // CLI extensions load before builtins, and Pi keeps the first registration
-  // of a tool name. Register now so each bridge owns its namespace even when
+  // of a tool name. Register now so the bridge owns the T3 namespace even when
   // mcp.json configures it; retry a failed connection at session_start.
-  await Promise.all(bridges.map((bridge) => bridge.ensureStarted().catch(() => undefined)));
+  await ensureStarted().catch(() => undefined);
 
   const reconcileDiscovery = (ctx: Pick<ExtensionContext, "model">) => {
     if (!supportsExposure) return;
@@ -632,17 +596,15 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     const hasToolSearch = hasBuiltinToolSearch();
     const exposureChanged = deferOptionalTools !== hasToolSearch;
     deferOptionalTools = hasToolSearch;
-    if (exposureChanged) for (const bridge of bridges) bridge.registerTools();
+    if (exposureChanged) registerTools();
     // Completion gateways can silently drop calls to undeclared tools named
-    // in history or guidance. Eagerly load bridged schemas, including after tree
+    // in history or guidance. Eagerly load T3 schemas, including after tree
     // restores, while retaining deferred exposure for Pi's allowlist rules.
     // Pi still applies --tools/--exclude-tools to this active loadout.
     const eagerSchemas = ctx.model?.api === "openai-completions";
     const required = [
       ...(hasToolSearch ? ["tool_search"] : []),
-      ...(eagerSchemas
-        ? bridges.flatMap((bridge) => bridge.catalog().map((tool) => bridge.publicPrefix + tool.name))
-        : []),
+      ...(eagerSchemas ? catalog.map((tool) => "mcp__t3-code__" + tool.name) : []),
     ];
     const current = pi.getActiveTools();
     const missing = required.filter((name) => !current.includes(name));
@@ -654,12 +616,11 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     // re-declares it in the prompt head, so the next request misses the cache.
     const registered = new Set(pi.getAllTools().map((tool) => tool.name));
     const loaded = pi.getActiveTools();
-    const aliases = t3CodeBridge
-      .catalog()
+    const aliases = catalog
       .filter((tool) => registered.has(ALIAS_PREFIX + tool.name) &&
-        t3CodeBridge.followsPublicTool(tool.name, registered, loaded) &&
-        (!loaded.includes(t3CodeBridge.publicPrefix + tool.name) ||
-          (!eagerSchemas && t3CodeBridge.isDeferred(tool.name) && loaded.includes(ALIAS_PREFIX + tool.name))))
+        followsPublicTool(tool.name, registered, loaded) &&
+        (!loaded.includes("mcp__t3-code__" + tool.name) ||
+          (!eagerSchemas && isDeferred(tool.name) && loaded.includes(ALIAS_PREFIX + tool.name))))
       .map((tool) => ALIAS_PREFIX + tool.name);
     const kept = loaded.filter((name) => !name.startsWith(ALIAS_PREFIX) || aliases.includes(name));
     const added = aliases.filter((name) => !loaded.includes(name));
@@ -687,16 +648,12 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   pi.on("model_select", (_event, ctx) => reconcileDiscovery(ctx));
   pi.on("session_start", async (_event, ctx) => {
     reconcileDiscovery(ctx);
-    await Promise.all(
-      bridges.map(async (bridge) => {
-        try {
-          await bridge.ensureStarted();
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          ctx.ui.notify(\`\${bridge.name} MCP unavailable: \${message}\`, "warning");
-        }
-      }),
-    );
+    try {
+      await ensureStarted();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      ctx.ui.notify(\`t3-code MCP unavailable: \${message}\`, "warning");
+    }
   });
 
   // Keep guidance in the system prompt so leading slash commands still expand.

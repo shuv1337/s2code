@@ -1,10 +1,5 @@
 import type { ModelPreferences } from "@t3tools/contracts/settings";
 import {
-  isHttpMcpServer,
-  isStdioMcpServer,
-  type McpServerEntry,
-} from "@t3tools/contracts/settings";
-import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
@@ -18,7 +13,6 @@ import {
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
   isProviderTextGenerationCapable,
-  type McpServerConfig,
   type ModelSelection,
   type ProjectId,
   type ProjectScopedServerSettingKey,
@@ -258,27 +252,10 @@ function mergeSettingsEntries<Value>(
   return Object.fromEntries(next);
 }
 
-const isKnownMcpServer = (server: McpServerEntry) =>
-  isHttpMcpServer(server) || isStdioMcpServer(server);
-
-type McpServerEntryPatch = NonNullable<
-  NonNullable<ServerSettingsPatch["mcpServers"]>[keyof NonNullable<
-    ServerSettingsPatch["mcpServers"]
-  >]
->;
-const isStdioPatch = (
-  config: McpServerEntryPatch,
-): config is Extract<McpServerEntryPatch, { readonly command: string }> =>
-  config.transport === "stdio";
-const isHttpPatch = (
-  config: McpServerEntryPatch,
-): config is Extract<McpServerEntryPatch, { readonly url: string }> =>
-  config.transport === undefined || config.transport === "http";
-
 type McpServerBinding = {
   readonly url: string;
-  readonly projectIds?: McpServerConfig["projectIds"];
-  readonly excludeSubagents?: McpServerConfig["excludeSubagents"];
+  readonly projectIds?: ReadonlyArray<string>;
+  readonly excludeSubagents?: boolean;
 };
 
 export function sameMcpServerBinding(left: McpServerBinding, right: McpServerBinding): boolean {
@@ -294,82 +271,6 @@ export function sameMcpServerBinding(left: McpServerBinding, right: McpServerBin
     leftProjects.size === rightProjects.size &&
     [...leftProjects].every((id) => rightProjects.has(id))
   );
-}
-
-// Clients that predate a binding field drop it on whole-entry replacement, which would widen who reaches
-// the server; an omitted key keeps the saved binding, and `[]` or `false` clears it.
-function mergeMcpServersPatch(
-  current: ServerSettings["mcpServers"],
-  patch: NonNullable<ServerSettingsPatch["mcpServers"]>,
-): ServerSettings["mcpServers"] {
-  const next = new Map(Object.entries(current));
-  for (const [id, config] of Object.entries(patch)) {
-    if (config === null) {
-      next.delete(id);
-      continue;
-    }
-    const savedEntry = Object.hasOwn(current, id) ? current[id as keyof typeof current] : undefined;
-    if (isStdioPatch(config)) {
-      // Whole-entry like any other write, keeping an omitted binding for the same reason as below.
-      const savedBinding =
-        savedEntry !== undefined && isKnownMcpServer(savedEntry) ? savedEntry : undefined;
-      const projectIds = config.projectIds ?? savedBinding?.projectIds;
-      const excludeSubagents = config.excludeSubagents ?? savedBinding?.excludeSubagents;
-      const { projectIds: _p, excludeSubagents: _e, ...stdio } = config;
-      next.set(id, {
-        ...stdio,
-        ...(projectIds === undefined ? {} : { projectIds }),
-        ...(excludeSubagents === undefined ? {} : { excludeSubagents }),
-      });
-      continue;
-    }
-    if (!isHttpPatch(config)) {
-      // Clients only receive `{ transport }` for unknown transports; echoing that stub keeps what is saved.
-      if (
-        savedEntry !== undefined &&
-        !isKnownMcpServer(savedEntry) &&
-        Object.keys(config).length === 1 &&
-        config.transport === savedEntry.transport
-      ) {
-        continue;
-      }
-      next.set(id, config); // A newer client's transport: kept exactly as sent.
-      continue;
-    }
-    // A client that predates other transports sends no `transport`; it can't see a stdio or newer
-    // entry, so its write to that name is a clash, not a replacement. Only an explicit
-    // `transport: "http"` turns another transport's entry into an HTTP one.
-    if (savedEntry !== undefined && !isHttpMcpServer(savedEntry) && config.transport !== "http") {
-      continue;
-    }
-    // A saved token only carries over from an HTTP entry at the same binding.
-    const saved = savedEntry !== undefined && isHttpMcpServer(savedEntry) ? savedEntry : undefined;
-    const {
-      bearerToken,
-      projectIds: patchedProjectIds,
-      excludeSubagents: patchedExclude,
-      ...rest
-    } = config;
-    const savedBinding =
-      savedEntry !== undefined && isKnownMcpServer(savedEntry) ? savedEntry : undefined;
-    const projectIds = patchedProjectIds ?? savedBinding?.projectIds;
-    const excludeSubagents = patchedExclude ?? savedBinding?.excludeSubagents;
-    const merged = {
-      ...rest,
-      enabled: rest.enabled ?? savedBinding?.enabled ?? true,
-      ...(projectIds === undefined ? {} : { projectIds }),
-      ...(excludeSubagents === undefined ? {} : { excludeSubagents }),
-    };
-    next.set(id, {
-      ...merged,
-      bearerToken:
-        bearerToken ??
-        (saved !== undefined && sameMcpServerBinding(saved, { ...merged, url: merged.url.trim() })
-          ? saved.bearerToken
-          : ""),
-    });
-  }
-  return Object.fromEntries(next) as ServerSettings["mcpServers"];
 }
 
 // Secret persistence keys tokens by trimmed, lowercased host, so merge on the same key.
@@ -526,11 +427,10 @@ export function applyServerSettingsPatch(
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
     secretProviders: secretProvidersPatch,
-    mcpServers: mcpServersPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
-    agentMcpServers: agentMcpServersPatch,
+    mcpServers: mcpServersPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
@@ -750,9 +650,6 @@ export function applyServerSettingsPatch(
     ...(secretProvidersPatch !== undefined
       ? { secretProviders: mergeSettingsEntries(current.secretProviders, secretProvidersPatch) }
       : {}),
-    ...(mcpServersPatch !== undefined
-      ? { mcpServers: mergeMcpServersPatch(current.mcpServers, mcpServersPatch) }
-      : {}),
     ...(usagePriceOverridesPatch !== undefined
       ? {
           usagePriceOverrides: mergeSettingsEntries(
@@ -771,8 +668,8 @@ export function applyServerSettingsPatch(
       : {}),
     // Each server is replaced whole: deepMerge would mix a stdio and an http
     // transport, or keep a variable the client removed.
-    ...(agentMcpServersPatch !== undefined
-      ? { agentMcpServers: mergeSettingsEntries(current.agentMcpServers, agentMcpServersPatch) }
+    ...(mcpServersPatch !== undefined
+      ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
       : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined

@@ -8,7 +8,7 @@ import {
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
-  McpServerId,
+  McpServerName,
   ProviderDriverKind,
   ProviderInstanceId,
   ProjectId,
@@ -521,10 +521,13 @@ describe("settings mutation authorization", () => {
           yield* client[WS_METHODS.serverUpdateSettings]({
             patch: {
               mcpServers: {
-                [McpServerId.make("executor")]: {
-                  url: "https://executor.example.test/mcp",
-                  bearerToken: "",
+                [McpServerName.make("executor")]: {
                   enabled: true,
+                  transport: {
+                    type: "http",
+                    url: "https://executor.example.test/mcp",
+                    headers: [],
+                  },
                 },
               },
             },

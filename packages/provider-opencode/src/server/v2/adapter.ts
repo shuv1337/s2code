@@ -21,7 +21,6 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   isOrchestrationV2WorkActive,
   parseGoalCommand,
-  sharedMcpServerHarnessName,
   type ChatAttachment,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -44,6 +43,7 @@ import {
   mcpServerVariableRecord,
   type ProviderInstanceId,
   type ProviderTurnId,
+  type ResolvedMcpServer,
   type RunId,
   type RuntimeRequestId,
   ThreadId,
@@ -409,7 +409,6 @@ interface ThreadState {
   readonly strandedSteers: Set<string>;
   /** Prompts other clients queued while no T3 turn ran, shown once delivered; `leads` the next wake if no report preceded it. */
   readonly externalPrompts: Map<string, { readonly text: string; leads: boolean }>;
-  sharedMcp: ReadonlyArray<SharedMcpRegistration>;
   mcp: ReadonlyArray<McpRegistration>;
   /** The user's MCP servers OpenCode may hold for this thread, kept until a removal succeeds. */
   userMcp: Array<{ readonly name: string; readonly directory: string }>;
@@ -464,33 +463,15 @@ interface PendingRequest {
 
 const rule = (action: string, effect: Rule["effect"]): Rule => ({ action, resource: "*", effect });
 
-const threadMcpServerDigest = Effect.fnUntraced(function* (threadId: string) {
+/** OpenCode names tools `<server>_<tool>` and models reject names over 64 chars; a short hashed
+ * server name leaves room for the longest T3 tool name. */
+export const t3McpServerName = Effect.fn("t3McpServerName")(function* (threadId: string) {
   const crypto = yield* Digest.Digest;
   const digest = yield* crypto
     .digest(Digest.sha256, new TextEncoder().encode(threadId))
     .pipe(Effect.orDie);
-  return Hex.encode(digest).slice(0, 16);
+  return `t3-code-${Hex.encode(digest).slice(0, 16)}`;
 });
-
-/** OpenCode names tools `<server>_<tool>` and models reject names over 64 chars; a short hashed
- * server name leaves room for the longest T3 tool name. */
-export const t3McpServerName = Effect.fn("t3McpServerName")(function* (threadId: string) {
-  return `t3-code-${yield* threadMcpServerDigest(threadId)}`;
-});
-
-// Shared names have no "_", so "<server>_" never prefixes another server's registrations.
-export const sharedMcpServerName = Effect.fn("sharedMcpServerName")(function* (
-  server: string,
-  threadId: string,
-) {
-  const name = `${server}_${threadId.replaceAll(/[^a-zA-Z0-9_-]/g, "_")}`;
-  return name.length <= 64 ? name : `${server}_${yield* threadMcpServerDigest(threadId)}`;
-});
-
-interface SharedMcpRegistration {
-  readonly name: string;
-  readonly endpoint: string;
-}
 
 /**
  * The user's servers are registered per directory like T3's own, so each
@@ -543,33 +524,12 @@ interface UserToolRules {
   readonly disabledSkills: ReadonlyArray<string>;
 }
 
-/**
- * Threads share one daemon, so deny every thread's shared registrations, then allow only this thread's.
- * Shared tools get the mode's default rather than T3's allow; grants follow, so session approvals still apply.
- */
-const sharedMcpRules = (
-  policy: RulesPolicy,
-  shared: ReadonlyArray<SharedMcpRegistration> | null,
-): ReadonlyArray<Rule> =>
-  shared === null
-    ? []
-    : [
-        rule(`${sharedMcpServerHarnessName("")}*`, "deny"),
-        ...shared.map(({ name }) =>
-          rule(`${name}_*`, policy.runtimeMode === "full-access" ? "allow" : "ask"),
-        ),
-      ];
-
-const isSharedMcpAllow = (entry: Rule) =>
-  entry.action.startsWith(sharedMcpServerHarnessName("")) && entry.effect !== "deny";
-
 const sessionRules = (
   policy: RulesPolicy,
   paths: ReadonlyArray<Rule>,
   grants: ReadonlyArray<Rule>,
   mcpServerName: string | null,
   userTools: UserToolRules,
-  shared: ReadonlyArray<SharedMcpRegistration> | null = null,
 ): ReadonlyArray<Rule> => [
   ...(policy.runtimeMode === "full-access"
     ? [rule("*", "allow")]
@@ -587,7 +547,6 @@ const sessionRules = (
             effect: "allow",
           })),
       ]),
-  ...sharedMcpRules(policy, shared),
   ...grants,
   // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
   ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
@@ -1047,14 +1006,25 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         Effect.ensuring(Effect.sync(() => probes.inFlight.delete(directory))),
       );
     };
+    const executorCliOf = (server: ResolvedMcpServer) =>
+      server.transport.type === "stdio"
+        ? (parseExecutorCliStdioTarget({
+            command: server.transport.command,
+            args: server.transport.args,
+            env: mcpServerVariableRecord(server.transport.env),
+            platform,
+          }) ?? undefined)
+        : undefined;
+    // A user's `executor mcp --host` server is the native one Shuvcode already runs; registering both duplicates its tools.
     const withoutNativeExecutor = Effect.fnUntraced(function* (
-      servers: ReadonlyArray<McpProviderSession.SharedMcpServer>,
+      servers: ReadonlyArray<ResolvedMcpServer>,
       directory: string,
     ) {
-      const candidates = servers.flatMap(({ executorCli }) =>
-        executorCli === undefined ? [] : [executorCli],
-      );
-      if (candidates.length === 0) return servers;
+      const candidates = servers.flatMap((server) => {
+        const executorCli = executorCliOf(server);
+        return executorCli === undefined ? [] : [executorCli];
+      });
+      if (candidates.length === 0 || !(yield* connection.mcpReachable)) return servers;
       const activeConnection = connection;
       const probes = mcpStatusProbes;
       const hostExecutorEnvironment = OpenCode2Server.executorLaunchEnvironment(environment);
@@ -1107,8 +1077,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
 
       const sharedPaths = yield* resolveExecutables(candidates, hostExecutorEnvironment.pathEnv);
       const nativePaths = yield* resolveExecutables(native, launchEnvironment?.pathEnv ?? {});
-      return servers.filter(
-        ({ executorCli }) =>
+      return servers.filter((server) => {
+        const executorCli = executorCliOf(server);
+        return (
           executorCli === undefined ||
           !native.some((target) =>
             matchesExecutorCliStdioTarget(
@@ -1118,25 +1089,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 (side === "shared" ? sharedPaths : nativePaths).get(command) ?? null,
               platform,
             ),
-          ),
-      );
+          )
+        );
+      });
     });
 
     const mcpSetupFor = Effect.fnUntraced(function* (threadId: ThreadId | null, directory: string) {
       const session = threadId === null ? undefined : yield* mcpSessions.read(threadId);
       const reachable = session !== undefined && (yield* connection.mcpReachable);
-      const configured = session?.sharedMcpServers ?? [];
-      const servers = reachable ? yield* withoutNativeExecutor(configured, directory) : configured;
-      const shared =
-        threadId === null
-          ? []
-          : yield* Effect.forEach(servers, (server) =>
-              sharedMcpServerName(server.name, threadId).pipe(
-                Effect.provideService(Digest.Digest, crypto),
-                Effect.map((name) => ({ name, endpoint: server.endpoint })),
-              ),
-            );
-      return { session, directory, reachable, shared };
+      return { session, directory, reachable };
     });
 
     const supportsNativeGoals = () => compareSemverVersions(connection.version, "2.2.5") >= 0;
@@ -1230,7 +1191,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       stoppedChildren: new Set(),
       strandedSteers: new Set(),
       externalPrompts: new Map(),
-      sharedMcp: [],
       mcp: [],
       userMcp: [],
       instructions: undefined,
@@ -2538,36 +2498,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       yield* emit({ type: "app_thread.created", driver, appThread });
       yield* emitProviderThread(child);
       yield* emitSubagent(call);
-      // Reused children may retain old mode rules and new ones inherit the parent's; a match writes nothing.
-      yield* writeRules(child, rootOf(call.state).policy).pipe(
-        Effect.timeout(REQUEST_REPLY_TIMEOUT),
-        Effect.ignore({ log: true }),
-      );
-    });
-
-    // OpenCode copies a parent's rules onto its new child, shared-MCP allows included; strip them before it runs.
-    const withoutInheritedSharedMcp = Effect.fnUntraced(function* (
-      info: EventOf<"session.created">["data"],
-    ) {
-      const parent = info.parentID ?? "";
-      const inherited =
-        info.permissions ?? threads.get(parent)?.rules ?? announced.get(parent)?.permissions;
-      if (inherited === undefined || !inherited.some(isSharedMcpAllow)) {
-        return { ...info, permissions: inherited };
-      }
-      const permissions = inherited.filter((entry) => !isSharedMcpAllow(entry));
-      return yield* client.session
-        .update({ sessionID: Session.ID.make(info.sessionID), permissions })
-        .pipe(
+      // Reused child sessions may retain old mode rules; refresh policy as soon as the call identifies them.
+      if (info === undefined) {
+        yield* writeRules(child, rootOf(call.state).policy).pipe(
           Effect.timeout(REQUEST_REPLY_TIMEOUT),
-          Effect.as({ ...info, permissions }),
-          Effect.catchCause((cause) =>
-            Effect.logWarning(
-              "Could not strip shared MCP rules from an OpenCode subagent.",
-              cause,
-            ).pipe(Effect.as({ ...info, permissions: inherited })),
-          ),
+          Effect.ignore({ log: true }),
         );
+      }
     });
 
     const settleCall: (
@@ -3772,13 +3709,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const strayCaller = strays.get(event.data.parentID);
         if (strayCaller !== undefined) {
           strays.set(event.data.sessionID, strayCaller);
-          yield* withoutInheritedSharedMcp(event.data);
           return;
         }
         const owner = ownerOf(event.data.parentID);
         if (owner !== undefined) {
           childOwners.set(event.data.sessionID, owner);
-          announced.set(event.data.sessionID, yield* withoutInheritedSharedMcp(event.data));
+          announced.set(event.data.sessionID, event.data);
           holderOf(event.data.parentID)?.wakes.at(-1)?.children.add(event.data.sessionID);
         }
         return;
@@ -4509,7 +4445,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       thread: Pick<ThreadState, "directory" | "agent" | "grants">,
       policy: RulesPolicy,
       appThreadId: ThreadId | null,
-      shared: ReadonlyArray<SharedMcpRegistration>,
       registered: ReadonlyArray<{ readonly name: string }> = [],
     ) {
       const plan = policy.interactionMode === "plan";
@@ -4540,24 +4475,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             .filter((name) => !mcpServers.includes(name)),
           disabledSkills: tools?.disabledSkills ?? [],
         },
-        appThreadId === null ? null : shared,
       );
     });
 
-    const writeRules = Effect.fnUntraced(function* (
-      state: ThreadState,
-      policy: RulesPolicy,
-      shared = state.sharedMcp,
-    ) {
+    const writeRules = Effect.fnUntraced(function* (state: ThreadState, policy: RulesPolicy) {
       const root = rootOf(state);
-      const rules = yield* rulesFor(
-        state,
-        policy,
-        root.providerThread.appThreadId,
-        // Native subagents share the root thread's credential, so bindings cannot tell them apart.
-        state === root ? shared : [],
-        root.userMcp,
-      );
+      const rules = yield* rulesFor(state, policy, root.providerThread.appThreadId, root.userMcp);
       if (!sameRules(state.rules, rules)) {
         yield* client.session.update({
           sessionID: Session.ID.make(state.sessionId),
@@ -4566,7 +4489,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         state.rules = rules;
       }
       state.policy = policy;
-      state.sharedMcp = shared;
     });
 
     const writeTitle = Effect.fnUntraced(function* (state: ThreadState, title: string) {
@@ -4933,7 +4855,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       directory: string,
       mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
     ) {
-      const servers = yield* userMcpServers(mcpSession?.tools);
+      const servers = yield* withoutNativeExecutor(
+        yield* userMcpServers(mcpSession?.tools),
+        directory,
+      );
       if (servers.length === 0 && state.userMcp.length === 0) return;
       const prefix = yield* userMcpPrefixFor(threadId);
       const wanted = new Set(servers.map((server) => `${prefix}-${server.name}`));
@@ -4993,12 +4918,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       sessionId: string,
       state: ThreadState,
       turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
-      {
-        session: mcpSession,
-        directory,
-        reachable,
-        shared,
-      }: Effect.Success<ReturnType<typeof mcpSetupFor>>,
+      { session: mcpSession, directory, reachable }: Effect.Success<ReturnType<typeof mcpSetupFor>>,
     ) {
       // A configured server on another machine cannot reach T3's loopback endpoint (as in 1.x).
       const wanted: ReadonlyArray<McpRegistration> =
@@ -5011,12 +4931,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 url: mcpSession.endpoint,
                 credential: mcpSession.authorizationHeader,
               },
-              ...shared.map((server) => ({
-                name: server.name,
-                directory,
-                url: server.endpoint,
-                credential: mcpSession.authorizationHeader,
-              })),
             ];
       const kept = state.mcp.filter((current) =>
         wanted.some((registration) => sameRegistration(current, registration)),
@@ -5544,12 +5458,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           }
           const directory = threadInput.runtimePolicy.cwd ?? host.paths.cwd;
           const policy = threadInput.runtimePolicy;
-          const { shared } = yield* mcpSetupFor(threadInput.threadId, directory);
           const permissions = yield* rulesFor(
             { directory, agent: "build", grants: [] },
             policy,
             threadInput.threadId,
-            shared,
           );
           // A session created with a title is never titled by OpenCode's own model, so leave it unset.
           const created = yield* client.session.create({
@@ -5589,7 +5501,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             directory,
           );
           state.policy = policy;
-          state.sharedMcp = shared;
           return state.providerThread;
         },
         (effect, threadInput) =>
@@ -5630,8 +5541,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             );
           }
           if (!loaded) yield* recoverShells(state).pipe(Effect.ignore({ log: true }));
-          const { shared } = yield* mcpSetupFor(providerThread.appThreadId, state.directory);
-          yield* writeRules(state, threadInput.runtimePolicy ?? state.policy, shared);
+          yield* writeRules(state, threadInput.runtimePolicy ?? state.policy);
           if (cwd != null && native.location.directory !== cwd) {
             yield* client.session.move({
               sessionID: Session.ID.make(sessionId),
@@ -5741,7 +5651,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 turnInput.threadId,
                 directoryOf(turnInput.runtimePolicy.cwd),
               );
-              yield* writeRules(state, turnInput.runtimePolicy, mcp.shared);
+              yield* writeRules(state, turnInput.runtimePolicy);
               // A root thread's seed or generated title is left to OpenCode, which titles the session itself.
               if (
                 turnInput.appThread.titleRenamed === true ||
@@ -6293,8 +6203,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           // Forks inherit source worktrees and skip initial resume; relocate to the destination now.
           const cwd = forkInput.runtimePolicy?.cwd;
           const state = register(providerThread, forked, cwd ?? forked.location.directory);
-          const { shared } = yield* mcpSetupFor(providerThread.appThreadId, state.directory);
-          yield* writeRules(state, forkInput.runtimePolicy ?? state.policy, shared);
+          yield* writeRules(state, forkInput.runtimePolicy ?? state.policy);
           if (cwd != null && forked.location.directory !== cwd) {
             yield* client.session.move({
               sessionID: Session.ID.make(forked.id),

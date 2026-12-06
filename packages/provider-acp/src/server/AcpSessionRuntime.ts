@@ -162,6 +162,8 @@ export interface AcpSessionRuntimeOptions {
   ) => Effect.Effect<void, never>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+  /** Stdio stand-ins, by name, for HTTP servers an agent without HTTP MCP would drop. */
+  readonly httpMcpFallbacks?: ReadonlyMap<string, EffectAcpSchema.McpServer>;
   /** Only for dedicated first-party flavors whose agent takes HTTP MCP servers without advertising them. */
   readonly acceptsUnadvertisedHttpMcp?: boolean;
   readonly requestLogger?: (event: AcpSessionRequestLogEvent) => Effect.Effect<void, never>;
@@ -1120,6 +1122,7 @@ export interface AcpSessionActivationOptions {
   readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+  readonly httpMcpFallbacks?: ReadonlyMap<string, EffectAcpSchema.McpServer>;
 }
 
 export class AcpSessionRuntime extends Context.Service<
@@ -2405,9 +2408,15 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           : (activationOptions?.mcpServers ?? options.mcpServers ?? []);
     // Stdio is the only transport every agent must accept; an agent that
     // does not advertise http rejects the whole session over one entry.
-    return mcpCapabilities?.http === true || options.acceptsUnadvertisedHttpMcp === true
-      ? selected
-      : selected.filter((server) => !("type" in server) || server.type !== "http");
+    if (mcpCapabilities?.http === true || options.acceptsUnadvertisedHttpMcp === true) {
+      return selected;
+    }
+    const fallbacks = activationOptions?.httpMcpFallbacks ?? options.httpMcpFallbacks;
+    return selected.flatMap((server) => {
+      if (!("type" in server) || server.type !== "http") return [server];
+      const fallback = typeof server.name === "string" ? fallbacks?.get(server.name) : undefined;
+      return fallback === undefined ? [] : [fallback];
+    });
   };
 
   const sessionSetupFields = (initializeResult: EffectAcpSchema.InitializeResponse) => {

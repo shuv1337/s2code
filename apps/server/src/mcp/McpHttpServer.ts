@@ -82,10 +82,6 @@ import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
-import { SharedMcpServersToolkit } from "./toolkits/sharedMcpServers/tools.ts";
-import * as SharedMcpServersHandlers from "./toolkits/sharedMcpServers/handlers.ts";
-import * as SharedMcpServerManagement from "./SharedMcpServerManagement.ts";
-import * as SharedMcpServers from "./SharedMcpServers.ts";
 import { ProviderAccountSyncToolkit } from "./toolkits/providerAccountSync/tools.ts";
 import * as ProviderAccountSyncHandlers from "./toolkits/providerAccountSync/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
@@ -1574,15 +1570,6 @@ const layerEnvironmentToolkit = toolkitRegistration(
   EnvironmentHandlers.layer,
 ).pipe(Layer.provide(ThreadCommandExecutor.layer));
 
-const layerSharedMcpServersToolkit = toolkitRegistration(
-  SharedMcpServersToolkit,
-  SharedMcpServersHandlers.layer,
-).pipe(
-  Layer.provide(SharedMcpServerManagement.layer),
-  Layer.provide(SharedMcpServers.layer),
-  Layer.provide(ThreadCommandExecutor.layer),
-);
-
 const layerThemeToolkit = toolkitRegistration(ThemeToolkit, ThemeHandlers.layer).pipe(
   Layer.provide(ThreadCommandExecutor.layer),
 );
@@ -1671,7 +1658,6 @@ export const layerTools = Layer.mergeAll(
   layerProjectRegistration,
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
-  layerSharedMcpServersToolkit,
   layerThemeToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,

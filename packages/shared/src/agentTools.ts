@@ -2,7 +2,7 @@ import type { ServerSettings, ThreadToolOverrides } from "@t3tools/contracts";
 
 import { mergeProjectDisabledSkills } from "./projectSettings.ts";
 
-type EffectiveTools = Pick<ServerSettings, "disabledSkills" | "agentMcpServers">;
+type EffectiveTools = Pick<ServerSettings, "disabledSkills" | "mcpServers">;
 
 export function isSkillDisabled(disabledSkills: ReadonlyArray<string>, name: string): boolean {
   const lowered = name.toLowerCase();
@@ -42,15 +42,15 @@ export function applyThreadToolOverrides<Tools extends EffectiveTools>(
   const servers = overrides?.mcpServers ?? {};
   const skills = overrides?.skills ?? {};
   if (Object.keys(servers).length === 0 && Object.keys(skills).length === 0) return effective;
-  const agentMcpServers = Object.fromEntries(
-    Object.entries(effective.agentMcpServers).map(([name, server]) => [
+  const mcpServers = Object.fromEntries(
+    Object.entries(effective.mcpServers).map(([name, server]) => [
       name,
       Object.hasOwn(servers, name) ? { ...server, enabled: servers[name]! } : server,
     ]),
-  ) as Tools["agentMcpServers"];
+  ) as Tools["mcpServers"];
   const disabledSkills = mergeProjectDisabledSkills(
     effective.disabledSkills,
     Object.fromEntries(Object.entries(skills).map(([name, on]) => [name, !on])),
   );
-  return { ...effective, agentMcpServers, disabledSkills };
+  return { ...effective, mcpServers, disabledSkills };
 }

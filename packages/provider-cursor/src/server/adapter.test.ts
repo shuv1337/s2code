@@ -3498,35 +3498,13 @@ describe("CursorAdapterV2", () => {
       browserToolsAvailable: true,
     };
 
-    const t3CodeServer = {
+    assert.deepEqual(cursorMcpServers(mcpSession), {
       "t3-code": {
         type: "http",
         url: "http://127.0.0.1:43123/mcp",
         headers: {
           Authorization: "Bearer secret-cursor-mcp-token",
         },
-      },
-    } as const;
-    assert.deepEqual(cursorMcpServers(mcpSession), t3CodeServer);
-    assert.deepEqual(cursorMcpServers({ ...mcpSession, sharedMcpServers: [] }), t3CodeServer);
-    const sharedSession = {
-      ...mcpSession,
-      sharedMcpServers: [
-        { name: "executor", endpoint: "http://127.0.0.1:43123/mcp/servers/executor" },
-        { name: "docs", endpoint: "http://127.0.0.1:43123/mcp/servers/docs" },
-      ],
-    };
-    assert.deepEqual(cursorMcpServers(sharedSession), {
-      ...t3CodeServer,
-      executor: {
-        type: "http",
-        url: "http://127.0.0.1:43123/mcp/servers/executor",
-        headers: { Authorization: "Bearer secret-cursor-mcp-token" },
-      },
-      docs: {
-        type: "http",
-        url: "http://127.0.0.1:43123/mcp/servers/docs",
-        headers: { Authorization: "Bearer secret-cursor-mcp-token" },
       },
     });
 
@@ -3550,7 +3528,7 @@ describe("CursorAdapterV2", () => {
     );
     assert.notInclude(
       JSON.stringify(
-        CursorAgentSdk.loggedCursorSendOptions({ mcpServers: cursorMcpServers(sharedSession)! }),
+        CursorAgentSdk.loggedCursorSendOptions({ mcpServers: cursorMcpServers(mcpSession)! }),
       ),
       "secret-cursor-mcp-token",
     );

@@ -313,5 +313,5 @@ thread in that project with `delegatedFrom` pointing back to the parent, reusing
 remote-delegation lifecycle locally (`delegated_task.remote.request` / `remoteChild`
 with this environment's ID) without requiring linked environments. Shared isolation
 uses the target project root; worktree isolation prepares a checkout from the target
-repository's `HEAD`. Shared MCP server administration and audience bindings are
-documented in [MCP servers](../user/mcp-servers.md).
+repository's `HEAD`. MCP servers agents get are documented in
+[MCP servers and skills](../user/tools.md).

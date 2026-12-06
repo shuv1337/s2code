@@ -34,7 +34,6 @@ export type SettingsPath =
   | "/settings/voice-calls"
   | "/settings/browser"
   | "/settings/devices"
-  | "/settings/mcp-servers"
   | "/settings/scheduled-tasks"
   | "/settings/source-control"
   | "/settings/worktrees"
@@ -119,7 +118,6 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/voice-calls": msg("Voice calls"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
-  "/settings/mcp-servers": msg("MCP servers"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
   "/settings/source-control": msg("Source control & issues"),
@@ -171,7 +169,6 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/voice-calls",
       "/settings/browser",
       "/settings/devices",
-      "/settings/mcp-servers",
       "/settings/scheduled-tasks",
     ],
   },
@@ -1230,7 +1227,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/scheduled-tasks",
   },
   {
-    id: "agent-mcp-servers",
+    id: "mcp-servers",
     title: msg("MCP servers"),
     to: "/settings/tools",
     scope: "environment",
@@ -1278,16 +1275,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/devices",
     targetId: "device-sources",
     searchTerms: [msg("simulator support xcode android studio sdk avd runtime")],
-  },
-  {
-    id: "mcp-servers",
-    title: msg("MCP servers"),
-    to: "/settings/mcp-servers",
-    searchTerms: [
-      msg(
-        "remote mcp model context protocol tool servers url bearer token executor agents add remove test",
-      ),
-    ],
   },
   {
     id: "browser-profiles",
@@ -1678,7 +1665,6 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/voice-calls": "environment",
   "/settings/browser": null,
   "/settings/devices": null,
-  "/settings/mcp-servers": null,
   "/settings/source-control": "environment-defaults",
   "/settings/worktrees": "project-defaults",
   "/settings/connections": "connections",

@@ -5,7 +5,6 @@ import { assert, it } from "@effect/vitest";
 
 import {
   EnvironmentId,
-  McpServerId,
   MessageId,
   type ModelSelection,
   type OrchestrationV2AppThread,
@@ -28,7 +27,6 @@ import {
   missingWorkspaceMessage,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -957,7 +955,7 @@ function runBrowserAccessScenario(input: {
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
   readonly settingsUnreadable?: boolean;
-  readonly mcpServers?: ServerSettingsType["agentMcpServers"];
+  readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly projectMcpServers?: McpServerProjectOverrides;
 }) {
   return Effect.gen(function* () {
@@ -1014,7 +1012,7 @@ function runBrowserAccessScenario(input: {
             : (layer: ReturnType<typeof ServerSettings.layerTest>) => layer)(
             ServerSettings.layerTest({
               enableAgentBrowserAccess: input.enableAgentBrowserAccess,
-              ...(input.mcpServers === undefined ? {} : { agentMcpServers: input.mcpServers }),
+              ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
               ...(input.enableAgentDeviceAccess === undefined
                 ? {}
                 : { enableAgentDeviceAccess: input.enableAgentDeviceAccess }),
@@ -2453,39 +2451,14 @@ it.effect(
     }),
 );
 
-it.effect.each([
-  {
-    relationshipToParent: null,
-    delegated: false,
-    unreadable: false,
-    subagent: false,
-    shared: ["mine", "open"],
-  },
-  {
-    relationshipToParent: "subagent",
-    delegated: false,
-    unreadable: false,
-    subagent: true,
-    shared: ["open"],
-  },
-  {
-    relationshipToParent: null,
-    delegated: true,
-    unreadable: false,
-    subagent: false,
-    shared: ["open"],
-  },
-  // A thread that can't be read gets no shared servers, not even unbound ones.
-  { relationshipToParent: null, delegated: false, unreadable: true, subagent: false, shared: [] },
-] as const)(
-  "ProviderSessionManagerV2 marks MCP credentials of delegated children and binds shared servers ($relationshipToParent, delegated $delegated, unreadable $unreadable)",
-  ({ relationshipToParent, delegated, unreadable, subagent, shared }) =>
+it.effect.each([{ relationshipToParent: "subagent", subagent: true }] as const)(
+  "ProviderSessionManagerV2 marks MCP credentials of delegated children ($relationshipToParent)",
+  ({ relationshipToParent, subagent }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const mcpConfigs = yield* Ref.make<
         ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
       >([]);
-      const projectId = ProjectId.make("project-provider-session-manager-mcp-lineage");
       const effect = Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -2497,32 +2470,22 @@ it.effect.each([
           providerInstanceId: modelSelection.instanceId,
           threadId,
         });
-        const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now, projectId });
+        const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now });
         const parentThreadId = ThreadId.make("thread-provider-session-manager-mcp-parent");
-        if (!unreadable)
-          yield* eventSink.write({
-            events: [
-              {
-                ...created,
-                payload: {
-                  ...created.payload,
-                  lineage:
-                    relationshipToParent === null
-                      ? created.payload.lineage
-                      : { parentThreadId, relationshipToParent, rootThreadId: parentThreadId },
-                  ...(delegated
-                    ? {
-                        delegatedFrom: {
-                          environmentId: EnvironmentId.make("environment-elsewhere"),
-                          threadId: parentThreadId,
-                          title: "Parent",
-                        },
-                      }
-                    : {}),
-                },
+        yield* eventSink.write({
+          events: [
+            {
+              ...created,
+              payload: {
+                ...created.payload,
+                lineage:
+                  relationshipToParent === null
+                    ? created.payload.lineage
+                    : { parentThreadId, relationshipToParent, rootThreadId: parentThreadId },
               },
-            ],
-          });
+            },
+          ],
+        });
         yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
 
         const token = (yield* Ref.get(mcpConfigs))[0]?.authorizationHeader.replace(
@@ -2531,37 +2494,10 @@ it.effect.each([
         );
         assert.isDefined(token);
         assert.equal((yield* registry.resolve(token!))?.thread.subagent, subagent);
-        assert.deepEqual(
-          ((yield* Ref.get(mcpConfigs))[0]?.sharedMcpServers ?? []).map((server) => server.name),
-          shared.map((name) => `shared-${name}`),
-        );
-        if (!unreadable) yield* manager.close(providerSessionId);
+        yield* manager.close(providerSessionId);
       });
 
-      const url = "https://mcp.test/mcp";
-      yield* effect.pipe(
-        Effect.provide(
-          layerTest({
-            state,
-            idleTimeoutMs: 1_000,
-            mcpConfigs,
-            serverSettingsLayer: ServerSettings.layerTest({
-              mcpServers: {
-                [McpServerId.make("open")]: { url },
-                [McpServerId.make("mine")]: {
-                  url,
-                  projectIds: [projectId],
-                  excludeSubagents: true,
-                },
-                [McpServerId.make("elsewhere")]: {
-                  url,
-                  projectIds: [ProjectId.make("project-elsewhere")],
-                },
-              },
-            }),
-          }),
-        ),
-      );
+      yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000, mcpConfigs })));
     }),
 );
 
@@ -2827,25 +2763,6 @@ it.effect(
       const mcpConfigs = yield* Ref.make<
         ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
       >([]);
-      const executor = {
-        transport: "stdio",
-        command: "executor",
-        args: ["mcp", "--host", "https://executor.test"],
-        env: { EXECUTOR_NO_UPDATE_CHECK: "1" },
-        enabled: true,
-      } as const;
-      const settings = Context.get(
-        yield* Layer.build(
-          ServerSettings.layerTest({
-            mcpServers: {
-              [McpServerId.make("executor")]: executor,
-              [McpServerId.make("legacy")]: { url: "https://executor.test/mcp" },
-              [McpServerId.make("private")]: { ...executor, env: { EXECUTOR_TOKEN: "secret" } },
-            },
-          }),
-        ),
-        ServerSettings.ServerSettingsService,
-      );
       const effect = Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -2871,38 +2788,10 @@ it.effect(
 
         const original = (yield* Ref.get(mcpConfigs)).at(-1);
         assert.isDefined(original);
-        assert.deepEqual(original?.sharedMcpServers, [
-          {
-            name: "shared-executor",
-            endpoint: "http://127.0.0.1:43123/mcp/servers/executor",
-            executorCli: { command: "executor", origin: "https://executor.test" },
-          },
-          { name: "shared-legacy", endpoint: "http://127.0.0.1:43123/mcp/servers/legacy" },
-          { name: "shared-private", endpoint: "http://127.0.0.1:43123/mcp/servers/private" },
-        ]);
         const originalToken = original?.authorizationHeader.replace(/^Bearer\s+/, "");
         assert.isDefined(originalToken);
 
         yield* manager.detach({ providerSessionId, threadId, detail: "Workspace changed." });
-        yield* settings.updateSettings({
-          mcpServers: {
-            [McpServerId.make("executor")]: {
-              ...executor,
-              args: ["mcp", "--host=https://new-executor.test"],
-            },
-            [McpServerId.make("legacy")]: null,
-            [McpServerId.make("private")]: { ...executor, env: { PATH: "/other/bin" } },
-            [McpServerId.make("docs")]: {
-              url: "https://docs.test/mcp",
-              bearerToken: "",
-              enabled: true,
-            },
-            [McpServerId.make("bound")]: {
-              ...executor,
-              projectIds: [ProjectId.make("project-elsewhere")],
-            },
-          },
-        });
         assert.equal(
           (yield* registry.resolve(originalToken!))?.thread.threadId,
           threadId,
@@ -2920,15 +2809,6 @@ it.effect(
           original?.providerSessionId,
           "re-attach must reuse the existing credential, not rotate it",
         );
-        assert.deepEqual((yield* mcpSessions.read(threadId))?.sharedMcpServers, [
-          { name: "shared-docs", endpoint: "http://127.0.0.1:43123/mcp/servers/docs" },
-          {
-            name: "shared-executor",
-            endpoint: "http://127.0.0.1:43123/mcp/servers/executor",
-            executorCli: { command: "executor", origin: "https://new-executor.test" },
-          },
-          { name: "shared-private", endpoint: "http://127.0.0.1:43123/mcp/servers/private" },
-        ]);
         assert.equal((yield* registry.resolve(originalToken!))?.thread.threadId, threadId);
 
         yield* manager.close(providerSessionId);
@@ -2941,7 +2821,6 @@ it.effect(
             state,
             idleTimeoutMs: 1_000,
             mcpConfigs,
-            serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, settings),
           }),
         ),
       );

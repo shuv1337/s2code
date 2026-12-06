@@ -4837,7 +4837,7 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
 });
 
 describe("AntigravityAdapterV2 HTTP MCP exposure", () => {
-  it.effect("sends compact tool exposure on t3-code HTTP MCP only, never on shared servers", () =>
+  it.effect("sends compact tool exposure on t3-code HTTP MCP only", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const fileSystem = yield* FileSystem.FileSystem;
@@ -4852,7 +4852,6 @@ describe("AntigravityAdapterV2 HTTP MCP exposure", () => {
       const instanceId = ProviderInstanceId.make("antigravity-mcp-exposure-test");
       const threadId = ThreadId.make("thread-antigravity-mcp-exposure");
       const t3Endpoint = "http://127.0.0.1:43123/mcp";
-      const sharedEndpoint = "http://127.0.0.1:43123/mcp/shared/executor";
       yield* mcpSessions.set({
         environmentId: EnvironmentId.make("environment-antigravity-mcp-exposure"),
         threadId,
@@ -4861,7 +4860,6 @@ describe("AntigravityAdapterV2 HTTP MCP exposure", () => {
         endpoint: t3Endpoint,
         authorizationHeader: "Bearer antigravity-token",
         browserToolsAvailable: true,
-        sharedMcpServers: [{ name: "shared-executor", endpoint: sharedEndpoint }],
       });
 
       const adapter = yield* makeAntigravityAdapterV2({
@@ -4920,12 +4918,6 @@ describe("AntigravityAdapterV2 HTTP MCP exposure", () => {
             { name: "Authorization", value: "Bearer antigravity-token" },
             { name: "t3-tool-exposure", value: "compact" },
           ],
-        },
-        {
-          type: "http",
-          name: "shared-executor",
-          url: sharedEndpoint,
-          headers: [{ name: "Authorization", value: "Bearer antigravity-token" }],
         },
       ]);
     }).pipe(Effect.provide(layerSession)),

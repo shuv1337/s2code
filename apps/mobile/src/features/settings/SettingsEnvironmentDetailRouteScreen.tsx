@@ -7,7 +7,6 @@ import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-na
 import {
   AuthProvidersManageScope,
   AuthOrchestrationReadScope,
-  isHttpMcpServer,
   type EnvironmentId,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -45,7 +44,6 @@ import { ConnectionEnvironmentRow } from "../connection/ConnectionEnvironmentRow
 import { EnvironmentRoutesSection } from "./EnvironmentRoutesSection";
 import { OutdatedServerUpdateSection } from "./OutdatedServerUpdateSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
-import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import {
@@ -549,17 +547,6 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       </View>
                     ))}
                 </SettingsSection>
-                {config.environment.capabilities.sharedMcpServers === true ? (
-                  <SettingsSection title={gt`Agents`}>
-                    <SettingsRow
-                      icon="point.3.connected.trianglepath.dotted"
-                      label={gt`MCP servers`}
-                      value={`${Object.values(config.settings.mcpServers).filter(isHttpMcpServer).length}`}
-                      valuePosition="trailing"
-                      onPress={() => navigation.navigate("SettingsMcpServers", { environmentId })}
-                    />
-                  </SettingsSection>
-                ) : null}
               </>
             ) : null}
           </>

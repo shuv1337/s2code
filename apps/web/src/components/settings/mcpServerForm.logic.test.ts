@@ -1,9 +1,9 @@
-import type { AgentMcpServerConfig } from "@t3tools/contracts";
+import type { McpServerConfig } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { configOf, draftOf, draftProblem } from "./mcpServerForm.logic";
 
-const saved: AgentMcpServerConfig = {
+const saved: McpServerConfig = {
   enabled: false,
   transport: {
     type: "http",
@@ -43,7 +43,7 @@ describe("MCP server form", () => {
   });
 
   it("saves a registered OAuth client, keeping its saved secret", () => {
-    const withClient: AgentMcpServerConfig = {
+    const withClient: McpServerConfig = {
       enabled: true,
       transport: {
         type: "http",

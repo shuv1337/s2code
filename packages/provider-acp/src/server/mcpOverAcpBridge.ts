@@ -25,8 +25,6 @@ interface JsonRpcEnvelope {
 }
 
 interface Connection {
-  readonly endpoint: string;
-  readonly toolExposure: McpToolExposureMode | undefined;
   readonly mutex: Semaphore.Semaphore;
   sessionId: string | null;
   protocolVersion: string | null;
@@ -71,8 +69,7 @@ function errorMessage(error: unknown): string {
 }
 
 export interface AcpMcpOverAcpBridgeOptions {
-  /** Keyed by ACP `serverId`; every endpoint accepts the same session authorization. */
-  readonly endpoints: ReadonlyMap<string, string>;
+  readonly endpoint: string;
   readonly authorization: string;
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly allocateConnectionId: Effect.Effect<string>;
@@ -135,16 +132,16 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
         }
         const response = yield* Effect.tryPromise({
           try: (signal) =>
-            fetchImplementation(connection.endpoint, {
+            fetchImplementation(options.endpoint, {
               method: "POST",
               signal,
               headers: {
                 "content-type": "application/json",
                 accept: "application/json, text/event-stream",
                 authorization: options.authorization,
-                ...(connection.toolExposure === undefined
+                ...(options.toolExposure === undefined
                   ? {}
-                  : { [MCP_TOOL_EXPOSURE_HEADER]: connection.toolExposure }),
+                  : { [MCP_TOOL_EXPOSURE_HEADER]: options.toolExposure }),
                 ...(connection.sessionId === null
                   ? {}
                   : { "mcp-session-id": connection.sessionId }),
@@ -199,7 +196,7 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
       if (sessionId === null) return;
       const response = yield* Effect.tryPromise({
         try: (signal) =>
-          fetchImplementation(connection.endpoint, {
+          fetchImplementation(options.endpoint, {
             method: "DELETE",
             signal,
             headers: {
@@ -239,8 +236,7 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
 
   return {
     connect: Effect.fn("mcpOverAcpBridge.connect")(function* (request) {
-      const endpoint = options.endpoints.get(request.serverId);
-      if (endpoint === undefined) {
+      if (request.serverId !== "t3-code") {
         return yield* new AcpMcpOverAcpError({
           message: `Unknown ACP MCP server "${request.serverId}".`,
         });
@@ -250,8 +246,6 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
       }
       const connectionId = yield* options.allocateConnectionId;
       connections.set(connectionId, {
-        endpoint,
-        toolExposure: request.serverId === "t3-code" ? options.toolExposure : undefined,
         mutex: yield* Semaphore.make(1),
         sessionId: null,
         protocolVersion: null,
