@@ -104,6 +104,7 @@ import {
   releasePackageFiles,
 } from "./update-release-package-versions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { KDE_CAPTURE_HELPER_EXECUTABLE } from "@t3tools/shared/productIdentity";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { BRAND_ASSET_PATHS } from "./lib/brand-assets.ts";
 import { WindowsPreparedServerCacheError } from "./windows-prepared-server-cache.ts";
@@ -1797,6 +1798,14 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
     ),
   );
+
+  it("requires the staged KDE capture helper name in the Linux payload", () => {
+    assert.include(
+      LINUX_REQUIRED_RESOURCE_EXECUTABLES,
+      `kde-capture/${KDE_CAPTURE_HELPER_EXECUTABLE}`,
+    );
+    assert.notInclude(LINUX_REQUIRED_RESOURCE_EXECUTABLES, "kde-capture/t3-kde-snap-shot");
+  });
 
   it.effect("builds and stages native capture helpers for each Linux architecture", () =>
     Effect.scoped(
