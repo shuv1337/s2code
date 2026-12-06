@@ -278,7 +278,10 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
 
   const net = yield* NetService.NetService;
   const port = yield* net.findAvailablePort(47700);
-  const home = path.join(scratch, "home");
+  // On Linux the CLI writes $HOME/.cache before ensureProductHome checks S2CODE_HOME, so a shared
+  // home would look like foreign state and be refused.
+  const userHome = path.join(scratch, "user-home");
+  const s2codeHome = path.join(scratch, "s2code-home");
   const server = yield* spawner.spawn(
     ChildProcess.make(
       executable,
@@ -287,11 +290,11 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
         cwd: contentDir,
         env: {
           PATH: "",
-          HOME: home,
-          USERPROFILE: home,
+          HOME: userHome,
+          USERPROFILE: userHome,
           TMPDIR: scratch,
           TEMP: scratch,
-          S2CODE_HOME: home,
+          S2CODE_HOME: s2codeHome,
           // The archive has a release channel built in, so its events would
           // look like a real new install.
           S2CODE_TELEMETRY_ENABLED: "false",
