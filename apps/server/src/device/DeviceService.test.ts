@@ -3241,6 +3241,43 @@ describe("locating a device id across hosts", () => {
     }).pipe(Effect.provide(ServerSettings.layerTest({ enableDeviceSupport: true })), Effect.scoped),
   );
 
+  it.effect("records a replacement host's listing failure that ends after host refresh", () =>
+    Effect.gen(function* () {
+      const listing = yield* Deferred.make<void>();
+      const fail = yield* Deferred.make<void>();
+      const replacement = listingHost(macMini, [], {
+        list: () =>
+          Deferred.succeed(listing, undefined).pipe(
+            Effect.andThen(Deferred.await(fail)),
+            Effect.andThen(
+              Effect.fail(
+                new DeviceOperationError({
+                  operation: "list",
+                  reason: "request_failed",
+                  cause: null,
+                }),
+              ),
+            ),
+          ),
+      });
+      const hosts = new Map([[macMini.id, listingHost(macMini, ["MAC-UDID"])]]);
+      const service = yield* DeviceService.makeWithHosts(hosts).pipe(
+        Effect.provide(NodeCrypto.layer),
+      );
+      // The replaced host has listed, so its revision is past the replacement's.
+      yield* service.list;
+      hosts.set(macMini.id, replacement);
+      const listed = yield* service.list.pipe(Effect.forkChild);
+      yield* Deferred.await(listing);
+      yield* service.refreshHosts;
+      yield* Deferred.succeed(fail, undefined);
+      yield* Fiber.join(listed);
+      expect(
+        yield* service.locateDevice({ deviceId: DeviceId.make("MAC-UDID") }).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "DeviceListFailedError", hosts: [{ id: macMini.id }] });
+    }).pipe(Effect.provide(ServerSettings.layerTest({ enableDeviceSupport: true })), Effect.scoped),
+  );
+
   it.effect("finds an open device by id on whichever host it is on", () =>
     withTwoHosts((service) =>
       Effect.gen(function* () {

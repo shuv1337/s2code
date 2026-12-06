@@ -667,13 +667,13 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   // Tracks the last failed or incomplete device listing per host separately from readiness so a
   // later readiness check or agent-config error cannot mask a stale device list.
   const failedListings = new Map<DeviceHostId, ListingFailure>();
-  const listingRevisions = new Map<DeviceHostId, number>();
-  // The host instance whose listings the entries above describe. A replacement under the same id
-  // writes under its own lock, so cleanup compares instances rather than ids.
+  // Per instance, so a replaced host's revision never decides whether its replacement's failure counts.
+  const listingRevisions = new WeakMap<DeviceHost.DeviceHost["Service"], number>();
+  // The host instance whose failure and detail entries above describe. A replacement under the
+  // same id writes under its own lock, so cleanup compares instances rather than ids.
   const listingOwners = new Map<DeviceHostId, DeviceHost.DeviceHost["Service"]>();
   const forgetListing = (hostId: DeviceHostId) => {
     failedListings.delete(hostId);
-    listingRevisions.delete(hostId);
     discoveryDetails.delete(hostId);
     listingOwners.delete(hostId);
   };
@@ -693,7 +693,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         if (
           (yield* readDeviceSettings).enabled &&
           hosts.get(host.id) === host &&
-          (listingRevisions.get(host.id) ?? 0) === startedAt
+          (listingRevisions.get(host) ?? 0) === startedAt
         ) {
           claimListing(host);
           failedListings.set(host.id, { detail, androidIncomplete: true });
@@ -897,7 +897,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     const sessionKey = (session: DeviceSession) =>
       `${session.hostId}\u0000${session.deviceId}\u0000${session.threadId}\u0000${session.openedAt}`;
     const before = new Set((yield* SynchronizedRef.get(stateRef)).state.sessions.map(sessionKey));
-    const startedAt = listingRevisions.get(ready.hostId) ?? 0;
+    const startedAt = host ? (listingRevisions.get(host) ?? 0) : 0;
     const { devices, detail, androidDiscoveryIncomplete, incompletePlatforms } =
       yield* fetchDevices(ready).pipe(
         Effect.tapError((error) =>
@@ -911,7 +911,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         if (!(yield* readDeviceSettings).enabled || hosts.get(ready.hostId) !== host)
           return (yield* SynchronizedRef.get(stateRef)).state;
         claimListing(host);
-        listingRevisions.set(ready.hostId, (listingRevisions.get(ready.hostId) ?? 0) + 1);
+        listingRevisions.set(host, (listingRevisions.get(host) ?? 0) + 1);
         if (incompletePlatforms.length > 0 || androidDiscoveryIncomplete) {
           failedListings.set(ready.hostId, {
             detail: detail ?? "Device listing was incomplete.",
@@ -965,7 +965,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     yield* Effect.forEach(
       hosts.values(),
       (host) => {
-        const startedAt = listingRevisions.get(host.id) ?? 0;
+        const startedAt = listingRevisions.get(host) ?? 0;
         return Effect.gen(function* () {
           const ready = yield* readinessIfSupported(host.id);
           if (ready) yield* refresh(ready);
@@ -1024,7 +1024,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       const host = yield* resolveHost(hostId);
       if (!(yield* readDeviceSettings).enabled) return (yield* SynchronizedRef.get(stateRef)).state;
       let agentFailed = false;
-      const startedAt = listingRevisions.get(hostId) ?? 0;
+      const startedAt = listingRevisions.get(host) ?? 0;
       yield* Effect.gen(function* () {
         const ready =
           (yield* agentReadinessIfSupported(hostId).pipe(
