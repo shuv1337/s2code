@@ -412,6 +412,8 @@ interface ThreadState {
   mcp: ReadonlyArray<McpRegistration>;
   /** The user's MCP servers OpenCode may hold for this thread, kept until a removal succeeds. */
   userMcp: Array<{ readonly name: string; readonly directory: string }>;
+  /** The servers the last turn gave the thread; rules written between turns keep to them. */
+  userServers: ReadonlyArray<ResolvedMcpServer> | undefined;
   instructions: string | undefined;
 }
 
@@ -1207,6 +1209,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       externalPrompts: new Map(),
       mcp: [],
       userMcp: [],
+      userServers: undefined,
       instructions: undefined,
     });
 
@@ -4507,7 +4510,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         policy,
         root.providerThread.appThreadId,
         root.userMcp,
-        userServers,
+        userServers ?? root.userServers,
       );
       if (!sameRules(state.rules, rules)) {
         yield* client.session.update({
@@ -5680,6 +5683,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 turnInput.threadId,
                 directoryOf(turnInput.runtimePolicy.cwd),
               );
+              state.userServers = mcp.userServers;
               yield* writeRules(state, turnInput.runtimePolicy, mcp.userServers);
               // A root thread's seed or generated title is left to OpenCode, which titles the session itself.
               if (

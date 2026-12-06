@@ -164,6 +164,8 @@ export interface AcpSessionRuntimeOptions {
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   /** Stdio stand-ins, by name, for HTTP servers an agent without HTTP MCP would drop. */
   readonly httpMcpFallbacks?: ReadonlyMap<string, EffectAcpSchema.McpServer>;
+  /** The servers a session request hands the agent, after its transports are taken into account. */
+  readonly onSessionMcpServers?: (servers: ReadonlyArray<EffectAcpSchema.McpServer>) => void;
   /** Only for dedicated first-party flavors whose agent takes HTTP MCP servers without advertising them. */
   readonly acceptsUnadvertisedHttpMcp?: boolean;
   readonly requestLogger?: (event: AcpSessionRequestLogEvent) => Effect.Effect<void, never>;
@@ -2409,6 +2411,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     // Stdio is the only transport every agent must accept; an agent that
     // does not advertise http rejects the whole session over one entry.
     if (mcpCapabilities?.http === true || options.acceptsUnadvertisedHttpMcp === true) {
+      options.onSessionMcpServers?.(selected);
       return selected;
     }
     // An activation names its own servers, so the startup's stand-ins never outlive a change to them.
@@ -2416,11 +2419,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       activationOptions === undefined
         ? options.httpMcpFallbacks
         : activationOptions.httpMcpFallbacks;
-    return selected.flatMap((server) => {
+    const delivered = selected.flatMap((server) => {
       if (!("type" in server) || server.type !== "http") return [server];
       const fallback = typeof server.name === "string" ? fallbacks?.get(server.name) : undefined;
       return fallback === undefined ? [] : [fallback];
     });
+    options.onSessionMcpServers?.(delivered);
+    return delivered;
   };
 
   const sessionSetupFields = (initializeResult: EffectAcpSchema.InitializeResponse) => {

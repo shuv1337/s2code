@@ -737,6 +737,32 @@ function decodeSettingsFile(
   };
 }
 
+function withoutMovedMcpServers(
+  settings: ServerSettings,
+  placements: ReadonlyArray<{ readonly name: string; readonly projectId?: string }>,
+): ServerSettings {
+  const mcpServers: Record<string, unknown> = { ...settings.mcpServers };
+  const projectSettingsOverrides: Record<string, ProjectSettingsOverrides> = {
+    ...settings.projectSettingsOverrides,
+  };
+  for (const { name, projectId } of placements) {
+    if (projectId === undefined) {
+      delete mcpServers[name];
+      continue;
+    }
+    const overrides = projectSettingsOverrides[projectId];
+    if (overrides?.mcpServers === undefined) continue;
+    const { [name]: _moved, ...servers } = overrides.mcpServers;
+    projectSettingsOverrides[projectId] = { ...overrides, mcpServers: servers };
+  }
+  return {
+    ...settings,
+    mcpServers: mcpServers as ServerSettings["mcpServers"],
+    projectSettingsOverrides:
+      projectSettingsOverrides as ServerSettings["projectSettingsOverrides"],
+  };
+}
+
 const LEGACY_BITBUCKET_SECRET_NAMES: Readonly<Record<string, string>> = {
   accessToken: "bitbucket-access-token",
   apiToken: "bitbucket-api-token",
@@ -1325,8 +1351,14 @@ const make = Effect.gen(function* () {
         new Error("MCP server secrets saved by an older S2Code could not be copied."),
       );
     }
+    // Until their secrets are copied, the moved servers are left out: whatever sits under their
+    // new secret names may belong to another server.
     const migrated = settingsFileTrusted
-      ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
+      ? yield* moveInlineSettingsSecrets(
+          mcpSecretsCopied === false && mcpMigration !== undefined
+            ? withoutMovedMcpServers(sourceControlMigration.settings, mcpMigration.placements)
+            : sourceControlMigration.settings,
+        )
       : folded;
     if (
       mcpSecretsCopied !== false &&

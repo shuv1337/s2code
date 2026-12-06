@@ -2701,6 +2701,100 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerSettings));
   });
 
+  it.effect(
+    "leaves moved servers out while a secret under their new name can't be replaced",
+    () => {
+      const secrets = new Map<string, Uint8Array>([
+        [legacyToken, encoder.encode("exec-token")],
+        // Readable, but the store refuses to replace or remove it.
+        [headerSecret, encoder.encode("Bearer stale")],
+      ]);
+      const refused = new ServerSecretStore.SecretStorePersistError({
+        resource: headerSecret,
+        cause: PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "FileSystem",
+          method: "writeFile",
+          pathOrDescriptor: headerSecret,
+          description: "Read-only secret.",
+        }),
+      });
+      const layerStore = Layer.succeed(
+        ServerSecretStore.ServerSecretStore,
+        ServerSecretStore.ServerSecretStore.of({
+          get: (name) => Effect.succeed(Option.fromNullishOr(secrets.get(name))),
+          set: (name, value) =>
+            name.startsWith("mcp-env-")
+              ? Effect.fail(refused)
+              : Effect.sync(() => void secrets.set(name, value)),
+          create: () => Effect.void,
+          getOrCreateRandom: () => Effect.succeed(new Uint8Array()),
+          remove: (name) =>
+            name.startsWith("mcp-env-")
+              ? Effect.fail(refused)
+              : Effect.sync(() => void secrets.delete(name)),
+        }),
+      );
+      const layerSettings = ServerSettingsModule.layer.pipe(
+        Layer.provide(ManagedPolicy.layerTest()),
+        Layer.provide(layerStore),
+        Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+        Layer.provideMerge(
+          Layer.fresh(
+            ServerConfig.layerTest(process.cwd(), {
+              prefix: "t3code-server-settings-mcp-stale-test-",
+            }),
+          ),
+        ),
+      );
+      return Effect.gen(function* () {
+        yield* writeFile({ mcpServers: { executor: { url: executorUrl, bearerToken: marker } } });
+
+        const settings = yield* (yield* ServerSettingsModule.ServerSettingsService).getSettings;
+
+        assert.deepEqual(Object.keys(settings.mcpServers), []);
+        assert.notInclude(JSON.stringify(settings), "Bearer stale");
+      }).pipe(Effect.provide(layerSettings));
+    },
+  );
+
+  it.effect("keeps upstream servers' names and project switches when legacy servers move", () =>
+    Effect.gen(function* () {
+      const store = yield* ServerSecretStore.ServerSecretStore;
+      const project = ProjectId.make("project-docs-off");
+      const docsSecret = mcpServerSecretName({
+        owner: { kind: "environment" },
+        server: "docs",
+        variableKind: "header",
+        variable: "Authorization",
+      });
+      yield* store.set(docsSecret, encoder.encode("Bearer docs"));
+      yield* writeFile({
+        mcpServers: {
+          docs: {
+            transport: {
+              type: "http",
+              url: "https://docs.example.test/mcp",
+              headers: [{ name: "Authorization", value: "", sensitive: true, valueRedacted: true }],
+            },
+          },
+          legacy: { url: executorUrl, bearerToken: "" },
+        },
+        projectSettingsOverrides: { [project]: { mcpServers: { docs: { enabled: false } } } },
+      });
+
+      const settings = yield* (yield* ServerSettingsModule.ServerSettingsService).getSettings;
+
+      assert.deepEqual(Object.keys(settings.mcpServers).toSorted(), ["docs", "legacy"]);
+      const docs = settings.mcpServers["docs" as McpServerName]?.transport;
+      assert.equal(docs?.type === "http" ? docs.headers[0]?.value : undefined, "Bearer docs");
+      assert.isFalse(
+        resolveProjectSettings(settings, project).settings.mcpServers["docs" as McpServerName]
+          ?.enabled,
+      );
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("refuses MCP server writes from a client that decodes the retired list", () =>
     Effect.gen(function* () {
       const patch = { mcpServers: { [McpServerName.make("executor")]: null } };

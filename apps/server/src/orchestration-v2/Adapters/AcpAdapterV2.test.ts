@@ -8262,7 +8262,12 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.live("keeps asking for MCP elicitations after settings drop the user's servers", () =>
+  it.live.each([
+    // A stdio-only agent reaches a server with only an Authorization header over the bridge.
+    { label: "keeps asking", headers: ["Authorization"], asks: true },
+    // One it can't reach is dropped from the session, so T3's requests don't ask.
+    { label: "does not ask", headers: ["Authorization", "X-Api-Key"], asks: false },
+  ])("$label for MCP elicitations after settings drop the user's servers", ({ headers, asks }) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const path = yield* Path.Path;
@@ -8301,7 +8306,11 @@ describe("AcpAdapterV2", () => {
           servers: [
             {
               name: McpServerName.make("executor"),
-              transport: { type: "http", url: "https://executor.example.test/mcp", headers: [] },
+              transport: {
+                type: "http",
+                url: "https://executor.example.test/mcp",
+                headers: headers.map((name) => ({ name, value: "secret", sensitive: true })),
+              },
             },
           ],
           disabledSkills: [],
@@ -8345,7 +8354,7 @@ describe("AcpAdapterV2", () => {
         ),
       );
 
-      assert.strictEqual(events.at(-1)?.type, "runtime_request.updated");
+      assert.strictEqual(events.at(-1)?.type, asks ? "runtime_request.updated" : "turn.terminal");
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 

@@ -29,6 +29,8 @@ export interface LegacyMcpServersMigration {
   readonly migratedServers: ReadonlyArray<string>;
   /** Legacy entries that could not be moved, by id, with why. */
   readonly skippedServers: ReadonlyArray<{ readonly id: string; readonly reason: string }>;
+  /** Where each moved server landed: the environment, or each project it was scoped to. */
+  readonly placements: ReadonlyArray<{ readonly name: string; readonly projectId?: string }>;
   readonly changed: boolean;
 }
 
@@ -174,6 +176,7 @@ export function migrateLegacyMcpServers(file: unknown): LegacyMcpServersMigratio
     secretCopies: [],
     migratedServers: [],
     skippedServers: [],
+    placements: [],
     changed: false,
   };
   if (!Predicate.isObject(file)) return unchanged;
@@ -189,27 +192,32 @@ export function migrateLegacyMcpServers(file: unknown): LegacyMcpServersMigratio
   )
     ? { ...file.projectSettingsOverrides }
     : {};
-  // Every name in use anywhere: a project's own server replaces an environment one of its name.
-  const taken = new Set([
-    ...serverNames(agentServers),
-    ...Object.values(projectSettingsOverrides).flatMap((overrides) =>
-      Predicate.isObject(overrides) ? serverNames(overrides.mcpServers) : [],
-    ),
-  ]);
-  const claim = (id: string) => {
-    const name = suggestMcpServerName(id, taken);
-    taken.add(name);
-    return name;
-  };
-  // `agentMcpServers` held upstream's servers, so they keep their names.
+  // Upstream's servers keep their names, with their secrets and project switches;
+  // `agentMcpServers` held them, so another entry only moves aside for one of those.
   const mcpServers: Record<string, unknown> = { ...agentServers };
   for (const [id, entry] of Object.entries(saved)) {
-    if (!isLegacySharedMcpServer(entry)) mcpServers[claim(id)] = entry;
+    if (isLegacySharedMcpServer(entry)) continue;
+    mcpServers[suggestMcpServerName(id, new Set(Object.keys(mcpServers)))] = entry;
   }
+  // A moved server takes a name no project uses either: a project's own server replaces an
+  // environment one of its name, and its switch would turn the moved one on or off.
+  const projectNames = Object.values(projectSettingsOverrides).flatMap((overrides) =>
+    Predicate.isObject(overrides) ? serverNames(overrides.mcpServers) : [],
+  );
+  const claimed = new Set<string>();
+  const claim = (id: string) => {
+    const name = suggestMcpServerName(
+      id,
+      new Set([...Object.keys(mcpServers), ...projectNames, ...claimed]),
+    );
+    claimed.add(name);
+    return name;
+  };
 
   const secretCopies: Array<LegacyMcpSecretCopy> = [];
   const migratedServers: Array<string> = [];
   const skippedServers: Array<{ readonly id: string; readonly reason: string }> = [];
+  const placements: Array<{ readonly name: string; readonly projectId?: string }> = [];
   for (const [id, entry] of legacy) {
     const converted = convert(id, entry);
     if ("reason" in converted) {
@@ -222,6 +230,7 @@ export function migrateLegacyMcpServers(file: unknown): LegacyMcpServersMigratio
     if (projectIds.length === 0) {
       mcpServers[name] = { enabled, transport: converted.transport };
       secretCopies.push(...converted.secrets({ kind: "environment" }, name));
+      placements.push({ name });
     } else {
       for (const projectId of projectIds) {
         const overrides = Predicate.isObject(projectSettingsOverrides[projectId])
@@ -233,6 +242,7 @@ export function migrateLegacyMcpServers(file: unknown): LegacyMcpServersMigratio
           mcpServers: { ...servers, [name]: { enabled, transport: converted.transport } },
         };
         secretCopies.push(...converted.secrets({ kind: "project", id: projectId }, name));
+        placements.push({ name, projectId });
       }
     }
     migratedServers.push(name);
@@ -251,6 +261,7 @@ export function migrateLegacyMcpServers(file: unknown): LegacyMcpServersMigratio
     secretCopies,
     migratedServers,
     skippedServers,
+    placements,
     changed: true,
   };
 }
