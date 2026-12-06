@@ -452,11 +452,6 @@
   ],
   "7fcd2323ff2d0db8": "Sie ist möglicherweise unvollständig oder beschädigt. Speichere die ZIP-Datei, um sie in einer anderen App zu öffnen.",
   "c93f1b3dfbe58a92": "Zu groß zum Durchsuchen",
-  "c1d2d725cc63205d": [
-    "Durchsuchen funktioniert bis ",
-    ["size"],
-    ". Speichere die ZIP-Datei, um sie in einer anderen App zu öffnen."
-  ],
   "b401dc3c2f7e61bb": "Diese ZIP-Datei konnte nicht heruntergeladen werden",
   "8c18fd07bd45995d": "Prüfe die Verbindung zu dieser Umgebung und versuch es erneut.",
   "da7046455e7d4ecb": "ZIP-Datei wird geöffnet...",
@@ -645,7 +640,6 @@
   ],
   "1f2a2df3d9d79339": [["section"], " (", ["count"], ")"],
   "d5b0e09ba936e07b": "In Arbeit",
-  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
   "9b51a3499fc09585": "Benutzerdefiniert…",
   "eaea9892f463184a": "Genehmigung",
   "6e1d559a3856612e": "Eingabe",
@@ -3014,7 +3008,6 @@
   "982f001ae8ae0e6c": "Dynamische Workflows zur mobilen App hinzufügen",
   "13bd2f6aaa42b18b": "Studio-Mac",
   "a8c4fb20a2f35c12": "Den unzuverlässigen Deploy-Check reparieren",
-  "0a1c9427cbd01f9d": "Kurze Frage zur Seitenleiste",
   "14860e8cd952d1ca": "Move left",
   "fd3cae74f96bbb15": "Move right",
   "5494c0c76b288c83": ["Move to ", ["line"]],
@@ -13781,5 +13774,13 @@
   "1ab119761e56e578": "Legt helle und dunkle Darstellung fest",
   "24acaf6376f08666": ["Design ", ["theme"]],
   "fc81bc22e1922b68": ["Darstellung ", ["mode"]],
-  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt."
+  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
+  "20bcb51b72f81d18": "Trotzdem laden",
+  "ff043b6f11a3c75e": "Diese Datei ist zu groß für die Vorschau.",
+  "206e7ded56e57bd0": "In Fotos gesichert",
+  "3ddbe29369a0f958": "Video ist zu groß, um es als Datei zu teilen",
+  "83eb023509d8d7e6": "Videos über 50 MB können nicht direkt geteilt werden. Sichere es stattdessen in Fotos oder teile einen temporären Link (Empfänger müssen diesen Server erreichen können).",
+  "9c628cb3fde9da73": "Videos über 50 MB können nicht direkt geteilt werden. Speichere es stattdessen auf deinem Gerät oder teile einen temporären Link (Empfänger müssen diesen Server erreichen können).",
+  "c8e72948aaef7156": "Gesichert",
+  "d7607321ec3bd1a8": "Sichern"
 }

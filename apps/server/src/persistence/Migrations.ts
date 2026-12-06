@@ -150,6 +150,7 @@ import Migration0127 from "./Migrations/127_ScheduledRunPromptIndex.ts";
 import Migration0128 from "./Migrations/128_RunRestartContinuationIndex.ts";
 import Migration0129 from "./Migrations/129_PendingSettleScripts.ts";
 import Migration0130 from "./Migrations/130_CleanMessageSearchIndex.ts";
+import Migration0131 from "./Migrations/131_WorkflowRunResultPreviews.ts";
 
 // s2code fork: fork migration 4 added this column before upstream shipped it as 71.
 const peerLinkFenceOnce = Effect.gen(function* () {
@@ -291,6 +292,7 @@ const migrationEntries = [
   [128, "RunRestartContinuationIndex", Migration0128],
   [129, "PendingSettleScripts", Migration0129],
   [130, "CleanMessageSearchIndex", Migration0130],
+  [131, "WorkflowRunResultPreviews", Migration0131],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

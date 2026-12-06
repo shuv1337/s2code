@@ -71,6 +71,8 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import {
   MCP_TOOL_EXPOSURE_HEADER,
   parseMcpToolExposureMode,
+  CODEX_DIRECT_ONLY_T3_TOOL_SET,
+  MCP_DIRECT_TOOLS_HEADER,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
@@ -1862,12 +1864,19 @@ const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
     const exposure = yield* McpToolExposure.McpToolExposure;
     // Untraced: it runs once per tool on every list request.
-    return Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
+    return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = Option.getOrUndefined(
         yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
       );
       const providerSessionId = scope?.thread?.providerSessionId;
+      if (
+        providerSessionId !== undefined &&
+        headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&
+        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target)
+      ) {
+        return false;
+      }
       const mode = scope?.toolExposure;
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;

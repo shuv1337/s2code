@@ -555,7 +555,8 @@ const changeNames = (root: string, ...revisions: string[]) =>
     Effect.map(paths),
   );
 
-type TestDeletion = { readonly path: string; readonly reason: string };
+/** Without `name`, upstream's deletion of the whole file; with it, one case whose behavior upstream replaced. */
+type TestDeletion = { readonly path: string; readonly name?: string; readonly reason: string };
 const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   root: string,
   base: string,
@@ -585,7 +586,7 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
     if (!(yield* fs.exists(fullPath))) {
       if (upstreamDeleted) {
         if (original === ancestor) continue;
-        const exception = deletions.find(({ path }) => path === file);
+        const exception = deletions.find(({ path, name }) => path === file && name === undefined);
         if (exception) {
           yield* Console.log(`  Allowed upstream deletion ${file}: ${exception.reason}`);
           continue;
@@ -606,6 +607,15 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
     for (const [name, expected] of required) {
       const found = candidate.get(name)?.length ?? 0;
       if (found < expected) {
+        const retirement = incoming.has(file)
+          ? deletions.find(
+              (entry) => entry.path === file && entry.name !== undefined && entry.name === name,
+            )
+          : undefined;
+        if (retirement) {
+          yield* Console.log(`  Allowed retired case ${file} ${name}: ${retirement.reason}`);
+          continue;
+        }
         violations.push(`${file}: ${name ?? "(unnamed)"} expected ${expected}, found ${found}`);
       }
     }

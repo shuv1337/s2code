@@ -15,7 +15,13 @@
     }
   ],
   "workflowSecretAllowlist": ["GITHUB_TOKEN"],
-  "forkTestDeletions": [],
+  "forkTestDeletions": [
+    {
+      "path": "packages/ssh/src/tunnel.test.ts",
+      "name": "[\"stale managed pid file\",\"a reconnect names the previous server while it is still shutting down\"]",
+      "reason": "Upstream #49678 now SIGKILLs a remote server stuck shutting down and relaunches; its test 'a reconnect replaces a previous server stuck shutting down' covers the scenario."
+    }
+  ],
   "allowedCiJobs": ["ci"],
   "requiredCiSteps": {
     "ci": [

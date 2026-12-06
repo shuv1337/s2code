@@ -11,6 +11,7 @@ import {
   type ProviderDriverKind,
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
+  linkOriginIsFenced,
 } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -714,8 +715,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           bundle === undefined
             ? undefined
             : handoffs.applyBundle({
+                projectId: input.projectId,
                 repoRoot: project.workspaceRoot,
                 handoffId: input.source.handoffId,
+                fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
                 bundle,
                 uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
               });
