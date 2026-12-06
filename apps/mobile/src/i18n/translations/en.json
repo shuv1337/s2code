@@ -438,11 +438,6 @@
   "af8f2a96e9672196": [["error"], " Save the ZIP to open it in another app."],
   "7fcd2323ff2d0db8": "It may be incomplete or damaged. Save the ZIP to open it in another app.",
   "c93f1b3dfbe58a92": "Too large to browse here",
-  "c1d2d725cc63205d": [
-    "Browsing works up to ",
-    ["size"],
-    ". Save the ZIP to open it in another app."
-  ],
   "b401dc3c2f7e61bb": "Couldn't download this ZIP",
   "8c18fd07bd45995d": "Check the connection to this environment and try again.",
   "da7046455e7d4ecb": "Opening ZIP...",
@@ -626,7 +621,6 @@
   ],
   "1f2a2df3d9d79339": [["section"], " (", ["count"], ")"],
   "d5b0e09ba936e07b": "Working",
-  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
   "9b51a3499fc09585": "Custom…",
   "eaea9892f463184a": "Approval",
   "6e1d559a3856612e": "Input",
@@ -2999,7 +2993,6 @@
   "982f001ae8ae0e6c": "Add dynamic workflows to mobile",
   "13bd2f6aaa42b18b": "Studio Mac",
   "a8c4fb20a2f35c12": "Fix the flaky deploy check",
-  "0a1c9427cbd01f9d": "Quick question about the sidebar",
   "14860e8cd952d1ca": "Move left",
   "fd3cae74f96bbb15": "Move right",
   "5494c0c76b288c83": ["Move to ", ["line"]],
@@ -13533,5 +13526,13 @@
   "1ab119761e56e578": "Sets both light and dark appearances",
   "24acaf6376f08666": [["theme"], " theme"],
   "fc81bc22e1922b68": [["mode"], " appearance"],
-  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
+  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+  "20bcb51b72f81d18": "Load anyway",
+  "ff043b6f11a3c75e": "This file is too large to preview.",
+  "206e7ded56e57bd0": "Saved to Photos",
+  "3ddbe29369a0f958": "Video is too large to share as a file",
+  "83eb023509d8d7e6": "Videos over 50 MB cannot be shared directly. Save it to Photos instead, or share a temporary link (recipients must be able to reach this server).",
+  "9c628cb3fde9da73": "Videos over 50 MB cannot be shared directly. Save it to your device instead, or share a temporary link (recipients must be able to reach this server).",
+  "c8e72948aaef7156": "Saved",
+  "d7607321ec3bd1a8": "Save"
 }

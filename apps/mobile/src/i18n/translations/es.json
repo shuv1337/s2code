@@ -438,11 +438,6 @@
   "af8f2a96e9672196": [["error"], " Guarda el ZIP para abrirlo en otra app."],
   "7fcd2323ff2d0db8": "Puede estar incompleto o dañado. Guarda el ZIP para abrirlo en otra app.",
   "c93f1b3dfbe58a92": "Demasiado grande para explorarlo aquí",
-  "c1d2d725cc63205d": [
-    "Se puede explorar hasta ",
-    ["size"],
-    ". Guarda el ZIP para abrirlo en otra app."
-  ],
   "b401dc3c2f7e61bb": "No se pudo descargar este ZIP",
   "8c18fd07bd45995d": "Revisa la conexión con este entorno e inténtalo de nuevo.",
   "da7046455e7d4ecb": "Abriendo ZIP...",
@@ -631,7 +626,6 @@
   ],
   "1f2a2df3d9d79339": [["section"], " (", ["count"], ")"],
   "d5b0e09ba936e07b": "En curso",
-  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
   "9b51a3499fc09585": "Personalizado…",
   "eaea9892f463184a": "Aprobación",
   "6e1d559a3856612e": "Respuesta",
@@ -3045,7 +3039,6 @@
   "982f001ae8ae0e6c": "Añadir flujos de trabajo dinámicos a la app móvil",
   "13bd2f6aaa42b18b": "Mac del estudio",
   "a8c4fb20a2f35c12": "Arreglar la comprobación de despliegue inestable",
-  "0a1c9427cbd01f9d": "Pregunta rápida sobre la barra lateral",
   "14860e8cd952d1ca": "Move left",
   "fd3cae74f96bbb15": "Move right",
   "5494c0c76b288c83": ["Move to ", ["line"]],
@@ -13750,5 +13743,13 @@
   "1ab119761e56e578": "Define las apariencias clara y oscura",
   "24acaf6376f08666": ["Tema ", ["theme"]],
   "fc81bc22e1922b68": ["Apariencia ", ["mode"]],
-  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran."
+  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
+  "20bcb51b72f81d18": "Cargar de todos modos",
+  "ff043b6f11a3c75e": "Este archivo es demasiado grande para la vista previa.",
+  "206e7ded56e57bd0": "Guardado en Fotos",
+  "3ddbe29369a0f958": "El video es demasiado grande para compartirlo como archivo",
+  "83eb023509d8d7e6": "Los videos de más de 50 MB no se pueden compartir directamente. Guárdalo en Fotos o comparte un enlace temporal (los destinatarios deben poder acceder a este servidor).",
+  "9c628cb3fde9da73": "Los videos de más de 50 MB no se pueden compartir directamente. Guárdalo en tu dispositivo o comparte un enlace temporal (los destinatarios deben poder acceder a este servidor).",
+  "c8e72948aaef7156": "Guardado",
+  "d7607321ec3bd1a8": "Guardar"
 }
