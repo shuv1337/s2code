@@ -668,6 +668,20 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   // later readiness check or agent-config error cannot mask a stale device list.
   const failedListings = new Map<DeviceHostId, ListingFailure>();
   const listingRevisions = new Map<DeviceHostId, number>();
+  // The host instance whose listings the entries above describe. A replacement under the same id
+  // writes under its own lock, so cleanup compares instances rather than ids.
+  const listingOwners = new Map<DeviceHostId, DeviceHost.DeviceHost["Service"]>();
+  const forgetListing = (hostId: DeviceHostId) => {
+    failedListings.delete(hostId);
+    listingRevisions.delete(hostId);
+    discoveryDetails.delete(hostId);
+    listingOwners.delete(hostId);
+  };
+  const claimListing = (host: DeviceHost.DeviceHost["Service"]) => {
+    if (listingOwners.get(host.id) === host) return;
+    forgetListing(host.id);
+    listingOwners.set(host.id, host);
+  };
 
   const recordListingFailure = (
     host: DeviceHost.DeviceHost["Service"],
@@ -681,6 +695,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           hosts.get(host.id) === host &&
           (listingRevisions.get(host.id) ?? 0) === startedAt
         ) {
+          claimListing(host);
           failedListings.set(host.id, { detail, androidIncomplete: true });
         }
       }),
@@ -895,6 +910,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       Effect.gen(function* () {
         if (!(yield* readDeviceSettings).enabled || hosts.get(ready.hostId) !== host)
           return (yield* SynchronizedRef.get(stateRef)).state;
+        claimListing(host);
         listingRevisions.set(ready.hostId, (listingRevisions.get(ready.hostId) ?? 0) + 1);
         if (incompletePlatforms.length > 0 || androidDiscoveryIncomplete) {
           failedListings.set(ready.hostId, {
@@ -1827,14 +1843,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           snapshot.has(id) && snapshot.get(id) === publishedHosts.get(id);
         for (const [key, pending] of pendingShutdowns)
           if (!unchanged(pending.hostId)) pendingShutdowns.delete(key);
-        for (const id of failedListings.keys()) {
-          if (!unchanged(id)) failedListings.delete(id);
-        }
-        for (const id of listingRevisions.keys()) {
-          if (!unchanged(id)) listingRevisions.delete(id);
-        }
-        for (const id of discoveryDetails.keys()) {
-          if (!unchanged(id)) discoveryDetails.delete(id);
+        // Against live hosts, not the snapshot: a replacement may already have recorded its own.
+        for (const [id, owner] of listingOwners) {
+          if (hosts.get(id) !== owner) forgetListing(id);
         }
         yield* publish((state) => ({
           ...state,

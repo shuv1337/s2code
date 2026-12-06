@@ -553,6 +553,51 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       }),
   );
 
+  it.effect("retires one named fork case only while upstream does not declare it", () =>
+    Effect.gen(function* () {
+      const { root, git, write } = yield* fixture();
+      const retired = [
+        {
+          path: sharedTest,
+          name: JSON.stringify(["fork addition"]),
+          reason: "Upstream replaced it.",
+        },
+      ];
+      const check = () => gate(root, "fork-main", "upstream", retired);
+      const mergeUpstream = Effect.fn("upstreamSyncTest.mergeUpstream")(function* (
+        upstreamSource: string,
+      ) {
+        yield* git(["switch", "upstream"]);
+        yield* write(sharedTest, upstreamSource);
+        yield* git(["commit", "--quiet", "-am", "Upstream changes the suite"]);
+        yield* git(["switch", "main"]);
+        yield* git(["merge", "--no-commit", "upstream"], 1);
+      });
+
+      yield* mergeUpstream(commonTest + upstreamTest);
+      yield* write(sharedTest, commonTest + upstreamTest);
+      expect(yield* check()).toEqual([]);
+      expect(yield* gate(root, "fork-main", "upstream")).toEqual(["Fork tests"]);
+
+      // A second declaration with the same name is more than the one retired case.
+      yield* git(["merge", "--abort"]);
+      yield* write(sharedTest, commonTest + forkAddition + forkAddition);
+      yield* git(["commit", "--quiet", "-am", "Fork declares the case twice"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      yield* git(["merge", "--no-commit", "upstream"], 1);
+      yield* write(sharedTest, commonTest + upstreamTest);
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(sharedTest, commonTest + upstreamTest + forkAddition);
+      expect(yield* check()).toEqual([]);
+
+      // Upstream declaring the retired name again makes the exemption stale.
+      yield* git(["merge", "--abort"]);
+      yield* mergeUpstream(commonTest + upstreamTest + forkAddition);
+      yield* write(sharedTest, commonTest + upstreamTest + forkAddition);
+      expect(yield* check()).toEqual(["Fork tests"]);
+    }),
+  );
+
   it.effect("keeps the fork floor when a fork-modified suite upstream deleted is kept", () =>
     Effect.gen(function* () {
       const { root, git, write } = yield* fixture();

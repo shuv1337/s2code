@@ -604,15 +604,23 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
       upstreamDeleted && original !== ancestor
         ? requiredTests(file, original, undefined, undefined)
         : requiredTests(file, original, ancestor, incoming.has(file) ? upstreamSource : undefined);
+    const forkCases = Map.groupBy(testEntries(file, original), (name) => name);
+    const upstreamCases = Map.groupBy(testEntries(file, upstreamSource ?? ""), (name) => name);
     for (const [name, expected] of required) {
       const found = candidate.get(name)?.length ?? 0;
       if (found < expected) {
-        const retirement = incoming.has(file)
-          ? deletions.find(
-              (entry) => entry.path === file && entry.name !== undefined && entry.name === name,
-            )
-          : undefined;
-        if (retirement) {
+        const retirement =
+          name !== undefined && incoming.has(file)
+            ? deletions.find((entry) => entry.path === file && entry.name === name)
+            : undefined;
+        const baselineCount = forkCases.get(name)?.length ?? 0;
+        // Retires one fork case upstream replaced; a case upstream still declares stays required.
+        if (
+          retirement &&
+          baselineCount > 0 &&
+          (upstreamCases.get(name)?.length ?? 0) === 0 &&
+          baselineCount - found === 1
+        ) {
           yield* Console.log(`  Allowed retired case ${file} ${name}: ${retirement.reason}`);
           continue;
         }

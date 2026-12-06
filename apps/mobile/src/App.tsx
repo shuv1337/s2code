@@ -238,6 +238,8 @@ const appServiceDisposers = [
   installDirectIosPush(),
   installAgentNotificationNavigation(({ environmentId, threadId, notificationId, runId }) => {
     whenRootNavigationReady(() => {
+      // A tapped notification chooses its chat, also when the app had reopened that same chat.
+      markWorkspaceThreadReopened(undefined);
       rootNavigationRef.dispatch(
         selectWorkspaceDetail({
           name: "Thread",

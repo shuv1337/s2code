@@ -504,6 +504,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const reopening =
     routeName === "Thread" &&
     !props.inspectorPresentation &&
+    !params.notification &&
     environmentId !== null &&
     threadIdRaw !== null
       ? workspaceThreadReopening(environmentId, ThreadId.make(threadIdRaw))
