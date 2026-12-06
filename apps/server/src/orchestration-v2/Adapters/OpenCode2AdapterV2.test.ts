@@ -4911,13 +4911,16 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       });
       yield* Effect.addFinalizer(() => sessions.clear(threadId));
     });
-  const userExecutorRules = [
+  // A skipped Executor gets no allow; one OpenCode still holds is denied.
+  const userExecutorRules = (executor: "allow" | "deny" | "skipped" = "allow") => [
     out("session.update", {
       sessionID: SESSION,
       permissions: [
         ...t3Rules,
         { action: `${userDocsName}_*`, resource: "*", effect: "allow" },
-        { action: `${userExecutorName}_*`, resource: "*", effect: "allow" },
+        ...(executor === "skipped"
+          ? []
+          : [{ action: `${userExecutorName}_*`, resource: "*", effect: executor }]),
       ],
     }),
     reply("session.update", null),
@@ -4965,7 +4968,19 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       label: "matching pending server on a local external daemon",
       status: "pending",
       external: true,
+      suppress: true,
+    },
+    {
+      label: "bare user command on an external daemon whose PATH is unknown",
+      status: "connected",
+      external: true,
       bareUser: true,
+      noDiscovery: true,
+    },
+    {
+      label: "cold directory whose first status lists only S2Code's own server",
+      status: "connected",
+      ownStatusReads: 1,
       suppress: true,
     },
     {
@@ -5049,6 +5064,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       label: "no stdio Executor candidate makes no discovery requests",
       status: "connected",
       noCandidate: true,
+      noDiscovery: true,
     },
   ])("resolves a user's Executor server for $label", (scenario) =>
     Effect.gen(function* () {
@@ -5104,9 +5120,9 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           return clock.sleep(duration);
         },
       };
-      const { thread, runtime } = yield* resumed(
+      const opened = yield* resumed(
         [
-          ...userExecutorRules,
+          ...userExecutorRules(includeExecutor ? "allow" : "skipped"),
           ...addT3Mcp(directory),
           ...(includeExecutor
             ? scenario.noCandidate === true
@@ -5171,6 +5187,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
               Queue.offerUnsafe(hungReads, undefined);
               return new Promise<Response>(() => {});
             }
+            // S2Code's own registration lists first, before the native servers have booted.
+            if (statusReads < (scenario.ownStatusReads ?? 0)) {
+              statusReads++;
+              return Response.json({ data: [nativeMcpStatus(threadMcpName, "connected")] });
+            }
             const booting = statusReads++ < (scenario.coldReads ?? 0);
             const statusName = scenario.otherStatus === true ? "native-docs" : name;
             return Response.json({
@@ -5181,12 +5202,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             });
           },
         },
-      );
-      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
-      const started = yield* runtime
-        .startTurn({ ...turnInput(thread), runtimePolicy: { ...policy(), cwd: directory } })
-        .pipe(Effect.provideService(Clock.Clock, observedClock), Effect.forkScoped);
-      const retries = scenario.waits === true ? 19 : (scenario.hangRead ?? scenario.coldReads ?? 0);
+      ).pipe(Effect.provideService(Clock.Clock, observedClock), Effect.forkScoped);
+      const retries =
+        scenario.waits === true
+          ? 19
+          : (scenario.hangRead ?? scenario.coldReads ?? scenario.ownStatusReads ?? 0);
       yield* Effect.forEach(
         Array.from({ length: retries }),
         () => Queue.take(retrySleeps).pipe(Effect.andThen(TestClock.adjust("100 millis"))),
@@ -5196,20 +5216,25 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         yield* Queue.take(hungReads);
         yield* TestClock.adjust(`${2000 - 100 * scenario.hangRead} millis`);
       }
-      yield* Fiber.join(started);
+      const { thread, runtime } = yield* Fiber.join(opened);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn({
+        ...turnInput(thread),
+        runtimePolicy: { ...policy(), cwd: directory },
+      });
       assert.equal((yield* Fiber.join(terminal))?.status, "completed");
       const calls = (resource: string) =>
         requests.filter(([path]) => path === resource).map(([, directory]) => directory);
-      // The turn reads through the cold boot or its budget.
+      // Resume reads through the cold boot or its budget; the turn after it reads once.
       const expected =
-        scenario.noCandidate === true ||
+        scenario.noDiscovery === true ||
         scenario.ambientToken === true ||
         scenario.daemonProfile === true ||
         scenario.differentHome === true ||
         scenario.differentBus === true ||
         scenario.differentRuntimeDirectory === true
           ? []
-          : Array.from({ length: 1 + retries }, () => directory);
+          : Array.from({ length: 2 + retries }, () => directory);
       assert.deepEqual(calls("config"), expected);
       if (scenario.unavailable !== true) assert.deepEqual(calls("mcp"), expected);
     }).pipe(Effect.scoped),
@@ -5222,11 +5247,13 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       let nativeEnabled = false;
       const { runtime, thread } = yield* resumed(
         [
-          ...userExecutorRules,
+          ...userExecutorRules(),
           ...addT3Mcp(),
           ...addUserExecutor(command),
           ...addUserDocs(),
           ...executorPrompt,
+          // Skipped while OpenCode still holds it: denied until its removal goes through.
+          ...userExecutorRules("deny"),
           ...addT3Mcp(),
           removeMcp(userExecutorName),
           reply("mcp.remove", { status: 500, body: { message: "busy" } }),
@@ -5237,6 +5264,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           reply("mcp.remove", null),
           ...addUserDocs(),
           ...executorPrompt,
+          ...userExecutorRules("allow"),
           ...addT3Mcp(),
           ...addUserExecutor(command),
           ...addUserDocs(),

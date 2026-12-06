@@ -225,6 +225,27 @@ export function redactServerSettingsForClient(
   });
 }
 
+/**
+ * A client that still decodes the retired shared `mcpServers` sees none, and may not write any: its
+ * ids, a `null` that removes one included, would land in the list it can't see.
+ */
+export function ensureSettingsClientMayWrite(
+  client: SettingsClient,
+  patch: ServerSettingsPatch,
+  settingsPath: string,
+): Effect.Effect<void, ServerSettingsError> {
+  return client.legacySharedMcpServers && patch.mcpServers !== undefined
+    ? Effect.fail(
+        new ServerSettingsError({
+          settingsPath,
+          operation: "write-managed-setting",
+          managedSetting: "MCP servers",
+          managedBy: "a newer S2Code on this host",
+        }),
+      )
+    : Effect.void;
+}
+
 const mapObservabilityUrls = (
   observability: ServerSettings["observability"],
   f: (url: string, key: keyof ServerSettings["observability"]) => string,
@@ -1128,8 +1149,9 @@ const make = Effect.gen(function* () {
     },
   );
 
-  // Old secrets stay, so a rolled-back build keeps working. A failed copy leaves the file as it was,
-  // and the next load tries again.
+  // Old secrets stay, so a rolled-back build keeps working. A failed copy leaves the file as it was
+  // and refuses saves, which would write the moved servers without their secrets; the next load
+  // tries again.
   const copyLegacyMcpServerSecrets = Effect.fn("serverSettings.copyLegacyMcpServerSecrets")(
     function* (migration: NonNullable<ReturnType<typeof decodeSettingsFile>["mcpMigration"]>) {
       if (migration.skippedServers.length > 0) {
@@ -1153,6 +1175,8 @@ const make = Effect.gen(function* () {
             yield* Effect.logWarning("an MCP server secret saved by an older S2Code is missing", {
               server: copy.server,
             });
+            // Whatever an earlier server left under the new name is not this server's secret.
+            yield* secretStore.remove(copy.to);
             return true;
           }
           yield* secretStore.set(copy.to, textEncoder.encode(migratedSecretValue(copy, value)));
@@ -1296,6 +1320,11 @@ const make = Effect.gen(function* () {
       settingsFileTrusted && mcpMigration !== undefined
         ? yield* copyLegacyMcpServerSecrets(mcpMigration)
         : undefined;
+    if (mcpSecretsCopied === false) {
+      parseFailure = Option.some(
+        new Error("MCP server secrets saved by an older S2Code could not be copied."),
+      );
+    }
     const migrated = settingsFileTrusted
       ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
       : folded;

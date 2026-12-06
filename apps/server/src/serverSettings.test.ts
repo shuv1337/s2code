@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
   type ManagedPolicyDocument,
+  McpServerName,
   ModelSelection,
   ProjectId,
   ProjectScript,
@@ -19,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -2452,11 +2454,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
-  it.effect("moves a stdio server, its env secrets and its projects into project switches", () =>
+  it.effect("moves a project-scoped stdio server into those projects, with its env secrets", () =>
     Effect.gen(function* () {
       const store = yield* ServerSecretStore.ServerSecretStore;
       const app = ProjectId.make("project-app");
       const docs = ProjectId.make("project-docs");
+      const other = ProjectId.make("project-other");
       const args = ["mcp", "--host", "https://executor.example.test"];
       const audience = { projectIds: [docs, app], excludeSubagents: true };
       yield* store.set(
@@ -2473,50 +2476,50 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             projectIds: [docs, app],
             excludeSubagents: true,
           },
+          // Off before the move, and a project's switch of the same name must not turn it on.
+          off: { url: executorUrl, bearerToken: "", enabled: false },
         },
-        projectSettingsOverrides: { [app]: { defaultAutoPull: true } },
+        projectSettingsOverrides: {
+          [app]: { defaultAutoPull: true },
+          [other]: { mcpServers: { off: { enabled: true } } },
+        },
       });
 
       const settings = yield* (yield* ServerSettingsModule.ServerSettingsService).getSettings;
 
-      assert.deepEqual(settings.mcpServers.local, {
-        enabled: false,
-        transport: {
-          type: "stdio",
-          command: "executor",
-          args,
-          env: [
-            { name: "EXECUTOR_TOKEN", value: "env-secret", sensitive: true, valueRedacted: true },
-            { name: "NO_COLOR", value: "1", sensitive: true, valueRedacted: true },
-          ],
-        },
-      });
-      assert.deepEqual(settings.projectSettingsOverrides[app]?.mcpServers, {
-        local: { enabled: true },
-      });
-      assert.isTrue(settings.projectSettingsOverrides[app]?.defaultAutoPull);
-      assert.deepEqual(settings.projectSettingsOverrides[docs]?.mcpServers, {
-        local: { enabled: true },
-      });
-      const envSecret = (variable: string) =>
-        mcpServerSecretName({
-          owner: { kind: "environment" },
-          server: "local",
-          variableKind: "env",
-          variable,
+      const transport = {
+        type: "stdio" as const,
+        command: "executor",
+        args,
+        env: [
+          { name: "EXECUTOR_TOKEN", value: "env-secret", sensitive: true, valueRedacted: true },
+          { name: "NO_COLOR", value: "1", sensitive: true, valueRedacted: true },
+        ],
+      };
+      assert.notProperty(settings.mcpServers, "local");
+      for (const project of [app, docs]) {
+        assert.deepEqual(settings.projectSettingsOverrides[project]?.mcpServers, {
+          local: { enabled: true, transport },
         });
-      assert.equal(yield* readSecret(envSecret("EXECUTOR_TOKEN")), "env-secret");
-      assert.equal(yield* readSecret(envSecret("NO_COLOR")), "1");
+        const secret = (variable: string) =>
+          mcpServerSecretName({
+            owner: { kind: "project", id: project },
+            server: "local",
+            variableKind: "env",
+            variable,
+          });
+        assert.equal(yield* readSecret(secret("EXECUTOR_TOKEN")), "env-secret");
+        assert.equal(yield* readSecret(secret("NO_COLOR")), "1");
+        assert.isTrue(resolveProjectSettings(settings, project).settings.mcpServers.local?.enabled);
+      }
+      assert.isTrue(settings.projectSettingsOverrides[app]?.defaultAutoPull);
+      assert.isUndefined(resolveProjectSettings(settings, other).settings.mcpServers.local);
       assert.isTrue(settings.mcpGatewayEnabled);
-      // Projects see the server switched on; others don't.
-      assert.deepEqual(
-        resolveProjectSettings(settings, app).settings.mcpServers.local?.enabled,
-        true,
-      );
-      assert.deepEqual(
-        resolveProjectSettings(settings, ProjectId.make("other")).settings.mcpServers.local
+      // The disabled server takes a free name, so the other project's old switch can't reach it.
+      assert.isFalse(settings.mcpServers["off-2" as McpServerName]?.enabled);
+      assert.isFalse(
+        resolveProjectSettings(settings, other).settings.mcpServers["off-2" as McpServerName]
           ?.enabled,
-        false,
       );
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
@@ -2571,31 +2574,48 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         yield* store.set(legacyToken, encoder.encode("exec-token"));
         const upstream = {
           docs: { transport: { type: "http", url: "https://docs.example.test/mcp" } },
-          npx: { command: "npx", args: ["@playwright/mcp@latest"] },
+          // A label alone is no sign of the retired shape.
+          npx: { command: "npx", args: ["@playwright/mcp@latest"], label: "Playwright" },
+          keyed: {
+            url: "https://keyed.example.test/mcp",
+            headers: { "X-Api-Key": "k" },
+            label: "K",
+          },
         };
         yield* writeFile({ mcpServers: upstream });
 
         const settings = yield* (yield* ServerSettingsModule.ServerSettingsService).getSettings;
 
         assert.isFalse(settings.mcpGatewayEnabled);
-        assert.deepEqual(Object.keys(settings.mcpServers).toSorted(), ["docs", "npx"]);
+        assert.deepEqual(Object.keys(settings.mcpServers).toSorted(), ["docs", "keyed", "npx"]);
+        assert.equal(settings.mcpServers["npx" as McpServerName]?.transport.type, "stdio");
+        const keyed = settings.mcpServers["keyed" as McpServerName]?.transport;
+        assert.deepEqual(
+          keyed?.type === "http" ? keyed.headers.map(({ name, value }) => [name, value]) : [],
+          [["X-Api-Key", "k"]],
+        );
         assert.deepEqual(yield* readFile, { mcpServers: upstream });
         assert.equal(yield* readSecret(legacyToken), "exec-token");
 
         // A legacy server moved later copies its token and leaves the original in place.
+        // Names agentMcpServers already holds go to the other entries under a free name.
         yield* writeFile({
           mcpServers: {
             ...upstream,
             executor: { url: executorUrl, bearerToken: marker },
+            plain: { url: "https://plain.example.test/mcp" },
           },
-          agentMcpServers: { executor: upstream.docs },
+          agentMcpServers: { executor: upstream.docs, plain: upstream.docs },
         });
         const moved = yield* restartedSettings;
         assert.deepEqual(Object.keys(moved.mcpServers).toSorted(), [
           "docs",
           "executor",
+          "executor-2",
+          "keyed",
           "npx",
-          "shared-executor",
+          "plain",
+          "plain-2",
         ]);
         assert.equal(
           moved.mcpServers.executor?.transport.type === "http" &&
@@ -2608,7 +2628,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           yield* readSecret(
             mcpServerSecretName({
               owner: { kind: "environment" },
-              server: "shared-executor",
+              server: "executor-2",
               variableKind: "header",
               variable: "Authorization",
             }),
@@ -2617,6 +2637,100 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         );
         assert.notProperty(yield* readFile, "agentMcpServers");
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("never hands a moved server a secret left under its new name by another", () =>
+    Effect.gen(function* () {
+      const store = yield* ServerSecretStore.ServerSecretStore;
+      // The old token is gone, but an earlier server left one under the new name.
+      yield* store.set(headerSecret, encoder.encode("Bearer stale"));
+      yield* writeFile({ mcpServers: { executor: { url: executorUrl, bearerToken: marker } } });
+
+      const settings = yield* (yield* ServerSettingsModule.ServerSettingsService).getSettings;
+
+      assert.isUndefined(yield* readSecret(headerSecret));
+      const transport = settings.mcpServers["executor" as McpServerName]?.transport;
+      assert.deepEqual(transport?.type === "http" ? transport.headers : undefined, [
+        { name: "Authorization", value: "", sensitive: true },
+      ]);
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("refuses saves while a moved server's secret can't be copied", () => {
+    const cause = new ServerSecretStore.SecretStoreReadError({
+      resource: "mcp-server",
+      cause: PlatformError.systemError({
+        _tag: "PermissionDenied",
+        module: "FileSystem",
+        method: "readFile",
+        pathOrDescriptor: "mcp-server",
+        description: "Secret backend unavailable.",
+      }),
+    });
+    const layerSettings = ServerSettingsModule.layer.pipe(
+      Layer.provide(ManagedPolicy.layerTest()),
+      Layer.provide(layerFailingSecretStore(cause)),
+      Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+      Layer.provideMerge(
+        Layer.fresh(
+          ServerConfig.layerTest(process.cwd(), {
+            prefix: "t3code-server-settings-mcp-copy-failure-test-",
+          }),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const legacy = JSON.stringify({
+        mcpServers: { executor: { url: executorUrl, bearerToken: marker } },
+      });
+      yield* fileSystem.writeFileString(serverConfig.settingsPath, legacy);
+
+      yield* Effect.exit(service.getSettings);
+      const save = yield* Effect.exit(service.updateSettings({ defaultAutoPull: true }));
+
+      assert.isTrue(save._tag === "Failure");
+      // Refused before any secret is read for the save: the moved servers lack theirs.
+      assert.include(
+        save._tag === "Failure" ? (Cause.squash(save.cause) as { operation?: string }) : {},
+        { operation: "read-file" },
+      );
+      assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), legacy);
+    }).pipe(Effect.provide(layerSettings));
+  });
+
+  it.effect("refuses MCP server writes from a client that decodes the retired list", () =>
+    Effect.gen(function* () {
+      const patch = { mcpServers: { [McpServerName.make("executor")]: null } };
+      const legacy = { secretReferences: true, legacySharedMcpServers: true };
+      const refused = yield* Effect.exit(
+        ServerSettingsModule.ensureSettingsClientMayWrite(legacy, patch, "settings.json"),
+      );
+      assert.isTrue(refused._tag === "Failure");
+      yield* ServerSettingsModule.ensureSettingsClientMayWrite(legacy, {}, "settings.json");
+      yield* ServerSettingsModule.ensureSettingsClientMayWrite(
+        { secretReferences: true },
+        patch,
+        "settings.json",
+      );
+      assert.deepEqual(
+        ServerSettingsModule.redactServerSettingsForClient(
+          {
+            ...DEFAULT_SERVER_SETTINGS,
+            mcpServers: {
+              [McpServerName.make("executor")]: {
+                enabled: true,
+                transport: { type: "http", url: executorUrl, headers: [] },
+              },
+            },
+          },
+          legacy,
+        ).mcpServers,
+        {},
+      );
+    }),
   );
 
   it.effect("writes moved secrets readable only by their owner", () =>

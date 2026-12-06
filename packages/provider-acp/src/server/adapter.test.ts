@@ -88,8 +88,10 @@ describe("acpMcpContext HTTP fallbacks", () => {
       undefined,
       undefined,
     );
-    expect([...(context.httpFallbacks?.keys() ?? [])]).toEqual(["executor"]);
-    expect(context.httpFallbacks?.get("executor")).toMatchObject({
+    expect([...context.httpFallbacks.keys()]).toEqual(["executor"]);
+    // Their approval requests can't be told from T3's, so only full access skips the prompt.
+    expect(context.hasExternalMcpServers).toBe(true);
+    expect(context.httpFallbacks.get("executor")).toMatchObject({
       command: "/usr/bin/t3",
       env: expect.arrayContaining([
         { name: "T3_ACP_MCP_ENDPOINT", value: "https://executor.example.test/mcp" },

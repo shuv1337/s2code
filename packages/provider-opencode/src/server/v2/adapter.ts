@@ -975,6 +975,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     });
     // Replaced on reconnect so a probe against the old server cannot mark the new one's directories.
     let mcpStatusProbes = newMcpStatusProbes();
+    // S2Code's own registrations get a status at once, so only the user's own servers show the
+    // directory has booted.
+    const isOwnMcpServer = (name: string) => /^(shared-|t3-code-|t3u-)/.test(name);
+    const hasNativeStatus = ({ statusByName }: OpenCode2Client.NativeMcpSnapshot) =>
+      [...statusByName.keys()].some((name) => !isOwnMcpServer(name));
     const waitForMcpStatus = (
       activeConnection: OpenCode2Server.OpenCode2Connection,
       probes: ReturnType<typeof newMcpStatusProbes>,
@@ -989,7 +994,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         for (let retry = 0; retry < COLD_MCP_STATUS_RETRIES; retry++) {
           yield* Effect.sleep(COLD_MCP_STATUS_SPACING);
           snapshot = yield* activeConnection.nativeMcpSnapshot(directory);
-          if (snapshot === undefined || snapshot.statusByName.size > 0) break;
+          if (snapshot === undefined || hasNativeStatus(snapshot)) break;
         }
         if (snapshot !== undefined) probes.probed.add(directory);
         return snapshot;
@@ -1020,12 +1025,21 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       servers: ReadonlyArray<ResolvedMcpServer>,
       directory: string,
     ) {
-      const candidates = servers.flatMap((server) => {
+      const activeConnection = connection;
+      // An external daemon's PATH is unknown, so a bare command there names no known executable.
+      const executorCliHere = (server: ResolvedMcpServer) => {
         const executorCli = executorCliOf(server);
+        return executorCli !== undefined &&
+          activeConnection.external &&
+          !paths.isAbsolute(executorCli.command)
+          ? undefined
+          : executorCli;
+      };
+      const candidates = servers.flatMap((server) => {
+        const executorCli = executorCliHere(server);
         return executorCli === undefined ? [] : [executorCli];
       });
-      if (candidates.length === 0 || !(yield* connection.mcpReachable)) return servers;
-      const activeConnection = connection;
+      if (candidates.length === 0 || !(yield* activeConnection.mcpReachable)) return servers;
       const probes = mcpStatusProbes;
       const hostExecutorEnvironment = OpenCode2Server.executorLaunchEnvironment(environment);
       const launchEnvironment = activeConnection.executorLaunchEnvironment;
@@ -1044,12 +1058,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const origins = new Set(candidates.map(({ origin }) => origin));
       const configured = ({ servers: native }: OpenCode2Client.NativeMcpSnapshot) =>
         [...native].flatMap(([name, server]) => {
-          if (
-            server === undefined ||
-            server.disabled === true ||
-            /^(shared-|t3-code-|t3u-)/.test(name)
-          )
-            return [];
+          if (server === undefined || server.disabled === true || isOwnMcpServer(name)) return [];
           const [command, ...args] = server.command;
           if (activeConnection.external && !paths.isAbsolute(command)) return [];
           const target = parseExecutorCliStdioTarget({
@@ -1061,7 +1070,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           });
           return target !== null && origins.has(target.origin) ? [{ name, target }] : [];
         });
-      if (snapshot.statusByName.size > 0) {
+      if (hasNativeStatus(snapshot)) {
         probes.probed.add(directory);
       } else if (!probes.probed.has(directory) && configured(snapshot).length > 0) {
         // A policy-denied server never gets a status either, so wait out the boot once per directory.
@@ -1078,7 +1087,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const sharedPaths = yield* resolveExecutables(candidates, hostExecutorEnvironment.pathEnv);
       const nativePaths = yield* resolveExecutables(native, launchEnvironment?.pathEnv ?? {});
       return servers.filter((server) => {
-        const executorCli = executorCliOf(server);
+        const executorCli = executorCliHere(server);
         return (
           executorCli === undefined ||
           !native.some((target) =>
@@ -1097,7 +1106,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const mcpSetupFor = Effect.fnUntraced(function* (threadId: ThreadId | null, directory: string) {
       const session = threadId === null ? undefined : yield* mcpSessions.read(threadId);
       const reachable = session !== undefined && (yield* connection.mcpReachable);
-      return { session, directory, reachable };
+      // Read once per turn: the rules and the registrations must agree on a skipped Executor.
+      const userServers = yield* withoutNativeExecutor(
+        yield* userMcpServers(session?.tools),
+        directory,
+      );
+      return { session, directory, reachable, userServers };
     });
 
     const supportsNativeGoals = () => compareSemverVersions(connection.version, "2.2.5") >= 0;
@@ -4446,6 +4460,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       policy: RulesPolicy,
       appThreadId: ThreadId | null,
       registered: ReadonlyArray<{ readonly name: string }> = [],
+      userServers?: ReadonlyArray<ResolvedMcpServer>,
     ) {
       const plan = policy.interactionMode === "plan";
       const paths =
@@ -4456,7 +4471,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         appThreadId === null
           ? undefined
           : (yield* mcpSessions.read(ThreadId.make(appThreadId)))?.tools;
-      const servers = yield* userMcpServers(tools);
+      // A registration of a skipped Executor that failed to go is then denied, not allowed.
+      const servers =
+        userServers ??
+        (yield* withoutNativeExecutor(yield* userMcpServers(tools), thread.directory));
       const prefix =
         appThreadId === null || servers.length === 0
           ? undefined
@@ -4478,9 +4496,19 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     });
 
-    const writeRules = Effect.fnUntraced(function* (state: ThreadState, policy: RulesPolicy) {
+    const writeRules = Effect.fnUntraced(function* (
+      state: ThreadState,
+      policy: RulesPolicy,
+      userServers?: ReadonlyArray<ResolvedMcpServer>,
+    ) {
       const root = rootOf(state);
-      const rules = yield* rulesFor(state, policy, root.providerThread.appThreadId, root.userMcp);
+      const rules = yield* rulesFor(
+        state,
+        policy,
+        root.providerThread.appThreadId,
+        root.userMcp,
+        userServers,
+      );
       if (!sameRules(state.rules, rules)) {
         yield* client.session.update({
           sessionID: Session.ID.make(state.sessionId),
@@ -4853,12 +4881,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       state: ThreadState,
       threadId: ThreadId,
       directory: string,
-      mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
+      servers: ReadonlyArray<ResolvedMcpServer>,
     ) {
-      const servers = yield* withoutNativeExecutor(
-        yield* userMcpServers(mcpSession?.tools),
-        directory,
-      );
       if (servers.length === 0 && state.userMcp.length === 0) return;
       const prefix = yield* userMcpPrefixFor(threadId);
       const wanted = new Set(servers.map((server) => `${prefix}-${server.name}`));
@@ -4918,7 +4942,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       sessionId: string,
       state: ThreadState,
       turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
-      { session: mcpSession, directory, reachable }: Effect.Success<ReturnType<typeof mcpSetupFor>>,
+      {
+        session: mcpSession,
+        directory,
+        reachable,
+        userServers,
+      }: Effect.Success<ReturnType<typeof mcpSetupFor>>,
     ) {
       // A configured server on another machine cannot reach T3's loopback endpoint (as in 1.x).
       const wanted: ReadonlyArray<McpRegistration> =
@@ -4988,7 +5017,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (fresh && compareSemverVersions(connection.version, "2.2.6") < 0) {
         yield* Effect.sleep(MCP_TOOL_RELOAD_SETTLE);
       }
-      yield* prepareUserMcp(state, turnInput.threadId, directory, mcpSession);
+      yield* prepareUserMcp(state, turnInput.threadId, directory, userServers);
       const instructions = [
         buildRuntimeInstructions({
           agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
@@ -5651,7 +5680,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 turnInput.threadId,
                 directoryOf(turnInput.runtimePolicy.cwd),
               );
-              yield* writeRules(state, turnInput.runtimePolicy);
+              yield* writeRules(state, turnInput.runtimePolicy, mcp.userServers);
               // A root thread's seed or generated title is left to OpenCode, which titles the session itself.
               if (
                 turnInput.appThread.titleRenamed === true ||
@@ -5664,7 +5693,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               }
               for (const call of runningCalls(state)) {
                 if (call.child === undefined) continue;
-                yield* writeRules(call.child, turnInput.runtimePolicy).pipe(
+                yield* writeRules(call.child, turnInput.runtimePolicy, mcp.userServers).pipe(
                   Effect.timeout(REQUEST_REPLY_TIMEOUT),
                   Effect.ignore({ log: true }),
                 );

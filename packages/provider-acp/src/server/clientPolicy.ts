@@ -320,6 +320,7 @@ export function acpMcpToolApprovalElicitationDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.CreateElicitationRequest,
   nativeRequestId?: string,
+  externalMcpServersInjected = false,
 ): "ask" | "allow" | undefined {
   if (
     request.mode !== "form" ||
@@ -328,8 +329,12 @@ export function acpMcpToolApprovalElicitationDisposition(
   ) {
     return undefined;
   }
-  // T3's authenticated MCP endpoint enforces scope; only explicit approval mode needs a user prompt.
-  return acpPolicyRequiresApproval(runtimePolicy) ? "ask" : "allow";
+  if (acpPolicyRequiresApproval(runtimePolicy)) return "ask";
+  // T3's authenticated MCP endpoint enforces scope. These requests do not name their server, so
+  // once the user's own servers are injected, only full access skips the prompt.
+  return externalMcpServersInjected && runtimePolicy.runtimeMode !== "full-access"
+    ? "ask"
+    : "allow";
 }
 
 export function acpClientExecuteDisposition(

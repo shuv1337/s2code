@@ -51,6 +51,8 @@ interface JsonRpcEnvelope {
 }
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
+const INPUT_CLOSED_GRACE = "5 seconds";
+const SESSION_CLOSE_TIMEOUT = "2 seconds";
 
 export interface AcpMcpStdioBridgeOptions {
   readonly endpoint: string;
@@ -359,7 +361,30 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       Stream.runForEach(dispatch),
       Effect.ignoreCause,
     );
-    yield* Fiber.awaitAll(running);
+    // The agent closed stdin: answer what it already sent if that is quick, then stop waiting on
+    // slow requests and end the upstream session rather than leave it open on the server.
+    yield* Fiber.awaitAll(running).pipe(Effect.timeoutOption(INPUT_CLOSED_GRACE));
+    yield* Effect.forEach([...running], Fiber.interrupt, { discard: true });
+    const closing = sessionId;
+    if (closing !== null) {
+      yield* Effect.tryPromise({
+        try: (signal) =>
+          fetchImplementation(options.endpoint, {
+            method: "DELETE",
+            headers: {
+              authorization: options.authorization,
+              "mcp-session-id": closing,
+              ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
+            },
+            signal,
+          }),
+        catch: bridgeError,
+      }).pipe(
+        Effect.flatMap(discardResponseBody),
+        Effect.timeout(SESSION_CLOSE_TIMEOUT),
+        Effect.ignoreCause,
+      );
+    }
   });
 }
 

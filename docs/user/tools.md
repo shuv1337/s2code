@@ -7,7 +7,7 @@ never into settings.json. You can also edit the environment's `<s2code-home>/use
 (`~/.s2code-v2/userdata/settings.json` by default) yourself. S2Code reads the file as soon as it's saved.
 Agent sessions get the change when they next start.
 
-**Found in your agents** in Settings → Tools lists the servers Claude, Codex, Grok Build, Kiro,
+**Found in your agents** in Settings → Tools lists the servers Claude, Codex, Cursor, Kiro,
 Antigravity and fx load from their own config files on that environment. **Add** copies one
 into S2Code's list, so every agent gets it. `${NAME}` references come along; keys and other values
 written into the agent's config don't, so the form asks for them again. S2Code never changes those
@@ -15,7 +15,8 @@ files. A server that signs in with OAuth needs signing in again in S2Code.
 
 Servers saved by an older S2Code's **MCP servers** settings move into this list on the first
 start after updating, with their tokens and keys, and **Settings → Labs → MCP gateway** turns on.
-A server that reached only some projects stays off for the environment and on for those projects.
+A server that reached only some projects becomes each of those projects' own server, and a
+server whose name is already taken gets a free one, such as `executor-2`.
 
 If the file isn't valid JSON or holds a value S2Code can't read, S2Code runs on default settings
 until the file is fixed. The server log says what it couldn't read.

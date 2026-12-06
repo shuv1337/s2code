@@ -2411,7 +2411,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     if (mcpCapabilities?.http === true || options.acceptsUnadvertisedHttpMcp === true) {
       return selected;
     }
-    const fallbacks = activationOptions?.httpMcpFallbacks ?? options.httpMcpFallbacks;
+    // An activation names its own servers, so the startup's stand-ins never outlive a change to them.
+    const fallbacks =
+      activationOptions === undefined
+        ? options.httpMcpFallbacks
+        : activationOptions.httpMcpFallbacks;
     return selected.flatMap((server) => {
       if (!("type" in server) || server.type !== "http") return [server];
       const fallback = typeof server.name === "string" ? fallbacks?.get(server.name) : undefined;
