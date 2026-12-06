@@ -194,9 +194,14 @@ export function migrateLegacyMcpServers(file: unknown): LegacyMcpServersMigratio
     : {};
   // Upstream's servers keep their names, with their secrets and project switches;
   // `agentMcpServers` held them, so another entry only moves aside for one of those.
+  // Every name that stays is placed as written before any clash takes a free one.
   const mcpServers: Record<string, unknown> = { ...agentServers };
-  for (const [id, entry] of Object.entries(saved)) {
-    if (isLegacySharedMcpServer(entry)) continue;
+  const upstream = Object.entries(saved).filter(([, entry]) => !isLegacySharedMcpServer(entry));
+  const clashing = upstream.filter(([id]) => Object.hasOwn(mcpServers, id));
+  for (const [id, entry] of upstream) {
+    if (!Object.hasOwn(mcpServers, id)) mcpServers[id] = entry;
+  }
+  for (const [id, entry] of clashing) {
     mcpServers[suggestMcpServerName(id, new Set(Object.keys(mcpServers)))] = entry;
   }
   // A moved server takes a name no project uses either: a project's own server replaces an

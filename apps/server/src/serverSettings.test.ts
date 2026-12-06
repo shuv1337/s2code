@@ -2795,6 +2795,33 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect("keeps every upstream key as written and gives a clash the next free name", () =>
+    Effect.gen(function* () {
+      const server = (host: string) => ({
+        transport: { type: "http", url: `https://${host}.example.test/mcp` },
+      });
+      yield* writeFile({
+        mcpServers: { "docs-": server("dash"), docs: server("plain"), "docs-2": server("two") },
+        agentMcpServers: { docs: server("agent") },
+      });
+
+      const settings = yield* (yield* ServerSettingsModule.ServerSettingsService).getSettings;
+
+      const urls = Object.fromEntries(
+        Object.entries(settings.mcpServers).map(([name, entry]) => [
+          name,
+          entry.transport.type === "http" ? entry.transport.url : "",
+        ]),
+      );
+      assert.deepEqual(urls, {
+        docs: "https://agent.example.test/mcp",
+        "docs-": "https://dash.example.test/mcp",
+        "docs-2": "https://two.example.test/mcp",
+        "docs-3": "https://plain.example.test/mcp",
+      });
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("refuses MCP server writes from a client that decodes the retired list", () =>
     Effect.gen(function* () {
       const patch = { mcpServers: { [McpServerName.make("executor")]: null } };
