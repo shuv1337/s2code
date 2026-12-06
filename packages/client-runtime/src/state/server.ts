@@ -1536,7 +1536,7 @@ export function createServerEnvironmentAtoms<R, E>(
   // Only which servers sit at which addresses, and sign-ins, change an icon; other settings don't.
   const mcpServerIconInputs = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
-      const servers = get(settingsValueAtom(environmentId))?.agentMcpServers ?? {};
+      const servers = get(settingsValueAtom(environmentId))?.mcpServers ?? {};
       const addresses = Object.entries(servers)
         .map(([name, config]) =>
           config.transport.type === "http" ? `${name} ${config.transport.url}` : name,
@@ -2258,10 +2258,6 @@ export function createServerEnvironmentAtoms<R, E>(
     checkOtlpEndpoint: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-otlp-endpoint",
       tag: WS_METHODS.serverCheckOtlpEndpoint,
-    }),
-    testMcpServer: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:test-mcp-server",
-      tag: WS_METHODS.serverTestMcpServer,
     }),
     checkSecretSource: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-secret-source",

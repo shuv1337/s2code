@@ -385,56 +385,38 @@ describe("MuseAdapterV2", () => {
   it.effect("connects the thread's MCP credential on native start and resume", () =>
     Effect.gen(function* () {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
-      for (const [sharedMcpServers, sharedConfig] of [
-        [undefined, {}],
-        [[], {}],
-        [
-          [{ name: "executor", endpoint: "http://127.0.0.1:43210/mcp/servers/executor" }],
-          {
-            executor: {
+      const config = {
+        environmentId: EnvironmentId.make("test-environment"),
+        threadId: THREAD_ID,
+        providerSessionId: "test-session",
+        providerInstanceId: INSTANCE_ID,
+        endpoint: "http://127.0.0.1:43210/mcp",
+        authorizationHeader: "Bearer thread-scoped-test-token",
+        browserToolsAvailable: true,
+      };
+      for (const nativeId of [undefined, "saved-native-session"]) {
+        yield* sessions.set(config);
+        const fake = yield* makeFakeMuse();
+        fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
+        const harness = yield* makeHarness(fake, INSTANCE_ID, nativeId);
+        const call = yield* fake.takeCall(nativeId ? "session/resume" : "session/start");
+        assert.deepStrictEqual(call.params.config, {
+          mcpServers: {
+            "t3-code": {
               transport: "streamableHttp",
               mode: "optional",
-              url: "http://127.0.0.1:43210/mcp/servers/executor",
+              url: "http://127.0.0.1:43210/mcp",
               headers: { Authorization: "Bearer thread-scoped-test-token" },
             },
           },
-        ],
-      ] as const) {
-        const config = {
-          environmentId: EnvironmentId.make("test-environment"),
-          threadId: THREAD_ID,
-          providerSessionId: "test-session",
-          providerInstanceId: INSTANCE_ID,
-          endpoint: "http://127.0.0.1:43210/mcp",
-          authorizationHeader: "Bearer thread-scoped-test-token",
-          browserToolsAvailable: true,
-          ...(sharedMcpServers === undefined ? {} : { sharedMcpServers }),
-        };
-        for (const nativeId of [undefined, "saved-native-session"]) {
-          yield* sessions.set(config);
-          const fake = yield* makeFakeMuse();
-          fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
-          const harness = yield* makeHarness(fake, INSTANCE_ID, nativeId);
-          const call = yield* fake.takeCall(nativeId ? "session/resume" : "session/start");
-          assert.deepStrictEqual(call.params.config, {
-            mcpServers: {
-              "t3-code": {
-                transport: "streamableHttp",
-                mode: "optional",
-                url: "http://127.0.0.1:43210/mcp",
-                headers: { Authorization: "Bearer thread-scoped-test-token" },
-              },
-              ...sharedConfig,
-            },
-          });
-          yield* sessions.clear(THREAD_ID);
-          yield* harness.runtime.startTurn({
-            ...(yield* turnInput(harness.providerThread, 1, harness.policy)),
-            agentFeedback: "auto",
-          });
-          const turn = yield* fake.takeCall("turn/start");
-          assert.match(JSON.stringify(turn.params.input), /t3_feedback/);
-        }
+        });
+        yield* sessions.clear(THREAD_ID);
+        yield* harness.runtime.startTurn({
+          ...(yield* turnInput(harness.providerThread, 1, harness.policy)),
+          agentFeedback: "auto",
+        });
+        const turn = yield* fake.takeCall("turn/start");
+        assert.match(JSON.stringify(turn.params.input), /t3_feedback/);
       }
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );

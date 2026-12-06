@@ -117,10 +117,6 @@ import { SettingsEnvironmentsRouteScreen } from "./features/settings/SettingsEnv
 import { SettingsFollowUpRouteScreen } from "./features/settings/SettingsFollowUpRouteScreen";
 import { SettingsLanguageRouteScreen } from "./features/settings/SettingsLanguageRouteScreen";
 import {
-  SettingsMcpServerEditRouteScreen,
-  SettingsMcpServersRouteScreen,
-} from "./features/settings/SettingsMcpServersRouteScreen";
-import {
   SettingsEnvironmentMaintenanceRouteScreen,
   SettingsThreadsRouteScreen,
   SettingsWorktreesRouteScreen,
@@ -263,15 +259,6 @@ const SETTINGS_SCREENS = {
   SettingsEnvironmentDetail: createNativeStackScreen({
     screen: SettingsEnvironmentDetailRouteScreen,
     linking: "settings/environments/:environmentId",
-    options: settingsPage(),
-  }),
-  SettingsMcpServers: createNativeStackScreen({
-    screen: SettingsMcpServersRouteScreen,
-    linking: "settings/environments/:environmentId/mcp-servers",
-    options: settingsPage(),
-  }),
-  SettingsMcpServerEdit: createNativeStackScreen({
-    screen: SettingsMcpServerEditRouteScreen,
     options: settingsPage(),
   }),
   // Old links to New threads and Agent behavior open Threads, which absorbed them.

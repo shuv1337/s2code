@@ -2721,124 +2721,101 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  it.effect.each([
-    { label: "no shared servers", sharedMcpServers: undefined, sharedConfig: {} },
-    {
-      label: "shared servers",
-      sharedMcpServers: [
-        { name: "shared-executor", endpoint: "http://127.0.0.1:43123/mcp/servers/executor" },
-        { name: "shared-docs", endpoint: "http://127.0.0.1:43123/mcp/servers/docs" },
-      ],
-      sharedConfig: {
-        "mcp_servers.shared-executor": {
-          url: "http://127.0.0.1:43123/mcp/servers/executor",
-          http_headers: { Authorization: "Bearer secret-codex-token" },
-        },
-        "mcp_servers.shared-docs": {
-          url: "http://127.0.0.1:43123/mcp/servers/docs",
-          http_headers: { Authorization: "Bearer secret-codex-token" },
-        },
-      },
-    },
-  ])(
-    "adds the session MCP servers and gives stdio servers the thread id ($label)",
-    ({ sharedMcpServers, sharedConfig }) =>
-      Effect.gen(function* () {
-        const scenario = "launch-mcp-servers";
-        yield* (yield* McpProviderSessions.McpProviderSessions).set({
-          environmentId: EnvironmentId.make("environment-codex-mcp"),
-          threadId: ThreadId.make(`thread-${scenario}`),
-          providerSessionId: `provider-session-${scenario}`,
-          providerInstanceId: ProviderInstanceId.make("codex"),
-          endpoint: "http://127.0.0.1:43123/mcp",
-          authorizationHeader: "Bearer secret-codex-token",
-          browserToolsAvailable: true,
-          ...(sharedMcpServers === undefined ? {} : { sharedMcpServers }),
-        });
-        const requests: Array<unknown> = [];
-        const preamble = codexReplayPreamble({
-          nativeThreadId: "launch-mcp-thread",
-          nativeTurnId: "unused",
-          prompt: "unused",
-        });
-        yield* makeCodexReplayHarness(
-          makeCodexReplayTranscript({
-            scenario,
-            entries: [
-              ...preamble.slice(0, 3),
-              {
-                type: "expect_outbound",
-                label: "config/read",
-                frame: { id: 2, method: "config/read", params: { includeLayers: false } },
-              },
-              {
-                type: "emit_inbound",
-                label: "config/read",
-                frame: {
-                  id: 2,
-                  result: {
-                    config: {
-                      mcp_servers: {
-                        envprobe: { command: "python3", env: { FOO: "bar" } },
-                        remote: { url: "https://example.com/mcp" },
-                        "dotted.name": { command: "node" },
-                      },
+  it.effect("adds the session MCP server and gives stdio servers the thread id", () =>
+    Effect.gen(function* () {
+      const scenario = "launch-mcp-servers";
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-codex-mcp"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: `provider-session-${scenario}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-codex-token",
+        browserToolsAvailable: true,
+      });
+      const requests: Array<unknown> = [];
+      const preamble = codexReplayPreamble({
+        nativeThreadId: "launch-mcp-thread",
+        nativeTurnId: "unused",
+        prompt: "unused",
+      });
+      yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario,
+          entries: [
+            ...preamble.slice(0, 3),
+            {
+              type: "expect_outbound",
+              label: "config/read",
+              frame: { id: 2, method: "config/read", params: { includeLayers: false } },
+            },
+            {
+              type: "emit_inbound",
+              label: "config/read",
+              frame: {
+                id: 2,
+                result: {
+                  config: {
+                    mcp_servers: {
+                      envprobe: { command: "python3", env: { FOO: "bar" } },
+                      remote: { url: "https://example.com/mcp" },
+                      "dotted.name": { command: "node" },
                     },
-                    origins: {},
                   },
+                  origins: {},
                 },
               },
-              ...preamble.slice(3, 5).map((entry) => withReplayRequestId(entry, 3)),
-            ],
+            },
+            ...preamble.slice(3, 5).map((entry) => withReplayRequestId(entry, 3)),
+          ],
+        }),
+        () => Effect.void,
+        (method, params) =>
+          Effect.sync(() => {
+            if (method === "thread/start") requests.push(params);
           }),
-          () => Effect.void,
-          (method, params) =>
-            Effect.sync(() => {
-              if (method === "thread/start") requests.push(params);
-            }),
-        );
-        assert.deepEqual(requests, [
-          {
-            cwd: "/workspace",
-            model: "gpt-5.4",
-            threadSource: "user",
-            config: {
-              "tools.update_plan.enabled": true,
-              mcp_optional_startup_grace_ms: 10_000,
-              "features.concurrent_reasoning_summaries": true,
-              "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
-              "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
-              "mcp_servers.t3-code": {
-                url: "http://127.0.0.1:43123/mcp",
-                tool_timeout_sec: 3_900,
-                http_headers: { Authorization: "Bearer secret-codex-token" },
-                disabled_tools: ["t3_thread_wait", "delegate_task"],
+      );
+      assert.deepEqual(requests, [
+        {
+          cwd: "/workspace",
+          model: "gpt-5.4",
+          threadSource: "user",
+          config: {
+            "tools.update_plan.enabled": true,
+            mcp_optional_startup_grace_ms: 10_000,
+            "features.concurrent_reasoning_summaries": true,
+            "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
+            "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
+            "mcp_servers.t3-code": {
+              url: "http://127.0.0.1:43123/mcp",
+              tool_timeout_sec: 3_900,
+              http_headers: { Authorization: "Bearer secret-codex-token" },
+              disabled_tools: ["t3_thread_wait", "delegate_task"],
+            },
+            "mcp_servers.t3-code-direct": {
+              url: "http://127.0.0.1:43123/mcp",
+              tool_timeout_sec: 3_900,
+              http_headers: {
+                Authorization: "Bearer secret-codex-token",
+                "t3-direct-tools": "1",
               },
-              "mcp_servers.t3-code-direct": {
-                url: "http://127.0.0.1:43123/mcp",
-                tool_timeout_sec: 3_900,
-                http_headers: {
-                  Authorization: "Bearer secret-codex-token",
-                  "t3-direct-tools": "1",
-                },
-                enabled_tools: ["t3_thread_wait", "delegate_task"],
-                omit_tools_from: ["code_mode", "deferred"],
-              },
-              ...sharedConfig,
+              enabled_tools: ["t3_thread_wait", "delegate_task"],
+              omit_tools_from: ["code_mode", "deferred"],
             },
           },
-        ]);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
+        },
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
         ),
       ),
+    ),
   );
 
   it.effect("adds the user's MCP servers and skill switches as their own config keys", () =>

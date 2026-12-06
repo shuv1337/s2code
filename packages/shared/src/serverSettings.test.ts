@@ -1,6 +1,5 @@
 import {
   DEFAULT_SERVER_SETTINGS,
-  McpServerId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -419,95 +418,6 @@ describe("serverSettings helpers", () => {
     expect(patched.projectSettingsOverrides[projectId]).toEqual({
       newWorktreesStartFromOrigin: false,
       providerInstances: { [instanceId]: { enabled: false } },
-    });
-  });
-
-  it("never lets an HTTP write from a client that predates stdio replace a stdio entry", () => {
-    const url = "https://executor.example/mcp";
-    const projectIds = [ProjectId.make("project-a")];
-    const local = { transport: "stdio", command: "executor", args: ["mcp"], env: { A: "1" } };
-    const withStdio = applyServerSettingsPatch(
-      DEFAULT_SERVER_SETTINGS,
-      decodeServerSettingsPatch({ mcpServers: { local: { ...local, projectIds } } }),
-    );
-    const saved = { ...local, enabled: true, projectIds };
-    expect(withStdio.mcpServers).toEqual({ local: saved });
-
-    const clash = applyServerSettingsPatch(
-      withStdio,
-      decodeServerSettingsPatch({ mcpServers: { local: { url, bearerToken: "t" } } }),
-    );
-    expect(clash.mcpServers).toEqual({ local: saved });
-
-    const switched = applyServerSettingsPatch(
-      withStdio,
-      decodeServerSettingsPatch({ mcpServers: { local: { transport: "http", url } } }),
-    );
-    expect(switched.mcpServers).toEqual({
-      local: { transport: "http", url, bearerToken: "", enabled: true, projectIds },
-    });
-
-    // A rewrite of the stdio entry keeps the binding it omits.
-    const rewritten = applyServerSettingsPatch(
-      withStdio,
-      decodeServerSettingsPatch({ mcpServers: { local: { ...local, args: [] } } }),
-    );
-    expect(rewritten.mcpServers).toEqual({ local: { ...saved, args: [] } });
-    expect(
-      applyServerSettingsPatch(withStdio, { mcpServers: { [McpServerId.make("local")]: null } })
-        .mcpServers,
-    ).toEqual({});
-  });
-
-  it("keeps an MCP server's enabled flag and binding when a patch omits them", () => {
-    const url = "https://mcp.example.com/mcp";
-    const unbound = decodeServerSettings({ mcpServers: { executor: { url } } });
-    expect(unbound.mcpServers).toEqual({ executor: { url, bearerToken: "", enabled: true } });
-
-    const projectIds = [ProjectId.make("project-a")];
-    const bound = applyServerSettingsPatch(
-      unbound,
-      decodeServerSettingsPatch({
-        mcpServers: { executor: { url, projectIds, excludeSubagents: true } },
-      }),
-    );
-    const toggled = applyServerSettingsPatch(
-      bound,
-      decodeServerSettingsPatch({ mcpServers: { executor: { url, enabled: false } } }),
-    );
-    expect(toggled.mcpServers).toEqual({
-      executor: { url, bearerToken: "", enabled: false, projectIds, excludeSubagents: true },
-    });
-    // A JavaScript client can send an own `undefined`, which the patch schema's types rule out.
-    const unsetBinding = {
-      url,
-      bearerToken: "",
-      enabled: false,
-      projectIds: undefined,
-    } as unknown as Extract<
-      NonNullable<ServerSettings["mcpServers"][McpServerId]>,
-      { readonly url: string }
-    >;
-    const explicitUndefined = applyServerSettingsPatch(toggled, {
-      mcpServers: {
-        [McpServerId.make("executor")]: unsetBinding,
-        [McpServerId.make("fresh")]: unsetBinding,
-      },
-    });
-    expect(explicitUndefined.mcpServers).toStrictEqual({
-      ...toggled.mcpServers,
-      fresh: { url, bearerToken: "", enabled: false },
-    });
-
-    const cleared = applyServerSettingsPatch(
-      toggled,
-      decodeServerSettingsPatch({
-        mcpServers: { executor: { url, projectIds: [], excludeSubagents: false }, fresh: { url } },
-      }),
-    );
-    expect(cleared.mcpServers).toEqual({
-      executor: { url, bearerToken: "", enabled: false, projectIds: [], excludeSubagents: false },
-      fresh: { url, bearerToken: "", enabled: true },
     });
   });
 

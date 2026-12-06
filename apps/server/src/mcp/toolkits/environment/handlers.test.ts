@@ -67,9 +67,9 @@ const layerEnvironment = (overrides: {
           const settings = yield* Settings.ServerSettingsService;
           return yield* settings.modifySettings((current) =>
             (typeof config === "function"
-              ? config(current.agentMcpServers[name])
+              ? config(current.mcpServers[name])
               : Effect.succeed(config)
-            ).pipe(Effect.map((next) => ({ agentMcpServers: { [name]: next } }))),
+            ).pipe(Effect.map((next) => ({ mcpServers: { [name]: next } }))),
           );
         }).pipe(
           Effect.provide(
@@ -119,7 +119,7 @@ const layerEnvironment = (overrides: {
           const current = overrides.settings ?? DEFAULT_SERVER_SETTINGS;
           return build(
             current.projectSettingsOverrides[projectId]?.mcpServers?.[name],
-            current.agentMcpServers[name],
+            current.mcpServers[name],
           ).pipe(
             Effect.flatMap(
               (server) =>
@@ -179,7 +179,7 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
       })
       .pipe(Stream.unwrap, Stream.runCollect);
 
-    expect(saved?.agentMcpServers?.linear?.transport).toEqual({
+    expect(saved?.mcpServers?.linear?.transport).toEqual({
       type: "http",
       url: "https://mcp.linear.app/mcp",
       headers: [
@@ -215,7 +215,7 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
                 saved = patch;
                 return {
                   ...DEFAULT_SERVER_SETTINGS,
-                  agentMcpServers: { linear: patch.agentMcpServers!.linear! },
+                  mcpServers: { linear: patch.mcpServers!.linear! },
                 };
               }),
           }),
@@ -243,7 +243,7 @@ it.effect("t3_mcp_server_update refuses to keep a secret across a change of tran
             getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
             settings: {
               ...DEFAULT_SERVER_SETTINGS,
-              agentMcpServers: {
+              mcpServers: {
                 linear: {
                   enabled: true,
                   transport: {
@@ -299,7 +299,7 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
             getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
             settings: {
               ...DEFAULT_SERVER_SETTINGS,
-              agentMcpServers: {
+              mcpServers: {
                 docs: {
                   enabled: true,
                   transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
@@ -350,10 +350,10 @@ const updateLinear = (
   let saved: unknown;
   const settings =
     options.projectId === undefined
-      ? { ...DEFAULT_SERVER_SETTINGS, agentMcpServers: { linear: storedLinear } }
+      ? { ...DEFAULT_SERVER_SETTINGS, mcpServers: { linear: storedLinear } }
       : {
           ...DEFAULT_SERVER_SETTINGS,
-          agentMcpServers: { linear: storedLinear },
+          mcpServers: { linear: storedLinear },
           projectSettingsOverrides: {
             [options.projectId]: { mcpServers: { linear: storedLinear } },
           },
@@ -378,7 +378,7 @@ const updateLinear = (
             consumeSecret: () => Effect.succeed("new-secret"),
             updateSettings: (patch) =>
               Effect.sync(() => {
-                saved = patch.agentMcpServers?.linear;
+                saved = patch.mcpServers?.linear;
                 return settings;
               }),
             saveProjectMcpServer: (_id, _name, server) =>
@@ -637,9 +637,9 @@ it.effect.each([
           })
           .pipe(Stream.unwrap, Stream.runCollect);
       const saved = (settings: typeof DEFAULT_SERVER_SETTINGS) =>
-        settings.agentMcpServers.linear?.transport;
+        settings.mcpServers.linear?.transport;
       yield* settings.updateSettings({
-        agentMcpServers: { linear: { enabled: true, transport: { type: "http", url, headers } } },
+        mcpServers: { linear: { enabled: true, transport: { type: "http", url, headers } } },
       });
       const before = saved(yield* settings.getSettings);
       expect(before).toMatchObject({ headers });
@@ -713,7 +713,7 @@ it.effect.each([{ scope: "environment" }, { scope: "project" }])(
         const servers = { linear: linear(url, token) };
         return scope === "project"
           ? { projectSettingsOverrides: { [projectId]: { mcpServers: servers } } }
-          : { agentMcpServers: servers };
+          : { mcpServers: servers };
       };
       yield* Effect.gen(function* () {
         const settings = yield* Settings.ServerSettingsService;
@@ -746,7 +746,7 @@ it.effect.each([{ scope: "environment" }, { scope: "project" }])(
         const servers =
           scope === "project"
             ? saved.projectSettingsOverrides[projectId]?.mcpServers
-            : saved.agentMcpServers;
+            : saved.mcpServers;
         expect(servers?.linear?.transport).toMatchObject({
           url: newUrl,
           headers: [{ name: "Authorization", value: "new-secret" }],
@@ -880,7 +880,7 @@ it.effect(
 it.effect("t3_mcp_server_update keeps a stored env secret through a real save", () => {
   const settingsLayer = realSettingsLayer();
   const env = (settings: typeof DEFAULT_SERVER_SETTINGS) => {
-    const transport = settings.agentMcpServers.db?.transport;
+    const transport = settings.mcpServers.db?.transport;
     return transport?.type === "stdio" ? transport.env : [];
   };
   return Effect.gen(function* () {
@@ -893,7 +893,7 @@ it.effect("t3_mcp_server_update keeps a stored env secret through a real save", 
         .handle("t3_mcp_server_update", { name: "db", server })
         .pipe(Stream.unwrap, Stream.runCollect);
     yield* settings.updateSettings({
-      agentMcpServers: {
+      mcpServers: {
         db: {
           enabled: true,
           transport: {

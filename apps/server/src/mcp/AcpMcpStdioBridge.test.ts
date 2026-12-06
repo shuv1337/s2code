@@ -2,9 +2,12 @@
 import * as NodeStream from "node:stream";
 
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import { mcpToolSession, runAcpMcpCliFastPath, runAcpMcpStdioBridge } from "./AcpMcpStdioBridge.ts";
@@ -162,6 +165,78 @@ describe("AcpMcpStdioBridge", () => {
     }),
   );
 
+  it.effect("stops a slow request and ends the upstream session once stdin closes", () =>
+    Effect.gen(function* () {
+      const input = new NodeStream.PassThrough();
+      const written: Array<string> = [];
+      const calls: Array<{ readonly method: string; readonly headers: Headers }> = [];
+      const aborted = yield* Deferred.make<void>();
+      const initialized = yield* Deferred.make<void>();
+      const callStarted = yield* Deferred.make<void>();
+      const bridge = runAcpMcpStdioBridge({
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorization: "Bearer bridge-test",
+        input,
+        output: {
+          write: (chunk: string) => {
+            written.push(chunk);
+            Deferred.doneUnsafe(initialized, Effect.void);
+          },
+        },
+        fetchImplementation: (_url, init) => {
+          const method = init?.method ?? "GET";
+          calls.push({ method, headers: new Headers(init?.headers) });
+          if (method === "DELETE") return Promise.resolve(new Response(null, { status: 204 }));
+          const body = JSON.parse(String(init?.body)) as { id: number; method: string };
+          if (body.method === "initialize") {
+            return Promise.resolve(
+              Response.json(
+                { jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18" } },
+                { headers: { "mcp-session-id": "session-42" } },
+              ),
+            );
+          }
+          // A tool call the server never answers.
+          Deferred.doneUnsafe(callStarted, Effect.void);
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              Deferred.doneUnsafe(aborted, Effect.void);
+              reject(init.signal?.reason);
+            });
+          });
+        },
+      });
+      // Announces the wait after stdin closes, so the clock moves only once the bridge waits on it.
+      const clock = yield* Clock.Clock;
+      const graceStarted = yield* Deferred.make<void>();
+      const observedClock: Clock.Clock = {
+        ...clock,
+        sleep: (duration) => {
+          if (Duration.toMillis(duration) === 5_000) Deferred.doneUnsafe(graceStarted, Effect.void);
+          return clock.sleep(duration);
+        },
+      };
+      const fiber = yield* Effect.forkChild(
+        bridge.pipe(Effect.provideService(Clock.Clock, observedClock)),
+      );
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" })}\n`);
+      yield* Deferred.await(initialized);
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call" })}\n`);
+      input.end();
+      yield* Deferred.await(callStarted);
+      yield* Deferred.await(graceStarted);
+      yield* TestClock.adjust("5 seconds");
+      yield* Fiber.join(fiber);
+
+      yield* Deferred.await(aborted);
+      const close = calls.at(-1);
+      expect(close?.method).toBe("DELETE");
+      expect(close?.headers.get("mcp-session-id")).toBe("session-42");
+      expect(close?.headers.get("authorization")).toBe("Bearer bridge-test");
+      expect(written).toHaveLength(1);
+    }),
+  );
+
   it.effect("relays legacy skills requests and results over the initialized session", () =>
     Effect.gen(function* () {
       const uri = "skill://fixture/example/SKILL.md";
@@ -196,6 +271,8 @@ describe("AcpMcpStdioBridge", () => {
         requests
           .slice(1)
           .map(({ body }) => body)
+          // The session's closing DELETE carries no body.
+          .filter((body) => body !== "")
           .toSorted(),
       ).toEqual([list, read].toSorted());
       expect(written.toSorted()).toEqual(

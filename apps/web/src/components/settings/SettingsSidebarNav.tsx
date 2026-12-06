@@ -114,7 +114,6 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/voice-calls": PhoneIcon,
   "/settings/browser": GlobeIcon,
   "/settings/devices": SmartphoneIcon,
-  "/settings/mcp-servers": PlugIcon,
   "/settings/scheduled-tasks": CalendarClockIcon,
   "/settings/source-control": GitBranchIcon,
   "/settings/worktrees": FolderTreeIcon,

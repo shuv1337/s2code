@@ -299,7 +299,7 @@ const handlerFor = (
           Layer.provide(
             ServerSettings.ServerSettingsService.layerTest({
               mcpGatewayEnabled: options.enabled,
-              agentMcpServers: Object.fromEntries(
+              mcpServers: Object.fromEntries(
                 options.servers.map((server) => [
                   server.name,
                   { enabled: true, transport: server.transport },

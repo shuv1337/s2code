@@ -7,28 +7,30 @@ never into settings.json. You can also edit the environment's `<s2code-home>/use
 (`~/.s2code-v2/userdata/settings.json` by default) yourself. S2Code reads the file as soon as it's saved.
 Agent sessions get the change when they next start.
 
-**Found in your agents** in Settings → Tools lists the servers Claude, Codex, Grok Build, Kiro,
+**Found in your agents** in Settings → Tools lists the servers Claude, Codex, Cursor, Kiro,
 Antigravity and fx load from their own config files on that environment. **Add** copies one
 into S2Code's list, so every agent gets it. `${NAME}` references come along; keys and other values
 written into the agent's config don't, so the form asks for them again. S2Code never changes those
 files. A server that signs in with OAuth needs signing in again in S2Code.
 
-For project and thread bindings, HTTP and stdio transports, and shared credentials, see
-[Shared MCP servers](./mcp-servers.md).
+Servers saved by an older S2Code's **MCP servers** settings move into this list on the first
+start after updating, with their tokens and keys, and **Settings → Labs → MCP gateway** turns on.
+A server that reached only some projects becomes each of those projects' own server, and a
+server whose name is already taken gets a free one, such as `executor-2`.
 
 If the file isn't valid JSON or holds a value S2Code can't read, S2Code runs on default settings
 until the file is fixed. The server log says what it couldn't read.
 
 ## MCP servers
 
-Environment-wide session servers go under `agentMcpServers`, keyed by name. A name starts with a
-lowercase letter and uses only lowercase letters, digits, `-` and `_`, up to 48 characters.
-Otherwise the JSON from a server's docs works as written. Never put a key or token in this file.
-Name an environment variable instead, as `${NAME}`, `${NAME:-default}` or `${env:NAME}`:
+Servers go under `mcpServers`, keyed by name. A name starts with a lowercase letter and uses only
+lowercase letters, digits, `-` and `_`, up to 48 characters. Otherwise the JSON from a server's docs
+works as written. Never put a key or token in this file. Name an environment variable instead, as
+`${NAME}`, `${NAME:-default}` or `${env:NAME}`:
 
 ```json
 {
-  "agentMcpServers": {
+  "mcpServers": {
     "playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] },
     "github": {
       "url": "https://api.githubcopilot.com/mcp/",
@@ -57,7 +59,7 @@ agent like any other key:
 
 ```json
 {
-  "agentMcpServers": {
+  "mcpServers": {
     "gmail": {
       "url": "https://gmailmcp.googleapis.com/mcp/v1",
       "oauth": {
@@ -78,8 +80,10 @@ Set `"enabled": false` on a server to switch it off without removing it. The nam
 
 These servers come on top of the ones each agent loads from its own config, which S2Code never
 edits. Claude, Codex, Cursor, OpenCode, and ACP agents (such as Grok Build, Kiro, and Antigravity) get
-them. An ACP agent that doesn't support URL servers gets only the command ones, plus the servers
-S2Code signed in to through the MCP gateway. OpenCode 1.x gets
+them. An ACP agent that doesn't support URL servers gets the command ones, the servers S2Code
+signed in to through the MCP gateway, and URL servers whose only header is `Authorization`.
+On OpenCode 2, an `executor mcp --host` command server is skipped where OpenCode already runs the
+same Executor itself. OpenCode 1.x gets
 them only when S2Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
 supported yet.
 

@@ -375,7 +375,7 @@ describe("acpMcpToolApprovalElicitationDisposition", () => {
       ),
       "allow",
     );
-    // Settings MCP servers share the request shape with T3's, so only full access skips the prompt.
+    // The user's servers share the request shape with T3's, so only full access skips the prompt.
     const autoAcceptEdits: AcpRuntimePolicy = {
       runtimeMode: "auto-accept-edits",
       cwd: process.cwd(),

@@ -3,7 +3,7 @@ import {
   type AgentMcpServer,
   type AgentMcpServerSource,
   type McpGatewayServer,
-  type AgentMcpServerConfig,
+  type McpServerConfig,
   type McpServerTransport,
 } from "@t3tools/contracts";
 import { fileDisplayName } from "@t3tools/shared/path";
@@ -36,9 +36,9 @@ export interface GroupedMcpServers {
 
 /** Own entries only: a name such as `constructor` would otherwise read `Object.prototype`. */
 export function configOf(
-  configs: Readonly<Record<string, AgentMcpServerConfig>>,
+  configs: Readonly<Record<string, McpServerConfig>>,
   name: string,
-): AgentMcpServerConfig | undefined {
+): McpServerConfig | undefined {
   return Object.hasOwn(configs, name) ? configs[name] : undefined;
 }
 
@@ -58,7 +58,7 @@ export function classifyMcpServerGroup(server: McpGatewayServer): McpServerGroup
  */
 export function mcpServerNote(
   server: McpGatewayServer,
-  config: AgentMcpServerConfig | undefined,
+  config: McpServerConfig | undefined,
 ): McpServerNote | null {
   if (server.signIn === "signed-in") {
     switch (server.unavailable) {
@@ -200,7 +200,7 @@ function sameVariables(found: McpServerTransport, saved: McpServerTransport): bo
  */
 export function isAgentMcpServerInT3(
   server: AgentMcpServer,
-  configs: Readonly<Record<string, AgentMcpServerConfig>>,
+  configs: Readonly<Record<string, McpServerConfig>>,
 ): boolean {
   const transport = server.transport;
   if (transport === undefined) return false;
@@ -216,7 +216,7 @@ export function isAgentMcpServerInT3(
 
 export function sortAgentMcpServers(
   servers: ReadonlyArray<AgentMcpServer>,
-  configs: Readonly<Record<string, AgentMcpServerConfig>>,
+  configs: Readonly<Record<string, McpServerConfig>>,
 ): ReadonlyArray<AgentMcpServer> {
   const rank = (server: AgentMcpServer) => {
     if (server.transport === undefined) return 2;

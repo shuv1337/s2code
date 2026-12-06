@@ -1,13 +1,9 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Secret names are derived synchronously while mapping settings.
-import * as NodeCrypto from "node:crypto";
-
 import {
   AntigravitySettings,
   ClaudeSettings,
   CloudSpeechCredentials,
   CodexSettings,
   EasDeviceHostConfig,
-  McpServerConfig,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerSettings,
@@ -18,8 +14,6 @@ import {
   type UsageLimitSourceId,
   isSecretReference,
   secretSettingsFields,
-  isHttpMcpServer,
-  isStdioMcpServer,
 } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
@@ -56,35 +50,11 @@ const providerSecretFields = new Map([
   ),
 ]);
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
-const mcpServerSecretFields = secretSettingsFields(McpServerConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
 const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
-
-/** Keyed by URL too, so no race, echo, or hand edit can pair the token with another server. */
-export const mcpServerSecretName = (id: string, url: string, field = "bearerToken") =>
-  `mcp-server-${encode(id)}-${encode(field)}-${NodeCrypto.createHash("sha256").update(url).digest("base64url").slice(0, 16)}`;
-
-/** A slot belongs to one command line and audience: widening reach or changing argv never reuses a saved value. */
-export const mcpServerStdioEnvSecretName = (
-  id: string,
-  command: string,
-  args: ReadonlyArray<string>,
-  variable: string,
-  audience?: {
-    readonly projectIds?: ReadonlyArray<string>;
-    readonly excludeSubagents?: boolean;
-  },
-) => {
-  const projectIds = [...new Set(audience?.projectIds ?? [])].toSorted();
-  const excludeSubagents = Boolean(audience?.excludeSubagents);
-  return `mcp-server-stdio-${encode(id)}-env-${encode(variable)}-${NodeCrypto.createHash("sha256")
-    .update(JSON.stringify([command, args, projectIds, excludeSubagents]))
-    .digest("base64url")
-    .slice(0, 16)}`;
-};
 
 export interface SettingsSecret {
   readonly secretName: string;
@@ -244,35 +214,6 @@ function mapSecretFieldGroups(
     ]),
   ) as ServerSettings["usageLimitSources"];
 
-  const mcpServers = Object.fromEntries(
-    Object.entries(settings.mcpServers).map(([id, server]) => [
-      id,
-      isStdioMcpServer(server)
-        ? {
-            ...server,
-            // Every env value is a secret: the entry can't say which ones are.
-            env: mapFields(server.env, Object.keys(server.env), (variable, serverHost) => {
-              const base = mcpServerStdioEnvSecretName(
-                id,
-                server.command,
-                server.args,
-                variable,
-                server,
-              );
-              return serverHost === null ? base : `${base}-${encode(serverHost)}`;
-            }),
-          }
-        : !isHttpMcpServer(server)
-          ? server
-          : mapFields(
-              server,
-              mcpServerSecretFields,
-              (field, serverHost) =>
-                mcpServerSecretName(id, server.url, field) +
-                (serverHost === null ? "" : `-${encode(serverHost)}`),
-            ),
-    ]),
-  ) as ServerSettings["mcpServers"];
   const textGenerators = Object.fromEntries(
     Object.entries(settings.textGenerators).map(([id, generator]) => [
       id,
@@ -319,7 +260,6 @@ function mapSecretFieldGroups(
     providerInstances,
     sourceControlHosts,
     usageLimitSources,
-    mcpServers,
     textGenerators,
     easDeviceHosts,
     simlockDeviceHosts,

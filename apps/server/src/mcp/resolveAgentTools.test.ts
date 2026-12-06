@@ -21,7 +21,7 @@ const provider = (
 
 const settings = {
   ...DEFAULT_SERVER_SETTINGS,
-  agentMcpServers: {
+  mcpServers: {
     github: {
       enabled: false,
       transport: { type: "http", url: "https://api.example.com/mcp", headers: [] },

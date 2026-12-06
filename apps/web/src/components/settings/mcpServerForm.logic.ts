@@ -1,6 +1,6 @@
 import {
   McpServerName,
-  type AgentMcpServerConfig,
+  type McpServerConfig,
   type McpServerTransport,
   type McpServerVariable,
 } from "@t3tools/contracts";
@@ -198,10 +198,7 @@ function oauthOf(oauth: McpOAuthDraft): Extract<McpServerTransport, { type: "htt
 }
 
 /** The config to save. `previous` is the server being edited: its on/off switch carries over. */
-export function configOf(
-  draft: McpServerDraft,
-  previous?: AgentMcpServerConfig,
-): AgentMcpServerConfig {
+export function configOf(draft: McpServerDraft, previous?: McpServerConfig): McpServerConfig {
   const savedUnder = draft.name.trim();
   const variables = draft.variables.map((variable) => variableOf(savedUnder, variable));
   const transport: McpServerTransport =

@@ -276,6 +276,12 @@ export function listManageableSettings() {
     .toSorted(([left], [right]) => left.localeCompare(right));
 }
 
+/** Older S2Code builds named upstream's `mcpServers` `agentMcpServers`; their policies still apply. */
+const withUpstreamMcpServersPath = (path: string) =>
+  path === "agentMcpServers" || path.startsWith("agentMcpServers.")
+    ? `mcpServers${path.slice("agentMcpServers".length)}`
+    : path;
+
 /** Build the overlay for a policy's settings, or describe the first entry this build cannot apply. */
 export function makeManagedSettings(
   settings: Readonly<Record<string, ManagedPolicySetting>>,
@@ -285,7 +291,15 @@ export function makeManagedSettings(
   | { readonly _tag: "Invalid"; readonly reason: string } {
   const defaults: Entry[] = [];
   const locks: Entry[] = [];
-  for (const [path, setting] of Object.entries(settings)) {
+  const translated = new Map<string, ManagedPolicySetting>();
+  for (const [written, setting] of Object.entries(settings)) {
+    const path = withUpstreamMcpServersPath(written);
+    if (translated.has(path)) {
+      return { _tag: "Invalid", reason: `"${written}" and "${path}" name the same setting` };
+    }
+    translated.set(path, setting);
+  }
+  for (const [path, setting] of translated) {
     const segments = path.split(".");
     const [head] = segments;
     if (head === undefined || segments.some((segment) => segment.length === 0)) {

@@ -1,7 +1,6 @@
 import {
-  type AgentMcpServerConfig,
   DEFAULT_SERVER_SETTINGS,
-  type McpServerId,
+  type McpServerConfig,
   type McpServerName,
   type McpServerProjectOverride,
   ModelSelection,
@@ -26,8 +25,6 @@ import {
   isSecretReference,
   type SecretReference,
   withIdleCompaction,
-  isHttpMcpServer,
-  isStdioMcpServer,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -62,7 +59,6 @@ import {
   deriveLegacyProjectOverrides,
   fallbackTextGenerationModelSelection,
   isModelSelectionProviderEnabled,
-  sameMcpServerBinding,
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
@@ -72,6 +68,7 @@ import {
   readSecretFieldValues,
   sourceControlHostSecretName,
 } from "./sourceControl/sourceControlHostSecrets.ts";
+import { migratedSecretValue, migrateLegacyMcpServers } from "./legacySharedMcpServers.ts";
 import {
   forgetMissingMcpServerSecrets,
   materializeMcpServerSecrets,
@@ -83,7 +80,6 @@ import {
 import {
   mapSettingsSecrets,
   mapSettingsSecretValues,
-  mcpServerStdioEnvSecretName,
   withoutRemovedSecretProviderReferences,
   withoutRedirectedSecrets,
   SECRET_REDACTED,
@@ -154,20 +150,6 @@ const clearUsageLimitNotesOfEnabledInstances = (settings: ServerSettings): Serve
   return { ...settings, providerInstances };
 };
 
-type McpServerReach = {
-  readonly projectIds?: ReadonlyArray<string>;
-  readonly excludeSubagents?: boolean;
-};
-
-/** True when `next` reaches a thread `previous` did not: more projects, or subagents let back in. */
-function widensMcpServerBinding(previous: McpServerReach, next: McpServerReach): boolean {
-  if ((previous.excludeSubagents ?? false) && !(next.excludeSubagents ?? false)) return true;
-  const before = previous.projectIds ?? [];
-  if (before.length === 0) return false; // Already every project.
-  const after = next.projectIds ?? [];
-  return after.length === 0 || after.some((id) => !before.includes(id));
-}
-
 // S2Code keeps the "Cursor" name and records the upstream migration flag on the next save.
 function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
   if (settings.providerDisplayNamesMigrated) return settings;
@@ -207,7 +189,8 @@ const normalizeServerSettings = (
 /** What a connected client can decode, from its clientCapabilities. */
 export interface SettingsClient {
   readonly secretReferences: boolean;
-  readonly stdioMcpServers?: boolean;
+  /** An S2Code client that decodes the retired shared `mcpServers` and rejects these entries. */
+  readonly legacySharedMcpServers?: boolean;
   readonly httpUsageLimitSources?: boolean;
 }
 
@@ -228,21 +211,7 @@ export function redactServerSettingsForClient(
       );
   return redactMcpServerSecrets({
     ...shaped,
-    // Older clients decode every entry as HTTP and reject the whole settings on one stdio entry.
-    // Their writes patch per entry, so a hidden entry stays saved. Unknown transports strip down
-    // to their transport tag so future credential fields never leave the server.
-    mcpServers: client.stdioMcpServers
-      ? (Object.fromEntries(
-          Object.entries(shaped.mcpServers).map(([id, server]) => [
-            id,
-            isHttpMcpServer(server) || isStdioMcpServer(server)
-              ? server
-              : { transport: server.transport },
-          ]),
-        ) as ServerSettings["mcpServers"])
-      : (Object.fromEntries(
-          Object.entries(shaped.mcpServers).filter(([, server]) => isHttpMcpServer(server)),
-        ) as ServerSettings["mcpServers"]),
+    ...(client.legacySharedMcpServers ? { mcpServers: {} } : {}),
     observability: mapObservabilityUrls(shaped.observability, redactConfiguredUrl),
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
     // Older clients decode only "cliproxy" sources and reject the whole settings payload otherwise.
@@ -254,6 +223,27 @@ export function redactServerSettingsForClient(
           ),
         ),
   });
+}
+
+/**
+ * A client that still decodes the retired shared `mcpServers` sees none, and may not write any: its
+ * ids, a `null` that removes one included, would land in the list it can't see.
+ */
+export function ensureSettingsClientMayWrite(
+  client: SettingsClient,
+  patch: ServerSettingsPatch,
+  settingsPath: string,
+): Effect.Effect<void, ServerSettingsError> {
+  return client.legacySharedMcpServers && patch.mcpServers !== undefined
+    ? Effect.fail(
+        new ServerSettingsError({
+          settingsPath,
+          operation: "write-managed-setting",
+          managedSetting: "MCP servers",
+          managedBy: "a newer S2Code on this host",
+        }),
+      )
+    : Effect.void;
 }
 
 const mapObservabilityUrls = (
@@ -385,30 +375,6 @@ function ensureSecretProviderWritesAllowed(
   return Effect.void;
 }
 
-/**
- * A client that predates other transports writes HTTP entries with no `transport`. It can't see a
- * stdio (or newer) entry, so a write to that id would be dropped by the merge; say so instead.
- */
-function ensureMcpServerWritesAllowed(
-  current: ServerSettings,
-  patch: ServerSettingsPatch,
-  settingsPath: string,
-): Effect.Effect<void, ServerSettingsError> {
-  for (const [id, entry] of Object.entries(patch.mcpServers ?? {})) {
-    if (entry === null || (entry as { readonly transport?: unknown }).transport !== undefined)
-      continue;
-    const saved = Object.hasOwn(current.mcpServers, id)
-      ? current.mcpServers[id as keyof ServerSettings["mcpServers"]]
-      : undefined;
-    if (saved !== undefined && !isHttpMcpServer(saved)) {
-      return Effect.fail(
-        new ServerSettingsError({ settingsPath, operation: "write-mcp-server", mcpServerId: id }),
-      );
-    }
-  }
-  return Effect.void;
-}
-
 function ensureProviderInstanceMutationAllowed(
   settings: ServerSettings,
   mutation: ProviderInstanceMutation,
@@ -470,7 +436,7 @@ export class ServerSettingsService extends Context.Service<
       name: McpServerName,
       build: (
         current: McpServerProjectOverride | undefined,
-        inherited: AgentMcpServerConfig | undefined,
+        inherited: McpServerConfig | undefined,
       ) => Effect.Effect<McpServerProjectOverride | null, E, R>,
     ) => Effect.Effect<ServerSettings, E | ServerSettingsError, R>;
 
@@ -568,7 +534,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       updateTestSettings((current) =>
         build(
           current.projectSettingsOverrides[projectId]?.mcpServers?.[name],
-          current.agentMcpServers[name],
+          current.mcpServers[name],
         ).pipe(Effect.map((server) => setProjectMcpServer(current, projectId, name, server))),
       ),
     withSettingsSnapshot: (use) =>
@@ -692,7 +658,7 @@ function readMcpServerSnippets(file: unknown): unknown {
   const projects = file.projectSettingsOverrides;
   return withoutUndefined({
     ...file,
-    agentMcpServers: servers(file.agentMcpServers),
+    mcpServers: servers(file.mcpServers),
     projectSettingsOverrides: Predicate.isObject(projects)
       ? Object.fromEntries(
           Object.entries(projects).map(([id, overrides]) => [
@@ -734,10 +700,13 @@ function decodeSettingsFile(
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const parsed = decodeSettingsFileJsonExit(raw);
+  const mcpMigration = Exit.isFailure(parsed) ? undefined : migrateLegacyMcpServers(parsed.value);
   const decoded = Exit.isFailure(parsed)
     ? parsed
     : decodePersistedServerSettingsExit(
-        managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(parsed.value))),
+        managed.withDefaults(
+          readInstanceBinaryPaths(readMcpServerSnippets(mcpMigration?.file ?? parsed.value)),
+        ),
       );
   const legacy = decodeLegacyProviderSettingsJsonExit(raw);
   const failure = Exit.isFailure(decoded)
@@ -760,7 +729,38 @@ function decodeSettingsFile(
           sidebarAutoSettleAfterDays: null,
           sidebarAutoSettleOnMerge: false,
         };
-  return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
+  return {
+    settings,
+    legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
+    mcpMigration: mcpMigration?.changed === true ? mcpMigration : undefined,
+    failure,
+  };
+}
+
+function withoutMovedMcpServers(
+  settings: ServerSettings,
+  placements: ReadonlyArray<{ readonly name: string; readonly projectId?: string }>,
+): ServerSettings {
+  const mcpServers: Record<string, unknown> = { ...settings.mcpServers };
+  const projectSettingsOverrides: Record<string, ProjectSettingsOverrides> = {
+    ...settings.projectSettingsOverrides,
+  };
+  for (const { name, projectId } of placements) {
+    if (projectId === undefined) {
+      delete mcpServers[name];
+      continue;
+    }
+    const overrides = projectSettingsOverrides[projectId];
+    if (overrides?.mcpServers === undefined) continue;
+    const { [name]: _moved, ...servers } = overrides.mcpServers;
+    projectSettingsOverrides[projectId] = { ...overrides, mcpServers: servers };
+  }
+  return {
+    ...settings,
+    mcpServers: mcpServers as ServerSettings["mcpServers"],
+    projectSettingsOverrides:
+      projectSettingsOverrides as ServerSettings["projectSettingsOverrides"],
+  };
 }
 
 const LEGACY_BITBUCKET_SECRET_NAMES: Readonly<Record<string, string>> = {
@@ -1175,10 +1175,60 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // Old secrets stay, so a rolled-back build keeps working. A failed copy leaves the file as it was
+  // and refuses saves, which would write the moved servers without their secrets; the next load
+  // tries again.
+  const copyLegacyMcpServerSecrets = Effect.fn("serverSettings.copyLegacyMcpServerSecrets")(
+    function* (migration: NonNullable<ReturnType<typeof decodeSettingsFile>["mcpMigration"]>) {
+      if (migration.skippedServers.length > 0) {
+        yield* Effect.logWarning("left out MCP servers saved by an older S2Code", {
+          servers: migration.skippedServers,
+        });
+      }
+      const copied = yield* Effect.forEach(migration.secretCopies, (copy) =>
+        Effect.gen(function* () {
+          const value =
+            "value" in copy
+              ? copy.value
+              : yield* secretStore
+                  .get(copy.from)
+                  .pipe(
+                    Effect.map((stored) =>
+                      Option.isSome(stored) ? textDecoder.decode(stored.value) : undefined,
+                    ),
+                  );
+          if (value === undefined || value.length === 0) {
+            yield* Effect.logWarning("an MCP server secret saved by an older S2Code is missing", {
+              server: copy.server,
+            });
+            // Whatever an earlier server left under the new name is not this server's secret.
+            yield* secretStore.remove(copy.to);
+            return true;
+          }
+          yield* secretStore.set(copy.to, textEncoder.encode(migratedSecretValue(copy, value)));
+          return true;
+        }).pipe(
+          Effect.catch(() =>
+            Effect.logWarning("failed to copy an MCP server secret to its new name", {
+              server: copy.server,
+            }).pipe(Effect.as(false)),
+          ),
+        ),
+      );
+      if (migration.migratedServers.length > 0) {
+        yield* Effect.logInfo("moved MCP servers saved by an older S2Code into settings", {
+          servers: migration.migratedServers,
+        });
+      }
+      return copied.every(Boolean);
+    },
+  );
+
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = managed.defaults;
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
+    let mcpMigration: ReturnType<typeof decodeSettingsFile>["mcpMigration"];
     let parseFailure = Option.none<unknown>();
 
     if (yield* readConfigExists) {
@@ -1188,6 +1238,7 @@ const make = Effect.gen(function* () {
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
       }
       settings = file.settings;
+      mcpMigration = file.mcpMigration;
       if (file.failure !== undefined) {
         parseFailure = Option.some(Cause.squash(file.failure));
         yield* Effect.logWarning("failed to parse settings.json, using defaults", {
@@ -1290,13 +1341,31 @@ const make = Effect.gen(function* () {
     const sourceControlMigration = hasLegacySourceControl
       ? migrateLegacySourceControlSettings(folded, legacySourceControl)
       : { settings: folded, secretMoves: [] };
+    // Before the inline-secret check below, which forgets a redacted value with nothing stored.
+    const mcpSecretsCopied =
+      settingsFileTrusted && mcpMigration !== undefined
+        ? yield* copyLegacyMcpServerSecrets(mcpMigration)
+        : undefined;
+    if (mcpSecretsCopied === false) {
+      parseFailure = Option.some(
+        new Error("MCP server secrets saved by an older S2Code could not be copied."),
+      );
+    }
+    // Until their secrets are copied, the moved servers are left out: whatever sits under their
+    // new secret names may belong to another server.
     const migrated = settingsFileTrusted
-      ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
+      ? yield* moveInlineSettingsSecrets(
+          mcpSecretsCopied === false && mcpMigration !== undefined
+            ? withoutMovedMcpServers(sourceControlMigration.settings, mcpMigration.placements)
+            : sourceControlMigration.settings,
+        )
       : folded;
     if (
-      migrated !== loaded ||
-      (settingsFileTrusted && legacyProviders !== undefined) ||
-      hasLegacySourceControl
+      mcpSecretsCopied !== false &&
+      (migrated !== loaded ||
+        (settingsFileTrusted && legacyProviders !== undefined) ||
+        hasLegacySourceControl ||
+        mcpSecretsCopied === true)
     ) {
       yield* writeSettingsAtomically(migrated);
       for (const move of sourceControlMigration.secretMoves) {
@@ -1410,177 +1479,7 @@ const make = Effect.gen(function* () {
     | { readonly kind: "remove"; readonly operation: "remove-secret" | "remove-stale-secret" }
   );
 
-  const sameArgs = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
-    left.length === right.length && left.every((arg, index) => arg === right[index]);
-
-  // A marker may keep an existing token, not claim an orphaned slot.
-  const clearUnboundMcpServerTokenMarkers = (
-    current: ServerSettings,
-    next: ServerSettings,
-  ): ServerSettings => {
-    let changed = false;
-    const mcpServers = Object.fromEntries(
-      Object.entries(next.mcpServers).map(([id, server]) => {
-        const previous = Object.hasOwn(current.mcpServers, id)
-          ? current.mcpServers[id as McpServerId]
-          : undefined;
-        if (isStdioMcpServer(server)) {
-          // A kept env value needs the same variable, set, on the same command line it was saved
-          // for, reaching no more threads than before.
-          const saved =
-            previous !== undefined &&
-            isStdioMcpServer(previous) &&
-            previous.command === server.command &&
-            sameArgs(previous.args, server.args) &&
-            !widensMcpServerBinding(previous, server)
-              ? previous.env
-              : {};
-          let envChanged = false;
-          const env = Object.fromEntries(
-            Object.entries(server.env).map(([variable, value]) => {
-              if (
-                value !== SECRET_REDACTED ||
-                (Object.hasOwn(saved, variable) && saved[variable] !== "")
-              ) {
-                return [variable, value];
-              }
-              envChanged = true;
-              return [variable, ""];
-            }),
-          );
-          if (!envChanged) return [id, server];
-          changed = true;
-          return [id, { ...server, env }];
-        }
-        if (
-          !isHttpMcpServer(server) ||
-          server.bearerToken !== SECRET_REDACTED ||
-          (previous !== undefined &&
-            isHttpMcpServer(previous) &&
-            previous.bearerToken !== "" &&
-            sameMcpServerBinding(previous, server))
-        ) {
-          return [id, server];
-        }
-        changed = true;
-        return [id, { ...server, bearerToken: "" }];
-      }),
-    ) as ServerSettings["mcpServers"];
-    return changed ? { ...next, mcpServers } : next;
-  };
-
-  /**
-   * When a write narrows a stdio entry's audience while echoing SECRET_REDACTED, the secret slot
-   * name changes; carry the saved value into the new slot so narrowing keeps it and the old slot
-   * is removed as stale.
-   */
-  const carryNarrowedStdioSecrets = Effect.fnUntraced(function* (
-    current: ServerSettings,
-    next: ServerSettings,
-  ) {
-    const carried = new Map<string, Uint8Array>();
-    let changed = false;
-    const mcpServersEntries = Object.entries(next.mcpServers);
-    const updatedEntries: Array<[string, ServerSettings["mcpServers"][McpServerId]]> = [];
-    for (const [id, server] of mcpServersEntries) {
-      if (!isStdioMcpServer(server)) {
-        updatedEntries.push([id, server]);
-        continue;
-      }
-      const previous = Object.hasOwn(current.mcpServers, id)
-        ? current.mcpServers[id as McpServerId]
-        : undefined;
-      if (
-        previous === undefined ||
-        !isStdioMcpServer(previous) ||
-        previous.command !== server.command ||
-        !sameArgs(previous.args, server.args) ||
-        widensMcpServerBinding(previous, server)
-      ) {
-        updatedEntries.push([id, server]);
-        continue;
-      }
-      let envChanged = false;
-      const envEntries: Array<[string, string]> = [];
-      for (const [variable, value] of Object.entries(server.env)) {
-        if (value !== SECRET_REDACTED) {
-          envEntries.push([variable, value]);
-          continue;
-        }
-        const oldSlot = mcpServerStdioEnvSecretName(
-          id,
-          previous.command,
-          previous.args,
-          variable,
-          previous,
-        );
-        const newSlot = mcpServerStdioEnvSecretName(
-          id,
-          server.command,
-          server.args,
-          variable,
-          server,
-        );
-        if (oldSlot === newSlot) {
-          envEntries.push([variable, value]);
-          continue;
-        }
-        const previousInline = Object.hasOwn(previous.env, variable)
-          ? previous.env[variable]
-          : undefined;
-        let savedBytes: Uint8Array | undefined;
-        if (
-          previousInline !== undefined &&
-          previousInline !== SECRET_REDACTED &&
-          previousInline.length > 0
-        ) {
-          savedBytes = textEncoder.encode(previousInline);
-        } else {
-          const stored = yield* secretStore.get(oldSlot).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ServerSettingsError({
-                  settingsPath,
-                  operation: "read-secret",
-                  cause,
-                }),
-            ),
-          );
-          if (Option.isSome(stored) && stored.value.length > 0) {
-            savedBytes = stored.value;
-          }
-        }
-        if (savedBytes !== undefined) {
-          carried.set(newSlot, savedBytes);
-          envEntries.push([variable, value]);
-        } else {
-          envChanged = true;
-          envEntries.push([variable, ""]);
-        }
-      }
-      if (envChanged) {
-        changed = true;
-        updatedEntries.push([id, { ...server, env: Object.fromEntries(envEntries) }]);
-      } else {
-        updatedEntries.push([id, server]);
-      }
-    }
-    return {
-      settings: changed
-        ? {
-            ...next,
-            mcpServers: Object.fromEntries(updatedEntries) as ServerSettings["mcpServers"],
-          }
-        : next,
-      carried,
-    };
-  });
-
-  const persistSettingsSecrets = (
-    current: ServerSettings,
-    next: ServerSettings,
-    carried: ReadonlyMap<string, Uint8Array> = new Map(),
-  ) =>
+  const persistSettingsSecrets = (current: ServerSettings, next: ServerSettings) =>
     Effect.sync(() => {
       // Only sensitive rows own a stored secret; a plain duplicate must not hide one from cleanup.
       const previous = new Map<string, SettingsSecret>();
@@ -1615,12 +1514,6 @@ const make = Effect.gen(function* () {
         if (secret.redacted) {
           keptSecretNames.add(secret.secretName);
           nextSecretNames.add(secret.secretName);
-          const carriedValue = carried.get(secret.secretName);
-          if (carriedValue !== undefined) {
-            writtenSecretNames.add(secret.secretName);
-            changes.push({ ...metadata, kind: "write", value: carriedValue });
-            return { value: "", redacted: true };
-          }
           const inlineValue = inlineValues.get(secret.secretName);
           if (inlineValue !== undefined) {
             inlineWrites.set(secret.secretName, {
@@ -1839,12 +1732,10 @@ const make = Effect.gen(function* () {
       });
     }
     // After vetting, which can keep stored variables a policy hides from clients.
-    const updated = clearUnboundMcpServerTokenMarkers(
+    const persisted = yield* persistSettingsSecrets(
       current,
       withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
     );
-    const narrowed = yield* carryNarrowedStdioSecrets(current, updated);
-    const persisted = yield* persistSettingsSecrets(current, narrowed.settings, narrowed.carried);
     const next = yield* normalizeServerSettings(persisted.settings);
     const resolved = yield* Effect.uninterruptibleMask(() =>
       Effect.gen(function* () {
@@ -1887,7 +1778,7 @@ const make = Effect.gen(function* () {
           const stored = yield* materializeSettingsSecrets(current);
           const server = yield* build(
             stored.projectSettingsOverrides[projectId]?.mcpServers?.[name],
-            toEffective(stored).agentMcpServers[name],
+            toEffective(stored).mcpServers[name],
           );
           return setProjectMcpServer(current, projectId, name, server);
         }),
@@ -1916,7 +1807,6 @@ const make = Effect.gen(function* () {
         const current = yield* readForUpdate;
         const patch = yield* build(yield* getMaterializedSettings);
         yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
-        yield* ensureMcpServerWritesAllowed(current, patch, settingsPath);
         return yield* persistUpdate(current, applyServerSettingsPatch(current, patch), patch);
       }),
     );
@@ -2081,7 +1971,6 @@ const make = Effect.gen(function* () {
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.andThen(ensureMcpServerWritesAllowed(current, patch, settingsPath)),
           Effect.as(applyServerSettingsPatch(current, patch)),
         ),
       ),
@@ -2090,7 +1979,6 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-          yield* ensureMcpServerWritesAllowed(current, patch, settingsPath);
           const patched = applyServerSettingsPatch(current, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),

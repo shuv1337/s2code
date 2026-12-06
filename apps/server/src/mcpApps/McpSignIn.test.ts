@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
-  type AgentMcpServerConfig,
+  type McpServerConfig,
   type ResolvedMcpServer,
   ProjectId,
   McpServerName,
@@ -89,7 +89,7 @@ const harness = (options: {
     Layer.provide(
       ServerSettings.ServerSettingsService.layerTest({
         mcpGatewayEnabled: options.enabled,
-        agentMcpServers: options.removed
+        mcpServers: options.removed
           ? {}
           : {
               logs: {
@@ -246,7 +246,7 @@ const toolsHarness = (
   enabled: boolean,
   options: {
     readonly signOutFails?: boolean;
-    readonly extraServers?: Readonly<Record<string, AgentMcpServerConfig>>;
+    readonly extraServers?: Readonly<Record<string, McpServerConfig>>;
     readonly projectSettingsOverrides?: NonNullable<
       Parameters<typeof ServerSettings.ServerSettingsService.layerTest>[0]
     >["projectSettingsOverrides"];
@@ -302,7 +302,7 @@ const toolsHarness = (
         ...(options.projectSettingsOverrides === undefined
           ? {}
           : { projectSettingsOverrides: options.projectSettingsOverrides }),
-        agentMcpServers: {
+        mcpServers: {
           logs: {
             enabled: true,
             transport: {

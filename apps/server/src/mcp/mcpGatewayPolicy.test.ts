@@ -6,7 +6,7 @@ import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 const settingsWith = (url: string, authorization: string) => ({
   ...DEFAULT_SERVER_SETTINGS,
   mcpGatewayEnabled: true,
-  agentMcpServers: {
+  mcpServers: {
     [McpServerName.make("notes")]: {
       enabled: true,
       transport: {

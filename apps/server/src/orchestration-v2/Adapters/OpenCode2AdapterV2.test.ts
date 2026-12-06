@@ -52,7 +52,6 @@ import { HttpRouter } from "effect/http";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -60,7 +59,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   OPENCODE_2_STILL_STOPPING,
   OPENCODE_PROVIDER,
-  sharedMcpServerName,
   t3McpServerName,
 } from "@t3tools/provider-opencode/testing";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
@@ -130,15 +128,8 @@ const mcpRules = [
   { action: "t3-code-c26f2f1fb6fbbcc2_*", resource: "*", effect: "allow" },
   { action: "t3u-*", resource: "*", effect: "deny" },
 ];
-const sharedDeny = { action: "shared-*", resource: "*", effect: "deny" };
-const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, sharedDeny, ...mcpRules];
+const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
 const executorOrigin = "https://executor.test";
-const docsServer = { name: "shared-docs", endpoint: "http://127.0.0.1:3773/mcp/servers/docs" };
-const sharedExecutor = (command: string) => ({
-  name: "shared-executor",
-  endpoint: "http://127.0.0.1:3773/mcp/servers/executor",
-  executorCli: { command, origin: executorOrigin },
-});
 const nativeLocal = (command: string) => ({
   type: "local",
   command: [command, "mcp", `--host=${executorOrigin}`],
@@ -399,7 +390,6 @@ const supervisedRules = [
   { action: "shell", resource: "*", effect: "ask" },
   { action: "edit", resource: "*", effect: "ask" },
   { action: "external_directory", resource: "*", effect: "ask" },
-  sharedDeny,
   ...buildPaths,
   ...mcpRules,
 ];
@@ -767,60 +757,31 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect(
-    "creates the session without a seeded title or an allow rule for duplicated shared Executor",
-    () =>
-      Effect.gen(function* () {
-        const { command } = yield* makeExecutorFixture;
-        const sessions = yield* McpProviderSessions.McpProviderSessions;
-        yield* sessions.set({
-          environmentId: mcpEnvironmentId,
+  it.effect("creates the session without the thread title so OpenCode titles it", () =>
+    Effect.gen(function* () {
+      const runtime = yield* openCode2ReplayRuntime([
+        ...opening,
+        out("agent.list", "<any>"),
+        reply("agent.list", agentList),
+        out("session.create", {
+          location: { directory: WORK },
+          model: { providerID: "opencode", id: "big-pickle" },
+          permissions: supervisedRules,
+          title: null,
+        }),
+        replyData("session.create", sessionInfo({ permissions: supervisedRules })),
+      ]);
+      const created = yield* runtime
+        .ensureThread({
           threadId,
-          providerSessionId: "mcp:opencode2-adapter",
-          providerInstanceId: instanceId,
-          endpoint: "http://127.0.0.1:3773/mcp",
-          authorizationHeader: "Bearer thread-credential",
-          browserToolsAvailable: false,
-          sharedMcpServers: [sharedExecutor(command)],
-        });
-        yield* Effect.addFinalizer(() => sessions.clear(threadId));
-        const directories: Array<string | null> = [];
-        const runtime = yield* openCode2ReplayRuntime(
-          [
-            ...opening,
-            out("agent.list", "<any>"),
-            reply("agent.list", agentList),
-            out("session.create", {
-              location: { directory: WORK },
-              model: { providerID: "opencode", id: "big-pickle" },
-              permissions: supervisedRules,
-              title: null,
-            }),
-            replyData("session.create", sessionInfo({ permissions: supervisedRules })),
-          ],
-          {
-            nativeMcp: (resource, directory) => {
-              directories.push(directory);
-              return Response.json(
-                resource === "config"
-                  ? [nativeDocument({ executor: nativeLocal(command) })]
-                  : { data: [nativeMcpStatus("executor", "pending")] },
-              );
-            },
-          },
-        );
-        const created = yield* runtime
-          .ensureThread({
-            threadId,
-            title: "Seed prompt",
-            modelSelection: bigPickle,
-            runtimePolicy: policy("approval-required"),
-          })
-          .pipe(Effect.forkScoped);
-        yield* TestClock.adjust("250 millis");
-        assert.equal((yield* Fiber.join(created)).nativeThreadRef?.nativeId, SESSION);
-        assert.deepEqual(directories, [WORK, WORK]);
-      }),
+          title: "Seed prompt",
+          modelSelection: bigPickle,
+          runtimePolicy: policy("approval-required"),
+        })
+        .pipe(Effect.forkScoped);
+      yield* TestClock.adjust("250 millis");
+      assert.equal((yield* Fiber.join(created)).nativeThreadRef?.nativeId, SESSION);
+    }),
   );
 
   it.effect("does not write a seed title into the session before the first turn", () =>
@@ -1728,7 +1689,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         reply("session.update", null),
         out("session.update", {
           sessionID: CHILD,
-          permissions: [...supervisedRules.slice(0, 4), ...mcpRules],
+          permissions: [...supervisedRules.slice(0, 3), ...mcpRules],
         }),
         reply("session.update", null),
         out("session.prompt", { sessionID: SESSION, text: "<any>" }),
@@ -1765,97 +1726,6 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect("keeps the thread's shared MCP servers from its native subagents", () =>
-    Effect.gen(function* () {
-      const { command } = yield* makeExecutorFixture;
-      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-      yield* mcpSessions.set({
-        environmentId: EnvironmentId.make("environment:opencode2-adapter"),
-        threadId,
-        providerSessionId: "mcp:opencode2-adapter",
-        providerInstanceId: instanceId,
-        endpoint: "http://127.0.0.1:3773/mcp",
-        authorizationHeader: "Bearer thread-credential",
-        browserToolsAvailable: false,
-        sharedMcpServers: [sharedExecutor(command), docsServer],
-      });
-      yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
-      const t3 = threadMcpName;
-      const docs = "shared-docs_thread_opencode2-adapter";
-      const add = (server: string, url: string) =>
-        out("mcp.add", {
-          server,
-          "location[directory]": WORK,
-          config: {
-            type: "remote",
-            url,
-            headers: { Authorization: "Bearer thread-credential" },
-            oauth: false,
-          },
-        });
-      const rootRules = [
-        t3Rules[0],
-        sharedDeny,
-        { action: `${docs}_*`, resource: "*", effect: "allow" },
-        ...mcpRules,
-      ];
-      const tool = { sessionID: SESSION, assistantMessageID: "msg_assistant", id: "call-child" };
-      const { runtime, thread } = yield* resumed(
-        [
-          out("session.update", { sessionID: SESSION, permissions: rootRules }),
-          reply("session.update", null),
-          add(t3, "http://127.0.0.1:3773/mcp"),
-          reply("mcp.add", null),
-          add(docs, "http://127.0.0.1:3773/mcp/servers/docs"),
-          reply("mcp.add", null),
-          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
-          promptAccepted,
-          event("session.execution.started", { sessionID: SESSION }),
-          event("session.tool.input.started", { ...tool, name: "subagent" }),
-          event("session.tool.called", {
-            ...tool,
-            name: "subagent",
-            input: { description: "Sleep", prompt: "sleep" },
-            executed: false,
-          }),
-          // OpenCode copies the parent's rules, shared allows included, onto the new child.
-          event("session.created", { ...childCreated(CHILD), permissions: rootRules }),
-          out("session.update", { sessionID: CHILD, permissions: t3Rules }),
-          reply("session.update", null),
-          event("session.tool.progress", {
-            ...tool,
-            metadata: { sessionID: CHILD, status: "running" },
-          }),
-          event("session.execution.started", { sessionID: CHILD }),
-          event("session.execution.succeeded", { sessionID: CHILD }),
-          event("session.tool.success", {
-            ...tool,
-            content: [{ type: "text", text: "CHILD_OK" }],
-            metadata: { sessionID: CHILD, status: "completed", truncated: false },
-            executed: false,
-          }),
-          event("session.execution.succeeded", { sessionID: SESSION }),
-          out("mcp.remove", { server: t3, "location[directory]": WORK }),
-          out("mcp.remove", { server: docs, "location[directory]": WORK }),
-          reply("mcp.remove", null),
-          reply("mcp.remove", null),
-        ],
-        {
-          version: "2.2.6",
-          nativeMcp: (resource) =>
-            Response.json(
-              resource === "config"
-                ? [nativeDocument({ "native-executor": nativeLocal(command) })]
-                : { data: [nativeMcpStatus("native-executor", "connected")] },
-            ),
-        },
-      );
-      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
-      yield* runtime.startTurn(withLineage(thread));
-      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
-    }).pipe(Effect.scoped),
-  );
-
   it.effect(
     "registers T3 MCP on a configured server on this machine, and its credential reports the OpenCode thread",
     () =>
@@ -1868,50 +1738,28 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             disableLogger: true,
           }).pipe(Layer.build);
           const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-          yield* mcpSessions.set({
-            ...issued.config,
-            sharedMcpServers: [
-              { name: "shared-docs", endpoint: `${issued.config.endpoint}/servers/docs` },
-            ],
-          });
+          yield* mcpSessions.set(issued.config);
           yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
 
           const registrations: Array<unknown> = [];
-          const registration = (server: string) =>
-            out("mcp.add", {
-              server,
-              "location[directory]": WORK,
-              config: {
-                type: "remote",
-                url: "<any>",
-                headers: { Authorization: "<any>" },
-                oauth: false,
-              },
-            });
           const t3 = threadMcpName;
-          const docs = "shared-docs_thread_opencode2-adapter";
           const { runtime, thread } = yield* resumed(
             [
-              out("session.update", {
-                sessionID: SESSION,
-                permissions: [
-                  t3Rules[0],
-                  sharedDeny,
-                  { action: `${docs}_*`, resource: "*", effect: "allow" },
-                  ...mcpRules,
-                ],
+              out("mcp.add", {
+                server: t3,
+                "location[directory]": WORK,
+                config: {
+                  type: "remote",
+                  url: "<any>",
+                  headers: { Authorization: "<any>" },
+                  oauth: false,
+                },
               }),
-              reply("session.update", null),
-              registration(t3),
-              reply("mcp.add", null),
-              registration(docs),
               reply("mcp.add", null),
               out("session.prompt", { sessionID: SESSION, text: "<any>" }),
               promptAccepted,
               event("session.execution.succeeded", { sessionID: SESSION }),
               out("mcp.remove", { server: t3, "location[directory]": WORK }),
-              out("mcp.remove", { server: docs, "location[directory]": WORK }),
-              reply("mcp.remove", null),
               reply("mcp.remove", null),
             ],
             {
@@ -1930,13 +1778,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           const added = registrations.map((input) => decodeMcpRegistration(input));
           assert.deepEqual(
             added.map((entry) => entry.server),
-            [t3, docs],
+            [t3],
           );
           // The issued thread credential reaches the configured server, not a placeholder.
           assert.equal(added[0]?.config.url, issued.config.endpoint);
           assert.equal(added[0]?.config.headers.Authorization, issued.config.authorizationHeader);
-          assert.equal(added[1]?.config.url, `${issued.config.endpoint}/servers/docs`);
-          assert.equal(added[1]?.config.headers.Authorization, issued.config.authorizationHeader);
 
           const capabilities = yield* mcpToolSession({
             endpoint: added[0]!.config.url,
@@ -2090,7 +1936,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
   });
   const callAgain = (
     input: Record<string, unknown>,
-    { id = "call-again", writesRules = false } = {},
+    { id = "call-again", writesRules = true } = {},
   ): ReadonlyArray<ProviderReplayEntry> => {
     const tool = { sessionID: SESSION, assistantMessageID: "msg_assistant", id };
     return [
@@ -2105,7 +1951,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         ...tool,
         metadata: { sessionID: CHILD, status: "running" },
       }),
-      // The adapter writes a child's rules only when they changed; a reused child's already match.
+      // The adapter writes a child's rules only when they changed.
       ...(writesRules
         ? [
             out("session.update", { sessionID: CHILD, permissions: "<any>" }),
@@ -2333,6 +2179,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           ...again,
           metadata: { sessionID: CHILD, status: "running" },
         }),
+        out("session.update", { sessionID: CHILD, permissions: "<any>" }),
+        reply("session.update", null),
         // The child fails while the joined call is still the foreground one.
         event("session.execution.failed", {
           sessionID: CHILD,
@@ -3199,6 +3047,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         [
           ...backgroundLaunch(CHILD),
           event("session.execution.succeeded", { sessionID: SESSION }),
+          out("session.update", { sessionID: CHILD, permissions: t3Rules }),
+          reply("session.update", null),
           out("session.prompt", { sessionID: SESSION, text: "<any>" }),
           reply("session.prompt", {
             status: 502,
@@ -3527,9 +3377,9 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           out("session.update", {
             sessionID: SESSION,
             permissions: [
-              ...supervisedRules.slice(0, 4),
+              ...supervisedRules.slice(0, 3),
               { action: "shell", resource: "echo *", effect: "allow" },
-              ...supervisedRules.slice(4),
+              ...supervisedRules.slice(3),
             ],
           }),
           reply("session.update", null),
@@ -4975,7 +4825,6 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         endpoint: "http://127.0.0.1:3773/mcp",
         authorizationHeader: "Bearer thread-credential",
         browserToolsAvailable: false,
-        sharedMcpServers: [],
       });
       yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
       const server = "t3-code-c26f2f1fb6fbbcc2";
@@ -5030,122 +4879,14 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect.each([
-    { runtimeMode: "full-access" as const, effect: "allow" },
-    { runtimeMode: "approval-required" as const, effect: "ask" },
-    { runtimeMode: "auto" as const, effect: "ask" },
-    { runtimeMode: "auto-accept-edits" as const, effect: "ask" },
-  ])(
-    "registers shared MCP servers per thread under $effect rules and survives one failing",
-    ({ runtimeMode, effect }) =>
-      Effect.gen(function* () {
-        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-        yield* mcpSessions.set({
-          environmentId: EnvironmentId.make("environment:opencode2-adapter"),
-          threadId,
-          providerSessionId: "mcp:opencode2-adapter",
-          providerInstanceId: instanceId,
-          endpoint: "http://127.0.0.1:3773/mcp",
-          authorizationHeader: "Bearer thread-credential",
-          browserToolsAvailable: false,
-          sharedMcpServers: [
-            { name: "shared-executor", endpoint: "http://127.0.0.1:3773/mcp/servers/executor" },
-            { name: "shared-docs", endpoint: "http://127.0.0.1:3773/mcp/servers/docs" },
-          ],
-        });
-        yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
-        const t3 = threadMcpName;
-        const executor = "shared-executor_thread_opencode2-adapter";
-        const docs = "shared-docs_thread_opencode2-adapter";
-        const sharedRules = [
-          sharedDeny,
-          { action: `${executor}_*`, resource: "*", effect },
-          { action: `${docs}_*`, resource: "*", effect },
-        ];
-        const supervised = runtimeMode !== "full-access";
-        const add = (server: string, url: string) =>
-          out("mcp.add", {
-            server,
-            "location[directory]": WORK,
-            config: {
-              type: "remote",
-              url,
-              headers: { Authorization: "Bearer thread-credential" },
-              oauth: false,
-            },
-          });
-        const remove = (server: string) =>
-          out("mcp.remove", { server, "location[directory]": WORK });
-        const runtime = yield* openCode2ReplayRuntime([
-          ...opening,
-          out("session.get", { sessionID: SESSION }),
-          replyData("session.get", sessionInfo()),
-          ...noOpenRequests,
-          ...(supervised ? [out("agent.list", "<any>"), reply("agent.list", agentList)] : []),
-          out("session.update", {
-            sessionID: SESSION,
-            permissions: supervised
-              ? [
-                  supervisedRules[0],
-                  {
-                    ...supervisedRules[1],
-                    effect: runtimeMode === "auto-accept-edits" ? "allow" : "ask",
-                  },
-                  supervisedRules[2],
-                  ...sharedRules,
-                  ...supervisedRules.slice(4),
-                ]
-              : [t3Rules[0], ...sharedRules, ...mcpRules],
-          }),
-          reply("session.update", null),
-          add(t3, "http://127.0.0.1:3773/mcp"),
-          reply("mcp.add", null),
-          add(executor, "http://127.0.0.1:3773/mcp/servers/executor"),
-          reply("mcp.add", { status: 500, body: { message: "Upstream unreachable" } }),
-          add(docs, "http://127.0.0.1:3773/mcp/servers/docs"),
-          reply("mcp.add", null),
-          out("session.instructions.entry.put", {
-            sessionID: SESSION,
-            key: "t3-code",
-            value: [
-              buildRuntimeInstructions({ harness: "OpenCode", model: bigPickle.model }),
-              t3OrchestrationSystemPrompt(true, false),
-              'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. Do not mark work you leave running, or PRs.',
-            ].join("\n\n"),
-          }),
-          reply("session.instructions.entry.put", null),
-          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
-          promptAccepted,
-          event("session.execution.succeeded", { sessionID: SESSION }),
-          remove(t3),
-          reply("mcp.remove", null),
-          remove(docs),
-          reply("mcp.remove", null),
-        ]);
-        const thread = yield* runtime.resumeThread({
-          providerThread: providerThread(yield* DateTime.now),
-          threadId,
-          modelSelection: bigPickle,
-          runtimePolicy: policy(runtimeMode),
-        });
-        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
-        const started = yield* runtime
-          .startTurn(turnInput(thread, bigPickle, runtimeMode))
-          .pipe(Effect.forkScoped);
-        yield* TestClock.adjust("250 millis");
-        yield* Fiber.join(started);
-        assert.equal((yield* Fiber.join(terminal))?.status, "completed");
-        yield* runtime.unloadThread!({ providerThread: thread });
-      }).pipe(Effect.scoped),
-  );
-
-  const sharedExecutorName = "shared-executor_thread_opencode2-adapter";
-  const sharedDocsName = "shared-docs_thread_opencode2-adapter";
   const mcpEndpoint = "http://127.0.0.1:3773/mcp";
-  const setSharedExecutor = (command: string, candidate = true) =>
+  const userExecutorName = "t3u-c26f2f1f-executor";
+  const userDocsName = "t3u-c26f2f1f-docs";
+  const docsUrl = "https://docs.example/mcp";
+  // A user's `executor mcp --host` stdio server, deduplicated against Shuvcode's native Executor.
+  const setUserExecutor = (command: string, candidate = true) =>
     Effect.gen(function* () {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
-      const { executorCli, ...executor } = sharedExecutor(command);
       yield* sessions.set({
         environmentId: mcpEnvironmentId,
         threadId,
@@ -5154,43 +4895,68 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         endpoint: mcpEndpoint,
         authorizationHeader: "Bearer thread-credential",
         browserToolsAvailable: false,
-        sharedMcpServers: [candidate ? { ...executor, executorCli } : executor, docsServer],
+        tools: {
+          servers: [
+            {
+              name: "executor",
+              transport: candidate
+                ? { type: "stdio", command, args: ["mcp", `--host=${executorOrigin}`], env: [] }
+                : { type: "http", url: `${executorOrigin}/mcp`, headers: [] },
+            },
+            { name: "docs", transport: { type: "http", url: docsUrl, headers: [] } },
+          ],
+          disabledSkills: [],
+          fingerprint: `${command}:${candidate}`,
+        },
       });
       yield* Effect.addFinalizer(() => sessions.clear(threadId));
     });
-  const sharedExecutorRules = (includeExecutor: boolean) => [
-    t3Rules[0],
-    sharedDeny,
-    ...[...(includeExecutor ? [sharedExecutorName] : []), sharedDocsName].map((name) => ({
-      action: `${name}_*`,
-      resource: "*",
-      effect: "allow",
-    })),
-    ...mcpRules,
-  ];
-  const updateSharedExecutorRules = (includeExecutor: boolean) => [
+  // A skipped Executor gets no allow; one OpenCode still holds is denied.
+  const userExecutorRules = (executor: "allow" | "deny" | "skipped" = "allow") => [
     out("session.update", {
       sessionID: SESSION,
-      permissions: sharedExecutorRules(includeExecutor),
+      permissions: [
+        ...t3Rules,
+        { action: `${userDocsName}_*`, resource: "*", effect: "allow" },
+        ...(executor === "skipped"
+          ? []
+          : [{ action: `${userExecutorName}_*`, resource: "*", effect: executor }]),
+      ],
     }),
     reply("session.update", null),
   ];
-  const addShared = (server: string, url: string, directory = WORK) => [
+  const addT3Mcp = (directory = WORK) => [
     out("mcp.add", {
-      server,
+      server: threadMcpName,
       "location[directory]": directory,
       config: {
         type: "remote",
-        url,
+        url: mcpEndpoint,
         headers: { Authorization: "Bearer thread-credential" },
         oauth: false,
       },
     }),
     reply("mcp.add", null),
   ];
-  const removeShared = (server: string, directory = WORK) =>
+  const addUserExecutor = (command: string, directory = WORK) => [
+    out("mcp.add", {
+      server: userExecutorName,
+      "location[directory]": directory,
+      config: { type: "local", command: [command, "mcp", `--host=${executorOrigin}`] },
+    }),
+    reply("mcp.add", null),
+  ];
+  const addUserDocs = (directory = WORK) => [
+    out("mcp.add", {
+      server: userDocsName,
+      "location[directory]": directory,
+      config: { type: "remote", url: docsUrl },
+    }),
+    reply("mcp.add", null),
+  ];
+  const removeMcp = (server: string, directory = WORK) =>
     out("mcp.remove", { server, "location[directory]": directory });
-  const sharedExecutorPrompt = [
+  const executorPrompt = [
     out("session.prompt", { sessionID: SESSION, text: "<any>" }),
     promptAccepted,
     event("session.execution.succeeded", { sessionID: SESSION }),
@@ -5202,7 +4968,19 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       label: "matching pending server on a local external daemon",
       status: "pending",
       external: true,
-      bareShared: true,
+      suppress: true,
+    },
+    {
+      label: "bare user command on an external daemon whose PATH is unknown",
+      status: "connected",
+      external: true,
+      bareUser: true,
+      noDiscovery: true,
+    },
+    {
+      label: "cold directory whose first status lists only S2Code's own server",
+      status: "connected",
+      ownStatusReads: 1,
       suppress: true,
     },
     {
@@ -5214,14 +4992,14 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     {
       label: "different launch PATH resolves the same bare command to a different binary",
       status: "connected",
-      bareShared: true,
+      bareUser: true,
       bareNative: true,
       differentLaunchPath: true,
     },
     {
       label: "matching owned daemon with bare commands",
       status: "connected",
-      bareShared: true,
+      bareUser: true,
       bareNative: true,
       suppress: true,
     },
@@ -5283,30 +5061,29 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     { label: "thread MCP prefix is reserved", status: "connected", name: "t3u-native" },
     { label: "failed inventory request", status: "connected", unavailable: true },
     {
-      label: "no shared candidate makes no discovery requests",
+      label: "no stdio Executor candidate makes no discovery requests",
       status: "connected",
       noCandidate: true,
+      noDiscovery: true,
     },
-  ])("resolves shared Executor for $label", (scenario) =>
+  ])("resolves a user's Executor server for $label", (scenario) =>
     Effect.gen(function* () {
       const { command, other, alias, primaryPath, otherPath, project } = yield* makeExecutorFixture;
       const directory = scenario.relativePath === true ? project : WORK;
-      const add = (server: string, url: string) => addShared(server, url, directory);
-      const remove = (server: string) => removeShared(server, directory);
       const delimiter = (yield* HostProcess.Platform) === "win32" ? ";" : ":";
-      const sharedCommand =
-        scenario.bareShared === true
+      const userCommand =
+        scenario.bareUser === true
           ? "executor"
           : scenario.missingExecutable === true
             ? `${command}/missing/executor`
             : command;
-      yield* setSharedExecutor(sharedCommand, scenario.noCandidate !== true);
+      yield* setUserExecutor(userCommand, scenario.noCandidate !== true);
       const name = scenario.name ?? "native-executor";
       const nativeCommand =
         scenario.bareNative === true
           ? "executor"
           : scenario.missingExecutable === true
-            ? sharedCommand
+            ? userCommand
             : scenario.differentExecutable === true
               ? other
               : alias;
@@ -5345,14 +5122,25 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       };
       const opened = yield* resumed(
         [
-          ...updateSharedExecutorRules(includeExecutor),
-          ...add(threadMcpName, mcpEndpoint),
-          ...(includeExecutor ? add(sharedExecutorName, `${mcpEndpoint}/servers/executor`) : []),
-          ...add(sharedDocsName, docsServer.endpoint),
-          ...sharedExecutorPrompt,
-          remove(threadMcpName),
-          ...(includeExecutor ? [remove(sharedExecutorName)] : []),
-          remove(sharedDocsName),
+          ...userExecutorRules(includeExecutor ? "allow" : "skipped"),
+          ...addT3Mcp(directory),
+          ...(includeExecutor
+            ? scenario.noCandidate === true
+              ? [
+                  out("mcp.add", {
+                    server: userExecutorName,
+                    "location[directory]": directory,
+                    config: { type: "remote", url: `${executorOrigin}/mcp` },
+                  }),
+                  reply("mcp.add", null),
+                ]
+              : addUserExecutor(userCommand, directory)
+            : []),
+          ...addUserDocs(directory),
+          ...executorPrompt,
+          removeMcp(threadMcpName, directory),
+          ...(includeExecutor ? [removeMcp(userExecutorName, directory)] : []),
+          removeMcp(userDocsName, directory),
           reply("mcp.remove", null),
           ...(includeExecutor ? [reply("mcp.remove", null)] : []),
           reply("mcp.remove", null),
@@ -5399,6 +5187,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
               Queue.offerUnsafe(hungReads, undefined);
               return new Promise<Response>(() => {});
             }
+            // S2Code's own registration lists first, before the native servers have booted.
+            if (statusReads < (scenario.ownStatusReads ?? 0)) {
+              statusReads++;
+              return Response.json({ data: [nativeMcpStatus(threadMcpName, "connected")] });
+            }
             const booting = statusReads++ < (scenario.coldReads ?? 0);
             const statusName = scenario.otherStatus === true ? "native-docs" : name;
             return Response.json({
@@ -5410,7 +5203,10 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           },
         },
       ).pipe(Effect.provideService(Clock.Clock, observedClock), Effect.forkScoped);
-      const retries = scenario.waits === true ? 19 : (scenario.hangRead ?? scenario.coldReads ?? 0);
+      const retries =
+        scenario.waits === true
+          ? 19
+          : (scenario.hangRead ?? scenario.coldReads ?? scenario.ownStatusReads ?? 0);
       yield* Effect.forEach(
         Array.from({ length: retries }),
         () => Queue.take(retrySleeps).pipe(Effect.andThen(TestClock.adjust("100 millis"))),
@@ -5430,61 +5226,60 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const calls = (resource: string) =>
         requests.filter(([path]) => path === resource).map(([, directory]) => directory);
       // Resume reads through the cold boot or its budget; the turn after it reads once.
-      const resumeReads = 1 + retries;
       const expected =
-        scenario.noCandidate === true ||
+        scenario.noDiscovery === true ||
         scenario.ambientToken === true ||
         scenario.daemonProfile === true ||
         scenario.differentHome === true ||
         scenario.differentBus === true ||
         scenario.differentRuntimeDirectory === true
           ? []
-          : Array.from({ length: resumeReads + 1 }, () => directory);
+          : Array.from({ length: 2 + retries }, () => directory);
       assert.deepEqual(calls("config"), expected);
       if (scenario.unavailable !== true) assert.deepEqual(calls("mcp"), expected);
     }).pipe(Effect.scoped),
   );
 
-  it.effect("refreshes native Executor each turn and retries failed shared removal", () =>
+  it.effect("refreshes native Executor each turn and removes a deduplicated user server", () =>
     Effect.gen(function* () {
       const { command } = yield* makeExecutorFixture;
-      yield* setSharedExecutor(command);
+      yield* setUserExecutor(command);
       let nativeEnabled = false;
-      const addMain = addShared(threadMcpName, mcpEndpoint);
-      const addExecutor = addShared(sharedExecutorName, `${mcpEndpoint}/servers/executor`);
-      const addDocs = addShared(sharedDocsName, docsServer.endpoint);
       const { runtime, thread } = yield* resumed(
         [
-          ...updateSharedExecutorRules(true),
-          ...addMain,
-          ...addExecutor,
-          ...addDocs,
-          ...sharedExecutorPrompt,
-          ...updateSharedExecutorRules(false),
-          removeShared(sharedExecutorName),
+          ...userExecutorRules(),
+          ...addT3Mcp(),
+          ...addUserExecutor(command),
+          ...addUserDocs(),
+          ...executorPrompt,
+          // Skipped while OpenCode still holds it: denied until its removal goes through.
+          ...userExecutorRules("deny"),
+          ...addT3Mcp(),
+          removeMcp(userExecutorName),
           reply("mcp.remove", { status: 500, body: { message: "busy" } }),
-          ...addMain,
-          ...addDocs,
-          ...sharedExecutorPrompt,
-          removeShared(sharedExecutorName),
+          ...addUserDocs(),
+          ...executorPrompt,
+          ...addT3Mcp(),
+          removeMcp(userExecutorName),
           reply("mcp.remove", null),
-          ...addMain,
-          ...addDocs,
-          ...sharedExecutorPrompt,
-          ...updateSharedExecutorRules(true),
-          ...addMain,
-          ...addExecutor,
-          ...addDocs,
-          ...sharedExecutorPrompt,
-          removeShared(threadMcpName),
-          removeShared(sharedExecutorName),
-          removeShared(sharedDocsName),
+          ...addUserDocs(),
+          ...executorPrompt,
+          ...userExecutorRules("allow"),
+          ...addT3Mcp(),
+          ...addUserExecutor(command),
+          ...addUserDocs(),
+          ...executorPrompt,
+          // A server re-added after its removal is tracked after the ones that stayed.
+          removeMcp(threadMcpName),
+          removeMcp(userDocsName),
+          removeMcp(userExecutorName),
           reply("mcp.remove", null),
           reply("mcp.remove", null),
           reply("mcp.remove", null),
         ],
         {
           version: "2.2.6",
+          mcpReachable: true,
           nativeMcp: (resource) =>
             Response.json(
               resource === "config"
@@ -5506,38 +5301,41 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("retries shared MCP removal on resume and shutdown after unload fails", () =>
+  it.effect("retries T3 MCP removal on resume and shutdown after unload fails", () =>
     Effect.gen(function* () {
-      yield* setSharedExecutor("executor", false);
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* sessions.set({
+        environmentId: mcpEnvironmentId,
+        threadId,
+        providerSessionId: "mcp:opencode2-adapter",
+        providerInstanceId: instanceId,
+        endpoint: mcpEndpoint,
+        authorizationHeader: "Bearer thread-credential",
+        browserToolsAvailable: false,
+      });
+      yield* Effect.addFinalizer(() => sessions.clear(threadId));
       const busy = reply("mcp.remove", { status: 500, body: { message: "busy" } });
       const { runtime, thread } = yield* resumed(
         [
-          ...updateSharedExecutorRules(true),
-          ...addShared(threadMcpName, mcpEndpoint),
-          ...addShared(sharedExecutorName, `${mcpEndpoint}/servers/executor`),
-          ...addShared(sharedDocsName, docsServer.endpoint),
-          ...sharedExecutorPrompt,
-          removeShared(threadMcpName),
-          reply("mcp.remove", null),
-          removeShared(sharedExecutorName),
+          ...addT3Mcp(),
+          ...executorPrompt,
+          removeMcp(threadMcpName),
           busy,
-          removeShared(sharedDocsName),
-          reply("mcp.remove", null),
-          removeShared(sharedExecutorName),
+          removeMcp(threadMcpName),
           busy,
           out("session.get", { sessionID: SESSION }),
-          replyData("session.get", sessionInfo({ permissions: sharedExecutorRules(true) })),
+          replyData("session.get", sessionInfo()),
           ...noOpenRequests,
           out("rpc.call", "<any>"),
           reply("rpc.call", { output: null }),
           out("job.list", { kind: "shell" }),
           reply("job.list", { data: [] }),
           out("session.get", { sessionID: SESSION }),
-          replyData("session.get", sessionInfo({ permissions: sharedExecutorRules(true) })),
-          removeShared(sharedExecutorName),
+          replyData("session.get", sessionInfo()),
+          removeMcp(threadMcpName),
           reply("mcp.remove", null),
         ],
-        { version: "2.2.6" },
+        { version: "2.2.6", mcpReachable: true },
       );
       const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
       yield* runtime.startTurn(turnInput(thread));
@@ -5803,7 +5601,6 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           sessionInfo({
             permissions: [
               { action: "*", resource: "*", effect: "allow" },
-              sharedDeny,
               { action: "t3-code-*", resource: "*", effect: "deny" },
               { action: `${server}_*`, resource: "*", effect: "allow" },
               { action: "t3u-*", resource: "*", effect: "deny" },
@@ -5866,11 +5663,6 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       assert.deepEqual(yield* Effect.forEach(ids, t3McpServerName), names);
       assert.equal(names[0], "t3-code-63abb5df2b188bdd");
       assert.equal(yield* t3McpServerName(threadId), threadMcpName);
-      const server = "abcdefghijklmnopqrstuvwx";
-      const shared = yield* Effect.forEach(ids, (id) => sharedMcpServerName(server, id));
-      for (const name of shared) assert.match(name, new RegExp(`^${server}_[A-Za-z0-9_-]{1,39}$`));
-      assert.equal(new Set(shared).size, ids.length);
-      assert.equal(shared[0], `${server}_63abb5df2b188bdd`);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -6906,7 +6698,6 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           sessionID: FORK,
           permissions: [
             { action: "*", resource: "*", effect: "allow" },
-            sharedDeny,
             { action: "t3-code-*", resource: "*", effect: "deny" },
             { action: "t3-code-7c81f4ba96860743_*", resource: "*", effect: "allow" },
             { action: "t3u-*", resource: "*", effect: "deny" },

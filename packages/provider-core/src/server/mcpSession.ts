@@ -5,7 +5,6 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
-import type { ExecutorCliStdioTarget } from "./executorCliStdio.ts";
 
 /**
  * Sent by MCP clients that need T3 to curate their listed toolset.
@@ -49,17 +48,6 @@ export interface McpProviderSessionTools {
   readonly fingerprint: string;
 }
 
-/**
- * A shared MCP server from Settings, reached through T3's proxy with the
- * session's own `authorizationHeader`; the upstream credential never leaves T3.
- */
-export interface SharedMcpServer {
-  /** Already namespaced; use it verbatim as the harness entry name. */
-  readonly name: string;
-  readonly endpoint: string;
-  readonly executorCli?: ExecutorCliStdioTarget;
-}
-
 export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {
   servers: [],
   disabledSkills: [],
@@ -77,8 +65,6 @@ export interface McpProviderSessionConfig {
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;
   readonly agentDeviceEnvironment?: Readonly<Record<string, string>>;
-  /** Each needs its own harness server entry: T3's pre-approvals must not cover its tools. */
-  readonly sharedMcpServers?: ReadonlyArray<SharedMcpServer>;
   /** True while a delegated task this thread started will wake it with its result. */
   readonly hasPendingWake?: Effect.Effect<boolean>;
   /** The user's servers and skill switches; absent means none. */

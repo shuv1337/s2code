@@ -52,6 +52,57 @@ describe("acpMcpContext", () => {
   });
 });
 
+describe("acpMcpContext HTTP fallbacks", () => {
+  it("bridges a server with only an Authorization header, never one that signs in with OAuth", () => {
+    const http = (name: string, headers: ReadonlyArray<string>, oauth = false) => ({
+      name: McpServerName.make(name),
+      transport: {
+        type: "http" as const,
+        url: `https://${name}.example.test/mcp`,
+        headers: headers.map((header) => ({ name: header, value: "Bearer key", sensitive: true })),
+        ...(oauth ? { oauth: { clientId: "client" } } : {}),
+      },
+    });
+    const context = acpMcpContext(
+      {
+        environmentId: EnvironmentId.make("environment"),
+        threadId: ThreadId.make("thread"),
+        providerSessionId: "session",
+        providerInstanceId: ProviderInstanceId.make("grok"),
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer session",
+        browserToolsAvailable: false,
+        tools: {
+          servers: [
+            http("executor", ["authorization"]),
+            http("open", []),
+            http("keyed", ["Authorization", "X-Api-Key"]),
+            http("google", ["Authorization"], true),
+          ],
+          disabledSkills: [],
+          fingerprint: "",
+        },
+      },
+      { command: "/usr/bin/t3", entrypoint: undefined },
+      false,
+      undefined,
+      undefined,
+    );
+    expect([...context.httpFallbacks.keys()]).toEqual(["executor"]);
+    expect(context.httpFallbacks.get("executor")).toMatchObject({
+      command: "/usr/bin/t3",
+      env: expect.arrayContaining([
+        { name: "T3_ACP_MCP_ENDPOINT", value: "https://executor.example.test/mcp" },
+        { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer key" },
+      ]),
+    });
+    // The listed entry stays HTTP, for agents that take it natively.
+    expect(context.servers.find((server) => server.name === "executor")).toMatchObject({
+      type: "http",
+    });
+  });
+});
+
 describe("acpUnnamedTextEndsInsideCode", () => {
   it("treats closed code and plain text as safe to split", () => {
     expect(acpUnnamedTextEndsInsideCode("Let me check `config.json`.")).toBe(false);

@@ -526,6 +526,121 @@ describe("AcpSessionRuntime", () => {
     },
   );
 
+  it.effect.each([
+    { label: "passes natively to", http: true },
+    { label: "bridges over stdio for", http: false },
+  ])("$label an agent with HTTP MCP: a server with only an Authorization header", ({ http }) => {
+    const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
+    const native = {
+      type: "http" as const,
+      name: "executor",
+      url: "https://executor.example.test/mcp",
+      headers: [{ name: "Authorization", value: "Bearer exec-token" }],
+    };
+    const bridged = {
+      name: "executor",
+      command: "/usr/bin/t3",
+      args: ["acp-mcp-bridge"],
+      env: [
+        { name: "T3_ACP_MCP_ENDPOINT", value: native.url },
+        { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer exec-token" },
+      ],
+    };
+    return Effect.gen(function* () {
+      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+      yield* runtime.start();
+
+      const created = requestEvents.find(
+        (event) => event.method === "session/new" && event.status === "started",
+      );
+      const servers =
+        (created?.payload as { mcpServers?: ReadonlyArray<unknown> } | undefined)?.mcpServers ?? [];
+      expect(servers.at(-1)).toEqual(http ? native : bridged);
+    }).pipe(
+      Effect.provide(
+        AcpSessionRuntime.layer({
+          spawn: {
+            command: mockAgentCommand,
+            args: mockAgentArgs,
+            ...(http ? { env: { T3_ACP_MCP_HTTP: "1" } } : {}),
+          },
+          cwd: process.cwd(),
+          clientInfo: { name: "t3-test", version: "0.0.0" },
+          authMethodId: "test",
+          mcpServers: [{ name: "t3-code", command: "/usr/bin/node", args: [], env: [] }, native],
+          httpMcpFallbacks: new Map([["executor", bridged]]),
+          requestLogger: (event) =>
+            Effect.sync(() => {
+              requestEvents.push(event);
+            }),
+        }),
+      ),
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+  });
+
+  it.effect("drops a startup stand-in once a resume names its servers without one", () => {
+    const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
+    const t3 = { name: "t3-code", command: "/usr/bin/node", args: [], env: [] };
+    const executor = (headers: ReadonlyArray<{ name: string; value: string }>) => ({
+      type: "http" as const,
+      name: "executor",
+      url: "https://executor.example.test/mcp",
+      headers: [...headers],
+    });
+    const bridged = {
+      name: "executor",
+      command: "/usr/bin/t3",
+      args: ["acp-mcp-bridge"],
+      env: [{ name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer exec-token" }],
+    };
+    const serversOf = (method: string) =>
+      (
+        (
+          requestEvents.find((event) => event.method === method && event.status === "started")
+            ?.payload as { mcpServers?: ReadonlyArray<{ name: string }> } | undefined
+        )?.mcpServers ?? []
+      ).map((server) => server.name);
+    return Effect.gen(function* () {
+      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+      const started = yield* runtime.start();
+      // The server now signs in with OAuth and two headers, so it has no stand-in.
+      yield* runtime.resumeSession(started.sessionId, {
+        mcpServers: [
+          t3,
+          executor([
+            { name: "Authorization", value: "Bearer exec-token" },
+            { name: "X-Api-Key", value: "key" },
+          ]),
+        ],
+      });
+      expect(serversOf("session/new")).toEqual(["t3-code", "executor"]);
+      expect(serversOf("session/resume")).toEqual(["t3-code"]);
+    }).pipe(
+      Effect.provide(
+        AcpSessionRuntime.layer({
+          spawn: {
+            command: mockAgentCommand,
+            args: mockAgentArgs,
+            env: { T3_ACP_SESSION_LIFECYCLE: "1" },
+          },
+          cwd: process.cwd(),
+          clientInfo: { name: "t3-test", version: "0.0.0" },
+          authMethodId: "test",
+          mcpServers: [t3, executor([{ name: "Authorization", value: "Bearer exec-token" }])],
+          httpMcpFallbacks: new Map([["executor", bridged]]),
+          requestLogger: (event) =>
+            Effect.sync(() => {
+              requestEvents.push(event);
+            }),
+        }),
+      ),
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+  });
+
   it.effect("supports v2 session deletion and secret-safe provider management", () => {
     const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
     return Effect.gen(function* () {

@@ -101,7 +101,6 @@ S2Code is an open-source control plane for coding agents. It gives the coding ag
 - [Apple Watch](./apple-watch.md) — Pair to a host and dictate into existing threads.
 - [Guest links](./guest-links.md) — Sharing a live thread with a teammate in their browser (no account needed).
 - [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to S2Code over MCP, plus `s2code thread` host scripting.
-- [Shared MCP servers](./mcp-servers.md) — Register tools and skills for agents on an environment.
 - [Secrets](./secrets.md) — 1Password CLI references and private in-thread agent secret cards.
 - [1Password service account](./secrets-1password-service-account.md) — Headless 1Password setup with a service account token.
 - [1Password Connect](./secrets-1password-connect.md) — Headless 1Password setup with a Connect server.

@@ -25,6 +25,7 @@ import { assert, beforeAll, describe, it } from "@effect/vitest";
 import {
   CheckpointId,
   EnvironmentId,
+  McpServerName,
   MessageId,
   type ModelSelection,
   ProviderDriverKind,
@@ -5606,9 +5607,6 @@ describe("AcpAdapterV2", () => {
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer target-thread-token",
         browserToolsAvailable: true,
-        sharedMcpServers: [
-          { name: "executor", endpoint: "http://127.0.0.1:43123/mcp/servers/executor" },
-        ],
       });
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
         runtimeMode: "full-access",
@@ -5635,22 +5633,6 @@ describe("AcpAdapterV2", () => {
         modelSelection,
         runtimePolicy,
       });
-      const newSessionEvent = Option.getOrThrow(
-        yield* Stream.fromQueue(protocolEvents).pipe(
-          Stream.filter(
-            (event) => event.direction === "outgoing" && rawProtocolMethod(event) === "session/new",
-          ),
-          Stream.runHead,
-        ),
-      );
-      assert.deepEqual(
-        (
-          rawProtocolRequestParam(newSessionEvent, "mcpServers") as ReadonlyArray<{
-            readonly name: string;
-          }>
-        ).map((server) => server.name),
-        ["t3-code"],
-      );
       const forkedProviderThread = yield* runtime.forkThread({
         sourceProviderThread,
         targetThreadId,
@@ -5687,23 +5669,6 @@ describe("AcpAdapterV2", () => {
             env: [
               { name: "ELECTRON_RUN_AS_NODE", value: "1" },
               { name: "T3_ACP_MCP_ENDPOINT", value: "http://127.0.0.1:43123/mcp" },
-              { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer target-thread-token" },
-            ],
-          },
-          {
-            type: "stdio",
-            name: "executor",
-            command: process.execPath,
-            args: [
-              process.argv[1] === undefined ? "t3" : NodePath.resolve(process.argv[1]),
-              "acp-mcp-bridge",
-            ],
-            env: [
-              { name: "ELECTRON_RUN_AS_NODE", value: "1" },
-              {
-                name: "T3_ACP_MCP_ENDPOINT",
-                value: "http://127.0.0.1:43123/mcp/servers/executor",
-              },
               { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer target-thread-token" },
             ],
           },
@@ -6764,9 +6729,6 @@ describe("AcpAdapterV2", () => {
         endpoint: "http://127.0.0.1:43124/mcp",
         authorizationHeader: "Bearer rollback-target-token",
         browserToolsAvailable: false,
-        sharedMcpServers: [
-          { name: "executor", endpoint: "http://127.0.0.1:43124/mcp/servers/executor" },
-        ],
       });
       const runtimeInputs: Array<AcpAdapterV2RuntimeInput> = [];
       const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
@@ -6869,14 +6831,6 @@ describe("AcpAdapterV2", () => {
         runtimeInputs[1]?.processEnvironment?.T3_ACP_MCP_AUTHORIZATION,
         "Bearer rollback-target-token",
       );
-      assert.equal(
-        runtimeInputs[1]?.processEnvironment?.T3_ACP_MCP_ENDPOINT,
-        "http://127.0.0.1:43124/mcp",
-      );
-      assert.deepEqual(runtimeInputs[1]?.acpMcpServers, [
-        { type: "acp", name: "t3-code", serverId: "t3-code" },
-        { type: "acp", name: "executor", serverId: "executor" },
-      ]);
       assert.equal(
         runtimeInputs[1]?.processEnvironment?.T3CODE_THREAD_ID,
         "thread-acp-rollback-session-target",
@@ -8308,7 +8262,12 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.live("keeps asking for MCP elicitations after the registry drops shared servers", () =>
+  it.live.each([
+    // A stdio-only agent reaches a server with only an Authorization header over the bridge.
+    { label: "keeps asking", headers: ["Authorization"], asks: true },
+    // One it can't reach is dropped from the session, so T3's requests don't ask.
+    { label: "does not ask", headers: ["Authorization", "X-Api-Key"], asks: false },
+  ])("$label for MCP elicitations after settings drop the user's servers", ({ headers, asks }) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const path = yield* Path.Path;
@@ -8343,9 +8302,20 @@ describe("AcpAdapterV2", () => {
       };
       yield* mcpSessions.set({
         ...mcpSession,
-        sharedMcpServers: [
-          { name: "shared-executor", endpoint: "http://127.0.0.1:43123/mcp/servers/executor" },
-        ],
+        tools: {
+          servers: [
+            {
+              name: McpServerName.make("executor"),
+              transport: {
+                type: "http",
+                url: "https://executor.example.test/mcp",
+                headers: headers.map((name) => ({ name, value: "secret", sensitive: true })),
+              },
+            },
+          ],
+          disabledSkills: [],
+          fingerprint: "executor",
+        },
       });
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
         runtimeMode: "auto",
@@ -8364,7 +8334,7 @@ describe("AcpAdapterV2", () => {
         modelSelection,
         runtimePolicy,
       });
-      // A re-attach refreshes the registry from Settings; the running agent still has the server.
+      // A re-attach re-reads settings; the running agent still has the server.
       yield* mcpSessions.set(mcpSession);
       yield* runtime.startTurn(
         makeTurnInput({
@@ -8384,7 +8354,7 @@ describe("AcpAdapterV2", () => {
         ),
       );
 
-      assert.strictEqual(events.at(-1)?.type, "runtime_request.updated");
+      assert.strictEqual(events.at(-1)?.type, asks ? "runtime_request.updated" : "turn.terminal");
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 

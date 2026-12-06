@@ -1,5 +1,5 @@
 import {
-  type AgentMcpServerConfig,
+  type McpServerConfig,
   type McpServerProjectOverride,
   type McpServerVariable,
   OrchestratorMcpFailure,
@@ -43,7 +43,7 @@ export function preferences(settings: ServerSettings) {
     },
   };
 }
-type McpServerEntry = AgentMcpServerConfig | McpServerProjectOverride;
+type McpServerEntry = McpServerConfig | McpServerProjectOverride;
 
 /** MCP servers as `t3_mcp_servers_read` shows them: a secret only as `{ stored }`. */
 function mcpServersView(servers: { readonly [name: string]: McpServerEntry }) {
@@ -306,14 +306,14 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
             args: server.args ?? [],
             env: variables,
           },
-  } satisfies AgentMcpServerConfig;
+  } satisfies McpServerConfig;
 });
 
 /** A project's entry: its own server, or with only `enabled`, a switch on the environment's. */
 const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(function* (
   server: McpServerInput,
   existing: McpServerProjectOverride | undefined,
-  inherited: AgentMcpServerConfig | undefined,
+  inherited: McpServerConfig | undefined,
   projectId: ProjectId | undefined,
 ) {
   if (server.command !== undefined || server.url !== undefined) {
@@ -418,7 +418,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
     Effect.gen(function* () {
       const { settings } = yield* access;
       const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
-      if (projectId === undefined) return mcpServersView(current.agentMcpServers);
+      if (projectId === undefined) return mcpServersView(current.mcpServers);
       yield* requireProject(projectId);
       return mcpServersView(current.projectSettingsOverrides[projectId]?.mcpServers ?? {});
     }),
@@ -467,7 +467,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
               return unavailable();
             }),
           );
-        return mcpServersView(saved.agentMcpServers);
+        return mcpServersView(saved.mcpServers);
       });
       return yield* scope.thread === undefined
         ? update
