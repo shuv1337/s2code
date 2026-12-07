@@ -2254,22 +2254,32 @@ it.each(["provider_error", "usage_limit"] as const)(
     for (const entry of feed) {
       expect(whileWorking.find((row) => row.id === entry.id)).toBe(entry);
     }
-    expect(feed.some((entry) => entry.type === "run-fold" || entry.type === "work-toggle")).toBe(
-      false,
-    );
+    expect(feed.find((entry) => entry.type === "run-fold")).toMatchObject({
+      runId,
+      expanded: false,
+    });
+    expect(feed.find((entry) => entry.type === "work-toggle")).toBeUndefined();
     const activities = feed.flatMap((entry) =>
       entry.type === "activity-group" ? entry.activities : [],
     );
-    expect(activities.map((activity) => activity.projectedItem.item.id)).toEqual([
-      "command",
-      "failure",
-    ]);
+    expect(activities.map((activity) => activity.projectedItem.item.id)).toEqual(["failure"]);
     expect(activities.at(-1)).toMatchObject({
       detail: error.failure.message,
       createdAt: at,
       canExpand: false,
       prominent: true,
     });
+
+    const latestFailedRun = { runId, status: "failed" as const, startedAt: at, completedAt: at };
+    const expanded = deriveThreadFeedPresentation(sourceFeed, latestFailedRun, new Set([runId]));
+    expect(expanded.find((entry) => entry.type === "work-toggle")).toBeUndefined();
+    expect(
+      expanded.flatMap((entry) =>
+        entry.type === "activity-group"
+          ? entry.activities.map((activity) => activity.projectedItem.item.id)
+          : [],
+      ),
+    ).toEqual(["command", "failure"]);
   },
 );
 

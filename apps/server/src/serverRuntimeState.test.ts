@@ -29,6 +29,41 @@ import { vi } from "vite-plus/test";
 import * as NodeFS from "node:fs";
 import * as TestClock from "effect/testing/TestClock";
 
+type Outcome =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: unknown };
+
+interface Settled {
+  then(
+    onFulfilled?: (value: unknown) => unknown,
+    onRejected?: (error: unknown) => unknown,
+  ): Settled;
+  catch(onRejected: (error: unknown) => unknown): Settled;
+}
+
+const attempt = (evaluate: () => unknown): Outcome => {
+  try {
+    return { ok: true, value: evaluate() };
+  } catch (error) {
+    return { ok: false, error };
+  }
+};
+
+const settled = (outcome: Outcome): Settled => {
+  const then = (
+    onFulfilled?: (value: unknown) => unknown,
+    onRejected?: (error: unknown) => unknown,
+  ) => {
+    if (outcome.ok)
+      return onFulfilled ? settled(attempt(() => onFulfilled(outcome.value))) : settled(outcome);
+    return onRejected ? settled(attempt(() => onRejected(outcome.error))) : settled(outcome);
+  };
+  return { then, catch: (onRejected) => then(undefined, onRejected) };
+};
+
+// A thenable that calls back as soon as it is chained, unlike a Promise's microtask.
+const settledNow = <A>(evaluate: () => A) => settled(attempt(evaluate)) as unknown as Promise<A>;
+
 const startBesideBootService = Effect.fn("test.startBesideBootService")(function* (input: {
   readonly platform: "darwin" | "linux";
   readonly outputs: Readonly<Record<string, { readonly code: number; readonly stdout?: string }>>;
@@ -223,6 +258,21 @@ describe("server ownership", () => {
         const statePath = path.join(root, "server-runtime.json");
         const lockPath = path.join(root, "server-owner.sqlite");
         const replacement = path.join(root, "replacement.sqlite");
+        // The lock check stats asynchronously, which the test clock cannot wait for. Settle the
+        // lock's stat in the same step so each adjust finishes the check it wakes.
+        const stat = NodeFS.promises.stat;
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            vi
+              .spyOn(NodeFS.promises, "stat")
+              .mockImplementation((target, options) =>
+                target === lockPath
+                  ? settledNow(() => NodeFS.statSync(target, { bigint: true }))
+                  : stat(target, options),
+              ),
+          ),
+          (spy) => Effect.sync(() => spy.mockRestore()),
+        );
         if (operation === "during acquisition" || operation === "first acquisition") {
           if (operation === "during acquisition") yield* fs.writeFileString(lockPath, "");
           yield* fs.writeFileString(replacement, "");

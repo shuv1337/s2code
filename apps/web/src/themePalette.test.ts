@@ -21,12 +21,12 @@ import {
   toCanonicalThemeColor,
   THEME_FILE_VERSION,
   themeIdFromName,
+  getStandardThemeColors,
+  getDefaultThemeColors,
+  updateThemeColorFamily,
 } from "./themePalette";
 import { converter } from "culori/fn";
-import { getStandardThemeColors } from "./themePalette";
 import { BUILT_IN_THEMES } from "@t3tools/shared/themePalettes";
-import { getDefaultThemeColors } from "./themePalette";
-import { updateThemeColorFamily } from "./themePalette";
 
 function asHex(value: string): string {
   const hex = themeColorToHex(value);
