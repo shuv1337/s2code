@@ -8,6 +8,7 @@ import {
 } from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
+import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { DesktopBackendBootstrap, PortSchema } from "@t3tools/contracts";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
@@ -273,7 +274,7 @@ const loadPersistedObservabilitySettings = Effect.fn(function* (settingsPath: st
   return parsePersistedServerObservabilitySettings(raw);
 });
 
-const decodeSeedSettingsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeSeedSettingsJson = Schema.decodeUnknownEffect(fromLenientJson(Schema.Unknown));
 
 const readValidatedSeedSettings = Effect.fn("config.readValidatedSeedSettings")(function* (
   rawPath: string,
@@ -377,7 +378,14 @@ const writeSeededSettingsFile = Effect.fn("config.writeSeededSettingsFile")(func
       yield* Effect.gen(function* () {
         yield* file.writeAll(encoded);
         if (platform !== "win32") {
-          yield* fs.chmod(targetPath, 0o600);
+          yield* fs.chmod(targetPath, 0o600).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not restrict seeded settings file permissions.", {
+                path: targetPath,
+                cause,
+              }),
+            ),
+          );
         }
         yield* file.sync;
       }).pipe(
