@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { LOCAL_SERVER_ATTACHMENT_FILE } from "@t3tools/shared/localServerAttachment";
+import * as NetService from "@t3tools/shared/Net";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -237,7 +238,7 @@ describe("local desktop attachment", () => {
         ChildProcessSpawner.ChildProcessSpawner,
         ChildProcessSpawner.make(() => Effect.die("must not spawn")),
       ),
-      Effect.provide(layer),
+      Effect.provide(Layer.merge(layer, Layer.mock(NetService.NetService, {}))),
     ),
   );
 });

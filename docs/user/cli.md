@@ -12,7 +12,7 @@ See [Install S2Code](./install.md#command-line) for the fork installer or run `n
 | `s2code serve`                   | Start the server without opening a browser (`--lan`, `--tailscale-serve`, `--host`, `--port`, `--base-dir`).                     |
 | `s2code app [path]`              | Open a directory as a project/thread in the running desktop app.                                                                 |
 | `s2code up`                      | Interactive setup for remote access (S2 Connect and/or LAN) plus background service (`--connect`, `--lan`, `--no-lan`, `--yes`). |
-| `s2code connect`                 | Manage S2 Connect (`s2code connect`, `status`, `login`, `logout`, `link`, `unlink`).                                             |
+| `s2code connect`                 | Manage S2 Connect (`s2code connect`, `--for <email>`, `request`, `status`, `login`, `logout`, `link`, `unlink`).                 |
 | `s2code status`                  | Show how other devices can reach this host (`--json`).                                                                           |
 | `s2code pair`                    | Generate a one-time pairing URL / QR code (`--tailscale`, `--scope <scope>`).                                                    |
 
@@ -34,12 +34,12 @@ See [Install S2Code](./install.md#command-line) for the fork installer or run `n
 
 ## Environments, auth, themes, and policy
 
-| Command              | Description                                                                                                                                            |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `s2code environment` | Link or manage peer environments (`s2code environment link <addr> --pairing-code <code> --access <mode>`, `--from <file>`).                            |
-| `s2code auth`        | Manage pairing codes, sessions, and S2 Connect device approvals (`pairing create`, `session list/revoke/issue`, `connect-device list/approve/revoke`). |
-| `s2code theme`       | Manage server-published themes (`set <id>`, `clear`, `show`). See [Appearance](./appearance.md#environment-themes).                                    |
-| `s2code policy`      | Validate, inspect, and generate MDM/GPO templates for [managed policies](./managed-policy.md) (`check`, `show`, `settings`, `templates`).              |
+| Command              | Description                                                                                                                                                                               |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `s2code environment` | Name this environment on every device (`s2code environment name "Big Box"`, `--reset`), or link peer environments (`link <addr> --pairing-code <code> --access <mode>`, `--from <file>`). |
+| `s2code auth`        | Manage pairing codes, sessions, and S2 Connect device approvals (`pairing create`, `session list/revoke/issue`, `connect-device list/approve/revoke`).                                    |
+| `s2code theme`       | Manage server-published themes (`set <id>`, `clear`, `show`). See [Appearance](./appearance.md#environment-themes).                                                                       |
+| `s2code policy`      | Validate, inspect, and generate MDM/GPO templates for [managed policies](./managed-policy.md) (`check`, `show`, `settings`, `templates`).                                                 |
 
 ## Diagnostics and maintenance
 

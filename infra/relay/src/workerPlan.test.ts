@@ -268,6 +268,7 @@ describe("RelayWorker plan and runtime isolation", () => {
           },
           HOOK_RATE_LIMIT: { limit: async () => ({ success: true }) },
           HOOK_ENDPOINT_RATE_LIMIT: { limit: async () => ({ success: true }) },
+          HOST_REQUEST_CREATE_RATE_LIMIT: { limit: async () => ({ success: true }) },
           HookInboxObject: {
             idFromName: (name: string) => ({ name }),
             get: () => ({}),

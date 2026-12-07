@@ -71,6 +71,8 @@ const CATALOG_LISTS: ReadonlyArray<CatalogList> = [
   "remoteDpopTokens",
   "githubRoutingPermissions",
   "disabledEnvironmentIds",
+  "pinnedEnvironmentIds",
+  "removedEnvironmentIds",
 ];
 
 /**
@@ -97,6 +99,10 @@ function decodeCatalogLeniently(raw: string) {
     fields.githubRoutingPermissions === undefined
       ? undefined
       : entries(StoredPullRequestRoutingPermission, "githubRoutingPermissions");
+  const removedEnvironmentIds =
+    fields.removedEnvironmentIds === undefined
+      ? undefined
+      : entries(EnvironmentId, "removedEnvironmentIds");
   const catalog: ConnectionCatalogDocumentType = {
     schemaVersion: 1,
     targets: entries(PersistedConnectionTarget, "targets"),
@@ -105,6 +111,8 @@ function decodeCatalogLeniently(raw: string) {
     remoteDpopTokens: entries(TokenStore.RemoteDpopAccessToken, "remoteDpopTokens"),
     ...(githubRoutingPermissions === undefined ? {} : { githubRoutingPermissions }),
     disabledEnvironmentIds: entries(EnvironmentId, "disabledEnvironmentIds"),
+    pinnedEnvironmentIds: entries(EnvironmentId, "pinnedEnvironmentIds"),
+    ...(removedEnvironmentIds === undefined ? {} : { removedEnvironmentIds }),
   };
   const lossless = Predicate.isObject(parsed) && fields.schemaVersion === 1 && lostLists.size === 0;
   return { catalog, lossless, lostLists };
