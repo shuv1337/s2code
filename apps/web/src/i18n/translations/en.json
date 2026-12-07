@@ -13096,16 +13096,6 @@
   "df94c015517e1027": "Set up an agent",
   "1f8486f9b5a75976": "Could not save usage access",
   "76b95046237ec3d3": ["Could not check projects. ", ["error"]],
-  "86035892a3da1db2": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Import ", ["count"], " project and their threads"],
-        "other": ["Import ", ["count"], " projects and their threads"]
-      }
-    ]
-  ],
   "c58ba8b3cb30b7ea": "Import projects and their threads",
   "acb2dde56f6e0bf1": "Hide",
   "cd12ee95288b3b73": [
@@ -22792,5 +22782,15 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide"
+  "f105ebba00bd4f07": "Could not start a review guide",
+  "9af3044441db5f02": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Import ", ["count"], " project and its threads"],
+        "other": ["Import ", ["count"], " projects and their threads"]
+      }
+    ]
+  ]
 }

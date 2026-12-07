@@ -64,6 +64,7 @@ import * as PeerLinks from "./PeerLinks.ts";
 
 /** How long a follower waits on an ordinary child thread before checking again. */
 const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
+const PENDING_WAIT_MS = 15 * 1_000;
 /** A linked environment that stops answering is retried, backing off to this. */
 const FOLLOW_MAX_BACKOFF = Duration.minutes(5);
 /** A follower that hits this many defects in a row fails its task instead of retrying. */
@@ -595,6 +596,7 @@ const make = Effect.gen(function* () {
             runId: sent.runId,
           },
           completionWake: "always",
+          ...(sent.delivery === "queued" ? { queued: true } : {}),
         })
         .pipe(
           Effect.tapError((cause) =>
@@ -767,11 +769,12 @@ const make = Effect.gen(function* () {
   const waitThere = Effect.fn("RemoteDelegation.waitThere")(function* (
     scope: ThreadScope,
     remote: OrchestrationV2RemoteTaskChild,
+    timeoutMs: number,
   ): Effect.fn.Return<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure> {
     const input = {
       threadId: remote.threadId,
       ...(remote.runId === undefined ? {} : { runId: remote.runId }),
-      timeoutMs: FOLLOW_WAIT_MS,
+      timeoutMs,
       untilDelegatedWorkSettled: true,
     };
     if (remote.environmentId !== hereId) {
@@ -1093,10 +1096,35 @@ const make = Effect.gen(function* () {
           Option.isSome(ended) ? Effect.succeed({ endedHere: true } as const) : Effect.never,
         ),
       );
-    const waited = yield* waitThere(scope, remote).pipe(Effect.raceFirst(endedHere));
+    const pending = task.status === "pending";
+    // A wait there ends only with the run, so a queued one is looked at again soon to see it start.
+    const waited = yield* waitThere(scope, remote, pending ? PENDING_WAIT_MS : FOLLOW_WAIT_MS).pipe(
+      Effect.raceFirst(endedHere),
+    );
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
-    if (waited.timedOut) return false;
+    if (waited.timedOut) {
+      if (pending && waited.status !== "queued") {
+        yield* threads
+          .dispatch({
+            type: "delegated_task.remote.start",
+            commandId: CommandId.make(`command:remote-task-start:${taskId}`),
+            parentThreadId,
+            taskId,
+          })
+          .pipe(
+            // A result or a cancel recorded meanwhile ended it here first.
+            Effect.catch((error) =>
+              readTask(parentThreadId, taskId).pipe(
+                Effect.flatMap(({ task }) =>
+                  task?.status !== "pending" ? Effect.void : Effect.fail(error),
+                ),
+              ),
+            ),
+          );
+      }
+      return false;
+    }
     // A task recorded without its run waits on the thread's latest; a
     // thread there with none has nothing left to wait for.
     if (waited.runId === null) {

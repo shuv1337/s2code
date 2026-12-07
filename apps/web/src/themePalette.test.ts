@@ -20,6 +20,7 @@ import {
   themeColorToHex,
   toCanonicalThemeColor,
   THEME_FILE_VERSION,
+  themeIdFromName,
 } from "./themePalette";
 import { converter } from "culori/fn";
 import { getStandardThemeColors } from "./themePalette";
@@ -174,6 +175,11 @@ describe("theme files", () => {
       muted: "#161d28",
       accentSurface: "#1f2835",
     });
+  });
+
+  it("gives canonically equivalent names the same id", () => {
+    expect(themeIdFromName("Cafe\u0301 Noir")).toBe(themeIdFromName("Caf\u00e9 Noir"));
+    expect(themeIdFromName("\u30c6\u3099\u30de")).toBe(themeIdFromName("\u30c7\u30de"));
   });
 
   it("derives readable, distinctive vivid palettes from exact seeds", () => {
