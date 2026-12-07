@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
+import { forkCliCommand } from "../cli/invocation.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CLOUD_LINKED_USER_ID } from "./config.ts";
@@ -109,7 +110,7 @@ it.effect("needs a fresh request when the approval was spent without a local lin
     assert.isFalse(yield* HostEnrollment.stepHostEnrollment(never));
     const failed = yield* HostEnrollment.readLocalHostRequest;
     assert.strictEqual(failed?.status, "failed");
-    assert.include(failed?.lastError ?? "", "t3 connect --for");
+    assert.include(failed?.lastError ?? "", forkCliCommand("connect --for"));
 
     // A link made another way withdraws a still-open request instead of linking twice.
     relay.state.status = "pending";

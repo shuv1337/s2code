@@ -25,14 +25,15 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CLOUD_HOST_REQUEST_SECRET, CLOUD_LINK_REVOKED, CLOUD_LINKED_USER_ID } from "./config.ts";
 import { EnvironmentSigningKey } from "./environmentKeys.ts";
 import { acquireServiceSelectionLock } from "./serviceSelectionLock.ts";
+import { forkCliCommand } from "../cli/invocation.ts";
 
 /**
- * `t3 connect --for`: the CLI files a request and exits. The background server polls it with
+ * `s2code connect --for`: the CLI files a request and exits. The background server polls it with
  * proofs signed by the environment key and, once a signed-in device approves, links through the
  * normal link flow exactly once. See docs/internals/06_t3-connect.md.
  */
 
-const RETRY_HINT = "Run `t3 connect --for <email>` to ask again.";
+const RETRY_HINT = `Run \`${forkCliCommand("connect --for <email>")}\` to ask again.`;
 
 /** `failed` is local only: the approval was spent but this machine did not finish linking. */
 export const LocalHostRequestStatus = Schema.Union([
@@ -84,7 +85,7 @@ const terminalStatusForRefusal = (
     : null;
 };
 
-/** True when this machine holds a T3 Connect link that was not revoked. */
+/** True when this machine holds an S2 Connect link that was not revoked. */
 export const isLinkedLocally = Effect.gen(function* () {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const [linkedUser, revoked] = yield* Effect.all([
@@ -229,7 +230,7 @@ const signHostProof = Effect.fn("cloud.host_enrollment.sign_proof")(function* (
 
 const unreachable = (cause: unknown) =>
   new HostEnrollmentUnavailableError({
-    message: "Could not reach T3 Connect. Check this machine's network connection.",
+    message: "Could not reach S2 Connect. Check this machine's network connection.",
     cause,
   });
 
@@ -248,7 +249,7 @@ const postHostProof = Effect.fn("cloud.host_enrollment.post")(
         Effect.mapError(
           (cause) =>
             new HostEnrollmentUnavailableError({
-              message: "T3 Connect returned an unexpected response.",
+              message: "S2 Connect returned an unexpected response.",
               cause,
             }),
         ),
@@ -259,7 +260,7 @@ const postHostProof = Effect.fn("cloud.host_enrollment.post")(
     );
     if (response.status >= 500 || response.status === 408 || Option.isNone(decoded)) {
       return yield* new HostEnrollmentUnavailableError({
-        message: `T3 Connect is unavailable (HTTP ${response.status}). Retry later.`,
+        message: `S2 Connect is unavailable (HTTP ${response.status}). Retry later.`,
       });
     }
     const error = decoded.value;
@@ -395,7 +396,7 @@ export const stepHostEnrollment = Effect.fn("cloud.host_enrollment.step")(functi
   if (linked._tag === "Failure") {
     const error = Cause.squash(linked.cause);
     yield* update({ lastError: error instanceof Error ? error.message : "Linking failed." });
-    yield* Effect.logWarning("T3 Connect host enrollment could not link yet", {
+    yield* Effect.logWarning("S2 Connect host enrollment could not link yet", {
       requestId: record.requestId,
       cause: linked.cause,
     });
@@ -421,7 +422,7 @@ export const runHostEnrollment = Effect.fn("cloud.host_enrollment.run")(function
       Effect.catchCause((cause) =>
         Cause.hasInterrupts(cause)
           ? Effect.interrupt
-          : Effect.logWarning("T3 Connect host enrollment poll failed", { cause }).pipe(
+          : Effect.logWarning("S2 Connect host enrollment poll failed", { cause }).pipe(
               Effect.as(true),
             ),
       ),

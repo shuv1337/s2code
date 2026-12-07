@@ -1030,7 +1030,7 @@ const make = Effect.gen(function* () {
         return null;
       return (yield* git(
         topLevel,
-        [...NO_HOOKS_ARGS, "commit-tree", tree, "-p", tip, "-m", `T3 Code handoff index`],
+        [...NO_HOOKS_ARGS, "commit-tree", tree, "-p", tip, "-m", `S2Code handoff index`],
         { env },
       )).stdout.trim();
     }).pipe(

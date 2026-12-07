@@ -16,11 +16,11 @@ import * as HostEnrollment from "../cloud/HostEnrollment.ts";
 import { hasCloudPublicConfig, relayUrlConfig } from "../cloud/publicConfig.ts";
 import { projectLocationFlags } from "./config.ts";
 import { acquireRelayClientForLink, requireConnectAllowed, runCloudCommand } from "./connect.ts";
-import { resolveHostCliHint } from "./invocation.ts";
+import { forkCliCommand, resolveHostCliHint } from "./invocation.ts";
 import * as CliService from "./service.ts";
 
 const ADDRESS_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
-const ALREADY_LINKED = "This machine is already linked to T3 Connect. Nothing changed.";
+const ALREADY_LINKED = "This machine is already linked to S2 Connect. Nothing changed.";
 const ALREADY_LINKED_JSON = JSON.stringify({ status: "already_linked", message: ALREADY_LINKED });
 
 const jsonFlag = Flag.Boolean("json").pipe(
@@ -90,7 +90,7 @@ const ensureBackgroundServer = Effect.fn("cli.connect.request_service")(function
 });
 
 /**
- * `t3 connect --for <email>`: files a request, makes sure the background server runs, and exits.
+ * `s2code connect --for <email>`: files a request, makes sure the background server runs, and exits.
  * The server links after approval, even across restarts.
  */
 export const requestHostEnrollment = Effect.fn("cli.connect.request_host")(function* (flags: {
@@ -98,7 +98,7 @@ export const requestHostEnrollment = Effect.fn("cli.connect.request_host")(funct
   readonly address: string;
   readonly json: boolean;
 }) {
-  if (!hasCloudPublicConfig) return yield* fail("T3 Connect is unavailable in this build.");
+  if (!hasCloudPublicConfig) return yield* fail("S2 Connect is unavailable in this build.");
   yield* requireConnectAllowed;
   const address = flags.address.trim();
   if (!ADDRESS_PATTERN.test(address)) return yield* fail("Enter a valid email address.");
@@ -136,7 +136,7 @@ export const requestHostEnrollment = Effect.fn("cli.connect.request_host")(funct
           `  Verification code  ${codeOf(record)}`,
           `  Expires            ${record.expiresAt}`,
           "",
-          "On a device signed in to that account, open T3 Connect, check that the code matches, and add the machine.",
+          "On a device signed in to that account, open S2 Connect, check that the code matches, and add the machine.",
           "It connects by itself after approval, even after a restart. This command can exit now.",
           service,
           `Check: \`${statusCommand}\``,
@@ -147,7 +147,7 @@ export const requestHostEnrollment = Effect.fn("cli.connect.request_host")(funct
 const requireRecord = HostEnrollment.readLocalHostRequest.pipe(
   Effect.filterOrElse(
     (record): record is HostEnrollment.LocalHostRequest => record !== null,
-    () => fail("No T3 Connect request on this machine."),
+    () => fail("No S2 Connect request on this machine."),
   ),
 );
 
@@ -162,14 +162,14 @@ const describeStatus = (record: HostEnrollment.LocalHostRequest) => {
         ? `Approved. Linking failed and will retry: ${record.lastError}`
         : "Approved. Linking now.";
     case "linked":
-      return "Linked. This machine is on T3 Connect.";
+      return "Linked. This machine is on S2 Connect.";
     case "cancelled":
       return record.lastError ? `Cancelled. ${record.lastError}` : "Cancelled.";
     case "rejected":
     case "expired":
     case "failed":
       return `${record.status[0]!.toUpperCase()}${record.status.slice(1)}. ${
-        record.lastError ?? "Run `t3 connect --for <email>` to ask again."
+        record.lastError ?? `Run \`${forkCliCommand("connect --for <email>")}\` to ask again.`
       }`;
   }
 };
@@ -178,7 +178,7 @@ const requestStatusCommand = Command.make("status", {
   ...projectLocationFlags,
   json: jsonFlag,
 }).pipe(
-  Command.withDescription("Show this machine's T3 Connect request."),
+  Command.withDescription("Show this machine's S2 Connect request."),
   Command.withHandler((flags) =>
     runCloudCommand(
       flags,
@@ -193,7 +193,7 @@ const requestStatusCommand = Command.make("status", {
           flags.json
             ? toJson(record)
             : [
-                `T3 Connect request for ${record.maskedAddress}`,
+                `S2 Connect request for ${record.maskedAddress}`,
                 `  Status             ${describeStatus(record)}`,
                 `  Verification code  ${codeOf(record)}`,
                 `  Expires            ${record.expiresAt}`,
@@ -209,7 +209,7 @@ const requestCancelCommand = Command.make("cancel", {
   ...projectLocationFlags,
   json: jsonFlag,
 }).pipe(
-  Command.withDescription("Cancel this machine's T3 Connect request."),
+  Command.withDescription("Cancel this machine's S2 Connect request."),
   Command.withHandler((flags) =>
     runCloudCommand(
       flags,
@@ -253,6 +253,8 @@ const requestCancelCommand = Command.make("cancel", {
 );
 
 export const connectRequestCommand = Command.make("request").pipe(
-  Command.withDescription("Check or cancel a request made with `t3 connect --for`."),
+  Command.withDescription(
+    `Check or cancel a request made with \`${forkCliCommand("connect --for")}\`.`,
+  ),
   Command.withSubcommands([requestStatusCommand, requestCancelCommand]),
 );
