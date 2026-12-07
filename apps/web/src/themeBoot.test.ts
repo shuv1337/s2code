@@ -121,9 +121,9 @@ function runtimeTheme(storage: Record<string, string>, prefersDark: boolean) {
   }
 }
 
-const AURORA_DUAL = {
-  id: "aurora",
-  label: "Aurora",
+const ROSEWOOD_DUAL = {
+  id: "rosewood",
+  label: "Rosewood",
   appearance: "light",
   colors: { canvas: "#f8fbff", text: "#10243d", accent: "#5b6cff" },
   variants: { dark: { canvas: "#101827", text: "#eef5ff", accent: "#7c93ff" } },
@@ -195,9 +195,9 @@ describe("index.html boot script", () => {
     {
       name: "a dual-mode custom theme follows the OS",
       storage: {
-        [THEME_STORAGE_KEY]: "aurora",
+        [THEME_STORAGE_KEY]: "rosewood",
         [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "true",
-        [CUSTOM_THEMES_STORAGE_KEY]: JSON.stringify([AURORA_DUAL]),
+        [CUSTOM_THEMES_STORAGE_KEY]: JSON.stringify([ROSEWOOD_DUAL]),
       },
       prefersDark: true,
     },
@@ -213,8 +213,8 @@ describe("index.html boot script", () => {
     {
       name: "a legacy mode-suffixed preference is treated as unknown",
       storage: {
-        [THEME_STORAGE_KEY]: "aurora:dark",
-        [CUSTOM_THEMES_STORAGE_KEY]: JSON.stringify([AURORA_DUAL]),
+        [THEME_STORAGE_KEY]: "rosewood:dark",
+        [CUSTOM_THEMES_STORAGE_KEY]: JSON.stringify([ROSEWOOD_DUAL]),
       },
       prefersDark: true,
     },

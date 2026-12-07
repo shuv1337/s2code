@@ -432,7 +432,7 @@ const config: ExpoConfig = {
       {
         microphonePermission: "Allow S2Code to use your microphone for voice input.",
         recordAudioAndroid: true,
-        enableBackgroundPlayback: false,
+        enableBackgroundPlayback: true,
         enableBackgroundRecording: false,
       },
     ],
@@ -519,6 +519,7 @@ const config: ExpoConfig = {
     "./plugins/withAndroidWindowDisplayMetrics.cjs",
     "./plugins/withAndroidTabletOrientation.cjs",
     "./plugins/withAndroidDisplayName.cjs",
+    "./plugins/withAndroidFreshLaunchIntent.cjs",
     ...(isIosPersonalTeamBuild ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
   ],
   extra: {

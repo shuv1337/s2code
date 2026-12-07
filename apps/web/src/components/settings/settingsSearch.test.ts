@@ -3,6 +3,8 @@ import { mFallback, type Msg } from "gt-react";
 
 import {
   filterAvailableSettingsSearchItems,
+  getSettingsSearchTargetScope,
+  isSettingsSearchScopeAvailable,
   searchSettings,
   settingsNavGroups,
   SETTINGS_NAV_LABELS,
@@ -14,8 +16,6 @@ import { movedSettingsPath } from "./settingsSearch";
 import fr from "../../i18n/translations/fr.json";
 import { SETTINGS_SEARCH_ITEMS } from "./settingsSearch";
 import ja from "../../i18n/translations/ja.json";
-import { getSettingsSearchTargetScope } from "./settingsSearch";
-import { isSettingsSearchScopeAvailable } from "./settingsSearch";
 import { EnvironmentId } from "@t3tools/contracts";
 import { getThreadAutoSettlementSearchAvailability } from "./settingsSearch";
 import { UNKNOWN_SOURCE_CONTROL_CLIENT } from "@t3tools/client-runtime/source-control-clients";
@@ -249,6 +249,43 @@ describe("searchSettings", () => {
       id: "keybinding-thread.copyReference",
       to: "/settings/keybindings",
     });
+  });
+
+  it("opens Labs search results under All environments", () => {
+    const labsItems = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: true,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      hasMacProviderSettingsEnvironment: true,
+      canManageLocalBackend: true,
+      isWslSettingsRowVisible: true,
+      hasThreadAutoSettlement: true,
+      hasPrimaryEnvironment: true,
+      managedTunnelActive: true,
+      hasPeerLinkHost: true,
+      hasFastWorktreeCheckoutEnvironment: true,
+      hasAgentFeedbackEnvironment: true,
+      hasTextGeneratorsEnvironment: true,
+      hasSecretProvidersEnvironment: true,
+      hasMcpGatewayEnvironment: true,
+    }).filter((item) => item.to === "/settings/labs");
+
+    const blockedInAllScope = labsItems
+      .filter(
+        (item) =>
+          !isSettingsSearchScopeAvailable(getSettingsSearchTargetScope(item.id)!.scope, "all"),
+      )
+      .map((item) => item.id);
+
+    expect(blockedInAllScope).toEqual(["worktree-fast-checkout"]);
+  });
+
+  it("opens commit and pull request writing targets from project and checkout scopes", () => {
+    for (const id of ["source-control-writing-style", "follow-change-request-templates"]) {
+      const scope = getSettingsSearchTargetScope(id)!.scope;
+      expect(isSettingsSearchScopeAvailable(scope, "project")).toBe(true);
+      expect(isSettingsSearchScopeAvailable(scope, "checkout")).toBe(true);
+    }
   });
 
   it("sends commands without a default binding to the section", () => {

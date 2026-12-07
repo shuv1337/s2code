@@ -18,7 +18,7 @@ export function BrandMark(props: { readonly compact?: boolean; readonly stageLab
   const m = useMessages();
   const compact = props.compact ?? false;
   const iconSize = compact ? 32 : 44;
-  const stageLabel = props.stageLabel ?? m(DEFAULT_STAGE_LABEL);
+  const stageLabel = props.stageLabel ?? (DEFAULT_STAGE_LABEL ? m(DEFAULT_STAGE_LABEL) : null);
 
   return (
     <View className="flex-row items-center gap-3">

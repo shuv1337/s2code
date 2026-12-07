@@ -897,10 +897,12 @@ export const layer: Layer.Layer<
                     Effect.forkIn(scope, { startImmediately: true }),
                   );
                   if (!instance?.snapshot.refreshUsage) return;
-                  yield* instance.snapshot.refreshUsage.pipe(
-                    Effect.ignoreCause({ log: true }),
-                    Effect.forkIn(scope, { startImmediately: true }),
-                  );
+                  yield* instance.snapshot
+                    .refreshUsage()
+                    .pipe(
+                      Effect.ignoreCause({ log: true }),
+                      Effect.forkIn(scope, { startImmediately: true }),
+                    );
                 }),
               ),
               Effect.flatMap((storedEvents) =>

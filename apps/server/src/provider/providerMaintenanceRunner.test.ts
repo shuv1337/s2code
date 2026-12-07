@@ -265,7 +265,7 @@ function makeRegistry(
 
 const makeTestRunner = (
   registry: ProviderRegistry.ProviderRegistry["Service"],
-  manifest: ModelManifest.ModelManifestData = {
+  manifest: ModelManifest.ModelManifestData | (() => ModelManifest.ModelManifestData) = {
     version: 1,
     currentModels: {},
     compatibility: [CODEX_DRIVER, OPENCODE_DRIVER].map((driver) => ({
@@ -275,17 +275,18 @@ const makeTestRunner = (
     })),
   },
   latestVersions: Layer.Layer<ProviderLatestVersions.ProviderLatestVersions> = ProviderLatestVersions.layer,
-) =>
-  Layer.build(
+) => {
+  const readManifest = Effect.sync(() => (typeof manifest === "function" ? manifest() : manifest));
+  return Layer.build(
     ProviderMaintenanceRunner.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(ProviderRegistry.ProviderRegistry, registry),
           Layer.succeed(ModelManifest.ModelManifest, {
-            current: Effect.succeed(manifest),
-            refresh: Effect.succeed(manifest),
-            forceRefresh: Effect.succeed(manifest),
-            refreshOnDemand: Effect.succeed(manifest),
+            current: readManifest,
+            refresh: readManifest,
+            forceRefresh: readManifest,
+            refreshOnDemand: readManifest,
             refreshInBackground: Effect.void,
           }),
           latestVersions,
@@ -295,6 +296,7 @@ const makeTestRunner = (
       ),
     ),
   ).pipe(Effect.map(Context.get(ProviderMaintenanceRunner.ProviderMaintenanceRunner)));
+};
 
 describe("providerMaintenanceRunner", () => {
   it.effect("runs the allowlisted provider update command and records success", () => {
@@ -728,7 +730,8 @@ describe("providerMaintenanceRunner", () => {
       });
 
       yield* updater.updateProvider(CODEX_DRIVER);
-      assert.deepStrictEqual(fresh, [false, true, true]);
+      // Read before the drain, again after it, and once more to verify the update.
+      assert.deepStrictEqual(fresh, [false, true, true, true]);
       assert.deepStrictEqual(calls, [
         { command: "/opt/homebrew/bin/brew", args: ["upgrade", "--cask", "codex"] },
       ]);
@@ -1001,14 +1004,14 @@ describe("providerMaintenanceRunner", () => {
         getProviderMaintenanceCapabilitiesForInstance: () => {
           capabilityReads += 1;
           return Effect.succeed(
-            capabilityReads === 3 ? failedProbeCapabilities : installedCapabilities,
+            capabilityReads === 4 ? failedProbeCapabilities : installedCapabilities,
           );
         },
       });
 
       const result = yield* updater.updateProvider(OPENCODE_DRIVER);
 
-      assert.strictEqual(capabilityReads, 3);
+      assert.strictEqual(capabilityReads, 4);
       assert.strictEqual(result.providers[0]?.updateState?.status, "unchanged");
       assert.include(result.providers[0]?.updateState?.message ?? "", "could not verify");
     }).pipe(
@@ -1039,7 +1042,7 @@ describe("providerMaintenanceRunner", () => {
         ...registry,
         getProviderMaintenanceCapabilitiesForInstance: () => {
           capabilityReads += 1;
-          return capabilityReads === 3
+          return capabilityReads === 4
             ? Deferred.succeed(verificationStarted, undefined).pipe(Effect.andThen(Effect.never))
             : Effect.succeed(capabilities);
         },
@@ -1581,3 +1584,209 @@ it.effect("refuses incompatible latest versions and unapproved or unpinnable tar
     ),
   );
 });
+
+it.effect(
+  "refuses unpinned updates when requireVerifiedLatestVersion lookup fails or is broken",
+  () => {
+    const calls: string[] = [];
+    let channelVersion: string | null = null;
+    const manifest: ModelManifest.ModelManifestData = {
+      version: 1,
+      currentModels: {},
+      compatibility: [
+        {
+          driver: CODEX_DRIVER,
+          t3CodeRange: ">=0.0.42",
+          recommendedVersion: "1.5.22",
+          ranges: [{ range: "=1.5.25", status: "broken" }],
+        },
+      ],
+    };
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry();
+      const capabilities = {
+        ...makeProviderMaintenanceCapabilities({
+          provider: CODEX_DRIVER,
+          packageName: null,
+          updateExecutable: "/home/dev/.local/bin/agy",
+          updateArgs: ["update"],
+          updateLockKey: "antigravity-path:/home/dev/.local/bin/agy",
+          updateCommand: "agy update",
+          latestVersion: null,
+          lookupLatestVersion: Effect.sync(() => channelVersion),
+        }),
+        latestVersionCacheKey: "antigravity-cli-manifest",
+        requireVerifiedLatestVersion: true,
+      };
+      const updater = yield* makeTestRunner(
+        {
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+        },
+        manifest,
+      );
+
+      const unverified = yield* updater.updateProvider({ provider: CODEX_DRIVER });
+      assert.strictEqual(unverified.providers[0]?.updateState?.status, "failed");
+      assert.match(unverified.providers[0]?.updateState?.message ?? "", /Could not verify/);
+      assert.deepStrictEqual(calls, []);
+
+      channelVersion = "1.5.25";
+      const withdrawn = yield* updater.updateProvider({ provider: CODEX_DRIVER });
+      assert.strictEqual(withdrawn.providers[0]?.updateState?.status, "failed");
+      assert.match(withdrawn.providers[0]?.updateState?.message ?? "", /incompatible/);
+      assert.deepStrictEqual(calls, []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.5.22"),
+          layerMockSpawner((_command, args) => {
+            calls.push(args.join(" "));
+            return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "rechecks requireVerifiedLatestVersion after waiting for active provider work to finish",
+  () => {
+    const calls: string[] = [];
+    let channelVersion: string | null = "1.5.22";
+    let markLatestBrokenOnLookup = false;
+    const baseManifest: ModelManifest.ModelManifestData = {
+      version: 1,
+      currentModels: {},
+      compatibility: [
+        {
+          driver: CODEX_DRIVER,
+          t3CodeRange: ">=0.0.42",
+          recommendedVersion: "1.5.22",
+          ranges: [{ range: "=1.5.25", status: "broken" }],
+        },
+      ],
+    };
+    let currentManifest = baseManifest;
+    return Effect.gen(function* () {
+      let waitingForDrain = Deferred.makeUnsafe<void>();
+      const { registry } = yield* makeRegistry();
+      const capabilities = {
+        ...makeProviderMaintenanceCapabilities({
+          provider: CODEX_DRIVER,
+          packageName: null,
+          updateExecutable: "/home/dev/.local/bin/agy",
+          updateArgs: ["update"],
+          updateLockKey: "antigravity-path:/home/dev/.local/bin/agy",
+          updateCommand: "agy update",
+          latestVersion: null,
+          lookupLatestVersion: Effect.sync(() => {
+            if (markLatestBrokenOnLookup) {
+              currentManifest = {
+                ...baseManifest,
+                compatibility: [
+                  {
+                    driver: CODEX_DRIVER,
+                    t3CodeRange: ">=0.0.42",
+                    recommendedVersion: "1.5.21",
+                    ranges: [
+                      { range: "=1.5.25", status: "broken" },
+                      { range: "=1.5.22", status: "broken" },
+                    ],
+                  },
+                ],
+              };
+            }
+            return channelVersion;
+          }),
+        }),
+        latestVersionCacheKey: "antigravity-cli-manifest",
+        requireVerifiedLatestVersion: true,
+      };
+      const updater = yield* makeTestRunner(
+        {
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+          setProviderMaintenanceActionState: (input) =>
+            registry
+              .setProviderMaintenanceActionState(input)
+              .pipe(
+                Effect.tap(() =>
+                  input.state?.message === "Waiting for running provider work to finish."
+                    ? Deferred.succeed(waitingForDrain, undefined).pipe(Effect.asVoid)
+                    : Effect.void,
+                ),
+              ),
+        },
+        () => currentManifest,
+      );
+      const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+
+      const runWithPostDrainVersion = (
+        nextVersion: string | null,
+        options?: { readonly breakDuringRecheck?: boolean },
+      ) =>
+        Effect.gen(function* () {
+          currentManifest = baseManifest;
+          markLatestBrokenOnLookup = false;
+          channelVersion = "1.5.22";
+          waitingForDrain = Deferred.makeUnsafe<void>();
+          const workStarted = Deferred.makeUnsafe<void>();
+          const releaseWork = Deferred.makeUnsafe<void>();
+          const activeWork = yield* gate
+            .execute(
+              CODEX_INSTANCE_ID,
+              Deferred.succeed(workStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseWork)),
+              ),
+            )
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(workStarted);
+
+          const updateFiber = yield* updater
+            .updateProvider({ provider: CODEX_DRIVER })
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(waitingForDrain);
+          channelVersion = nextVersion;
+          markLatestBrokenOnLookup = options?.breakDuringRecheck ?? false;
+          yield* Deferred.succeed(releaseWork, undefined);
+          yield* Fiber.join(activeWork);
+          return yield* Fiber.join(updateFiber);
+        });
+
+      const unverified = yield* runWithPostDrainVersion(null);
+      assert.strictEqual(unverified.providers[0]?.updateState?.status, "failed");
+      assert.match(unverified.providers[0]?.updateState?.message ?? "", /Could not verify/);
+      assert.deepStrictEqual(calls, []);
+
+      const withdrawn = yield* runWithPostDrainVersion("1.5.25");
+      assert.strictEqual(withdrawn.providers[0]?.updateState?.status, "failed");
+      assert.match(withdrawn.providers[0]?.updateState?.message ?? "", /incompatible/);
+      assert.deepStrictEqual(calls, []);
+
+      const manifestUpdatedDuringLookup = yield* runWithPostDrainVersion("1.5.22", {
+        breakDuringRecheck: true,
+      });
+      assert.strictEqual(manifestUpdatedDuringLookup.providers[0]?.updateState?.status, "failed");
+      assert.match(
+        manifestUpdatedDuringLookup.providers[0]?.updateState?.message ?? "",
+        /incompatible/,
+      );
+      assert.deepStrictEqual(calls, []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ProviderInstallationGate.layer,
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.5.22"),
+          layerMockSpawner((_command, args) => {
+            calls.push(args.join(" "));
+            return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  },
+);

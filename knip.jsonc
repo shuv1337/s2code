@@ -82,6 +82,8 @@
         "@t3tools/web",
         "ffi-rs",
         "ffmpeg-static",
+        "koffi",
+        "speech-rule-engine",
         "transcribe-cpp",
       ],
     },

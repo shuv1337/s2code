@@ -71,6 +71,7 @@ const CATALOG_LISTS: ReadonlyArray<CatalogList> = [
   "remoteDpopTokens",
   "githubRoutingPermissions",
   "disabledEnvironmentIds",
+  "pinnedEnvironmentIds",
 ];
 
 /**
@@ -105,6 +106,7 @@ function decodeCatalogLeniently(raw: string) {
     remoteDpopTokens: entries(TokenStore.RemoteDpopAccessToken, "remoteDpopTokens"),
     ...(githubRoutingPermissions === undefined ? {} : { githubRoutingPermissions }),
     disabledEnvironmentIds: entries(EnvironmentId, "disabledEnvironmentIds"),
+    pinnedEnvironmentIds: entries(EnvironmentId, "pinnedEnvironmentIds"),
   };
   const lossless = Predicate.isObject(parsed) && fields.schemaVersion === 1 && lostLists.size === 0;
   return { catalog, lossless, lostLists };
