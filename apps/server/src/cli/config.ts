@@ -1,4 +1,3 @@
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { isWildcardHost, normalizeHostname } from "@t3tools/shared/hostClassification";
 import {
@@ -54,7 +53,7 @@ export const baseDirFlag = Flag.String("base-dir").pipe(
 );
 export const seedSettingsFlag = Flag.String("seed-settings").pipe(
   Flag.withDescription(
-    "Seed userdata/settings.json from a JSON file on first startup (refuses to overwrite an existing file).",
+    "Seed settings.json from a JSON file on first startup (refuses to overwrite an existing file).",
   ),
   Flag.optional,
 );
@@ -350,7 +349,6 @@ const writeSeededSettingsFile = Effect.fn("config.writeSeededSettingsFile")(func
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const platform = yield* HostProcess.Platform;
   yield* fs.makeDirectory(path.dirname(targetPath), { recursive: true }).pipe(
     Effect.mapError(
       (error) =>
@@ -377,16 +375,6 @@ const writeSeededSettingsFile = Effect.fn("config.writeSeededSettingsFile")(func
       created = true;
       yield* Effect.gen(function* () {
         yield* file.writeAll(encoded);
-        if (platform !== "win32") {
-          yield* fs.chmod(targetPath, 0o600).pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("Could not restrict seeded settings file permissions.", {
-                path: targetPath,
-                cause,
-              }),
-            ),
-          );
-        }
         yield* file.sync;
       }).pipe(
         Effect.mapError(

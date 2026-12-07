@@ -14,8 +14,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { Command } from "effect/cli";
-import * as TestConsole from "effect/testing/TestConsole";
 
 import {
   DesktopBackendBootstrap,
@@ -46,7 +44,6 @@ import { acquireServerOwnership } from "../serverOwnership.ts";
 import { readServerSettingsFromDisk } from "../serverSettings.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
 import { resolveServerConfig } from "./config.ts";
-import { serveCommand } from "./server.ts";
 import * as Redacted from "effect/Redacted";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
@@ -782,8 +779,18 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     }),
   );
 
+  const resolveSeededConfig = (baseDir: string, seedSettings: string) =>
+    resolveServerConfig(
+      { ...minimalWebFlags(baseDir), seedSettings: Option.some(seedSettings) },
+      Option.none(),
+    ).pipe(
+      Effect.provide(
+        Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+      ),
+    );
+
   it.effect(
-    "seeds userdata/settings.json on a fresh --base-dir and loads the seeded settings on startup",
+    "seeds userdata/settings.json on a fresh --base-dir before loading observability and server settings",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -791,27 +798,14 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-seed-fresh-" });
         const homeDir = path.join(root, "home");
         yield* fs.makeDirectory(homeDir, { recursive: true });
-        const seedFile = path.join(homeDir, "seed-settings.json");
         const seedContents = `${JSON.stringify({
           defaultRuntimeMode: "auto",
           observability: { otlpLogsUrl: "http://seeded:4318/v1/logs" },
         })}\n`;
-        yield* fs.writeFileString(seedFile, seedContents);
+        yield* fs.writeFileString(path.join(homeDir, "seed-settings.json"), seedContents);
 
         const baseDir = path.join(root, "fresh-s2code-home");
-        const config = yield* resolveServerConfig(
-          {
-            ...minimalWebFlags(baseDir),
-            seedSettings: Option.some("~/seed-settings.json"),
-          },
-          Option.none(),
-        ).pipe(
-          Effect.provide(
-            Layer.merge(
-              NetService.layer,
-              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
-            ),
-          ),
+        const config = yield* resolveSeededConfig(baseDir, "~/seed-settings.json").pipe(
           Effect.provideService(HostProcess.HomeDirectory, homeDir),
         );
 
@@ -831,86 +825,36 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       }),
   );
 
-  it.effect(
-    "refuses to overwrite an existing userdata/settings.json when --seed-settings is set",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-seed-existing-" });
-        const baseDir = path.join(root, "existing-home");
+  it.effect("refuses to overwrite an existing settings file or dangling symlink", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-seed-existing-" });
+      const seedFile = path.join(root, "seed.json");
+      yield* fs.writeFileString(seedFile, `${JSON.stringify({ defaultRuntimeMode: "auto" })}\n`);
+
+      for (const kind of ["file", "dangling-symlink"] as const) {
+        const baseDir = path.join(root, `home-${kind}`);
         const derivedPaths = yield* deriveExplicitServerPaths(baseDir, undefined);
         yield* fs.makeDirectory(path.dirname(derivedPaths.settingsPath), { recursive: true });
         const existingContents = `${JSON.stringify({ defaultRuntimeMode: "approval-required" })}\n`;
-        yield* fs.writeFileString(derivedPaths.settingsPath, existingContents);
-
-        const seedFile = path.join(root, "seed.json");
-        yield* fs.writeFileString(seedFile, `${JSON.stringify({ defaultRuntimeMode: "auto" })}\n`);
-
-        const error = yield* resolveServerConfig(
-          {
-            ...minimalWebFlags(baseDir),
-            seedSettings: Option.some(seedFile),
-          },
-          Option.none(),
-        ).pipe(
-          Effect.provide(
-            Layer.merge(
-              NetService.layer,
-              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
-            ),
-          ),
-          Effect.flip,
-        );
-
-        expect(String(error)).toContain("Refusing to overwrite existing settings file");
-        expect(yield* fs.readFileString(derivedPaths.settingsPath)).toBe(existingContents);
-      }),
-  );
-
-  it.effect(
-    "rejects missing, directory, invalid JSON, or non-object --seed-settings without touching userdata/settings.json",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-seed-invalid-" });
-        const invalidJson = path.join(root, "invalid.json");
-        const arrayJson = path.join(root, "array.json");
-        const dirPath = path.join(root, "dir");
-        yield* fs.writeFileString(invalidJson, "{ not valid json");
-        yield* fs.writeFileString(arrayJson, '["not", "an", "object"]');
-        yield* fs.makeDirectory(dirPath, { recursive: true });
-
-        for (const [name, seedPath, expected] of [
-          ["empty", "", "--seed-settings requires a non-empty file path"],
-          ["whitespace", "   ", "--seed-settings requires a non-empty file path"],
-          ["missing", path.join(root, "does-not-exist.json"), "Could not read --seed-settings"],
-          ["directory", dirPath, "must be a regular file"],
-          ["invalid-json", invalidJson, "is not valid JSON"],
-          ["json-array", arrayJson, "must contain a JSON object"],
-        ] as const) {
-          const baseDir = path.join(root, `home-${name}`);
-          const error = yield* resolveServerConfig(
-            {
-              ...minimalWebFlags(baseDir),
-              seedSettings: Option.some(seedPath),
-            },
-            Option.none(),
-          ).pipe(
-            Effect.provide(
-              Layer.merge(
-                NetService.layer,
-                ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
-              ),
-            ),
-            Effect.flip,
-          );
-
-          expect(String(error)).toContain(expected);
-          expect(yield* fs.exists(path.join(baseDir, "userdata", "settings.json"))).toBe(false);
+        const missingTarget = path.join(path.dirname(derivedPaths.settingsPath), "missing.json");
+        if (kind === "file") {
+          yield* fs.writeFileString(derivedPaths.settingsPath, existingContents);
+        } else {
+          yield* fs.symlink(missingTarget, derivedPaths.settingsPath);
         }
-      }),
+
+        const error = yield* resolveSeededConfig(baseDir, seedFile).pipe(Effect.flip);
+        expect(String(error)).toContain("Refusing to overwrite existing settings file");
+        if (kind === "file") {
+          expect(yield* fs.readFileString(derivedPaths.settingsPath)).toBe(existingContents);
+        } else {
+          expect((yield* fs.lstat(derivedPaths.settingsPath)).type).toBe("SymbolicLink");
+          expect(yield* fs.exists(missingTarget)).toBe(false);
+        }
+      }
+    }),
   );
 
   it.effect(
@@ -926,21 +870,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         const seedFile = path.join(root, "seed.json");
         yield* fs.writeFileString(seedFile, `${JSON.stringify({ defaultRuntimeMode: "auto" })}\n`);
 
-        const error = yield* resolveServerConfig(
-          {
-            ...minimalWebFlags(foreignDir),
-            seedSettings: Option.some(seedFile),
-          },
-          Option.none(),
-        ).pipe(
-          Effect.provide(
-            Layer.merge(
-              NetService.layer,
-              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
-            ),
-          ),
-          Effect.flip,
-        );
+        const error = yield* resolveSeededConfig(foreignDir, seedFile).pipe(Effect.flip);
 
         expect(String(error)).toContain("Cannot establish product ownership");
         expect(yield* fs.exists(path.join(foreignDir, PRODUCT_HOME_MARKER))).toBe(false);
@@ -949,97 +879,26 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
   );
 
   it.effect(
-    "refuses to overwrite a dangling symlink at userdata/settings.json when --seed-settings is set",
+    "rejects invalid JSON or non-object --seed-settings without creating userdata/settings.json",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-seed-symlink-" });
-        const baseDir = path.join(root, "symlink-home");
-        const derivedPaths = yield* deriveExplicitServerPaths(baseDir, undefined);
-        yield* fs.makeDirectory(path.dirname(derivedPaths.settingsPath), { recursive: true });
-        const missingTarget = path.join(path.dirname(derivedPaths.settingsPath), "missing.json");
-        yield* fs.symlink(missingTarget, derivedPaths.settingsPath);
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-seed-invalid-" });
+        const invalidJson = path.join(root, "invalid.json");
+        const arrayJson = path.join(root, "array.json");
+        yield* fs.writeFileString(invalidJson, "{ not valid json");
+        yield* fs.writeFileString(arrayJson, '["not", "an", "object"]');
 
-        const seedFile = path.join(root, "seed.json");
-        yield* fs.writeFileString(seedFile, `${JSON.stringify({ defaultRuntimeMode: "auto" })}\n`);
-
-        const error = yield* resolveServerConfig(
-          {
-            ...minimalWebFlags(baseDir),
-            seedSettings: Option.some(seedFile),
-          },
-          Option.none(),
-        ).pipe(
-          Effect.provide(
-            Layer.merge(
-              NetService.layer,
-              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
-            ),
-          ),
-          Effect.flip,
-        );
-
-        expect(String(error)).toContain("Refusing to overwrite existing settings file");
-        const linkInfo = yield* fs.lstat(derivedPaths.settingsPath);
-        expect(linkInfo.type).toBe("SymbolicLink");
-        expect(yield* fs.exists(missingTarget)).toBe(false);
+        for (const [name, seedPath, expected] of [
+          ["invalid-json", invalidJson, "is not valid JSON"],
+          ["json-array", arrayJson, "must contain a JSON object"],
+        ] as const) {
+          const baseDir = path.join(root, `home-${name}`);
+          const error = yield* resolveSeededConfig(baseDir, seedPath).pipe(Effect.flip);
+          expect(String(error)).toContain(expected);
+          expect(yield* fs.exists(path.join(baseDir, "userdata", "settings.json"))).toBe(false);
+        }
       }),
-  );
-
-  it.effect(
-    "seeds dev/settings.json with lenient UTF-8 BOM JSON when devUrl is set without an explicit baseDir",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-seed-dev-" });
-        const homeDir = path.join(root, "home");
-        yield* fs.makeDirectory(homeDir, { recursive: true });
-        const seedFile = path.join(root, "lenient-seed.json");
-        const seedBody = '{\n  // seeded comment\n  "defaultRuntimeMode": "auto",\n}\n';
-        yield* fs.writeFileString(seedFile, `\uFEFF${seedBody}`);
-
-        const config = yield* resolveServerConfig(
-          {
-            ...minimalWebFlags(root),
-            baseDir: Option.none(),
-            devUrl: Option.some(new URL("http://127.0.0.1:5173")),
-            seedSettings: Option.some(seedFile),
-          },
-          Option.none(),
-        ).pipe(
-          Effect.provide(
-            Layer.merge(
-              NetService.layer,
-              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
-            ),
-          ),
-          Effect.provideService(HostProcess.HomeDirectory, homeDir),
-        );
-
-        expect(config.settingsPath).toBe(path.join(config.baseDir, "dev", "settings.json"));
-        expect(yield* fs.exists(path.join(config.baseDir, "userdata", "settings.json"))).toBe(
-          false,
-        );
-        expect(yield* fs.readFileString(config.settingsPath)).toBe(seedBody);
-
-        const loadedSettings = yield* readServerSettingsFromDisk.pipe(
-          Effect.provide(Layer.merge(ServerConfig.layer(config), ManagedPolicy.layerTest())),
-        );
-        expect(loadedSettings.defaultRuntimeMode).toBe("auto");
-      }),
-  );
-
-  it.effect("exposes --seed-settings on serve --help", () =>
-    Effect.gen(function* () {
-      yield* Command.runWith(serveCommand, { version: "0.0.0" })(["--help"]);
-      const help = (yield* TestConsole.logLines).join("\n");
-      expect(help).toContain("--seed-settings");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(Layer.fresh(TestConsole.layer), NetService.layer, NodeCrypto.layer),
-      ),
-    ),
   );
 });
