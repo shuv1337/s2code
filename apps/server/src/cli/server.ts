@@ -16,6 +16,7 @@ import {
   type CliServerFlags,
   normalizeServerCwdArgument,
   resolveServerConfig,
+  seedSettingsFlag,
   sharedServerCommandFlags,
 } from "./config.ts";
 import { forkCliCommand } from "./invocation.ts";
@@ -79,7 +80,11 @@ export const startCommand = Command.make("start", { ...sharedServerCommandFlags 
 );
 
 // Serve never bootstraps a project, so it does not offer the flag that asks for one.
-const { autoBootstrapProjectFromCwd: _, ...serveCommandFlags } = sharedServerCommandFlags;
+const { autoBootstrapProjectFromCwd: _, ...baseServeCommandFlags } = sharedServerCommandFlags;
+const serveCommandFlags = {
+  ...baseServeCommandFlags,
+  seedSettings: seedSettingsFlag,
+} as const;
 
 export const serveCommand = Command.make("serve", serveCommandFlags).pipe(
   Command.withShortDescription("Run S2Code in this terminal, with no browser."),

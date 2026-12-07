@@ -7,6 +7,7 @@ import {
 } from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
+import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { DesktopBackendBootstrap, PortSchema } from "@t3tools/contracts";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
@@ -47,6 +48,12 @@ const hostFlag = Flag.String("host").pipe(
 export const baseDirFlag = Flag.String("base-dir").pipe(
   Flag.withDescription(
     "Explicit s2code data directory; runtime state is stored under userdata (equivalent to S2CODE_HOME).",
+  ),
+  Flag.optional,
+);
+export const seedSettingsFlag = Flag.String("seed-settings").pipe(
+  Flag.withDescription(
+    "Seed settings.json from a JSON file on first startup (refuses to overwrite an existing file).",
   ),
   Flag.optional,
 );
@@ -204,6 +211,7 @@ export interface CliServerFlags {
   readonly port: Option.Option<number>;
   readonly host: Option.Option<string>;
   readonly baseDir: Option.Option<string>;
+  readonly seedSettings?: Option.Option<string>;
   readonly cwd: Option.Option<string>;
   readonly devUrl: Option.Option<URL>;
   readonly noBrowser: Option.Option<boolean>;
@@ -265,6 +273,121 @@ const loadPersistedObservabilitySettings = Effect.fn(function* (settingsPath: st
   return parsePersistedServerObservabilitySettings(raw);
 });
 
+const decodeSeedSettingsJson = Schema.decodeUnknownEffect(fromLenientJson(Schema.Unknown));
+
+const readValidatedSeedSettings = Effect.fn("config.readValidatedSeedSettings")(function* (
+  rawPath: string,
+  targetPath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    return yield* new CliError.UserError({
+      cause: "--seed-settings requires a non-empty file path.",
+    });
+  }
+  const seedPath = path.resolve(yield* expandHomePath(trimmed));
+  const info = yield* fs.stat(seedPath).pipe(
+    Effect.mapError(
+      (error) =>
+        new CliError.UserError({
+          cause: `Could not read --seed-settings file at ${seedPath}: ${error.message}`,
+        }),
+    ),
+  );
+  if (info.type !== "File") {
+    return yield* new CliError.UserError({
+      cause: `--seed-settings path must be a regular file: ${seedPath}`,
+    });
+  }
+  const raw = yield* fs.readFileString(seedPath).pipe(
+    Effect.mapError(
+      (error) =>
+        new CliError.UserError({
+          cause: `Could not read --seed-settings file at ${seedPath}: ${error.message}`,
+        }),
+    ),
+  );
+  const parsed = yield* decodeSeedSettingsJson(raw).pipe(
+    Effect.mapError(
+      (cause) =>
+        new CliError.UserError({
+          cause: `--seed-settings file ${seedPath} is not valid JSON: ${cause.message}`,
+        }),
+    ),
+  );
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return yield* new CliError.UserError({
+      cause: `--seed-settings file ${seedPath} must contain a JSON object.`,
+    });
+  }
+  const targetExists = yield* fs.lstat(targetPath).pipe(
+    Effect.as(true),
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeed(false),
+    ),
+    Effect.mapError(
+      (error) =>
+        new CliError.UserError({
+          cause: `Could not inspect existing settings file at ${targetPath}: ${error.message}`,
+        }),
+    ),
+  );
+  if (targetExists) {
+    return yield* new CliError.UserError({
+      cause: `Refusing to overwrite existing settings file at ${targetPath}. Remove it or omit --seed-settings.`,
+    });
+  }
+  return raw;
+});
+
+const writeSeededSettingsFile = Effect.fn("config.writeSeededSettingsFile")(function* (
+  targetPath: string,
+  contents: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* fs.makeDirectory(path.dirname(targetPath), { recursive: true }).pipe(
+    Effect.mapError(
+      (error) =>
+        new CliError.UserError({
+          cause: `Could not prepare settings directory for ${targetPath}: ${error.message}`,
+        }),
+    ),
+  );
+  const encoded = new TextEncoder().encode(contents);
+  let created = false;
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const file = yield* fs.open(targetPath, { flag: "wx", mode: 0o600 }).pipe(
+        Effect.mapError((error) =>
+          error.reason._tag === "AlreadyExists"
+            ? new CliError.UserError({
+                cause: `Refusing to overwrite existing settings file at ${targetPath}. Remove it or omit --seed-settings.`,
+              })
+            : new CliError.UserError({
+                cause: `Could not write seeded settings to ${targetPath}: ${error.message}`,
+              }),
+        ),
+      );
+      created = true;
+      yield* Effect.gen(function* () {
+        yield* file.writeAll(encoded);
+        yield* file.sync;
+      }).pipe(
+        Effect.mapError(
+          (error) =>
+            new CliError.UserError({
+              cause: `Could not write seeded settings to ${targetPath}: ${error.message}`,
+            }),
+        ),
+      );
+    }),
+  ).pipe(Effect.onError(() => (created ? fs.remove(targetPath).pipe(Effect.ignore) : Effect.void)));
+});
+
 export const normalizeServerCwdArgument = Effect.fn("config.normalizeServerCwdArgument")(function* (
   argument: string,
 ) {
@@ -299,6 +422,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     port: flags.port ?? Option.none(),
     host: flags.host ?? Option.none(),
     baseDir: flags.baseDir ?? Option.none(),
+    seedSettings: flags.seedSettings ?? Option.none(),
     cwd: flags.cwd ?? Option.none(),
     devUrl: flags.devUrl ?? Option.none(),
     noBrowser: flags.noBrowser ?? Option.none(),
@@ -372,11 +496,20 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       });
     }
   }
+  const seededSettingsRaw = Option.isSome(normalizedFlags.seedSettings)
+    ? yield* readValidatedSeedSettings(
+        normalizedFlags.seedSettings.value,
+        derivedPaths.settingsPath,
+      )
+    : undefined;
   const serverTracePath = env.traceFile ?? derivedPaths.serverTracePath;
   if (options?.prepareDirectories !== false) {
     yield* fs.makeDirectory(cwd, { recursive: true });
     yield* ServerConfig.ensureServerDirectories(derivedPaths);
     yield* fs.makeDirectory(path.dirname(serverTracePath), { recursive: true });
+  }
+  if (seededSettingsRaw !== undefined) {
+    yield* writeSeededSettingsFile(derivedPaths.settingsPath, seededSettingsRaw);
   }
   const persistedObservabilitySettings = yield* loadPersistedObservabilitySettings(
     derivedPaths.settingsPath,

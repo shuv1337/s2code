@@ -24,7 +24,7 @@ for (const app of APPS) {
 
 if (failed) {
   console.error(
-    "\nRun `vp run i18n:generate` in the app, then translate any new keys in every locale catalog.",
+    "\nRun `vp run i18n:generate`, then translate any new keys in every locale catalog.",
   );
   process.exitCode = 1;
 } else {
