@@ -14388,18 +14388,6 @@
   "df94c015517e1027": "Skonfiguruj agenta",
   "1f8486f9b5a75976": "Nie udało się zapisać dostępu do użycia",
   "76b95046237ec3d3": ["Nie udało się sprawdzić projektów. ", ["error"]],
-  "86035892a3da1db2": [
-    [
-      "count",
-      "plural",
-      {
-        "few": ["Zaimportuj ", ["count"], " projekty i ich wątki"],
-        "many": ["Zaimportuj ", ["count"], " projektów i ich wątki"],
-        "one": ["Zaimportuj ", ["count"], " projekt i jego wątki"],
-        "other": ["Zaimportuj ", ["count"], " projektów i ich wątki"]
-      }
-    ]
-  ],
   "c58ba8b3cb30b7ea": "Zaimportuj projekty i ich wątki",
   "acb2dde56f6e0bf1": "Ukryj",
   "cd12ee95288b3b73": [
@@ -24696,5 +24684,17 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
+  "9af3044441db5f02": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Zaimportuj ", ["count"], " projekty i ich wątki"],
+        "many": ["Zaimportuj ", ["count"], " projektów i ich wątki"],
+        "one": ["Zaimportuj ", ["count"], " projekt i jego wątki"],
+        "other": ["Zaimportuj ", ["count"], " projektów i ich wątki"]
+      }
+    ]
+  ]
 }

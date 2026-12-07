@@ -13302,16 +13302,6 @@
   "df94c015517e1027": "Configurar un agente",
   "1f8486f9b5a75976": "No se pudo guardar el acceso al uso",
   "76b95046237ec3d3": ["No se pudieron comprobar los proyectos. ", ["error"]],
-  "86035892a3da1db2": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Importar ", ["count"], " proyecto y sus hilos"],
-        "other": ["Importar ", ["count"], " proyectos y sus hilos"]
-      }
-    ]
-  ],
   "c58ba8b3cb30b7ea": "Importar proyectos y sus hilos",
   "acb2dde56f6e0bf1": "Ocultar",
   "cd12ee95288b3b73": [
@@ -23063,5 +23053,15 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
+  "9af3044441db5f02": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Importar ", ["count"], " proyecto y sus hilos"],
+        "other": ["Importar ", ["count"], " proyectos y sus hilos"]
+      }
+    ]
+  ]
 }

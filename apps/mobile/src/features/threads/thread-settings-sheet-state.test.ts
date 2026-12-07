@@ -21,6 +21,7 @@ import {
   applySavedModelOptions,
   canSelectModelOption,
   existingThreadModelSelection,
+  modelMatchesCatalogQuery,
   modelSelectionForPress,
 } from "./thread-settings-sheet-state";
 
@@ -81,6 +82,13 @@ afterEach(() => {
 });
 
 describe("thread settings sheet state", () => {
+  it("finds a model whose name and query encode the same accent differently", () => {
+    const model = { ...modelOption("cafe-pro"), label: "Caf\u00e9 Pro" };
+    expect(modelMatchesCatalogQuery({ model, providerLabel: "Pi", query: "Cafe\u0301 Pro" })).toBe(
+      true,
+    );
+  });
+
   it("restores remembered options immediately when pressing another model", () => {
     const remembered = [
       { id: "effort", value: "high" },

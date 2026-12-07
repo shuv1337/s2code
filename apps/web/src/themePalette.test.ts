@@ -20,12 +20,13 @@ import {
   themeColorToHex,
   toCanonicalThemeColor,
   THEME_FILE_VERSION,
+  themeIdFromName,
+  getStandardThemeColors,
+  getDefaultThemeColors,
+  updateThemeColorFamily,
 } from "./themePalette";
 import { converter } from "culori/fn";
-import { getStandardThemeColors } from "./themePalette";
 import { BUILT_IN_THEMES } from "@t3tools/shared/themePalettes";
-import { getDefaultThemeColors } from "./themePalette";
-import { updateThemeColorFamily } from "./themePalette";
 
 function asHex(value: string): string {
   const hex = themeColorToHex(value);
@@ -174,6 +175,11 @@ describe("theme files", () => {
       muted: "#161d28",
       accentSurface: "#1f2835",
     });
+  });
+
+  it("gives canonically equivalent names the same id", () => {
+    expect(themeIdFromName("Cafe\u0301 Noir")).toBe(themeIdFromName("Caf\u00e9 Noir"));
+    expect(themeIdFromName("\u30c6\u3099\u30de")).toBe(themeIdFromName("\u30c7\u30de"));
   });
 
   it("derives readable, distinctive vivid palettes from exact seeds", () => {

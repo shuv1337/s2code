@@ -33,7 +33,7 @@ export function modelMatchesCatalogQuery(input: {
   readonly providerLabel: string;
   readonly query: string;
 }): boolean {
-  const query = input.query.trim().toLocaleLowerCase();
+  const query = input.query.trim().toLocaleLowerCase().normalize("NFC");
   if (query.length === 0) {
     return true;
   }
@@ -43,7 +43,7 @@ export function modelMatchesCatalogQuery(input: {
     input.model.subtitle,
     input.model.selection.model,
     input.providerLabel,
-  ].some((value) => value.toLocaleLowerCase().includes(query));
+  ].some((value) => value.toLocaleLowerCase().normalize("NFC").includes(query));
 }
 
 export function favoriteCatalogModels(
