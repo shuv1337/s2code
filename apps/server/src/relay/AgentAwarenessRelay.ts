@@ -323,7 +323,8 @@ interface SubagentRequest {
 }
 
 interface PendingSubagentRequest extends SubagentRequestAwareness {
-  readonly createdAt: DateTime.Utc;
+  /** Set only for a runtime request; IosPush sends nothing for other waits, so they stay relay-only. */
+  readonly createdAt?: DateTime.Utc | undefined;
 }
 
 interface SubagentAlert {
@@ -392,7 +393,14 @@ function claimEventFor(
   switch (state?.phase) {
     case "waiting_for_input":
     case "waiting_for_approval": {
-      const occurredAt = subagentWait?.createdAt ?? thread?.pendingRuntimeRequest?.createdAt;
+      // Claim only waits IosPush itself announces: a runtime request other than auth_refresh.
+      const parentRequest = thread?.pendingRuntimeRequest;
+      const occurredAt =
+        subagentWait !== null
+          ? subagentWait.createdAt
+          : parentRequest != null && parentRequest.kind !== "auth_refresh"
+            ? parentRequest.createdAt
+            : undefined;
       const kind = state.phase === "waiting_for_input" ? "input" : "approval";
       return occurredAt === undefined ? null : { kind, occurredAt };
     }
@@ -867,8 +875,7 @@ export const make = Effect.gen(function* () {
         pending = {
           requestId: wait.id,
           updatedAt: child.updatedAt,
-          // A background task's wait has no runtime request; the child's last change dates it.
-          createdAt: request?.id === wait.id ? request.createdAt : child.updatedAt,
+          createdAt: request?.id === wait.id ? request.createdAt : undefined,
           waitsForInput: wait.waitsForInput,
         };
       }

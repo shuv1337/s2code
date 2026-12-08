@@ -511,6 +511,109 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
+  it.effect(
+    "claims direct iOS push for a child's runtime request but not its background wait",
+    () =>
+      Effect.gen(function* () {
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [
+              THREAD_ID,
+              shell({
+                status: "completed",
+                pendingBackgroundTasks: [
+                  { taskId: "child", kind: "subagent", childThreadId: CHILD_THREAD_ID },
+                ],
+              }),
+            ],
+            [
+              CHILD_THREAD_ID,
+              waitingChild({ activityRunStatus: null, pendingRuntimeRequest: null }),
+            ],
+          ]),
+        );
+        const setChild = (next: OrchestrationV2ThreadShell) =>
+          Ref.update(shells, (current) => new Map(current).set(CHILD_THREAD_ID, next));
+        const hash = "a".repeat(64);
+        const claimed: Array<IosPush.ClaimEvent> = [];
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (threadId) =>
+            Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+          claimFor: (event) =>
+            Effect.sync(() => {
+              if (event === null) return [];
+              claimed.push(event);
+              return [hash];
+            }),
+        });
+        const directIosPush = (index: number) =>
+          decodeRelayJwt(publications[index]!.proof).pipe(
+            Effect.flatMap(decodePublishProof),
+            Effect.map((proof) => proof.directIosPush ?? []),
+          );
+        yield* relay.publishThread(THREAD_ID);
+
+        // IosPush never sends a background-task wait, so the relay must keep alerting for it.
+        yield* setChild(
+          waitingChild({
+            activityRunStatus: null,
+            pendingRuntimeRequest: null,
+            pendingBackgroundTasks: [
+              { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
+            ],
+          }),
+        );
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        assert.equal(publications[1]?.state?.phase, "waiting_for_input");
+        assert.deepEqual(yield* directIosPush(1), []);
+        assert.deepEqual(claimed, []);
+
+        yield* setChild(waitingChild());
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        assert.equal(publications[2]?.state?.phase, "waiting_for_approval");
+        assert.deepEqual(yield* directIosPush(2), [hash]);
+        assert.deepEqual(
+          claimed.map((event) => event.kind),
+          ["approval"],
+        );
+      }),
+  );
+
+  it.effect("does not claim direct iOS push for a parent wait behind an auth refresh", () =>
+    Effect.gen(function* () {
+      const claimed: Array<IosPush.ClaimEvent> = [];
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        claimFor: (event) =>
+          Effect.sync(() => {
+            if (event === null) return [];
+            claimed.push(event);
+            return ["a".repeat(64)];
+          }),
+      });
+      yield* Ref.set(
+        currentShell,
+        shell({
+          activityRunStatus: "running",
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("auth-refresh"),
+            kind: "auth_refresh",
+            createdAt: DateTime.makeUnsafe(NOW),
+          },
+          pendingBackgroundTasks: [
+            { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
+          ],
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications[0]?.state?.phase, "waiting_for_input");
+      const proof = yield* decodeRelayJwt(publications[0]!.proof).pipe(
+        Effect.flatMap(decodePublishProof),
+      );
+      assert.deepEqual(proof.directIosPush ?? [], []);
+      assert.deepEqual(claimed, []);
+    }),
+  );
+
   it.effect("publishes the parent as needing input when its subagent raises a secret card", () =>
     Effect.gen(function* () {
       const now = DateTime.makeUnsafe(NOW);
