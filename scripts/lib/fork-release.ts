@@ -230,6 +230,45 @@ export function releaseSigningPolicy(channel: string, allowUnsigned: boolean, en
   };
 }
 /**
+ * Match upstream's `patch + 1` prerelease track (`0.1.14` -> `0.1.15-nightly.*`) so fork
+ * nightlies sort after the checked-in stable base and stay aligned with upstream nightly lines.
+ */
+export function resolveForkPrereleaseBaseVersion(manifestVersion: string): string {
+  const stableCore = manifestVersion.replace(/[-+].*$/, "");
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(stableCore);
+  if (!match) {
+    throw new Error(`Invalid release base version: ${manifestVersion}.`);
+  }
+  const [, major, minor, patch] = match;
+  return `${major}.${minor}.${Number(patch) + 1}`;
+}
+export function resolveForkReleaseVersion(input: {
+  readonly channel: string;
+  readonly manifestVersion: string;
+  readonly date: string;
+  readonly runNumber: string;
+  readonly releaseVersion?: string | undefined;
+  readonly eventName?: string | undefined;
+  readonly refName?: string | undefined;
+}): string {
+  if (!["stable", "nightly", "preview"].includes(input.channel))
+    throw new Error("Unsupported fork release channel.");
+  const stableCore = input.manifestVersion.replace(/[-+].*$/, "");
+  if (!/^(\d+)\.(\d+)\.(\d+)$/.test(stableCore))
+    throw new Error(`Invalid release base version: ${input.manifestVersion}.`);
+  const override = input.releaseVersion?.trim();
+  if (input.channel === "stable") {
+    return (
+      (input.eventName === "push" ? input.refName : override || stableCore)?.replace(/^v/, "") ?? ""
+    );
+  }
+  if (override) return override;
+  if (!/^\d{8}$/.test(input.date))
+    throw new Error("Release run creation date is required for retry-stable versions.");
+  if (!/^\d+$/.test(input.runNumber)) throw new Error("Release run number is required.");
+  return `${resolveForkPrereleaseBaseVersion(input.manifestVersion)}-${input.channel}.${input.date}.${input.runNumber}`;
+}
+/**
  * The npm dist-tags a channel publishes, primary tag first. The fork ships only
  * nightly, so a nightly also moves `latest`, which a bare `npx shuv2code` installs.
  */

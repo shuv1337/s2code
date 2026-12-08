@@ -11,6 +11,8 @@ import {
   WIN_RELEASE_CREDENTIALS,
   releaseSigningPolicy,
   resolveForkConnectReleaseConfig,
+  resolveForkPrereleaseBaseVersion,
+  resolveForkReleaseVersion,
   forkReleasePlan,
   forkReleaseBody,
   forkReleaseTitle,
@@ -26,6 +28,7 @@ import {
   forkNpmPublishingReady,
   FORK_MACOS_ARM64_SELF_HOSTED_RUNNER,
 } from "./fork-release.ts";
+import { releasePackageFiles } from "./tagged-source-version.ts";
 import serverPackage from "../../apps/server/package.json" with { type: "json" };
 const sha = "ab".repeat(20);
 const fullCredentials = Object.fromEntries(
@@ -234,6 +237,100 @@ describe("fork release contract", () => {
       "fork repository",
     );
     expect(() => plan("stable", "1.2.3-preview.20261014.1")).toThrow("channel");
+  });
+  it("derives patch + 1 prerelease versions while keeping overrides and stable resolution intact", () => {
+    expect(resolveForkPrereleaseBaseVersion("0.1.14")).toBe("0.1.15");
+    expect(resolveForkPrereleaseBaseVersion("0.1.14-nightly.20261201.1")).toBe("0.1.15");
+    expect(resolveForkPrereleaseBaseVersion("0.1.14+build.7")).toBe("0.1.15");
+
+    expect(
+      resolveForkReleaseVersion({
+        channel: "nightly",
+        manifestVersion: "0.1.14",
+        date: "20261207",
+        runNumber: "42",
+      }),
+    ).toBe("0.1.15-nightly.20261207.42");
+    expect(
+      resolveForkReleaseVersion({
+        channel: "preview",
+        manifestVersion: "0.1.14",
+        date: "20261207",
+        runNumber: "42",
+      }),
+    ).toBe("0.1.15-preview.20261207.42");
+    expect(
+      resolveForkReleaseVersion({
+        channel: "nightly",
+        manifestVersion: "0.1.14-rc.1+abc",
+        date: "20261207",
+        runNumber: "42",
+      }),
+    ).toBe("0.1.15-nightly.20261207.42");
+    expect(
+      resolveForkReleaseVersion({
+        channel: "nightly",
+        manifestVersion: "0.1.14",
+        date: "20261207",
+        runNumber: "42",
+        releaseVersion: "0.1.15-nightly.20261207.99",
+      }),
+    ).toBe("0.1.15-nightly.20261207.99");
+    expect(
+      resolveForkReleaseVersion({
+        channel: "stable",
+        manifestVersion: "0.1.14",
+        date: "20261207",
+        runNumber: "42",
+      }),
+    ).toBe("0.1.14");
+    expect(
+      resolveForkReleaseVersion({
+        channel: "stable",
+        manifestVersion: "0.1.14",
+        date: "20261207",
+        runNumber: "42",
+        releaseVersion: "v0.1.15",
+      }),
+    ).toBe("0.1.15");
+    expect(
+      resolveForkReleaseVersion({
+        channel: "stable",
+        manifestVersion: "0.1.14",
+        date: "20261207",
+        runNumber: "42",
+        eventName: "push",
+        refName: "v0.1.14",
+      }),
+    ).toBe("0.1.14");
+
+    for (const invalid of ["", "0.1", "v0.1.14", "0.1.14.1", "not-a-version"]) {
+      expect(() => resolveForkPrereleaseBaseVersion(invalid)).toThrow(
+        "Invalid release base version",
+      );
+      expect(() =>
+        resolveForkReleaseVersion({
+          channel: "nightly",
+          manifestVersion: invalid,
+          date: "20261207",
+          runNumber: "42",
+        }),
+      ).toThrow("Invalid release base version");
+    }
+
+    const repoRoot = NodePath.resolve(import.meta.dirname, "../..");
+    const manifestVersions = new Set(
+      releasePackageFiles.map(
+        (file) =>
+          (
+            JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8")) as {
+              version: string;
+            }
+          ).version,
+      ),
+    );
+    expect([...manifestVersions]).toEqual([serverPackage.version]);
+    expect(() => resolveForkPrereleaseBaseVersion(serverPackage.version)).not.toThrow();
   });
   it("protects the private t3 workspace and exact public allowlist", () => {
     expect(serverPackage.private).toBe(true);

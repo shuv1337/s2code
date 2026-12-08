@@ -245,6 +245,10 @@ This fork's source of truth is GitHub (`shuv1337/s2code`), with no forge mirror.
 
 ## Fork release invariants
 
+- Nightly and preview releases derive `patch + 1` from the checked-in workspace base
+  version (`0.1.14` → `0.1.15-nightly.<YYYYMMDD>.<runNumber>`), tracking upstream's
+  nightly version line while keeping the fork's UTC date and run number. `apps/server/package.json`
+  must stay `"private": true` and all four release manifests must share one base version.
 - A failed Windows x64 build does not block the release; macOS and Linux still do.
   Publication omits the Windows installer and CLI archive, publishes the `shuv2code`
   npm launcher without a Windows checksum, notes the omission, excludes the release

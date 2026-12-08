@@ -26,6 +26,7 @@ import {
   RELEASE_CREDENTIAL_VARIABLES,
   releaseSigningPolicy,
   resolveForkConnectReleaseConfig,
+  resolveForkReleaseVersion,
   forkReleasePlan,
   forkReleaseBody,
   forkReleaseTitle,
@@ -38,6 +39,7 @@ import {
   type ForkReleasePlan,
   type NpmCheck,
 } from "./lib/fork-release.ts";
+import { releasePackageFiles } from "./lib/tagged-source-version.ts";
 import { parseUpdateManifest, serializeUpdateManifest } from "./lib/update-manifest.ts";
 const FS = NodeFS;
 const Path = NodePath;
@@ -899,6 +901,33 @@ async function publishPrepared(plan: ForkReleasePlan) {
   reportNpm(plan.npm ? npm : "skipped", plan);
 }
 
+/** Require all release manifests to share one base version while keeping workspace `t3` private. */
+export function readForkReleaseBaseVersion(rootDir = ".") {
+  const manifests = releasePackageFiles.map((file) => ({
+    file,
+    manifest: JSON.parse(FS.readFileSync(Path.join(rootDir, file), "utf8")) as {
+      version?: unknown;
+      private?: unknown;
+    },
+  }));
+  const serverManifest = manifests.find(
+    ({ file }) => file === "apps/server/package.json",
+  )?.manifest;
+  if (serverManifest?.private !== true) throw new Error("Workspace t3 must remain private.");
+  const versions = new Set(
+    manifests.map(({ file, manifest }) => {
+      if (typeof manifest.version !== "string" || !manifest.version.trim())
+        throw new Error(`Missing version in ${file}.`);
+      return manifest.version;
+    }),
+  );
+  if (versions.size !== 1)
+    throw new Error(
+      `Release package manifests disagree on version: ${manifests.map(({ file, manifest }) => `${file}=${String(manifest.version)}`).join(", ")}.`,
+    );
+  return [...versions][0]!;
+}
+
 async function main() {
   const mode = process.argv[2];
   if (mode === "preflight") {
@@ -918,26 +947,22 @@ async function main() {
         "npm publication skipped: FORK_NPM_TRUSTED_PUBLISHING_READY is not true. Only the GitHub release will publish.",
       );
     const sha = run("git", ["rev-parse", "HEAD"]);
-    const base = (
-      JSON.parse(FS.readFileSync("apps/server/package.json", "utf8")) as {
-        version: string;
-        private?: boolean;
-      }
-    ).version.split("-")[0]!;
+    const manifestVersion = readForkReleaseBaseVersion();
     const timestamp = process.env.RELEASE_DATE;
     if (!timestamp || Number.isNaN(Date.parse(timestamp)))
       throw new Error("Release run creation date is required for retry-stable versions.");
     const date = new Date(timestamp).toISOString().slice(0, 10).replaceAll("-", "");
-    if (!/^\d+$/.test(process.env.GITHUB_RUN_NUMBER ?? ""))
-      throw new Error("Release run number is required.");
-    const version =
-      channel === "stable"
-        ? ((process.env.GITHUB_EVENT_NAME === "push"
-            ? process.env.GITHUB_REF_NAME
-            : process.env.RELEASE_VERSION || base
-          )?.replace(/^v/, "") ?? "")
-        : process.env.RELEASE_VERSION ||
-          `${base}-${channel}.${date}.${process.env.GITHUB_RUN_NUMBER}`;
+    const runNumber = process.env.GITHUB_RUN_NUMBER ?? "";
+    if (!/^\d+$/.test(runNumber)) throw new Error("Release run number is required.");
+    const version = resolveForkReleaseVersion({
+      channel,
+      manifestVersion,
+      date,
+      runNumber,
+      releaseVersion: process.env.RELEASE_VERSION,
+      eventName: process.env.GITHUB_EVENT_NAME,
+      refName: process.env.GITHUB_REF_NAME,
+    });
     const plan = forkReleasePlan({
       repository: process.env.GITHUB_REPOSITORY!,
       sha,
@@ -947,11 +972,6 @@ async function main() {
       npm,
       windows: true,
     });
-    if (
-      (JSON.parse(FS.readFileSync("apps/server/package.json", "utf8")) as { private?: boolean })
-        .private !== true
-    )
-      throw new Error("Workspace t3 must remain private.");
     writeJson("release-plan.json", plan);
     // The build jobs run outside this environment, so they get the team id
     // resolved here instead of looking it up in a narrower variable scope.

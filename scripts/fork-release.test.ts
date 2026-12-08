@@ -5,9 +5,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
-import { prepareForkAssets, inspectForkNpmPackages } from "./fork-release.ts";
+import {
+  prepareForkAssets,
+  inspectForkNpmPackages,
+  readForkReleaseBaseVersion,
+} from "./fork-release.ts";
 import { npmLauncherPackageManifest } from "./build-npm-launcher.ts";
 import { forkReleasePlan, desktopAssetGroups } from "./lib/fork-release.ts";
+import { releasePackageFiles } from "./lib/tagged-source-version.ts";
 import { cliArchiveFileName, CLI_ARCHIVE_PLATFORM_KEYS } from "@t3tools/shared/cliRelease";
 import { serializeUpdateManifest, parseUpdateManifest } from "./lib/update-manifest.ts";
 const FS = NodeFS;
@@ -316,6 +321,35 @@ describe("complete fork release assets", () => {
       FS.unlinkSync(Path.join(directory, plan.cliAssets[0]!));
       expect(() => prepareForkAssets(plan, directory)).toThrow("Missing required CLI");
     }));
+  it("requires all release package manifests to agree on base version and keep t3 private", () => {
+    const root = FS.mkdtempSync(Path.join(OS.tmpdir(), "fork-release-base-"));
+    try {
+      const writeAll = (
+        overrides: Partial<
+          Record<(typeof releasePackageFiles)[number], { version: string; private?: boolean }>
+        > = {},
+      ) => {
+        for (const file of releasePackageFiles) {
+          const full = Path.join(root, file);
+          FS.mkdirSync(Path.dirname(full), { recursive: true });
+          const manifest = {
+            version: "0.1.14",
+            ...(file === "apps/server/package.json" ? { private: true } : {}),
+            ...overrides[file],
+          };
+          FS.writeFileSync(full, `${JSON.stringify(manifest, null, 2)}\n`);
+        }
+      };
+      writeAll();
+      expect(readForkReleaseBaseVersion(root)).toBe("0.1.14");
+      writeAll({ "apps/desktop/package.json": { version: "0.1.15" } });
+      expect(() => readForkReleaseBaseVersion(root)).toThrow("disagree on version");
+      writeAll({ "apps/server/package.json": { version: "0.1.14", private: false } });
+      expect(() => readForkReleaseBaseVersion(root)).toThrow("must remain private");
+    } finally {
+      FS.rmSync(root, { recursive: true, force: true });
+    }
+  });
   it("rejects wrong feed bytes and preview automatic metadata", () => {
     fixture("stable", (directory, plan) => {
       FS.appendFileSync(Path.join(directory, `S2Code-${plan.version}-arm64.zip`), "changed");
