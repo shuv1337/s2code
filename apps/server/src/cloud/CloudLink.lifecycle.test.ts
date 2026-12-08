@@ -185,7 +185,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
           ConnectReachability.ConnectReachability,
           ConnectReachability.ConnectReachability.of({
             check: Effect.die("unused"),
-            latest: harness.latestReachability ?? Effect.succeedNone,
+            latest: harness.latestReachability ?? (() => Effect.succeedNone),
           }),
         ),
         Effect.provideService(HttpServer.HttpServer, {
@@ -1155,10 +1155,13 @@ describe("releaseManagedTunnelOnShutdown", () => {
       },
       "2026-10-29T00:00:00.000Z",
     );
+    const asked: Array<ConnectReachability.CheckedTunnel> = [];
 
     return Effect.gen(function* () {
       const state = yield* (yield* CloudLink.CloudLink).linkState();
 
+      // The not-linked check ran against no stored tunnel, so it does not answer for this one.
+      expect(asked).toEqual([{ configured: true, connectorPid: 123 }]);
       expect(state.managedTunnelActive).toBe(true);
       expect(state.reachability?.status === "unreachable" && state.reachability.cause).not.toBe(
         "not_linked",
@@ -1170,7 +1173,10 @@ describe("releaseManagedTunnelOnShutdown", () => {
         store,
         applyConfigCalls: [],
         requests: [],
-        latestReachability: Effect.succeedSome(notLinked),
+        latestReachability: (tunnel) => {
+          asked.push(tunnel);
+          return tunnel.configured ? Effect.succeedNone : Effect.succeedSome(notLinked);
+        },
         connector: {
           pid: 123,
           readyConnections: 0,
@@ -1200,7 +1206,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
         store,
         applyConfigCalls: [],
         requests: [],
-        latestReachability: Effect.succeedSome(reachable),
+        latestReachability: () => Effect.succeedSome(reachable),
       }),
     );
   });

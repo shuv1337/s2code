@@ -125,6 +125,7 @@ const testThreadShells = createEnvironmentThreadShellAtoms({
     }),
   ),
   hiddenThreadTagsAtom: () => Atom.make(null),
+  threadGroupsEnabledAtom: () => Atom.make(true),
   connectionPhaseAtom: () => Atom.make("connected" as const),
 });
 state.shells = { set: (id, value) => registry.set(shellAtom(id), value) };

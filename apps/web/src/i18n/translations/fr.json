@@ -2938,6 +2938,14 @@
     ["host"],
     ", une autre machine. Ajoutez-la plutôt comme environnement distinct."
   ],
+  "41bb971eb0eef18d": "Only an address S2 Connect found can be paired directly.",
+  "3706b4712aa54731": "Connectez-vous à cet environnement avant de l’associer directement.",
+  "d835b090341e59a0": "Connect to this environment through S2 Connect before pairing directly.",
+  "e27f48d29998acac": "Update S2Code on this environment to pair directly.",
+  "2f27f3ecb9bf8c15": ["L’environnement n’a pas pu émettre de code d’association : ", ["cause"]],
+  "fdf05ae83a79abfe": "Cet environnement n’est plus enregistré.",
+  "515cd49a93147b17": "Cet appareil n’a pas pu signer la demande d’association.",
+  "b24c59230404c7fa": "You signed out of S2 Connect while pairing.",
   "9e0bfb0117e752dd": "L’URL de l’environnement n’est pas valide.",
   "78b74c9039fcde9a": "Seuls les environnements bearer enregistrés peuvent être modifiés.",
   "3aebd53b885b54da": "Les identifiants bearer enregistrés ne sont pas disponibles.",
@@ -2966,6 +2974,7 @@
     ["host"],
     ", déjà enregistré. Ajoutez-la plutôt comme route depuis les paramètres de cet environnement."
   ],
+  "cf60d69dc03bf548": "Cette route a été modifiée ou supprimée pendant l’association.",
   "dbd54874f8c4c135": "L’ordre des routes doit lister chaque route enregistrée une seule fois.",
   "35ae3cbd471897be": [
     "Le profil de connexion ",
@@ -3104,6 +3113,7 @@
     ["reason"],
     ")."
   ],
+  "8aa9ad39cfb09049": "Le relais limite les mises à jour d'activité de l'agent provenant de cet environnement.",
   "60b223a4ed49fb07": "La clé de cette machine a changé. Actualisez et comparez à nouveau le code.",
   "93cd1976850fed52": ["Le relais a refusé la demande de la machine (", ["reason"], ")."],
   "2bd26446508bc312": "Cette demande de machine n'existe plus.",
@@ -3697,6 +3707,7 @@
     ]
   ],
   "e9f7bbee69f6ff6b": [["items"], " et ", ["last"]],
+  "9cbfb8fc9be6b579": ["Suivi des demandes de fusion ", ["references"]],
   "d1a3ef3fda62000b": [
     [
       "count",
@@ -7412,6 +7423,7 @@
   "dd0d376a9100cb49": ["Actions Git pour ", ["name"]],
   "2baafdd458681dbe": "Actions Git",
   "ef55448144914e38": "Options des actions Git",
+  "afdcf9a76edcdcff": [["additions"], " ajouts, ", ["deletions"], " suppressions"],
   "8f4547d7366e4b98": "(HEAD détachée)",
   "3e3cc42a6d8bb601": "Inclure tous les fichiers",
   "0e45d94d1401d20c": ["(", ["selected"], " sur ", ["total"], ")"],
@@ -7999,12 +8011,8 @@
   "00659cc1f70ba570": "Échec du désépinglage du fil",
   "b06495be9eda6e6c": "Échec du réordonnancement des fils actifs",
   "dff11c9fb579760b": "Échec du réordonnancement des fils épinglés",
+  "44ef83b3044fe629": "Le groupe du fil n’a pas pu être mis à jour",
   "28aac5ae57d05f80": "Échec du report du fil",
-  "4155b76a259950e4": ["Clore (", ["count"], ")"],
-  "09c559484f1464e3": ["Reporter (", ["count"], ")"],
-  "bc5ec5a92e253965": "Personnalisé…",
-  "0dd9c50df357f591": ["Marquer comme non lu (", ["count"], ")"],
-  "fc5b2a4b55f5fcc0": ["Supprimer (", ["count"], ")"],
   "0deb66c028bd202e": [
     [
       "count",
@@ -8016,6 +8024,11 @@
     ]
   ],
   "a775ec2c21165f4b": "Échec du report des fils",
+  "4155b76a259950e4": ["Clore (", ["count"], ")"],
+  "09c559484f1464e3": ["Reporter (", ["count"], ")"],
+  "bc5ec5a92e253965": "Personnalisé…",
+  "0dd9c50df357f591": ["Marquer comme non lu (", ["count"], ")"],
+  "fc5b2a4b55f5fcc0": ["Supprimer (", ["count"], ")"],
   "67b15904fced4288": [
     [
       "count",
@@ -8123,6 +8136,15 @@
   "4f55be1fe16f685e": "Sur une autre machine, l’agent de cette machine ne peut donc pas le lire. Retirez-le ou revenez en arrière pour envoyer.",
   "5bbac0e5afeec779": "Fil actuel",
   "1f5e04895bb5ed00": ["Fil, ", ["title"]],
+  "109d9b2e249f0b3b": "Certains fils n’ont pas pu être mis à jour",
+  "69b4919df47f81df": "Vérifiez la connexion et réessayez.",
+  "e383e5fef833243b": "Renommer le groupe",
+  "016a8894ec3445da": "Dissocier les fils",
+  "3f6d72fd4277b411": "Ajouter à un groupe",
+  "1d712cbfb1c36bc6": "Nom du groupe",
+  "ab72d114d0d156a9": "Enregistrer",
+  "17a26127d9e6c769": "Créer un groupe",
+  "b1d47cb8da547ee1": "Les fils restent dans leurs listes actuelles.",
   "91dd9851247de1ac": "cet environnement",
   "02158996aa76f7f1": "Recherche…",
   "4fb8f22ba6bb3b31": "Échec de la recherche",
@@ -8734,6 +8756,11 @@
   "c5fc2d75a8e09dbd": "Chemin",
   "e33e526a47f7ef55": "Branche",
   "ab5f392a477e78d2": "Abandonner le brouillon",
+  "c15e52da0ef2e91b": "Déplacer vers un groupe…",
+  "f6781685f0d26730": "Ajouter à un groupe…",
+  "acddde18cffaf642": "Déplacer vers un groupe",
+  "f5abe37d221769d7": "Nouveau groupe…",
+  "78b96e6088c4cb45": "Retirer du groupe",
   "4764ea56fa675e1b": "Rechercher dans le fil",
   "b0ee53f27b5d15c8": ["Nouveau fil sur ", ["branch"]],
   "b57c98da94af259e": "Désépingler le fil",
@@ -9225,6 +9252,7 @@
   ],
   "a76e3ae104cb075e": "Revenir à l’accueil",
   "32f0bf2767460473": "Recharger l’app",
+  "636ff2633ab8e813": "Utiliser le frontend intégré",
   "e1ee7933d7e81c9e": "Rapport d’erreur",
   "dc51ec5b41e61ba0": "Accueil",
   "a1c2e064ead9e88d": "Impossible de démarrer un nouveau fil",
@@ -9576,6 +9604,7 @@
   "9e1e62e0dcb6c4a6": "Citer la sélection dans la zone de saisie",
   "3f14c9a413fb5094": "Raccourcir la sélection",
   "66181bbbc33b88fc": "Citer",
+  "b6b373dd217d8ca9": "Demander en discussion annexe",
   "a64fc1719e73c34e": "Lire à partir d'ici",
   "b4e94c16db1d9373": "sous-agent",
   "a296bc3c238859b9": "commande",
@@ -9966,9 +9995,9 @@
   "5c40f1cc9782862d": "Cliquez pour afficher le compte",
   "e8077c880effb48e": "Cliquez pour masquer le compte",
   "6df4c22a9ae17336": "Gérer l’utilisation",
-  "afdcf9a76edcdcff": [["additions"], " ajouts, ", ["deletions"], " suppressions"],
   "4c363d865e9f082e": "Choisir un projet",
   "348af08b0abfeedd": "Ajouter un projet",
+  "3054a3b9fe618eeb": ["Dans le groupe ", ["name"]],
   "1bbfd30a652f7e0f": "ou commencer sans projet",
   "f003a9f95602d5f5": [
     {
@@ -10002,6 +10031,7 @@
   "ddb7e6f8ce99e657": "Seule une personne autorisée à exécuter des agents sur cette machine peut l'envoyer ou le refuser.",
   "03c1eb603c112f47": "Ne pas envoyer",
   "653405e4ed498d9f": "Envoyer",
+  "f983c86e40757526": ["Ligne ", ["lineStart"]],
   "a2d36524ccd2b5fb": ["Lignes ", ["lineStart"], "–", ["lineEnd"]],
   "f63fb71a692af97e": "Contenu du fichier",
   "a74ff7b09cc64019": [
@@ -10354,7 +10384,9 @@
   "81665d075454d4f3": [["label"], " : limité."],
   "c4c0a9a5a182aa6b": [["label"], " : pas prêt."],
   "c77fb2068a5a56ec": "Fournisseurs",
+  "df0b1926f0b24578": "Ajouter un fournisseur",
   "3b205a1c17c06fbd": "Favoris",
+  "1a0c999db1e9896a": "Ajouter un fournisseur",
   "d567966a45ff32be": "Travail des sous-agents",
   "4740c38b2edd194d": "Lecture seule. Ces sous-agents ne peuvent pas recevoir de messages.",
   "5a0125dd9241cdec": "Chargement…",
@@ -10412,7 +10444,6 @@
   "83573caaca81c9e4": "Réduire le plan",
   "ab327fb1fdb92a79": "Développer le plan",
   "0a9329ecdd07ae0d": "Enregistrement...",
-  "ab72d114d0d156a9": "Enregistrer",
   "ac670afc4c280e6f": "Télécharger en Markdown",
   "7b4d16e6e203579d": "Enregistrer dans l’espace de travail",
   "2e6574ee1fa81515": "Enregistrer le plan dans l’espace de travail",
@@ -10582,7 +10613,6 @@
   "f89100d54ae622a7": "annulé",
   "80c1884a08d542b2": "interrompu",
   "a004925201ea5f96": ["Extrait du terminal, ", ["label"]],
-  "f983c86e40757526": ["Ligne ", ["lineStart"]],
   "5ab46cb99970414f": "Sortie du terminal capturée",
   "557a3ede45db441c": ["Extrait du terminal, ", ["label"], ", expiré"],
   "ebd68575d384a0ee": [
@@ -12797,6 +12827,7 @@
   "21737fd15a710fa9": "Ouvrir le fichier",
   "25a3381da355603a": "Rechercher des fichiers…",
   "12e0b17270235916": "Ouvrez un projet pour rechercher dans ses fichiers.",
+  "00599d4c3d46849e": "Rechercher dans le fichier",
   "6717e2e8af697d48": "Décodage de l’image annulé.",
   "3923e90b159dc12f": "Le décodage de cette image a pris trop de temps.",
   "2f6d3ddf55da6c24": "Impossible de charger le décodeur d’images.",
@@ -13386,6 +13417,16 @@
   "df94c015517e1027": "Configurer un agent",
   "1f8486f9b5a75976": "Impossible d'enregistrer l'accès à l'utilisation",
   "76b95046237ec3d3": ["Impossible de vérifier les projets. ", ["error"]],
+  "9af3044441db5f02": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Importer ", ["count"], " projet et ses fils"],
+        "other": ["Importer ", ["count"], " projets et leurs fils"]
+      }
+    ]
+  ],
   "c58ba8b3cb30b7ea": "Importer les projets et leurs fils",
   "acb2dde56f6e0bf1": "Masquer",
   "cd12ee95288b3b73": [
@@ -15945,7 +15986,6 @@
   "bdd4f321d5e8a584": "La mise à jour des paramètres a échoué.",
   "6b2748dff14da0f2": "Instance du fournisseur ajoutée",
   "2d287723ff1c491a": ["L’instance ", ["provider"], " '", ["instanceId"], "' a été ajoutée."],
-  "df0b1926f0b24578": "Ajouter un fournisseur",
   "c269e209043238c5": "Afficher plus",
   "f26ff5861e819ae9": "Plus de fournisseurs",
   "b52d5696e3dd83ca": "Saisir manuellement",
@@ -17123,16 +17163,22 @@
   "9296fad97c2a6585": "détecté",
   "aa32886149a65e0e": "par défaut",
   "9eb4c2de6252d332": "Icône",
+  "d26940b4c84bc412": "Impossible d’associer directement",
   "95634e58e3d06733": ["Supprimer la route ", ["route"], " ?"],
   "3403172ce10beda5": ["Supprimer la route ", ["route"], " ?\n", ["address"]],
   "2f45714dd2e114a0": ["Routes vers ", ["environment"], ", par ordre de préférence"],
   "e0714695efb14842": "trouvée automatiquement",
+  "7277ba8fdbec9bf4": "associé directement",
   "e61af87abfb993fc": ["Réordonner ", ["route"], ", position ", ["position"]],
   "7b7075fbefa09a51": ["Supprimer la route ", ["route"]],
   "ead3fcfb887f845b": "Ajouter une route",
   "cc0b642bad761dcd": "Utilisée",
   "9270e2da9105b813": "Connexion refusée",
+  "da212ea643d71f7f": "Removed when you sign out of S2 Connect or switch accounts.",
   "191fa21f1cfda1ef": "L’hôte a refusé la connexion de cet appareil. Appairez à nouveau cette adresse avec Ajouter une route.",
+  "fc9b0322a007909a": "Pair this address so it keeps working without S2 Connect. The host lists this device under Sharing & access.",
+  "7fb949a3145125c8": "Association…",
+  "621b9cb6cfa5b290": "Associer directement",
   "219bc3612d646a01": "Supprimer la route",
   "e2095f820dbc3072": ["via ", ["route"]],
   "b6c07ff58fac32f9": "Ce navigateur",
@@ -17724,6 +17770,8 @@
   "9d32746c0e493ffb": "Bêta",
   "305873990baf4738": "Regroupe les fils de la barre latérale dans des dossiers de projet. Les fils épinglés restent en haut, les fils reportés et clos restent sous les dossiers.",
   "ccc1e5c173b087a2": "Barre latérale classique (regrouper par projet)",
+  "450a2adc716f74ab": "Garde ensemble dans la barre latérale les fils liés de cette machine, avec des fils d'autres projets et machines. Ses agents peuvent lire et modifier les groupes. Activez-le pour chaque machine. Tant qu'il est désactivé, ses fils gardent leurs groupes, mais rien ne les affiche.",
+  "2f50aa20dc2b1bf0": "Groupes de fils",
   "d15c3375b72fa1de": "Afficher les fils des dossiers sur deux lignes : le titre, puis les éléments que vous placez sur la carte de fil de la barre latérale dans Apparence.",
   "6601877529f4e924": "Lignes de dossier sur deux lignes",
   "515d67e96676d4cc": "Partagez un fil avec un invité qui le suit en direct dans un navigateur et envoie des messages que vous approuvez. Connectez-vous à S2 Connect pour utiliser les liens invités.",
@@ -18603,7 +18651,6 @@
     ["provider"],
     " à la valeur par défaut"
   ],
-  "1a0c999db1e9896a": "Ajouter un fournisseur",
   "5f4280344b1853ea": "Actualiser le statut du fournisseur",
   "2aa206bd0360e04e": ["Configuration de ", ["name"]],
   "adee23dfba3ea5b5": "Appareil qui exécute ce fournisseur.",
@@ -19101,11 +19148,6 @@
   "0f484a0f0e6fd385": ["Chargement des tâches planifiées sur ", ["environments"]],
   "b8a4f85c2d1fe38e": ["Impossible de charger les tâches planifiées : ", ["environments"]],
   "8e9ec7138b378b59": ["Aucune tâche sur ", ["environments"]],
-  "ee29435a561b86a5": "Non planifiée",
-  "91c0fe1419e4a850": "dans moins d’une minute",
-  "7137f6f0bd5b92f5": ["dans ", ["minutes"], " min"],
-  "6a7f69bef2f46ade": ["dans ", ["hours"], " h"],
-  "1f2255cd761b5a11": ["dans ", ["days"], " j"],
   "c234d189cb320d47": "Jamais exécutée",
   "fc52382a95ac165d": "En cours",
   "5ff891d376a6312e": "Réussie",
@@ -19131,6 +19173,7 @@
   "916cac37cfe13e64": "Cette action est irréversible.",
   "b0526919863fa87e": "Impossible de mettre à jour la tâche planifiée",
   "1c4e8f979f5fe1f0": "À l’écoute",
+  "ee29435a561b86a5": "Non planifiée",
   "9eef6c4b1c023fee": ["Activer ", ["title"]],
   "8e922e5211799412": ["Actions pour ", ["title"]],
   "8b56e0605e19e3dc": "Exécution planifiée",
@@ -21400,6 +21443,10 @@
   "422484200eafc3e7": "Trop ancienne",
   "f7dd19c838cedc00": "Fenêtre ouverte",
   "501f7cad16bb6365": "Exécutée",
+  "91c0fe1419e4a850": "dans moins d’une minute",
+  "7137f6f0bd5b92f5": ["dans ", ["minutes"], " min"],
+  "6a7f69bef2f46ade": ["dans ", ["hours"], " h"],
+  "1f2255cd761b5a11": ["dans ", ["days"], " j"],
   "78f1a93496fc08c7": "Ce paramètre s’applique à tout l’environnement et ne peut pas être remplacé par un projet.",
   "2cd5344147152fed": "Connectez les checkouts sélectionnés, ou mettez à jour leurs environnements, pour enregistrer un remplacement pour le projet.",
   "7adfab5b775b2fbe": ["Connectez ", ["environment"], " pour enregistrer ce paramètre."],
@@ -21489,6 +21536,7 @@
   "97159b8f9c3349a4": "utilisation quota limite de débit réinitialisation récupérer continuer",
   "cac7d70a0cd22347": "masquer regrouper en cours surveillance fils boîte de réception barre latérale étagère",
   "743dda5e37bdd614": "bêta dossiers arborescence de projets barre latérale classique",
+  "cb6e8342b756a092": "bêta groupe fils liés barre latérale machines",
   "43eeee8c6cc810b8": "bêta barre latérale classique lignes de dossier multiligne branche détails pull request",
   "87826b0c9c56666e": "masquer appels d’outils commandes modifications recherches journal de travail activité discussion silencieuse zen réponses finales uniquement",
   "c5fe746ec731243f": "accessibilité a11y lecteur d’écran nvda jaws voiceover orca narrateur synthèse vocale annoncer lire à voix haute messages activité étapes",
@@ -21754,6 +21802,14 @@
   "ed6d7d499e49f776": ", en cours",
   "e2d530b6975f1016": "Ignorer l’avis de mise à jour du fournisseur",
   "3cef7762c22f5fb1": "Ignorer jusqu’au prochain changement de statut du fournisseur",
+  "0d3c18666db35887": ["Actions du groupe ", ["name"]],
+  "fff4e0dabbb7668d": "Nouveau fil dans le groupe",
+  "d13b02f1d40e3334": "Rouvrir le groupe",
+  "dd34a9899eea60c4": "Clore le groupe",
+  "1a6b9a352e22522d": "Réactiver le groupe",
+  "4f6d4b853f5e7adc": "Mettre le groupe en veille",
+  "9061c9db0c7c9863": "Renommer le groupe",
+  "67f766e89d72d0c8": "Dissocier les fils",
   "689aaab6a2ebc383": ["Nouveau fil (", ["shortcut"], ")"],
   "ec7b0cdfbad3781b": "Recherches récentes",
   "864ca44018ff0359": "Effacer l'historique de recherche",
@@ -23175,15 +23231,5 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
-  "9af3044441db5f02": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Importer ", ["count"], " projet et ses fils"],
-        "other": ["Importer ", ["count"], " projets et leurs fils"]
-      }
-    ]
-  ]
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
 }

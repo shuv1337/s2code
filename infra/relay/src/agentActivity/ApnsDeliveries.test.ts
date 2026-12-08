@@ -182,7 +182,7 @@ function layerFor(input: {
           Layer.succeed(AgentActivityRows.AgentActivityRows, {
             upsert: () => Effect.void,
             remove: () => Effect.void,
-            pruneTerminal: () => Effect.void,
+            prune: Effect.void,
             listForUser: () =>
               Effect.succeed(
                 (input.activityStates ?? [state]).map((state) => ({ state, directIosPush: null })),
@@ -236,6 +236,8 @@ function layerFor(input: {
         Layer.succeed(LiveActivities.LiveActivities, {
           register: () => Effect.void,
           listTargets: () => Effect.succeed(input.currentTargets ?? [target]),
+          listDeliveryTargetsForEnvironment: () =>
+            Effect.die("unused listDeliveryTargetsForEnvironment"),
           listIdleArmedTargets: () => Effect.succeed([]),
           markDelivery: (delivery) =>
             Effect.sync(() => {
@@ -245,6 +247,7 @@ function layerFor(input: {
             Effect.sync(() => {
               input.invalidatedTokens?.push(invalidated);
             }),
+          clearExpiredAggregates: Effect.void,
         }),
         RelayConfiguration.layer(input.config ?? config),
         input.execute

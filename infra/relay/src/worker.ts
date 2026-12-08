@@ -3,7 +3,6 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Drizzle from "@alchemy.run/drizzle/Postgres";
 import * as Config from "effect/Config";
 import * as Cause from "effect/Cause";
-import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -15,6 +14,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 import * as Stream from "effect/Stream";
+import * as Unify from "effect/Unify";
 import * as Etag from "effect/http/Etag";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
 import * as HttpPlatform from "effect/http/HttpPlatform";
@@ -260,6 +260,16 @@ export const layer = Api.make(
         },
       },
     );
+    const agentActivityPublishRateLimit = yield* Cloudflare.RateLimit(
+      "AGENT_ACTIVITY_PUBLISH_RATE_LIMIT",
+      {
+        namespaceId: 1005,
+        simple: {
+          limit: AgentActivityPublisher.AGENT_ACTIVITY_PUBLISH_RATE_LIMIT.limit,
+          period: AgentActivityPublisher.AGENT_ACTIVITY_PUBLISH_RATE_LIMIT.periodSeconds,
+        },
+      },
+    );
 
     const alchemyRuntimeContext: Alchemy.BaseRuntimeContext = yield* Cloudflare.Worker;
 
@@ -465,12 +475,24 @@ export const layer = Api.make(
         "relay.host_requests.rate_limiter_failed_open",
       ),
     });
+    const layerAgentActivityPublishRateLimiter = Layer.succeed(
+      AgentActivityPublisher.AgentActivityPublishRateLimiter,
+      {
+        allow: allowWith(
+          agentActivityPublishRateLimit,
+          "relay.agent_activity.rate_limiter_failed_open",
+        ),
+      },
+    );
 
     // Mobile telemetry forwarding is disabled in this fork; /v1/mobile/observe returns 503.
     const layerMobileTelemetry = MobileTelemetry.layerDisabled;
 
     const layerApp = Layer.mergeAll(
-      layerRelayApi.pipe(Layer.provide(layerHostRequestRateLimiter)),
+      layerRelayApi.pipe(
+        Layer.provide(layerHostRequestRateLimiter),
+        Layer.provide(layerAgentActivityPublishRateLimiter),
+      ),
       AgentFeedback.layerApi,
       HookForwarder.layerApi.pipe(
         Layer.provide(HookForwarder.layer),
@@ -520,24 +542,28 @@ export const layer = Api.make(
     yield* Cloudflare.Workers.cron("*/5 * * * *", () =>
       Effect.all(
         [
-          DpopProofs.DpopProofReplay.pipe(
-            Effect.flatMap((dpopProofs) => dpopProofs.pruneExpired),
-            Effect.andThen(
-              Effect.all([AgentActivityRows.AgentActivityRows, DateTime.now]).pipe(
-                Effect.flatMap(([activityRows, now]) =>
-                  activityRows.pruneTerminal({
-                    updatedBefore: DateTime.formatIso(DateTime.subtract(now, { minutes: 30 })),
-                  }),
-                ),
+          Effect.partition(
+            [
+              DpopProofs.DpopProofReplay.use((proofs) => proofs.pruneExpired),
+              AgentActivityRows.AgentActivityRows.use((rows) => rows.prune),
+              DeliveryAttempts.DeliveryAttempts.use((attempts) => attempts.pruneExpired),
+              HostRequests.HostRequests.use((requests) => requests.pruneExpired),
+              LiveActivities.LiveActivities.use((activities) => activities.clearExpiredAggregates),
+              Devices.Devices.use((devices) => devices.pruneTokenless),
+              EnvironmentLinks.EnvironmentLinks.use((links) => links.pruneRevoked),
+              EnvironmentCredentials.EnvironmentCredentials.use(
+                (credentials) => credentials.pruneRevoked,
               ),
-            ),
-            Effect.andThen(
-              DeliveryAttempts.DeliveryAttempts.pipe(
-                Effect.flatMap((attempts) => attempts.pruneExpired),
-              ),
-            ),
-            Effect.andThen(
-              HostRequests.HostRequests.pipe(Effect.flatMap((requests) => requests.pruneExpired)),
+            ],
+            (cleanup) => Unify.unify(cleanup),
+            { concurrency: "unbounded" },
+          ).pipe(
+            Effect.flatMap(([, failures]) =>
+              failures.length > 0
+                ? Effect.logWarning("Failed to prune expired relay state", {
+                    failures: failures.map((failure) => failure._tag),
+                  })
+                : Effect.void,
             ),
             Effect.catchCause((cause) =>
               Cause.hasInterrupts(cause)

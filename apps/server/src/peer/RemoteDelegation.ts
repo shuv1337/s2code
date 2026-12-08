@@ -802,6 +802,7 @@ const make = Effect.gen(function* () {
   /**
    * Stops the task there. A follow-up whose run there is still queued shares the thread with
    * other runs, so only that run is cancelled; anything else is stopped as `stopThere` does.
+   * A run whose status cannot be read fails the stop rather than stopping the whole thread.
    */
   const stopTaskThere = (
     scope: ThreadScope,
@@ -810,7 +811,9 @@ const make = Effect.gen(function* () {
     reason?: string,
   ) => {
     const runId = remote.runId;
-    if (runId === undefined) return stopThere(scope, remote, key, reason);
+    // A local cross-project task has no link to read its runs through; stop it here.
+    if (runId === undefined || remote.environmentId === hereId)
+      return stopThere(scope, remote, key, reason);
     return forwarding
       .readThread(scope, remote.environmentId, {
         threadId: remote.threadId,
@@ -821,7 +824,6 @@ const make = Effect.gen(function* () {
         Effect.map((read) =>
           read.recentRuns.some((run) => run.runId === runId && run.status === "queued"),
         ),
-        Effect.orElseSucceed(() => false),
         Effect.flatMap((queued) =>
           queued
             ? forwarding

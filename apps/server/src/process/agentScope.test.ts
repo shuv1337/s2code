@@ -623,6 +623,21 @@ describe("AgentScope service", () => {
     );
   });
 
+  it.effect("says why agent scopes are off when XDG_RUNTIME_DIR is unset", () => {
+    const messages: string[] = [];
+    const logger = Logger.make(({ message }) => {
+      messages.push(String(message));
+    });
+    return withFakeSystemd(() => Effect.void, { noScopes: true }).pipe(
+      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+      Effect.map(() =>
+        expect(messages.filter((message) => message.startsWith("Agent scopes are"))).toEqual([
+          "Agent scopes are off: XDG_RUNTIME_DIR is not set",
+        ]),
+      ),
+    );
+  });
+
   it.effect("stops agents a killed server left before startup completes", () =>
     withFakeSystemd(
       ({ scope, calls, stateDir }) =>

@@ -1046,6 +1046,7 @@ const registerLiveActivityPushTokenValue = Effect.fn(
   ) {
     return true;
   }
+  const generation = deviceRegistrationGeneration;
   const storage = yield* MobileStorage.MobileStorage;
   const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
     Effect.mapError(
@@ -1056,13 +1057,28 @@ const registerLiveActivityPushTokenValue = Effect.fn(
         }),
     ),
   );
-  const registered = yield* registerLiveActivityWithRelay(
+  const register = registerLiveActivityWithRelay(
     {
       deviceId,
       activityPushToken,
     },
     isCurrent,
     onRequest,
+  );
+  const registered = yield* register.pipe(
+    // The relay pruned this device, so the saved record no longer proves it is registered.
+    // A sign-out or account switch meanwhile must not re-send this token under the new account.
+    Effect.catchIf(ManagedRelay.isDeviceNotRegisteredError, (error) =>
+      generation !== deviceRegistrationGeneration
+        ? Effect.fail(error)
+        : registerDevice({ force: true }, generation).pipe(
+            Effect.andThen(
+              Effect.suspend(() =>
+                generation === deviceRegistrationGeneration ? register : Effect.fail(error),
+              ),
+            ),
+          ),
+    ),
   );
   if (registered) {
     const now = yield* Clock.currentTimeMillis;
