@@ -12,7 +12,7 @@ import { IosPushAlertData, type IosPushRegistration } from "@t3tools/contracts/i
 import { MAX_DIRECT_IOS_PUSH_CLAIMS } from "@t3tools/contracts/relay";
 import {
   projectThreadAwarenessV2,
-  subagentAwaitsUser,
+  subagentUserWait,
   turnItemCanChangeUserWait,
 } from "@t3tools/shared/agentAwareness";
 import { hashIosPushClaim } from "@t3tools/shared/iosPushClaim";
@@ -59,6 +59,11 @@ const copy = {
 } satisfies Record<Store.Kind, string>;
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+// Claims cover a child's runtime request only; background-task and side-chat waits stay relay-only.
+const subagentAwaitsUser = (thread: Parameters<typeof subagentUserWait>[0]) => {
+  const wait = subagentUserWait(thread);
+  return wait !== null && wait.id === thread.pendingRuntimeRequest?.id;
+};
 const encodeIdentity = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeAlert = Schema.encodeEffect(
   Schema.fromJsonString(

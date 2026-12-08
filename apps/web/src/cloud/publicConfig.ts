@@ -27,13 +27,29 @@ export function trimNonEmpty(value: string | undefined): string | null {
   return value?.trim() || null;
 }
 
+function resolveConnectConfig() {
+  const clerkPublishableKey = trimNonEmpty(
+    import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined,
+  );
+  const clerkJwtTemplate = trimNonEmpty(
+    import.meta.env.VITE_CLERK_JWT_TEMPLATE as string | undefined,
+  );
+  const relayUrl = trimNonEmpty(import.meta.env.VITE_T3CODE_RELAY_URL as string | undefined);
+
+  // Keep each deployment's Clerk identity and relay together, even with a partial override.
+  if (!clerkPublishableKey && !clerkJwtTemplate && !relayUrl && typeof window !== "undefined") {
+    const bundled = window.desktopBridge?.connectConfig;
+    if (bundled) return bundled;
+  }
+  return { clerkPublishableKey, clerkJwtTemplate, relayUrl };
+}
+
 export function resolveCloudPublicConfig(): CloudPublicConfig {
+  const { clerkPublishableKey, clerkJwtTemplate, relayUrl } = resolveConnectConfig();
   return {
-    clerkPublishableKey: forkClerkPublishableKey(
-      import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined,
-    ),
-    clerkJwtTemplate: trimNonEmpty(import.meta.env.VITE_CLERK_JWT_TEMPLATE as string | undefined),
-    relayUrl: forkHostedOrigin((import.meta.env.VITE_T3CODE_RELAY_URL as string | undefined) ?? ""),
+    clerkPublishableKey: forkClerkPublishableKey(clerkPublishableKey),
+    clerkJwtTemplate: trimNonEmpty(clerkJwtTemplate ?? undefined),
+    relayUrl: forkHostedOrigin(relayUrl ?? ""),
   };
 }
 
@@ -51,8 +67,7 @@ export function hasConfiguredCloudBuild(): boolean {
   return Boolean(config.clerkPublishableKey && config.clerkJwtTemplate && config.relayUrl);
 }
 
-export function hasCloudPublicConfig(): boolean {
-  const config = resolveCloudPublicConfig();
+export function hasCloudPublicConfig(config = resolveCloudPublicConfig()): boolean {
   if (!config.clerkPublishableKey || !config.clerkJwtTemplate || !config.relayUrl) {
     return false;
   }

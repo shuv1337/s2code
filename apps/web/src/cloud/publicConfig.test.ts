@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { hasCloudPublicConfig, hasConfiguredCloudBuild } from "./publicConfig.ts";
+import {
+  hasCloudPublicConfig,
+  hasConfiguredCloudBuild,
+  resolveCloudPublicConfig,
+} from "./publicConfig.ts";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -29,6 +33,36 @@ describe("hasCloudPublicConfig", () => {
 
     vi.stubEnv("VITE_T3CODE_RELAY_URL", "https://relay.example.test");
     expect(hasCloudPublicConfig()).toBe(true);
+  });
+
+  it("uses desktop defaults only when the frontend has no Connect deployment", () => {
+    const connectConfig = {
+      clerkPublishableKey: `pk_live_${btoa("clerk.example.com$")}`,
+      clerkJwtTemplate: "desktop",
+      relayUrl: "https://relay.example.com",
+    };
+    vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "");
+    vi.stubEnv("VITE_CLERK_JWT_TEMPLATE", "");
+    vi.stubEnv("VITE_T3CODE_RELAY_URL", "");
+    vi.stubGlobal("window", { desktopBridge: {} });
+    expect(hasCloudPublicConfig()).toBe(false);
+
+    vi.stubGlobal("window", { desktopBridge: { connectConfig } });
+    expect(resolveCloudPublicConfig()).toMatchObject(connectConfig);
+    expect(hasCloudPublicConfig()).toBe(true);
+
+    vi.stubEnv("VITE_T3CODE_RELAY_URL", "https://self-hosted.example.test");
+    expect(hasCloudPublicConfig()).toBe(false);
+    expect(resolveCloudPublicConfig().clerkPublishableKey).toBeNull();
+
+    const selfHostedKey = `pk_test_${btoa("clerk.self-hosted.example.test$")}`;
+    vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", selfHostedKey);
+    vi.stubEnv("VITE_CLERK_JWT_TEMPLATE", "self-hosted");
+    expect(resolveCloudPublicConfig()).toMatchObject({
+      clerkPublishableKey: selfHostedKey,
+      clerkJwtTemplate: "self-hosted",
+      relayUrl: "https://self-hosted.example.test",
+    });
   });
 
   it("rejects an insecure relay URL", () => {
