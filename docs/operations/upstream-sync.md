@@ -18,7 +18,10 @@ From the fork checkout with the `upstream` remote, weave merge driver, and works
    Lockfile installation is offline, skips lifecycle scripts, and requires the dependencies in the
    local pnpm store. If catalog regeneration reports a missing fork-only key, check whether the
    source was intentionally removed before staging its removal.
-   Desktop catalogs are in the i18n bucket and are resolved by the builder.
+   Desktop catalogs are in the i18n bucket and are resolved by the builder. Take upstream `version`
+   bumps in the release `package.json` manifests (`apps/{server,desktop,web}` and
+   `packages/contracts`) while preserving `"private": true` and fork-only fields on
+   `apps/server/package.json`.
 3. Run `node scripts/upstream-sync-preflight.ts gate --upstream <sha>` on the resolved tree before
    review. It reports each check and fails if any fail. `--base <ref>` overrides `origin/main` for
    inventory and the gate. On plain fork main, the test check audits the fork baseline; once the
