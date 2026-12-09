@@ -6,7 +6,12 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
-import { CLI_ARCHIVE_PLATFORM_KEYS, cliArchiveFileName } from "@t3tools/shared/cliRelease";
+import {
+  CLI_ARCHIVE_PLATFORM_KEYS,
+  cliArchiveFileName,
+  cliArchiveLegacyFileName,
+  cliArchivePreviousFileName,
+} from "@t3tools/shared/cliRelease";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { npmLauncherPackageManifest } from "./build-npm-launcher.ts";
 import { desktopAssetGroups, forkReleasePlan, forkReleaseTitle } from "./lib/fork-release.ts";
@@ -413,8 +418,6 @@ describe("fork publication fixtures", () => {
         [
           ...desktopAssetGroups(plan.version).map((group) => group[0]!),
           ...plan.cliAssets,
-          ...plan.cliLegacyAssets,
-          ...plan.cliPreviousAssets,
           "SHA256SUMS",
           "release.json",
         ].sort(),
@@ -537,8 +540,6 @@ describe("fork publication fixtures", () => {
         [
           ...desktopAssetGroups(plan.version).map((group) => group[0]!),
           ...plan.cliAssets,
-          ...plan.cliLegacyAssets,
-          ...plan.cliPreviousAssets,
           "SHA256SUMS",
           "release.json",
           ...plan.feedAssets,
@@ -610,9 +611,10 @@ describe("fork publication fixtures", () => {
           draft: false,
           target_commitish: value.sha,
           assets: [
-            ...value.cliAssets,
-            ...value.cliLegacyAssets,
-            ...value.cliPreviousAssets,
+            ...CLI_ARCHIVE_PLATFORM_KEYS.flatMap((key) => [
+              cliArchivePreviousFileName(value.version, key),
+              cliArchiveLegacyFileName(value.version, key),
+            ]),
             ...desktopAssetGroups(value.version).map((group) => group[0]!),
             ...value.feedAssets,
             "SHA256SUMS",
@@ -688,10 +690,16 @@ describe("fork publication fixtures", () => {
       // The launcher downloads from the release, so it is public, with every
       // archive the launcher pins and every feed, before npm sees anything.
       expect(publishes[0]!.draft).toBe(false);
-      expect(publishes[0]!.assets).toEqual(
-        expect.arrayContaining([...plan.cliAssets, ...plan.feedAssets]),
+      expect(publishes[0]!.assets.sort()).toEqual(
+        [
+          ...desktopAssetGroups(plan.version).map((group) => group[0]!),
+          ...plan.cliAssets,
+          ...plan.feedAssets,
+          "SHA256SUMS",
+          "release.json",
+        ].sort(),
       );
-      expect(state.index).toBeDefined();
+      expect(JSON.parse(state.index!)).toEqual([{ tag_name: plan.tag, draft: false }]);
       const reviews = at((entry) => "visible" in entry);
       expect(reviews).toHaveLength(1);
       expect(Math.max(...command("publish"))).toBeLessThan(Math.min(...reviews));

@@ -3,7 +3,11 @@ import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { CLI_ARCHIVE_PLATFORM_KEYS } from "@t3tools/shared/cliRelease";
+import {
+  CLI_ARCHIVE_PLATFORM_KEYS,
+  cliArchiveLegacyFileName,
+  cliArchivePreviousFileName,
+} from "@t3tools/shared/cliRelease";
 import {
   FORK_DESKTOP_MATRIX,
   FORK_NPM_PACKAGES,
@@ -206,10 +210,8 @@ describe("fork release contract", () => {
       "nightly-linux.yml",
       "nightly-linux-arm64.yml",
     ]);
-    for (const names of [value.cliAssets, value.cliLegacyAssets, value.cliPreviousAssets]) {
-      expect(names).toHaveLength(CLI_ARCHIVE_PLATFORM_KEYS.length - 1);
-      expect(names.some((name) => name.includes("win32"))).toBe(false);
-    }
+    expect(value.cliAssets).toHaveLength(CLI_ARCHIVE_PLATFORM_KEYS.length - 1);
+    expect(value.cliAssets.some((name) => name.includes("win32"))).toBe(false);
     expect(
       desktopAssetGroups(value.version, false)
         .flat()
@@ -222,7 +224,16 @@ describe("fork release contract", () => {
     );
   });
   it("keeps stable/nightly feeds channel-bound and rejects upstream repositories and channel/version mismatches", () => {
-    expect(plan().feedAssets).toEqual([
+    const stable = plan();
+    expect(stable.cliAssets).toEqual([
+      "s2code-1.2.3-darwin-arm64.tar.gz",
+      "s2code-1.2.3-linux-arm64.tar.gz",
+      "s2code-1.2.3-linux-x64.tar.gz",
+      "s2code-1.2.3-win32-x64.zip",
+    ]);
+    expect(stable).not.toHaveProperty("cliPreviousAssets");
+    expect(stable).not.toHaveProperty("cliLegacyAssets");
+    expect(stable.feedAssets).toEqual([
       "latest-mac.yml",
       "latest-linux.yml",
       "latest-linux-arm64.yml",
@@ -377,18 +388,16 @@ describe("fork release contract", () => {
   });
   it("emits #272-compatible index entries only for complete non-preview public releases", () => {
     const value = plan();
+    const common = [
+      ...desktopAssetGroups(value.version).map((group) => group[0]!),
+      ...value.feedAssets,
+      "SHA256SUMS",
+      "release.json",
+    ];
     const release = {
       tag_name: value.tag,
       draft: false,
-      assets: [
-        ...value.cliAssets,
-        ...value.cliLegacyAssets,
-        ...value.cliPreviousAssets,
-        ...desktopAssetGroups(value.version).map((group) => group[0]!),
-        ...value.feedAssets,
-        "SHA256SUMS",
-        "release.json",
-      ].map((name) => ({ name })),
+      assets: [...common, ...value.cliAssets].map((name) => ({ name })),
     };
     expect(
       forkReleaseIndex([
@@ -396,16 +405,22 @@ describe("fork release contract", () => {
         { ...release, draft: true },
         { ...release, tag_name: "v1.2.3-preview.20261014.1" },
         { ...release, assets: [] },
-      ]),
-    ).toEqual([{ tag_name: "v1.2.3", draft: false }]);
-    expect(
-      forkReleaseIndex([
         {
           ...release,
-          assets: release.assets.filter((asset) => !asset.name.startsWith("s2code-")),
+          assets: release.assets.filter(({ name }) => !name.endsWith("-win32-x64.zip")),
         },
       ]),
     ).toEqual([{ tag_name: "v1.2.3", draft: false }]);
+    for (const archiveName of [cliArchivePreviousFileName, cliArchiveLegacyFileName]) {
+      const historical = {
+        ...release,
+        assets: [
+          ...common,
+          ...CLI_ARCHIVE_PLATFORM_KEYS.map((key) => archiveName(value.version, key)),
+        ].map((name) => ({ name })),
+      };
+      expect(forkReleaseIndex([historical])).toEqual([{ tag_name: "v1.2.3", draft: false }]);
+    }
   });
   it("keeps AUR AppImage sources in the desktop release asset set", () => {
     const stableRecipe = NodeFS.readFileSync(

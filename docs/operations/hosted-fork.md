@@ -256,10 +256,10 @@ This fork's source of truth is GitHub (`shuv1337/s2code`), with no forge mirror.
   Windows builds verify `resources/wsl-runtime.tar.gz` is present in the installer
   payload.
 - CLI archives cover four targets (`darwin-arm64`, `linux-arm64`, `linux-x64`,
-  `win32-x64`), named `s2code-<version>-<platform>-<arch>` with byte-identical
-  `shuv2code-*` and `t3-*` aliases (all checksummed). The archive root directory
-  retains `shuv2code-<version>-<platform>-<arch>` and the internal executable stays
-  `t3`.
+  `win32-x64`). Each target publishes one checksummed archive named
+  `s2code-<version>-<platform>-<arch>` (`.zip` on Windows, `.tar.gz` elsewhere).
+  The archive root directory retains `shuv2code-<version>-<platform>-<arch>` and
+  the internal executable stays `t3`.
 - When npm is enabled, the only published npm package is `shuv2code`
   (`scripts/build-npm-launcher.ts`). On first run `bin/shuv2code.mjs` downloads,
   SHA-256 verifies, and caches the release archive under `<cache>/s2code/runtime/<version>`.

@@ -506,8 +506,6 @@ jobs:
           node scripts/build-npm-launcher.ts --archives-dir prepared/release-assets --version "$RELEASE_VERSION" --output-dir prepared/npm-packages "${args[@]}"
       - name: Log disk before publish
         run: df -h /
-      # Shapes the assets (feeds, CLI aliases, SHA256SUMS, release.json) and logs
-      # disk again before uploading anything.
       - name: Shape assets, publish the verified release and index, then npm and its dist-tags
         id: publish
         env:
