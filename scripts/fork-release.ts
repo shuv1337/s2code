@@ -7,12 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import {
-  CLI_ARCHIVE_PLATFORM_KEYS,
-  cliArchiveFileName,
-  cliArchiveLegacyFileName,
-  cliArchivePreviousFileName,
-} from "@t3tools/shared/cliRelease";
+import { CLI_ARCHIVE_PLATFORM_KEYS, cliArchiveFileName } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
   FORK_RELEASE_REPOSITORY,
@@ -164,24 +159,11 @@ export function prepareForkAssets(
   // A Windows build that failed after uploading its CLI archive leaves that archive behind.
   if (!plan.windows)
     for (const key of CLI_ARCHIVE_PLATFORM_KEYS.filter((key) => key.startsWith("win32-")))
-      for (const name of [
-        cliArchiveFileName(plan.version, key),
-        cliArchiveLegacyFileName(plan.version, key),
-        cliArchivePreviousFileName(plan.version, key),
-      ])
-        FS.rmSync(Path.join(directory, name), { force: true });
+      FS.rmSync(Path.join(directory, cliArchiveFileName(plan.version, key)), { force: true });
   const names = FS.readdirSync(directory);
   const desktops = requiredDesktopAssets(plan.version, names, plan.windows);
   for (const name of plan.cliAssets)
     if (!names.includes(name)) throw new Error(`Missing required CLI archive: ${name}`);
-  // Keep aliases for installs from before the archive rename; remove after that transition ends.
-  for (let index = 0; index < plan.cliAssets.length; index++) {
-    for (const aliases of [plan.cliPreviousAssets, plan.cliLegacyAssets])
-      FS.copyFileSync(
-        Path.join(directory, plan.cliAssets[index]!),
-        Path.join(directory, aliases[index]!),
-      );
-  }
   if (
     plan.channel === "preview" &&
     names.some((name) => name.endsWith(".yml") || name.endsWith(".blockmap"))
@@ -252,8 +234,6 @@ export function prepareForkAssets(
   const payloads = [
     ...desktops,
     ...plan.cliAssets,
-    ...plan.cliLegacyAssets,
-    ...plan.cliPreviousAssets,
     ...FS.readdirSync(directory).filter((name) => name.endsWith(".blockmap")),
   ];
   FS.writeFileSync(
@@ -554,16 +534,12 @@ async function publishPrepared(plan: ForkReleasePlan) {
   if (run("git", ["rev-parse", "HEAD"]) !== plan.sha)
     throw new Error("Publisher checkout differs from the resolved source.");
   const assets = "prepared/release-assets";
-  // Before shaping, which adds alias copies of the archives the launcher pins.
   const packages = plan.npm ? inspectForkNpmPackages("prepared/npm-packages", plan, assets) : [];
-  prepareForkAssets(
+  const names = prepareForkAssets(
     plan,
     assets,
     packages.map((pkg) => ({ name: pkg.manifest.name, integrity: pkg.integrity })),
   );
-  // Shaping copies every CLI archive twice; show the disk that publishing starts from.
-  console.log(CP.spawnSync("df", ["-h", "/"], { encoding: "utf8" }).stdout ?? "");
-  const names = FS.readdirSync(assets);
   if (plan.npm) for (const pkg of packages) await assertTagNotBackwards(pkg.manifest.name, plan);
   const gh = (...args: string[]) => run("gh", args);
   const verifyTag = async (required: boolean) => {

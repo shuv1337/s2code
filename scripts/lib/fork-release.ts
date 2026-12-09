@@ -3,8 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import {
   CLI_ARCHIVE_PLATFORM_KEYS,
   cliArchiveFileName,
-  cliArchiveLegacyFileName,
-  cliArchivePreviousFileName,
+  cliArchiveFileNames,
 } from "@t3tools/shared/cliRelease";
 import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 import { forkClerkPublishableKey, forkHostedOrigin } from "@t3tools/shared/hostedConfig";
@@ -320,15 +319,19 @@ export function forkReleasePlan(input: {
   const prefix = input.channel === "stable" ? "latest" : "nightly";
   const cliKeys = forkCliPlatformKeys(input.windows);
   return {
-    ...input,
+    repository: input.repository,
+    sha: input.sha,
+    version: input.version,
+    channel: input.channel,
+    signing: input.signing,
+    npm: input.npm,
+    windows: input.windows,
     tag: `v${input.version}`,
     distTag: forkDistTags(input.channel)[0]!,
     distTags: forkDistTags(input.channel),
     stagingTag: `release-${input.sha.slice(0, 12)}-${input.version}`,
     title: `${input.signing.unsigned ? "UNSIGNED — " : ""}S2Code ${input.channel === "nightly" ? "Nightly" : input.channel} v${input.version}`,
     cliAssets: cliKeys.map((key) => cliArchiveFileName(input.version, key)),
-    cliLegacyAssets: cliKeys.map((key) => cliArchiveLegacyFileName(input.version, key)),
-    cliPreviousAssets: cliKeys.map((key) => cliArchivePreviousFileName(input.version, key)),
     feedAssets:
       input.channel === "preview"
         ? []
@@ -493,12 +496,14 @@ export function forkReleaseIndex(
       } catch {
         return false;
       }
+      if (
+        !CLI_ARCHIVE_PLATFORM_KEYS.every((key) =>
+          cliArchiveFileNames(version, key).some((name) => names.includes(name)),
+        )
+      )
+        return false;
       const prefix = resolveChannelIdentity(version).channel === "stable" ? "latest" : "nightly";
       return [
-        ...CLI_ARCHIVE_PLATFORM_KEYS.flatMap((key) => [
-          cliArchivePreviousFileName(version, key),
-          cliArchiveLegacyFileName(version, key),
-        ]),
         "SHA256SUMS",
         "release.json",
         `${prefix}-mac.yml`,

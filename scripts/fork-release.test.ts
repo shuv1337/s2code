@@ -13,7 +13,11 @@ import {
 import { npmLauncherPackageManifest } from "./build-npm-launcher.ts";
 import { forkReleasePlan, desktopAssetGroups } from "./lib/fork-release.ts";
 import { releasePackageFiles } from "./lib/tagged-source-version.ts";
-import { cliArchiveFileName, CLI_ARCHIVE_PLATFORM_KEYS } from "@t3tools/shared/cliRelease";
+import {
+  cliArchiveFileName,
+  CLI_ARCHIVE_PLATFORM_KEYS,
+  parseChecksums,
+} from "@t3tools/shared/cliRelease";
 import { serializeUpdateManifest, parseUpdateManifest } from "./lib/update-manifest.ts";
 const FS = NodeFS;
 const OS = NodeOS;
@@ -211,22 +215,29 @@ describe("complete fork release assets", () => {
         const assets = prepareForkAssets(plan, directory);
         expect(
           assets.filter((name) => /\.(dmg|zip|AppImage|deb|exe|tar\.gz)$/.test(name)),
-        ).toHaveLength(19);
-        const checksums = FS.readFileSync(Path.join(directory, "SHA256SUMS"), "utf8");
-        for (let index = 0; index < plan.cliAssets.length; index++) {
-          const name = plan.cliAssets[index]!;
-          const previousName = plan.cliPreviousAssets[index]!;
-          expect(checksums).toContain(`  ${previousName}\n`);
-          expect(FS.readFileSync(Path.join(directory, previousName))).toEqual(
-            FS.readFileSync(Path.join(directory, name)),
-          );
-          const legacyName = plan.cliLegacyAssets[index]!;
-          expect(checksums).toContain(`  ${name}\n`);
-          expect(checksums).toContain(`  ${legacyName}\n`);
-          expect(FS.readFileSync(Path.join(directory, legacyName))).toEqual(
-            FS.readFileSync(Path.join(directory, name)),
-          );
-        }
+        ).toHaveLength(11);
+        const isCliArchive = (name: string) => /^(s2code|shuv2code|t3)-/.test(name);
+        expect(assets.filter(isCliArchive).sort()).toEqual([...plan.cliAssets].sort());
+        expect(FS.readdirSync(directory).filter(isCliArchive).sort()).toEqual(
+          [...plan.cliAssets].sort(),
+        );
+        const checksums = parseChecksums(
+          FS.readFileSync(Path.join(directory, "SHA256SUMS"), "utf8"),
+        );
+        expect([...checksums].filter(([name]) => isCliArchive(name))).toEqual(
+          [...plan.cliAssets].sort().map((name) => {
+            const hash = Crypto.createHash("sha256")
+              .update(FS.readFileSync(Path.join(directory, name)))
+              .digest("hex");
+            return [name, hash];
+          }),
+        );
+        const releaseJson = FS.readFileSync(Path.join(directory, "release.json"), "utf8");
+        const release = JSON.parse(releaseJson) as { cliAssets: string[] };
+        expect(release.cliAssets).toEqual(plan.cliAssets);
+        expect(release).not.toHaveProperty("cliPreviousAssets");
+        expect(release).not.toHaveProperty("cliLegacyAssets");
+        expect(releaseJson).not.toMatch(/"(?:shuv2code|t3)-/);
         for (const name of plan.feedAssets) {
           const feed = parseUpdateManifest(
             FS.readFileSync(Path.join(directory, name), "utf8"),
