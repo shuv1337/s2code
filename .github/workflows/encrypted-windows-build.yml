@@ -55,7 +55,7 @@ jobs:
           echo "AZURE_CONFIG_DIR=$RUNNER_TEMP/azure-encrypted-windows" >> "$GITHUB_ENV"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node -e 'require("./.github/scripts/encrypted-windows-delivery.cjs").validateRecipient(process.env.AGE_RECIPIENT)'
-          version="$(node -p 'require("./apps/server/package.json").version.split("-")[0]')-nightly.ci.$((1000 + GITHUB_RUN_NUMBER))"
+          version="$(node -p 'require("./.github/scripts/encrypted-windows-delivery.cjs").privateBuildVersion(require("./apps/server/package.json").version, process.env.GITHUB_RUN_NUMBER)')"
           echo "PRIVATE_BUILD_VERSION=$version" >> "$GITHUB_ENV"
           echo "Source shuv1337/s2code main $GITHUB_SHA. Delivery is encrypted; no release will be published." >> "$GITHUB_STEP_SUMMARY"
       - name: Install pinned age encryption tool

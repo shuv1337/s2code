@@ -19,6 +19,15 @@ function validateRecipient(recipient) {
   return recipient;
 }
 
+function privateBuildVersion(manifestVersion, runNumber) {
+  const stableCore = manifestVersion.replace(/[-+].*$/, "");
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(stableCore);
+  if (!match) throw new Error(`Invalid release base version: ${manifestVersion}.`);
+  if (!/^\d+$/.test(runNumber ?? "")) throw new Error("Invalid workflow run number.");
+  const [, major, minor, patch] = match;
+  return `${major}.${minor}.${Number(patch) + 1}-nightly.ci.${1000 + Number(runNumber)}`;
+}
+
 async function sha256(file) {
   const digest = crypto.createHash("sha256");
   for await (const chunk of fs.createReadStream(file)) digest.update(chunk);
@@ -168,7 +177,14 @@ async function encryptDelivery({ root, output, recipient, age = "age", tar = "ta
   }
 }
 
-module.exports = { validateRecipient, sha256, oneFile, prepareDelivery, encryptDelivery };
+module.exports = {
+  validateRecipient,
+  privateBuildVersion,
+  sha256,
+  oneFile,
+  prepareDelivery,
+  encryptDelivery,
+};
 
 if (require.main === module) {
   const recipient = validateRecipient(process.env.AGE_RECIPIENT);
