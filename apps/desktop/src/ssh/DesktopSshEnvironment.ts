@@ -37,6 +37,8 @@ import type * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.
 
 import * as DesktopSshPasswordPrompts from "./DesktopSshPasswordPrompts.ts";
 
+import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
+
 export type DesktopSshEnvironmentRuntimeServices =
   | ChildProcessSpawner.ChildProcessSpawner
   | Digest.Digest
@@ -195,6 +197,11 @@ export const make = Effect.gen(function* () {
   const prompts = yield* DesktopSshPasswordPrompts.DesktopSshPasswordPrompts;
   const runtimeContext = yield* Effect.context<DesktopSshEnvironmentRuntimeServices>();
   const passwordPrompt = SshAuth.SshPasswordPrompt.of(makePasswordPrompt(prompts));
+  const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
+  const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+  yield* powerMonitor.onSimpleEvent("resume", () => {
+    runSync(manager.markTunnelsUnverified);
+  });
 
   return DesktopSshEnvironment.of({
     discoverHosts: Effect.fn("desktop.ssh.discoverHosts")(function* (input) {

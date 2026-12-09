@@ -37,7 +37,7 @@ import * as BootService from "../cloud/bootService.ts";
 import {
   canonicalizeLauncherPath,
   ensurePinnedRuntimeInstalled,
-  findPosixLauncher,
+  findPosixLaunchers,
   generatedWindowsForwarderTarget,
   generatedWindowsShimTarget,
   isOwnedVersionsTarget,
@@ -349,14 +349,16 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
           new CliUpdateError({ reason: `Could not record the s2code launcher at ${launcher}.` }),
       ),
     );
-  const launcher =
+  // argv0 names the runtime, not the script that ran it, so repoint every one that runs it.
+  const launchers =
     platform === "win32"
-      ? yield* findWindowsShim(input.launchedAs, input.currentVersion, versionsDir)
-      : yield* findPosixLauncher({
+      ? yield* findWindowsShims(input.launchedAs, input.currentVersion, versionsDir)
+      : yield* findPosixLaunchers({
           launchedAs: input.launchedAs,
           versionsDir,
           version: input.currentVersion,
         });
+  const launcher = launchers[0];
   if (launcher === undefined) return Option.none<string>();
   const current = yield* readLauncherTarget(launcher, input.currentVersion, input.baseDir);
   if (current === undefined || !(yield* ownsTarget(current.target))) return Option.none<string>();
@@ -370,16 +372,18 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
     }
   }
   const version = input.currentVersion ?? packageJson.version;
-  const aliases = new Set([
-    launcher,
-    ...[
-      resolveChannelIdentity(version).executableName,
-      resolveLegacyChannelIdentity(version).executableName,
-      "s2c",
-    ].map((name) =>
-      path.join(path.dirname(launcher), `${name}${platform === "win32" ? ".cmd" : ""}`),
-    ),
-  ]);
+  const aliases = new Set(
+    launchers.flatMap((owned) => [
+      owned,
+      ...[
+        resolveChannelIdentity(version).executableName,
+        resolveLegacyChannelIdentity(version).executableName,
+        "s2c",
+      ].map((name) =>
+        path.join(path.dirname(owned), `${name}${platform === "win32" ? ".cmd" : ""}`),
+      ),
+    ]),
+  );
   for (const alias of aliases) {
     const existing = yield* readLauncherTarget(alias, version, input.baseDir);
     if (existing === undefined || !(yield* ownsTarget(existing.target))) continue;
@@ -422,8 +426,12 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
     );
   }
   if (platform !== "win32") {
-    const realLauncher = yield* canonicalizeLauncherPath({ target: launcher, platform });
-    if (realLauncher !== undefined) {
+    const realLaunchers = new Set<string>();
+    for (const owned of launchers) {
+      const real = yield* canonicalizeLauncherPath({ target: owned, platform });
+      if (real !== undefined) realLaunchers.add(real);
+    }
+    if (realLaunchers.size > 0) {
       const environment = yield* HostProcess.Environment;
       const home = environment["HOME"]?.trim() || (yield* HostProcess.HomeDirectory);
       const cwd = yield* HostProcess.WorkingDirectory;
@@ -443,14 +451,14 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
       for (const directory of aliasDirs) {
         for (const name of names) {
           const candidate = path.join(directory, name);
-          if (path.resolve(candidate) === path.resolve(launcher)) continue;
+          if (launchers.some((owned) => path.resolve(candidate) === path.resolve(owned))) continue;
           const isLink = yield* fs.readLink(candidate).pipe(
             Effect.as(true),
             Effect.orElseSucceed(() => false),
           );
           if (!isLink) continue;
           const resolved = yield* canonicalizeLauncherPath({ target: candidate, platform });
-          if (resolved === realLauncher) {
+          if (resolved !== undefined && realLaunchers.has(resolved)) {
             yield* remember(candidate);
           }
         }
@@ -462,10 +470,10 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
 
 /**
  * On Windows a `.cmd` shim is what PATH resolves, but the executable it runs
- * only ever sees its own path. Walk PATH and recorded launchers for the channel's shim
- * whose target is the running executable; that is the launcher the install script wrote.
+ * only ever sees its own path. Walk PATH and recorded launchers for the channel's shims
+ * whose target is the running executable; those are the launchers the install script wrote.
  */
-export const findWindowsShim = Effect.fn("cli.update.find_windows_shim")(function* (
+const findWindowsShims = Effect.fn("cli.update.find_windows_shims")(function* (
   executablePath: string,
   version = packageJson.version,
   versionsDir?: string,
@@ -530,17 +538,29 @@ export const findWindowsShim = Effect.fn("cli.update.find_windows_shim")(functio
       }
     }
   }
+  const shims: Array<string> = [];
+  const seen = new Set<string>();
   for (const shimPath of [...primaryCandidates, ...fallbackCandidates]) {
+    const key = path.resolve(shimPath).toLowerCase();
+    if (seen.has(key)) continue;
     const target = (yield* readLauncherTarget(shimPath, version))?.target;
     if (
       target !== undefined &&
       path.resolve(target).toLowerCase() === path.resolve(executablePath).toLowerCase()
     ) {
-      return shimPath;
+      seen.add(key);
+      shims.push(shimPath);
     }
   }
-  return undefined;
+  return shims;
 });
+
+/** The first of {@link findWindowsShims}: the shim a user most likely ran. */
+export const findWindowsShim = (
+  executablePath: string,
+  version = packageJson.version,
+  versionsDir?: string,
+) => findWindowsShims(executablePath, version, versionsDir).pipe(Effect.map((shims) => shims[0]));
 
 const updateFlags = {
   ...projectLocationFlags,

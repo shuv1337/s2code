@@ -44,7 +44,12 @@ import {
 } from "@t3tools/shared/productIdentity";
 import { canonicalProductPath, ensureProductHome } from "@t3tools/shared/productHome";
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
-import { isExactServiceVersion, parseServiceState, SERVICE_STATE_FILE } from "./serviceProtocol.ts";
+import {
+  isExactServiceVersion,
+  parseServiceState,
+  SERVICE_LAUNCHER_CONTEXT_ENV,
+  SERVICE_STATE_FILE,
+} from "./serviceProtocol.ts";
 
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 
@@ -1111,6 +1116,32 @@ export const isOwnedVersionsTarget = Effect.fn("cloud.pinned_runtime.is_owned_ve
   },
 );
 
+/**
+ * A launch agent's PATH names the runtime it was installed with, and a launcher started before an
+ * update keeps passing that on. Point it at this runtime so agent shells run this `t3`.
+ */
+export const pointServicePathAtRuntime = Effect.fn("pinnedRuntime.pointServicePathAtRuntime")(
+  function* (baseDir: string, version: string) {
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const environment = yield* HostProcess.Environment;
+    const servicePath = environment.PATH;
+    if (environment[SERVICE_LAUNCHER_CONTEXT_ENV] === undefined || servicePath === undefined)
+      return;
+    const versionsDir = pinnedRuntimeVersionsDir(path, baseDir);
+    const { versionDir } = pinnedRuntimePaths(path, baseDir, version, platform);
+    const delimiter = platform === "win32" ? ";" : ":";
+    environment.PATH = servicePath
+      .split(delimiter)
+      .map((directory) =>
+        directory !== "" && launcherOwnsVersionsDir(path, versionsDir, directory)
+          ? versionDir
+          : directory,
+      )
+      .join(delimiter);
+  },
+);
+
 export const readPinnedRuntimeLaunchers = Effect.fn("cloud.pinned_runtime.read_launchers")(
   function* (baseDir: string) {
     const fs = yield* FileSystem.FileSystem;
@@ -1315,11 +1346,11 @@ export const readPosixLauncherTarget = Effect.fn("cloud.pinned_runtime.read_posi
 );
 
 /**
- * The `t3` this executable was started through on macOS or Linux: a legacy symlink into this
- * home's runtime/versions, or, since a script execs the executable and argv0 names it, an unedited
- * {@link posixLauncherScript} that runs it.
+ * The launchers that may have started this executable on macOS or Linux: the legacy symlink into
+ * this home's runtime/versions it was run through, if any, then, since a script execs the
+ * executable and argv0 names it, every unedited {@link posixLauncherScript} that runs it, PATH first.
  */
-export const findPosixLauncher = Effect.fn("cloud.pinned_runtime.find_posix_launcher")(
+export const findPosixLaunchers = Effect.fn("cloud.pinned_runtime.find_posix_launchers")(
   function* (input: {
     readonly launchedAs: string;
     readonly versionsDir: string;
@@ -1340,21 +1371,25 @@ export const findPosixLauncher = Effect.fn("cloud.pinned_runtime.find_posix_laun
         platform: "linux",
       });
     const baseDir = path.dirname(path.dirname(input.versionsDir));
+    const launchers: Array<string> = [];
     const linkTarget = yield* fs.readLink(input.launchedAs).pipe(Effect.option);
     if (Option.isSome(linkTarget)) {
       const parentReal =
         (yield* canonicalPath(path.dirname(input.launchedAs))) ?? path.dirname(input.launchedAs);
       const unresolved = joinRawPosixPath(parentReal, linkTarget.value);
-      if (yield* ownsTarget(unresolved)) return input.launchedAs;
-      // Symlink alias pointing to an owned POSIX launcher script (e.g. ~/.local/bin/s2code -> <baseDir>/bin/shuv2code).
-      const target = (yield* canonicalPath(unresolved)) ?? unresolved;
-      const scriptTarget = yield* readPosixLauncherTarget(target, { baseDir });
-      if (scriptTarget !== undefined && (yield* ownsTarget(scriptTarget))) return target;
-      return undefined;
+      if (yield* ownsTarget(unresolved)) {
+        launchers.push(input.launchedAs);
+      } else {
+        // Symlink alias pointing to an owned POSIX launcher script (e.g. ~/.local/bin/s2code -> <baseDir>/bin/shuv2code).
+        const target = (yield* canonicalPath(unresolved)) ?? unresolved;
+        const scriptTarget = yield* readPosixLauncherTarget(target, { baseDir });
+        if (scriptTarget !== undefined && (yield* ownsTarget(scriptTarget))) launchers.push(target);
+        return launchers;
+      }
     }
     const executable = yield* canonicalPath(input.launchedAs);
     if (executable === undefined || !isVersionExecutable(path, realVersionsDir, executable)) {
-      return undefined;
+      return launchers;
     }
     const recorded = yield* readPinnedRuntimeLaunchers(baseDir);
     const cwd = yield* HostProcess.WorkingDirectory;
@@ -1380,16 +1415,25 @@ export const findPosixLauncher = Effect.fn("cloud.pinned_runtime.find_posix_laun
     for (const candidate of candidates) {
       // The script itself, so an alias that links to it keeps working.
       const script = yield* canonicalPath(candidate);
-      if (script === undefined) continue;
+      if (script === undefined || launchers.includes(script)) continue;
       // Like the shell, pass over a script nobody can execute.
       const info = yield* fs.stat(script).pipe(Effect.option);
       if (Option.isNone(info) || (info.value.mode & 0o111) === 0) continue;
       const target = yield* readPosixLauncherTarget(script, { baseDir });
-      if (target !== undefined && (yield* canonicalPath(target)) === executable) return script;
+      if (target !== undefined && (yield* canonicalPath(target)) === executable) {
+        launchers.push(script);
+      }
     }
-    return undefined;
+    return launchers;
   },
 );
+
+/** The first of {@link findPosixLaunchers}: the launcher a user most likely ran. */
+export const findPosixLauncher = (input: {
+  readonly launchedAs: string;
+  readonly versionsDir: string;
+  readonly version?: string | undefined;
+}) => findPosixLaunchers(input).pipe(Effect.map((launchers) => launchers[0]));
 
 /** Writes {@link posixLauncherScript} at `launcher` in one rename, replacing a legacy symlink rather than writing through it. */
 export const writePosixLauncher = Effect.fn("cloud.pinned_runtime.write_posix_launcher")(
