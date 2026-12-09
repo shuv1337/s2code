@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const {
   validateRecipient,
+  privateBuildVersion,
   prepareDelivery,
   encryptDelivery,
   oneFile,
@@ -57,6 +58,26 @@ test("only one native public recipient is accepted", () => {
     "age1" + "b".repeat(58),
   ])
     assert.throws(() => validateRecipient(value));
+});
+test("private build versions increment the manifest patch and offset the run number", () => {
+  assert.equal(privateBuildVersion("0.1.15", "4"), "0.1.16-nightly.ci.1004");
+  assert.equal(privateBuildVersion("0.1.15-beta.1+abc", "4"), "0.1.16-nightly.ci.1004");
+  assert.equal(privateBuildVersion("0.1.15+abc", "0"), "0.1.16-nightly.ci.1000");
+});
+test("private build versions reject invalid manifest versions and run numbers", () => {
+  assert.throws(() => privateBuildVersion("0.1", "4"), /Invalid release base version/);
+  for (const runNumber of [undefined, "", "-4", "4.5", "4abc"])
+    assert.throws(() => privateBuildVersion("0.1.15", runNumber), /Invalid workflow run number/);
+});
+test("workflow derives the private build version with the Node helper", () => {
+  const workflow = fs.readFileSync(
+    path.join(__dirname, "../workflows/encrypted-windows-build.yml"),
+    "utf8",
+  );
+  const assignment = workflow.split("\n").find((line) => line.trimStart().startsWith("version="));
+  assert.ok(assignment, "workflow assigns the build version");
+  assert.match(assignment, /\.privateBuildVersion\(/);
+  assert.doesNotMatch(assignment, /version\.split\("-"\)\[0\]/);
 });
 test("delivery binds source/version and hashes the complete Windows verification bundle", async (t) => {
   const { options } = fixture(t);
