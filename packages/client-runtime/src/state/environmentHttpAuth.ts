@@ -307,7 +307,10 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
           !input.usePreparedAuthorization &&
           rejectedAccessToken === undefined &&
           result.failure._tag === "EnvironmentAuthInvalidError" &&
-          result.failure.reason === "invalid_credential"
+          result.failure.reason === "invalid_credential" &&
+          (authorization.directConnection === undefined ||
+            (result.failure.credentialFailureReason !== "session_revoked" &&
+              result.failure.dpopFailureReason === undefined))
         ) {
           rejectedAccessToken = authorization.accessToken;
           continue;

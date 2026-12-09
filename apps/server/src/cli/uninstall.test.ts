@@ -10,7 +10,10 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
-import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
+import {
+  resolveChannelIdentity,
+  resolveLegacyChannelIdentity,
+} from "@t3tools/shared/channelIdentity";
 import * as Console from "effect/Console";
 import { afterEach, expect, vi } from "vite-plus/test";
 
@@ -24,6 +27,7 @@ import {
   spawnWindowsRemoval,
   uninstallCommand,
 } from "./uninstall.ts";
+import { windowsForwarderShim } from "./windowsForwarderShim.ts";
 import * as NodeChildProcess from "node:child_process";
 
 vi.mock("node:child_process", { spy: true });
@@ -185,6 +189,64 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
       assert.deepStrictEqual(uninstalls, input.removed);
       assert.include(output, input.output);
     }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "removes a pre-recording install's command when run through npx",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-uninstall-cli-test-" });
+        const baseDir = path.join(home, ".s2code-v2");
+        const entry = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
+        const installed = entry("0.1.0");
+        for (const executable of [installed, entry(packageJson.version)]) {
+          yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
+          yield* fs.writeFileString(executable, "", { mode: 0o755 });
+        }
+        yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "s2code\n");
+        const binDir = path.join(home, ".local/bin");
+        const launcher = path.join(
+          binDir,
+          resolveChannelIdentity(packageJson.version).executableName,
+        );
+        yield* fs.makeDirectory(binDir, { recursive: true });
+        yield* fs.symlink(installed, launcher);
+        vi.spyOn(BootService, "layer").mockReturnValue(
+          Layer.succeed(
+            BootService.BootService,
+            BootService.BootService.of({
+              status: Effect.succeed({
+                supported: true,
+                installed: false,
+                current: false,
+                unitPath: path.join(home, "t3code.service"),
+                logPath: path.join(home, "boot-service.log"),
+              }),
+              withStopped: (operation) => operation,
+              restart: Effect.die("unexpected restart"),
+              install: () => Effect.die("unexpected install"),
+              uninstall: Effect.die("unexpected service removal"),
+            }),
+          ),
+        );
+
+        yield* Command.runWith(uninstallCommand, { version: packageJson.version })([
+          "--base-dir",
+          baseDir,
+          "--yes",
+        ]).pipe(
+          Effect.provideService(HostProcess.Environment, { PATH: binDir }),
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.IsExecutable, true),
+          Effect.provideService(HostProcess.InvokedAs, entry(packageJson.version)),
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+        );
+
+        assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime")));
+        assert.isFalse(yield* fs.readLink(launcher).pipe(Effect.isSuccess));
+      }),
   );
 });
 
@@ -390,6 +452,89 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
         assert.equal(yield* fs.readFileString(foreignExecutable), "sentinel");
       }),
   );
+  const idleService = BootService.BootService.of({
+    status: Effect.succeed({
+      supported: false,
+      installed: false,
+      current: false,
+      unitPath: "/nonexistent/unit",
+      logPath: "/nonexistent/log",
+    }),
+    install: () => Effect.die("not invoked"),
+    withStopped: () => Effect.die("not invoked"),
+    restart: Effect.die("not invoked"),
+    uninstall: Effect.die("not invoked"),
+  });
+
+  it.effect("removes an unrecorded Windows forwarder before the legacy shim it runs through", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      // No runtime directory, so no detached cmd.exe removal starts on this host.
+      const baseDir = path.join(root, "fork");
+      const executable = path.join(baseDir, "runtime/versions/1.0.0/t3.exe");
+      const bin = path.join(root, "bin");
+      const identity = resolveChannelIdentity(packageJson.version);
+      const legacy = path.join(
+        bin,
+        `${resolveLegacyChannelIdentity(packageJson.version).executableName}.cmd`,
+      );
+      const forwarder = path.join(bin, `${identity.executableName}.cmd`);
+      yield* fs.makeDirectory(bin, { recursive: true });
+      yield* fs.writeFileString(legacy, `@echo off\r\n"${executable}" %*`);
+      yield* fs.writeFileString(forwarder, windowsForwarderShim(legacy));
+      const messages: string[] = [];
+      yield* runUninstall({ baseDir, assumeYes: true }).pipe(
+        Effect.provideService(BootService.BootService, idleService),
+        Effect.provideService(HostProcess.IsExecutable, false),
+        Effect.provideService(HostProcess.Environment, { PATH: bin }),
+        Effect.provideService(HostProcess.HomeDirectory, root),
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(Console.Console, {
+          ...globalThis.console,
+          log: (...args) => {
+            messages.push(args.join(" "));
+          },
+        }),
+      );
+      assert.deepStrictEqual(
+        messages.filter((message) => message.startsWith("Removed ")),
+        [`Removed ${forwarder}.`, `Removed ${legacy}.`],
+      );
+      assert.isFalse(yield* fs.exists(forwarder));
+      assert.isFalse(yield* fs.exists(legacy));
+    }),
+  );
+
+  it.effect("leaves an unrecorded upstream-named t3 on PATH, even into this home", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const baseDir = path.join(root, "fork");
+      const executable = path.join(baseDir, "runtime/versions/1.0.0/t3");
+      yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
+      yield* fs.writeFileString(executable, "");
+      yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "s2code\n");
+      const bin = path.join(root, "bin");
+      yield* fs.makeDirectory(bin);
+      const upstreamName = path.join(bin, "t3");
+      const forkName = path.join(bin, resolveChannelIdentity(packageJson.version).executableName);
+      yield* fs.symlink(executable, upstreamName);
+      yield* fs.symlink(executable, forkName);
+      yield* runUninstall({ baseDir, assumeYes: true }).pipe(
+        Effect.provideService(BootService.BootService, idleService),
+        Effect.provideService(HostProcess.IsExecutable, false),
+        Effect.provideService(HostProcess.Environment, { PATH: bin }),
+        Effect.provideService(HostProcess.HomeDirectory, root),
+        Effect.provideService(HostProcess.Platform, "linux"),
+      );
+      assert.equal(yield* fs.readLink(upstreamName), executable);
+      assert.isFalse(yield* fs.readLink(forkName).pipe(Effect.isSuccess));
+    }),
+  );
+
   it.effect(
     "leaves upstream launchers and services untouched even when an upstream unit names this home",
     () =>

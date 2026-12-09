@@ -23,6 +23,8 @@ import {
   type AuthWebSocketTicketUse,
   DpopFailureReason,
   type DpopFailureReason as DpopFailureReasonType,
+  EnvironmentAuthCredentialFailureReason,
+  type EnvironmentAuthCredentialFailureReason as EnvironmentAuthCredentialFailureReasonType,
   mcpClientScopes,
 } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
@@ -418,6 +420,7 @@ export class ServerAuthInvalidCredentialError extends Schema.TaggedError<ServerA
   "ServerAuthInvalidCredentialError",
   {
     diagnostic: Schema.optional(Schema.String),
+    credentialFailureReason: Schema.optionalKey(EnvironmentAuthCredentialFailureReason),
     dpopFailureReason: Schema.optionalKey(DpopFailureReason),
     cause: Schema.optional(Schema.Defect()),
   },
@@ -437,6 +440,11 @@ export const serverAuthCredentialReason = (
   error: ServerAuthCredentialError,
 ): "missing_credential" | "invalid_credential" =>
   error._tag === "ServerAuthMissingCredentialError" ? "missing_credential" : "invalid_credential";
+
+export const serverAuthCredentialFailureReason = (
+  error: ServerAuthCredentialError,
+): EnvironmentAuthCredentialFailureReasonType | undefined =>
+  error._tag === "ServerAuthInvalidCredentialError" ? error.credentialFailureReason : undefined;
 
 export const serverAuthDpopFailureReason = (
   error: ServerAuthCredentialError,
@@ -748,10 +756,31 @@ const rejectRestrictedAudience = <S extends { readonly subject: string }>(sessio
       )
     : Effect.succeed(session);
 
-const toSessionVerificationError = (cause: SessionStore.SessionCredentialError) =>
-  SessionStore.isSessionCredentialInvalidError(cause)
-    ? new ServerAuthInvalidCredentialError({ cause })
-    : new ServerAuthSessionCredentialValidationError({ cause });
+const sessionCredentialFailureReason = (
+  cause: SessionStore.SessionCredentialInvalidError,
+): EnvironmentAuthCredentialFailureReasonType | undefined => {
+  switch (cause._tag) {
+    case "SessionTokenExpiredError":
+    case "WebSocketSessionExpiredError":
+      return "session_expired";
+    case "SessionTokenRevokedError":
+    case "WebSocketSessionRevokedError":
+      return "session_revoked";
+    default:
+      return undefined;
+  }
+};
+
+const toSessionVerificationError = (cause: SessionStore.SessionCredentialError) => {
+  if (!SessionStore.isSessionCredentialInvalidError(cause)) {
+    return new ServerAuthSessionCredentialValidationError({ cause });
+  }
+  const credentialFailureReason = sessionCredentialFailureReason(cause);
+  return new ServerAuthInvalidCredentialError({
+    ...(credentialFailureReason === undefined ? {} : { credentialFailureReason }),
+    cause,
+  });
+};
 
 const mapSessionVerificationErrors = <A, R>(
   effect: Effect.Effect<A, SessionStore.SessionCredentialError, R>,
@@ -990,6 +1019,7 @@ export const make = Effect.gen(function* () {
           : Effect.fail(
               new ServerAuthInvalidCredentialError({
                 diagnostic: "All other sessions were revoked before this one was issued.",
+                credentialFailureReason: "session_revoked",
               }),
             ),
       ),

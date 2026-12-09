@@ -20,7 +20,7 @@ running while you work.
 
 ## Choose a frontend
 
-Open **View → Use Custom Frontend…** in the desktop app. Paste a development server URL or a build folder path, then choose **Trust and Use**. S2Code remembers this choice on this device.
+Open **View → Use Custom Frontend…** in the desktop app. On Windows and Linux, tap **Alt** to show the menu. Paste a development server URL or a build folder path, then choose **Trust and Use**. S2Code remembers this choice on this device.
 
 - **Live edits** — In a compatible S2Code checkout, run `vp run dev:web` and paste the **Local** URL. React and CSS changes usually appear without a page reload. Changes outside a component can reload the whole window.
 - **Built files** — Paste the full path to the folder containing `index.html`, such as `~/projects/s2code/apps/web/dist`, or choose **Browse…**. S2Code watches the folder and reloads when the build changes.

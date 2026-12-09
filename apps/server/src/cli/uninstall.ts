@@ -102,7 +102,10 @@ export const findOwnedLauncher = Effect.fn("cli.uninstall.find_launcher")(functi
   });
 });
 
-/** Whether `launcher` is a link, unedited `t3` script, or unedited `t3.cmd` into this home's runtime/versions. */
+/**
+ * Whether `launcher` is a link, unedited `t3` script, unedited `t3.cmd`, or the canonical `.cmd`
+ * forwarder to such a legacy shim, into this home's runtime/versions.
+ */
 const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
   launcher: string,
   versionsDir: string,
@@ -118,12 +121,7 @@ const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
   // symlinked T3 home.
   const targets =
     platform === "win32"
-      ? [
-          yield* fs.readFileString(launcher).pipe(
-            Effect.map(generatedWindowsShimTarget),
-            Effect.orElseSucceed(() => undefined),
-          ),
-        ]
+      ? [(yield* readLauncherTarget(launcher))?.target]
       : [
           yield* fs.readLink(launcher).pipe(
             Effect.map((link) => path.resolve(path.dirname(launcher), link)),
@@ -158,6 +156,42 @@ export const findRecordedLaunchers = Effect.fn("cli.uninstall.find_recorded_laun
     .pipe(Effect.orElseSucceed(() => ""));
   const owned: Array<string> = [];
   for (const launcher of recorded.split(/\r?\n/).filter(Boolean)) {
+    if (yield* ownsLauncher(launcher, versionsDir)) owned.push(launcher);
+  }
+  return owned;
+});
+
+/**
+ * The launchers in the install bin dir and on PATH that point into this home's
+ * runtime/versions. Installs from before launchers were recorded left them unrecorded.
+ */
+const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launchers")(function* (
+  versionsDir: string,
+  names: ReadonlyArray<string>,
+) {
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const environment = yield* HostProcess.Environment;
+  const home = yield* HostProcess.HomeDirectory;
+  const candidates = [
+    // Resolved as `s2code install` resolves it.
+    path.resolve(
+      environment["S2CODE_INSTALL_BIN_DIR"]?.trim() ||
+        environment["SHUV2CODE_INSTALL_BIN_DIR"]?.trim() ||
+        path.join(home, ".local", "bin"),
+    ),
+    // A relative PATH entry names a different folder in every working directory.
+    ...(environment["PATH"] ?? environment["Path"] ?? "")
+      .split(platform === "win32" ? ";" : ":")
+      .filter((directory) => path.isAbsolute(directory)),
+  ]
+    .flatMap((directory) =>
+      names.map((name) => path.join(directory, platform === "win32" ? `${name}.cmd` : name)),
+    )
+    // A version's own entry on PATH goes with the runtime directory.
+    .filter((candidate) => !launcherOwnsVersionsDir(path, versionsDir, candidate));
+  const owned: Array<string> = [];
+  for (const launcher of new Set(candidates)) {
     if (yield* ownsLauncher(launcher, versionsDir)) owned.push(launcher);
   }
   return owned;
@@ -237,6 +271,22 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
     }
   }
   const serviceEnv = yield* CliService.readServiceEnv(input.baseDir);
+  const owned = [
+    ...new Set([
+      ...launchers,
+      ...(yield* findRecordedLaunchers(versionsDir)),
+      ...(yield* findUnrecordedLaunchers(versionsDir, [
+        ...new Set([...identities.map((identity) => identity.executableName), "s2c"]),
+      ])),
+    ]),
+  ];
+  // A canonical forwarder is owned through its legacy shim, so it is removed first.
+  const forwarders = new Set<string>();
+  if ((yield* HostProcess.Platform) === "win32") {
+    for (const candidate of owned) {
+      if ((yield* readLauncherTarget(candidate))?.forwarder === true) forwarders.add(candidate);
+    }
+  }
   const plan: UninstallPlan = {
     service: servesThisHome && ownsUnit,
     otherHomeService: servesThisHome || !ownsUnit ? undefined : installedBaseDir,
@@ -245,7 +295,10 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
         ? status.unitPath
         : undefined,
     versionsDir,
-    launchers: [...new Set([...launchers, ...(yield* findRecordedLaunchers(versionsDir))])],
+    launchers: [
+      ...owned.filter((candidate) => forwarders.has(candidate)),
+      ...owned.filter((candidate) => !forwarders.has(candidate)),
+    ],
     runtimeDir: (yield* fs.exists(runtimeDir).pipe(Effect.orElseSucceed(() => false)))
       ? runtimeDir
       : undefined,
