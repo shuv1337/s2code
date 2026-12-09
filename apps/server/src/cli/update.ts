@@ -384,9 +384,27 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
       ),
     ]),
   );
-  for (const alias of aliases) {
-    const existing = yield* readLauncherTarget(alias, version, input.baseDir);
-    if (existing === undefined || !(yield* ownsTarget(existing.target))) continue;
+  const samePath = (left: string, right: string) =>
+    platform === "win32"
+      ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()
+      : path.resolve(left) === path.resolve(right);
+  // Read every alias before rewriting any, so a forwarder still names its legacy shim's old target.
+  const read = yield* Effect.forEach(aliases, (alias) =>
+    Effect.gen(function* () {
+      const existing = yield* readLauncherTarget(alias, version, input.baseDir);
+      if (existing === undefined || !(yield* ownsTarget(existing.target))) return [];
+      // Beside another launcher that runs this runtime, a sibling may run a different version.
+      if (
+        !launchers.some((owned) => samePath(owned, alias)) &&
+        !samePath(path.dirname(alias), path.dirname(launcher)) &&
+        !samePath(existing.target, current.target)
+      ) {
+        return [];
+      }
+      return [{ alias, existing }];
+    }),
+  );
+  for (const { alias, existing } of read.flat()) {
     yield* remember(alias);
     if (existing.forwarder) {
       // Unix keeps the symlink. Windows rewrites the bytes in place so a shim

@@ -675,6 +675,42 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
     }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "win32")),
   );
 
+  it.effect("leaves a sibling beside another launcher that runs a different version", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const baseDir = path.join(root, "home");
+      const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3.exe");
+      const shim = (version: string) => `@echo off\r\n"${exe(version)}" %*`;
+      const dirA = path.join(root, "a bin");
+      const dirB = path.join(root, "b bin");
+      const primary = path.join(dirA, "s2code.cmd");
+      const secondary = path.join(dirB, "s2code.cmd");
+      const olderSibling = path.join(dirB, "s2c.cmd");
+      yield* fs.makeDirectory(path.join(baseDir, "runtime"), { recursive: true });
+      for (const [file, version] of [
+        [primary, "1.0.0"],
+        [secondary, "1.0.0"],
+        [olderSibling, "0.9.0"],
+      ] as const) {
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        yield* fs.writeFileString(file, shim(version));
+      }
+
+      yield* repointLauncher({
+        launchedAs: exe("1.0.0"),
+        baseDir,
+        targetEntryPath: exe("2.0.0"),
+      }).pipe(Effect.provideService(HostProcess.Environment, { PATH: `${dirA};${dirB}` }));
+
+      for (const file of [primary, secondary]) {
+        assert.equal(yield* fs.readFileString(file), shim("2.0.0"));
+      }
+      assert.equal(yield* fs.readFileString(olderSibling), shim("0.9.0"));
+    }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "win32")),
+  );
+
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "finds the script that ran this executable and rewrites it, keeping aliases and arguments",
     () =>

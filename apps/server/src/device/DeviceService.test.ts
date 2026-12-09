@@ -2471,10 +2471,9 @@ describe("agent session release on close", () => {
         yield* Deferred.succeed(resume, undefined);
         yield* Fiber.join(release);
         const replacement = yield* Fiber.join(reopening);
+        expect((yield* service.state).sessions[0]).toBe(replacement);
         // Reopening by the booted id keeps the id the device was first opened as.
-        expect((yield* service.state).sessions).toEqual([
-          { ...replacement, openedAs: first.openedAs },
-        ]);
+        expect(replacement.openedAs).toBe(first.openedAs);
         expect(closedSessions).toEqual([]);
       }),
   );

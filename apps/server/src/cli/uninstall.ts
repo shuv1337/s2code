@@ -17,7 +17,6 @@ import {
   generatedWindowsShimTarget,
   isVersionExecutable,
   launcherOwnsVersionsDir,
-  ownedLauncherNames,
   pinnedRuntimeVersionsDir,
   readPosixLauncherTarget,
   resolveLauncherPath,
@@ -103,7 +102,10 @@ export const findOwnedLauncher = Effect.fn("cli.uninstall.find_launcher")(functi
   });
 });
 
-/** Whether `launcher` is a link, unedited `t3` script, or unedited `t3.cmd` into this home's runtime/versions. */
+/**
+ * Whether `launcher` is a link, unedited `t3` script, unedited `t3.cmd`, or the canonical `.cmd`
+ * forwarder to such a legacy shim, into this home's runtime/versions.
+ */
 const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
   launcher: string,
   versionsDir: string,
@@ -119,12 +121,7 @@ const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
   // symlinked T3 home.
   const targets =
     platform === "win32"
-      ? [
-          yield* fs.readFileString(launcher).pipe(
-            Effect.map(generatedWindowsShimTarget),
-            Effect.orElseSucceed(() => undefined),
-          ),
-        ]
+      ? [(yield* readLauncherTarget(launcher))?.target]
       : [
           yield* fs.readLink(launcher).pipe(
             Effect.map((link) => path.resolve(path.dirname(launcher), link)),
@@ -274,6 +271,22 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
     }
   }
   const serviceEnv = yield* CliService.readServiceEnv(input.baseDir);
+  const owned = [
+    ...new Set([
+      ...launchers,
+      ...(yield* findRecordedLaunchers(versionsDir)),
+      ...(yield* findUnrecordedLaunchers(versionsDir, [
+        ...new Set([...identities.map((identity) => identity.executableName), "s2c"]),
+      ])),
+    ]),
+  ];
+  // A canonical forwarder is owned through its legacy shim, so it is removed first.
+  const forwarders = new Set<string>();
+  if ((yield* HostProcess.Platform) === "win32") {
+    for (const candidate of owned) {
+      if ((yield* readLauncherTarget(candidate))?.forwarder === true) forwarders.add(candidate);
+    }
+  }
   const plan: UninstallPlan = {
     service: servesThisHome && ownsUnit,
     otherHomeService: servesThisHome || !ownsUnit ? undefined : installedBaseDir,
@@ -283,14 +296,8 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
         : undefined,
     versionsDir,
     launchers: [
-      ...new Set([
-        ...launchers,
-        ...(yield* findRecordedLaunchers(versionsDir)),
-        ...(yield* findUnrecordedLaunchers(
-          versionsDir,
-          ownedLauncherNames(packageJson.version, "linux"),
-        )),
-      ]),
+      ...owned.filter((candidate) => forwarders.has(candidate)),
+      ...owned.filter((candidate) => !forwarders.has(candidate)),
     ],
     runtimeDir: (yield* fs.exists(runtimeDir).pipe(Effect.orElseSucceed(() => false)))
       ? runtimeDir

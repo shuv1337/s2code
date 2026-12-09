@@ -1292,6 +1292,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         platform: device.platform,
         openedAt,
       };
+      let published = session;
       yield* hostLock(host).withPermit(
         Effect.gen(function* () {
           if (hosts.get(host.id) !== host || !(yield* readDeviceSettings).enabled)
@@ -1309,17 +1310,18 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             );
             // Reopening by the booted id keeps the id the device was first opened as.
             const openedAs = session.openedAs ?? replaced?.openedAs;
+            published = openedAs === undefined ? session : { ...session, openedAs };
             return {
               ...current,
               sessions: [
                 ...current.sessions.filter((existing) => existing !== replaced),
-                openedAs === undefined ? session : { ...session, openedAs },
+                published,
               ],
             };
           });
         }),
       );
-      return session;
+      return published;
     },
   );
 
