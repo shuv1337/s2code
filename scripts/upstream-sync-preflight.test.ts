@@ -486,6 +486,16 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       fork: 'it.live.skipIf(false)("fork-guarded", () => {});\n',
       upstream: 'test.runIf(true).each([1])("upstream-guarded", () => {});\n',
     },
+    {
+      label: "a direct call through an assigned conditional factory",
+      fork: 'const shellIt = it.skipIf(false);\nshellIt("fork-direct", () => {});\n',
+      upstream: 'it("upstream-added", () => {});\n',
+    },
+    {
+      label: "a parameterized call through an assigned conditional factory",
+      fork: 'const shellIt = test.runIf(true);\nshellIt.each([1])("fork-each", () => {});\n',
+      upstream: 'it("upstream-added", () => {});\n',
+    },
   ])("checks test identities for $label", ({ ancestor = "", fork, upstream }) =>
     Effect.gen(function* () {
       const { root, git, write } = yield* fixture(survivingTest + ancestor);

@@ -322,28 +322,40 @@ function swiftTestEntries(source: string) {
 
 const conditionalTestFactories = new Set(["skipIf", "runIf"]);
 
-function callPath(callee: ts.Expression): string[] {
-  if (ts.isIdentifier(callee)) return [callee.text];
+function callPath(callee: ts.Expression, aliases: ReadonlyMap<string, string[]>): string[] {
+  if (ts.isIdentifier(callee)) return aliases.get(callee.text) ?? [callee.text];
   if (ts.isCallExpression(callee)) {
-    const path = callPath(callee.expression);
+    const path = callPath(callee.expression, aliases);
     return conditionalTestFactories.has(path.at(-1) ?? "") ? path : [];
   }
   if (!ts.isPropertyAccessExpression(callee)) return [];
-  const receiver = callPath(callee.expression);
+  const receiver = callPath(callee.expression, aliases);
   return receiver.length === 0 ? [] : [...receiver, callee.name.text];
 }
 
 function scriptTestEntries(file: string, source: string) {
   const entries: Array<string | undefined> = [];
+  const aliases = new Map<string, string[]>();
   function visit(node: ts.Node, scopes: readonly string[]) {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      ts.isCallExpression(node.initializer)
+    ) {
+      const path = callPath(node.initializer, aliases);
+      if (path.length > 0) aliases.set(node.name.text, path);
+    }
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       const factory = ts.isCallExpression(callee)
         ? callee.expression
         : ts.isTaggedTemplateExpression(callee)
           ? callee.tag
-          : undefined;
-      const [name, ...modifiers] = callPath(factory ?? callee);
+          : ts.isIdentifier(callee) && aliases.has(callee.text)
+            ? callee
+            : undefined;
+      const [name, ...modifiers] = callPath(factory ?? callee, aliases);
       const title = node.arguments[0];
       const literal = title && ts.isStringLiteralLike(title) ? title.text : undefined;
       const usesFactory =
