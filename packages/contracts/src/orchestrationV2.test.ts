@@ -469,6 +469,18 @@ describe("remote delegated tasks", () => {
       label: "Laptop",
     });
   });
+
+  it("reads a warned task recorded before its result's run was kept as naming none", () => {
+    const remoteChild = { environmentId: "env-remote", threadId: "thread-remote", label: "Box" };
+    const warned = { ...storedTask(remoteChild), status: "failed", mayStillBeRunning: true };
+    expect(decodeOrchestrationV2SubagentJson(warned).remoteChild?.resultRunId).toBeUndefined();
+    expect(
+      decodeOrchestrationV2SubagentJson({
+        ...warned,
+        remoteChild: { ...remoteChild, resultRunId: "run-later" },
+      }).remoteChild?.resultRunId,
+    ).toBe("run-later");
+  });
 });
 
 describe("thread open stats", () => {

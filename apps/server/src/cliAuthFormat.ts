@@ -118,7 +118,7 @@ export function formatIssuedSession(
   },
 ): string {
   if (options?.tokenOnly) {
-    return `${session.token}${newline}`;
+    return session.token;
   }
 
   if (options?.json) {
