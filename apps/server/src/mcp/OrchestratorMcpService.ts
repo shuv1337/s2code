@@ -4438,15 +4438,15 @@ const make = Effect.gen(function* () {
               })
               .pipe(Effect.mapError(threadManagementFailure))).turnItems;
       // A failed run's provider turn is named by its failure, not always by its active attempt.
-      const loadedTurnIds = new Set(target.providerTurns.map((turn) => turn.id));
-      const failedTurnIds = [
-        ...new Set(
-          visibleRuns.flatMap((run) => {
-            const turnId = latestRootProviderFailureItem(run, runErrors)?.providerTurnId;
-            return turnId == null || loadedTurnIds.has(turnId) ? [] : [turnId];
-          }),
+      const namedTurnIds = new Set(
+        visibleRuns.flatMap(
+          (run) => latestRootProviderFailureItem(run, runErrors)?.providerTurnId ?? [],
         ),
-      ];
+      );
+      for (const turn of namedTurnIds.size === 0 ? [] : target.providerTurns) {
+        namedTurnIds.delete(turn.id);
+      }
+      const failedTurnIds = [...namedTurnIds];
       const failedTurns =
         failedTurnIds.length === 0
           ? []
