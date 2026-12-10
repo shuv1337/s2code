@@ -4,8 +4,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as HostProcess from "../HostProcess.ts";
 
-/** Set for workers: the run's temp parent, holding one root per test file. */
-export const TEST_TEMP_PARENT_ENV = "T3CODE_TEST_TEMP_PARENT";
+/** Provided to each project's workers: that project's temp parent, holding one root per test file. */
+export const TEST_TEMP_PARENT_KEY = "t3codeTestTempParent";
 
 // Fixtures bind Unix sockets up to this many bytes below the temp dir (sun_path: 104 macOS, 108
 // Linux). The parent and per-file root add "/t3-XXXXXX/XXXXXX".
@@ -37,9 +37,10 @@ export const removeTempRoot = (root: string) => {
 };
 
 // Vitest SIGTERMs its workers, so roots whose file hooks never ran (all tests skipped, or an import
-// failure) are only reclaimed here, with the whole run's parent.
-export function setup() {
+// failure) are only reclaimed here, with the project's parent. Global setup runs once per project,
+// and provide() scopes the parent to that project; process.env is shared by every project.
+export function setup(project: { provide(key: string, value: string): void }) {
   const parent = NodeFS.mkdtempSync(NodePath.join(testTempBase(), "t3-"));
-  process.env[TEST_TEMP_PARENT_ENV] = parent;
+  project.provide(TEST_TEMP_PARENT_KEY, parent);
   return () => removeTempRoot(parent);
 }
