@@ -46,10 +46,10 @@ if (!projectRoot) {
   throw new Error("T3CODE_PROJECT_ROOT is not set. Run this through the t3.json setup action.");
 }
 
-// Use the shell for Windows vp shims. Unattended installs need pnpm's confirmation
-// flag and closed stdin so other prompts fail. A stale lockfile must fail, not be rewritten.
-// Pipe output so the failure marker can keep its tail.
-const install = NodeChildProcess.spawn("vp i --frozen-lockfile -- --yes", {
+// Use the shell for Windows vp shims. Closed stdin makes any prompt fail. No `--yes`:
+// pnpm 12 has no purge prompt, and an older pnpm launcher on PATH rejects the flag.
+// A stale lockfile must fail, not be rewritten. Pipe output so the failure marker can keep its tail.
+const install = NodeChildProcess.spawn("vp i --frozen-lockfile", {
   cwd: worktree,
   shell: true,
   stdio: ["ignore", "pipe", "pipe"],
