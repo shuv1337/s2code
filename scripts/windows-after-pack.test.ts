@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
-import { windowsPeFiles } from "./lib/windows-stage-signing.ts";
+import { windowsSignableFiles } from "./lib/windows-stage-signing.ts";
 import { resolveWindowsServerAsarIgnoreGlobs } from "./build-desktop-artifact.ts";
 
 import { copySignedWindowsSidecar, signWindowsExtraResources } from "./windows-after-pack.ts";
@@ -117,7 +117,9 @@ it("uses exactly the ASAR exclusions before signing, without following excluded 
   await NodeFSP.mkdir(NodePath.dirname(foreign), { recursive: true });
   await NodeFSP.writeFile(foreign, bytes);
   await NodeFSP.writeFile(NodePath.join(stage, "linux.node"), Buffer.alloc(512, 42));
-  expect(await windowsPeFiles(stage, resolveWindowsServerAsarIgnoreGlobs("x64"))).toEqual([wanted]);
+  expect(await windowsSignableFiles(stage, resolveWindowsServerAsarIgnoreGlobs("x64"))).toEqual([
+    wanted,
+  ]);
 });
 
 it("copies the signed sidecar byte-for-byte after builder transforms, refusing replacement", async () => {

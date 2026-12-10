@@ -9,7 +9,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { signWithJsign } from "./windows-jsign.ts";
+import { isPowerShellScript, signWithJsign } from "./windows-jsign.ts";
 
 export const WindowsSigningConfig = Config.all({
   endpoint: Config.String("AZURE_TRUSTED_SIGNING_ENDPOINT").pipe(Config.option),
@@ -24,8 +24,8 @@ export class WindowsStageSigningError extends Schema.TaggedError<WindowsStageSig
   { detail: Schema.String },
 ) {}
 
-/** Detect PE images by headers, including extensionless helpers; never follow links. */
-export async function windowsPeFiles(
+/** Find PowerShell scripts and PE images (including extensionless helpers) without following links. */
+export async function windowsSignableFiles(
   root: string,
   excluded: ReadonlyArray<string> = [],
 ): Promise<string[]> {
@@ -49,7 +49,12 @@ export async function windowsPeFiles(
         await walk(file);
         continue;
       }
-      if (!stat.isFile() || stat.size < 64) continue;
+      if (!stat.isFile()) continue;
+      if (isPowerShellScript(file)) {
+        found.push(file);
+        continue;
+      }
+      if (stat.size < 64) continue;
       const fd = await NodeFSP.open(file, "r");
       try {
         const dos = Buffer.alloc(64);
@@ -125,7 +130,7 @@ export const signWindowsStage = Effect.fn("signWindowsStage")(function* (
   excluded: ReadonlyArray<string> = [],
 ) {
   const files = yield* Effect.tryPromise({
-    try: () => windowsPeFiles(root, excluded),
+    try: () => windowsSignableFiles(root, excluded),
     catch: () =>
       new WindowsStageSigningError({
         detail: "Could not safely enumerate the Windows signing stage.",

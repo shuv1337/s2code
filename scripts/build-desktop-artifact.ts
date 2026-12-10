@@ -3568,7 +3568,7 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
     label: "The Windows server sidecar",
   });
 
-  // Sign native copies before ASAR records their size/integrity metadata.
+  // Sign before ASAR records the files' size and integrity metadata.
   if (input.signed) {
     yield* signWindowsStage(serverStageDir, resolveWindowsServerAsarIgnoreGlobs(input.arch));
   }

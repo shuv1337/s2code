@@ -85,12 +85,13 @@ const signed = (content: string): Reply => ({ exitCode: 0, write: `${content}+si
 const runSign = Effect.fn("test.runSign")(function* (
   replies: ReadonlyArray<Reply>,
   authReply?: { token: string; exitCode: number },
+  fixture = { name: "t3.exe", content: UNSIGNED },
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-jsign-" });
-  const file = path.join(dir, "t3.exe");
-  yield* fs.writeFileString(file, UNSIGNED);
+  const file = path.join(dir, fixture.name);
+  yield* fs.writeFileString(file, fixture.content);
   const stub = stubJsign(replies, authReply);
   const sleeps: Array<number> = [];
   const clock = yield* Clock.Clock;
@@ -150,6 +151,17 @@ it.layer(NodeServices.layer)("signWithJsign", (it) => {
       assert.isFalse(result.signedInPlace);
       assert.deepStrictEqual(result.sleeps, [5, 10]);
       assert.deepStrictEqual(result.entries, ["t3.exe"]);
+    }),
+  );
+
+  it.effect("normalizes PowerShell line endings before jsign hashes the script", () =>
+    Effect.gen(function* () {
+      const result = yield* runSign([{ exitCode: 0 }], undefined, {
+        name: "install_media_pack.ps1",
+        content: "# Playwright setup\nWrite-Output OK\r\n",
+      });
+      assert.isTrue(result.ok);
+      assert.strictEqual(result.content, "# Playwright setup\r\nWrite-Output OK\r\n");
     }),
   );
 

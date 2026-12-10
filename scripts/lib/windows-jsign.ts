@@ -21,6 +21,10 @@ const TRANSIENT_JSIGN_ERROR =
 const JSIGN_RETRIES = 3;
 const STDERR_TAIL_CHARS = 64 * 1024;
 
+export function isPowerShellScript(file: string): boolean {
+  return /\.(?:ps1|psm1|psd1)$/i.test(file);
+}
+
 export class JsignFailedError extends Schema.TaggedError<JsignFailedError>()("JsignFailedError", {
   file: Schema.String,
   exitCode: Schema.Number,
@@ -147,6 +151,21 @@ export const signWithJsign = Effect.fn("signWithJsign")(function* (file: string)
     });
     const copy = path.join(dir, path.basename(file));
     yield* fs.copyFile(file, copy);
+    if (isPowerShellScript(copy)) {
+      // Windows' PowerShell SIP can reject LF scripts with HashMismatch because
+      // jsign hashes the original line endings. Preserve the encoding and BOM.
+      const bytes = Buffer.from(yield* fs.readFile(copy));
+      const utf16BigEndian = bytes[0] === 0xfe && bytes[1] === 0xff;
+      if (utf16BigEndian) bytes.swap16();
+      // Use a byte-preserving view for UTF-8 and single-byte encodings.
+      const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf16le" : "latin1";
+      const source = bytes.toString(encoding);
+      const normalized = source.replace(/\r?\n/g, "\r\n");
+      if (normalized !== source) {
+        const output = Buffer.from(normalized, encoding);
+        yield* fs.writeFile(copy, utf16BigEndian ? output.swap16() : output);
+      }
+    }
     const { exitCode, stderr } = yield* runJsign(jsign, [...args, copy], auth === "oidc");
     if (exitCode !== 0) {
       const transient = TRANSIENT_JSIGN_ERROR.test(stderr);
