@@ -3055,6 +3055,7 @@
   "52b4d993806cfd39": ["Dieser Browser kann ", ["codec"], " nicht decodieren."],
   "76db937530aeb1a3": ["Videodecoder: ", ["message"]],
   "9689a1f05388dacc": "Dieser Browser kann den WebRTC-Stream dieses Geräts nicht abspielen.",
+  "fb333d76045b519b": "Dieses Gerät ist nicht mehr verfügbar. Öffne es erneut, um fortzufahren.",
   "a39d28427152ff07": "Dieser Device Hub stellt keine festen Duo-Display-Feeds bereit.",
   "f87190afbed03e8a": "Der Gerätestream empfängt kein Video mehr. Verbinde neu…",
   "734a300760368b8c": [
@@ -8075,7 +8076,6 @@
   "feb74aaaa671c005": "Dieser Zeitpunkt ist bereits vorbei. Wähle einen anderen.",
   "9fc9c45ad6a9bd17": "Thread-Aktion nicht verfügbar",
   "c09ae2eda0c0bdb5": "Diese Verbindung kann einen oder mehrere der ausgewählten Threads nicht ändern.",
-  "b80b9f86f2172c46": "Alle Projekte",
   "7f1ecb85ce32596b": "Branch konnte nicht kopiert werden",
   "373e4ba119612e4e": "Thread-ID konnte nicht kopiert werden",
   "98fc8937fe327596": "Der Thread-Titel darf nicht leer sein",
@@ -8129,10 +8129,6 @@
   "5e26a7ec14a66804": ["Thread „", ["title"], "“ löschen?"],
   "58be89b53188dea6": "Dadurch wird der Gesprächsverlauf dieses Threads dauerhaft gelöscht.",
   "2713f967f437f01d": "Thread konnte nicht gelöscht werden",
-  "2a75a0477e58f02c": ["Projekte: ", ["projects"]],
-  "985e9f1dac7c604e": "Projekte durchsuchen",
-  "c5411f9b4e5753a8": "Projekte durchsuchen...",
-  "a39800db88f2d5c6": ["Projekteinstellungen für ", ["project"]],
   "67869bdb794465ef": "Suchergebnisse für Threads",
   "234faf7d865dd9e7": "Thread-Nachrichten konnten nicht durchsucht werden",
   "783b07af89f80cc1": "Keine Threads gefunden",
@@ -8158,7 +8154,6 @@
   "663f4b255cfd45d7": "Erledigt",
   "3fa8f2db539948b2": "Wird geladen",
   "b655b62eded46c1a": "Ältere Threads konnten nicht geladen werden. Erneut versuchen",
-  "08ff4b5e32bc46b8": "Keine passenden Projekte.",
   "6392f9e0f61ae70c": "Noch keine Projekte",
   "19df05d390e2c3ae": "Alle Projekte anzeigen",
   "84fa7d3765db7e84": "Noch keine Threads",
@@ -8553,6 +8548,18 @@
   ],
   "07c842b71b071d03": [["tooltipLead"], ": ", ["title"]],
   "81a0a9e28d128393": "Terminal-Prozess läuft",
+  "231c9f85d96ddef0": ["Issue ", ["key"], ": ", ["title"], ", ", ["state"]],
+  "35e3215e8ad8e268": ["Issue ", ["key"], ": ", ["title"]],
+  "aa39617918698ec0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " verknüpftes Issue"],
+        "other": [["count"], " verknüpfte Issues"]
+      }
+    ]
+  ],
   "156e2b42b0b5133e": [
     [
       "count",
@@ -8773,6 +8780,7 @@
   "6fe02f72ebeedc56": "Konfigurieren",
   "1a1f6c37865a03ce": "Build",
   "b4126ac8b7bff51c": "Debuggen",
+  "a58c31c2faf929f3": "Skript nicht gefunden.",
   "d24bd290598ff8dc": "Diese Verbindung kann keine Projektaktionen ändern.",
   "63e94a56d1d6fda2": "Diese Verbindung kann keine Tastenkürzel ändern.",
   "23aec268bfdb8bfa": "Name ist erforderlich.",
@@ -10091,9 +10099,11 @@
   "5c40f1cc9782862d": "Klicken, um das Konto anzuzeigen",
   "e8077c880effb48e": "Klicken, um das Konto auszublenden",
   "6df4c22a9ae17336": "Nutzung verwalten",
-  "4c363d865e9f082e": "Projekt wählen",
   "348af08b0abfeedd": "Projekt hinzufügen",
+  "4c363d865e9f082e": "Projekt wählen",
   "3054a3b9fe618eeb": ["In Gruppe ", ["name"]],
+  "985e9f1dac7c604e": "Projekte durchsuchen",
+  "c5411f9b4e5753a8": "Projekte durchsuchen...",
   "1bbfd30a652f7e0f": "oder ohne Projekt starten",
   "f003a9f95602d5f5": [
     {
@@ -10103,6 +10113,7 @@
     " zum Starten"
   ],
   "99c183d2407cd36d": "Füge ein Projekt hinzu, um zu starten",
+  "08ff4b5e32bc46b8": "Keine passenden Projekte.",
   "90f531e74be9f1ea": ["Was sollen wir in ", ["project"], " bauen?"],
   "e89f7d6b263386e0": "Was sollen wir bauen?",
   "2c283e575bd29741": "Medien",
@@ -10309,7 +10320,6 @@
   "1b701d046029f013": "Datei kann nicht im Browser geöffnet werden",
   "e302f2ff8b95e12b": "Relativer Pfad konnte nicht kopiert werden",
   "62464c2e857ca14f": "Vollständiger Pfad konnte nicht kopiert werden",
-  "b0f0eb1ac68d5dc8": "Zwischenablage-API nicht verfügbar.",
   "c0da2587fc795ced": "Medienvorschau",
   "ca22903258f8a238": "Im integrierten Browser öffnen",
   "46377bad527326ed": "Herunterladen",
@@ -10843,7 +10853,6 @@
     },
     " weitere anzeigen"
   ],
-  "35e3215e8ad8e268": ["Issue ", ["key"], ": ", ["title"]],
   "0d98ad687ea383e8": [
     [
       "count",
@@ -11092,10 +11101,12 @@
   "95937b8d260b6a03": [["timeLeft"], " % des Zeitfensters übrig"],
   "faee49a94a7f52f7": ["Wird in ", ["duration"], " zurückgesetzt · ", ["time"]],
   "97e259062514b692": [["left"], " % übrig"],
+  "ce5c14971ba74aae": [["label"], ": ", ["used"], " % verbraucht"],
   "b2623d5adf5b4887": [["label"], ": ", ["left"], " % übrig"],
   "8e3bdf76bd97ef90": "Angemeldete Konten",
   "f6729ad1815600e9": ["+", ["percent"], " % in ", ["duration"], " · ", ["time"]],
   "cc79e9adf707d227": ["Von ", ["sources"]],
+  "ca834f7ebabb9f37": [["label"], ": ", ["used"], " % verbraucht über ", ["accounts"], " Konten"],
   "bdcef6cf8a531442": [["label"], ": ", ["left"], " % übrig über ", ["accounts"], " Konten"],
   "fb9a968239b0bfc2": [["label"], ": ", ["value"]],
   "3484ce88f43275a5": "Die Zwischenablage-API ist beim Kopieren der Admin-Anfrage nicht verfügbar.",
@@ -11775,6 +11786,7 @@
   "0a58171324dc365f": "Vorschau konnte nicht geöffnet werden",
   "d20f79d41609a48e": "Codeblock im Chat",
   "31b60d3150b19482": "Diese Frage kann keine Anhänge annehmen.",
+  "422734bb99eac85f": ["Du kannst bis zu ", ["max"], " Dateien pro Nachricht anhängen."],
   "ae7c801438d57a3c": ["„", ["name"], "“ konnte nicht als Bild gelesen werden."],
   "e6fe89c225496515": [
     "'",
@@ -11782,7 +11794,6 @@
     "' ist kein unterstützter Bildtyp. Hänge GIF-, HEIC-, HEIF-, JPEG-, PNG- oder WebP-Bilder an."
   ],
   "019717b4c58809c6": ["„", ["name"], "“ ist zu groß zum Anhängen, selbst nach der Komprimierung."],
-  "422734bb99eac85f": ["Du kannst bis zu ", ["max"], " Dateien pro Nachricht anhängen."],
   "d4e09351930b6f94": ["'", ["name"], "' ist leer oder konnte nicht gelesen werden."],
   "c6ccb0295c76cfbb": ["Großer eingefügter Text als ", ["name"], " angehängt"],
   "e21de5544877528d": [
@@ -11878,6 +11889,8 @@
   "5608ecc50b01947d": "Abgelegte Rechner können nicht in eine Antwort",
   "ef4cb923bcc27e45": "Abgelegte Dateien gehören zu einer anderen Umgebung",
   "accf62d0df299c53": "Stelle diesen Prompt in der Umgebung wieder her, die seine Dateien erhalten hat.",
+  "3a642798c6a63f6d": "Abgelegte Thread-Erwähnungen gehören zu einer anderen Umgebung",
+  "766a05f89d701f65": "Stelle diesen Prompt in einer Umgebung wieder her, die diese Threads lesen kann.",
   "0fd73b26bb7d56d5": "Stelle diesen Prompt wieder her, sobald seine Bilder gespeichert sind.",
   "ba7c2c6a906261d5": "Wiederhergestellter Prompt erscheint möglicherweise wieder in der Ablage",
   "8cab6f88570418eb": "Der Browserspeicher hat die Aktualisierung abgelehnt, daher könnte dieser Eintrag nach dem Neuladen noch da sein.",
@@ -11987,7 +12000,6 @@
   "403ea72058c9e917": "Wiederholen",
   "0b4734029bbd1829": "Das Skript wurde gelöscht, aber sein Tastenkürzel konnte nicht entfernt werden, weil sich die Berechtigung geändert hat.",
   "547d15c444d601ac": "Das Skript wurde gespeichert, aber diese Verbindung kann keine Tastenkürzel mehr ändern.",
-  "a58c31c2faf929f3": "Skript nicht gefunden.",
   "ba23dd67ab86b83e": ["Aktion „", ["name"], "“ gelöscht"],
   "a2a2f8a1295648e2": "Unbekannt",
   "5fb57d41f6b19fc6": "Aktion konnte nicht gelöscht werden",
@@ -13183,6 +13195,7 @@
   "9d82ebf35bfb4043": "Hier ist noch nichts passiert.",
   "72676bb6ee0259c2": "Status",
   "b41dac24853bef0c": "Beteiligung",
+  "b80b9f86f2172c46": "Alle Projekte",
   "5bcb1854d06fdb27": [["hidden"], " ausgeblendet"],
   "e339f34bb2e4ad66": "Beliebig",
   "2b234896c0ffea22": [
@@ -13865,6 +13878,7 @@
   "fd70fd2901ce4695": "An Chat anhängen",
   "f5c8b08a9b00899b": "Screenshot-Pfad kann nicht kopiert werden",
   "a46a40ee11ab130e": "Aufnahmepfad kann nicht kopiert werden",
+  "b0f0eb1ac68d5dc8": "Zwischenablage-API nicht verfügbar.",
   "409b7b3fddc75973": "Aufnahme kann nicht gestoppt werden",
   "cb25da6e6a0ee47f": "Aufnahme kann nicht gestartet werden",
   "51c6114e19228270": "Screenshot kann nicht erstellt werden",
@@ -16175,16 +16189,16 @@
   "e15dec65e9af7991": "Keine archivierten Threads",
   "d0091af66f464127": "Verbundene Umgebungen werden geprüft.",
   "733f2678bd120c7e": "Archivierte Threads erscheinen hier.",
-  "d0f1c09ce8cffc05": [
+  "5792186af998d39a": [
     "Archiviert ",
     {
       "i": 1,
-      "v": "rt"
+      "v": "v"
     },
     " · Erstellt ",
     {
       "i": 2,
-      "v": "rt"
+      "v": "v"
     }
   ],
   "71b051cc106b540c": [
@@ -17031,6 +17045,7 @@
   "0b94a344e96fcd76": "Lokal bereits verfügbar",
   "6f07262f55e55748": "Verbunden",
   "d0ff3301635f91ab": "Fehler anzeigen",
+  "2a2a42b92a143046": "Dieser Geräte-Host existiert nicht mehr.",
   "22ae7f418a124cfb": "Host speichern",
   "95ba87d3f22e9cdd": "Geräteliste ist möglicherweise unvollständig",
   "265a9156386708bf": "iOS-Liste ist möglicherweise unvollständig",
@@ -18098,6 +18113,7 @@
   "c684ff9c409fc8c0": "Client-Secret",
   "2645be659a9140fb": "Aussteller, falls nicht der des Servers",
   "7cdd2d273988c65d": "Token-Endpunkt, falls nicht unter der Adresse des Ausstellers",
+  "ef9d2fa913e924e7": "Dieser MCP-Server existiert nicht mehr.",
   "27b44316eab62b46": "Server hinzufügen",
   "2b0f8d651969c82d": "S2Code hat bereits einen Server mit diesem Namen.",
   "d5ae1220fef464ca": "Verwende Kleinbuchstaben, Ziffern, - und _, beginnend mit einem Buchstaben.",
@@ -19372,6 +19388,7 @@
   "a844a27ea5562bea": "Beim Zusammenfassen wird die neueste Payload einmal ausgeführt, wenn das Zeitfenster ab der ersten Zustellung endet. Leere Schlüssel werden normal ausgeführt.",
   "3251afd79525a3fd": "Signatur verlangen",
   "c44384bc2871dca0": "Anfragen ohne gültige HMAC-SHA256-Signatur des Bodys ablehnen.",
+  "b2c855fe7aff25cf": "Ausführen am",
   "aceef99b454c3fd2": "Ausführen um",
   "06c1387ed52a09c7": "am",
   "c252355a8f2e8f2d": "Ausführen alle",
@@ -19568,6 +19585,7 @@
   "7be755d463d8e89c": "Diff-Farben",
   "8093a166374c3111": "Panel-Animationen",
   "4289aa2fe13992f5": "Sprache",
+  "c3a48b9bbe9004ae": "Verbrauchte Nutzung anzeigen",
   "3ac964c639e5b2de": "Uhrzeitformat",
   "6a994710fa6038b8": "In-App-Benachrichtigungen",
   "34e6a30e96e3a25c": "Projektgruppierung",
@@ -19631,6 +19649,7 @@
   "d270fb0473096c24": "Beenden per Tastenkürzel auf Standard zurücksetzen",
   "3d5b9f9cfd475dd8": "Beenden per Tastenkürzel",
   "5800d26cbadde60a": "Anzeige",
+  "39b83a62239554fc": "Richtung der Nutzungslimit-Balken auf Standard zurücksetzen",
   "62510e88066336b3": "Sprache auf Standard zurücksetzen",
   "3f671ca6449aa067": "Uhrzeitformat auf Standard zurücksetzen",
   "f2450e56e5c042ec": "Zeitstempelformat",
@@ -19757,6 +19776,7 @@
   "84f3d2cefc8d2a74": "Vor dem Löschen eines Threads samt Chatverlauf nachfragen.",
   "ca169211b232a6c4": "Nachfragen, bevor Terminals geschlossen und ihre laufenden Prozesse gestoppt werden.",
   "3fc130f1e8170073": "Bei „Gedrückt halten“ beendet auch zweimaliges schnelles Drücken die App.",
+  "3c6389b97a0c96f7": "Nutzungsbalken von 0 % bis 100 % Verbrauch füllen, statt die verbleibende Menge zu leeren.",
   "72c7fda6ae301e6d": "Systemstandard folgt der Sprache deines Browsers oder Betriebssystems.",
   "b9ebecdb8db71466": "Systemstandard folgt dem Uhrzeitformat deines Browsers oder Betriebssystems.",
   "62f8a7774dc1ffb7": "Einreihen",
@@ -20215,13 +20235,13 @@
       }
     ]
   ],
-  "10a85bb6ce4c7947": [
+  "4982cc81f15d2b83": [
     [
       "count",
       "plural",
       {
         "one": "Tag",
-        "other": "Tage"
+        "other": "Tagen"
       }
     ]
   ],
@@ -20624,6 +20644,16 @@
   "06488e13efb35ebc": "Worktree-Speicherort",
   "95e2dbc011342486": [["label"], " verringern"],
   "d3f2820b22c3cd5c": [["label"], " in Tagen"],
+  "10a85bb6ce4c7947": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Tag",
+        "other": "Tage"
+      }
+    ]
+  ],
   "878dfa56ffa95ed2": [["label"], " erhöhen"],
   "643ce90b70e3e880": "Worktrees",
   "6b24800eb19dce6d": "Rotierte Logs",
@@ -20854,6 +20884,7 @@
   "2e487089c231536b": "Dienst",
   "c732b08a5fa8c3d7": "Basis-URL",
   "3953d1cccd71ab7e": "Name (optional)",
+  "ab87d14b862648c5": "Dieser Textgenerator existiert nicht mehr.",
   "9d9bb2b3999c408b": [
     {
       "i": 1,
@@ -21618,6 +21649,7 @@
   "06fc34ffaa476b64": "benachrichtigung ton hinweis abschluss eingabe genehmigung desktop",
   "e53926e46882fb86": "benachrichtigung toast popup abschluss eingabe genehmigung fehler",
   "5ac8ffe5a0115823": "locale translation english deutsch german español spanish français french português portuguese brasil brazilian chinese 中文 japanese 日本語 korean 한국어 russian русский schwedisch swedish svenska sprache idioma langue 语言 言語 언어 язык",
+  "c63e9a5eafa16acb": "Nutzung Limits Balken Richtung verbraucht verbleibend Kontingent Prozent",
   "c07429ef849c64c3": "zeitstempel uhr gebietsschema system browser betriebssystem 12 stunden 24 stunden",
   "91e5a5c66217e7d0": "ausgabe token absatz gepuffert warten turn runde legacy",
   "70b8c36ffa9244b8": "diff leerzeichen ignorieren bearbeitungen standard",
@@ -21847,6 +21879,8 @@
   "47b0ec14afc8d78e": ", fehlgeschlagen",
   "d65c42826207b5ea": ", fertig",
   "ed6d7d499e49f776": ", arbeitet",
+  "2a75a0477e58f02c": ["Projekte: ", ["projects"]],
+  "a39800db88f2d5c6": ["Projekteinstellungen für ", ["project"]],
   "e2d530b6975f1016": "Hinweis zum Anbieter-Update schließen",
   "3cef7762c22f5fb1": "Ausblenden, bis sich der Anbieterstatus ändert",
   "0d3c18666db35887": ["Gruppenaktionen für ", ["name"]],
@@ -21899,17 +21933,6 @@
   "615d2fdc0a93bb24": "Aufgeweckt",
   "3289313a9cc92802": "Fertig",
   "915c92ecde05b381": "Ausstehend",
-  "231c9f85d96ddef0": ["Issue ", ["key"], ": ", ["title"], ", ", ["state"]],
-  "aa39617918698ec0": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " verknüpftes Issue"],
-        "other": [["count"], " verknüpfte Issues"]
-      }
-    ]
-  ],
   "5d951bbad16901a1": "Angeheftet",
   "c44f94c59e5d5430": [
     [
@@ -22384,6 +22407,24 @@
   "4a026afae5f2ff86": "Gerade gibt es nichts zurückzusetzen.",
   "31f9b9adac633168": "Kein Reset-Guthaben mehr.",
   "24b652dda26e8062": "Dieses Guthaben wurde bereits eingelöst.",
+  "e0baa87d79ec7ed5": [["label"], ": ", ["used"], " % verbraucht, ", ["resetsIn"]],
+  "cdf3d054142d3cdc": [
+    ["label"],
+    ": ",
+    ["used"],
+    " % verbraucht, ",
+    ["timeLeft"],
+    " % des Zeitfensters übrig, ",
+    ["resetsIn"]
+  ],
+  "10751469b037b920": [
+    ["label"],
+    ": ",
+    ["used"],
+    " % verbraucht, ",
+    ["timeLeft"],
+    " % des Zeitfensters übrig"
+  ],
   "db30cb90467b0d08": [["label"], ": ", ["remaining"], " % übrig, ", ["resetsIn"]],
   "2e9a6585b67178ab": [["label"], ": ", ["remaining"], " % übrig"],
   "c87fc6747c147890": [
@@ -22403,6 +22444,7 @@
     ["timeLeft"],
     " % des Zeitfensters übrig"
   ],
+  "1ce8ed8a85af072d": [["used"], " % verbraucht · ", ["timeLeft"], " % des Zeitfensters übrig"],
   "6977df3fb154ad9c": [["remaining"], " % übrig · ", ["timeLeft"], " % des Zeitfensters übrig"],
   "b7d2b3e87fd73e81": [["remaining"], " % übrig"],
   "8916271b7399914a": ["Zurückgesetzt ", ["resetsAt"], " · ", ["resetsIn"]],
@@ -22414,17 +22456,21 @@
   "41f3328940bf1211": ["Konto ", ["initials"]],
   "21fbd82ecb2862c7": "Tarif",
   "542b6cc324265cb6": "Über",
+  "1d28859f957f9a4b": "Verbraucht",
   "b542cf2e60ab1a0a": "Übrig",
   "d842db45f35ec58e": "Zurücksetzung",
   "e686e0ac1986b577": "Gleichmäßiges Tempo",
+  "4817dcff4ca87b3a": [["elapsed"], " % sollten jetzt verbraucht sein"],
   "9915572f1f5d2fac": [["timeLeft"], " % sollten jetzt übrig sein"],
   "1c882890d60a10ff": "Stellt wieder her",
   "978ddc74c8ebe025": ["+", ["percent"], " % des Kontingents"],
   "1d276746d73a51bd": "Reset-Guthaben wird verwendet…",
+  "aaece382549a115a": [["name"], ": ", ["used"], " % verbraucht"],
   "06ec0d8964fa64d8": [["name"], ": ", ["remaining"], " % übrig"],
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "0-$-Limit",
   "809a44f7d19a7a67": "Nutzung verwalten",
+  "8df7cab528d61531": "verbraucht",
   "a00e74aaa421c524": "übrig",
   "79dc57b3b1a40f91": [
     {
@@ -22446,8 +22492,8 @@
       "v": "v"
     }
   ],
+  "2b1382ccf03fdc15": "S2Code cannot show limits for ChatGPT connections. View your usage in ChatGPT, or use a Codex CLI subscription login to see limits here.",
   "8bd6f07136317c8f": "Kein Anbieter in den ausgewählten Umgebungen meldet Abo-Limits.",
-  "87f5d0c61b335f38": "Nutzung in ChatGPT mit deinem verbundenen Konto ansehen.",
   "d57eef71f53204b9": "Kosten",
   "794c799ae95f95cd": "Ohne Preis",
   "f22f04439026c7a9": "Tokens",

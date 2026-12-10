@@ -21,6 +21,7 @@ import {
   ProjectId,
   clampedPositiveInt,
   ThreadGroup,
+  OrchestratorMcpModelSelection,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
@@ -180,7 +181,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
-    modelSelection: Schema.optional(ModelSelection),
+    modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     autoSettle: Schema.optional(Schema.NullOr(Schema.Literal(false))),
   }),
   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),

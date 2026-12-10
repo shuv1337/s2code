@@ -289,6 +289,8 @@ const Preferences = Schema.Struct({
   liveActivitiesEnabled: Schema.Boolean,
   /** Whether haptic ticks play while assistant replies stream in. */
   streamingHapticsEnabled: Schema.Boolean,
+  /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
+  usageLimitsShowUsed: Schema.Boolean,
 });
 export type Preferences = typeof Preferences.Type;
 
@@ -333,6 +335,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   microphones: [],
   liveActivitiesEnabled: true,
   streamingHapticsEnabled: false,
+  usageLimitsShowUsed: false,
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -510,6 +513,11 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Schema.Boolean,
       record.streamingHapticsEnabled,
       DEFAULT_PREFERENCES.streamingHapticsEnabled,
+    ),
+    usageLimitsShowUsed: fieldOr(
+      Schema.Boolean,
+      record.usageLimitsShowUsed,
+      DEFAULT_PREFERENCES.usageLimitsShowUsed,
     ),
   };
 }

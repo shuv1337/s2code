@@ -22,7 +22,11 @@
       "reason": "Upstream #49678 now SIGKILLs a remote server stuck shutting down and relaunches; its test 'a reconnect replaces a previous server stuck shutting down' covers the scenario."
     }
   ],
-  "forkTestRenames": {},
+  "forkTestRenames": {
+    "apps/server/src/vcs/GitVcsDriverCore.test.ts": {
+      "[\"refName operations\",\"refuses exhausted automatic suffixes without changing existing branches\"]": "[\"refName operations\",\"continues past 100 occupied automatic suffixes without changing existing branches\"]"
+    }
+  },
   "allowedCiJobs": ["ci"],
   "requiredCiSteps": {
     "ci": [

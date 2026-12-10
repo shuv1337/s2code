@@ -28,6 +28,8 @@ vi.mock(import("../../hooks/useScratchProject"), async (original) => ({
   ...(await original()),
   useScratchProject: (() => ({
     scratchEnvironmentId: () => state.primary?.environmentId ?? null,
+    scratchWorkspaceRootFor: (environmentId: string) =>
+      environmentId === state.primary?.environmentId ? "/scratch" : null,
     openScratchProject: state.openScratch,
   })) as never,
 }));
