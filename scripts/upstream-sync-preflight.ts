@@ -366,7 +366,8 @@ function scriptTestEntries(file: string, source: string) {
       const title = node.arguments[0];
       const literal = title && ts.isStringLiteralLike(title) ? title.text : undefined;
       const modifier = modifiers.at(-1) ?? "";
-      const usesFactory = modifier === "each" || conditionalTestFactories.has(modifier);
+      const usesFactory =
+        modifier === "each" || modifier === "for" || conditionalTestFactories.has(modifier);
       if ((factory !== undefined || aliasedTest) === usesFactory && !modifiers.includes("layer")) {
         if (name === "describe" && literal !== undefined) scopes = [...scopes, literal];
         if (name === "it" || name === "test") {

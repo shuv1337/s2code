@@ -516,6 +516,12 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       upstream: upstreamTest,
     },
     {
+      label: "a renamed parameterized for call on an inline conditional factory",
+      fork: 'it.skipIf(false).for([1])("fork-for", () => {});\n',
+      missing: 'it.skipIf(false).for([1])("renamed-for", () => {});\n',
+      upstream: upstreamTest,
+    },
+    {
       label: "a call through a reassigned let instead of the fork test",
       fork: forkAddition,
       missing: [
