@@ -22,6 +22,7 @@
       "reason": "Upstream #49678 now SIGKILLs a remote server stuck shutting down and relaunches; its test 'a reconnect replaces a previous server stuck shutting down' covers the scenario."
     }
   ],
+  "forkTestRenames": {},
   "allowedCiJobs": ["ci"],
   "requiredCiSteps": {
     "ci": [

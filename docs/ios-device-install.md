@@ -171,13 +171,20 @@ cp -R "$APP" "$IPA_DIR/Payload/"
     zip -qy S2CodeNightly.ipa \
       Payload/S2CodeNightly.app/Info.plist \
       Payload/S2CodeNightly.app/embedded.mobileprovision &&
-    zip -qry S2CodeNightly.ipa Payload
+    zip -qry S2CodeNightly.ipa Payload &&
+    sqim upload --device --ipa "$IPA_DIR/S2CodeNightly.ipa"
 )
-sqim upload --device --ipa "$IPA_DIR/S2CodeNightly.ipa"
 ```
 
+Run each app's upload from its own directory (the fresh `IPA_DIR` above), even if
+the IPAs have different bundle IDs. In Sqim v0.2.4, uploading from the same
+working directory can replace a previous link and leave its page and manifest
+returning HTTP 404.
+
 After the upload exits 0, set `SQIM_URL` to the printed HTTPS install link
-(`https://build.sqim.dev/sqim/install/<token>`). Share it only if this check passes:
+(`https://build.sqim.dev/sqim/install/<token>`). After all uploads, open every
+install link and check its manifest against the intended bundle ID before sharing.
+For Nightly:
 
 ```bash
 (
@@ -269,7 +276,7 @@ xcodebuild \
   -archivePath "$DERIVED/S2CodeNightly.xcarchive" \
   DEVELOPMENT_TEAM="$APPLE_TEAM_ID" archive
 
-xcodebuild -exportArchive \
+PATH="/usr/bin:$PATH" xcodebuild -exportArchive \
   -archivePath "$DERIVED/S2CodeNightly.xcarchive" \
   -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
   -exportPath "$DERIVED/adhoc"
@@ -277,6 +284,10 @@ EXPORTED_IPA=$(find "$DERIVED/adhoc" -maxdepth 1 -name '*.ipa' -print -quit)
 unzip -q "$EXPORTED_IPA" -d "$DERIVED/adhoc-unpacked"
 APP="$DERIVED/adhoc-unpacked/Payload/S2CodeNightly.app"
 ```
+
+Keep `/usr/bin` first for export. If Homebrew rsync 3.4.1 is first on `PATH`,
+Apple's rsync can launch it as its helper. Homebrew rsync rejects
+`--extended-attributes`, causing `exportArchive Copy failed`.
 
 Run the signed-app checks above against this exported `APP`. The app and profile
 must both report `aps-environment=production`. Distribute `EXPORTED_IPA` through

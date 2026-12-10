@@ -404,6 +404,56 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
     }),
   );
 
+  it.effect("only credits a fork-test rename for one surplus destination declaration", () =>
+    Effect.gen(function* () {
+      const { root, write } = yield* fixture();
+      const declaration = (title: string) => `it("${title}", () => {});\n`;
+      const title = (name: string) => JSON.stringify([name]);
+      const renames = { [forkTest]: { [title("first")]: title("renamed") } };
+      const check = () => gate(root, "fork-main", "upstream", undefined, renames);
+      yield* write(forkTest, declaration("renamed") + declaration("second"));
+      expect(yield* check()).toEqual([]);
+      yield* write(forkTest, declaration("second"));
+      expect(yield* check()).toEqual(["Fork tests"]);
+      expect(
+        yield* gate(root, "fork-main", "upstream", undefined, {
+          [forkTest]: { [title("first")]: title("second") },
+        }),
+      ).toEqual(["Fork tests"]);
+
+      yield* write(forkTest, declaration("renamed"));
+      expect(
+        yield* gate(root, "fork-main", "upstream", undefined, {
+          [forkTest]: { ...renames[forkTest], [title("second")]: title("renamed") },
+        }),
+      ).toEqual(["Fork tests"]);
+    }),
+  );
+
+  it.effect("does not credit an upstream test as a fork rename", () =>
+    Effect.gen(function* () {
+      const { root, git, write } = yield* fixture();
+      const replacement = 'it("renamed fork addition", () => {});\n';
+      yield* git(["switch", "upstream"]);
+      yield* write(sharedTest, commonTest + replacement);
+      yield* git(["commit", "-am", "Upstream adds a same-titled test"]);
+      yield* git(["switch", "main"]);
+      const check = () =>
+        gate(root, "fork-main", "upstream", undefined, {
+          [sharedTest]: { '["fork addition"]': '["renamed fork addition"]' },
+        });
+      yield* write(sharedTest, commonTest + replacement);
+      expect(yield* check()).toEqual(["Fork tests"]);
+
+      yield* write(sharedTest, commonTest + forkAddition);
+      yield* git(["merge", "--no-commit", "upstream"], 1);
+      yield* write(sharedTest, commonTest + replacement + replacement);
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(sharedTest, commonTest + replacement + forkAddition);
+      expect(yield* check()).toEqual([]);
+    }),
+  );
+
   it.effect(
     "requires upstream additions without restoring cases previously retired by the fork",
     () =>
@@ -774,6 +824,64 @@ it.layer(NodeServices.layer)("preflight commands", (it) => {
       expect(yield* local.read(`.cache/sync/${advance}/inventory.json`)).toContain(
         `"upstream": "${advance}"`,
       );
+    }),
+  );
+
+  it.effect("lists clean weave merges that differ from or conflict in a line merge", () =>
+    Effect.gen(function* () {
+      const remote = yield* makeRepo();
+      const local = yield* makeRepo();
+      const common = "first\n\nunchanged\n\nlast\n";
+      yield* remote.write(".gitattributes", "*.weave merge=weave\n");
+      for (const file of ["differs.weave", "conflicts.weave", "agrees.weave", "plain.txt"]) {
+        yield* remote.write(file, common);
+      }
+      yield* remote.git(["add", "."]);
+      yield* remote.git(["commit", "-m", "Common ancestor"]);
+      yield* local.git(["remote", "add", "upstream", remote.root]);
+      yield* local.git(["fetch", "upstream"]);
+      yield* local.git(["switch", "-c", "fork", "upstream/main"]);
+      yield* local.git(["config", "merge.weave.driver", "true"]);
+      for (const file of ["differs.weave", "conflicts.weave", "agrees.weave", "plain.txt"]) {
+        yield* local.write(file, common.replace("first", "ours"));
+      }
+      yield* local.git(["commit", "-am", "Fork changes"]);
+      yield* remote.write("differs.weave", common.replace("last", "theirs"));
+      yield* remote.write("conflicts.weave", common.replace("first", "theirs"));
+      yield* remote.write("agrees.weave", common.replace("first", "ours"));
+      yield* remote.write("plain.txt", common.replace("first", "theirs"));
+      yield* remote.git(["commit", "-am", "Upstream changes"]);
+      const upstream = yield* remote.git(["rev-parse", "HEAD"]);
+
+      const result = yield* local.cli(["inventory", "--base", "fork"]);
+      expect(result.code, result.output).toBe(0);
+      const output = `.cache/sync/${upstream}`;
+      expect(JSON.parse(yield* local.read(`${output}/inventory.json`))).toMatchObject({
+        conflictCount: 1,
+        entries: [
+          {
+            file: "conflicts.weave",
+            conflicted: false,
+            weaveDivergent: "line merge conflicts",
+          },
+          {
+            file: "differs.weave",
+            conflicted: false,
+            weaveDivergent: "clean line merge differs",
+          },
+          { file: "plain.txt", conflicted: true, weaveDivergent: null },
+        ],
+      });
+      const workOrder = yield* local.read(`${output}/work-order.md`);
+      expect(workOrder).toContain("weave-divergent: review (line merge conflicts)");
+      expect(workOrder).toContain("weave-divergent: review (clean line merge differs)");
+      expect(workOrder).not.toContain("agrees.weave");
+
+      yield* local.git(["merge", "--no-commit", upstream], 1);
+      const resolution = yield* local.cli(["resolve-mechanical"]);
+      expect(resolution.code, resolution.output).toBe(0);
+      expect(resolution.output).toContain("differs.weave: weave-divergent: review");
+      expect(yield* local.git(["diff", "--name-only", "--diff-filter=U"])).toBe("plain.txt");
     }),
   );
 

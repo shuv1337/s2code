@@ -146,6 +146,55 @@ function mechanicalAction(file: string) {
   return null;
 }
 
+const simulateMerge = Effect.fn("upstreamSync.simulateMerge")(function* (
+  root: string,
+  ours: string,
+  theirs: string,
+  config: readonly string[] = [],
+) {
+  const result = yield* run(
+    root,
+    "git",
+    [...config, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs],
+    { allowedExit: 1 },
+  );
+  const [tree, ...conflicts] = paths(result.stdout);
+  if (tree === undefined) {
+    return yield* new SyncError({ message: "git merge-tree did not return a result tree." });
+  }
+  return { tree, conflicts, stderr: result.stderr };
+});
+
+const compareLineMerge = Effect.fn("upstreamSync.compareLineMerge")(function* (
+  root: string,
+  ours: string,
+  theirs: string,
+  weave: { tree: string; conflicts: ReadonlyArray<string> },
+) {
+  // Let Git select the same three inputs for weave and diff3, including renamed and added files.
+  // merge-file writes to Git's temporary %A; comparing trees keeps the comparison byte-exact.
+  const line = yield* simulateMerge(root, ours, theirs, [
+    "-c",
+    "merge.weave.driver=git merge-file --diff3 %A %O %B",
+  ]);
+  const conflicts = new Set(weave.conflicts);
+  const lineConflicts = new Set(line.conflicts);
+  const different = yield* changeNames(root, weave.tree, line.tree);
+  return new Map(
+    [...new Set([...different, ...lineConflicts])]
+      .filter((file) => !conflicts.has(file))
+      .map((file) => [
+        file,
+        lineConflicts.has(file) ? "line merge conflicts" : "clean line merge differs",
+      ]),
+  );
+});
+
+const weaveDriver = (root: string) =>
+  run(root, "git", ["config", "--get", "merge.weave.driver"], { allowedExit: 1 }).pipe(
+    Effect.map(({ stdout }) => stdout.trim()),
+  );
+
 const inventory = Effect.fn("upstreamSync.inventory")(function* (
   root: string,
   baseRef: string,
@@ -185,23 +234,13 @@ const inventory = Effect.fn("upstreamSync.inventory")(function* (
     .split("\n")
     .filter(Boolean);
 
-  const driver = yield* run(root, "git", ["config", "--get", "merge.weave.driver"], {
-    allowedExit: 1,
-  });
-  if (!driver.stdout.trim()) {
+  if (!(yield* weaveDriver(root))) {
     return yield* new SyncError({ message: "Configure the weave merge driver before inventory." });
   }
-  const result = yield* run(
-    root,
-    "git",
-    ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, upstream],
-    { allowedExit: 1 },
-  );
-  const [tree, ...files] = paths(result.stdout);
-  if (tree === undefined) {
-    return yield* new SyncError({ message: "git merge-tree did not return a result tree." });
-  }
-  const { entities, warnings } = yield* parseWeave(result.stderr);
+  const weave = yield* simulateMerge(root, base, upstream);
+  const { tree, conflicts: files } = weave;
+  const divergent = yield* compareLineMerge(root, base, upstream, weave);
+  const { entities, warnings } = yield* parseWeave(weave.stderr);
   const warningsByFile = Map.groupBy(warnings, (warning) => warning.file);
   const sizes = new Map<string, number>();
   for (const row of paths(yield* git(root, ["ls-tree", "-rlz", tree]))) {
@@ -210,20 +249,23 @@ const inventory = Effect.fn("upstreamSync.inventory")(function* (
   }
 
   const conflictSet = new Set(files);
-  const entries = [...new Set([...files, ...warningsByFile.keys()])].sort().map((file) => {
-    const { name: bucket, invariant } = classifyPath(file);
-    const conflicted = conflictSet.has(file);
-    return {
-      file,
-      bucket,
-      invariant,
-      conflicted,
-      mechanical: conflicted ? mechanicalAction(file) : null,
-      mergedBytes: sizes.get(file) ?? null,
-      entities: entities.get(file) ?? [],
-      warnings: warningsByFile.get(file) ?? [],
-    };
-  });
+  const entries = [...new Set([...files, ...warningsByFile.keys(), ...divergent.keys()])]
+    .sort()
+    .map((file) => {
+      const { name: bucket, invariant } = classifyPath(file);
+      const conflicted = conflictSet.has(file);
+      return {
+        file,
+        bucket,
+        invariant,
+        conflicted,
+        mechanical: conflicted ? mechanicalAction(file) : null,
+        mergedBytes: sizes.get(file) ?? null,
+        entities: entities.get(file) ?? [],
+        warnings: warningsByFile.get(file) ?? [],
+        weaveDivergent: divergent.get(file) ?? null,
+      };
+    });
   const conflictsByBucket = Object.fromEntries(
     [
       ...Map.groupBy(
@@ -237,9 +279,9 @@ const inventory = Effect.fn("upstreamSync.inventory")(function* (
   const workOrder = [
     `# Upstream sync work order: ${upstream}`,
     "",
-    `${behind} behind / ${ahead} ahead; ${files.length} conflicts; ${warnings.length} weave advisories.`,
+    `${behind} behind / ${ahead} ahead; ${files.length} conflicts; ${warnings.length} weave advisories; ${divergent.size} weave-divergent.`,
     "",
-    "Sizes are merged file bytes. Clean files are listed when weave flagged them for review.",
+    "Sizes are merged file bytes. Review clean files with weave warnings or a divergent line merge.",
     ...[...Map.groupBy(builderEntries, (entry) => entry.bucket)].flatMap(([bucket, group]) => [
       "",
       `## ${bucket}`,
@@ -248,6 +290,7 @@ const inventory = Effect.fn("upstreamSync.inventory")(function* (
       "",
       ...group.flatMap((entry) => [
         `- ${mdCode(entry.file)} (${entry.mergedBytes ?? "unknown"} bytes${entry.conflicted ? "" : "; clean merge"})${entry.entities.length ? `: ${entry.entities.map(mdCode).join(", ")}` : ""}`,
+        ...(entry.weaveDivergent ? [`  - weave-divergent: review (${entry.weaveDivergent})`] : []),
         ...entry.warnings.map(
           ({ kind, entity, message }) =>
             `  - ${mdCode(kind)} ${mdCode(entity)}: ${message.replaceAll("\n", " ")}`,
@@ -275,7 +318,7 @@ const inventory = Effect.fn("upstreamSync.inventory")(function* (
   yield* fs.writeFileString(path.join(output, "work-order.md"), workOrder);
   yield* Console.log(
     `Upstream ${upstream} (merge base ${mergeBase.slice(0, 10)}): ${behind} behind, ${ahead} ahead, ${newUpstreamTags.length} new upstream tags.`,
-    `\n${files.length} conflicts, ${warnings.length} weave advisories.`,
+    `\n${files.length} conflicts, ${warnings.length} weave advisories, ${divergent.size} weave-divergent.`,
   );
   for (const [bucket, count] of Object.entries(conflictsByBucket)) {
     yield* Console.log(`  ${count} ${bucket}`);
@@ -576,12 +619,15 @@ const changeNames = (root: string, ...revisions: string[]) =>
 
 /** Without `name`, upstream's deletion of the whole file; with it, one case whose behavior upstream replaced. */
 type TestDeletion = { readonly path: string; readonly name?: string; readonly reason: string };
+type TestRenames = Readonly<Record<string, Readonly<Record<string, string>>>>;
+
 const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   root: string,
   base: string,
   upstream: string,
   forkPoint: string,
   deletions: ReadonlyArray<TestDeletion>,
+  renames: TestRenames,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -597,7 +643,9 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   const candidates = baseline.filter((file) => changed.has(file) || incoming.has(file));
   const violations: string[] = [];
   for (const file of candidates) {
-    const upstreamSource = mergingTarget ? yield* readGitFile(root, upstream, file) : undefined;
+    const fileRenames = Object.hasOwn(renames, file) ? renames[file] : undefined;
+    const upstreamSource =
+      mergingTarget || fileRenames ? yield* readGitFile(root, upstream, file) : undefined;
     const original = yield* git(root, ["show", `${base}:${file}`]);
     const ancestor = incoming.has(file) ? yield* readGitFile(root, forkPoint, file) : undefined;
     const upstreamDeleted = incoming.has(file) && upstreamSource === undefined;
@@ -625,6 +673,7 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
         : requiredTests(file, original, ancestor, incoming.has(file) ? upstreamSource : undefined);
     const forkCases = Map.groupBy(testEntries(file, original), (name) => name);
     const upstreamCases = Map.groupBy(testEntries(file, upstreamSource ?? ""), (name) => name);
+    const usedDestinations = new Map<string, number>();
     for (const [name, expected] of required) {
       const found = candidate.get(name)?.length ?? 0;
       if (found < expected) {
@@ -642,6 +691,25 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
         ) {
           yield* Console.log(`  Allowed retired case ${file} ${name}: ${retirement.reason}`);
           continue;
+        }
+        const destination =
+          name !== undefined && fileRenames && Object.hasOwn(fileRenames, name)
+            ? fileRenames[name]
+            : undefined;
+        if (
+          destination !== undefined &&
+          expected - found === 1 &&
+          baselineCount > found &&
+          (upstreamCases.get(name)?.length ?? 0) <= found &&
+          !upstreamCases.has(destination)
+        ) {
+          const reserved =
+            (required.get(destination) ?? 0) + (usedDestinations.get(destination) ?? 0);
+          if ((candidate.get(destination)?.length ?? 0) > reserved) {
+            usedDestinations.set(destination, (usedDestinations.get(destination) ?? 0) + 1);
+            yield* Console.log(`  Allowed renamed case ${file} ${name}: ${destination}`);
+            continue;
+          }
         }
         violations.push(`${file}: ${name ?? "(unnamed)"} expected ${expected}, found ${found}`);
       }
@@ -675,6 +743,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
   baseRef: string,
   targetRef: string,
   deletions: ReadonlyArray<TestDeletion> = invariants.forkTestDeletions,
+  renames: TestRenames = invariants.forkTestRenames,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -735,7 +804,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
         return violations;
       }),
     ],
-    ["Fork tests", checkForkTests(root, base, upstream, forkPoint, deletions)],
+    ["Fork tests", checkForkTests(root, base, upstream, forkPoint, deletions, renames)],
     [
       "Workflows",
       Effect.gen(function* () {
@@ -949,6 +1018,19 @@ const printBudget = Effect.fn("upstreamSync.printBudget")(function* (
 const unmergedFiles = (root: string) =>
   git(root, ["diff", "--name-only", "--diff-filter=U", "-z"]).pipe(Effect.map(paths));
 
+const reportWeaveReview = Effect.fn("upstreamSync.reportWeaveReview")(function* (
+  root: string,
+  ours: string,
+  theirs: string,
+) {
+  if (!(yield* weaveDriver(root))) return;
+  const weave = yield* simulateMerge(root, ours, theirs);
+  const divergent = yield* compareLineMerge(root, ours, theirs, weave);
+  for (const [file, reason] of divergent) {
+    yield* Console.log(`${file}: weave-divergent: review (${reason}).`);
+  }
+});
+
 const resolveCatalogs = Effect.fn("upstreamSync.resolveCatalogs")(function* (
   root: string,
   app: string,
@@ -1031,6 +1113,9 @@ const resolveMechanical = Effect.fn("upstreamSync.resolveMechanical")(function* 
     return yield* new SyncError({ message: "resolve-mechanical requires a merge in progress." });
   }
   const ours = yield* revParse(root, "HEAD");
+  yield* reportWeaveReview(root, ours, theirs).pipe(
+    Effect.catch((error) => Console.warn(`Could not check weave divergence: ${error.message}`)),
+  );
   const ancestor = (yield* git(root, ["merge-base", ours, theirs])).trim();
   const files = yield* unmergedFiles(root);
   for (const file of files) {

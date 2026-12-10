@@ -19,7 +19,7 @@ const resolved = await Effect.gen(function* () {
   const path = yield* Path.Path;
   const env = yield* HostProcess.Environment;
   const scripts = yield* path.fromFileUrl(new URL(".", import.meta.url));
-  const home = path.resolve(scripts, "../.t3/scenarios");
+  const home = path.resolve(scripts, "../.t3/tmp/scenarios");
   // `prove-scenario.ts` points this at a base or head worktree.
   const appDir = path.resolve(scripts, env.T3_SCENARIO_APP_DIR ?? "..");
   // A pooled device reaches this machine over the tailnet, not localhost.
