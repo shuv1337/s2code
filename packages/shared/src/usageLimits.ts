@@ -29,7 +29,7 @@ const MINUTE = 60_000;
 
 /**
  * The quota a model draws on, as alternatives: the model runs while any one source has room, and a
- * source runs out when any of its windows does.
+ * source runs out when any of its windows does. Paid fallbacks such as Codex credits come last.
  */
 function modelQuotaSources(
   provider: ServerProvider | undefined,
@@ -71,7 +71,13 @@ function modelQuotaSources(
       const hasPlanWindows = allWindows.some(
         (window) => window.id === "primary" || window.id === "secondary",
       );
-      return [windows.filter((window) => window.id !== "individual" || !hasPlanWindows)];
+      const plan = windows.filter((window) => window.id !== "individual" || !hasPlanWindows);
+      if (!provider.usageLimits?.creditsPastPlanLimits) return [plan];
+      // Credits carry work past spent plan windows, up to the credit cap.
+      return [
+        plan,
+        windows.filter((window) => window.id !== "primary" && window.id !== "secondary"),
+      ];
     }
     case "opencode":
       return [
@@ -84,6 +90,12 @@ function modelQuotaSources(
   }
 }
 
+/** When a window has room again; an unknown reset never comes. */
+function refillMillis(window: ServerProviderUsageWindow): number {
+  return resetMillis(window) ?? Number.POSITIVE_INFINITY;
+}
+
+/** The spent window whose refill lets the model run again, or undefined while it can run now. */
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
@@ -95,8 +107,21 @@ export function exhaustedUsageWindow(
       !Number.isFinite(Date.parse(window.resetsAt)) ||
       Date.parse(window.resetsAt) > now);
   if (model === undefined) return provider?.usageLimits?.windows.find(isExhausted);
-  const blocked = modelQuotaSources(provider, model).map((source) => source.find(isExhausted));
-  return blocked.every((window) => window !== undefined) ? blocked.at(-1) : undefined;
+  // A source runs again once its last spent window refills; the model, once its first source does.
+  const blocked = modelQuotaSources(provider, model).map((source) =>
+    source
+      .filter(isExhausted)
+      .reduce<ServerProviderUsageWindow | undefined>(
+        (latest, window) =>
+          latest === undefined || refillMillis(window) > refillMillis(latest) ? window : latest,
+        undefined,
+      ),
+  );
+  const spent = blocked.filter((window) => window !== undefined);
+  if (spent.length === 0 || spent.length < blocked.length) return undefined;
+  return spent.reduce((earliest, window) =>
+    refillMillis(window) < refillMillis(earliest) ? window : earliest,
+  );
 }
 
 export function resolveNewThreadModelSelection(input: {
@@ -207,11 +232,31 @@ function pickPoolMember(input: UsageLimitPoolInput, includeSelected: boolean) {
       : undefined;
   const source = pooled(input.selection.instanceId);
   if (source?.disableOnUsageLimit !== true) return null;
-  const rank = (provider: ServerProvider) => {
-    const used = modelQuotaSources(provider, input.selection.model).flatMap((source) =>
-      source.length === 0 ? [] : [Math.max(...source.map((window) => window.usedPercent))],
-    );
-    return used.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...used);
+  // A window past its reset has refilled, as eligibility already judges it.
+  const usedNow = (window: ServerProviderUsageWindow) => {
+    const resetsAt = resetMillis(window);
+    return resetsAt !== null && resetsAt <= input.now ? 0 : window.usedPercent;
+  };
+  const peak = (windows: readonly ServerProviderUsageWindow[] = []) =>
+    windows.length === 0 ? undefined : Math.max(...windows.map(usedNow));
+  // Ranks compare in order; unknown usage ranks last, never as unused.
+  const rank = (provider: ServerProvider): readonly number[] => {
+    const sources = modelQuotaSources(provider, input.selection.model);
+    if (provider.driver === "codex") {
+      // Included plan room first; among seats past their plan, the most credit cap left.
+      const plan = peak(sources[0]);
+      return plan === undefined ? [Number.POSITIVE_INFINITY] : [plan, peak(sources[1]) ?? 0];
+    }
+    const used = sources.flatMap((windows) => peak(windows) ?? []);
+    return [used.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...used)];
+  };
+  const compareRanks = (left: readonly number[], right: readonly number[]) => {
+    for (let index = 0; index < Math.max(left.length, right.length); index++) {
+      const a = left[index] ?? 0;
+      const b = right[index] ?? 0;
+      if (a !== b) return a < b ? -1 : 1;
+    }
+    return 0;
   };
   const ranked = input.providers
     .filter(
@@ -227,9 +272,11 @@ function pickPoolMember(input: UsageLimitPoolInput, includeSelected: boolean) {
     )
     .map((provider) => ({ instanceId: provider.instanceId, rank: rank(provider) }))
     .sort(
-      (left, right) => left.rank - right.rank || left.instanceId.localeCompare(right.instanceId),
+      (left, right) =>
+        compareRanks(left.rank, right.rank) || left.instanceId.localeCompare(right.instanceId),
     );
-  const tied = ranked.filter((member) => member.rank === ranked[0]?.rank);
+  const first = ranked[0];
+  const tied = ranked.filter((member) => first && compareRanks(member.rank, first.rank) === 0);
   const best = tied[(input.rotation ?? 0) % Math.max(tied.length, 1)];
   if (best === undefined) return null;
   return best.instanceId === input.selection.instanceId

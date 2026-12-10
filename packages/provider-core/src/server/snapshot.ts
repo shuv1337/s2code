@@ -15,6 +15,10 @@ export type ProviderUsageLimitsReport = ProviderUsageLimitsUpdate & {
   readonly complete?: boolean;
   /** The user withdrew usage access: drop every window and ask for access again. */
   readonly needsUsageAccess?: true;
+  /** A full account read's answer, which replaces the published one; sparse updates omit it. */
+  readonly creditsPastPlanLimits?: boolean;
+  /** The workspace a full read answered for; credits from another workspace are dropped. */
+  readonly workspaceId?: string;
 };
 
 export interface ManagedServerProvider {
@@ -33,7 +37,7 @@ export interface ManagedServerProvider {
   readonly streamChanges: Stream.Stream<ServerProvider>;
   /**
    * Merge windows by ID and set any authLabel; an update with no window leaves the snapshot
-   * untouched unless it sets `needsUsageAccess`.
+   * untouched unless it sets `needsUsageAccess` or changes `creditsPastPlanLimits`.
    */
   readonly applyUsageLimits: (update: ProviderUsageLimitsReport) => Effect.Effect<void>;
 }

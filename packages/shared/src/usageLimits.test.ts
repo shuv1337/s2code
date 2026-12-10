@@ -150,6 +150,42 @@ describe("new thread model fallback", () => {
     expect(exhaustedUsageWindow(antigravity, now, "claude-opus-5-5")?.id).toBe("3p-5h");
   });
   it.each([
+    [false, 60, 40, "secondary"],
+    [true, 60, 40, undefined],
+    // Blocked until the earlier of the weekly refill and the credit cap's reset.
+    [true, 60, 100, "secondary"],
+    // The plan runs again only once its last spent window refills.
+    [false, 100, 40, "secondary"],
+  ] as const)(
+    "blocks a spent Codex plan (credits %s, session %s, credit cap %s used) on %s",
+    (credits, primaryUsed, individualUsed, blockedBy) => {
+      const codex = provider({
+        usageLimits: {
+          checkedAt: limited.checkedAt,
+          windows: [
+            { ...window, id: "primary", usedPercent: primaryUsed },
+            {
+              ...window,
+              id: "secondary",
+              kind: "weekly",
+              usedPercent: 100,
+              resetsAt: "2026-09-05T00:00:00.000Z",
+            },
+            {
+              ...window,
+              id: "individual",
+              kind: "monthly",
+              usedPercent: individualUsed,
+              resetsAt: "2026-09-30T00:00:00.000Z",
+            },
+          ],
+          ...(credits ? { creditsPastPlanLimits: true } : {}),
+        },
+      });
+      expect(exhaustedUsageWindow(codex, now, "gpt-6.2-sol")?.id).toBe(blockedBy);
+    },
+  );
+  it.each([
     ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
     ["cursor", ["autoPercentUsed"], "composer-2.5", false, undefined, undefined],
     ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],
@@ -247,6 +283,22 @@ describe("usage limit replacement", () => {
       ]),
     ) as typeof DEFAULT_SERVER_SETTINGS.providerInstances,
   });
+  const codexPool = Object.fromEntries(
+    ["spent", "busy", "idle"].map((id) => [id, { driver: ProviderDriverKind.make("codex") }]),
+  );
+  /** `cap` is the seat's credit-cap use, given only when it has credits. */
+  const codexSeat = (id: string, weekly: number, cap?: number) =>
+    member(id, undefined, {
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          { ...window, id: "secondary", kind: "weekly", usedPercent: weekly },
+          { ...window, id: "individual", kind: "monthly", usedPercent: cap ?? 0 },
+        ],
+        ...(cap === undefined ? {} : { creditsPastPlanLimits: true }),
+      },
+    });
   const providers = [
     member("spent", 100),
     member("busy", 70),
@@ -319,6 +371,49 @@ describe("usage limit replacement", () => {
           member("idle", undefined, {
             models: autoModel,
             usageLimits: cursorUsage({ api: 100, auto: 10 }),
+          }),
+        ],
+      },
+      "idle",
+    ],
+    [
+      "a Codex seat with plan room before one running on credits",
+      {
+        instances: codexPool,
+        providers: [codexSeat("spent", 100), codexSeat("busy", 90), codexSeat("idle", 100, 5)],
+      },
+      "busy",
+    ],
+    [
+      "the Codex seat with the most credit cap left once every plan is spent",
+      {
+        instances: codexPool,
+        providers: [
+          codexSeat("spent", 100),
+          codexSeat("busy", 100, 70),
+          codexSeat("idle", 100, 30),
+        ],
+      },
+      "idle",
+    ],
+    [
+      "a member whose spent window has since reset",
+      {
+        providers: [
+          providers[0]!,
+          member("busy", 50),
+          member("idle", undefined, {
+            usageLimits: {
+              checkedAt: "2026-09-03T11:00:00.000Z",
+              windows: [
+                {
+                  ...window,
+                  id: "apiPercentUsed",
+                  usedPercent: 90,
+                  resetsAt: "2026-09-03T11:30:00.000Z",
+                },
+              ],
+            },
           }),
         ],
       },

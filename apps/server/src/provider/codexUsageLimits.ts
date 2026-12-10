@@ -26,6 +26,35 @@ export interface CodexRateLimitSnapshot {
     readonly remainingPercent: number;
     readonly resetsAt: number;
   } | null;
+  /** Prepaid credits Codex spends once the plan windows run out. */
+  readonly credits?: {
+    readonly hasCredits: boolean;
+    readonly unlimited: boolean;
+  } | null;
+  readonly spendControlReached?: boolean | null;
+}
+
+const WORKSPACE_LIMIT_REASONS = new Set([
+  "workspace_owner_credits_depleted",
+  "workspace_member_credits_depleted",
+  "workspace_owner_usage_limit_reached",
+  "workspace_member_usage_limit_reached",
+]);
+
+/**
+ * Whether a full account read lets credits carry work past spent plan windows, as Codex's TUI
+ * decides it: a workspace spend cap or depletion stops them whatever the balance. Only full reads
+ * answer this; sparse notifications cannot tell a missing balance from an unchanged one.
+ */
+export function codexCreditsPastPlanLimits(snapshot: CodexRateLimitSnapshot): boolean {
+  if (snapshot.limitId && snapshot.limitId !== "codex") return false;
+  if (
+    snapshot.spendControlReached === true ||
+    WORKSPACE_LIMIT_REASONS.has(snapshot.rateLimitReachedType ?? "")
+  ) {
+    return false;
+  }
+  return snapshot.credits?.hasCredits === true || snapshot.credits?.unlimited === true;
 }
 
 export interface CodexResetCreditsSummary {
@@ -123,12 +152,13 @@ export function codexRateLimitsToLimits(input: {
   readonly checkedAt: string;
 }): ServerProviderUsageLimits {
   const resetCredits = codexResetCreditsToContract(input.resetCredits);
-  const windows = codexRateLimitsToWindows(input.rateLimitsByLimitId?.codex ?? input.snapshot);
+  const main = input.rateLimitsByLimitId?.codex ?? input.snapshot;
   return {
     ...makeUsageLimits({
       checkedAt: input.checkedAt,
-      windows,
+      windows: codexRateLimitsToWindows(main),
     }),
+    ...(codexCreditsPastPlanLimits(main) ? { creditsPastPlanLimits: true as const } : {}),
     ...(resetCredits ? { resetCredits } : {}),
   };
 }

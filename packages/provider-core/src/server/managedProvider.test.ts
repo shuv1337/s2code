@@ -756,6 +756,118 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(layerAlwaysRunTest)),
   );
 
+  it.effect("takes credit availability only from full reads and drops it on sign-out", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const funded = {
+          checkedAt: "2026-04-10T00:00:01.000Z",
+          windows: [
+            { id: "primary", kind: "session" as const, label: "Session", usedPercent: 100 },
+          ],
+          creditsPastPlanLimits: true as const,
+        };
+        const signedOut = {
+          checkedAt: "2026-04-10T00:10:00.000Z",
+          windows: [],
+          unavailable: { reason: "probeFailed" as const, message: "Codex CLI is not signed in." },
+        };
+        const checks = yield* Ref.make(0);
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Ref.getAndUpdate(checks, (count) => count + 1).pipe(
+            Effect.map((count): ServerProvider =>
+              count === 0
+                ? { ...refreshedSnapshot, usageLimits: funded }
+                : {
+                    ...refreshedSnapshot,
+                    status: "error",
+                    auth: { status: "unauthenticated" },
+                    usageLimits: signedOut,
+                  },
+            ),
+          ),
+          refreshInterval: "1 hour",
+        });
+        yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
+        const credits = provider.getSnapshot.pipe(
+          Effect.map((snapshot) => snapshot.usageLimits?.creditsPastPlanLimits),
+        );
+
+        yield* provider.applyUsageLimits({
+          checkedAt: "2026-04-10T00:05:00.000Z",
+          windows: [{ id: "primary", kind: "session", label: "Session", usedPercent: 100 }],
+        });
+        assert.strictEqual(yield* credits, true);
+        yield* provider.applyUsageLimits({
+          checkedAt: "2026-04-10T00:06:00.000Z",
+          windows: [],
+          creditsPastPlanLimits: false,
+        });
+        assert.strictEqual(yield* credits, undefined);
+        yield* provider.applyUsageLimits({
+          checkedAt: "2026-04-10T00:07:00.000Z",
+          windows: [],
+          creditsPastPlanLimits: true,
+        });
+        assert.strictEqual(yield* credits, true);
+
+        yield* provider.refresh;
+        assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, signedOut);
+        // A read that finishes after the sign-out cannot fund the account again.
+        yield* provider.applyUsageLimits({
+          checkedAt: "2026-04-10T00:11:00.000Z",
+          windows: [],
+          creditsPastPlanLimits: true,
+        });
+        assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, signedOut);
+      }),
+    ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect("ignores credit answers from a read of another workspace", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const published = {
+          checkedAt: "2026-04-10T00:00:01.000Z",
+          windows: [
+            { id: "primary", kind: "session" as const, label: "Session", usedPercent: 100 },
+          ],
+        };
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Effect.succeed({
+            ...refreshedSnapshot,
+            auth: { status: "authenticated", workspaceId: "ws-a" },
+            usageLimits: published,
+          } satisfies ServerProvider),
+          refreshInterval: "1 hour",
+        });
+        yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
+        const credits = provider.getSnapshot.pipe(
+          Effect.map((snapshot) => snapshot.usageLimits?.creditsPastPlanLimits),
+        );
+        const read = {
+          checkedAt: "2026-04-10T00:05:00.000Z",
+          windows: [],
+          creditsPastPlanLimits: true,
+        };
+
+        yield* provider.applyUsageLimits({ ...read, workspaceId: "ws-b" });
+        assert.strictEqual(yield* credits, undefined);
+        yield* provider.applyUsageLimits({ ...read, workspaceId: "ws-a" });
+        assert.strictEqual(yield* credits, true);
+      }),
+    ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
   it.effect(
     "refreshUsage uses checkUsageLimits directly without probing provider or maintenance",
     () =>

@@ -23,6 +23,7 @@ import * as Tracer from "effect/Tracer";
 import * as ProviderHost from "./ProviderHost.ts";
 import {
   applyUsageLimitsUpdate,
+  withCreditsPastPlanLimits,
   makeUsageLimits,
   resolveUsageLimitsAfterProbe,
 } from "./usageLimits.ts";
@@ -350,7 +351,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           const previous = state.snapshot.auth;
           const differs = (a: string | undefined, b: string | undefined) =>
             a !== undefined && b !== undefined && a !== b;
+          // A sign-out leaves no account whose limits a failed read could keep.
           const switchedAccount =
+            probedSnapshot.auth.status === "unauthenticated" ||
             differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
             (probedSnapshot.auth.workspaceId !== undefined &&
               probedSnapshot.auth.workspaceId !== previous.workspaceId);
@@ -428,14 +431,25 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
         const complete = update.complete && update.windows.length > 0;
         const previous = state.snapshot.usageLimits;
+        const { auth } = state.snapshot;
+        // A read answered for an account the provider no longer has says nothing about its credits.
+        const credits =
+          auth.status === "unauthenticated" ||
+          (update.workspaceId !== undefined &&
+            auth.workspaceId !== undefined &&
+            update.workspaceId !== auth.workspaceId)
+            ? undefined
+            : update.creditsPastPlanLimits;
         const usageLimits = update.needsUsageAccess
           ? previous?.needsUsageAccess
             ? previous
             : { checkedAt: update.checkedAt, windows: [], needsUsageAccess: true as const }
-          : complete
-            ? makeUsageLimits(update)
-            : applyUsageLimitsUpdate({ previous, update, checkedAt: update.checkedAt });
-        const { auth } = state.snapshot;
+          : withCreditsPastPlanLimits(
+              complete
+                ? makeUsageLimits(update)
+                : applyUsageLimitsUpdate({ previous, update, checkedAt: update.checkedAt }),
+              credits,
+            );
         const label = update.windows.length > 0 ? update.authLabel : undefined;
         const relabel =
           (label !== undefined || (complete && state.usageAuthLabel !== undefined)) &&

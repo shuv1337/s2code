@@ -87,8 +87,26 @@ export function applyUsageLimitsUpdate(input: {
     ...makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() }),
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
     ...(previous?.zeroSpendCap ? { zeroSpendCap: true } : {}),
+    ...(previous?.creditsPastPlanLimits ? { creditsPastPlanLimits: true } : {}),
     ...(unavailable !== undefined ? { unavailable } : {}),
   };
+}
+
+/** Sets credit availability from a full account read; undefined keeps the published answer. */
+export function withCreditsPastPlanLimits(
+  limits: ServerProviderUsageLimits | undefined,
+  credits: boolean | undefined,
+): ServerProviderUsageLimits | undefined {
+  if (
+    limits === undefined ||
+    credits === undefined ||
+    limits.unavailable?.reason === "unsupported" ||
+    credits === (limits.creditsPastPlanLimits === true)
+  ) {
+    return limits;
+  }
+  const { creditsPastPlanLimits: _previous, ...rest } = limits;
+  return credits ? { ...rest, creditsPastPlanLimits: true } : rest;
 }
 
 function usageWindowEquals(a: ServerProviderUsageWindow, b: ServerProviderUsageWindow): boolean {
