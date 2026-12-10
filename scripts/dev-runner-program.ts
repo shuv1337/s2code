@@ -26,6 +26,7 @@ import { ChildProcess } from "effect/process";
 import { defaultDevMemoryLimitBytes, enforceDevMemoryLimit } from "./lib/dev-memory-limit.ts";
 import { acquireDevRunnerLock } from "./lib/dev-runner-lock.ts";
 import { type DevShareError, shareDevServer, unshareDevServer } from "./lib/dev-share.ts";
+import { awaitVpLauncherExit } from "./lib/dev-vp-launcher.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { vitePlusTempEnv } from "./lib/vp-temp-env.ts";
 
@@ -1036,6 +1037,12 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
         }),
     ),
     Effect.raceFirst(enforceDevMemoryLimit(memoryLimitBytes)),
+    Effect.raceFirst(
+      awaitVpLauncherExit(process.env).pipe(
+        Effect.andThen(Effect.logWarning("[dev-runner] vp exited; stopping the dev server.")),
+        Effect.as(0),
+      ),
+    ),
   );
   if (exitCode !== 0) {
     return yield* new DevRunnerProcessExitError({
