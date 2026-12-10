@@ -150,6 +150,27 @@ describe("new thread model fallback", () => {
     expect(exhaustedUsageWindow(antigravity, now, "claude-opus-5-5")?.id).toBe("3p-5h");
   });
   it.each([
+    [false, 40, "secondary"],
+    [true, 40, undefined],
+    [true, 100, "individual"],
+  ] as const)(
+    "blocks a spent Codex plan (credits %s, credit cap %s used) on %s",
+    (credits, individualUsed, blockedBy) => {
+      const codex = provider({
+        usageLimits: {
+          checkedAt: limited.checkedAt,
+          windows: [
+            { ...window, id: "primary", usedPercent: 60 },
+            { ...window, id: "secondary", kind: "weekly", usedPercent: 100 },
+            { ...window, id: "individual", kind: "monthly", usedPercent: individualUsed },
+          ],
+          ...(credits ? { creditsPastPlanLimits: true } : {}),
+        },
+      });
+      expect(exhaustedUsageWindow(codex, now, "gpt-6.2-sol")?.id).toBe(blockedBy);
+    },
+  );
+  it.each([
     ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
     ["cursor", ["autoPercentUsed"], "composer-2.5", false, undefined, undefined],
     ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],

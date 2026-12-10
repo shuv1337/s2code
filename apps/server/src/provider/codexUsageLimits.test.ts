@@ -47,6 +47,45 @@ describe("codexRateLimitsToLimits", () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    [null, "secondary"],
+    [{ hasCredits: false, unlimited: false }, "secondary"],
+    [{ hasCredits: true, unlimited: false, balance: "12.50" }, undefined],
+    [{ hasCredits: false, unlimited: true }, undefined],
+  ])("lets credits %j carry work past a spent weekly window", (credits, blockedBy) => {
+    const usageLimits = codexRateLimitsToLimits({
+      checkedAt,
+      snapshot: {
+        limitId: "codex",
+        planType: "pro",
+        primary: { usedPercent: 30, resetsAt: 1_784_000_000, windowDurationMins: 300 },
+        secondary: { usedPercent: 100, resetsAt: 1_784_500_000, windowDurationMins: 10080 },
+        credits,
+      },
+    });
+    expect(usageLimits.windows.find((window) => window.id === "secondary")?.usedPercent).toBe(100);
+    expect(
+      exhaustedUsageWindow(
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt,
+          models: [],
+          slashCommands: [],
+          skills: [],
+          usageLimits,
+        },
+        Date.parse(checkedAt),
+        "gpt-6.2-sol",
+      )?.id,
+    ).toBe(blockedBy);
+  });
+
   it("maps primary and secondary onto the session and weekly windows", () => {
     expect(
       codexRateLimitsToLimits({

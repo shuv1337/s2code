@@ -26,6 +26,11 @@ export interface CodexRateLimitSnapshot {
     readonly remainingPercent: number;
     readonly resetsAt: number;
   } | null;
+  /** Prepaid credits Codex spends once the plan windows run out. */
+  readonly credits?: {
+    readonly hasCredits: boolean;
+    readonly unlimited: boolean;
+  } | null;
 }
 
 export interface CodexResetCreditsSummary {
@@ -123,12 +128,14 @@ export function codexRateLimitsToLimits(input: {
   readonly checkedAt: string;
 }): ServerProviderUsageLimits {
   const resetCredits = codexResetCreditsToContract(input.resetCredits);
-  const windows = codexRateLimitsToWindows(input.rateLimitsByLimitId?.codex ?? input.snapshot);
+  const main = input.rateLimitsByLimitId?.codex ?? input.snapshot;
+  const credits = main.credits ?? input.snapshot.credits;
   return {
     ...makeUsageLimits({
       checkedAt: input.checkedAt,
-      windows,
+      windows: codexRateLimitsToWindows(main),
     }),
+    ...(credits?.hasCredits || credits?.unlimited ? { creditsPastPlanLimits: true as const } : {}),
     ...(resetCredits ? { resetCredits } : {}),
   };
 }
@@ -183,6 +190,7 @@ export function mergeCodexRateLimits(
     ...(update.primary !== undefined ? { primary: update.primary } : {}),
     ...(update.secondary !== undefined ? { secondary: update.secondary } : {}),
     ...(update.individualLimit !== undefined ? { individualLimit: update.individualLimit } : {}),
+    ...(update.credits !== undefined ? { credits: update.credits } : {}),
   };
 }
 

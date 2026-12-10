@@ -71,7 +71,13 @@ function modelQuotaSources(
       const hasPlanWindows = allWindows.some(
         (window) => window.id === "primary" || window.id === "secondary",
       );
-      return [windows.filter((window) => window.id !== "individual" || !hasPlanWindows)];
+      const plan = windows.filter((window) => window.id !== "individual" || !hasPlanWindows);
+      if (!provider.usageLimits?.creditsPastPlanLimits) return [plan];
+      // Credits carry work past spent plan windows, up to the credit cap.
+      return [
+        plan,
+        windows.filter((window) => window.id !== "primary" && window.id !== "secondary"),
+      ];
     }
     case "opencode":
       return [

@@ -60,7 +60,7 @@ describe("applyUsageLimitsUpdate", () => {
 
   it("upserts by id and keeps the reset a percent-only update omits", () => {
     const next = applyUsageLimitsUpdate({
-      previous: published,
+      previous: { ...published, creditsPastPlanLimits: true },
       checkedAt: "2026-09-03T12:00:05.000Z",
       update: {
         windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent: 55 }],
@@ -70,6 +70,7 @@ describe("applyUsageLimitsUpdate", () => {
     expect(next).toEqual({
       checkedAt: "2026-09-03T12:00:05.000Z",
       windows: [{ ...session, usedPercent: 55 }, weekly],
+      creditsPastPlanLimits: true,
     });
   });
 });
