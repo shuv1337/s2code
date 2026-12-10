@@ -27,6 +27,7 @@ import {
   subagentResultForRun,
   withExecutedModelNote,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -653,11 +654,15 @@ const make = Effect.gen(function* () {
       stopCount,
       executedModel,
       mayStillBeRunning,
+      resultRunId,
+      settledRunId,
     }: {
       readonly stoppedThere?: "ran-out" | "stopped" | undefined;
       readonly stopCount?: number | undefined;
       readonly executedModel?: string | undefined;
       readonly mayStillBeRunning?: boolean;
+      readonly resultRunId?: RunId | undefined;
+      readonly settledRunId?: RunId | undefined;
     } = {},
   ) {
     const attempt = yield* random.uuidV4();
@@ -673,6 +678,8 @@ const make = Effect.gen(function* () {
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
         ...(mayStillBeRunning ? { mayStillBeRunning: true } : {}),
+        ...(resultRunId === undefined ? {} : { resultRunId }),
+        ...(settledRunId === undefined ? {} : { settledRunId }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -956,6 +963,58 @@ const make = Effect.gen(function* () {
   });
 
   /**
+   * Whether the run whose result warned that it may still be running there is now known to
+   * have settled, from one read of the thread's recent runs. A run it cannot name or find
+   * there is not known to have settled.
+   */
+  const warnedRunSettled = Effect.fn("RemoteDelegation.warnedRunSettled")(function* (
+    scope: ThreadScope,
+    remote: OrchestrationV2RemoteTaskChild,
+  ) {
+    const runId = remote.resultRunId;
+    if (runId === undefined) return false;
+    if (remote.environmentId === hereId) {
+      const { runs, turnItems } = yield* threads
+        .getThreadRecords(remote.threadId, ["runs", "turnItems"], {
+          runIds: [runId],
+          turnItemRunIds: [runId],
+          turnItemTypes: ["error"],
+        })
+        .pipe(Effect.mapError(localFailure));
+      const run = runs.find((candidate) => candidate.id === runId);
+      if (run === undefined || !isTerminal(run.status)) return false;
+      if (run.status !== "failed") return true;
+      // Only the provider turns of its active attempt and of its failure decide it.
+      const failedTurnId = latestRootProviderFailureItem(run, turnItems)?.providerTurnId ?? null;
+      const providerTurns = yield* Effect.forEach(
+        [
+          { providerTurnAttemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId] },
+          { providerTurnIds: failedTurnId === null ? [] : [failedTurnId] },
+        ],
+        (filter) =>
+          threads.getThreadRecords(remote.threadId, ["providerTurns"], filter).pipe(
+            Effect.map((records) => records.providerTurns),
+            Effect.mapError(localFailure),
+          ),
+      );
+      return !delegatedRunMayStillBeRunning(
+        { turnItems, providerTurns: providerTurns.flat() },
+        run,
+      );
+    }
+    // Only the activity view carries the failed run's errors that a dropped stream is read from.
+    const read = yield* forwarding.readThread(scope, remote.environmentId, {
+      threadId: remote.threadId,
+      view: "activity",
+      limit: 1,
+      runLimit: 50,
+      maxCharsPerItem: 1,
+    });
+    const run = read.recentRuns.find((candidate) => candidate.runId === runId);
+    return run !== undefined && isTerminal(run.status) && run.mayStillBeRunning !== true;
+  });
+
+  /**
    * Why following a task can never succeed, if that is what `error` means.
    * The far side's message already says what was refused and what to do; a
    * link forgotten here only reads as a bad request, so it is named.
@@ -1072,9 +1131,18 @@ const make = Effect.gen(function* () {
             }),
           ),
         );
+        // Whether or not the stop got there, a run that may still be running there keeps its
+        // warning, and the stop stays owed for the next start here, until that run has settled.
+        const warned = task.mayStillBeRunning === true;
+        if (
+          warned &&
+          !(yield* warnedRunSettled(scope, remote).pipe(Effect.orElseSucceed(() => false)))
+        )
+          return true;
         yield* complete(parentThreadId, taskId, terminalStatus(task.status), task.result, {
           stoppedThere: "stopped",
           stopCount: remote.stopCount,
+          settledRunId: warned ? remote.resultRunId : undefined,
         });
         return yield* settled(parentThreadId, taskId);
       }
@@ -1186,6 +1254,7 @@ const make = Effect.gen(function* () {
         stoppedThere: result.mayStillBeRunning ? undefined : "ran-out",
         executedModel: result.executedModel,
         mayStillBeRunning: result.mayStillBeRunning === true,
+        resultRunId: resultRun.runId,
       },
     );
     return yield* settled(parentThreadId, taskId);
@@ -1255,17 +1324,14 @@ const make = Effect.gen(function* () {
       }`;
       if (task.result !== null) {
         const confirmed =
-          task.mayStillBeRunning !== true
-            ? Effect.succeed(true)
-            : lastReply(there, remote, remote.runId ?? null, true, false).pipe(
-                Effect.map((reply) => reply.mayStillBeRunning === false),
-              );
+          task.mayStillBeRunning !== true ? Effect.succeed(true) : warnedRunSettled(there, remote);
         // Best effort: the result stands whether or not the stop gets there.
         yield* stopThere(there, remote, key, reason).pipe(
           Effect.andThen(
             complete(task.threadId, task.id, terminalStatus(task.status), task.result, {
               stoppedThere: "stopped",
               stopCount: remote.stopCount,
+              settledRunId: task.mayStillBeRunning === true ? remote.resultRunId : undefined,
             }).pipe(Effect.when(confirmed)),
           ),
           Effect.ignoreCause({ log: true }),
