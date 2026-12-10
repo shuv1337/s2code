@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import { ensureProductHome } from "@t3tools/shared/productHome";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -47,7 +48,11 @@ export const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: st
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   yield* fs.remove(home, { recursive: true, force: true });
-  yield* fs.makeDirectory(path.join(home, "userdata"), { recursive: true });
+  yield* Effect.try({
+    try: () => ensureProductHome(home),
+    catch: (cause) => new ScenarioError({ message: String(cause) }),
+  });
+  yield* fs.makeDirectory(path.join(home, "userdata"));
   yield* fs.makeDirectory(path.join(home, "bin"));
   // Editor discovery is cached, so the recording shim must exist before the server starts.
   writeFakeCli({
