@@ -17,6 +17,8 @@ export type ProviderUsageLimitsReport = ProviderUsageLimitsUpdate & {
   readonly needsUsageAccess?: true;
   /** A full account read's answer, which replaces the published one; sparse updates omit it. */
   readonly creditsPastPlanLimits?: boolean;
+  /** The workspace a full read answered for; credits from another workspace are dropped. */
+  readonly workspaceId?: string;
 };
 
 export interface ManagedServerProvider {

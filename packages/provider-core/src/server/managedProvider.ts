@@ -431,6 +431,15 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
         const complete = update.complete && update.windows.length > 0;
         const previous = state.snapshot.usageLimits;
+        const { auth } = state.snapshot;
+        // A read answered for an account the provider no longer has says nothing about its credits.
+        const credits =
+          auth.status === "unauthenticated" ||
+          (update.workspaceId !== undefined &&
+            auth.workspaceId !== undefined &&
+            update.workspaceId !== auth.workspaceId)
+            ? undefined
+            : update.creditsPastPlanLimits;
         const usageLimits = update.needsUsageAccess
           ? previous?.needsUsageAccess
             ? previous
@@ -439,9 +448,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               complete
                 ? makeUsageLimits(update)
                 : applyUsageLimitsUpdate({ previous, update, checkedAt: update.checkedAt }),
-              update.creditsPastPlanLimits,
+              credits,
+              update.checkedAt,
             );
-        const { auth } = state.snapshot;
         const label = update.windows.length > 0 ? update.authLabel : undefined;
         const relabel =
           (label !== undefined || (complete && state.usageAuthLabel !== undefined)) &&

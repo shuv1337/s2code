@@ -5732,6 +5732,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             yield* adapterOptions.onUsageLimits({
               windows: applied ? (codexRateLimitsToUpdate(read, sent)?.windows ?? []) : [],
               creditsPastPlanLimits: codexCreditsPastPlanLimits(read),
+              ...(response.accountId?.trim() ? { workspaceId: response.accountId.trim() } : {}),
               checkedAt,
             });
           }
