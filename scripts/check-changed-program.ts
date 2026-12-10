@@ -198,6 +198,9 @@ const checkInput = new RegExp(
   `${generatedInput.source}|${declarationInput.source}|${envInput.source}`,
 );
 const inNodeModules = /(^|\/)node_modules\//;
+// Every step and CI ignore the vendored .repos tree. A sync that renames it lists tens of
+// thousands of paths, which overflowed the format step's argv (spawn E2BIG).
+const NOT_VENDORED = ":(exclude).repos/";
 
 const INPUT_CATEGORY_LABELS = {
   tracked: "tracked files",
@@ -241,7 +244,9 @@ export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(f
     [list([...ignored, "--directory"]), list(["-k", "--directory"])],
     { concurrency: 2 },
   );
-  const entries = [...new Set([...listed, ...replaced])].sort();
+  const entries = [...new Set([...listed, ...replaced])]
+    .filter((entry) => !entry.startsWith(".repos/"))
+    .sort();
   // git lists an untracked directory whose contents are all ignored together with them;
   // listing it again would walk its node_modules.
   const directories = entries.filter(
@@ -371,8 +376,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   const { ref, base } = yield* comparisonBase(root, input.ref);
   // --no-renames lists a rename as its old and new path, as CI does.
-  const changedFiles = lines("diff", "--name-only", "--no-renames", base, "--");
-  const untrackedFiles = lines("ls-files", "--others", "--exclude-standard");
+  const changedFiles = lines("diff", "--name-only", "--no-renames", base, "--", NOT_VENDORED);
+  const untrackedFiles = lines("ls-files", "--others", "--exclude-standard", "--", NOT_VENDORED);
   const listChangedFiles = Effect.gen(function* () {
     return [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
   });
@@ -412,6 +417,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       "--no-textconv",
       base,
       "--",
+      NOT_VENDORED,
     ]);
     // Raw bytes of changed files too: .gitattributes normalizes line endings in
     // the diff, but the formatter reads the file as it is on disk.
