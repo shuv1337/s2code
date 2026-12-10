@@ -216,6 +216,7 @@ export default defineConfig({
           name: "unit",
           include: [...defaultInclude, "../../native/kde-snap-shot/src/*.test.ts"],
           exclude: ["**/node_modules/**", ...domTests],
+          globalSetup: ["../../packages/shared/src/testing/longTempDirGlobalSetup.ts"],
           setupFiles: [
             "../../packages/shared/src/testing/longTempDir.ts",
             "../../packages/shared/src/testing/providerEnv.ts",
