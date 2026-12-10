@@ -322,34 +322,53 @@ function swiftTestEntries(source: string) {
 
 const conditionalTestFactories = new Set(["skipIf", "runIf"]);
 
-function callPath(callee: ts.Expression): string[] {
-  if (ts.isIdentifier(callee)) return [callee.text];
+function callPath(callee: ts.Expression, aliases: ReadonlyMap<string, string[]>): string[] {
+  if (ts.isIdentifier(callee)) return aliases.get(callee.text) ?? [callee.text];
   if (ts.isCallExpression(callee)) {
-    const path = callPath(callee.expression);
+    const path = callPath(callee.expression, aliases);
     return conditionalTestFactories.has(path.at(-1) ?? "") ? path : [];
   }
   if (!ts.isPropertyAccessExpression(callee)) return [];
-  const receiver = callPath(callee.expression);
+  const receiver = callPath(callee.expression, aliases);
   return receiver.length === 0 ? [] : [...receiver, callee.name.text];
 }
 
 function scriptTestEntries(file: string, source: string) {
   const entries: Array<string | undefined> = [];
+  const aliases = new Map<string, string[]>();
   function visit(node: ts.Node, scopes: readonly string[]) {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      (ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const) !== 0
+    ) {
+      let initializer = node.initializer;
+      while (
+        ts.isParenthesizedExpression(initializer) ||
+        ts.isAsExpression(initializer) ||
+        ts.isSatisfiesExpression(initializer)
+      ) {
+        initializer = initializer.expression;
+      }
+      const path = ts.isCallExpression(initializer) ? callPath(initializer, aliases) : [];
+      if (path.length > 0) aliases.set(node.name.text, path);
+    }
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
+      const aliasedTest = ts.isIdentifier(callee) && aliases.has(callee.text);
       const factory = ts.isCallExpression(callee)
         ? callee.expression
         : ts.isTaggedTemplateExpression(callee)
           ? callee.tag
           : undefined;
-      const [name, ...modifiers] = callPath(factory ?? callee);
+      const [name, ...modifiers] = callPath(factory ?? callee, aliases);
       const title = node.arguments[0];
       const literal = title && ts.isStringLiteralLike(title) ? title.text : undefined;
+      const modifier = modifiers.at(-1) ?? "";
       const usesFactory =
-        modifiers.includes("each") ||
-        modifiers.some((modifier) => conditionalTestFactories.has(modifier));
-      if ((factory !== undefined) === usesFactory && !modifiers.includes("layer")) {
+        modifier === "each" || modifier === "for" || conditionalTestFactories.has(modifier);
+      if ((factory !== undefined || aliasedTest) === usesFactory && !modifiers.includes("layer")) {
         if (name === "describe" && literal !== undefined) scopes = [...scopes, literal];
         if (name === "it" || name === "test") {
           entries.push(literal === undefined ? undefined : JSON.stringify([...scopes, literal]));
@@ -358,7 +377,7 @@ function scriptTestEntries(file: string, source: string) {
     }
     ts.forEachChild(node, (child) => visit(child, scopes));
   }
-  visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest), []);
+  visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true), []);
   return entries;
 }
 

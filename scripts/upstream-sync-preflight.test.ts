@@ -486,7 +486,52 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       fork: 'it.live.skipIf(false)("fork-guarded", () => {});\n',
       upstream: 'test.runIf(true).each([1])("upstream-guarded", () => {});\n',
     },
-  ])("checks test identities for $label", ({ ancestor = "", fork, upstream }) =>
+    {
+      label: "a direct call through an assigned conditional factory",
+      fork: 'const shellIt = it.skipIf(false);\nshellIt("fork-direct", () => {});\n',
+      missing: "const shellIt = it.skipIf(false);\n",
+      upstream: upstreamTest,
+    },
+    {
+      label: "a parameterized call through an assigned conditional factory",
+      fork: 'const shellIt = test.runIf(true);\nshellIt.each([1])("fork-each", () => {});\n',
+      missing: "const shellIt = test.runIf(true);\n",
+      upstream: upstreamTest,
+    },
+    {
+      label: "a focused call through an assigned conditional factory",
+      fork: 'const focusIt = it.runIf(true);\nfocusIt.only("fork-only", () => {});\n',
+      missing: "const focusIt = it.runIf(true);\n",
+      upstream: upstreamTest,
+    },
+    {
+      label: "a todo call through a cast conditional factory",
+      fork: 'const todoIt = (it.skipIf(false) as typeof it);\ntodoIt.todo("fork-todo");\n',
+      missing: "const todoIt = (it.skipIf(false) as typeof it);\n",
+      upstream: upstreamTest,
+    },
+    {
+      label: "a focused call on an inline conditional factory",
+      fork: 'it.skipIf(false).only("fork-inline-only", () => {});\n',
+      upstream: upstreamTest,
+    },
+    {
+      label: "a renamed parameterized for call on an inline conditional factory",
+      fork: 'it.skipIf(false).for([1])("fork-for", () => {});\n',
+      missing: 'it.skipIf(false).for([1])("renamed-for", () => {});\n',
+      upstream: upstreamTest,
+    },
+    {
+      label: "a call through a reassigned let instead of the fork test",
+      fork: forkAddition,
+      missing: [
+        "let guardIt = it.runIf(true);",
+        "guardIt = console.log;",
+        'guardIt("fork addition", () => {});\n',
+      ].join("\n"),
+      upstream: upstreamTest,
+    },
+  ])("checks test identities for $label", ({ ancestor = "", fork, missing = "", upstream }) =>
     Effect.gen(function* () {
       const { root, git, write } = yield* fixture(survivingTest + ancestor);
       yield* write(sharedTest, survivingTest + ancestor + fork);
@@ -498,7 +543,7 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       yield* git(["switch", "main"]);
       yield* git(["merge", "--no-commit", "upstream"], 1);
       const check = () => gate(root, "fork-main", "upstream");
-      yield* write(sharedTest, survivingTest + upstream);
+      yield* write(sharedTest, survivingTest + upstream + missing);
       expect(yield* check()).toEqual(["Fork tests"]);
       yield* write(sharedTest, survivingTest + upstream + fork);
       expect(yield* check()).toEqual([]);
