@@ -19,7 +19,7 @@ import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
+import { CliError, Command } from "effect/cli";
 import { vi } from "vite-plus/test";
 
 import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
@@ -34,11 +34,10 @@ import {
   readLatestMessages,
   resolveProject,
   threadCommand,
+  titleFromMessage,
   type ThreadTools,
   waitForRun,
 } from "./thread.ts";
-import { CliError } from "effect/cli";
-import { titleFromMessage } from "./thread.ts";
 
 vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../auth/EnvironmentAuth.ts")>();
