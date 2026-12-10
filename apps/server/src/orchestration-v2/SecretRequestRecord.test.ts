@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -39,6 +40,7 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const instanceId = ProviderInstanceId.make("codex");
+const otherInstanceId = ProviderInstanceId.make("codex-other");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 const adapter = {
   instanceId,
@@ -73,7 +75,10 @@ const layerTest = Layer.mergeAll(
   ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "secret-request-record" },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    ProviderAdapterRegistry.layerFromAdapters([
+      adapter,
+      { ...adapter, instanceId: otherInstanceId },
+    ]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   ),
 );
@@ -546,9 +551,18 @@ it.effect(
       // Cards are stamped by the clock, after the seeded run was requested.
       yield* TestClock.setTime(DateTime.toEpochMillis(now) + 60_000);
       const card = TurnItemId.make("turn-item:secret:durable");
-      const openCard = Effect.fn("openCard")(function* (scope: string, live = false) {
+      const openCard = Effect.fn("openCard")(function* (
+        scope: string,
+        live = false,
+        label?: string,
+      ) {
         const seeded = yield* seedRunningTurn(scope, live);
-        yield* seeded.record(`${scope}:open`, seeded.rootNodeId, card);
+        yield* seeded.record(
+          `${scope}:open`,
+          seeded.rootNodeId,
+          card,
+          label === undefined ? {} : { label },
+        );
         if (live) return seeded;
         yield* seeded.endRun;
         // The agent is done, and the thread still asks the user for the secret.
@@ -564,7 +578,11 @@ it.effect(
       });
 
       // The answer lands after the run: the same commit saves the card and wakes the thread.
-      const answered = yield* openCard("secret-durable-answer");
+      const answered = yield* openCard(
+        "secret-durable-answer",
+        false,
+        `Booking details ${"A".repeat(300_000)}`,
+      );
       yield* orchestrator.dispatch({
         type: "thread.snooze",
         commandId: CommandId.make("answer:snooze"),
@@ -583,6 +601,7 @@ it.effect(
       const [wake] = yield* answered.wakes(card);
       assert.include(wake?.text, `requestId "${card}"`);
       assert.include(wake?.text, "Booking details");
+      assert.isBelow(wake!.text.length, 1024);
       assert.equal(wake?.notification?.sourceRunId, answered.runId);
       const woken = (yield* orchestrator.getThreadProjection(answered.threadId)).runs.find(
         (run) => run.userMessageId === wake?.id,
@@ -657,10 +676,17 @@ it.effect("Stop disposes of a queued secret wake and refuses a new card from the
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const seeded = yield* seedRunningTurn("secret-wake-stop", true);
     yield* seeded.record("stop:open", seeded.rootNodeId, cardId);
+    yield* orchestrator.dispatch({
+      type: "thread.snooze",
+      commandId: CommandId.make("stop:snooze"),
+      threadId: seeded.threadId,
+      snoozedUntil: "2099-01-01T00:00:00.000Z",
+    });
     yield* seeded.record("stop:decline", seeded.rootNodeId, cardId, { secretStatus: "declined" });
     const [wake] = yield* seeded.wakes(cardId);
     assert.include(wake?.text, `requestId "${cardId}"`);
     const before = yield* orchestrator.getThreadProjection(seeded.threadId);
+    assert.isNull(before.thread.snoozedUntil);
     const wakeRun = before.runs.find((run) => run.userMessageId === wake?.id);
     assert.equal(wakeRun?.status, "queued");
     yield* orchestrator.dispatch({
@@ -674,6 +700,41 @@ it.effect("Stop disposes of a queued secret wake and refuses a new card from the
     assert.equal(after.runs.find((run) => run.id === seeded.runId)?.status, "running");
     yield* Effect.flip(seeded.record("stop:late-open", seeded.rootNodeId, staleCardId));
     assert.isUndefined(yield* seeded.readCard(staleCardId));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a handoff fences late answers and closes durable cards when the thread departs", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const seeded = yield* seedRunningTurn("secret-handoff");
+    yield* seeded.record("handoff:open", seeded.rootNodeId, cardId);
+    yield* seeded.endRun;
+    const base = { handoffId: "test-move", environmentId: EnvironmentId.make("box"), label: "Box" };
+    yield* orchestrator.dispatch({
+      type: "thread.handoff.update",
+      commandId: CommandId.make("handoff:departing"),
+      threadId: seeded.threadId,
+      expected: null,
+      handoff: { ...base, state: "departing", projectId },
+    });
+    const late = () =>
+      seeded
+        .record(`handoff:answer:${lateAttempt++}`, seeded.rootNodeId, cardId, {
+          secretStatus: "saved",
+        })
+        .pipe(Effect.flip);
+    let lateAttempt = 1;
+    assert.equal((yield* late())._tag, "OrchestratorThreadMovedError");
+    yield* orchestrator.dispatch({
+      type: "thread.handoff.update",
+      commandId: CommandId.make("handoff:departed"),
+      threadId: seeded.threadId,
+      expected: "departing",
+      handoff: { ...base, state: "departed", threadId: ThreadId.make("thread:box") },
+    });
+    assert.equal((yield* seeded.readCard(cardId))?.secretStatus, "cancelled");
+    assert.equal((yield* late())._tag, "OrchestratorThreadMovedError");
+    assert.isEmpty(yield* seeded.wakes(cardId));
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -700,7 +761,6 @@ it.effect.each(["provider switch", "project move"] as const)(
   (change) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
       const projectStore = yield* ProjectStore.ProjectStoreV2;
       const seeded = yield* seedRunningTurn("secret-answer-race");
       yield* seeded.record("race:open", seeded.rootNodeId, cardId);
@@ -730,13 +790,11 @@ it.effect.each(["provider switch", "project move"] as const)(
             projectId: movedProjectId,
           });
         } else {
-          const thread = yield* projections.getThread(seeded.threadId);
-          yield* projections.apply({
-            id: EventId.make("race:provider-switch"),
-            type: "thread.metadata-updated",
+          yield* orchestrator.dispatch({
+            type: "provider.switch",
+            commandId: CommandId.make("race:provider-switch"),
             threadId: seeded.threadId,
-            occurredAt: now,
-            payload: { ...thread, providerInstanceId: ProviderInstanceId.make("codex-other") },
+            modelSelection: { ...modelSelection, instanceId: otherInstanceId },
           });
         }
       });
@@ -772,9 +830,7 @@ it.effect.each(["provider switch", "project move"] as const)(
       assert.equal(refused.reason, "record_failed");
       assert.equal(stored.size, 0);
       assert.isEmpty(yield* seeded.wakes(cardId));
-      assert.equal(
-        (yield* seeded.readCard(cardId))?.secretStatus,
-        change === "project move" ? "cancelled" : "pending",
-      );
+      assert.equal((yield* seeded.readCard(cardId))?.secretStatus, "cancelled");
+      assert.isNull((yield* orchestrator.getThreadShell(seeded.threadId))?.pendingRuntimeRequest);
     }).pipe(Effect.provide(layerTest)),
 );

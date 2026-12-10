@@ -20,6 +20,7 @@ import {
   type RepositoryIdentity,
   RunId,
   RunAttemptId,
+  SECRET_REQUEST_OPEN_IN_TASK_NOTE,
   type ServerProvider,
   ThreadId,
   TurnItemId,
@@ -49,6 +50,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
@@ -929,6 +931,11 @@ const makeLaptop = (
           take: Effect.never,
         }),
       ),
+      Layer.provide(
+        Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(laptop.environmentId),
+        }),
+      ),
     );
     const layerThreads = ThreadManagement.layer.pipe(
       Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
@@ -1275,28 +1282,30 @@ const finishLocalChild = Effect.fn("test.finishLocalChild")(function* (
   threadId: ThreadId,
   text: string,
   activeAttemptId?: RunAttemptId,
+  runId?: RunId,
 ) {
   const child = yield* a.orchestrator.getThreadProjection(threadId);
-  const run = child.runs[0]!;
+  const run = runId === undefined ? child.runs[0]! : child.runs.find((run) => run.id === runId)!;
+  const prompt = child.messages.find((message) => message.id === run.userMessageId)!;
   const now = yield* DateTime.now;
   yield* a.sink.write({
-    commandId: CommandId.make(`finish:${threadId}`),
+    commandId: CommandId.make(`finish:${run.id}`),
     events: [
       {
-        id: EventId.make(`reply:${threadId}`),
+        id: EventId.make(`reply:${run.id}`),
         type: "message.updated",
         threadId,
         runId: run.id,
         occurredAt: now,
         payload: {
-          ...child.messages[0]!,
-          id: MessageId.make(`reply:${threadId}`),
+          ...prompt,
+          id: MessageId.make(`reply:${run.id}`),
           role: "assistant",
           text,
         },
       },
       {
-        id: EventId.make(`finished:${threadId}`),
+        id: EventId.make(`finished:${run.id}`),
         type: "run.updated",
         threadId,
         runId: run.id,
@@ -1448,6 +1457,74 @@ it.effect.each(["shared", "worktree"] as const)(
         const after = yield* a.orchestrator.getThreadProjection(result.childThreadId);
         expect(after.runs).toHaveLength(1);
         expect(after.messages.filter((message) => message.role === "user")).toHaveLength(1);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "a local cross-project secret card reports pending and its wake reports a follow-up",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* seedParent(a);
+        yield* a.remote.start();
+        const launched = yield* a.call("delegate_task", {
+          task: "Wait for a deploy token in the other project.",
+          target: { projectId: boxProject },
+        });
+        expect(launched.isError, JSON.stringify(launched.content)).toBe(false);
+        const { childThreadId, taskId } = launched.structuredContent as {
+          childThreadId: ThreadId;
+          taskId: NodeId;
+        };
+        const child = yield* a.orchestrator.getThreadProjection(childThreadId);
+        const run = child.runs[0]!;
+        const request = yield* a.call(
+          "request_secret",
+          {
+            label: "Deploy token",
+            reason: "Publish the build.",
+          },
+          {
+            ...parentScope,
+            thread: { ...parentScope.thread!, threadId: childThreadId },
+          },
+        );
+        expect(request.isError, JSON.stringify(request.content)).toBe(false);
+        const { requestId } = request.structuredContent as { requestId: TurnItemId };
+        yield* finishLocalChild(a, childThreadId, "The private card is open.");
+        expect((yield* taskResult(a, taskId))?.result).toBe(
+          `The private card is open.\n\n${SECRET_REQUEST_OPEN_IN_TASK_NOTE}`,
+        );
+
+        yield* a.orchestrator.dispatch({
+          type: "secret_request.record",
+          commandId: CommandId.make("local-cross-project:decline"),
+          threadId: childThreadId,
+          runId: run.id,
+          nodeId: run.rootNodeId!,
+          turnItemId: requestId,
+          label: "Deploy token",
+          reason: "Publish the build.",
+          secretStatus: "declined",
+        });
+        const followup = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+          (task) => task.id !== taskId && task.remoteChild?.threadId === childThreadId,
+        );
+        expect(followup?.remoteChild?.runId).toBeDefined();
+        yield* finishLocalChild(
+          a,
+          childThreadId,
+          "The deploy is blocked.",
+          undefined,
+          followup!.remoteChild!.runId,
+        );
+        expect((yield* taskResult(a, followup!.id))?.result).toBe("The deploy is blocked.");
       }).pipe(Effect.provide(NodeServices.layer)),
     ),
 );

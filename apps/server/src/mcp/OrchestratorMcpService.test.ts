@@ -2005,6 +2005,7 @@ describe("OrchestratorMcpService provider resolution", () => {
   it.effect("opens a new secret card when a later run reuses a clientRequestId", () =>
     Effect.gen(function* () {
       const runId = yield* Ref.make(parentRunId);
+      const openIds = yield* Ref.make<ReadonlyArray<CommandId>>([]);
       const dependencies = Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
@@ -2021,7 +2022,8 @@ describe("OrchestratorMcpService provider resolution", () => {
               }),
             ),
           getTurnItem: () => Effect.succeed({ item: null }),
-          dispatch: () => Effect.succeed({} as never),
+          dispatch: (command) =>
+            Ref.update(openIds, (ids) => [...ids, command.commandId]).pipe(Effect.as({} as never)),
         }),
         ServerSettings.layerTest(),
         providerRegistryLayer([]),
@@ -2043,10 +2045,13 @@ describe("OrchestratorMcpService provider resolution", () => {
           return result.requestId;
         });
 
-        const first = yield* ask;
-        assert.equal(yield* ask, first);
+        const [first, overlapping] = yield* Effect.all([ask, ask], { concurrency: 2 });
+        assert.equal(overlapping, first);
+        const [firstCommand, overlappingCommand] = yield* Ref.get(openIds);
+        assert.equal(overlappingCommand, firstCommand);
         yield* Ref.set(runId, RunId.make("run:mcp-providers-parent-later"));
         assert.notEqual(yield* ask, first);
+        assert.notEqual((yield* Ref.get(openIds)).at(-1), firstCommand);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
   );

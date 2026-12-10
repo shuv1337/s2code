@@ -3061,11 +3061,7 @@ const make = Effect.gen(function* () {
         yield* threadManagement
           .dispatch({
             type: "secret_request.record",
-            commandId: stableCommandId({
-              scope,
-              requestKey: yield* random.uuidV4(),
-              operation: "secret-request",
-            }),
+            commandId: CommandId.make(`command:secret-request:open:${turnItemId}`),
             threadId,
             runId: run.id,
             nodeId: run.rootNodeId,

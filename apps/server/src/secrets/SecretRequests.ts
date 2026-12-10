@@ -175,7 +175,9 @@ const make = Effect.gen(function* () {
       item.runId === null ||
       item.nodeId === null ||
       records.thread.deletedAt !== null ||
-      records.thread.archivedAt !== null
+      records.thread.archivedAt !== null ||
+      records.thread.handoff?.state === "departing" ||
+      records.thread.handoff?.state === "departed"
     ) {
       return yield* new SecretRequestError({ reason: "not_found" });
     }
@@ -205,12 +207,10 @@ const make = Effect.gen(function* () {
           ? [[undefined, yield* readReference(input.answer.reference)] as const]
           : (answerValues(item, input.answer) ??
             (yield* new SecretRequestError({ reason: "fields_mismatch" })));
+    // A pending card can only have values left from an answer a crash cut short.
+    const removed = yield* removeAnswered(input.threadId, item);
     if (values !== undefined) {
-      // A pending card has handed out nothing, so a value already stored is left from an answer
-      // that a crash cut short. This answer must not keep it beside, or instead of, its own.
-      if ((yield* removeAnswered(input.threadId, item)).includes(false)) {
-        return yield* new SecretRequestError({ reason: "store_failed" });
-      }
+      if (removed.includes(false)) return yield* new SecretRequestError({ reason: "store_failed" });
       const savedAt = yield* Clock.currentTimeMillis;
       // Cleared when interrupted too, or a retry would keep these values beside its own.
       yield* Effect.forEach(values, ([field, value]) =>

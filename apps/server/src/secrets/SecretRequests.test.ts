@@ -83,6 +83,7 @@ const withService = <A, E>(
     /** The project the card was asked in, when the thread has moved since. */
     readonly cardProjectId?: ProjectId;
     readonly legacy?: boolean;
+    readonly secretStatus?: "cancelled";
     readonly resolver?: Layer.Layer<SecretResolver.SecretResolver>;
     readonly afterCreate?: Effect.Effect<void>;
   } = {},
@@ -90,7 +91,7 @@ const withService = <A, E>(
   Effect.gen(function* () {
     const stored = new Map<string, Uint8Array>();
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
-    let secretStatus = "pending";
+    let secretStatus: string = options.secretStatus ?? "pending";
     let failedRecords = options.failedRecords ?? 0;
     const rejected = new Set<string>();
     const requestThreadId = options.threadId ?? threadId;
@@ -413,21 +414,27 @@ it.effect(
 it.effect("refuses an answer once the agent that asked has stopped", () =>
   Effect.forEach(
     [
-      // The run ended and another provider now runs the thread.
-      { options: { runStatus: "completed", threadInstanceId: "claude" }, records: 0 },
+      {
+        options: {
+          runStatus: "completed",
+          threadInstanceId: "claude",
+          secretStatus: "cancelled" as const,
+        },
+        reason: "already_answered",
+      },
       // A card from before cards outlived their call closes with its run.
-      { options: { runStatus: "completed", legacy: true }, records: 0 },
+      { options: { runStatus: "completed", legacy: true }, reason: "agent_stopped" },
     ],
-    ({ options, records }) =>
+    ({ options, reason }) =>
       withService(
         ({ service, stored, dispatched }) =>
           Effect.gen(function* () {
             const late = yield* service
               .answer({ threadId, turnItemId, answer: { type: "save", secret: "ghp_secret" } })
               .pipe(Effect.flip);
-            assert.equal(late.reason, "agent_stopped");
+            assert.equal(late.reason, reason);
             assert.deepEqual(valuesOf(stored), []);
-            assert.equal(dispatched.length, records);
+            assert.isEmpty(dispatched);
           }),
         options,
       ),
@@ -631,6 +638,15 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
         failedRecords: 1,
         fields,
       },
+    );
+    yield* withService(
+      ({ service, stored }) =>
+        Effect.gen(function* () {
+          for (const [name, bytes] of interrupted) stored.set(name, bytes);
+          yield* service.answer({ threadId, turnItemId, answer: { type: "decline" } });
+          assert.deepEqual(valuesOf(stored), []);
+        }),
+      { delivery: "file", fields },
     );
   }).pipe(Effect.provide(NodeServices.layer)),
 );

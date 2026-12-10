@@ -20,6 +20,7 @@ import {
   type ProviderInstanceId,
   ProviderDriverKind,
   type RunId,
+  SECRET_REQUEST_OPEN_IN_TASK_NOTE,
   type ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -870,12 +871,28 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(localFailure));
       const run = ThreadManagement.latestRun(records);
+      const { turnItems: openCards } = yield* threads
+        .getThreadRecords(remote.threadId, ["turnItems"], {
+          turnItemTypes: ["secret_request"],
+          turnItemStatuses: ["waiting"],
+        })
+        .pipe(Effect.mapError(localFailure));
+      const openSecretCard = openCards.some(
+        (item) =>
+          item.type === "secret_request" &&
+          item.providerInstanceId !== undefined &&
+          item.secretStatus === "pending",
+      );
+      const result = run === undefined ? undefined : subagentResultForRun(records, run).text;
       const executedModel =
         run === undefined
           ? undefined
           : latestProviderTurnForAttempt(records.providerTurns, run.activeAttemptId)?.model;
       return {
-        text: run === undefined ? undefined : subagentResultForRun(records, run).text,
+        text:
+          result !== undefined && openSecretCard
+            ? `${result}\n\n${SECRET_REQUEST_OPEN_IN_TASK_NOTE}`
+            : result,
         executedModel,
         mayStillBeRunning:
           run && (!isTerminal(run.status) || delegatedRunMayStillBeRunning(records, run)),
@@ -1213,6 +1230,7 @@ const make = Effect.gen(function* () {
     // open follow-up's run or its restart, and no run id here names a restart. While another task
     // shares the thread, this task's answer is then its own run's latest restart, the one waited on.
     const sharedThread =
+      remote.environmentId !== hereId &&
       waited.resultRun !== undefined &&
       waited.resultRun.runId !== waited.runId &&
       (yield* threads.getThreadRecords(parentThreadId, ["subagents"]).pipe(
