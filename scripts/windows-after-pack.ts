@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Inspect the final Windows payload before installer creation.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
-import { signWindowsFile, windowsPeFiles } from "./lib/windows-stage-signing.ts";
+import { signWindowsFile, windowsSignableFiles } from "./lib/windows-stage-signing.ts";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
@@ -22,7 +22,7 @@ export async function copySignedWindowsSidecar(context: AfterPackContext): Promi
     "apps/desktop/prod-resources/windows-server",
   );
   // Fail closed on any symlink before copying the immutable signed stage.
-  await windowsPeFiles(source);
+  await windowsSignableFiles(source);
   const destination = NodePath.join(context.appOutDir, "resources");
   for (const name of ["server.asar", "server.asar.unpacked"]) {
     await NodeFSP.cp(NodePath.join(source, name), NodePath.join(destination, name), {
@@ -46,7 +46,7 @@ export async function signWindowsExtraResources(
   if (context.electronPlatformName !== "win32") {
     throw new Error("Windows resource signing hook must only run for a signed Windows build.");
   }
-  const files = await windowsPeFiles(NodePath.join(context.appOutDir, "resources"), [
+  const files = await windowsSignableFiles(NodePath.join(context.appOutDir, "resources"), [
     "app.asar.unpacked",
     "server.asar.unpacked",
   ]);

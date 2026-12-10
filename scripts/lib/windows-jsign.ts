@@ -13,6 +13,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { prepareWindowsSigningCopy } from "./windows-signing-copy.ts";
+
 // Upstream failures worth another attempt: Azure's `InternalError` (seen in
 // release runs on both the certificate chain and the sign call), HTTP 429/5xx,
 // and dropped connections. Credential, permission and input errors never match.
@@ -146,7 +148,7 @@ export const signWithJsign = Effect.fn("signWithJsign")(function* (file: string)
       prefix: ".jsign-",
     });
     const copy = path.join(dir, path.basename(file));
-    yield* fs.copyFile(file, copy);
+    yield* prepareWindowsSigningCopy(file, copy);
     const { exitCode, stderr } = yield* runJsign(jsign, [...args, copy], auth === "oidc");
     if (exitCode !== 0) {
       const transient = TRANSIENT_JSIGN_ERROR.test(stderr);
