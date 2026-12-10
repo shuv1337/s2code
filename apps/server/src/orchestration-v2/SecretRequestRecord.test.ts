@@ -4,6 +4,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  type OrchestrationV2Run,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -26,8 +27,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EffectWorker from "./EffectWorker.ts";
+import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -65,6 +69,7 @@ const layerTest = Layer.mergeAll(
   layerDatabase,
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
   EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+  ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "secret-request-record" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
@@ -73,6 +78,7 @@ const layerTest = Layer.mergeAll(
 );
 
 const projectId = ProjectId.make("project:secret-request-record");
+const movedProjectId = ProjectId.make("project:secret-request-record:moved");
 const threadId = ThreadId.make("thread:secret-request-record");
 const providerThreadId = ProviderThreadId.make("provider-thread:secret-request-record");
 const runId = RunId.make("run:secret-request-record");
@@ -255,6 +261,7 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
     turnItemId: TurnItemId,
     change: {
       readonly detached?: true;
+      readonly delivered?: true;
       readonly secretStatus?: "saved" | "declined";
       readonly call?: { readonly id: string; readonly runId: RunId; readonly nodeId: NodeId };
       readonly label?: string;
@@ -271,20 +278,6 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
       reason: "To check the passenger in.",
       secretStatus: "pending" as const,
       ...change,
-      // An answer always carries the wake; the decider sends it only for a detached card.
-      ...(change.secretStatus === undefined
-        ? {}
-        : {
-            wake: {
-              messageId: MessageId.make(`message:answered:${turnItemId}`),
-              text: `The user answered ${turnItemId}.`,
-              notification: {
-                source: { kind: "background_task" as const },
-                outcome: "completed" as const,
-                summary: "Secret saved",
-              },
-            },
-          }),
     });
   const endRun = Effect.gen(function* () {
     const run = (yield* orchestrator.getThreadProjection(seededThreadId)).runs.find(
@@ -407,7 +400,7 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
       .pipe(
         Effect.map((projection) =>
           projection.messages.filter(
-            (message) => message.id === MessageId.make(`message:answered:${turnItemId}`),
+            (message) => message.id === MessageId.make(`message:secret-request:${turnItemId}`),
           ),
         ),
       );
@@ -694,13 +687,26 @@ it.effect(
       assert.isDefined(woken);
       assert.isNull((yield* orchestrator.getThreadShell(answered.threadId))?.pendingRuntimeRequest);
 
-      // A call is still waiting on an attached card, and returns the answer itself.
+      // A call is still waiting on an attached card: the answer is that call's to return, and
+      // marking it delivered wakes nobody.
       const attached = yield* seedRunningTurn("secret-durable-attached");
-      yield* attached.record("attached:open", attached.rootNodeId, card);
+      const call = { id: "attached:call", runId: attached.runId, nodeId: attached.rootNodeId };
+      yield* attached.record("attached:open", attached.rootNodeId, card, { call });
       yield* attached.record("attached:saved", attached.rootNodeId, card, {
         secretStatus: "saved",
       });
-      assert.equal((yield* attached.readCard(card))?.secretStatus, "saved");
+      assert.include(yield* attached.readCard(card), { secretStatus: "saved" });
+      assert.isUndefined((yield* attached.readCard(card))?.delivered);
+      yield* attached.record("attached:delivered", attached.rootNodeId, card, {
+        call,
+        delivered: true,
+      });
+      assert.equal((yield* attached.readCard(card))?.delivered, true);
+      // Letting go after returning it changes nothing.
+      yield* attached.record("attached:let-go", attached.rootNodeId, card, {
+        call,
+        detached: true,
+      });
       assert.deepEqual(yield* attached.wakes(card), []);
 
       // Stop, settle and archive close the card. An answer that lost that race changes nothing
@@ -757,15 +763,35 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
       yield* TestClock.setTime(DateTime.toEpochMillis(now) + 60_000);
       const card = TurnItemId.make("turn-item:secret:waiter");
+      const setRun = Effect.fn("setRun")(function* (
+        seeded: { readonly threadId: ThreadId; readonly runId: RunId },
+        change: Partial<OrchestrationV2Run>,
+        name: string,
+      ) {
+        const run = (yield* orchestrator.getThreadProjection(seeded.threadId)).runs.find(
+          (candidate) => candidate.id === seeded.runId,
+        )!;
+        yield* projections.apply({
+          id: EventId.make(`${seeded.threadId}:${name}`),
+          type: "run.updated",
+          threadId: seeded.threadId,
+          occurredAt: now,
+          payload: { ...run, ...change },
+        });
+      });
+      const attachedHere = Effect.fn("attachedHere")(function* (scope: string) {
+        const seeded = yield* seedRunningTurn(scope);
+        const call = { id: `${scope}:call`, runId: seeded.runId, nodeId: seeded.rootNodeId };
+        yield* seeded.record(`${scope}:open`, seeded.rootNodeId, card, { call });
+        return { ...seeded, call };
+      });
 
       // A crash or a failed detach left the card attached in a run that is over: the shell still
       // shows the thread waiting on the user, and the answer wakes it.
-      const stranded = yield* seedRunningTurn("secret-waiter-stranded");
-      yield* stranded.record("stranded:open", stranded.rootNodeId, card, {
-        call: { id: "stranded:call", runId: stranded.runId, nodeId: stranded.rootNodeId },
-      });
+      const stranded = yield* attachedHere("secret-waiter-stranded");
       yield* stranded.endRun;
       assert.isUndefined((yield* stranded.readCard(card))?.detached);
       assert.isNotNull(
@@ -774,10 +800,77 @@ it.effect(
       yield* stranded.record("stranded:saved", stranded.rootNodeId, card, {
         secretStatus: "saved",
       });
-      assert.lengthOf(yield* stranded.wakes(card), 1);
+      const [wake] = yield* stranded.wakes(card);
+      assert.include(wake?.text, `requestId "${card}"`);
+
+      // A run that is only draining after its turn (`waiting`) reads no tool result.
+      const draining = yield* attachedHere("secret-waiter-draining");
+      yield* setRun(draining, { status: "waiting" }, "draining");
+      yield* draining.record("draining:saved", draining.rootNodeId, card, {
+        secretStatus: "saved",
+      });
+      assert.isUndefined((yield* draining.readCard(card))?.waitingCall);
+      assert.lengthOf(yield* draining.wakes(card), 1);
+
+      // A steering restart moved the run to another provider: the call that asked is gone.
+      const switched = yield* attachedHere("secret-waiter-switched");
+      yield* setRun(
+        switched,
+        { providerInstanceId: ProviderInstanceId.make("claude") },
+        "switched",
+      );
+      yield* switched.record("switched:saved", switched.rootNodeId, card, {
+        secretStatus: "saved",
+      });
+      assert.lengthOf(yield* switched.wakes(card), 1);
+
+      // The call held the answer but was aborted before returning it: letting go wakes the
+      // thread once. So does marking it delivered after the call's run ended.
+      for (const exit of ["let-go", "late-delivery"] as const) {
+        const held = yield* attachedHere(`secret-waiter-${exit}`);
+        yield* held.record(`${exit}:saved`, held.rootNodeId, card, { secretStatus: "saved" });
+        assert.deepEqual((yield* held.readCard(card))?.waitingCall, held.call);
+        assert.deepEqual(yield* held.wakes(card), []);
+        if (exit === "late-delivery") yield* held.endRun;
+        for (const attempt of [1, 2]) {
+          yield* held.record(`${exit}:${attempt}`, held.rootNodeId, card, {
+            call: held.call,
+            ...(exit === "let-go" ? { detached: true } : { delivered: true }),
+          });
+        }
+        assert.isUndefined((yield* held.readCard(card))?.delivered, exit);
+        assert.lengthOf(yield* held.wakes(card), 1, exit);
+      }
+
+      // The server died while the call held the answer: startup recovery queues the wake effect,
+      // and the worker wakes the thread once, however often the effect runs.
+      const restarted = yield* attachedHere("secret-waiter-restarted");
+      yield* restarted.record("restarted:saved", restarted.rootNodeId, card, {
+        secretStatus: "saved",
+      });
+      assert.deepEqual(yield* restarted.wakes(card), []);
+      const eventSink = yield* EventSink.EventSinkV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      for (const attempt of [1, 2]) {
+        const commandId = CommandId.make(`secret-waiter-restarted:recovery:${attempt}`);
+        yield* eventSink.writeWithEffects({
+          commandId,
+          events: [],
+          effects: [
+            {
+              id: `effect:secret-request-wake:${card}:${attempt}`,
+              commandId,
+              threadId: restarted.threadId,
+              request: { type: "secret-request.wake", turnItemId: card },
+            },
+          ],
+        });
+        yield* worker.drain();
+      }
+      assert.lengthOf(yield* restarted.wakes(card), 1);
 
       // A later run's call waits on a card an earlier run opened, and the retry keeps what the
-      // user was asked. While that call's run is live, the call returns the answer itself.
+      // user was asked. The thread shows it waiting on the user while that call waits.
       const reattach = Effect.fn("reattach")(function* (scope: string, openSession = false) {
         const seeded = yield* seedRunningTurn(scope, openSession);
         yield* seeded.record(`${scope}:open`, seeded.rootNodeId, card);
@@ -796,25 +889,26 @@ it.effect(
         return { ...seeded, later, call };
       });
       const live = yield* reattach("secret-waiter-live");
+      for (const shell of [
+        yield* orchestrator.getThreadShell(live.threadId),
+        ProjectionStore.threadShellFromProjection(
+          yield* orchestrator.getThreadProjection(live.threadId),
+        ),
+      ]) {
+        assert.equal(String(shell?.pendingRuntimeRequest?.id), card);
+      }
       // Another call that let go of it changes nothing.
       yield* live.record("live:stale-detach", live.rootNodeId, card, {
         detached: true,
         call: { ...live.call, id: "secret-waiter-live:stale-call" },
       });
       assert.deepEqual((yield* live.readCard(card))?.waitingCall, live.call);
+      // Only a call in the card's own run holds an answer: this one wakes the thread, and the
+      // later call returns `pending`.
       yield* live.record("live:saved", live.rootNodeId, card, { secretStatus: "saved" });
-      const saved = yield* live.readCard(card);
-      assert.equal(saved?.secretStatus, "saved");
-      assert.deepEqual(saved?.waitingCall, live.call);
-      assert.deepEqual(yield* live.wakes(card), []);
-
-      // The later run ended before its call let go, as after a crash: the answer wakes the thread.
-      const ended = yield* reattach("secret-waiter-ended");
-      yield* ended.later.end("cancelled");
-      assert.isNotNull((yield* orchestrator.getThreadShell(ended.threadId))?.pendingRuntimeRequest);
-      yield* ended.record("ended:saved", ended.rootNodeId, card, { secretStatus: "saved" });
-      assert.isUndefined((yield* ended.readCard(card))?.waitingCall);
-      assert.lengthOf(yield* ended.wakes(card), 1);
+      assert.equal((yield* live.readCard(card))?.secretStatus, "saved");
+      assert.isUndefined((yield* live.readCard(card))?.waitingCall);
+      assert.lengthOf(yield* live.wakes(card), 1);
 
       // Stopping or steering the later run frees its call by closing the card it waits on.
       const stopped = yield* reattach("secret-waiter-stopped");
@@ -855,5 +949,36 @@ it.effect(
       );
       assert.match(String((refused as { cause?: unknown }).cause ?? ""), /is deleted/);
       assert.equal((yield* deleted.readCard(card))?.secretStatus, "cancelled");
+
+      // Moving the thread to another project closes its card; a late answer changes nothing.
+      const projectStore = yield* ProjectStore.ProjectStoreV2;
+      for (const id of [projectId, movedProjectId]) {
+        yield* projectStore.apply({
+          type: "project.created",
+          payload: {
+            projectId: id,
+            title: id,
+            workspaceRoot: "/repo-secret-move",
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: DateTime.formatIso(now),
+            updatedAt: DateTime.formatIso(now),
+          },
+        } as never);
+      }
+      const moved = yield* seedRunningTurn("secret-waiter-moved");
+      yield* moved.record("moved:open", moved.rootNodeId, card);
+      yield* moved.record("moved:detach", moved.rootNodeId, card, { detached: true });
+      yield* moved.endRun;
+      yield* orchestrator.dispatch({
+        type: "thread.project.adopt-folder",
+        commandId: CommandId.make("secret-waiter-moved:adopt"),
+        threadId: moved.threadId,
+        projectId: movedProjectId,
+      });
+      assert.equal((yield* moved.readCard(card))?.secretStatus, "cancelled");
+      yield* moved.record("moved:late", moved.rootNodeId, card, { secretStatus: "saved" });
+      assert.equal((yield* moved.readCard(card))?.secretStatus, "cancelled");
+      assert.deepEqual(yield* moved.wakes(card), []);
     }).pipe(Effect.provide(layerTest)),
 );

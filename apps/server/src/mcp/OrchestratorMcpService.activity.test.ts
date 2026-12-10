@@ -1154,13 +1154,24 @@ const adaptersHoldingLongToolCalls = Layer.mock(ProviderAdapterRegistry.Provider
 
 it("requestSecret returns the unsaved note for a declined, cancelled or timed-out card", async () => {
   // `woken`: the answer committed after this call let go, so it woke the thread instead.
-  const outcomes = ["declined", "cancelled", "pending", "run_ended", "woken"] as const;
+  // `delivery_failed`: the call holds the answer but cannot mark it delivered; `aborted`: the
+  // provider abandons the call. Either way the call lets go, so the answer wakes the thread.
+  const outcomes = [
+    "declined",
+    "cancelled",
+    "pending",
+    "run_ended",
+    "woken",
+    "delivery_failed",
+    "aborted",
+  ] as const;
   const results = await Effect.forEach(outcomes, (outcome) => {
     const dispatched: Array<{
       readonly type: string;
       readonly turnItemId?: string;
       readonly secretStatus?: string;
       readonly detached?: boolean | undefined;
+      readonly delivered?: boolean | undefined;
       readonly call?: unknown;
     }> = [];
     const projection = () => {
@@ -1191,10 +1202,23 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
                 {
                   type: "secret_request",
                   id: card.turnItemId,
+                  threadId: parentThreadId,
+                  runId: activeRunId,
+                  nodeId: taskId,
+                  providerInstanceId: parentInstanceId,
+                  projectId,
                   secretStatus:
-                    outcome === "run_ended" ? "pending" : outcome === "woken" ? "saved" : outcome,
-                  // The answer committed while this call held the card.
+                    outcome === "run_ended" || outcome === "aborted"
+                      ? "pending"
+                      : outcome === "woken" || outcome === "delivery_failed"
+                        ? "saved"
+                        : outcome,
+                  // The answer committed while this call held the card, which marks it
+                  // delivered before returning it.
                   ...(outcome === "woken" ? {} : { waitingCall: card.call }),
+                  ...(dispatched.some((command) => command.delivered === true)
+                    ? { delivered: true }
+                    : {}),
                 },
               ],
         providerTurns: [],
@@ -1213,7 +1237,12 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
             getThreadRecords: () => Effect.sync(projection),
             getThreadShell: () =>
               Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
-            dispatch: (command) => Effect.sync(() => void dispatched.push(command) as never),
+            dispatch: (command) =>
+              outcome === "delivery_failed" &&
+              command.type === "secret_request.record" &&
+              command.delivered === true
+                ? Effect.fail(new Error("orchestrator unavailable") as never)
+                : Effect.sync(() => void dispatched.push(command) as never),
             awaitActiveSteerDelivery: () =>
               Effect.sync(() => {
                 steerWaits += 1;
@@ -1242,23 +1271,30 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
           timeoutMs: 1_000,
         })
         .pipe(Effect.forkChild({ startImmediately: true }));
+      if (outcome === "aborted") yield* Fiber.interrupt(request);
       yield* TestClock.adjust("2 seconds");
-      const result = yield* Fiber.join(request);
+      const result = outcome === "aborted" ? "interrupted" : yield* Fiber.join(request);
       return {
         result,
         recorded: dispatched.map((command) =>
-          command.detached === true ? "detached" : command.secretStatus,
+          command.delivered === true
+            ? "delivered"
+            : command.detached === true
+              ? "detached"
+              : command.secretStatus,
         ),
         requestId: dispatched[0]?.turnItemId,
+        calls: dispatched.map((command) => command.call),
         steerWaits,
       };
     }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())));
   }).pipe(Effect.runPromise);
 
-  expect(results).toEqual([
+  expect(results.map(({ calls: _calls, ...result }) => result)).toEqual([
     {
       result: { status: "declined", note: SECRET_REQUEST_UNSAVED_NOTE.declined },
-      recorded: ["pending"],
+      // Marked delivered before it is returned, so nothing also wakes the thread for it.
+      recorded: ["pending", "delivered"],
       requestId: expect.any(String),
       steerWaits: 0,
     },
@@ -1270,7 +1306,7 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
     },
     // No answer in time, or a run that ended first, leaves the card open for a later call. An
     // answer that woke the thread is not also returned here.
-    ...[results[2], results[3], results[4]].map((result) => ({
+    ...[results[2], results[3], results[4], results[5]].map((result) => ({
       result: {
         status: "pending",
         requestId: result?.requestId,
@@ -1280,7 +1316,17 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
       requestId: expect.any(String),
       steerWaits: 0,
     })),
+    {
+      result: "interrupted",
+      recorded: ["pending", "detached"],
+      requestId: expect.any(String),
+      steerWaits: 0,
+    },
   ]);
+  // Each let-go names the call that attached, so the decider wakes only for that call's answer.
+  for (const result of results.slice(2)) {
+    expect(result.calls[1]).toEqual(result.calls[0]);
+  }
 });
 
 it("requestSecret cancels its card when a steering restart supersedes the request", async () => {
@@ -1384,6 +1430,7 @@ it("requestSecret delivers a fields card as one file per field", async () => {
     readonly type: string;
     readonly turnItemId?: string;
     readonly secretStatus?: string;
+    readonly delivered?: boolean | undefined;
     readonly call?: unknown;
   }> = [];
   const files = {
@@ -1410,8 +1457,21 @@ it("requestSecret delivers a fields card as one file per field", async () => {
               {
                 type: "secret_request",
                 id: card.turnItemId,
+                threadId: parentThreadId,
+                runId: activeRunId,
+                nodeId: taskId,
+                providerInstanceId: parentInstanceId,
+                projectId,
                 secretStatus: "saved",
+                delivery: "file",
+                fields: [
+                  { name: "email", label: "Email", secret: false },
+                  { name: "password", label: "Password" },
+                ],
                 waitingCall: card.call,
+                ...(dispatched.some((command) => command.delivered === true)
+                  ? { delivered: true }
+                  : {}),
               },
             ],
       runtimeRequests: [],
@@ -1469,8 +1529,15 @@ it("requestSecret delivers a fields card as one file per field", async () => {
       label: "Staging login",
       reason: "Signs in the QA account.",
       fields,
+      clientRequestId: "staging-login",
     });
     expect(result).toEqual({ status: "saved", files });
+    // A retry is answered from the card the user saw, whatever delivery it passes now.
+    const retried = yield* service.requestSecret(makeScope(), {
+      delivery: "secretRef",
+      clientRequestId: "staging-login",
+    });
+    expect(retried).toEqual({ status: "saved", files });
     expect(dispatched[0]).toMatchObject({
       type: "secret_request.record",
       secretStatus: "pending",

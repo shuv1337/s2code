@@ -34,11 +34,16 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
   readonly command: Extract<OrchestrationV2Command, { readonly type: "thread.delete" }>;
   readonly projection: Pick<
     OrchestrationV2ThreadProjection,
-    "thread" | "runs" | "attempts" | "nodes" | "runtimeRequests" | "subagents" | "providerSessions"
-  > & {
-    /** Open secret cards, closed in this commit so a stale client's answer is refused. */
-    readonly turnItems?: OrchestrationV2ThreadProjection["turnItems"];
-  };
+    | "thread"
+    | "runs"
+    | "attempts"
+    | "nodes"
+    | "runtimeRequests"
+    | "subagents"
+    | "providerSessions"
+    /** At least the open secret cards, closed in this commit so a stale answer is refused. */
+    | "turnItems"
+  >;
   readonly attachmentIds: ReadonlyArray<string>;
   readonly now: DateTime.Utc;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
@@ -145,7 +150,7 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       },
     });
   }
-  for (const item of projection.turnItems ?? []) {
+  for (const item of projection.turnItems) {
     if (item.type !== "secret_request" || item.secretStatus !== "pending") continue;
     yield* emitEvent({
       type: "turn-item.updated",

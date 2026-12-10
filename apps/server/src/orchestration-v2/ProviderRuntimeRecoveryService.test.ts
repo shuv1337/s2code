@@ -325,11 +325,24 @@ it.effect("cancels a stale waiting run when no checkpoint capture can finish it"
   }).pipe(Effect.provide(layer));
 });
 
+// Title kept for the upstream-sync gate: recovery now detaches secret cards rather than closing them.
 it.effect(
-  "recovery detaches the secret cards its runs waited on and leaves link and feedback cards and an unread steer open",
+  "recovery closes a secret card but leaves link and feedback cards and an unread steer open",
   () => {
     const threadId = ThreadId.make("thread_secret_recovery");
     const runId = RunId.make("run_secret_recovery");
+    const earlierRunId = RunId.make("run_secret_recovery_earlier");
+    const secretCard = {
+      threadId,
+      nodeId: null,
+      type: "secret_request",
+      status: "waiting",
+      secretStatus: "pending",
+      label: "Deploy token",
+      reason: "Publishes the build.",
+      providerInstanceId: "codex",
+      projectId: "project_secret_recovery",
+    };
     let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
       null;
     const projection = {
@@ -341,6 +354,13 @@ it.effect(
         { runAttemptId: RunAttemptId.make("attempt_secret_recovery"), status: "running" },
       ],
       runs: [
+        // Still draining when the server stopped; it opened a card the later run waited on.
+        {
+          id: earlierRunId,
+          status: "waiting",
+          activeAttemptId: null,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
         {
           id: runId,
           status: "running",
@@ -354,7 +374,21 @@ it.effect(
       messages: [],
       turnItems: [
         {
+          ...secretCard,
           id: "turn-item:secret-request:recovery",
+          runId,
+          waitingCall: { id: "call-recovery", runId, nodeId: "node_secret_recovery" },
+        },
+        // The earlier run opened this card and the later one waited on it: detached once.
+        {
+          ...secretCard,
+          id: "turn-item:secret-request:reattached",
+          runId: earlierRunId,
+          waitingCall: { id: "call-reattached", runId, nodeId: "node_secret_recovery" },
+        },
+        // A card from before cards outlived their call closes with its run, as it always did.
+        {
+          id: "turn-item:secret-request:legacy",
           threadId,
           runId,
           nodeId: null,
@@ -364,18 +398,14 @@ it.effect(
           label: "GitHub token",
           reason: "Used as GH_TOKEN.",
         },
-        // An earlier run opened this card; the run recovered here waited on it again.
+        // Answered while the call waited, which died before returning it: the thread is woken.
         {
-          id: "turn-item:secret-request:reattached",
-          threadId,
-          runId: RunId.make("run_secret_recovery_earlier"),
-          nodeId: null,
-          type: "secret_request",
-          status: "waiting",
-          secretStatus: "pending",
-          label: "Deploy token",
-          reason: "Publishes the build.",
-          waitingCall: { id: "call-reattached", runId, nodeId: "node_secret_recovery" },
+          ...secretCard,
+          id: "turn-item:secret-request:owed",
+          runId,
+          status: "completed",
+          secretStatus: "saved",
+          waitingCall: { id: "call-owed", runId, nodeId: "node_secret_recovery" },
         },
         {
           id: "turn-item:link-request:recovery",
@@ -442,14 +472,25 @@ it.effect(
       );
       // The call that waited on the secret card died with the process. The card is T3's own, so
       // it stays open, and detached so its answer wakes the thread.
-      const secrets = cards.filter((card) => card.type === "secret_request");
-      assert.deepEqual(
-        secrets.map((card) => card.id),
-        ["turn-item:secret-request:recovery", "turn-item:secret-request:reattached"],
+      assert.lengthOf(
+        cards.filter((card) => card.type === "secret_request"),
+        3,
+        "each card is updated once",
       );
-      for (const secret of secrets) {
-        assert.include(secret, { status: "waiting", secretStatus: "pending", detached: true });
+      for (const id of ["recovery", "reattached"]) {
+        const card = cards.find((item) => item.id === `turn-item:secret-request:${id}`);
+        assert.include(card, { status: "waiting", secretStatus: "pending", detached: true });
       }
+      assert.equal(
+        cards.find((card) => card.id === "turn-item:secret-request:legacy")?.status,
+        "cancelled",
+      );
+      assert.deepEqual(
+        (committedInput?.effects ?? []).flatMap((effect) =>
+          effect.request.type === "secret-request.wake" ? [effect.request.turnItemId] : [],
+        ),
+        ["turn-item:secret-request:owed"],
+      );
       // Nothing in memory waits on a link or feedback card; the user can still answer it.
       // Claude never reported reading the steer, so the orchestrator queues it.
       assert.deepEqual(

@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ThreadProjection,
   isOrchestrationV2WorkActive,
   ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -691,6 +692,9 @@ export const make = Effect.gen(function* () {
           },
         });
       }
+      // A card two recovered runs name is detached once.
+      const detachedCardIds = new Set<string>();
+      const secretWakes: Array<TurnItemId> = [];
       for (const run of runs) {
         events.push({
           id: yield* allocateEventId(),
@@ -794,9 +798,14 @@ export const make = Effect.gen(function* () {
         )) {
           // A secret card is T3's own, so it outlives the process. The call that waited on it is
           // gone: the card stays open, detached, and its answer wakes the thread. A card a later
-          // run waited on is detached below.
-          if (item.type === "secret_request" && item.secretStatus === "pending") {
-            if (item.detached === true) continue;
+          // run waited on is detached below. An older card closes with its run, as it always did.
+          if (
+            item.type === "secret_request" &&
+            item.secretStatus === "pending" &&
+            item.providerInstanceId !== undefined
+          ) {
+            if (item.detached === true || detachedCardIds.has(item.id)) continue;
+            detachedCardIds.add(item.id);
             events.push({
               id: yield* allocateEventId(),
               type: "turn-item.updated",
@@ -825,14 +834,23 @@ export const make = Effect.gen(function* () {
           });
         }
         for (const item of projection.turnItems) {
+          if (item.type !== "secret_request" || item.waitingCall?.runId !== run.id) continue;
+          // An answer the call held but never returned wakes the thread once the worker runs.
           if (
-            item.type !== "secret_request" ||
+            (item.secretStatus === "saved" || item.secretStatus === "declined") &&
+            item.delivered !== true
+          ) {
+            secretWakes.push(item.id);
+            continue;
+          }
+          if (
             item.secretStatus !== "pending" ||
+            item.providerInstanceId === undefined ||
             item.detached === true ||
-            item.runId === run.id ||
-            item.waitingCall?.runId !== run.id
+            detachedCardIds.has(item.id)
           )
             continue;
+          detachedCardIds.add(item.id);
           // It keeps naming the call's run, so that run is not continued past the card either.
           events.push({
             id: yield* allocateEventId(),
@@ -1071,20 +1089,28 @@ export const make = Effect.gen(function* () {
         if (Option.isSome(previous) && previous.value.request.type === "provider-runtime.continue")
           processLossCount += previous.value.request.processLossCount ?? 0;
       }
-      const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = continuationRun
-        ? [
-            {
-              id: `effect:restart-continuation:${continuationRun.id}`,
-              commandId,
-              threadId: projection.thread.id,
-              request: {
-                type: "provider-runtime.continue",
-                sourceRunId: continuationRun.id,
-                processLossCount,
+      const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = [
+        ...(continuationRun
+          ? [
+              {
+                id: `effect:restart-continuation:${continuationRun.id}`,
+                commandId,
+                threadId: projection.thread.id,
+                request: {
+                  type: "provider-runtime.continue" as const,
+                  sourceRunId: continuationRun.id,
+                  processLossCount,
+                },
               },
-            },
-          ]
-        : [];
+            ]
+          : []),
+        ...secretWakes.map((turnItemId) => ({
+          id: `effect:secret-request-wake:${turnItemId}`,
+          commandId,
+          threadId: projection.thread.id,
+          request: { type: "secret-request.wake" as const, turnItemId },
+        })),
+      ];
       const stoppedSessions = projection.providerSessions.filter(
         (candidate) => candidate.status !== "stopped" && candidate.status !== "error",
       ).length;

@@ -3256,7 +3256,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             },
           ],
         });
-        const messageId = MessageId.make("message:secret-wake");
+        const messageId = MessageId.make("message:secret-request:turn-item:secret-wake");
         const record = (
           name: string,
           change: Partial<
@@ -3281,21 +3281,13 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         const reported = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
           (task) => task.id === child.taskId,
         );
-        // The parent learns this result is not the child's last word.
-        assert.include(reported?.result ?? "", SECRET_REQUEST_OPEN_IN_TASK_NOTE);
+        // The parent learns this result is not the child's last word, after what the child said.
+        assert.equal(
+          reported?.result,
+          `Child task completed without an assistant result.\n\n${SECRET_REQUEST_OPEN_IN_TASK_NOTE}`,
+        );
 
-        yield* record("saved", {
-          secretStatus: "saved",
-          wake: {
-            messageId,
-            text: "The user answered the secret card.",
-            notification: {
-              source: { kind: "background_task" },
-              outcome: "completed",
-              summary: "Secret saved: Deploy token",
-            },
-          },
-        });
+        yield* record("saved", { secretStatus: "saved" });
         const woken = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs.find(
           (run) => run.userMessageId === messageId,
         );

@@ -1899,6 +1899,8 @@ describe("OrchestratorMcpService provider resolution", () => {
                       label: command.label,
                       reason: command.reason,
                       secretStatus: command.secretStatus,
+                      providerInstanceId: codexInstanceId,
+                      projectId,
                       ...(command.detached === true
                         ? { detached: true }
                         : { waitingCall: command.call }),
@@ -1982,7 +1984,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           yield* Ref.update(card, (item) => ({ ...item, projectId: "project:before-move" }));
           const moved = yield* service.requestSecret(scope, { requestId }).pipe(Effect.flip);
           assert.equal(moved.code, "invalid_request");
-          yield* Ref.update(card, (item) => ({ ...item, projectId: undefined }));
+          yield* Ref.update(card, (item) => ({ ...item, projectId }));
 
           yield* Ref.set(laterRunInstanceId, codexInstanceId);
           assert.deepEqual(yield* service.requestSecret(scope, { requestId }), {

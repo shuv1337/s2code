@@ -83,6 +83,7 @@ const withService = <A, E>(
     readonly deleted?: boolean;
     /** The project the card was asked in, when the thread has moved since. */
     readonly cardProjectId?: ProjectId;
+    readonly legacy?: boolean;
     readonly resolver?: Layer.Layer<SecretResolver.SecretResolver>;
     readonly afterCreate?: Effect.Effect<void>;
   } = {},
@@ -169,9 +170,13 @@ const withService = <A, E>(
                   url: "https://github.com/settings/tokens",
                   ...(options.delivery === undefined ? {} : { delivery: options.delivery }),
                   ...(options.fields === undefined ? {} : { fields: options.fields }),
-                  ...(options.cardProjectId === undefined
+                  // A card from before cards outlived their call names neither.
+                  ...(options.legacy === true
                     ? {}
-                    : { projectId: options.cardProjectId }),
+                    : {
+                        providerInstanceId: "codex",
+                        projectId: options.cardProjectId ?? projectId,
+                      }),
                   secretStatus,
                 },
               ],
@@ -384,7 +389,7 @@ it.effect("works in threads with long ids, such as a delegated subagent's", () =
 });
 
 it.effect(
-  "an open card takes its answer after its run ended, with a wake naming only the card",
+  "an open card takes its answer after its run ended, and the record names only the card",
   () =>
     withService(
       ({ service, stored, dispatched }) =>
@@ -396,9 +401,7 @@ it.effect(
           });
           const [record] = dispatched;
           assert.include(record, { type: "secret_request.record", secretStatus: "saved" });
-          const wake = record?.type === "secret_request.record" ? record.wake : undefined;
-          assert.include(wake?.text, `requestId "${turnItemId}"`);
-          // The wake is a conversation message: no value, and no ref or file name to fetch it by.
+          // The decider wakes the thread from this record: no value, and no ref or file name.
           const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
           const sent = JSON.stringify(dispatched);
           assert.notInclude(sent, "ghp_secret");
@@ -416,6 +419,8 @@ it.effect("refuses an answer once the agent that asked has stopped", () =>
       { options: { closedFirst: true }, records: 1 },
       // The run ended and another provider now runs the thread.
       { options: { runStatus: "completed", threadInstanceId: "claude" }, records: 0 },
+      // A card from before cards outlived their call closes with its run.
+      { options: { runStatus: "completed", legacy: true }, records: 0 },
     ],
     ({ options, records }) =>
       withService(
@@ -461,8 +466,8 @@ it.effect("refuses an answer for a deleted thread or another project before stor
 );
 
 // A wake the queue refused rolls the answer back. The user answers again: the value is stored
-// once and the thread is woken once, under the same message id.
-it.effect("an answer whose wake was refused can be given again, and wakes once", () =>
+// once and recorded once; the decider's wake message id is the card's, whatever the command id.
+it.effect("an answer refused once can be given again, and is stored and recorded once", () =>
   withService(
     ({ service, stored, dispatched }) =>
       Effect.gen(function* () {
@@ -476,11 +481,6 @@ it.effect("an answer whose wake was refused can be given again, and wakes once",
         yield* answer;
         assert.lengthOf(valuesOf(stored), 1);
         assert.lengthOf(dispatched, 1);
-        const [record] = dispatched;
-        assert.equal(
-          record?.type === "secret_request.record" ? record.wake?.messageId : undefined,
-          `message:secret-request:${turnItemId}`,
-        );
         assert.equal((yield* answer.pipe(Effect.flip)).reason, "already_answered");
         assert.lengthOf(dispatched, 1);
       }),

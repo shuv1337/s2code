@@ -762,6 +762,52 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "secret-request.wake": {
+            const { turnItemId } = effect.request;
+            return Effect.gen(function* () {
+              const { turnItems } = yield* threads.getThreadRecords(
+                effect.threadId,
+                ["turnItems"],
+                {
+                  turnItemTypes: ["secret_request"],
+                  messageRoles: [],
+                },
+              );
+              const card = turnItems.find((item) => item.id === turnItemId);
+              if (
+                card?.type !== "secret_request" ||
+                card.runId === null ||
+                card.nodeId === null ||
+                card.waitingCall === undefined ||
+                card.delivered === true
+              ) {
+                return;
+              }
+              // Lets go for the call that held the answer; the decider wakes the thread once.
+              yield* threads.dispatch({
+                type: "secret_request.record",
+                commandId: CommandId.make(`${effect.id}:release`),
+                threadId: effect.threadId,
+                runId: card.runId,
+                nodeId: card.nodeId,
+                turnItemId,
+                label: card.label,
+                reason: card.reason,
+                secretStatus: card.secretStatus,
+                detached: true,
+                call: card.waitingCall,
+              });
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
+          }
           case "delegated-tasks.stop":
             return threads
               .stopDelegatedTasks({

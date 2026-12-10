@@ -15,7 +15,11 @@ import {
   runRanAfter,
   usageLimitBlockedRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import { SECRET_REQUEST_OPEN_IN_TASK_NOTE, threadIssueKeysEqual } from "@t3tools/contracts";
+import {
+  SECRET_REQUEST_OPEN_IN_TASK_NOTE,
+  secretRequestAnsweredText,
+  threadIssueKeysEqual,
+} from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -12220,99 +12224,166 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const nodeId = existing?.nodeId ?? command.nodeId;
       const now = yield* DateTime.now;
-      const pending = command.secretStatus === "pending";
-      const open = existing?.secretStatus === "pending" ? existing : undefined;
       const { call } = command;
-      // A call that stops waiting leaves the card open and detached; one that waits attaches it.
-      const detached = pending && command.detached === true;
-      // A call lets go only of a card it still holds: a later call may have taken it over.
-      const heldByAnother =
-        detached &&
-        call !== undefined &&
-        open?.waitingCall !== undefined &&
-        open.waitingCall.id !== call.id;
-      // This commit decides who hands an answer to the agent: the waiting call while its run is
-      // live under the same root, or else a wake. A card recorded before calls were named is
-      // waited on from its own run.
-      const waiter =
-        open === undefined || open.detached === true
-          ? undefined
-          : (open.waitingCall ??
-            (open.runId === null || open.nodeId === null
-              ? undefined
-              : { runId: open.runId, nodeId: open.nodeId }));
-      const waitingRun =
-        pending || waiter === undefined
-          ? undefined
-          : waiter.runId === run.id
+      const pending = command.secretStatus === "pending";
+      const answer = command.secretStatus === "saved" || command.secretStatus === "declined";
+      const open = existing?.secretStatus === "pending" ? existing : undefined;
+      // A card from before cards outlived their call keeps that behaviour: no call names itself
+      // on it, and its answer never wakes the thread.
+      const legacy = existing !== undefined && existing.providerInstanceId === undefined;
+      const holds = (card: { readonly waitingCall?: { readonly id: string } | undefined }) =>
+        call !== undefined && card.waitingCall?.id === call.id;
+      // An answer the waiting call has not returned yet; it is that call's to hand back.
+      const owed =
+        existing !== undefined &&
+        (existing.secretStatus === "saved" || existing.secretStatus === "declined") &&
+        existing.waitingCall !== undefined &&
+        existing.delivered !== true;
+      // The call can hand back an answer only while its run's provider turn is live under the
+      // root it asked from, on the provider that opened the card.
+      const callLive = Effect.fn("orchestrationV2.secretRequest.callLive")(function* (waiting: {
+        readonly runId: RunId;
+        readonly nodeId: NodeId;
+      }) {
+        const waitingRun =
+          waiting.runId === run.id
             ? run
             : (yield* projectionStore
-                .getThreadRecords(command.threadId, ["runs"], { runIds: [waiter.runId] })
+                .getThreadRecords(command.threadId, ["runs"], { runIds: [waiting.runId] })
                 .pipe(mapDispatchError(command))).runs.find(
-                (candidate) => candidate.id === waiter.runId,
+                (candidate) => candidate.id === waiting.runId,
               );
-      const attended =
-        waitingRun !== undefined &&
-        isActiveRun(waitingRun) &&
-        waitingRun.rootNodeId === waiter?.nodeId;
-      const unchanged =
-        existing !== undefined &&
-        (open === undefined ||
-          heldByAnother ||
-          (pending &&
-            (detached
-              ? open.detached === true
-              : open.detached !== true && open.waitingCall?.id === call?.id)));
-      // A retry may not change what the user was asked: an open card keeps what it was opened with.
-      const asked = existing ?? command;
-      const projectId = existing === undefined ? projection.thread.projectId : existing.projectId;
-      const turnItem: OrchestrationV2TurnItem = unchanged
-        ? existing
-        : {
-            id: command.turnItemId,
-            threadId: command.threadId,
-            runId: command.runId,
-            nodeId,
-            // An update keeps where the card was asked, even after a restart.
-            ...(existing === undefined
-              ? {
-                  providerThreadId: run.providerThreadId,
-                  providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
-                }
-              : {
-                  providerThreadId: existing.providerThreadId,
-                  providerTurnId: existing.providerTurnId,
-                }),
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal(projection)),
-            status: pending
-              ? "waiting"
-              : command.secretStatus === "saved"
-                ? "completed"
-                : "cancelled",
-            title: asked.label,
-            startedAt: existing?.startedAt ?? now,
-            completedAt: pending ? null : now,
-            updatedAt: now,
-            type: "secret_request",
-            label: asked.label,
-            reason: asked.reason,
-            ...(asked.url === undefined ? {} : { url: asked.url }),
-            ...(asked.placeholder === undefined ? {} : { placeholder: asked.placeholder }),
-            ...(asked.delivery === undefined ? {} : { delivery: asked.delivery }),
-            ...(asked.fields === undefined ? {} : { fields: asked.fields }),
-            secretStatus: command.secretStatus,
-            ...(projectId === undefined ? {} : { projectId }),
-            ...(detached ? { detached: true } : {}),
-            // The call that gets the answer finds itself here, so it never doubles a wake.
-            ...(pending && !detached && call !== undefined ? { waitingCall: call } : {}),
-            ...(attended && open?.waitingCall !== undefined
-              ? { waitingCall: open.waitingCall }
-              : {}),
-          };
+        return (
+          waitingRun !== undefined &&
+          isLiveRun(waitingRun) &&
+          waitingRun.rootNodeId === waiting.nodeId &&
+          waitingRun.providerInstanceId === existing?.providerInstanceId
+        );
+      });
+      type Change =
+        | { readonly kind: "none" }
+        | { readonly kind: "open"; readonly attach: boolean }
+        | { readonly kind: "answer"; readonly owedTo: boolean }
+        | { readonly kind: "cancel" }
+        | { readonly kind: "delivered" }
+        | { readonly kind: "wake" };
+      const change: Change = yield* Effect.gen(function* () {
+        if (existing === undefined) {
+          return pending
+            ? { kind: "open" as const, attach: command.detached !== true }
+            : { kind: "answer" as const, owedTo: false };
+        }
+        if (open !== undefined) {
+          if (command.secretStatus === "cancelled") return { kind: "cancel" as const };
+          if (answer) {
+            // Only a call in the card's own run holds an answer, so startup recovery finds the
+            // answers held by a run that died through that run. A later run's call gets the wake.
+            const attended =
+              !legacy &&
+              open.detached !== true &&
+              open.waitingCall !== undefined &&
+              open.waitingCall.runId === open.runId &&
+              (yield* callLive(open.waitingCall));
+            return { kind: "answer" as const, owedTo: attended };
+          }
+          if (command.detached === true) {
+            // A call lets go only of a card it still holds: a later call may have taken it over.
+            return open.detached === true ||
+              (call !== undefined && open.waitingCall !== undefined && !holds(open))
+              ? { kind: "none" as const }
+              : { kind: "open" as const, attach: false };
+          }
+          return open.detached !== true && open.waitingCall?.id === call?.id
+            ? { kind: "none" as const }
+            : { kind: "open" as const, attach: true };
+        }
+        // An answer the call still owes: returning it marks it delivered while the call's turn is
+        // live; letting go of it, or a turn that ended, wakes the thread instead.
+        if (owed && holds(existing)) {
+          if (command.delivered === true && (yield* callLive(existing.waitingCall!))) {
+            return { kind: "delivered" as const };
+          }
+          if (command.delivered === true || command.detached === true) {
+            return { kind: "wake" as const };
+          }
+        }
+        return { kind: "none" as const };
+      });
+      const unchanged = change.kind === "none";
+      const fresh: Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }> = {
+        id: command.turnItemId,
+        threadId: command.threadId,
+        runId: command.runId,
+        nodeId,
+        providerThreadId: run.providerThreadId,
+        providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal(projection)),
+        status: "waiting",
+        title: command.label,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "secret_request",
+        label: command.label,
+        reason: command.reason,
+        ...(command.url === undefined ? {} : { url: command.url }),
+        ...(command.placeholder === undefined ? {} : { placeholder: command.placeholder }),
+        ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
+        ...(command.fields === undefined ? {} : { fields: command.fields }),
+        secretStatus: "pending",
+        providerInstanceId: run.providerInstanceId,
+        projectId: projection.thread.projectId,
+      };
+      // A retry may not change what the user was asked: an existing card keeps what it was
+      // opened with, and where it was asked, even after a restart.
+      const {
+        detached: _detached,
+        waitingCall: _waitingCall,
+        delivered: _delivered,
+        ...card
+      } = existing ?? fresh;
+      const answeredCard = (secretStatus: "saved" | "declined" | "cancelled") => ({
+        ...card,
+        status: secretStatus === "saved" ? ("completed" as const) : ("cancelled" as const),
+        secretStatus,
+        completedAt: now,
+        updatedAt: now,
+      });
+      const turnItem: OrchestrationV2TurnItem | undefined =
+        change.kind === "open"
+          ? {
+              ...card,
+              updatedAt: now,
+              ...(change.attach
+                ? call === undefined
+                  ? {}
+                  : { waitingCall: call }
+                : { detached: true }),
+            }
+          : change.kind === "answer"
+            ? {
+                ...answeredCard(command.secretStatus as "saved" | "declined"),
+                // The call that gets the answer finds itself here, so it never doubles a wake.
+                ...(change.owedTo && open?.waitingCall !== undefined
+                  ? { waitingCall: open.waitingCall }
+                  : {}),
+              }
+            : change.kind === "cancel"
+              ? answeredCard("cancelled")
+              : change.kind === "delivered"
+                ? {
+                    ...existing!,
+                    waitingCall: existing!.waitingCall!,
+                    delivered: true,
+                    updatedAt: now,
+                  }
+                : change.kind === "wake"
+                  ? { ...card, updatedAt: now }
+                  : undefined;
       if (
-        !unchanged &&
+        change.kind === "answer" &&
         command.secretStatus === "saved" &&
         projection.thread.snoozedUntil != null
       ) {
@@ -12337,29 +12408,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId,
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
-        payload: turnItem,
+        payload: turnItem ?? existing!,
       });
-      // No live call waits on the card, so its answer reaches the agent as a notification, as a
-      // link card's does. A waiting call's answer returns from that call instead.
-      const { wake } = command;
-      if (
-        wake === undefined ||
-        unchanged ||
-        open === undefined ||
-        pending ||
-        command.secretStatus === "cancelled" ||
-        attended ||
-        projection.thread.archivedAt !== null
-      ) {
-        return;
-      }
+      // No live call holds the answer, so it reaches the agent as a notification, as a link
+      // card's does. The message id is fixed, so the card wakes the thread at most once.
+      const wakes =
+        !unchanged &&
+        !legacy &&
+        ((change.kind === "answer" && !change.owedTo && open !== undefined) ||
+          change.kind === "wake") &&
+        projection.thread.archivedAt === null;
+      if (!wakes) return;
+      const answered =
+        (change.kind === "answer" ? command.secretStatus : existing?.secretStatus) === "saved"
+          ? "saved"
+          : "declined";
       const message = {
         type: "message.dispatch" as const,
         commandId: command.commandId,
         threadId: command.threadId,
-        messageId: wake.messageId,
-        text: wake.text,
-        notification: { ...wake.notification, sourceRunId: run.id },
+        messageId: MessageId.make(`message:secret-request:${command.turnItemId}`),
+        text: secretRequestAnsweredText({
+          requestId: command.turnItemId,
+          label: card.label,
+          secretStatus: answered,
+        }),
+        notification: {
+          source: { kind: "background_task" as const },
+          outcome: answered === "saved" ? ("completed" as const) : ("cancelled" as const),
+          summary: `Secret ${answered}: ${card.label}`,
+          sourceRunId: run.id,
+        },
         attachments: [],
         dispatchMode: { type: "queue_after_active" as const },
         createdBy: "agent" as const,
@@ -18747,9 +18826,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? withSubagentParentLock(message.threadId, dispatch)
           : dispatch,
       );
-    // Answering a message-mode question or a detached secret card can also start a follow-up.
+    // Answering a message-mode question or a secret card can also start a follow-up.
     return yield* command.type === "runtime-request.respond" ||
-    (command.type === "secret_request.record" && command.wake !== undefined)
+    (command.type === "secret_request.record" &&
+      (command.secretStatus !== "pending" ||
+        command.detached === true ||
+        command.delivered === true))
       ? withSubagentParentLock(command.threadId, dispatch)
       : dispatch;
   });

@@ -2064,13 +2064,19 @@ const OrchestrationV2SecretRequestFields = {
   delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
   fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
   secretStatus: OrchestrationV2SecretRequestStatus,
-  /** The project the card was asked in; it is answered and collected only there. */
+  /**
+   * The provider instance and project the card was asked in; only they collect it. Absent on a
+   * card from before cards outlived their call, which keeps that older behaviour.
+   */
+  providerInstanceId: Schema.optional(ProviderInstanceId),
   projectId: Schema.optional(ProjectId),
   /**
-   * The call waiting on this card. An answer goes back through it while its run is live;
-   * otherwise the answer wakes the thread. Absent on older cards: the card's own run.
+   * The call waiting on this card. While it is pending, or answered and not yet `delivered`, the
+   * answer is that call's to return; once the call lets go of it, the answer wakes the thread.
    */
   waitingCall: Schema.optional(OrchestrationV2SecretRequestCall),
+  /** The waiting call returned the answer, so nothing wakes the thread for it. */
+  delivered: Schema.optional(Schema.Boolean),
   /** No tool call is waiting on this pending card, so its answer wakes the thread. */
   detached: Schema.optional(Schema.Boolean),
 } as const;
@@ -4545,18 +4551,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
     delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
-    /** With `pending`: whether a tool call still waits on the card. */
+    /**
+     * With `call`: `detached` lets go of the card if that call still holds it (an answer it
+     * still owes then wakes the thread); absent, the call attaches. `delivered` says the call is
+     * returning the answer it holds.
+     */
     detached: Schema.optional(Schema.Boolean),
-    /** With `pending`: the call that attaches, or lets go if it still holds the card. */
+    delivered: Schema.optional(Schema.Boolean),
     call: Schema.optional(OrchestrationV2SecretRequestCall),
-    /** Tells the agent a card no live call waits on was answered, in the commit that closes it. */
-    wake: Schema.optional(
-      Schema.Struct({
-        messageId: MessageId,
-        text: Schema.String,
-        notification: OrchestrationV2Notification,
-      }),
-    ),
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({

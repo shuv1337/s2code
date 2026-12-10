@@ -4,10 +4,8 @@
 // provider and project that asked collect it.
 import {
   CommandId,
-  MessageId,
   SecretRef,
   SecretRequestError,
-  secretRequestAnsweredText,
   type OrchestrationV2TurnItem,
   type ProjectId,
   type SecretReference,
@@ -187,12 +185,14 @@ const make = Effect.gen(function* () {
     // provider runs the thread, or it moved to another project, nobody may collect it.
     const run = records.runs.find((candidate) => candidate.id === item.runId);
     const projectId = item.projectId ?? records.thread.projectId;
-    if (
-      run === undefined ||
-      projectId !== records.thread.projectId ||
-      (ThreadManagementService.isTerminalRunStatus(run.status) &&
-        run.providerInstanceId !== records.thread.providerInstanceId)
-    ) {
+    const asking =
+      run !== undefined &&
+      (item.providerInstanceId === undefined
+        ? // A card from before cards outlived their call closes with its run.
+          !ThreadManagementService.isTerminalRunStatus(run.status)
+        : item.providerInstanceId === records.thread.providerInstanceId &&
+          projectId === records.thread.projectId);
+    if (!asking) {
       return yield* new SecretRequestError({ reason: "agent_stopped" });
     }
     // Create before recording so racing answers cannot overwrite values or show saved before storage.
@@ -233,7 +233,7 @@ const make = Effect.gen(function* () {
     }
     const secretStatus = values === undefined ? "declined" : "saved";
     // Each attempt has its own command: a rejected one, say a wake the queue refused, records its
-    // receipt, and replaying that would refuse every later answer. The wake's id stays fixed.
+    // receipt, and replaying that would refuse every later answer. The wake's message id is fixed.
     attempts += 1;
     yield* threadManagement
       .dispatch({
@@ -252,20 +252,6 @@ const make = Effect.gen(function* () {
         ...(item.delivery === undefined ? {} : { delivery: item.delivery }),
         ...(item.fields === undefined ? {} : { fields: item.fields }),
         secretStatus,
-        // Sent only when no call waits on the card. It names the card, never the ref or value.
-        wake: {
-          messageId: MessageId.make(`message:secret-request:${item.id}`),
-          text: secretRequestAnsweredText({
-            requestId: item.id,
-            label: item.label,
-            secretStatus,
-          }),
-          notification: {
-            source: { kind: "background_task" },
-            outcome: secretStatus === "saved" ? "completed" : "cancelled",
-            summary: `Secret ${secretStatus}: ${item.label}`,
-          },
-        },
       })
       .pipe(
         Effect.mapError((cause) => new SecretRequestError({ reason: "record_failed", cause })),

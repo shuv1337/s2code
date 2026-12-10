@@ -44,5 +44,6 @@ backend.
   blocking user action (approval, question, or secret).
 - A secret card is T3's own state, not a provider callback, so recovery leaves it open and marks
   it detached instead of expiring it: the user's answer, not a continuation, wakes the thread.
-  The answer's commit decides whether the waiting call or a wake hands it back, from whether that
-  call's run is still live, so a crash or a lost detach between the two never drops the wake.
+  An answer committed while a call waits is that call's until it marks it delivered. If the call
+  lets go first (timeout, abort, failed record) or dies with the process, its release or startup
+  recovery wakes the thread with the card's fixed message id, so the answer arrives once.

@@ -169,6 +169,8 @@ const createSecretCard = Effect.fn(function* (threadId: ThreadId, runId: RunId, 
       label: "Deploy token",
       reason: "Publishes the build.",
       secretStatus: "pending",
+      providerInstanceId,
+      projectId: ProjectId.make("project:settlement"),
       // A crash left the call that waited on it named, in the run that is now over.
       ...(detached
         ? { detached: true }

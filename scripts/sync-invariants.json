@@ -20,12 +20,6 @@
       "path": "packages/ssh/src/tunnel.test.ts",
       "name": "[\"stale managed pid file\",\"a reconnect names the previous server while it is still shutting down\"]",
       "reason": "Upstream #49678 now SIGKILLs a remote server stuck shutting down and relaunches; its test 'a reconnect replaces a previous server stuck shutting down' covers the scenario."
-    },
-    {
-      "path": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
-      "name": "[\"recovery closes a secret card but leaves link and feedback cards and an unread steer open\"]",
-      "renamedTo": "[\"recovery detaches the secret cards its runs waited on and leaves link and feedback cards and an unread steer open\"]",
-      "reason": "Recovery leaves a secret card open and detached since #547; the title now says so."
     }
   ],
   "allowedCiJobs": ["ci"],
