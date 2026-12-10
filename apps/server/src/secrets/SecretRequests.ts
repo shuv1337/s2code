@@ -1,7 +1,7 @@
-// Answers stay in the secret store behind one-use refs; orchestration records only request status.
-// Values stay out of transcripts, projections, clients and model context; `file` requests and
-// pasted secrets go to an owner-only file for the agent's shell. A card outlives its call: once
-// detached, its answer wakes the thread, and only the thread and provider that asked collect it.
+// Answers stay in the secret store behind one-use refs, out of transcripts, projections, clients
+// and model context; `file` requests and pasted secrets go to an owner-only file for the shell.
+// A card outlives its call: once no call waits, its answer wakes the thread, and only the thread,
+// provider and project that asked collect it.
 import {
   CommandId,
   MessageId,
@@ -75,10 +75,11 @@ export class SecretRequests extends Context.Service<
   SecretRequests,
   {
     readonly answer: (input: SecretRequestAnswerInput) => Effect.Effect<void, SecretRequestError>;
+    /** The live ref a saved request holds; none once used, and `ref_expired` once too old. */
     readonly savedRef: (input: {
       readonly threadId: ThreadId;
       readonly turnItemId: string;
-    }) => Effect.Effect<Option.Option<SecretRef>>;
+    }) => Effect.Effect<Option.Option<SecretRef>, SecretRequestError>;
     readonly consume: (input: {
       readonly ref: SecretRef;
       readonly projectId: ProjectId;
@@ -156,6 +157,7 @@ const make = Effect.gen(function* () {
   // One answer at a time: fields are stored one by one, so two racing answers could otherwise
   // each keep some of their values on one card.
   const answerLock = yield* Semaphore.make(1);
+  let attempts = 0;
   const answer: SecretRequests["Service"]["answer"] = Effect.fn("SecretRequests.answer")(function* (
     input,
   ) {
@@ -170,17 +172,24 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError((cause) => new SecretRequestError({ reason: "load_failed", cause })));
     const item = records.turnItems.find((candidate) => candidate.id === input.turnItemId);
-    if (item?.type !== "secret_request" || item.runId === null || item.nodeId === null) {
+    if (
+      item?.type !== "secret_request" ||
+      item.runId === null ||
+      item.nodeId === null ||
+      records.thread.deletedAt !== null
+    ) {
       return yield* new SecretRequestError({ reason: "not_found" });
     }
     if (item.secretStatus !== "pending") {
       return yield* new SecretRequestError({ reason: "already_answered" });
     }
     // An open card takes its answer after its run, which then wakes the thread. Once another
-    // provider runs the thread, the agent that asked is gone and nobody may collect it.
+    // provider runs the thread, or it moved to another project, nobody may collect it.
     const run = records.runs.find((candidate) => candidate.id === item.runId);
+    const projectId = item.projectId ?? records.thread.projectId;
     if (
       run === undefined ||
+      projectId !== records.thread.projectId ||
       (ThreadManagementService.isTerminalRunStatus(run.status) &&
         run.providerInstanceId !== records.thread.providerInstanceId)
     ) {
@@ -205,7 +214,7 @@ const make = Effect.gen(function* () {
       yield* Effect.forEach(values, ([field, value]) =>
         Effect.gen(function* () {
           const encoded = yield* encodeStored({
-            projectId: records.thread.projectId,
+            projectId,
             value,
             savedAt,
           }).pipe(Effect.orDie);
@@ -223,10 +232,15 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.onError(() => removeAnswered(input.threadId, item)));
     }
     const secretStatus = values === undefined ? "declined" : "saved";
+    // Each attempt has its own command: a rejected one, say a wake the queue refused, records its
+    // receipt, and replaying that would refuse every later answer. The wake's id stays fixed.
+    attempts += 1;
     yield* threadManagement
       .dispatch({
         type: "secret_request.record",
-        commandId: CommandId.make(`secret-request:${item.id}:${secretStatus}`),
+        commandId: CommandId.make(
+          `secret-request:${item.id}:${secretStatus}:${yield* Clock.currentTimeMillis}:${attempts}`,
+        ),
         threadId: input.threadId,
         runId: item.runId,
         nodeId: item.nodeId,
@@ -279,7 +293,15 @@ const make = Effect.gen(function* () {
     function* (input) {
       const ref = yield* refFor(input.threadId, input.turnItemId);
       const stored = yield* store.get(storeName(ref)).pipe(Effect.orElseSucceed(Option.none));
-      return Option.map(stored, () => ref);
+      if (Option.isNone(stored)) return Option.none();
+      // The hourly sweep may not have run yet; a ref past its day is not handed out.
+      const decoded = decodeStored(new TextDecoder().decode(stored.value));
+      if (Option.isNone(decoded)) return Option.none();
+      if ((yield* Clock.currentTimeMillis) - decoded.value.savedAt > SECRET_REF_TTL_MS) {
+        yield* removeLogged(storeName(ref));
+        return yield* new SecretRequestError({ reason: "ref_expired" });
+      }
+      return Option.some(ref);
     },
   );
 
@@ -378,6 +400,10 @@ const make = Effect.gen(function* () {
     }
     if (filesDir === undefined) return yield* new SecretRequestError({ reason: "store_failed" });
     const projectId = records.thread.projectId;
+    // A file written before the thread moved is not handed out in the new project.
+    if (item.projectId !== undefined && item.projectId !== projectId) {
+      return yield* new SecretRequestError({ reason: "ref_unavailable" });
+    }
     const deliver = Effect.fn("SecretRequests.deliverFile")(function* (field: FieldName) {
       const ref = yield* refFor(input.threadId, item.id, field);
       const file = path.join(filesDir, ref.slice(SECRET_REF_PREFIX.length));
@@ -388,7 +414,17 @@ const make = Effect.gen(function* () {
           removed ? Effect.succeed(file) : new SecretRequestError({ reason: "consume_failed" }),
         ),
       );
-      if (yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false))) {
+      const written = yield* fileSystem.stat(file).pipe(Effect.option);
+      if (Option.isSome(written)) {
+        // The hourly sweep may not have run yet; a file past its day is not handed out.
+        const now = yield* Clock.currentTimeMillis;
+        if (
+          !Option.exists(written.value.mtime, (time) => now - time.getTime() <= SECRET_REF_TTL_MS)
+        ) {
+          yield* fileSystem.remove(file, { force: true }).pipe(Effect.ignore);
+          yield* removeLogged(storeName(ref));
+          return yield* new SecretRequestError({ reason: "ref_expired" });
+        }
         return yield* removeStored;
       }
       // The stored value goes only after the file is complete, so a failed write can retry.

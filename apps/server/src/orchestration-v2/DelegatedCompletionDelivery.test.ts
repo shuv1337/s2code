@@ -15,6 +15,7 @@ import {
   NodeId,
   type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
+  SECRET_REQUEST_OPEN_IN_TASK_NOTE,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -3280,7 +3281,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         const reported = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
           (task) => task.id === child.taskId,
         );
-        assert.isNotNull(reported?.result);
+        // The parent learns this result is not the child's last word.
+        assert.include(reported?.result ?? "", SECRET_REQUEST_OPEN_IN_TASK_NOTE);
 
         yield* record("saved", {
           secretStatus: "saved",

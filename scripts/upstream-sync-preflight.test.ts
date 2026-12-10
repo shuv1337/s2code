@@ -643,6 +643,25 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
     }),
   );
 
+  it.effect("accepts a renamed fork case only while its new name is declared", () =>
+    Effect.gen(function* () {
+      const { root, write } = yield* fixture();
+      const renamed = [
+        {
+          path: sharedTest,
+          name: JSON.stringify(["fork addition"]),
+          renamedTo: JSON.stringify(["fork addition, renamed"]),
+          reason: "The title now says what it asserts.",
+        },
+      ];
+      yield* write(sharedTest, commonTest + 'it("fork addition, renamed", () => {});\n');
+      expect(yield* gate(root, "fork-main", "upstream")).toEqual(["Fork tests"]);
+      expect(yield* gate(root, "fork-main", "upstream", renamed)).toEqual([]);
+      yield* write(sharedTest, commonTest);
+      expect(yield* gate(root, "fork-main", "upstream", renamed)).toEqual(["Fork tests"]);
+    }),
+  );
+
   it.effect("keeps the fork floor when a fork-modified suite upstream deleted is kept", () =>
     Effect.gen(function* () {
       const { root, git, write } = yield* fixture();

@@ -1899,7 +1899,9 @@ describe("OrchestratorMcpService provider resolution", () => {
                       label: command.label,
                       reason: command.reason,
                       secretStatus: command.secretStatus,
-                      ...(command.detached === true ? { detached: true } : {}),
+                      ...(command.detached === true
+                        ? { detached: true }
+                        : { waitingCall: command.call }),
                     },
               ).pipe(
                 Effect.andThen(
@@ -1975,13 +1977,20 @@ describe("OrchestratorMcpService provider resolution", () => {
           );
           assert.deepEqual(refusals, ["invalid_request", "invalid_request"]);
           assert.deepEqual(yield* Queue.clear(recorded), []);
+          // A card asked in another project is not collected here after the thread moved.
+          yield* Ref.set(laterRunInstanceId, codexInstanceId);
+          yield* Ref.update(card, (item) => ({ ...item, projectId: "project:before-move" }));
+          const moved = yield* service.requestSecret(scope, { requestId }).pipe(Effect.flip);
+          assert.equal(moved.code, "invalid_request");
+          yield* Ref.update(card, (item) => ({ ...item, projectId: undefined }));
 
           yield* Ref.set(laterRunInstanceId, codexInstanceId);
           assert.deepEqual(yield* service.requestSecret(scope, { requestId }), {
             status: "saved",
             secretRef,
           });
-          assert.deepEqual(yield* Queue.clear(recorded), ["attached"]);
+          // An answered card is collected without waiting on it again.
+          assert.deepEqual(yield* Queue.clear(recorded), []);
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }),
   );

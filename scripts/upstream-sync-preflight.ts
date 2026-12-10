@@ -574,8 +574,16 @@ const changeNames = (root: string, ...revisions: string[]) =>
     Effect.map(paths),
   );
 
-/** Without `name`, upstream's deletion of the whole file; with it, one case whose behavior upstream replaced. */
-type TestDeletion = { readonly path: string; readonly name?: string; readonly reason: string };
+/**
+ * Without `name`, upstream's deletion of the whole file; with it, one case whose behavior upstream
+ * replaced. With `renamedTo` as well, the fork renamed that case, and the new name must be declared.
+ */
+type TestDeletion = {
+  readonly path: string;
+  readonly name?: string;
+  readonly renamedTo?: string;
+  readonly reason: string;
+};
 const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   root: string,
   base: string,
@@ -628,9 +636,27 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
     for (const [name, expected] of required) {
       const found = candidate.get(name)?.length ?? 0;
       if (found < expected) {
+        const rename = deletions.find(
+          (entry) => entry.path === file && entry.name === name && entry.renamedTo !== undefined,
+        );
+        const renamedTo = rename?.renamedTo;
+        // The new name counts only beyond the cases the baseline already declared under it.
+        if (
+          renamedTo !== undefined &&
+          (candidate.get(renamedTo)?.length ?? 0) - (forkCases.get(renamedTo)?.length ?? 0) >=
+            expected - found
+        ) {
+          yield* Console.log(
+            `  Allowed renamed case ${file} ${name} -> ${renamedTo}: ${rename!.reason}`,
+          );
+          continue;
+        }
         const retirement =
           name !== undefined && incoming.has(file)
-            ? deletions.find((entry) => entry.path === file && entry.name === name)
+            ? deletions.find(
+                (entry) =>
+                  entry.path === file && entry.name === name && entry.renamedTo === undefined,
+              )
             : undefined;
         const baselineCount = forkCases.get(name)?.length ?? 0;
         // Retires one fork case upstream replaced; a case upstream still declares stays required.

@@ -419,7 +419,9 @@ export const OrchestrationV2ToolCapabilities = Schema.Struct({
   supportsBackgroundWait: Schema.optional(Schema.Boolean),
   /**
    * The provider keeps a T3 MCP call open for an hour, so `request_secret` may wait in the call.
-   * Absent, the call returns `pending` within the provider's own tool timeout.
+   * Only Claude and Codex set it. Absent, the call returns `pending` after 45 s, under every other
+   * client's own tool-call timeout: OpenCode 1.x 60 s (MCP SDK default), OpenCode 2 12 h,
+   * Antigravity 180 s; Cursor, Pi, Muse and the ACP agents get the same 45 s.
    */
   supportsLongToolCalls: Schema.optional(Schema.Boolean),
 });
@@ -2046,6 +2048,13 @@ export const OrchestrationV2SecretRequestField = Schema.Struct({
 });
 export type OrchestrationV2SecretRequestField = typeof OrchestrationV2SecretRequestField.Type;
 
+/** A `request_secret` call waiting on a card; a `requestId` call may come from a later run. */
+const OrchestrationV2SecretRequestCall = Schema.Struct({
+  id: Schema.String,
+  runId: RunId,
+  nodeId: NodeId,
+});
+
 const OrchestrationV2SecretRequestFields = {
   type: Schema.Literal("secret_request"),
   label: TrimmedNonEmptyString,
@@ -2055,6 +2064,13 @@ const OrchestrationV2SecretRequestFields = {
   delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
   fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
   secretStatus: OrchestrationV2SecretRequestStatus,
+  /** The project the card was asked in; it is answered and collected only there. */
+  projectId: Schema.optional(ProjectId),
+  /**
+   * The call waiting on this card. An answer goes back through it while its run is live;
+   * otherwise the answer wakes the thread. Absent on older cards: the card's own run.
+   */
+  waitingCall: Schema.optional(OrchestrationV2SecretRequestCall),
   /** No tool call is waiting on this pending card, so its answer wakes the thread. */
   detached: Schema.optional(Schema.Boolean),
 } as const;
@@ -4531,7 +4547,9 @@ const OrchestrationV2InternalCommand = Schema.Union([
     secretStatus: OrchestrationV2SecretRequestStatus,
     /** With `pending`: whether a tool call still waits on the card. */
     detached: Schema.optional(Schema.Boolean),
-    /** Tells the agent a detached card was answered, in the commit that closes it. */
+    /** With `pending`: the call that attaches, or lets go if it still holds the card. */
+    call: Schema.optional(OrchestrationV2SecretRequestCall),
+    /** Tells the agent a card no live call waits on was answered, in the commit that closes it. */
     wake: Schema.optional(
       Schema.Struct({
         messageId: MessageId,

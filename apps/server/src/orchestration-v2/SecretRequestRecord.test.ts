@@ -253,7 +253,12 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
     commandId: string,
     nodeId: NodeId,
     turnItemId: TurnItemId,
-    change: { readonly detached?: true; readonly secretStatus?: "saved" | "declined" } = {},
+    change: {
+      readonly detached?: true;
+      readonly secretStatus?: "saved" | "declined";
+      readonly call?: { readonly id: string; readonly runId: RunId; readonly nodeId: NodeId };
+      readonly label?: string;
+    } = {},
   ) =>
     orchestrator.dispatch({
       type: "secret_request.record",
@@ -293,6 +298,109 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
       payload: { ...run, status: "completed", completedAt: now },
     });
   });
+  /** A later run in the thread, running under its own root, as a wake or a user message starts. */
+  const laterRun = Effect.fn("laterRun")(function* (name: string) {
+    const asked = (yield* orchestrator.getThreadProjection(seededThreadId)).runs.find(
+      (candidate) => candidate.id === seededRunId,
+    )!;
+    const id = RunId.make(`run:${scope}:${name}`);
+    const rootNodeId = NodeId.make(`node:${scope}:${name}`);
+    const attemptId = RunAttemptId.make(`attempt:${scope}:${name}`);
+    const turnId = ProviderTurnId.make(`provider-turn:${scope}:${name}`);
+    yield* projections.apply({
+      id: EventId.make(`${scope}:${name}:run`),
+      type: "run.created",
+      threadId: seededThreadId,
+      occurredAt: now,
+      payload: {
+        ...asked,
+        id,
+        ordinal: 2,
+        userMessageId: MessageId.make(`message:${scope}:${name}`),
+        rootNodeId,
+        activeAttemptId: attemptId,
+        status: "running",
+        completedAt: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make(`${scope}:${name}:node`),
+      type: "node.updated",
+      threadId: seededThreadId,
+      occurredAt: now,
+      payload: {
+        id: rootNodeId,
+        threadId: seededThreadId,
+        runId: id,
+        parentNodeId: null,
+        rootNodeId,
+        kind: "root_turn",
+        status: "running",
+        countsForRun: true,
+        providerThreadId: seededProviderThreadId,
+        providerTurnId: turnId,
+        nativeItemRef: null,
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make(`${scope}:${name}:attempt`),
+      type: "run-attempt.created",
+      threadId: seededThreadId,
+      occurredAt: now,
+      payload: {
+        id: attemptId,
+        runId: id,
+        attemptOrdinal: 1,
+        rootNodeId,
+        providerInstanceId: instanceId,
+        providerThreadId: seededProviderThreadId,
+        providerTurnId: turnId,
+        reason: "initial",
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make(`${scope}:${name}:turn`),
+      type: "provider-turn.updated",
+      threadId: seededThreadId,
+      occurredAt: now,
+      payload: {
+        id: turnId,
+        providerThreadId: seededProviderThreadId,
+        nodeId: rootNodeId,
+        runAttemptId: attemptId,
+        nativeTurnRef: {
+          driver: adapter.driver,
+          nativeId: `turn:${scope}:${name}`,
+          strength: "strong",
+        },
+        ordinal: 2,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+    const end = (status: "completed" | "cancelled") =>
+      Effect.gen(function* () {
+        const run = (yield* orchestrator.getThreadProjection(seededThreadId)).runs.find(
+          (candidate) => candidate.id === id,
+        )!;
+        yield* projections.apply({
+          id: EventId.make(`${scope}:${name}:run-${status}`),
+          type: "run.updated",
+          threadId: seededThreadId,
+          occurredAt: now,
+          payload: { ...run, status, completedAt: now },
+        });
+      });
+    return { id, rootNodeId, end };
+  });
   const wakes = (turnItemId: TurnItemId) =>
     orchestrator
       .getThreadProjection(seededThreadId)
@@ -323,6 +431,7 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
     record,
     readCard,
     endRun,
+    laterRun,
     wakes,
   };
 });
@@ -640,5 +749,111 @@ it.effect(
       });
       assert.isNull((yield* orchestrator.getThreadShell(movedOn.threadId))?.pendingRuntimeRequest);
       assert.equal((yield* movedOn.readCard(card))?.secretStatus, "pending");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "the answer's commit hands it to the call still waiting on the card, or wakes the thread when that call's run is over",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* TestClock.setTime(DateTime.toEpochMillis(now) + 60_000);
+      const card = TurnItemId.make("turn-item:secret:waiter");
+
+      // A crash or a failed detach left the card attached in a run that is over: the shell still
+      // shows the thread waiting on the user, and the answer wakes it.
+      const stranded = yield* seedRunningTurn("secret-waiter-stranded");
+      yield* stranded.record("stranded:open", stranded.rootNodeId, card, {
+        call: { id: "stranded:call", runId: stranded.runId, nodeId: stranded.rootNodeId },
+      });
+      yield* stranded.endRun;
+      assert.isUndefined((yield* stranded.readCard(card))?.detached);
+      assert.isNotNull(
+        (yield* orchestrator.getThreadShell(stranded.threadId))?.pendingRuntimeRequest,
+      );
+      yield* stranded.record("stranded:saved", stranded.rootNodeId, card, {
+        secretStatus: "saved",
+      });
+      assert.lengthOf(yield* stranded.wakes(card), 1);
+
+      // A later run's call waits on a card an earlier run opened, and the retry keeps what the
+      // user was asked. While that call's run is live, the call returns the answer itself.
+      const reattach = Effect.fn("reattach")(function* (scope: string, openSession = false) {
+        const seeded = yield* seedRunningTurn(scope, openSession);
+        yield* seeded.record(`${scope}:open`, seeded.rootNodeId, card);
+        yield* seeded.record(`${scope}:detach`, seeded.rootNodeId, card, { detached: true });
+        yield* seeded.endRun;
+        const later = yield* seeded.laterRun("later");
+        const call = { id: `${scope}:call`, runId: later.id, nodeId: later.rootNodeId };
+        yield* seeded.record(`${scope}:attach`, seeded.rootNodeId, card, {
+          call,
+          label: "A different label",
+        });
+        const attached = yield* seeded.readCard(card);
+        assert.equal(attached?.label, "Booking details");
+        assert.deepEqual(attached?.waitingCall, call);
+        assert.isUndefined(attached?.detached);
+        return { ...seeded, later, call };
+      });
+      const live = yield* reattach("secret-waiter-live");
+      // Another call that let go of it changes nothing.
+      yield* live.record("live:stale-detach", live.rootNodeId, card, {
+        detached: true,
+        call: { ...live.call, id: "secret-waiter-live:stale-call" },
+      });
+      assert.deepEqual((yield* live.readCard(card))?.waitingCall, live.call);
+      yield* live.record("live:saved", live.rootNodeId, card, { secretStatus: "saved" });
+      const saved = yield* live.readCard(card);
+      assert.equal(saved?.secretStatus, "saved");
+      assert.deepEqual(saved?.waitingCall, live.call);
+      assert.deepEqual(yield* live.wakes(card), []);
+
+      // The later run ended before its call let go, as after a crash: the answer wakes the thread.
+      const ended = yield* reattach("secret-waiter-ended");
+      yield* ended.later.end("cancelled");
+      assert.isNotNull((yield* orchestrator.getThreadShell(ended.threadId))?.pendingRuntimeRequest);
+      yield* ended.record("ended:saved", ended.rootNodeId, card, { secretStatus: "saved" });
+      assert.isUndefined((yield* ended.readCard(card))?.waitingCall);
+      assert.lengthOf(yield* ended.wakes(card), 1);
+
+      // Stopping or steering the later run frees its call by closing the card it waits on.
+      const stopped = yield* reattach("secret-waiter-stopped");
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("secret-waiter-stopped:interrupt"),
+        threadId: stopped.threadId,
+        runId: stopped.later.id,
+        reason: "user_stop",
+      });
+      assert.equal((yield* stopped.readCard(card))?.secretStatus, "cancelled");
+      const steered = yield* reattach("secret-waiter-steered", true);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("secret-waiter-steered:steer"),
+        threadId: steered.threadId,
+        messageId: MessageId.make("message:secret-waiter-steered"),
+        text: "use the staging one",
+        attachments: [],
+        dispatchMode: { type: "steer_active", targetRunId: steered.later.id },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      assert.equal((yield* steered.readCard(card))?.secretStatus, "cancelled");
+
+      // Deleting the thread closes its card in the same commit; a stale answer is refused.
+      const deleted = yield* seedRunningTurn("secret-waiter-deleted");
+      yield* deleted.record("deleted:open", deleted.rootNodeId, card);
+      yield* deleted.record("deleted:detach", deleted.rootNodeId, card, { detached: true });
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("secret-waiter-deleted:delete"),
+        threadId: deleted.threadId,
+      });
+      assert.equal((yield* deleted.readCard(card))?.secretStatus, "cancelled");
+      const refused = yield* Effect.flip(
+        deleted.record("deleted:late", deleted.rootNodeId, card, { secretStatus: "saved" }),
+      );
+      assert.match(String((refused as { cause?: unknown }).cause ?? ""), /is deleted/);
+      assert.equal((yield* deleted.readCard(card))?.secretStatus, "cancelled");
     }).pipe(Effect.provide(layerTest)),
 );

@@ -42,6 +42,10 @@ export const SECRET_REQUEST_UNSAVED_NOTE = {
     "The card is still open. A message here says when it is answered; then call request_secret with this requestId. Don't open another card or ask in chat.",
 } as const;
 
+/** Ends a delegated task's result while a secret card its child asked for is still open. */
+export const SECRET_REQUEST_OPEN_IN_TASK_NOTE =
+  "A secret card this task asked for is still open. When the user answers it, the task continues and its next result follows.";
+
 /**
  * The message that wakes the agent when a card no call was waiting on is answered. It names the
  * card only: the ref or file is handed out by `request_secret`, to the thread that asked.

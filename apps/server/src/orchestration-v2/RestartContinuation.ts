@@ -81,7 +81,7 @@ export function restartContinuationBlocked(
   return projection.turnItems.some(
     (item) =>
       item.type === "secret_request" &&
-      item.runId === source.id &&
+      (item.runId === source.id || item.waitingCall?.runId === source.id) &&
       (item.secretStatus === "pending" ||
         (item.secretStatus === "cancelled" &&
           item.completedAt !== null &&

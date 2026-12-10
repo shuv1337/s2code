@@ -1153,13 +1153,15 @@ const adaptersHoldingLongToolCalls = Layer.mock(ProviderAdapterRegistry.Provider
 });
 
 it("requestSecret returns the unsaved note for a declined, cancelled or timed-out card", async () => {
-  const outcomes = ["declined", "cancelled", "pending", "run_ended"] as const;
+  // `woken`: the answer committed after this call let go, so it woke the thread instead.
+  const outcomes = ["declined", "cancelled", "pending", "run_ended", "woken"] as const;
   const results = await Effect.forEach(outcomes, (outcome) => {
     const dispatched: Array<{
       readonly type: string;
       readonly turnItemId?: string;
       readonly secretStatus?: string;
       readonly detached?: boolean | undefined;
+      readonly call?: unknown;
     }> = [];
     const projection = () => {
       const card = dispatched.find((command) => command.type === "secret_request.record");
@@ -1189,7 +1191,10 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
                 {
                   type: "secret_request",
                   id: card.turnItemId,
-                  secretStatus: outcome === "run_ended" ? "pending" : outcome,
+                  secretStatus:
+                    outcome === "run_ended" ? "pending" : outcome === "woken" ? "saved" : outcome,
+                  // The answer committed while this call held the card.
+                  ...(outcome === "woken" ? {} : { waitingCall: card.call }),
                 },
               ],
         providerTurns: [],
@@ -1263,8 +1268,9 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
       requestId: expect.any(String),
       steerWaits: 1,
     },
-    // No answer in time, or a run that ended first, leaves the card open for a later call.
-    ...[results[2], results[3]].map((result) => ({
+    // No answer in time, or a run that ended first, leaves the card open for a later call. An
+    // answer that woke the thread is not also returned here.
+    ...[results[2], results[3], results[4]].map((result) => ({
       result: {
         status: "pending",
         requestId: result?.requestId,
@@ -1378,6 +1384,7 @@ it("requestSecret delivers a fields card as one file per field", async () => {
     readonly type: string;
     readonly turnItemId?: string;
     readonly secretStatus?: string;
+    readonly call?: unknown;
   }> = [];
   const files = {
     email: "/home/user/.t3/userdata/secrets/files/0123456789abcdef0123456789abcdef",
@@ -1399,7 +1406,14 @@ it("requestSecret delivers a fields card as one file per field", async () => {
       turnItems:
         card === undefined
           ? []
-          : [{ type: "secret_request", id: card.turnItemId, secretStatus: "saved" }],
+          : [
+              {
+                type: "secret_request",
+                id: card.turnItemId,
+                secretStatus: "saved",
+                waitingCall: card.call,
+              },
+            ],
       runtimeRequests: [],
       messages: [],
       contextTransfers: [],

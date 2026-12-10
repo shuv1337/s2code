@@ -3039,7 +3039,14 @@ const make = Effect.gen(function* () {
         );
       const callerRunId = run.id;
       const callerRootNodeId = run.rootNodeId;
-      // A `requestId` names a card this thread opened earlier, in any of its runs.
+      const records = yield* readCards;
+      const stored = (id: string) => {
+        const item = records.turnItems.find((candidate) => candidate.id === id);
+        return item?.type === "secret_request" ? item : undefined;
+      };
+      // A `requestId` names a card this thread opened earlier, in any of its runs. A retry with
+      // the same `clientRequestId` names one this run opened. Either way the card keeps what it
+      // asked the user: arguments a retry passes again change nothing.
       const card = yield* Effect.gen(function* () {
         if (input.requestId === undefined) {
           if (input.label === undefined || input.reason === undefined) {
@@ -3049,28 +3056,27 @@ const make = Effect.gen(function* () {
             );
           }
           const key = `${callerRunId}:${yield* requestKey(input.clientRequestId)}`;
-          return {
-            turnItemId: TurnItemId.make(
-              `turn-item:secret-request:${stablePart(threadId)}:${stablePart(key)}`,
-            ),
-            runId: callerRunId,
-            nodeId: callerRootNodeId,
-            label: input.label,
-            reason: input.reason,
-            url: input.url,
-            placeholder: input.placeholder,
-            delivery: delivery === "file" ? ("file" as const) : undefined,
-            fields: input.fields,
-          };
+          const turnItemId = TurnItemId.make(
+            `turn-item:secret-request:${stablePart(threadId)}:${stablePart(key)}`,
+          );
+          return (
+            stored(turnItemId) ?? {
+              id: turnItemId,
+              runId: callerRunId,
+              nodeId: callerRootNodeId,
+              label: input.label,
+              reason: input.reason,
+              url: input.url,
+              placeholder: input.placeholder,
+              delivery: delivery === "file" ? ("file" as const) : undefined,
+              fields: input.fields,
+              secretStatus: "pending" as const,
+              projectId: undefined,
+            }
+          );
         }
-        const records = yield* readCards;
-        const item = records.turnItems.find((candidate) => candidate.id === input.requestId);
-        if (
-          item?.type !== "secret_request" ||
-          item.threadId !== threadId ||
-          item.runId === null ||
-          item.nodeId === null
-        ) {
+        const item = stored(input.requestId);
+        if (item === undefined || item.threadId !== threadId) {
           return yield* failure(
             "invalid_request",
             "This thread has no secret card with that `requestId`.",
@@ -3084,21 +3090,27 @@ const make = Effect.gen(function* () {
             "Another provider opened that secret card. Ask again with a new card if it is still needed.",
           );
         }
-        return {
-          turnItemId: item.id,
-          runId: item.runId,
-          nodeId: item.nodeId,
-          label: item.label,
-          reason: item.reason,
-          url: item.url,
-          placeholder: item.placeholder,
-          delivery: item.delivery,
-          fields: item.fields,
-        };
+        return item;
       });
-      const { turnItemId } = card;
-      // Each call attaches and detaches under its own command ids: a card is waited on many times.
+      const { runId: cardRunId, nodeId: cardNodeId } = card;
+      if (cardRunId === null || cardNodeId === null) {
+        return yield* failure(
+          "invalid_request",
+          "This thread has no secret card with that `requestId`.",
+        );
+      }
+      // The user typed it for the project the card was asked in.
+      if (card.projectId !== undefined && card.projectId !== parent.thread.projectId) {
+        return yield* failure(
+          "invalid_request",
+          "That secret card was asked in another project. Ask again with a new card if it is still needed.",
+        );
+      }
+      const turnItemId = card.id;
+      // Each call attaches and lets go under its own ids: a card is waited on many times, and
+      // only the call the card names when it is answered hands the answer back.
       const callId = yield* random.uuidV4();
+      const call = { id: callId, runId: callerRunId, nodeId: callerRootNodeId };
       const record = (detached: boolean) =>
         threadManagement
           .dispatch({
@@ -3109,8 +3121,8 @@ const make = Effect.gen(function* () {
               operation: detached ? "secret-detach" : "secret-attach",
             }),
             threadId: threadId,
-            runId: card.runId,
-            nodeId: card.nodeId,
+            runId: cardRunId,
+            nodeId: cardNodeId,
             turnItemId,
             label: card.label,
             reason: card.reason,
@@ -3120,17 +3132,19 @@ const make = Effect.gen(function* () {
             ...(card.fields === undefined ? {} : { fields: card.fields }),
             secretStatus: "pending",
             ...(detached ? { detached: true } : {}),
+            call,
           })
           .pipe(
             Effect.mapError((error) =>
               failure(
                 "orchestration_error",
-                `Could not record the secret request: ${errorMessage(error)}`,
+                `Unable to record the secret request: ${errorMessage(error)}`,
               ),
             ),
           );
-      // The card outlives this call. Once nothing waits on it, its answer wakes the thread, and a
-      // call with its `requestId` collects it.
+      // The card outlives this call. Letting go of it leaves it open: its answer wakes the
+      // thread, and a call with its `requestId` collects it. A later call that took it over
+      // keeps it.
       const detach = record(true).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Could not detach a secret request card", { error: error.message }),
@@ -3142,49 +3156,72 @@ const make = Effect.gen(function* () {
         Effect.map((capabilities) => capabilities.tools.supportsLongToolCalls === true),
         Effect.orElseSucceed(() => false),
       );
+      type SecretRequestItem = NonNullable<ReturnType<typeof stored>>;
+      // The answer committed while this call held the card, so it is this call's to return.
+      // Any other answer woke the thread, and its message says to collect it.
+      const answeredHere = (item: SecretRequestItem) =>
+        (item.secretStatus === "saved" || item.secretStatus === "declined") &&
+        item.waitingCall?.id === callId;
 
-      const waited = yield* Effect.acquireUseRelease(
-        record(false),
-        () =>
-          Effect.gen(function* () {
-            while (true) {
-              const projection = yield* readCards;
-              const item = projection.turnItems.find((candidate) => candidate.id === turnItemId);
-              const current = projection.runs.find((candidate) => candidate.id === callerRunId);
-              const callerWaits =
-                current !== undefined &&
-                !ThreadManagementService.isTerminalRunStatus(current.status) &&
-                current.rootNodeId === callerRootNodeId;
-              if (item?.type === "secret_request" && item.secretStatus !== "pending") {
-                if (item.secretStatus !== "cancelled") {
-                  return { kind: "answered" as const, status: item.secretStatus };
-                }
-                return callerWaits
-                  ? { kind: "cancelled_in_run" as const }
-                  : { kind: "cancelled" as const };
-              }
-              // The run ended, or a steering restart replaced its root: nothing reads this
-              // call's result, so stop waiting and leave the card to wake the thread.
-              if (!callerWaits) return { kind: "unattended" as const };
-              yield* Effect.sleep(Duration.millis(SECRET_REQUEST_POLL_INTERVAL_MS));
-            }
-          }).pipe(
-            Effect.timeoutOption(
-              Duration.millis(
-                Math.min(
-                  input.timeoutMs ?? DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
-                  longToolCalls ? MAX_SECRET_REQUEST_TIMEOUT_MS : MAX_WAIT_TIMEOUT_MS,
+      const waited =
+        card.secretStatus !== "pending"
+          ? Option.some(
+              card.secretStatus === "cancelled"
+                ? { kind: "cancelled" as const }
+                : { kind: "answered" as const, status: card.secretStatus },
+            )
+          : yield* Effect.acquireUseRelease(
+              record(false),
+              () =>
+                Effect.gen(function* () {
+                  while (true) {
+                    const projection = yield* readCards;
+                    const found = projection.turnItems.find(
+                      (candidate) => candidate.id === turnItemId,
+                    );
+                    const item = found?.type === "secret_request" ? found : undefined;
+                    const current = projection.runs.find(
+                      (candidate) => candidate.id === callerRunId,
+                    );
+                    const callerWaits =
+                      current !== undefined &&
+                      !ThreadManagementService.isTerminalRunStatus(current.status) &&
+                      current.rootNodeId === callerRootNodeId;
+                    if (item === undefined) return { kind: "let_go" as const };
+                    if (item.secretStatus === "cancelled") {
+                      return callerWaits
+                        ? { kind: "cancelled_in_run" as const }
+                        : { kind: "cancelled" as const };
+                    }
+                    if (item.secretStatus !== "pending") {
+                      return answeredHere(item)
+                        ? { kind: "answered" as const, status: item.secretStatus }
+                        : { kind: "let_go" as const };
+                    }
+                    // The run ended, a steering restart replaced its root, or a later call took
+                    // the card: nothing reads this call's answer, so leave it to wake the thread.
+                    if (!callerWaits || item.waitingCall?.id !== callId) {
+                      return { kind: "let_go" as const };
+                    }
+                    yield* Effect.sleep(Duration.millis(SECRET_REQUEST_POLL_INTERVAL_MS));
+                  }
+                }).pipe(
+                  Effect.timeoutOption(
+                    Duration.millis(
+                      Math.min(
+                        input.timeoutMs ?? DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
+                        longToolCalls ? MAX_SECRET_REQUEST_TIMEOUT_MS : MAX_WAIT_TIMEOUT_MS,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ),
-        (_, exit) =>
-          Exit.isSuccess(exit) &&
-          Option.isSome(exit.value) &&
-          exit.value.value.kind !== "unattended"
-            ? Effect.void
-            : detach,
-      );
+              (_, exit) =>
+                Exit.isSuccess(exit) &&
+                Option.isSome(exit.value) &&
+                exit.value.value.kind !== "let_go"
+                  ? Effect.void
+                  : detach,
+            );
       if (Option.isSome(waited) && waited.value.kind === "cancelled_in_run") {
         // Let fast steers reach the provider before returning cancelled; bounded so adapters
         // whose steer waits on tool return (ACP, Cursor) never stall.
@@ -3193,15 +3230,18 @@ const make = Effect.gen(function* () {
           .pipe(Effect.timeoutOption(Duration.millis(SECRET_REQUEST_STEER_DELIVERY_WAIT_MS)));
       }
       const status =
-        Option.isSome(waited) && waited.value.kind !== "unattended"
+        Option.isSome(waited) && waited.value.kind !== "let_go"
           ? waited.value.kind === "answered"
             ? waited.value.status
             : ("cancelled" as const)
-          : // An answer that landed while this call still waited woke nobody, so it returns here.
+          : // Let go of now: an answer that committed while this call held the card returns
+            // here; any later one wakes the thread.
             yield* readCards.pipe(
-              Effect.map((records) => {
-                const item = records.turnItems.find((candidate) => candidate.id === turnItemId);
-                return item?.type === "secret_request" ? item.secretStatus : ("pending" as const);
+              Effect.map((latest) => {
+                const found = latest.turnItems.find((candidate) => candidate.id === turnItemId);
+                if (found?.type !== "secret_request") return "pending" as const;
+                if (found.secretStatus === "cancelled") return "cancelled" as const;
+                return answeredHere(found) ? found.secretStatus : ("pending" as const);
               }),
               Effect.orElseSucceed(() => "pending" as const),
             );
@@ -3217,7 +3257,9 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
         return { status, ...saved };
       }
-      const secretRef = yield* secretRequests.savedRef({ threadId: threadId, turnItemId });
+      const secretRef = yield* secretRequests
+        .savedRef({ threadId: threadId, turnItemId })
+        .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
       if (Option.isNone(secretRef)) {
         return yield* failure(
           "orchestration_error",

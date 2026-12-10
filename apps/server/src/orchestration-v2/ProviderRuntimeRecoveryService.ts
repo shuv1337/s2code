@@ -793,7 +793,8 @@ export const make = Effect.gen(function* () {
               candidate.status === "waiting"),
         )) {
           // A secret card is T3's own, so it outlives the process. The call that waited on it is
-          // gone: the card stays open, detached, and its answer wakes the thread.
+          // gone: the card stays open, detached, and its answer wakes the thread. A card a later
+          // run waited on is detached below.
           if (item.type === "secret_request" && item.secretStatus === "pending") {
             if (item.detached === true) continue;
             events.push({
@@ -821,6 +822,26 @@ export const make = Effect.gen(function* () {
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
             payload: cancelledItem(item, now),
+          });
+        }
+        for (const item of projection.turnItems) {
+          if (
+            item.type !== "secret_request" ||
+            item.secretStatus !== "pending" ||
+            item.detached === true ||
+            item.runId === run.id ||
+            item.waitingCall?.runId !== run.id
+          )
+            continue;
+          // It keeps naming the call's run, so that run is not continued past the card either.
+          events.push({
+            id: yield* allocateEventId(),
+            type: "turn-item.updated",
+            threadId: projection.thread.id,
+            ...(item.runId === null ? {} : { runId: item.runId }),
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            occurredAt: now,
+            payload: { ...item, detached: true, updatedAt: now },
           });
         }
         // Queued runs and unsent resumes leave no visible turn behind, so there is nothing to explain.

@@ -325,10 +325,8 @@ it.effect("cancels a stale waiting run when no checkpoint capture can finish it"
   }).pipe(Effect.provide(layer));
 });
 
-// The upstream-sync preflight pins this title. Recovery now leaves the secret card open too, and
-// detaches it; rename the test once the preflight's baseline can take a rename.
 it.effect(
-  "recovery closes a secret card but leaves link and feedback cards and an unread steer open",
+  "recovery detaches the secret cards its runs waited on and leaves link and feedback cards and an unread steer open",
   () => {
     const threadId = ThreadId.make("thread_secret_recovery");
     const runId = RunId.make("run_secret_recovery");
@@ -365,6 +363,19 @@ it.effect(
           secretStatus: "pending",
           label: "GitHub token",
           reason: "Used as GH_TOKEN.",
+        },
+        // An earlier run opened this card; the run recovered here waited on it again.
+        {
+          id: "turn-item:secret-request:reattached",
+          threadId,
+          runId: RunId.make("run_secret_recovery_earlier"),
+          nodeId: null,
+          type: "secret_request",
+          status: "waiting",
+          secretStatus: "pending",
+          label: "Deploy token",
+          reason: "Publishes the build.",
+          waitingCall: { id: "call-reattached", runId, nodeId: "node_secret_recovery" },
         },
         {
           id: "turn-item:link-request:recovery",
@@ -431,8 +442,14 @@ it.effect(
       );
       // The call that waited on the secret card died with the process. The card is T3's own, so
       // it stays open, and detached so its answer wakes the thread.
-      const secret = cards.find((card) => card.type === "secret_request");
-      assert.include(secret, { status: "waiting", secretStatus: "pending", detached: true });
+      const secrets = cards.filter((card) => card.type === "secret_request");
+      assert.deepEqual(
+        secrets.map((card) => card.id),
+        ["turn-item:secret-request:recovery", "turn-item:secret-request:reattached"],
+      );
+      for (const secret of secrets) {
+        assert.include(secret, { status: "waiting", secretStatus: "pending", detached: true });
+      }
       // Nothing in memory waits on a link or feedback card; the user can still answer it.
       // Claude never reported reading the steer, so the orchestrator queues it.
       assert.deepEqual(

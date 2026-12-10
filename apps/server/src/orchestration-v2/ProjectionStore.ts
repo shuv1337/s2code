@@ -2040,10 +2040,9 @@ function secretRequestAsPendingInput(
 }
 
 /**
- * A secret card is answered while its agent waits in the run. A link card's agent asked without
- * waiting, and a detached secret card's stopped waiting: either waits on the user after its run,
- * until the user writes in the thread again or a later run completes, which moves past it. The
- * shell SQL checks the later run in its link and detached secret queries.
+ * A link card, or a secret card no live call waits on, asks after its run until the user writes
+ * again or a later run completes; the shell SQL checks the later run. A secret card waited on in
+ * its own live run asks from there.
  */
 const waitsOnUser = (
   item: OrchestrationV2TurnItem,
@@ -2051,7 +2050,10 @@ const waitsOnUser = (
   latestUserAuthoredMessageAt: DateTime.Utc | null,
   latestCompletedRunRequestedAt: DateTime.Utc | null,
 ) =>
-  ((item.type === "link_request" || (item.type === "secret_request" && item.detached === true)) &&
+  ((item.type === "link_request" ||
+    (item.type === "secret_request" &&
+      (item.detached === true ||
+        (item.waitingCall !== undefined && !liveRunIds.has(item.waitingCall.runId))))) &&
     linkCardStillAsks(item, latestUserAuthoredMessageAt) &&
     linkCardStillAsks(item, latestCompletedRunRequestedAt)) ||
   (item.type === "secret_request" && item.runId !== null && liveRunIds.has(item.runId));
@@ -7110,6 +7112,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
                   )
                   OR item.type IN ('command_execution', 'dynamic_tool', 'subagent')
+                  -- An open card may be waited on from a later run than its own.
+                  OR item.type = 'secret_request'
                   OR (
                     item.type = 'user_input_request'
                     AND json_extract(item.payload_json, '$.requestId') IN (
@@ -10467,16 +10471,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     // Mirrors isBackgroundWakeRunForShell. Stored sources keep the legacy encoding, where a
     // command is background_command and a subagent is background_task with work "subagent".
     /**
-     * A secret card no call waits on, in a run that may have ended. It is still `waiting`, so
-     * the live-item index finds it without reading the thread's settled history. Keep the
-     * `status IN` term matching active_run_idx exactly.
+     * A secret card no live call waits on: detached, or a crash or failed detach left it naming a
+     * call whose run is over. Still `waiting`, so active_run_idx finds it without the settled
+     * history; keep the `status IN` term matching that index exactly.
      */
     const detachedSecretRequest = (alias: string) => {
       const item = sql.literal(alias);
       return sql`
         ${item}.status IN ('pending', 'running', 'waiting')
         AND ${item}.type = 'secret_request' AND ${item}.status = 'waiting'
-        AND json_extract(${item}.payload_json, '$.detached') = 1
+        AND (
+          json_extract(${item}.payload_json, '$.detached') = 1
+          OR (
+            json_extract(${item}.payload_json, '$.waitingCall.runId') IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs waiter
+              WHERE waiter.run_id = json_extract(${item}.payload_json, '$.waitingCall.runId')
+                AND waiter.status IN ('preparing', 'starting', 'running', 'waiting')
+            )
+          )
+        )
         -- linkCardStillAsks: a later completed run has moved past the card.
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runs later

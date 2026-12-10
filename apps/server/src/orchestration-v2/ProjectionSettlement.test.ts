@@ -142,6 +142,47 @@ const createItem = Effect.fn(function* (
   });
 });
 
+/** A secret card still open after its run; `detached` once its call let go of it. */
+const createSecretCard = Effect.fn(function* (threadId: ThreadId, runId: RunId, detached: boolean) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  yield* store.apply({
+    id: EventId.make(`event:secret:${runId}`),
+    type: "turn-item.updated",
+    threadId,
+    occurredAt: old,
+    payload: {
+      id: TurnItemId.make(`secret:${runId}`),
+      threadId,
+      runId,
+      nodeId: NodeId.make(`node:secret:${runId}`),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      type: "secret_request",
+      status: "waiting",
+      title: "Deploy token",
+      startedAt: old,
+      completedAt: null,
+      updatedAt: old,
+      label: "Deploy token",
+      reason: "Publishes the build.",
+      secretStatus: "pending",
+      // A crash left the call that waited on it named, in the run that is now over.
+      ...(detached
+        ? { detached: true }
+        : {
+            waitingCall: {
+              id: `call:${runId}`,
+              runId,
+              nodeId: NodeId.make(`node:secret:${runId}`),
+            },
+          }),
+    },
+  });
+});
+
 it.effect(
   "sql: discovers settlement work with the same activity and background semantics as the shell",
   () =>
@@ -248,6 +289,12 @@ it.effect(
           pendingBackgroundTasks: [{ taskId: "running-task", kind: "subagent" }],
         },
       });
+      // An open secret card holds the thread: settling would close the card the user may answer.
+      // One a crash left attached in a finished run holds it the same way.
+      for (const detached of [true, false]) {
+        const secret = yield* createThread(detached ? "detached-secret" : "stranded-secret");
+        yield* createSecretCard(secret, yield* createRun(secret), detached);
+      }
       const candidates = yield* store.getSettlementCandidates();
       const shell = yield* store.getShellSnapshot({ location: "active" });
       const eligible = candidates.filter((thread) =>
