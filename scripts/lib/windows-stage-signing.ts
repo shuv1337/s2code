@@ -9,7 +9,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { isPowerShellScript, signWithJsign } from "./windows-jsign.ts";
+import { signWithJsign } from "./windows-jsign.ts";
+import { isPowerShellScript, prepareWindowsSigningCopy } from "./windows-signing-copy.ts";
 
 export const WindowsSigningConfig = Config.all({
   endpoint: Config.String("AZURE_TRUSTED_SIGNING_ENDPOINT").pipe(Config.option),
@@ -96,7 +97,7 @@ export const signWindowsFile = Effect.fn("signWindowsFile")(function* (file: str
     prefix: ".azure-sign-",
   });
   const copy = path.join(directory, path.basename(file));
-  yield* fs.copyFile(file, copy);
+  yield* prepareWindowsSigningCopy(file, copy);
   const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
   const script = [
     "$ErrorActionPreference = 'Stop';",

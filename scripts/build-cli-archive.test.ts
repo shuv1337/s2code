@@ -471,11 +471,9 @@ it.layer(NodeServices.layer)("Windows staged signing", (it) => {
         yield* fs.writeFile(path.join(content.contentDir, name), pe);
       }
       const playwrightBin = path.join(content.contentDir, "node_modules/playwright-core/bin");
+      const script = path.join(playwrightBin, "install_media_pack.ps1");
       yield* fs.makeDirectory(playwrightBin, { recursive: true });
-      yield* fs.writeFileString(
-        path.join(playwrightBin, "install_media_pack.ps1"),
-        "Write-Output OK",
-      );
+      yield* fs.writeFileString(script, "Write-Output OK\n");
       yield* fs.writeFileString(path.join(content.contentDir, "linux.node"), "ELF native fixture");
       const stub = stubSpawner(() => ({ exitCode: 0 }));
       yield* withStubs(
@@ -489,6 +487,7 @@ it.layer(NodeServices.layer)("Windows staged signing", (it) => {
       ).pipe(Effect.provideService(HostProcess.Platform, "win32"));
       assert.include(stub.calls.map((call) => call.join(" ")).join("\n"), "install_media_pack.ps1");
       assert.equal(stub.calls.length, 5);
+      assert.strictEqual(yield* fs.readFileString(script), "Write-Output OK\r\n");
       for (const call of stub.calls) {
         assert.equal(call[0], "pwsh");
         assert.include(call.join(" "), ".azure-sign-");

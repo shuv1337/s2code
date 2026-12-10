@@ -14,6 +14,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { signWithJsign } from "./windows-jsign.ts";
+import { prepareWindowsSigningCopy } from "./windows-signing-copy.ts";
 
 const UNSIGNED = "MZ unsigned payload";
 const TRANSIENT_CHAIN =
@@ -162,6 +163,30 @@ it.layer(NodeServices.layer)("signWithJsign", (it) => {
       });
       assert.isTrue(result.ok);
       assert.strictEqual(result.content, "# Playwright setup\r\nWrite-Output OK\r\n");
+    }),
+  );
+
+  it.effect("preserves CRLF and rejects invalid PowerShell encodings before signing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const file = path.join(dir, "install_media_pack.ps1");
+      const copy = path.join(dir, "signing-copy.ps1");
+      const crlf = "Write-Output OK\r\n";
+      yield* fs.writeFileString(file, crlf);
+      yield* prepareWindowsSigningCopy(file, copy);
+      assert.strictEqual(yield* fs.readFileString(copy), crlf);
+
+      for (const [bytes, reason] of [
+        [Buffer.from("# café\n"), "non-ASCII PowerShell scripts require a UTF-8 or UTF-16 BOM"],
+        [Buffer.from([0xfe, 0xff, 0x00]), "UTF-16 script has an odd byte length"],
+      ] as const) {
+        yield* fs.writeFile(file, bytes);
+        const error = yield* prepareWindowsSigningCopy(file, copy).pipe(Effect.flip);
+        assert.strictEqual(error.message, `Cannot sign ${file}: ${reason}.`);
+        assert.deepStrictEqual(Buffer.from(yield* fs.readFile(copy)), bytes);
+      }
     }),
   );
 

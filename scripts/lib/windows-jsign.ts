@@ -13,6 +13,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { prepareWindowsSigningCopy } from "./windows-signing-copy.ts";
+
 // Upstream failures worth another attempt: Azure's `InternalError` (seen in
 // release runs on both the certificate chain and the sign call), HTTP 429/5xx,
 // and dropped connections. Credential, permission and input errors never match.
@@ -20,10 +22,6 @@ const TRANSIENT_JSIGN_ERROR =
   /\bInternalError - |HTTP Error (?:429|5\d\d)\b|java\.net\.(?:SocketTimeoutException|ConnectException)\b|Connection reset\b/;
 const JSIGN_RETRIES = 3;
 const STDERR_TAIL_CHARS = 64 * 1024;
-
-export function isPowerShellScript(file: string): boolean {
-  return /\.(?:ps1|psm1|psd1)$/i.test(file);
-}
 
 export class JsignFailedError extends Schema.TaggedError<JsignFailedError>()("JsignFailedError", {
   file: Schema.String,
@@ -150,22 +148,7 @@ export const signWithJsign = Effect.fn("signWithJsign")(function* (file: string)
       prefix: ".jsign-",
     });
     const copy = path.join(dir, path.basename(file));
-    yield* fs.copyFile(file, copy);
-    if (isPowerShellScript(copy)) {
-      // Windows' PowerShell SIP can reject LF scripts with HashMismatch because
-      // jsign hashes the original line endings. Preserve the encoding and BOM.
-      const bytes = Buffer.from(yield* fs.readFile(copy));
-      const utf16BigEndian = bytes[0] === 0xfe && bytes[1] === 0xff;
-      if (utf16BigEndian) bytes.swap16();
-      // Use a byte-preserving view for UTF-8 and single-byte encodings.
-      const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf16le" : "latin1";
-      const source = bytes.toString(encoding);
-      const normalized = source.replace(/\r?\n/g, "\r\n");
-      if (normalized !== source) {
-        const output = Buffer.from(normalized, encoding);
-        yield* fs.writeFile(copy, utf16BigEndian ? output.swap16() : output);
-      }
-    }
+    yield* prepareWindowsSigningCopy(file, copy);
     const { exitCode, stderr } = yield* runJsign(jsign, [...args, copy], auth === "oidc");
     if (exitCode !== 0) {
       const transient = TRANSIENT_JSIGN_ERROR.test(stderr);
