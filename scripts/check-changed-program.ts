@@ -244,7 +244,9 @@ export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(f
     [list([...ignored, "--directory"]), list(["-k", "--directory"])],
     { concurrency: 2 },
   );
-  const entries = [...new Set([...listed, ...replaced])].sort();
+  const entries = [...new Set([...listed, ...replaced])]
+    .filter((entry) => !entry.startsWith(".repos/"))
+    .sort();
   // git lists an untracked directory whose contents are all ignored together with them;
   // listing it again would walk its node_modules.
   const directories = entries.filter(
