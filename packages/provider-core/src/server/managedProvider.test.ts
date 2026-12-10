@@ -142,8 +142,6 @@ const enrichedSnapshotSecond: ServerProvider = {
   ],
 };
 
-const checkedAt = "2026-04-10T00:05:00.000Z";
-
 describe("makeManagedServerProvider", () => {
   it.effect(
     "runs the initial provider check in the background and streams the refreshed snapshot",
@@ -830,9 +828,15 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(layerAlwaysRunTest)),
   );
 
-  it.effect("starts limits from a funded read of the same workspace when none are published", () =>
+  it.effect("ignores credit answers from a read of another workspace", () =>
     Effect.scoped(
       Effect.gen(function* () {
+        const published = {
+          checkedAt: "2026-04-10T00:00:01.000Z",
+          windows: [
+            { id: "primary", kind: "session" as const, label: "Session", usedPercent: 100 },
+          ],
+        };
         const provider = yield* makeManagedServerProvider<TestSettings>({
           resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
@@ -842,24 +846,24 @@ describe("makeManagedServerProvider", () => {
           checkProvider: Effect.succeed({
             ...refreshedSnapshot,
             auth: { status: "authenticated", workspaceId: "ws-a" },
+            usageLimits: published,
           } satisfies ServerProvider),
           refreshInterval: "1 hour",
         });
         yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
-        const limits = provider.getSnapshot.pipe(Effect.map((snapshot) => snapshot.usageLimits));
-        const funded = { windows: [], creditsPastPlanLimits: true } as const;
+        const credits = provider.getSnapshot.pipe(
+          Effect.map((snapshot) => snapshot.usageLimits?.creditsPastPlanLimits),
+        );
+        const read = {
+          checkedAt: "2026-04-10T00:05:00.000Z",
+          windows: [],
+          creditsPastPlanLimits: true,
+        };
 
-        yield* provider.applyUsageLimits({ ...funded, checkedAt, workspaceId: "ws-b" });
-        yield* provider.applyUsageLimits({ checkedAt, windows: [], creditsPastPlanLimits: false });
-        assert.strictEqual(yield* limits, undefined);
-
-        yield* provider.applyUsageLimits({ ...funded, checkedAt, workspaceId: "ws-a" });
-        assert.deepStrictEqual(yield* limits, { checkedAt, ...funded });
-        yield* provider.applyUsageLimits({
-          checkedAt: "2026-04-10T00:06:00.000Z",
-          windows: [{ id: "primary", kind: "session", label: "Session", usedPercent: 100 }],
-        });
-        assert.strictEqual((yield* limits)?.creditsPastPlanLimits, true);
+        yield* provider.applyUsageLimits({ ...read, workspaceId: "ws-b" });
+        assert.strictEqual(yield* credits, undefined);
+        yield* provider.applyUsageLimits({ ...read, workspaceId: "ws-a" });
+        assert.strictEqual(yield* credits, true);
       }),
     ).pipe(Effect.provide(layerAlwaysRunTest)),
   );

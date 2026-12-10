@@ -92,18 +92,11 @@ export function applyUsageLimitsUpdate(input: {
   };
 }
 
-/**
- * Sets credit availability from a full account read; undefined keeps the published answer. A
- * funded read with nothing published yet starts an empty snapshot so later windows keep it.
- */
+/** Sets credit availability from a full account read; undefined keeps the published answer. */
 export function withCreditsPastPlanLimits(
   limits: ServerProviderUsageLimits | undefined,
   credits: boolean | undefined,
-  checkedAt: string,
 ): ServerProviderUsageLimits | undefined {
-  if (limits === undefined && credits === true) {
-    return { checkedAt, windows: [], creditsPastPlanLimits: true };
-  }
   if (
     limits === undefined ||
     credits === undefined ||
