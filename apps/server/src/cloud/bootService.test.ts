@@ -476,7 +476,11 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
                 ...(insideService
                   ? {
                       T3_BOOT_SERVICE_UNIT:
-                        platform === "win32" ? "s2code-v2-task.xml" : "s2code-v2.service",
+                        platform === "win32"
+                          ? "s2code-v2-task.xml"
+                          : platform === "darwin"
+                            ? BootService.BOOT_SERVICE_PLIST_FILE
+                            : "s2code-v2.service",
                     }
                   : {}),
                 ...(underSudo ? { SUDO_USER: "julius" } : {}),
@@ -1351,6 +1355,43 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       expect(yield* fs.readFileString(plan.unitPath)).toBe(unit);
       expect(control.active).toBe(true);
       expect(commands).not.toContain("systemctl --user stop s2code-v2.service");
+    }),
+  );
+
+  it.effect("hands an in-service install to a detached process on macOS", () =>
+    Effect.gen(function* () {
+      const { service, fs, statePath, commands, invocations, control, makeService } =
+        yield* makeHarness("darwin");
+      const path = yield* Path.Path;
+      const plan = yield* service.install();
+      const state = yield* fs.readFileString(statePath);
+      const unit = yield* fs.readFileString(plan.unitPath);
+      const inside = yield* makeService(undefined, "1.2.4", undefined, true);
+      commands.length = 0;
+      invocations.length = 0;
+
+      expect(yield* inside.install()).toMatchObject({ handedOff: true, logPath: plan.logPath });
+      expect(commands.some((command) => command.startsWith("launchctl "))).toBe(false);
+      expect(yield* fs.readFileString(statePath)).toBe(state);
+      expect(yield* fs.readFileString(plan.unitPath)).toBe(unit);
+      const handoffs = invocations.filter(({ command }) => command === "/bin/sh");
+      expect(handoffs.map(({ args }) => args.slice(2))).toEqual([
+        [
+          "sh",
+          plan.logPath,
+          pinnedRuntimePaths(path, plan.baseDir, "1.2.4", "darwin").entryPath,
+          "service",
+          "install",
+          "--base-dir",
+          plan.baseDir,
+        ],
+      ]);
+
+      control.failCommand = commands.at(-1);
+      const error = yield* inside.install().pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "BootServiceCommandError", exitCode: 1 });
+      expect(control.active).toBe(true);
+      expect(yield* fs.readFileString(statePath)).toBe(state);
     }),
   );
 

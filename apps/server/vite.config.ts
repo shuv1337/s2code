@@ -51,6 +51,17 @@ const SEA_TARGETS = {
 } as const;
 const packExecutableTarget = process.env.T3CODE_PACK_EXE_TARGET?.trim();
 const cliNodeVersion = rootPackageJson.engines.node;
+// tsdown runs `--build-sea` with this Node even for cross targets. Homebrew and other
+// shared-libnode builds compile SEA out, which otherwise surfaces only as a bare exit 9.
+const nodeBuild: Readonly<Record<string, unknown>> = process.config.variables;
+if (
+  packExecutable &&
+  (nodeBuild.single_executable_application === false || nodeBuild.node_shared === true)
+) {
+  throw new Error(
+    `${process.execPath} (Node ${process.versions.node}) was built without single-executable support, as Homebrew's Node is. Build executables with the official nodejs.org Node ${cliNodeVersion}.`,
+  );
+}
 if (packExecutable && !packExecutableTarget && process.versions.node !== cliNodeVersion) {
   throw new Error(
     `Native CLI executables must be built with Node ${cliNodeVersion}; running ${process.versions.node}.`,

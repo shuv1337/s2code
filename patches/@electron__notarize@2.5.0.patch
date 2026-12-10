@@ -1,0 +1,33 @@
+diff --git a/lib/staple.js b/lib/staple.js
+index 47dbd85..4e6fcc5 100644
+--- a/lib/staple.js
++++ b/lib/staple.js
+@@ -43,11 +43,23 @@ const d = (0, debug_1.default)('electron-notarize:staple');
+ function stapleApp(opts) {
+     return __awaiter(this, void 0, void 0, function* () {
+         d('attempting to staple app:', opts.appPath);
+-        const result = yield (0, spawn_1.spawn)('xcrun', ['stapler', 'staple', '-v', path.basename(opts.appPath)], {
+-            cwd: path.dirname(opts.appPath),
+-        });
+-        if (result.code !== 0) {
+-            throw new Error(`Failed to staple your application with code: ${result.code}\n\n${result.output}`);
++        // CloudKit drops the ticket lookup on macOS runners (Error 68), and the caller's
++        // promise-retry never retries because this function ignores its retry callback.
++        // Retry only that error: 5 attempts, 10s/20s/40s/80s apart.
++        const attempts = 5;
++        for (let attempt = 1;; attempt++) {
++            const result = yield (0, spawn_1.spawn)('xcrun', ['stapler', 'staple', '-v', path.basename(opts.appPath)], {
++                cwd: path.dirname(opts.appPath),
++            });
++            if (result.code === 0) {
++                break;
++            }
++            if (attempt >= attempts || !/(^|[^0-9])error 68([^0-9]|$)/i.test(result.output)) {
++                throw new Error(`Failed to staple your application with code: ${result.code}\n\n${result.output}`);
++            }
++            const delayMs = 10000 * 2 ** (attempt - 1);
++            console.warn(`stapler staple hit CloudKit Error 68 (attempt ${attempt}/${attempts}); retrying in ${delayMs / 1000}s`);
++            yield new Promise((resolve) => setTimeout(resolve, delayMs));
+         }
+         d('staple succeeded');
+         return;

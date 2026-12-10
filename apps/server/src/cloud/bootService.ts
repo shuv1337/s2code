@@ -906,6 +906,8 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const runningInsideService = [
     serviceIdentity(input.cliVersion).unitFile,
     serviceIdentity(input.cliVersion, true).unitFile,
+    serviceIdentity(input.cliVersion).plistFile,
+    serviceIdentity(input.cliVersion, true).plistFile,
     BOOT_SERVICE_TASK_FILE,
   ].includes(yield* Config.String(SERVICE_UNIT_ENV).pipe(Config.withDefault("")));
   const fs = yield* FileSystem.FileSystem;
@@ -1549,6 +1551,26 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
         "--base-dir",
         // systemd expands $VAR in arguments (not in the executable path).
         input.baseDir.replaceAll("$", () => "$$"),
+        ...(options?.allowDowngrade === true ? ["--allow-downgrade"] : []),
+      ]);
+      const unit = yield* readUnit().pipe(
+        Effect.mapError((cause) => new BootServiceInstallError({ cause })),
+      );
+      return { ...planForUnit(unit), handedOff: true };
+    }
+    if (installed && start && runningInsideService && manager.kind === "launchd") {
+      // launchd reaps only the job's process group on bootout, so a job-control
+      // background child in its own group runs the stop-first install to the end.
+      yield* runStep("handing the install to a detached process", "/bin/sh", [
+        "-c",
+        `set -m; log=$1; shift; unset ${SERVICE_UNIT_ENV}; "$@" </dev/null >>"$log" 2>&1 &`,
+        "sh",
+        logPath,
+        runtimePaths.entryPath,
+        "service",
+        "install",
+        "--base-dir",
+        input.baseDir,
         ...(options?.allowDowngrade === true ? ["--allow-downgrade"] : []),
       ]);
       const unit = yield* readUnit().pipe(
