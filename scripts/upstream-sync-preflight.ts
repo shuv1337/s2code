@@ -704,7 +704,8 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
           !upstreamCases.has(destination)
         ) {
           const reserved =
-            (required.get(destination) ?? 0) + (usedDestinations.get(destination) ?? 0);
+            Math.max(required.get(destination) ?? 0, forkCases.get(destination)?.length ?? 0) +
+            (usedDestinations.get(destination) ?? 0);
           if ((candidate.get(destination)?.length ?? 0) > reserved) {
             usedDestinations.set(destination, (usedDestinations.get(destination) ?? 0) + 1);
             yield* Console.log(`  Allowed renamed case ${file} ${name}: ${destination}`);

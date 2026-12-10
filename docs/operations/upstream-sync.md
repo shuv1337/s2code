@@ -13,6 +13,8 @@ From the fork checkout with the `upstream` remote, weave merge driver, and works
    `inventory.json` and `work-order.md` to `.cache/sync/<sha>/`. Use the reported SHA for the merge in
    a separate sync worktree. Review any `weave-divergent: review` entries: weave reported a clean
    merge, but Git's plain diff3 merge differed or conflicted. These entries are advisory.
+   The comparison reruns a full `git merge-tree` with diff3 on each `inventory` and
+   `resolve-mechanical` run, which adds time on large syncs.
 2. Inside that merge, run `node scripts/upstream-sync-preflight.ts resolve-mechanical`. It stages
    mechanical results. Resolve the work order, including docs and marketing locales, then rerun the
    resolver for catalogs, the lockfile, or budget measurements that were waiting on source conflicts.
@@ -30,7 +32,8 @@ From the fork checkout with the `upstream` remote, weave merge driver, and works
    Declare intentional test-title changes in `scripts/sync-invariants.json` under
    `forkTestRenames`, as `{ "<file>": { "<old identity>": "<new identity>" } }`. Use the identities
    printed by the gate (JS/TS identities are JSON arrays of enclosing `describe` titles and the test
-   title). The replacement must be a surplus declaration whose identity is absent upstream.
+   title). The replacement must be a declaration added beyond what the fork already had, and its
+   identity must be absent upstream.
    The relay check allows the two exact links from the historical fork and rejoin; new snapshots must
    point to the preceding snapshot. Run `vp run i18n:check` and the normal changed-file checks
    before pushing.
