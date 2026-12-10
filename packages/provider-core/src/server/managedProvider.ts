@@ -23,6 +23,7 @@ import * as Tracer from "effect/Tracer";
 import * as ProviderHost from "./ProviderHost.ts";
 import {
   applyUsageLimitsUpdate,
+  withCreditsPastPlanLimits,
   makeUsageLimits,
   resolveUsageLimitsAfterProbe,
 } from "./usageLimits.ts";
@@ -350,7 +351,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           const previous = state.snapshot.auth;
           const differs = (a: string | undefined, b: string | undefined) =>
             a !== undefined && b !== undefined && a !== b;
+          // A sign-out leaves no account whose limits a failed read could keep.
           const switchedAccount =
+            probedSnapshot.auth.status === "unauthenticated" ||
             differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
             (probedSnapshot.auth.workspaceId !== undefined &&
               probedSnapshot.auth.workspaceId !== previous.workspaceId);
@@ -432,12 +435,12 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           ? previous?.needsUsageAccess
             ? previous
             : { checkedAt: update.checkedAt, windows: [], needsUsageAccess: true as const }
-          : complete
-            ? {
-                ...makeUsageLimits(update),
-                ...(update.creditsPastPlanLimits ? { creditsPastPlanLimits: true as const } : {}),
-              }
-            : applyUsageLimitsUpdate({ previous, update, checkedAt: update.checkedAt });
+          : withCreditsPastPlanLimits(
+              complete
+                ? makeUsageLimits(update)
+                : applyUsageLimitsUpdate({ previous, update, checkedAt: update.checkedAt }),
+              update.creditsPastPlanLimits,
+            );
         const { auth } = state.snapshot;
         const label = update.windows.length > 0 ? update.authLabel : undefined;
         const relabel =

@@ -30,6 +30,7 @@ import {
   resolveCodexAppServerArgs,
 } from "../../provider/CodexProvider.ts";
 import {
+  codexCreditsPastPlanLimits,
   codexRateLimitsToUpdate,
   mergeCodexRateLimits,
   codexMessageResetAt,
@@ -5722,13 +5723,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           // A notification that landed during the read is newer than it.
           const applied = yield* Ref.modify(rateLimitSnapshot, (current) =>
             current === sent
-              ? ([true, mergeCodexRateLimits(current, read, "read")] as const)
+              ? ([true, mergeCodexRateLimits(current, read)] as const)
               : ([false, current] as const),
           );
-          const update = applied ? codexRateLimitsToUpdate(read, sent, "read") : undefined;
-          if (update && adapterOptions.onUsageLimits) {
+          if (adapterOptions.onUsageLimits) {
             const checkedAt = DateTime.formatIso(yield* DateTime.now);
-            yield* adapterOptions.onUsageLimits({ ...update, checkedAt });
+            // A full read settles credit availability; windows follow only if nothing newer landed.
+            yield* adapterOptions.onUsageLimits({
+              windows: applied ? (codexRateLimitsToUpdate(read, sent)?.windows ?? []) : [],
+              creditsPastPlanLimits: codexCreditsPastPlanLimits(read),
+              checkedAt,
+            });
           }
         }).pipe(
           // The terminal waits on this read, so no failure may skip it; interruption ends both.

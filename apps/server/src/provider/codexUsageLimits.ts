@@ -42,19 +42,19 @@ const WORKSPACE_LIMIT_REASONS = new Set([
 ]);
 
 /**
- * Whether credits carry work past spent plan windows, as Codex's TUI decides it: a workspace spend
- * cap or depletion stops them whatever the balance. Undefined while the snapshot says nothing.
+ * Whether a full account read lets credits carry work past spent plan windows, as Codex's TUI
+ * decides it: a workspace spend cap or depletion stops them whatever the balance. Only full reads
+ * answer this; sparse notifications cannot tell a missing balance from an unchanged one.
  */
-function codexCreditsPastPlanLimits(snapshot: CodexRateLimitSnapshot): boolean | undefined {
-  if (snapshot.limitId && snapshot.limitId !== "codex") return undefined;
+export function codexCreditsPastPlanLimits(snapshot: CodexRateLimitSnapshot): boolean {
+  if (snapshot.limitId && snapshot.limitId !== "codex") return false;
   if (
     snapshot.spendControlReached === true ||
     WORKSPACE_LIMIT_REASONS.has(snapshot.rateLimitReachedType ?? "")
   ) {
     return false;
   }
-  if (!snapshot.credits) return undefined;
-  return snapshot.credits.hasCredits || snapshot.credits.unlimited;
+  return snapshot.credits?.hasCredits === true || snapshot.credits?.unlimited === true;
 }
 
 export interface CodexResetCreditsSummary {
@@ -166,13 +166,8 @@ export function codexRateLimitsToLimits(input: {
 export function codexRateLimitsToUpdate(
   snapshot: CodexRateLimitSnapshot,
   previous?: CodexRateLimitSnapshot,
-  source: CodexRateLimitSource = "notification",
 ): ProviderUsageLimitsUpdate | undefined {
   const previousWindows = previous ? codexRateLimitsToWindows(previous) : [];
-  const next = mergeCodexRateLimits(previous, snapshot, source);
-  const credits = next ? codexCreditsPastPlanLimits(next) : undefined;
-  const creditsChanged =
-    credits !== undefined && credits !== (previous && codexCreditsPastPlanLimits(previous));
   // Token ticks repeat session-cached limits that may predate an account probe or reset.
   const windows = codexRateLimitsToWindows(snapshot).filter((window) => {
     const existing = previousWindows.find((candidate) => candidate.id === window.id);
@@ -184,8 +179,7 @@ export function codexRateLimitsToUpdate(
       existing.windowDurationMins !== window.windowDurationMins
     );
   });
-  if (windows.length === 0 && !creditsChanged) return undefined;
-  return { windows, ...(creditsChanged ? { creditsPastPlanLimits: credits } : {}) };
+  return windows.length > 0 ? { windows } : undefined;
 }
 
 export function codexRateLimitsFailureMessage(error: CodexErrors.CodexAppServerError): string {
@@ -201,36 +195,24 @@ export function codexRateLimitsFailureMessage(error: CodexErrors.CodexAppServerE
   }
 }
 
-/** A notification is sparse; an `account/rateLimits/read` answer is the account's whole state. */
-export type CodexRateLimitSource = "notification" | "read";
-
-/**
- * Rate-limit notifications are partial: omitted fields preserve earlier session values. Like Codex,
- * a null `credits`, spend-control flag, or (in a notification) limit reason keeps the earlier one.
- */
+/** Rate-limit notifications are partial: omitted fields preserve earlier session values. */
 export function mergeCodexRateLimits(
   previous: CodexRateLimitSnapshot | undefined,
   update: CodexRateLimitSnapshot,
-  source: CodexRateLimitSource = "notification",
 ): CodexRateLimitSnapshot | undefined {
   // Model-specific snapshots must not overwrite the main allowance.
   if (update.limitId && update.limitId !== "codex") return previous;
   if (!previous) return update;
-  const read = source === "read";
   return {
     ...previous,
     ...(update.limitId !== undefined ? { limitId: update.limitId } : {}),
     ...(update.planType !== undefined ? { planType: update.planType } : {}),
-    ...(read || update.rateLimitReachedType != null
-      ? { rateLimitReachedType: update.rateLimitReachedType ?? null }
-      : {}),
-    ...(read || update.spendControlReached != null
-      ? { spendControlReached: update.spendControlReached ?? null }
+    ...(update.rateLimitReachedType !== undefined
+      ? { rateLimitReachedType: update.rateLimitReachedType }
       : {}),
     ...(update.primary !== undefined ? { primary: update.primary } : {}),
     ...(update.secondary !== undefined ? { secondary: update.secondary } : {}),
     ...(update.individualLimit !== undefined ? { individualLimit: update.individualLimit } : {}),
-    ...(update.credits != null ? { credits: update.credits } : {}),
   };
 }
 

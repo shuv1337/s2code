@@ -9281,7 +9281,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                     id: 4,
                     result: {
                       ...premium.frame.params,
-                      rateLimitsByLimitId: { codex: snapshot.frame.params.rateLimits },
+                      rateLimitsByLimitId: {
+                        codex: {
+                          ...snapshot.frame.params.rateLimits,
+                          credits: { hasCredits: true, unlimited: false },
+                        },
+                      },
                     },
                   },
                 },
@@ -9339,6 +9344,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const resetReceipt = yield* Deferred.make<void>();
       const snapshotReceipt = yield* Deferred.make<void>();
       const terminalReceipt = yield* Deferred.make<void>();
+      const usageReports: Array<{ readonly creditsPastPlanLimits?: boolean }> = [];
       const harness = yield* makeCodexReplayHarness(
         transcript,
         (event) =>
@@ -9356,7 +9362,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           entry.label === "account/rateLimits/updated/late"
             ? Deferred.await(terminalReceipt)
             : Effect.void,
-        () => Deferred.succeed(snapshotReceipt, undefined),
+        (report) =>
+          Effect.sync(() => usageReports.push(report)).pipe(
+            Effect.andThen(Deferred.succeed(snapshotReceipt, undefined)),
+          ),
       );
       yield* harness.runtime.startTurn(
         makeCodexTestTurnInput({
@@ -9388,6 +9397,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.equal(terminal.failure.resetAt, resetAt);
       if (scenario.name === "newer-reset-during-read")
         assert.equal(terminal.failure.resetAt, "2033-05-20T11:06:40.000Z");
+      // The account read settles credit availability even when a newer notification won the windows.
+      if (readsReset) assert.isTrue(usageReports.at(-1)?.creditsPastPlanLimits);
       if (scenario.name === "matching-details")
         assert.equal(terminal.failure.message, "Detailed provider allowance explanation.");
       if ("resetAfter" in scenario) {

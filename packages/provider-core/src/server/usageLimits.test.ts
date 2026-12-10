@@ -72,12 +72,6 @@ describe("applyUsageLimitsUpdate", () => {
       windows: [{ ...session, usedPercent: 55 }, weekly],
       creditsPastPlanLimits: true,
     });
-    const update = { windows: [], creditsPastPlanLimits: false };
-    expect(applyUsageLimitsUpdate({ previous: next, checkedAt, update })).toEqual({
-      checkedAt,
-      windows: next?.windows,
-    });
-    expect(applyUsageLimitsUpdate({ previous: published, checkedAt, update })).toBe(published);
   });
 });
 

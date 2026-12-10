@@ -169,27 +169,6 @@ describe("codexRateLimitsToLimits", () => {
 });
 
 describe("codexRateLimitsToUpdate", () => {
-  it("reports credit availability changes between probes and keeps it through sparse ticks", () => {
-    const primary = { usedPercent: 100, resetsAt: 1_784_000_000, windowDurationMins: 300 };
-    const funded = { limitId: "codex", primary, credits: { hasCredits: true, unlimited: false } };
-    expect(codexRateLimitsToUpdate({ credits: null }, funded)).toBeUndefined();
-    expect(codexRateLimitsToUpdate({ primary }, funded)).toBeUndefined();
-    expect(
-      codexRateLimitsToUpdate({ credits: { hasCredits: false, unlimited: false } }, funded),
-    ).toEqual({ windows: [], creditsPastPlanLimits: false });
-    const depleted = { rateLimitReachedType: "workspace_member_credits_depleted" };
-    expect(codexRateLimitsToUpdate(depleted, funded)).toEqual({
-      windows: [],
-      creditsPastPlanLimits: false,
-    });
-    const stopped = mergeCodexRateLimits(funded, depleted)!;
-    // A notification without a reason keeps the hard stop; only a full account read clears it.
-    expect(codexRateLimitsToUpdate({ rateLimitReachedType: null }, stopped)).toBeUndefined();
-    expect(
-      codexRateLimitsToUpdate({ rateLimitReachedType: null, credits: null }, stopped, "read"),
-    ).toEqual({ windows: [], creditsPastPlanLimits: true });
-  });
-
   it("carries only the windows the notification names", () => {
     expect(
       codexRateLimitsToUpdate({

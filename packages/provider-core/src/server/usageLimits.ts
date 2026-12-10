@@ -55,17 +55,12 @@ export function applyUsageLimitsUpdate(input: {
   readonly checkedAt: string;
 }): ServerProviderUsageLimits | undefined {
   const { previous, update } = input;
-  const credits = update.creditsPastPlanLimits ?? previous?.creditsPastPlanLimits === true;
-  const creditsChanged = credits !== (previous?.creditsPastPlanLimits === true);
-  if (
-    (update.windows.length === 0 && (!creditsChanged || previous === undefined)) ||
-    previous?.unavailable?.reason === "unsupported"
-  ) {
+  if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
     return previous;
   }
   const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
   // Codex repeats unchanged limits on token ticks; avoid allocating snapshots for no-ops.
-  let changed = creditsChanged;
+  let changed = false;
   for (const window of update.windows) {
     const existing = merged.get(window.id);
     const next: ServerProviderUsageWindow = {
@@ -92,9 +87,26 @@ export function applyUsageLimitsUpdate(input: {
     ...makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() }),
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
     ...(previous?.zeroSpendCap ? { zeroSpendCap: true } : {}),
-    ...(credits ? { creditsPastPlanLimits: true } : {}),
+    ...(previous?.creditsPastPlanLimits ? { creditsPastPlanLimits: true } : {}),
     ...(unavailable !== undefined ? { unavailable } : {}),
   };
+}
+
+/** Sets credit availability from a full account read; undefined keeps the published answer. */
+export function withCreditsPastPlanLimits(
+  limits: ServerProviderUsageLimits | undefined,
+  credits: boolean | undefined,
+): ServerProviderUsageLimits | undefined {
+  if (
+    limits === undefined ||
+    credits === undefined ||
+    limits.unavailable?.reason === "unsupported" ||
+    credits === (limits.creditsPastPlanLimits === true)
+  ) {
+    return limits;
+  }
+  const { creditsPastPlanLimits: _previous, ...rest } = limits;
+  return credits ? { ...rest, creditsPastPlanLimits: true } : rest;
 }
 
 function usageWindowEquals(a: ServerProviderUsageWindow, b: ServerProviderUsageWindow): boolean {

@@ -232,14 +232,31 @@ function pickPoolMember(input: UsageLimitPoolInput, includeSelected: boolean) {
       : undefined;
   const source = pooled(input.selection.instanceId);
   if (source?.disableOnUsageLimit !== true) return null;
-  const rank = (provider: ServerProvider) => {
+  // A window past its reset has refilled, as eligibility already judges it.
+  const usedNow = (window: ServerProviderUsageWindow) => {
+    const resetsAt = resetMillis(window);
+    return resetsAt !== null && resetsAt <= input.now ? 0 : window.usedPercent;
+  };
+  const peak = (windows: readonly ServerProviderUsageWindow[] = []) =>
+    windows.length === 0 ? undefined : Math.max(...windows.map(usedNow));
+  // Ranks compare in order; unknown usage ranks last, never as unused.
+  const rank = (provider: ServerProvider): readonly number[] => {
     const sources = modelQuotaSources(provider, input.selection.model);
-    // Seats with included plan room go before seats running on paid credits.
-    const ranked = provider.driver === "codex" ? sources.slice(0, 1) : sources;
-    const used = ranked.flatMap((source) =>
-      source.length === 0 ? [] : [Math.max(...source.map((window) => window.usedPercent))],
-    );
-    return used.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...used);
+    if (provider.driver === "codex") {
+      // Included plan room first; among seats past their plan, the most credit cap left.
+      const plan = peak(sources[0]);
+      return plan === undefined ? [Number.POSITIVE_INFINITY] : [plan, peak(sources[1]) ?? 0];
+    }
+    const used = sources.flatMap((windows) => peak(windows) ?? []);
+    return [used.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...used)];
+  };
+  const compareRanks = (left: readonly number[], right: readonly number[]) => {
+    for (let index = 0; index < Math.max(left.length, right.length); index++) {
+      const a = left[index] ?? 0;
+      const b = right[index] ?? 0;
+      if (a !== b) return a < b ? -1 : 1;
+    }
+    return 0;
   };
   const ranked = input.providers
     .filter(
@@ -255,9 +272,11 @@ function pickPoolMember(input: UsageLimitPoolInput, includeSelected: boolean) {
     )
     .map((provider) => ({ instanceId: provider.instanceId, rank: rank(provider) }))
     .sort(
-      (left, right) => left.rank - right.rank || left.instanceId.localeCompare(right.instanceId),
+      (left, right) =>
+        compareRanks(left.rank, right.rank) || left.instanceId.localeCompare(right.instanceId),
     );
-  const tied = ranked.filter((member) => member.rank === ranked[0]?.rank);
+  const first = ranked[0];
+  const tied = ranked.filter((member) => first && compareRanks(member.rank, first.rank) === 0);
   const best = tied[(input.rotation ?? 0) % Math.max(tied.length, 1)];
   if (best === undefined) return null;
   return best.instanceId === input.selection.instanceId

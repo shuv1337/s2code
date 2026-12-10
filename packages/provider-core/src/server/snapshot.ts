@@ -15,6 +15,8 @@ export type ProviderUsageLimitsReport = ProviderUsageLimitsUpdate & {
   readonly complete?: boolean;
   /** The user withdrew usage access: drop every window and ask for access again. */
   readonly needsUsageAccess?: true;
+  /** A full account read's answer, which replaces the published one; sparse updates omit it. */
+  readonly creditsPastPlanLimits?: boolean;
 };
 
 export interface ManagedServerProvider {

@@ -283,6 +283,22 @@ describe("usage limit replacement", () => {
       ]),
     ) as typeof DEFAULT_SERVER_SETTINGS.providerInstances,
   });
+  const codexPool = Object.fromEntries(
+    ["spent", "busy", "idle"].map((id) => [id, { driver: ProviderDriverKind.make("codex") }]),
+  );
+  /** `cap` is the seat's credit-cap use, given only when it has credits. */
+  const codexSeat = (id: string, weekly: number, cap?: number) =>
+    member(id, undefined, {
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          { ...window, id: "secondary", kind: "weekly", usedPercent: weekly },
+          { ...window, id: "individual", kind: "monthly", usedPercent: cap ?? 0 },
+        ],
+        ...(cap === undefined ? {} : { creditsPastPlanLimits: true }),
+      },
+    });
   const providers = [
     member("spent", 100),
     member("busy", 70),
@@ -363,30 +379,45 @@ describe("usage limit replacement", () => {
     [
       "a Codex seat with plan room before one running on credits",
       {
-        instances: Object.fromEntries(
-          ["spent", "busy", "idle"].map((id) => [id, { driver: ProviderDriverKind.make("codex") }]),
-        ),
-        providers: (
-          [
-            ["spent", 100, 0, false],
-            ["busy", 90, 0, false],
-            ["idle", 100, 5, true],
-          ] as const
-        ).map(([id, weekly, cap, credits]) =>
-          member(id, undefined, {
-            driver: ProviderDriverKind.make("codex"),
+        instances: codexPool,
+        providers: [codexSeat("spent", 100), codexSeat("busy", 90), codexSeat("idle", 100, 5)],
+      },
+      "busy",
+    ],
+    [
+      "the Codex seat with the most credit cap left once every plan is spent",
+      {
+        instances: codexPool,
+        providers: [
+          codexSeat("spent", 100),
+          codexSeat("busy", 100, 70),
+          codexSeat("idle", 100, 30),
+        ],
+      },
+      "idle",
+    ],
+    [
+      "a member whose spent window has since reset",
+      {
+        providers: [
+          providers[0]!,
+          member("busy", 50),
+          member("idle", undefined, {
             usageLimits: {
               checkedAt: "2026-09-03T11:00:00.000Z",
               windows: [
-                { ...window, id: "secondary", kind: "weekly", usedPercent: weekly },
-                { ...window, id: "individual", kind: "monthly", usedPercent: cap },
+                {
+                  ...window,
+                  id: "apiPercentUsed",
+                  usedPercent: 90,
+                  resetsAt: "2026-09-03T11:30:00.000Z",
+                },
               ],
-              ...(credits ? { creditsPastPlanLimits: true } : {}),
             },
           }),
-        ),
+        ],
       },
-      "busy",
+      "idle",
     ],
     ["no member without the model", { model: "gpt-6.1-sol" }, null],
     ["no exhausted member", { providers: [providers[0]!, member("busy", 100)] }, null],
