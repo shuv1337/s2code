@@ -2382,59 +2382,127 @@ it.effect("the same key from another provider session is another task", () =>
 it.effect.each([false, true])(
   "reports the failed remote run's error and distinguishes a still-running turn (%s)",
   (orphanedTurn) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const thread = yield* makeBoxThread;
-        const b = yield* serveBox(thread);
-        const offers = yield* SubscriptionRef.make<
-          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-        >([]);
-        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-        const a = yield* makeLaptop(database, offers);
-        yield* linkTo(a.links, b, "full-access");
-        yield* seedParent(a);
-        const delegated = yield* delegateToBox(a);
-        const error = orphanedTurn
-          ? "The provider event stream closed unexpectedly."
-          : "Provider failed: authentication expired on the destination.";
-        yield* Ref.set(thread.error, error);
-        yield* Ref.set(thread.status, "failed");
-        yield* Ref.set(thread.orphanedTurn, orphanedTurn);
-        yield* Deferred.succeed(thread.finished, undefined);
-        const task = (yield* taskResult(a, delegated.taskId))!;
-        expect(task).toMatchObject({
-          status: "failed",
-          result: error,
-        });
-        const status = yield* a.call("task_status", { taskId: delegated.taskId });
-        expect(status.structuredContent).toMatchObject({
-          status: "failed",
-          summary: error,
-          latestTerminalSummary: error,
-        });
-        if (orphanedTurn) {
-          const next = delegatedTaskRecoveryWarning(task);
-          expect(status.structuredContent).toHaveProperty("next", next);
-          const cancelled = yield* a.call("task_cancel", { taskId: delegated.taskId });
-          expect(cancelled.isError).toBe(false);
-          expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
-          expect(
-            (yield* a.call("task_status", { taskId: delegated.taskId })).structuredContent,
-          ).toHaveProperty("next", next);
-          yield* Ref.set(thread.orphanedTurn, false);
-          yield* a.call("task_cancel", { taskId: delegated.taskId });
-          const stopped = yield* a.call("task_status", { taskId: delegated.taskId });
-          expect(stopped.structuredContent).not.toHaveProperty("next");
-        } else {
-          expect(status.structuredContent).not.toHaveProperty("next");
-        }
-        const offered = yield* SubscriptionRef.changes(offers).pipe(
-          Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
-          Stream.runHead,
-        );
-        expect(Option.isSome(offered)).toBe(true);
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+    Effect.gen(function* () {
+      const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const thread = yield* makeBoxThread;
+          const b = yield* serveBox(thread);
+          const offers = yield* SubscriptionRef.make<
+            ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+          >([]);
+          const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+          const a = yield* makeLaptop(database, offers);
+          yield* linkTo(a.links, b, "full-access");
+          yield* seedParent(a);
+          const delegated = yield* delegateToBox(a);
+          const error = orphanedTurn
+            ? "The provider event stream closed unexpectedly."
+            : "Provider failed: authentication expired on the destination.";
+          yield* Ref.set(thread.error, error);
+          yield* Ref.set(thread.status, "failed");
+          yield* Ref.set(thread.orphanedTurn, orphanedTurn);
+          yield* Deferred.succeed(thread.finished, undefined);
+          const task = (yield* taskResult(a, delegated.taskId))!;
+          expect(task).toMatchObject({
+            status: "failed",
+            result: error,
+          });
+          const status = yield* a.call("task_status", { taskId: delegated.taskId });
+          expect(status.structuredContent).toMatchObject({
+            status: "failed",
+            summary: error,
+            latestTerminalSummary: error,
+          });
+          if (orphanedTurn) {
+            const next = delegatedTaskRecoveryWarning(task);
+            expect(status.structuredContent).toHaveProperty("next", next);
+            const readsBefore = reads.length;
+            const cancelled = yield* a.call("task_cancel", { taskId: delegated.taskId });
+            expect(cancelled.isError).toBe(false);
+            // One bounded read of the recent runs, never a walk through the thread's history.
+            expect(reads.slice(readsBefore)).toEqual([
+              {
+                threadId: delegated.remoteChild.threadId,
+                view: "messages",
+                limit: 1,
+                runLimit: 50,
+                maxCharsPerItem: 1,
+              },
+            ]);
+            expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
+            expect(
+              (yield* a.call("task_status", { taskId: delegated.taskId })).structuredContent,
+            ).toHaveProperty("next", next);
+            yield* Ref.set(thread.orphanedTurn, false);
+            yield* a.call("task_cancel", { taskId: delegated.taskId });
+            const stopped = yield* a.call("task_status", { taskId: delegated.taskId });
+            expect(stopped.structuredContent).not.toHaveProperty("next");
+          } else {
+            expect(status.structuredContent).not.toHaveProperty("next");
+          }
+          const offered = yield* SubscriptionRef.changes(offers).pipe(
+            Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
+            Stream.runHead,
+          );
+          expect(Option.isSome(offered)).toBe(true);
+        }),
+      ).pipe(
+        Effect.provide(NodeHttpServer.layerTest),
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+      );
+    }),
+);
+
+const taskHere = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, taskId: NodeId) =>
+  laptopEnv.orchestrator
+    .getThreadProjection(parentThreadId)
+    .pipe(Effect.map(({ subagents }) => subagents.find((task) => task.id === taskId)));
+
+it.effect("cancel keeps the warning until the run that gave the result settles there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const delegated = yield* delegateToBox(a);
+
+      // The launch's run ends cleanly; the later run its own task woke gives the result while
+      // it is still running there.
+      yield* Ref.set(thread.nested, true);
+      yield* Ref.set(thread.reply, "Started a review.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Ref.set(thread.sent, ["The review reported."]);
+      yield* Ref.set(thread.laterReply, "The review found nothing.");
+      yield* Deferred.succeed(thread.finished, undefined);
+      yield* Deferred.await(thread.nestedWaiting);
+      yield* Deferred.succeed(thread.nestedSettled, undefined);
+      expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+        status: "completed",
+        result: "The review found nothing.",
+        mayStillBeRunning: true,
+        remoteChild: { runId: boxRunId, resultRunId: boxLaterRunId },
+      });
+
+      yield* a.call("task_cancel", { taskId: delegated.taskId });
+      expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
+      const kept = yield* taskHere(a, delegated.taskId);
+      expect(kept?.mayStillBeRunning).toBe(true);
+      expect(kept?.remoteChild?.stoppedThere).toBeUndefined();
+
+      yield* Deferred.succeed(thread.laterFinished, undefined);
+      yield* a.call("task_cancel", { taskId: delegated.taskId });
+      const cleared = yield* taskHere(a, delegated.taskId);
+      expect(cleared?.mayStillBeRunning).toBeUndefined();
+      expect(cleared?.remoteChild?.stoppedThere).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect.each([false, true])(
@@ -2866,6 +2934,13 @@ it.effect("a follower that keeps hitting defects fails the task and wakes the pa
         Stream.runHead,
       );
       expect(Option.isSome(offered)).toBe(true);
+
+      // No run gave its result, so the launch's run ending there does not clear the warning.
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      yield* a.call("task_cancel", { taskId: delegated.taskId });
+      expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
+      expect((yield* taskHere(a, delegated.taskId))?.mayStillBeRunning).toBe(true);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -2956,6 +3031,74 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
       expect(yield* stoppedThere(a, delegated.taskId, 2)).toMatchObject({ status: "completed" });
       expect(yield* stoppedThere(a, followUpId, 1)).toMatchObject({ status: "interrupted" });
       expect(yield* Ref.get(thread.interrupted)).toBe(4);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a parent Stop refused there keeps the warning until the warned run settles", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      // Holds the next follow attempt until released, then marks the one after it, which
+      // starts only once the held attempt has decided.
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const nextAfterHeld = yield* Deferred.make<void>();
+      const holding = yield* Ref.make<"off" | "armed" | "held">("off");
+      const beforeFollow = Effect.gen(function* () {
+        const state = yield* Ref.getAndUpdate(holding, (state) =>
+          state === "armed" ? "held" : state,
+        );
+        if (state === "held") return yield* Deferred.succeed(nextAfterHeld, undefined);
+        if (state !== "armed") return;
+        yield* Deferred.succeed(entered, undefined);
+        yield* Deferred.await(release);
+      });
+      const a = yield* makeLaptop(database, offers, undefined, beforeFollow);
+      yield* a.remote.start();
+      // The thread there runs above what the link lets this side touch, so every stop is refused.
+      yield* linkTo(a.links, b, "auto-accept-edits");
+      yield* seedParent(a);
+      const delegated = yield* delegateToBox(a);
+      yield* Ref.set(thread.error, "The provider event stream closed unexpectedly.");
+      yield* Ref.set(thread.status, "failed");
+      yield* Ref.set(thread.orphanedTurn, true);
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+        status: "failed",
+        mayStillBeRunning: true,
+        remoteChild: { resultRunId: boxRunId },
+      });
+
+      yield* Ref.set(holding, "armed");
+      for (const stop of ["first", "second"]) {
+        yield* a.threads.stopDelegatedTasks({
+          threadId: parentThreadId,
+          commandId: CommandId.make(`command:stop:refused-${stop}`),
+        });
+      }
+      yield* Deferred.await(entered);
+      yield* Deferred.succeed(release, undefined);
+      yield* Deferred.await(nextAfterHeld);
+      expect(yield* Ref.get(thread.stops)).toEqual([]);
+      const kept = yield* taskHere(a, delegated.taskId);
+      expect(kept?.mayStillBeRunning).toBe(true);
+      expect(kept?.remoteChild?.stoppedThere).toBe(false);
+
+      // Once that run has settled there, a refused stop leaves nothing to warn about.
+      yield* Ref.set(thread.orphanedTurn, false);
+      yield* a.threads.stopDelegatedTasks({
+        threadId: parentThreadId,
+        commandId: CommandId.make("command:stop:refused-settled"),
+      });
+      const settled = yield* stoppedThere(a, delegated.taskId, 3);
+      expect(settled?.mayStillBeRunning).toBeUndefined();
+      expect(yield* Ref.get(thread.stops)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

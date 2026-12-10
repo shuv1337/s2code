@@ -11704,7 +11704,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const updatedTask: OrchestrationV2Subagent = {
       ...task,
-      remoteChild,
+      remoteChild:
+        command.resultRunId === undefined
+          ? remoteChild
+          : { ...remoteChild!, resultRunId: command.resultRunId },
       status: command.status,
       result: command.result,
       ...(command.mayStillBeRunning === true ? { mayStillBeRunning: true } : {}),

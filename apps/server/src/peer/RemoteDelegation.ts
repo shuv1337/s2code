@@ -653,11 +653,13 @@ const make = Effect.gen(function* () {
       stopCount,
       executedModel,
       mayStillBeRunning,
+      resultRunId,
     }: {
       readonly stoppedThere?: "ran-out" | "stopped" | undefined;
       readonly stopCount?: number | undefined;
       readonly executedModel?: string | undefined;
       readonly mayStillBeRunning?: boolean;
+      readonly resultRunId?: RunId | undefined;
     } = {},
   ) {
     const attempt = yield* random.uuidV4();
@@ -673,6 +675,7 @@ const make = Effect.gen(function* () {
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
         ...(mayStillBeRunning ? { mayStillBeRunning: true } : {}),
+        ...(resultRunId === undefined ? {} : { resultRunId }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -956,6 +959,41 @@ const make = Effect.gen(function* () {
   });
 
   /**
+   * Whether the run whose result warned that it may still be running there is now known to
+   * have settled, from one read of the thread's recent runs. A run it cannot name or find
+   * there is not known to have settled.
+   */
+  const warnedRunSettled = Effect.fn("RemoteDelegation.warnedRunSettled")(function* (
+    scope: ThreadScope,
+    remote: OrchestrationV2RemoteTaskChild,
+  ) {
+    const runId = remote.resultRunId;
+    if (runId === undefined) return false;
+    if (remote.environmentId === hereId) {
+      const records = yield* threads
+        .getThreadRecords(remote.threadId, ["runs", "turnItems", "providerTurns"], {
+          runIds: [runId],
+          turnItemRunIds: [runId],
+          turnItemTypes: ["error"],
+        })
+        .pipe(Effect.mapError(localFailure));
+      const run = records.runs.find((candidate) => candidate.id === runId);
+      return (
+        run !== undefined && isTerminal(run.status) && !delegatedRunMayStillBeRunning(records, run)
+      );
+    }
+    const read = yield* forwarding.readThread(scope, remote.environmentId, {
+      threadId: remote.threadId,
+      view: "messages",
+      limit: 1,
+      runLimit: 50,
+      maxCharsPerItem: 1,
+    });
+    const run = read.recentRuns.find((candidate) => candidate.runId === runId);
+    return run !== undefined && isTerminal(run.status) && run.mayStillBeRunning !== true;
+  });
+
+  /**
    * Why following a task can never succeed, if that is what `error` means.
    * The far side's message already says what was refused and what to do; a
    * link forgotten here only reads as a bad request, so it is named.
@@ -1062,16 +1100,25 @@ const make = Effect.gen(function* () {
         const count = remote.stopCount === undefined ? "stop" : `stop-${remote.stopCount}`;
         // Named for its run too: a follow-up task shares the thread there and counts its own stops.
         const key = remote.runId === undefined ? count : `${count}:${remote.runId}`;
-        yield* stopTaskThere(scope, remote, key).pipe(
+        const refused = yield* stopTaskThere(scope, remote, key).pipe(
+          Effect.as(false),
           // Its thread there now runs above what this side may touch, say
           // because the parent here was lowered since; no retry changes that.
           Effect.catchIf(isModeRefusal, (error) =>
             Effect.logWarning("A linked environment refused to stop a delegated task", {
               taskId,
               reason: error.message,
-            }),
+            }).pipe(Effect.as(true)),
           ),
         );
+        // A run that may still be running there keeps its warning, and the stop stays owed for
+        // the next start here, unless that run is seen to have settled.
+        if (
+          refused &&
+          task.mayStillBeRunning === true &&
+          !(yield* warnedRunSettled(scope, remote).pipe(Effect.orElseSucceed(() => false)))
+        )
+          return true;
         yield* complete(parentThreadId, taskId, terminalStatus(task.status), task.result, {
           stoppedThere: "stopped",
           stopCount: remote.stopCount,
@@ -1186,6 +1233,7 @@ const make = Effect.gen(function* () {
         stoppedThere: result.mayStillBeRunning ? undefined : "ran-out",
         executedModel: result.executedModel,
         mayStillBeRunning: result.mayStillBeRunning === true,
+        resultRunId: resultRun.runId,
       },
     );
     return yield* settled(parentThreadId, taskId);
@@ -1255,11 +1303,7 @@ const make = Effect.gen(function* () {
       }`;
       if (task.result !== null) {
         const confirmed =
-          task.mayStillBeRunning !== true
-            ? Effect.succeed(true)
-            : lastReply(there, remote, remote.runId ?? null, true, false).pipe(
-                Effect.map((reply) => reply.mayStillBeRunning === false),
-              );
+          task.mayStillBeRunning !== true ? Effect.succeed(true) : warnedRunSettled(there, remote);
         // Best effort: the result stands whether or not the stop gets there.
         yield* stopThere(there, remote, key, reason).pipe(
           Effect.andThen(

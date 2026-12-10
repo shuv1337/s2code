@@ -1114,8 +1114,13 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   /** The run there that carries the task; absent on tasks recorded before it was kept. */
   runId: Schema.optional(RunId),
   /**
-   * Nothing is left to stop there: a stop reached the thread, was refused for good, or the thread
-   * or link is gone. A run ending there by itself also sets it unless the task was cancelled or
+   * The run there whose result the task holds, which a restart's continuation or a later wake
+   * can make another than `runId`; absent on tasks completed before it was kept.
+   */
+  resultRunId: Schema.optional(RunId),
+  /**
+   * Nothing is left to stop there: a stop reached the thread, was refused for good (unless the
+   * task's result warns that its run may still be running there), or the thread or link is gone. A run ending there by itself also sets it unless the task was cancelled or
    * stopped here, whose follower keeps sending the owed stop. `false` is a stop owed by a Stop here.
    */
   stoppedThere: Schema.optional(Schema.Boolean),
@@ -4427,6 +4432,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     result: Schema.String,
     executedModel: Schema.optional(Schema.String),
     mayStillBeRunning: Schema.optional(Schema.Literal(true)),
+    /** The run there the result came from, kept as `remoteChild.resultRunId` on the task it completes. */
+    resultRunId: Schema.optional(RunId),
     /**
      * `ran-out`: the run there ended by itself; `stopped`: a stop from here reached it. Either
      * sets `remoteChild.stoppedThere` on a task this report completes. On a task already
