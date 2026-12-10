@@ -135,6 +135,11 @@ interface BoxThread {
   readonly orphanedTurn: Ref.Ref<boolean>;
   /** The task's run failed when its provider's event stream closed, with no turn recorded. */
   readonly streamClosed: Ref.Ref<boolean>;
+  /**
+   * The turn that failure names, under an attempt the failed run no longer holds active: a
+   * read finds it only by its id.
+   */
+  readonly droppedTurn: Ref.Ref<"running" | "interrupted" | null>;
   readonly reply: Ref.Ref<string | null>;
   readonly error: Ref.Ref<string | null>;
   readonly laterError: Ref.Ref<string | null>;
@@ -203,6 +208,7 @@ const makeBoxThread = Effect.gen(function* () {
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     orphanedTurn: yield* Ref.make(false),
     streamClosed: yield* Ref.make(false),
+    droppedTurn: yield* Ref.make<"running" | "interrupted" | null>(null),
     reply: yield* Ref.make<string | null>("Working…"),
     error: yield* Ref.make<string | null>(null),
     laterError: yield* Ref.make<string | null>(null),
@@ -341,7 +347,12 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
       startedAt: DateTime.makeUnsafe(0),
       completedAt: null,
     }) as unknown as OrchestrationV2Run;
-  const projectionOf = (threadId: ThreadId) =>
+  /** Provider turns honor the attempt and id filters, as the projection store does. */
+  type TurnFilter = {
+    readonly providerTurnAttemptIds?: ReadonlyArray<string>;
+    readonly providerTurnIds?: ReadonlyArray<string>;
+  };
+  const projectionOf = (threadId: ThreadId, filter?: TurnFilter) =>
     Effect.gen(function* () {
       const shell = yield* shellOf(threadId);
       const status = yield* Ref.get(thread.status);
@@ -349,6 +360,7 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
       const model = yield* Ref.get(thread.executedModel);
       const orphanedTurn = yield* Ref.get(thread.orphanedTurn);
       const streamClosed = yield* Ref.get(thread.streamClosed);
+      const droppedTurn = yield* Ref.get(thread.droppedTurn);
       const sent = yield* Ref.get(thread.sent);
       const laterEnded = yield* Deferred.isDone(thread.laterFinished);
       return shell === null
@@ -358,7 +370,9 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
             runs: runless
               ? []
               : [
-                  runOf(status),
+                  droppedTurn === null
+                    ? runOf(status)
+                    : { ...runOf(status), activeAttemptId: null },
                   ...(sent.length === 0
                     ? []
                     : [
@@ -369,16 +383,32 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
                         },
                       ]),
                 ],
-            providerTurns: (model === null && !orphanedTurn
-              ? []
-              : [
-                  {
-                    runAttemptId: "attempt:box",
-                    ordinal: 1,
-                    ...(model === null ? {} : { model }),
-                    status: orphanedTurn ? "running" : "completed",
-                  },
-                ]) as never,
+            providerTurns: [
+              ...(model === null && !orphanedTurn
+                ? []
+                : [
+                    {
+                      runAttemptId: "attempt:box",
+                      ordinal: 1,
+                      ...(model === null ? {} : { model }),
+                      status: orphanedTurn ? "running" : "completed",
+                    },
+                  ]),
+              ...(droppedTurn === null
+                ? []
+                : [
+                    {
+                      id: "provider-turn:box",
+                      runAttemptId: "attempt:box:dropped",
+                      ordinal: 1,
+                      status: droppedTurn,
+                    },
+                  ]),
+            ].filter(
+              (turn) =>
+                (filter?.providerTurnAttemptIds?.includes(turn.runAttemptId) ?? true) &&
+                (filter?.providerTurnIds?.includes((turn as { id?: string }).id ?? "") ?? true),
+            ) as never,
             turnItems: streamClosed
               ? [
                   makeProviderFailureTurnItem({
@@ -424,8 +454,8 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
   let queuedStartSeen = false;
   const mocked = {
     getThreadShell: shellOf,
-    getProjectThreadRecords: (input) => projectionOf(input.threadId),
-    getThreadRecords: (threadId) => projectionOf(threadId),
+    getProjectThreadRecords: (input, _fields, filter) => projectionOf(input.threadId, filter),
+    getThreadRecords: (threadId, _fields, filter) => projectionOf(threadId, filter),
     getRunCount: (threadId) =>
       projectionOf(threadId).pipe(Effect.map((projection) => projection.runs.length)),
     waitForThread: (input) =>
@@ -680,11 +710,13 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
     getThreadShell: (threadId) =>
       there(mocked.getThreadShell(threadId), (real) => real.getThreadShell(threadId)),
     getProjectThreadRecords: ((...args: Parameters<Threads["getProjectThreadRecords"]>) =>
-      there(mocked.getProjectThreadRecords(args[0]), (real) =>
+      there(mocked.getProjectThreadRecords(args[0], args[1], args[2]), (real) =>
         real.getProjectThreadRecords(...args),
       )) as never,
     getThreadRecords: ((...args: Parameters<Threads["getThreadRecords"]>) =>
-      there(mocked.getThreadRecords(args[0]), (real) => real.getThreadRecords(...args))) as never,
+      there(mocked.getThreadRecords(args[0], args[1], args[2]), (real) =>
+        real.getThreadRecords(...args),
+      )) as never,
     getRunCount: (threadId) =>
       there(mocked.getRunCount(threadId), (real) => real.getRunCount(threadId)),
     waitForThread: (input) =>
@@ -2664,6 +2696,41 @@ it.effect("cancel keeps the warning of a run whose provider stream closed with n
       expect((yield* taskHere(a, delegated.taskId))?.mayStillBeRunning).toBeUndefined();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "cancel clears a dropped stream's warning once the turn its failure names ends there",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.error, "The provider event stream closed unexpectedly.");
+        yield* Ref.set(thread.status, "failed");
+        yield* Ref.set(thread.streamClosed, true);
+        yield* Ref.set(thread.droppedTurn, "running");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+          status: "failed",
+          mayStillBeRunning: true,
+        });
+
+        yield* a.call("task_cancel", { taskId: delegated.taskId });
+        expect((yield* taskHere(a, delegated.taskId))?.mayStillBeRunning).toBe(true);
+
+        yield* Ref.set(thread.droppedTurn, "interrupted");
+        yield* a.call("task_cancel", { taskId: delegated.taskId });
+        expect((yield* taskHere(a, delegated.taskId))?.mayStillBeRunning).toBeUndefined();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a cancel whose stop raced a warned result leaves the warning standing", () =>

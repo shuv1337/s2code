@@ -74,7 +74,10 @@ import {
 } from "@t3tools/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  latestRootProviderFailureItem,
+  runRanAfter,
+} from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
@@ -4434,7 +4437,29 @@ const make = Effect.gen(function* () {
                 turnItemStatuses: ["running", "failed"],
               })
               .pipe(Effect.mapError(threadManagementFailure))).turnItems;
-      const recentRuns = visibleRuns.map((run) => threadRun(target, run, runErrors));
+      // A failed run's provider turn is named by its failure, not always by its active attempt.
+      const loadedTurnIds = new Set(target.providerTurns.map((turn) => turn.id));
+      const failedTurnIds = [
+        ...new Set(
+          visibleRuns.flatMap((run) => {
+            const turnId = latestRootProviderFailureItem(run, runErrors)?.providerTurnId;
+            return turnId == null || loadedTurnIds.has(turnId) ? [] : [turnId];
+          }),
+        ),
+      ];
+      const failedTurns =
+        failedTurnIds.length === 0
+          ? []
+          : (yield* threadManagement
+              .getThreadRecords(input.threadId, ["providerTurns"], {
+                providerTurnIds: failedTurnIds,
+              })
+              .pipe(Effect.mapError(threadManagementFailure))).providerTurns;
+      const runTurns =
+        failedTurns.length === 0
+          ? target
+          : { providerTurns: [...target.providerTurns, ...failedTurns] };
+      const recentRuns = visibleRuns.map((run) => threadRun(runTurns, run, runErrors));
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,
