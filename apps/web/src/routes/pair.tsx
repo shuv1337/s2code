@@ -1,7 +1,7 @@
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
+import { readHashParams } from "@t3tools/shared/remote";
 import { useEffect } from "react";
 
-import { peekPairingTokenFromUrl } from "../environments/primary";
 import {
   HostedPairingRouteSurface,
   PairingPendingSurface,
@@ -40,7 +40,8 @@ function PairRouteView() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hashchange listener reloads the page when another pairing link is opened in this tab
   useEffect(() => {
     const onHashChange = () => {
-      if (peekPairingTokenFromUrl()) window.location.reload();
+      const token = readHashParams(new URL(window.location.href)).get("token")?.trim();
+      if (token) window.location.reload();
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
