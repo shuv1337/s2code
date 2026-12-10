@@ -7993,6 +7993,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    requiredProviderInstanceId?: ProviderInstanceId,
   ) {
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
@@ -8848,6 +8849,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       requestedSelection,
       projection.thread.projectId,
     ).pipe(Effect.orDie);
+    if (
+      requiredProviderInstanceId !== undefined &&
+      modelSelection.instanceId !== requiredProviderInstanceId
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The secret answer must wake the provider instance that requested it.",
+      });
+    }
     const movedOffSpentInstanceId =
       modelSelection.instanceId === requestedSelection.instanceId
         ? command.movedOffSpentInstanceId
@@ -11212,7 +11223,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId: child.id,
             label: prior.remoteChild.label,
             runId: run.id,
-            stoppedThere: false,
           },
           completionWake: "always",
           queued: run.status === "queued",
@@ -12406,7 +12416,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         createdBy: "agent" as const,
         creationSource: "server" as const,
       };
-      yield* dispatchMessage(message, events, effects);
+      yield* dispatchMessage(message, events, effects, card.providerInstanceId);
       // A delegated child that already reported is woken into a follow-up task, so what it does
       // with the secret still reaches its parent.
       yield* recordSubagentFollowup(message, events).pipe(mapDispatchError(command));

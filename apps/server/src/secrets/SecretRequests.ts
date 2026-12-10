@@ -15,6 +15,7 @@ import {
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Mac from "effect/crypto/Mac";
 import * as Effect from "effect/Effect";
@@ -199,9 +200,13 @@ const make = Effect.gen(function* () {
     if (!asking) {
       return yield* new SecretRequestError({ reason: "agent_stopped" });
     }
+    const expired =
+      item.providerInstanceId !== undefined &&
+      (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(item.startedAt ?? item.updatedAt) >=
+        SECRET_REF_TTL_MS;
     // Create before recording so racing answers cannot overwrite values or show saved before storage.
     const values =
-      input.answer.type === "decline"
+      expired || input.answer.type === "decline"
         ? undefined
         : input.answer.type === "reference" && item.fields === undefined
           ? [[undefined, yield* readReference(input.answer.reference)] as const]
@@ -209,8 +214,8 @@ const make = Effect.gen(function* () {
             (yield* new SecretRequestError({ reason: "fields_mismatch" })));
     // A pending card can only have values left from an answer a crash cut short.
     const removed = yield* removeAnswered(input.threadId, item);
+    if (removed.includes(false)) return yield* new SecretRequestError({ reason: "store_failed" });
     if (values !== undefined) {
-      if (removed.includes(false)) return yield* new SecretRequestError({ reason: "store_failed" });
       const savedAt = yield* Clock.currentTimeMillis;
       // Cleared when interrupted too, or a retry would keep these values beside its own.
       yield* Effect.forEach(values, ([field, value]) =>
@@ -233,7 +238,7 @@ const make = Effect.gen(function* () {
         }),
       ).pipe(Effect.onError(() => removeAnswered(input.threadId, item)));
     }
-    const secretStatus = values === undefined ? "declined" : "saved";
+    const secretStatus = expired ? "cancelled" : values === undefined ? "declined" : "saved";
     // Each attempt has its own command: a rejected one, say a wake the queue refused, records its
     // receipt, and replaying that would refuse every later answer. The wake's message id is fixed.
     attempts += 1;
@@ -262,6 +267,7 @@ const make = Effect.gen(function* () {
           values !== undefined ? removeAnswered(input.threadId, item) : Effect.void,
         ),
       );
+    if (expired) return yield* new SecretRequestError({ reason: "request_expired" });
   }, answerLock.withPermits(1));
 
   const savedRef: SecretRequests["Service"]["savedRef"] = Effect.fn("SecretRequests.savedRef")(

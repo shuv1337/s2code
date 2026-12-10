@@ -84,6 +84,7 @@ const withService = <A, E>(
     readonly cardProjectId?: ProjectId;
     readonly legacy?: boolean;
     readonly secretStatus?: "cancelled";
+    readonly openedAt?: DateTime.Utc;
     readonly resolver?: Layer.Layer<SecretResolver.SecretResolver>;
     readonly afterCreate?: Effect.Effect<void>;
   } = {},
@@ -95,6 +96,7 @@ const withService = <A, E>(
     let failedRecords = options.failedRecords ?? 0;
     const rejected = new Set<string>();
     const requestThreadId = options.threadId ?? threadId;
+    const openedAt = options.openedAt ?? (yield* DateTime.now);
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
       NodeServices.layer,
@@ -166,6 +168,8 @@ const withService = <A, E>(
                   runId: "run-1",
                   nodeId: "node-root",
                   type: "secret_request",
+                  startedAt: openedAt,
+                  updatedAt: openedAt,
                   label: "GitHub token",
                   reason: "Used as GH_TOKEN.",
                   url: "https://github.com/settings/tokens",
@@ -239,6 +243,51 @@ it.effect("a saved answer becomes a one-use ref, and the thread only learns it w
       const again = yield* service.consume({ ref, projectId }).pipe(Effect.flip);
       assert.include(again.message, "already used");
     }),
+  ),
+);
+
+it.effect("closes a durable card at its expiry without reading or storing a reference", () =>
+  Effect.gen(function* () {
+    const openedAt = yield* DateTime.now;
+    yield* TestClock.adjust(SecretRequests.SECRET_REF_TTL_MS);
+    yield* withService(
+      ({ service, stored, dispatched }) =>
+        Effect.gen(function* () {
+          const error = yield* service
+            .answer({
+              threadId,
+              turnItemId,
+              answer: {
+                type: "reference",
+                reference: { provider: vault, reference: "fake://github/token" },
+              },
+            })
+            .pipe(Effect.flip);
+          assert.equal(error.reason, "request_expired");
+          assert.deepEqual(valuesOf(stored), []);
+          assert.deepEqual(
+            dispatched.map(
+              (command) => command.type === "secret_request.record" && command.secretStatus,
+            ),
+            ["cancelled"],
+          );
+        }),
+      { openedAt, resolver: Layer.mock(SecretResolver.SecretResolver)({}) },
+    );
+  }),
+);
+
+it.effect("decline leaves the card pending when removing leftover values fails", () =>
+  withService(
+    ({ service, dispatched }) =>
+      Effect.gen(function* () {
+        const error = yield* service
+          .answer({ threadId, turnItemId, answer: { type: "decline" } })
+          .pipe(Effect.flip);
+        assert.equal(error.reason, "store_failed");
+        assert.isEmpty(dispatched);
+      }),
+    { removeFails: true },
   ),
 );
 

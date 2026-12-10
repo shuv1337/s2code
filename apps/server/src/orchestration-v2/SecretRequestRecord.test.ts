@@ -28,6 +28,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -68,18 +69,60 @@ const adapter = {
     } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 const layerDatabase = SqlitePersistence.layerMemory;
-const layerTest = Layer.mergeAll(
-  layerDatabase,
-  ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
-  EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
-  ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
-  ProviderReplayHarness.layerWithRegistry(
-    { name: "secret-request-record" },
-    ProviderAdapterRegistry.layerFromAdapters([
-      adapter,
-      { ...adapter, instanceId: otherInstanceId },
-    ]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+const makeLayerTest = (options?: Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]) =>
+  Layer.mergeAll(
+    layerDatabase,
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
+    EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+    ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "secret-request-record" },
+      ProviderAdapterRegistry.layerFromAdapters([
+        adapter,
+        { ...adapter, instanceId: otherInstanceId },
+      ]),
+      { ...options, databaseLayer: layerDatabase, runEffectWorker: false },
+    ),
+  );
+const layerTest = makeLayerTest();
+const pooled = { driver: adapter.driver, disableOnUsageLimit: true };
+const layerSpentProvider = makeLayerTest({
+  settingsOverrides: {
+    providerInstances: {
+      [instanceId]: {
+        ...pooled,
+        enabled: false,
+        usageLimitDisabled: { at: "2026-11-11T20:00:00.000Z", message: "Usage limit reached." },
+      },
+      [otherInstanceId]: { ...pooled, enabled: true },
+    },
+  },
+}).pipe(
+  Layer.provide(
+    Layer.mock(ProviderRegistry.ProviderRegistry)({
+      getProviders: Effect.succeed([
+        {
+          instanceId: otherInstanceId,
+          driver: adapter.driver,
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-11-11T20:00:00.000Z",
+          models: [
+            {
+              slug: modelSelection.model,
+              name: modelSelection.model,
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ]),
+    }),
   ),
 );
 
@@ -756,7 +799,7 @@ it.effect("legacy cards do not wake the agent and cannot be answered after their
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect.each(["provider switch", "project move"] as const)(
+it.effect.each(["provider switch", "project move", "wake failover"] as const)(
   "refuses a secret answer after a %s during storage and removes the saved value",
   (change) =>
     Effect.gen(function* () {
@@ -789,7 +832,7 @@ it.effect.each(["provider switch", "project move"] as const)(
             threadId: seeded.threadId,
             projectId: movedProjectId,
           });
-        } else {
+        } else if (change === "provider switch") {
           yield* orchestrator.dispatch({
             type: "provider.switch",
             commandId: CommandId.make("race:provider-switch"),
@@ -819,18 +862,24 @@ it.effect.each(["provider switch", "project move"] as const)(
       );
       const refused = yield* Effect.gen(function* () {
         const requests = yield* SecretRequests.SecretRequests;
-        return yield* Effect.flip(
-          requests.answer({
+        return yield* requests
+          .answer({
             threadId: seeded.threadId,
             turnItemId: cardId,
             answer: { type: "save", secret: "example-token" },
-          }),
-        );
+          })
+          .pipe(Effect.match({ onFailure: (error) => error.reason, onSuccess: () => "accepted" }));
       }).pipe(Effect.provide(SecretRequests.layer.pipe(Layer.provide(dependencies))));
-      assert.equal(refused.reason, "record_failed");
+      assert.equal(refused, "record_failed");
       assert.equal(stored.size, 0);
       assert.isEmpty(yield* seeded.wakes(cardId));
-      assert.equal((yield* seeded.readCard(cardId))?.secretStatus, "cancelled");
-      assert.isNull((yield* orchestrator.getThreadShell(seeded.threadId))?.pendingRuntimeRequest);
-    }).pipe(Effect.provide(layerTest)),
+      const shell = yield* orchestrator.getThreadShell(seeded.threadId);
+      if (change === "wake failover") {
+        assert.equal((yield* seeded.readCard(cardId))?.secretStatus, "pending");
+        assert.equal(shell?.providerInstanceId, instanceId);
+      } else {
+        assert.equal((yield* seeded.readCard(cardId))?.secretStatus, "cancelled");
+        assert.isNull(shell?.pendingRuntimeRequest);
+      }
+    }).pipe(Effect.provide(change === "wake failover" ? layerSpentProvider : layerTest)),
 );

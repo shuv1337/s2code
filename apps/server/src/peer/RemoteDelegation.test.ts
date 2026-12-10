@@ -1497,6 +1497,14 @@ it.effect(
         );
         expect(request.isError, JSON.stringify(request.content)).toBe(false);
         const { requestId } = request.structuredContent as { requestId: TurnItemId };
+        const secondRequest = yield* a.call(
+          "request_secret",
+          { label: "Signing token", reason: "Sign the build.", clientRequestId: "sign" },
+          { ...parentScope, thread: { ...parentScope.thread!, threadId: childThreadId } },
+        );
+        expect(secondRequest.isError, JSON.stringify(secondRequest.content)).toBe(false);
+        const secondRequestId = (secondRequest.structuredContent as { requestId: TurnItemId })
+          .requestId;
         yield* finishLocalChild(a, childThreadId, "The private card is open.");
         expect((yield* taskResult(a, taskId))?.result).toBe(
           `The private card is open.\n\n${SECRET_REQUEST_OPEN_IN_TASK_NOTE}`,
@@ -1517,6 +1525,34 @@ it.effect(
           (task) => task.id !== taskId && task.remoteChild?.threadId === childThreadId,
         );
         expect(followup?.remoteChild?.runId).toBeDefined();
+        yield* a.orchestrator.dispatch({
+          type: "secret_request.record",
+          commandId: CommandId.make("local-cross-project:decline-sign"),
+          threadId: childThreadId,
+          runId: run.id,
+          nodeId: run.rootNodeId!,
+          turnItemId: secondRequestId,
+          label: "Signing token",
+          reason: "Sign the build.",
+          secretStatus: "declined",
+        });
+        const queued = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+          (task) =>
+            task.id !== taskId &&
+            task.id !== followup!.id &&
+            task.remoteChild?.threadId === childThreadId,
+        )!;
+        expect(queued.status).toBe("pending");
+        const cancelled = yield* a.call("task_cancel", { taskId: queued.id });
+        expect(cancelled.isError, JSON.stringify(cancelled.content)).toBe(false);
+        const afterCancel = yield* a.orchestrator.getThreadProjection(childThreadId);
+        expect(afterCancel.runs.find((run) => run.id === queued.remoteChild!.runId)?.status).toBe(
+          "cancelled",
+        );
+        expect(
+          afterCancel.runs.find((run) => run.id === followup!.remoteChild!.runId)?.status,
+        ).toBe("starting");
+        expect(followup?.remoteChild?.stoppedThere).toBeUndefined();
         yield* finishLocalChild(
           a,
           childThreadId,
