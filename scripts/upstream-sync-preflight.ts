@@ -341,27 +341,33 @@ function scriptTestEntries(file: string, source: string) {
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
       node.initializer &&
-      ts.isCallExpression(node.initializer)
+      (ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const) !== 0
     ) {
-      const path = callPath(node.initializer, aliases);
+      let initializer = node.initializer;
+      while (
+        ts.isParenthesizedExpression(initializer) ||
+        ts.isAsExpression(initializer) ||
+        ts.isSatisfiesExpression(initializer)
+      ) {
+        initializer = initializer.expression;
+      }
+      const path = ts.isCallExpression(initializer) ? callPath(initializer, aliases) : [];
       if (path.length > 0) aliases.set(node.name.text, path);
     }
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
+      const aliasedTest = ts.isIdentifier(callee) && aliases.has(callee.text);
       const factory = ts.isCallExpression(callee)
         ? callee.expression
         : ts.isTaggedTemplateExpression(callee)
           ? callee.tag
-          : ts.isIdentifier(callee) && aliases.has(callee.text)
-            ? callee
-            : undefined;
+          : undefined;
       const [name, ...modifiers] = callPath(factory ?? callee, aliases);
       const title = node.arguments[0];
       const literal = title && ts.isStringLiteralLike(title) ? title.text : undefined;
-      const usesFactory =
-        modifiers.includes("each") ||
-        modifiers.some((modifier) => conditionalTestFactories.has(modifier));
-      if ((factory !== undefined) === usesFactory && !modifiers.includes("layer")) {
+      const modifier = modifiers.at(-1) ?? "";
+      const usesFactory = modifier === "each" || conditionalTestFactories.has(modifier);
+      if ((factory !== undefined || aliasedTest) === usesFactory && !modifiers.includes("layer")) {
         if (name === "describe" && literal !== undefined) scopes = [...scopes, literal];
         if (name === "it" || name === "test") {
           entries.push(literal === undefined ? undefined : JSON.stringify([...scopes, literal]));
@@ -370,7 +376,7 @@ function scriptTestEntries(file: string, source: string) {
     }
     ts.forEachChild(node, (child) => visit(child, scopes));
   }
-  visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest), []);
+  visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true), []);
   return entries;
 }
 
