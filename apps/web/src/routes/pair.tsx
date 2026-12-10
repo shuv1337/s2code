@@ -1,5 +1,7 @@
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
+import { useEffect } from "react";
 
+import { peekPairingTokenFromUrl } from "../environments/primary";
 import {
   HostedPairingRouteSurface,
   PairingPendingSurface,
@@ -33,6 +35,16 @@ export const Route = createFileRoute("/pair")({
 function PairRouteView() {
   const router = useRouter();
   const { authGateState } = Route.useRouteContext();
+  // Opening another pairing link in this tab changes only the hash, which does not reload the
+  // page; reload so the new token is used instead of the one already read.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hashchange listener reloads the page when another pairing link is opened in this tab
+  useEffect(() => {
+    const onHashChange = () => {
+      if (peekPairingTokenFromUrl()) window.location.reload();
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   if (!authGateState) {
     return null;
