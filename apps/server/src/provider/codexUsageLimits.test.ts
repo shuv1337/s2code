@@ -47,6 +47,65 @@ describe("codexRateLimitsToLimits", () => {
     ).toBeUndefined();
   });
 
+  const hasCredits = { hasCredits: true, unlimited: false, balance: "12.50" };
+  it.each([
+    [{ credits: null }, "secondary"],
+    [{ credits: { hasCredits: false, unlimited: false } }, "secondary"],
+    [{ credits: hasCredits }, undefined],
+    [{ credits: { hasCredits: false, unlimited: true } }, undefined],
+    // Workspace hard stops override any balance, as in Codex's TUI.
+    [{ credits: hasCredits, spendControlReached: true }, "secondary"],
+    [{ credits: hasCredits, rateLimitReachedType: "rate_limit_reached" }, undefined],
+    [
+      { credits: hasCredits, rateLimitReachedType: "workspace_owner_credits_depleted" },
+      "secondary",
+    ],
+    [
+      { credits: hasCredits, rateLimitReachedType: "workspace_member_credits_depleted" },
+      "secondary",
+    ],
+    [
+      { credits: hasCredits, rateLimitReachedType: "workspace_owner_usage_limit_reached" },
+      "secondary",
+    ],
+    [
+      { credits: hasCredits, rateLimitReachedType: "workspace_member_usage_limit_reached" },
+      "secondary",
+    ],
+  ])("decides whether %j carries work past a spent weekly window", (account, blockedBy) => {
+    const usageLimits = codexRateLimitsToLimits({
+      checkedAt,
+      snapshot: {
+        limitId: "codex",
+        planType: "pro",
+        primary: { usedPercent: 30, resetsAt: 1_784_000_000, windowDurationMins: 300 },
+        secondary: { usedPercent: 100, resetsAt: 1_784_500_000, windowDurationMins: 10080 },
+        ...account,
+      },
+    });
+    expect(usageLimits.windows.find((window) => window.id === "secondary")?.usedPercent).toBe(100);
+    expect(
+      exhaustedUsageWindow(
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt,
+          models: [],
+          slashCommands: [],
+          skills: [],
+          usageLimits,
+        },
+        Date.parse(checkedAt),
+        "gpt-6.2-sol",
+      )?.id,
+    ).toBe(blockedBy);
+  });
+
   it("maps primary and secondary onto the session and weekly windows", () => {
     expect(
       codexRateLimitsToLimits({
@@ -86,17 +145,18 @@ describe("codexRateLimitsToLimits", () => {
       individualLimit: { remainingPercent: 99, resetsAt: 1_784_500_000 },
       primary: { usedPercent: 0, windowDurationMins: 300 },
       secondary: { usedPercent: 90, windowDurationMins: 10080 },
+      credits: { hasCredits: true, unlimited: false },
     };
-    expect(
-      codexRateLimitsToLimits({
-        checkedAt,
-        snapshot: spark,
-        rateLimitsByLimitId: {
-          codex_bengalfox: spark,
-          codex: { secondary: { usedPercent: 42, windowDurationMins: 10080 } },
-        },
-      }).windows,
-    ).toEqual([
+    const limits = codexRateLimitsToLimits({
+      checkedAt,
+      snapshot: spark,
+      rateLimitsByLimitId: {
+        codex_bengalfox: spark,
+        codex: { secondary: { usedPercent: 42, windowDurationMins: 10080 } },
+      },
+    });
+    expect(limits.creditsPastPlanLimits).toBeUndefined();
+    expect(limits.windows).toEqual([
       {
         id: "secondary",
         kind: "weekly",
