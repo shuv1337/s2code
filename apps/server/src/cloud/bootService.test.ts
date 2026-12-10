@@ -476,7 +476,11 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
                 ...(insideService
                   ? {
                       T3_BOOT_SERVICE_UNIT:
-                        platform === "win32" ? "s2code-v2-task.xml" : "s2code-v2.service",
+                        platform === "win32"
+                          ? "s2code-v2-task.xml"
+                          : platform === "darwin"
+                            ? BootService.BOOT_SERVICE_PLIST_FILE
+                            : "s2code-v2.service",
                     }
                   : {}),
                 ...(underSudo ? { SUDO_USER: "julius" } : {}),
@@ -1352,6 +1356,81 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       expect(control.active).toBe(true);
       expect(commands).not.toContain("systemctl --user stop s2code-v2.service");
     }),
+  );
+
+  it.effect("hands an in-service install to a detached process on macOS", () =>
+    Effect.gen(function* () {
+      const { service, fs, statePath, commands, invocations, control, makeService } =
+        yield* makeHarness("darwin");
+      const path = yield* Path.Path;
+      const plan = yield* service.install();
+      const state = yield* fs.readFileString(statePath);
+      const unit = yield* fs.readFileString(plan.unitPath);
+      const inside = yield* makeService(undefined, "1.2.4", undefined, true);
+      commands.length = 0;
+      invocations.length = 0;
+
+      expect(yield* inside.install()).toMatchObject({ handedOff: true, logPath: plan.logPath });
+      expect(commands.some((command) => command.startsWith("launchctl "))).toBe(false);
+      expect(yield* fs.readFileString(statePath)).toBe(state);
+      expect(yield* fs.readFileString(plan.unitPath)).toBe(unit);
+      const entryPath = pinnedRuntimePaths(path, plan.baseDir, "1.2.4", "darwin").entryPath;
+      const installArgs = ["service", "install", "--base-dir", plan.baseDir];
+      const handoffs = invocations.filter(({ command }) => command === "/bin/sh");
+      expect(handoffs.map(({ args }) => args.slice(2))).toEqual([
+        ["sh", plan.logPath, entryPath, ...installArgs],
+      ]);
+      const script = handoffs[0]?.args[1] ?? "";
+      expect(handoffs[0]?.args[0]).toBe("-c");
+      expect(script).toContain("set -m");
+      expect(script).toContain("unset T3_BOOT_SERVICE_UNIT");
+      expect(script).toContain('"$@" </dev/null');
+      const handoffCommand = commands.at(-1);
+
+      invocations.length = 0;
+      yield* inside.install({ allowDowngrade: true });
+      expect(
+        invocations.filter(({ command }) => command === "/bin/sh").map(({ args }) => args.slice(2)),
+      ).toEqual([["sh", plan.logPath, entryPath, ...installArgs, "--allow-downgrade"]]);
+
+      control.failCommand = handoffCommand;
+      const error = yield* inside.install().pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "BootServiceCommandError", exitCode: 1 });
+      expect(control.active).toBe(true);
+      expect(yield* fs.readFileString(statePath)).toBe(state);
+    }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "fails the macOS handoff when the log or installer is unusable",
+    () =>
+      Effect.gen(function* () {
+        const { service, fs, invocations, makeService } = yield* makeHarness("darwin");
+        const path = yield* Path.Path;
+        yield* service.install();
+        const inside = yield* makeService(undefined, "1.2.4", undefined, true);
+        invocations.length = 0;
+        yield* inside.install();
+        const script = invocations.find(({ command }) => command === "/bin/sh")?.args[1] ?? "";
+
+        // A background child's failures never reach the shell, so the script checks first.
+        const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "t3-detach-" });
+        const harmless = path.join(scratch, "harmless");
+        yield* fs.writeFileString(harmless, "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(harmless, 0o755);
+        const hostRunner = yield* ProcessRunner.ProcessRunner.pipe(
+          Effect.provide(ProcessRunner.layer),
+        );
+        const runScript = (log: string, entry: string) =>
+          hostRunner
+            .run({ command: "/bin/sh", args: ["-c", script, "sh", log, entry] })
+            .pipe(Effect.map((result) => result.code));
+        expect(yield* runScript(path.join(scratch, "missing", "boot.log"), harmless)).not.toBe(0);
+        expect(
+          yield* runScript(path.join(scratch, "boot.log"), path.join(scratch, "missing")),
+        ).not.toBe(0);
+        expect(yield* runScript(path.join(scratch, "boot.log"), harmless)).toBe(0);
+      }),
   );
 
   it.effect(
