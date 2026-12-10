@@ -789,9 +789,22 @@ export const make = Effect.gen(function* () {
     yield* legacyImporter.ensureTranscript(threadId);
     const projection = yield* threadProjections.getThreadRecords(
       threadId,
-      ["runs", "attempts", "nodes", "runtimeRequests", "subagents", "providerSessions"],
-      // The plan cancels only active runs' work, so finished runs' history stays unread.
-      { recentCommandRuns: { keepRunIds: [] }, runtimeRequestStatuses: ["pending"] },
+      [
+        "runs",
+        "attempts",
+        "nodes",
+        "runtimeRequests",
+        "subagents",
+        "providerSessions",
+        "turnItems",
+      ],
+      // The plan cancels only active runs' work and open secret cards, so history stays unread.
+      {
+        recentCommandRuns: { keepRunIds: [] },
+        runtimeRequestStatuses: ["pending"],
+        turnItemTypes: ["secret_request"],
+        turnItemStatuses: ["waiting"],
+      },
     );
     if (projection.thread.deletedAt !== null || projection.thread.projectId !== input.projectId) {
       return;

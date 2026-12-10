@@ -2,6 +2,7 @@ import type {
   OrchestrationV2Command,
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -14,11 +15,32 @@ export interface ThreadDeletionPlan {
   readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
 }
 
+export function cancelledSecretRequest(
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }>,
+  now: DateTime.Utc,
+): OrchestrationV2TurnItem {
+  return {
+    ...item,
+    status: "cancelled",
+    secretStatus: "cancelled",
+    completedAt: now,
+    updatedAt: now,
+  };
+}
+
 export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")(function* (input: {
   readonly command: Extract<OrchestrationV2Command, { readonly type: "thread.delete" }>;
   readonly projection: Pick<
     OrchestrationV2ThreadProjection,
-    "thread" | "runs" | "attempts" | "nodes" | "runtimeRequests" | "subagents" | "providerSessions"
+    | "thread"
+    | "runs"
+    | "attempts"
+    | "nodes"
+    | "runtimeRequests"
+    | "subagents"
+    | "providerSessions"
+    /** At least the open secret cards, closed in this commit so a stale answer is refused. */
+    | "turnItems"
   >;
   readonly attachmentIds: ReadonlyArray<string>;
   readonly now: DateTime.Utc;
@@ -124,6 +146,17 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
         responseCapability: { type: "not_resumable", reason: "The thread was deleted." },
         resolvedAt: now,
       },
+    });
+  }
+  for (const item of projection.turnItems) {
+    if (item.type !== "secret_request" || item.secretStatus !== "pending") continue;
+    yield* emitEvent({
+      type: "turn-item.updated",
+      threadId: command.threadId,
+      ...(item.runId === null ? {} : { runId: item.runId }),
+      ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+      occurredAt: now,
+      payload: cancelledSecretRequest(item, now),
     });
   }
 

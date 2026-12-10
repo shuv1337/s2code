@@ -358,6 +358,13 @@ export const McpToolUseCase = Schema.Struct({
     forge: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
+    /**
+     * The turn starts from T3's message that a secret card no call was waiting on was answered,
+     * built from this checkout; leave `prompt` empty. A ref without that message skips the case.
+     */
+    secretAnswered: Schema.optional(
+      Schema.Struct({ requestId: Schema.String, label: Schema.String }),
+    ),
     context: Schema.optional(Schema.String),
     priorTurns: Schema.optional(
       Schema.Array(
@@ -1209,7 +1216,8 @@ export const buildMessages = (sample: Sample) => {
   };
   const { role, context, delegateRole, priorTurns = [] } = testCase.setup;
   const sideChat = testCase.setup.sideChat;
-  if (testCase.prompt === "" && (role !== "top" || sideChat !== undefined)) {
+  const turnText = turnPrompt(testCase);
+  if (turnText === "" && (role !== "top" || sideChat !== undefined)) {
     throw new Error(
       `${testCase.id}: Empty-prompt replay requires a top-level thread without side-chat context.`,
     );
@@ -1263,7 +1271,9 @@ export const buildMessages = (sample: Sample) => {
       const replayed =
         normalizeToolName(tool.name) === "orchestrator_capabilities"
           ? capabilities(sample, result)
-          : (sample.priorResults.get(prior) ?? result);
+          : normalizeToolName(tool.name) === "request_secret"
+            ? withProductFields("request_secret", result, false)
+            : (sample.priorResults.get(prior) ?? result);
       const answer = toolResult(id, replayed);
       const failed = sample.priorErrors.has(prior) || FAILED_OUTPUT.test(valueText(replayed));
       push("user", failed ? { ...answer, is_error: true } : answer);
@@ -1272,13 +1282,12 @@ export const buildMessages = (sample: Sample) => {
   }
   const userText =
     testCase.promptContext === undefined
-      ? testCase.prompt
-      : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+      ? turnText
+      : projectComposerContextForProvider({ text: turnText, ...testCase.promptContext });
   const prompt =
     sideChatContext === undefined ? userText : withInlineContext(sideChatContext, userText);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
-  if (testCase.prompt !== "")
-    push("user", text(role === "delegated-child" ? childPrompt() : prompt));
+  if (turnText !== "") push("user", text(role === "delegated-child" ? childPrompt() : prompt));
   // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.
   if (native && base.subagentContext) {
     push("user", reminder(`SubagentStart hook additional context: ${base.subagentContext}`));
@@ -1840,6 +1849,20 @@ const EVAL_ENVIRONMENT_ID = EnvironmentId.make("eeeeeeee-eeee-4eee-8eee-eeeeeeee
 const unsavedSecretNote = (Contracts as Record<string, unknown>).SECRET_REQUEST_UNSAVED_NOTE as
   | Readonly<Record<string, string>>
   | undefined;
+// T3's message when a secret card that outlived its call is answered, on refs that send one.
+const secretAnsweredText = (Contracts as Record<string, unknown>).secretRequestAnsweredText as
+  | ((card: {
+      readonly requestId: string;
+      readonly label: string;
+      readonly secretStatus: "saved";
+    }) => string)
+  | undefined;
+
+/** What starts the measured turn: the case's prompt, or T3's own message built from this checkout. */
+const turnPrompt = ({ prompt, setup }: Pick<McpToolUseCase, "prompt" | "setup">) =>
+  setup.secretAnswered === undefined
+    ? prompt
+    : (secretAnsweredText?.({ ...setup.secretAnswered, secretStatus: "saved" }) ?? "");
 
 /** Fields T3 adds to real thread and task results, applied to mocks and defaults alike. */
 const withProductFields = (name: string, value: unknown, child: boolean): unknown => {
@@ -1863,8 +1886,14 @@ const withProductFields = (name: string, value: unknown, child: boolean): unknow
     Array.isArray(value[key]) ? { ...value, [key]: value[key].map((item) => linked(item)) } : value;
   switch (name) {
     case "request_secret": {
-      const note = typeof value.status === "string" ? unsavedSecretNote?.[value.status] : undefined;
-      return note === undefined || value.note !== undefined ? value : { ...value, note };
+      // A `pending` mock is a wait that ended unanswered. A ref whose card dies with its call
+      // returned `timed_out` there, with no id to come back with.
+      const card =
+        value.status === "pending" && unsavedSecretNote?.pending === undefined
+          ? { status: "timed_out" }
+          : value;
+      const note = typeof card.status === "string" ? unsavedSecretNote?.[card.status] : undefined;
+      return note === undefined || card.note !== undefined ? card : { ...card, note };
     }
     case "delegate_task":
     case "task_status": {
@@ -2028,7 +2057,7 @@ export const shellRequest = (sample: Sample, call: Omit<ShellEntry, "output">, m
         ]
       : []),
     ...(context ? [`The agent was told: ${context}`] : []),
-    `The agent's task: ${testCase.prompt}`,
+    `The agent's task: ${turnPrompt(testCase)}`,
     ...namedPathsLine(testCase),
   ];
   const history = shell.map((entry) => `${callText(entry)}\n<output>\n${entry.output}\n</output>`);
@@ -3300,9 +3329,21 @@ const main = Effect.gen(function* () {
       `--arm raw skips ${unreplayable.length} cases whose prior turns call PR or issue tools: ${unreplayable.join(", ")}`,
     );
   }
-  const armCases = selectedCases.filter(({ id }) => !unreplayable.includes(id));
+  // A card that dies with its call is never answered later, so that ref has no such turn to replay.
+  const unsent =
+    secretAnsweredText === undefined
+      ? selectedCases.filter(({ setup }) => setup.secretAnswered !== undefined).map(({ id }) => id)
+      : [];
+  if (unsent.length > 0) {
+    yield* Effect.logWarning(
+      `This checkout sends no message when a secret card is answered; skipping ${unsent.join(", ")}`,
+    );
+  }
+  const armCases = selectedCases.filter(
+    ({ id }) => !unreplayable.includes(id) && !unsent.includes(id),
+  );
   if (armCases.length === 0)
-    return yield* Effect.die(new Error("No selected case can run with --arm raw."));
+    return yield* Effect.die(new Error("No selected case can run on this checkout and arm."));
   const selected = yield* Effect.forEach(armCases, (testCase) =>
     Effect.gen(function* () {
       const priorTurns = yield* Effect.forEach(testCase.setup.priorTurns ?? [], (turn) =>

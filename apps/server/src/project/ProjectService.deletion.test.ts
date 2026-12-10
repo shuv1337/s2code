@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -439,6 +440,7 @@ it.effect("deletes a project without force once its imported threads were delete
           "runtimeRequests",
           "subagents",
           "providerSessions",
+          "turnItems",
         ]),
         attachmentIds: [],
         now,
@@ -535,6 +537,7 @@ it.effect("force-deletes a project without reading its threads' finished-run his
     const projectId = ProjectId.make("project:bounded-force-delete");
     const threadId = ThreadId.make("thread:bounded-force-delete");
     const requestId = RuntimeRequestId.make("request:bounded-force-delete:pending");
+    const secretCardId = TurnItemId.make("turn-item:secret-request:bounded-force-delete");
     const createdAt = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
     yield* seedProject(projectId);
 
@@ -563,6 +566,35 @@ it.effect("force-deletes a project without reading its threads' finished-run his
               resolvedAt: null,
             },
           },
+          // An open secret card closes with the thread, so a stale client's answer is refused.
+          {
+            id: EventId.make("event:bounded-force-delete:secret"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: createdAt,
+            payload: {
+              id: secretCardId,
+              threadId,
+              runId: null,
+              nodeId: NodeId.make("old-node"),
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              type: "secret_request",
+              status: "waiting",
+              title: "Deploy token",
+              startedAt: createdAt,
+              completedAt: null,
+              updatedAt: createdAt,
+              label: "Deploy token",
+              reason: "Publishes the build.",
+              secretStatus: "pending",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              projectId,
+            },
+          },
         ],
       });
       // Rows of a long-finished run and a resolved request; reading them fails, so a bounded delete never does.
@@ -580,6 +612,11 @@ it.effect("force-deletes a project without reading its threads' finished-run his
           payload_json)
         VALUES ('obsolete-resolved-request', ${threadId}, 'old-node', 'user_input', 'resolved',
           '2026-01-01T00:01:00.000Z', '2026-01-01T00:02:00.000Z', '{"obsolete":true}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, node_id, ordinal, type, status, updated_at,
+          payload_json)
+        VALUES ('obsolete-secret', ${threadId}, 'old-run', 'old-node', 0, 'secret_request',
+          'completed', '2026-01-01T00:02:00.000Z', '{"obsolete":true}')`;
 
       yield* service.delete({
         commandId: CommandId.make("command:bounded-force-delete"),
@@ -596,6 +633,14 @@ it.effect("force-deletes a project without reading its threads' finished-run his
       assert.deepEqual(
         runtimeRequests.map((request) => request.id),
         [requestId],
+      );
+      const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["secret_request"],
+        turnItemStatuses: ["cancelled"],
+      });
+      assert.deepEqual(
+        turnItems.map((item) => (item.type === "secret_request" ? item.secretStatus : item.type)),
+        ["cancelled"],
       );
     }).pipe(Effect.provide(layerServices));
   }).pipe(Effect.provide(layerDatabase)),

@@ -20,6 +20,7 @@ import {
   type ProviderInstanceId,
   ProviderDriverKind,
   type RunId,
+  SECRET_REQUEST_OPEN_IN_TASK_NOTE,
   type ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -738,6 +739,7 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     key: string,
     reason?: string,
+    queuedRunId?: RunId,
   ) {
     const { thread: parent } = yield* threads
       .getThreadRecords(scope.thread.threadId, [])
@@ -751,12 +753,16 @@ const make = Effect.gen(function* () {
       `command:local-task-stop:${encodeURIComponent(scope.requestNamespace)}:${encodeURIComponent(key)}:${threadId}`,
     );
     yield* threads
-      .dispatch({
-        type: "thread.stop",
-        commandId,
-        threadId,
-        ...(reason === undefined ? {} : { reason }),
-      })
+      .dispatch(
+        queuedRunId === undefined
+          ? {
+              type: "thread.stop",
+              commandId,
+              threadId,
+              ...(reason === undefined ? {} : { reason }),
+            }
+          : { type: "queued-run.cancel", commandId, threadId, runId: queuedRunId },
+      )
       .pipe(
         Effect.provideService(DispatchModeLimit, {
           runtimeMode: parent.runtimeMode,
@@ -764,6 +770,7 @@ const make = Effect.gen(function* () {
         }),
         Effect.mapError(localFailure),
       );
+    if (queuedRunId !== undefined) return;
     yield* threads.stopDelegatedTasks({ threadId, commandId, reason }).pipe(
       Effect.provideService(DispatchModeLimit, {
         runtimeMode: parent.runtimeMode,
@@ -818,9 +825,21 @@ const make = Effect.gen(function* () {
     reason?: string,
   ) => {
     const runId = remote.runId;
-    // A local cross-project task has no link to read its runs through; stop it here.
-    if (runId === undefined || remote.environmentId === hereId)
-      return stopThere(scope, remote, key, reason);
+    if (runId === undefined) return stopThere(scope, remote, key, reason);
+    if (remote.environmentId === hereId) {
+      return threads.getThreadRecords(remote.threadId, ["runs"], { runIds: [runId] }).pipe(
+        Effect.mapError(localFailure),
+        Effect.flatMap(({ runs }) =>
+          stopLocal(
+            scope,
+            remote.threadId,
+            key,
+            reason,
+            runs.some((run) => run.id === runId && run.status === "queued") ? runId : undefined,
+          ),
+        ),
+      );
+    }
     return forwarding
       .readThread(scope, remote.environmentId, {
         threadId: remote.threadId,
@@ -870,12 +889,28 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(localFailure));
       const run = ThreadManagement.latestRun(records);
+      const { turnItems: openCards } = yield* threads
+        .getThreadRecords(remote.threadId, ["turnItems"], {
+          turnItemTypes: ["secret_request"],
+          turnItemStatuses: ["waiting"],
+        })
+        .pipe(Effect.mapError(localFailure));
+      const openSecretCard = openCards.some(
+        (item) =>
+          item.type === "secret_request" &&
+          item.providerInstanceId !== undefined &&
+          item.secretStatus === "pending",
+      );
+      const result = run === undefined ? undefined : subagentResultForRun(records, run).text;
       const executedModel =
         run === undefined
           ? undefined
           : latestProviderTurnForAttempt(records.providerTurns, run.activeAttemptId)?.model;
       return {
-        text: run === undefined ? undefined : subagentResultForRun(records, run).text,
+        text:
+          result !== undefined && openSecretCard
+            ? `${result}\n\n${SECRET_REQUEST_OPEN_IN_TASK_NOTE}`
+            : result,
         executedModel,
         mayStillBeRunning:
           run && (!isTerminal(run.status) || delegatedRunMayStillBeRunning(records, run)),
@@ -1213,6 +1248,7 @@ const make = Effect.gen(function* () {
     // open follow-up's run or its restart, and no run id here names a restart. While another task
     // shares the thread, this task's answer is then its own run's latest restart, the one waited on.
     const sharedThread =
+      remote.environmentId !== hereId &&
       waited.resultRun !== undefined &&
       waited.resultRun.runId !== waited.runId &&
       (yield* threads.getThreadRecords(parentThreadId, ["subagents"]).pipe(
@@ -1398,11 +1434,12 @@ const make = Effect.gen(function* () {
   const start: RemoteDelegation["Service"]["start"] = () =>
     forkParked(
       Effect.gen(function* () {
-        // A finished task's follower has ended, so a Stop here that owes its
-        // thread there a stop starts it again. Started before the scan below;
-        // a Stop that slips between the two stays owed for the next start.
+        // Local wakes can record a task directly; follow it after the commit. Also restart
+        // finished followers when a Stop here marks a stop owed there.
         yield* Stream.runForEach(threads.streamDomainEvents, (event) =>
-          event.type === "subagent.updated" && event.payload.remoteChild?.stoppedThere === false
+          event.type === "subagent.updated" &&
+          (event.payload.remoteChild?.stoppedThere === false ||
+            (event.payload.remoteChild?.environmentId === hereId && event.payload.result === null))
             ? followOne(event.threadId, event.payload.id).pipe(Effect.forkIn(followers))
             : Effect.void,
         ).pipe(

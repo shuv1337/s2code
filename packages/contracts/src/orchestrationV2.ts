@@ -2050,6 +2050,12 @@ const OrchestrationV2SecretRequestFields = {
   delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
   fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
   secretStatus: OrchestrationV2SecretRequestStatus,
+  /**
+   * The provider instance and project the card was asked in; only they collect it. Absent on a
+   * card from before cards outlived their call, which keeps that older behaviour.
+   */
+  providerInstanceId: Schema.optional(ProviderInstanceId),
+  projectId: Schema.optional(ProjectId),
 } as const;
 
 export const OrchestrationV2LinkRequestStatus = Schema.Literals([

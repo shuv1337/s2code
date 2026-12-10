@@ -487,7 +487,6 @@ export interface ThreadManagementServiceShape {
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
-  readonly awaitActiveSteerDelivery: Orchestrator.OrchestratorV2["Service"]["awaitActiveSteerDelivery"];
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, Orchestrator.OrchestratorV2Error>;
@@ -2127,7 +2126,9 @@ const make = Effect.gen(function* () {
         runs: child.runs,
       }).length > 0 ||
       child.turnItems.some(
-        (item) => item.type === "link_request" && item.linkStatus === "pending",
+        (item) =>
+          (item.type === "link_request" && item.linkStatus === "pending") ||
+          (item.type === "secret_request" && item.secretStatus === "pending"),
       ) ||
       hasPendingSubagent
     );
@@ -2199,7 +2200,13 @@ const make = Effect.gen(function* () {
             threadId,
             ["runs", "providerThreads", "turnItems", "subagents"],
             {
-              turnItemTypes: ["command_execution", "dynamic_tool", "subagent", "link_request"],
+              turnItemTypes: [
+                "command_execution",
+                "dynamic_tool",
+                "subagent",
+                "link_request",
+                "secret_request",
+              ],
               turnItemStatuses: ["pending", "running", "waiting"],
             },
           );
@@ -2302,7 +2309,6 @@ const make = Effect.gen(function* () {
     ),
     getWorkspaceMoveBlocker: orchestrator.getWorkspaceMoveBlocker,
     hasUnsettledCheckpointCapture: orchestrator.hasUnsettledCheckpointCapture,
-    awaitActiveSteerDelivery: orchestrator.awaitActiveSteerDelivery,
     getThreadProjection,
     getCheckpointContext,
     getThreadSnapshot,

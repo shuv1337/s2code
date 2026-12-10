@@ -25,6 +25,9 @@ import {
   ProviderTurnId,
   RunId,
   RunAttemptId,
+  type OrchestrationV2TurnItem,
+  SECRET_REQUEST_UNSAVED_NOTE,
+  SecretRef,
   ThreadId,
   TurnItemId,
   type OrchestrationV2ServerCommand,
@@ -1837,65 +1840,172 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
-  it.effect.each([{ name: "ten-minute default", timeoutMs: undefined, budgetMs: 600_000 }])(
-    "keeps a secret request pending for its $name",
-    (scenario) =>
-      Effect.gen(function* () {
-        const pending = yield* Deferred.make<void>();
-        const returned = yield* Deferred.make<void>();
-        const statuses = yield* Ref.make<ReadonlyArray<string>>([]);
-        const dependencies = Layer.mergeAll(
-          NodeServices.layer,
-          NodeCrypto.layer,
-          Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadRecords: () => Effect.succeed({ ...parentProjection([]), turnItems: [] }),
-            dispatch: (command) => {
-              if (command.type !== "secret_request.record") return Effect.die("Unexpected command");
-              return Ref.update(statuses, (values) => [...values, command.secretStatus]).pipe(
-                Effect.andThen(Deferred.succeed(pending, undefined)),
-                Effect.as({} as never),
-              );
-            },
-          }),
-          ServerSettings.layerTest(),
-          providerRegistryLayer([]),
-          adapterRegistryLayer([]),
-          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
-          Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-        );
-        yield* Effect.gen(function* () {
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          const waiting = yield* service
-            .requestSecret(scope, {
-              label: "Token",
-              reason: "Connect the account.",
-              ...(scenario.timeoutMs === undefined ? {} : { timeoutMs: scenario.timeoutMs }),
-            })
-            .pipe(
-              Effect.tap(() => Deferred.succeed(returned, undefined)),
-              Effect.forkChild,
+  // Title retained by the upstream-sync gate. The pending result no longer has a wait budget.
+  it.effect.each([
+    { name: "issuing Codex instance", instanceId: codexInstanceId },
+    { name: "issuing Antigravity instance", instanceId: antigravityInstanceId },
+  ])("keeps a secret request pending for its $name", ({ instanceId }) =>
+    Effect.gen(function* () {
+      const laterRunId = RunId.make("run:mcp-providers-later");
+      const otherInstanceId = ProviderInstanceId.make("claude");
+      const secretRef = SecretRef.make(`secret-ref:${"a".repeat(32)}`);
+      const issuingScope = {
+        ...scope,
+        thread: { ...scope.thread!, providerInstanceId: instanceId },
+      };
+      const card = yield* Ref.make<Extract<
+        OrchestrationV2TurnItem,
+        { type: "secret_request" }
+      > | null>(null);
+      // The run that asked, then a later run that the answer woke.
+      const laterRunInstanceId = yield* Ref.make<ProviderInstanceId | undefined>(undefined);
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () =>
+            Effect.gen(function* () {
+              const projection = parentProjection([]);
+              const asked = { ...projection.runs[0]!, providerInstanceId: instanceId };
+              const laterInstanceId = yield* Ref.get(laterRunInstanceId);
+              return {
+                ...projection,
+                thread: {
+                  ...projection.thread,
+                  providerInstanceId: laterInstanceId ?? instanceId,
+                  deletedAt: null,
+                },
+                runs:
+                  laterInstanceId === undefined
+                    ? [asked]
+                    : [
+                        { ...asked, status: "completed" },
+                        {
+                          ...asked,
+                          id: laterRunId,
+                          ordinal: 2,
+                          providerInstanceId: laterInstanceId,
+                        },
+                      ],
+              } satisfies OrchestrationV2ThreadProjection;
+            }),
+          getTurnItem: ({ threadId, itemId }) =>
+            Ref.get(card).pipe(
+              Effect.map((item) => ({
+                item: item?.id === itemId && item.threadId === threadId ? item : null,
+              })),
+            ),
+          dispatch: (command) => {
+            if (command.type !== "secret_request.record") return Effect.die("Unexpected command");
+            return DateTime.now.pipe(
+              Effect.flatMap((now) =>
+                Ref.set(card, {
+                  type: "secret_request",
+                  id: command.turnItemId,
+                  threadId: command.threadId,
+                  runId: command.runId,
+                  nodeId: command.nodeId,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status: "waiting",
+                  title: command.label,
+                  startedAt: now,
+                  updatedAt: now,
+                  completedAt: null,
+                  label: command.label,
+                  reason: command.reason,
+                  secretStatus: command.secretStatus,
+                  providerInstanceId: instanceId,
+                  projectId,
+                }),
+              ),
+              Effect.as({} as never),
             );
-          yield* Deferred.await(pending);
-          yield* TestClock.adjust(Duration.millis(scenario.budgetMs - 1));
-          assert.isFalse(yield* Deferred.isDone(returned));
-          assert.deepEqual(yield* Ref.get(statuses), ["pending"]);
-          yield* TestClock.adjust(Duration.millis(1));
-          assert.include(yield* Fiber.join(waiting), { status: "timed_out" });
-          assert.deepEqual(yield* Ref.get(statuses), ["pending", "cancelled"]);
-        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
-      }),
+          },
+        }),
+        ServerSettings.layerTest(),
+        providerRegistryLayer([]),
+        adapterRegistryLayer([]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({
+          savedRef: () => Effect.succeedSome(secretRef),
+        }),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const pending = yield* service.requestSecret(issuingScope, {
+          label: "Token",
+          reason: "Connect the account.",
+        });
+        const issued = (yield* Ref.get(card))!;
+        const requestId = issued.id;
+        assert.deepEqual(pending, {
+          status: "pending",
+          requestId,
+          note: SECRET_REQUEST_UNSAVED_NOTE.pending,
+        });
+        assert.deepEqual(yield* service.requestSecret(issuingScope, { requestId }), pending);
+
+        // The user answers after the run that asked has ended, and the wake starts a new run.
+        const saved = { ...issued, secretStatus: "saved" as const };
+        yield* Ref.set(card, saved);
+        const refusals = yield* Effect.forEach(
+          [
+            { instanceId: otherInstanceId, threadId: parentThreadId },
+            { instanceId, threadId: childThreadId },
+          ],
+          (caller) =>
+            Ref.set(laterRunInstanceId, caller.instanceId).pipe(
+              Effect.andThen(
+                service.requestSecret(
+                  {
+                    ...issuingScope,
+                    thread: {
+                      ...issuingScope.thread,
+                      threadId: caller.threadId,
+                      providerInstanceId: caller.instanceId,
+                    },
+                  },
+                  { requestId },
+                ),
+              ),
+              Effect.flip,
+              Effect.map((error) => error.code),
+            ),
+        );
+        assert.deepEqual(refusals, ["invalid_request", "invalid_request"]);
+        // A card asked in another project is not collected here after the thread moved.
+        yield* Ref.set(laterRunInstanceId, instanceId);
+        yield* Ref.set(card, { ...saved, projectId: ProjectId.make("project:before-move") });
+        const moved = yield* service.requestSecret(issuingScope, { requestId }).pipe(Effect.flip);
+        assert.equal(moved.code, "invalid_request");
+        const { providerInstanceId: _legacy, ...legacyCard } = saved;
+        yield* Ref.set(card, legacyCard);
+        const legacy = yield* service.requestSecret(issuingScope, { requestId }).pipe(Effect.flip);
+        assert.equal(legacy.code, "invalid_request");
+        yield* Ref.set(card, saved);
+
+        assert.deepEqual(yield* service.requestSecret(issuingScope, { requestId }), {
+          status: "saved",
+          secretRef,
+        });
+        yield* TestClock.adjust("24 hours");
+        const expired = yield* service.requestSecret(issuingScope, { requestId }).pipe(Effect.flip);
+        assert.match(expired.message, /expired/);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
   );
 
-  // Command receipts dedupe by commandId, so a later run reusing the identity gets no card.
+  // The card id carries the run: a retry in the same run continues its card, a later run opens one.
   it.effect("opens a new secret card when a later run reuses a clientRequestId", () =>
     Effect.gen(function* () {
       const runId = yield* Ref.make(parentRunId);
-      const pending = yield* Queue.unbounded<{
-        readonly commandId: CommandId;
-        readonly turnItemId: string;
-      }>();
+      const openIds = yield* Ref.make<ReadonlyArray<CommandId>>([]);
       const dependencies = Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
@@ -1911,17 +2021,9 @@ describe("OrchestratorMcpService provider resolution", () => {
                 };
               }),
             ),
-          dispatch: (command) => {
-            if (command.type !== "secret_request.record") return Effect.die("Unexpected command");
-            return (
-              command.secretStatus === "pending"
-                ? Queue.offer(pending, {
-                    commandId: command.commandId,
-                    turnItemId: command.turnItemId,
-                  })
-                : Effect.void
-            ).pipe(Effect.as({} as never));
-          },
+          getTurnItem: () => Effect.succeed({ item: null }),
+          dispatch: (command) =>
+            Ref.update(openIds, (ids) => [...ids, command.commandId]).pipe(Effect.as({} as never)),
         }),
         ServerSettings.layerTest(),
         providerRegistryLayer([]),
@@ -1934,26 +2036,22 @@ describe("OrchestratorMcpService provider resolution", () => {
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const ask = Effect.gen(function* () {
-          const call = yield* service
-            .requestSecret(scope, {
-              label: "Router API key",
-              reason: "Reads the firewall rules.",
-              clientRequestId: "router-key",
-              timeoutMs: 1_000,
-            })
-            .pipe(Effect.forkChild);
-          const card = yield* Queue.take(pending);
-          yield* TestClock.adjust(Duration.seconds(1));
-          assert.include(yield* Fiber.join(call), { status: "timed_out" });
-          return card;
+          const result = yield* service.requestSecret(scope, {
+            label: "Router API key",
+            reason: "Reads the firewall rules.",
+            clientRequestId: "router-key",
+          });
+          if (result.status !== "pending") return assert.fail("Expected an open card");
+          return result.requestId;
         });
 
-        const first = yield* ask;
-        assert.deepEqual(yield* ask, first);
+        const [first, overlapping] = yield* Effect.all([ask, ask], { concurrency: 2 });
+        assert.equal(overlapping, first);
+        const [firstCommand, overlappingCommand] = yield* Ref.get(openIds);
+        assert.equal(overlappingCommand, firstCommand);
         yield* Ref.set(runId, RunId.make("run:mcp-providers-parent-later"));
-        const later = yield* ask;
-        assert.notEqual(later.commandId, first.commandId);
-        assert.notEqual(later.turnItemId, first.turnItemId);
+        assert.notEqual(yield* ask, first);
+        assert.notEqual((yield* Ref.get(openIds)).at(-1), firstCommand);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
   );

@@ -78,6 +78,7 @@ const createRun = Effect.fn(function* (
   threadId: ThreadId,
   status: OrchestrationV2Run["status"] = "completed",
   ordinal = 1,
+  at = old,
 ) {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const runId = RunId.make(`run:${threadId}:${ordinal}`);
@@ -85,7 +86,7 @@ const createRun = Effect.fn(function* (
     id: EventId.make(`event:${runId}`),
     type: "run.created",
     threadId,
-    occurredAt: old,
+    occurredAt: at,
     payload: {
       id: runId,
       threadId,
@@ -97,9 +98,9 @@ const createRun = Effect.fn(function* (
       rootNodeId: null,
       activeAttemptId: null,
       status,
-      requestedAt: old,
-      startedAt: status === "queued" ? null : old,
-      completedAt: ["completed", "rolled_back", "failed"].includes(status) ? old : null,
+      requestedAt: at,
+      startedAt: status === "queued" ? null : at,
+      completedAt: ["completed", "rolled_back", "failed"].includes(status) ? at : null,
       checkpointId: null,
       contextHandoffId: null,
     },
@@ -138,6 +139,38 @@ const createItem = Effect.fn(function* (
       toolName: "background",
       input: persistent ? { persistent: true } : null,
       output: null,
+    },
+  });
+});
+
+const createSecretCard = Effect.fn(function* (threadId: ThreadId, runId: RunId) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  yield* store.apply({
+    id: EventId.make(`event:secret:${runId}`),
+    type: "turn-item.updated",
+    threadId,
+    occurredAt: old,
+    payload: {
+      id: TurnItemId.make(`secret:${runId}`),
+      threadId,
+      runId,
+      nodeId: NodeId.make(`node:secret:${runId}`),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      type: "secret_request",
+      status: "waiting",
+      title: "Deploy token",
+      startedAt: old,
+      completedAt: null,
+      updatedAt: old,
+      label: "Deploy token",
+      reason: "Publishes the build.",
+      secretStatus: "pending",
+      providerInstanceId,
+      projectId: ProjectId.make("project:settlement"),
     },
   });
 });
@@ -248,6 +281,12 @@ it.effect(
           pendingBackgroundTasks: [{ taskId: "running-task", kind: "subagent" }],
         },
       });
+      // Settling would close the card the user can still answer.
+      const secret = yield* createThread("durable-secret");
+      yield* createSecretCard(secret, yield* createRun(secret));
+      const movedPastSecret = yield* createThread("completed-after-secret");
+      yield* createSecretCard(movedPastSecret, yield* createRun(movedPastSecret));
+      yield* createRun(movedPastSecret, "completed", 2, DateTime.add(old, { seconds: 1 }));
       const candidates = yield* store.getSettlementCandidates();
       const shell = yield* store.getShellSnapshot({ location: "active" });
       const eligible = candidates.filter((thread) =>
@@ -255,7 +294,17 @@ it.effect(
       );
       assert.deepEqual(
         new Set(eligible.map((thread) => thread.id)),
-        new Set([idle, completed, queued, snoozed, woke, background, persistent, rolledBack]),
+        new Set([
+          idle,
+          completed,
+          queued,
+          snoozed,
+          woke,
+          background,
+          persistent,
+          rolledBack,
+          movedPastSecret,
+        ]),
       );
       assert.deepEqual(
         new Set(eligible.map((thread) => thread.id)),

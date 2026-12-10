@@ -14,6 +14,7 @@ import {
 import { defineSecretProviderDriver } from "@t3tools/secret-provider-core/server/driver";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { defineSecretProvider } from "@t3tools/secret-provider-core/shared/definition";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -74,9 +75,16 @@ const withService = <A, E>(
     readonly fields?: ReadonlyArray<{ readonly name: string; readonly label: string }>;
     readonly directory?: string;
     readonly runStatus?: string;
+    /** The provider instance the thread runs on now; the card's run asked on `codex`. */
+    readonly threadInstanceId?: string;
     readonly removeFails?: boolean;
-    readonly closedFirst?: boolean;
     readonly failedRecords?: number;
+    readonly deleted?: boolean;
+    /** The project the card was asked in, when the thread has moved since. */
+    readonly cardProjectId?: ProjectId;
+    readonly legacy?: boolean;
+    readonly secretStatus?: "cancelled";
+    readonly openedAt?: DateTime.Utc;
     readonly resolver?: Layer.Layer<SecretResolver.SecretResolver>;
     readonly afterCreate?: Effect.Effect<void>;
   } = {},
@@ -84,9 +92,11 @@ const withService = <A, E>(
   Effect.gen(function* () {
     const stored = new Map<string, Uint8Array>();
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
-    let secretStatus = "pending";
+    let secretStatus: string = options.secretStatus ?? "pending";
     let failedRecords = options.failedRecords ?? 0;
+    const rejected = new Set<string>();
     const requestThreadId = options.threadId ?? threadId;
+    const openedAt = options.openedAt ?? (yield* DateTime.now);
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
       NodeServices.layer,
@@ -138,8 +148,19 @@ const withService = <A, E>(
         getThreadRecords: () =>
           Effect.yieldNow.pipe(
             Effect.as({
-              thread: { projectId },
-              runs: [{ id: "run-1", status: options.runStatus ?? "running" }],
+              thread: {
+                projectId,
+                providerInstanceId: options.threadInstanceId ?? "codex",
+                archivedAt: null,
+                deletedAt: options.deleted === true ? "2026-12-01T00:00:00.000Z" : null,
+              },
+              runs: [
+                {
+                  id: "run-1",
+                  status: options.runStatus ?? "running",
+                  providerInstanceId: "codex",
+                },
+              ],
               turnItems: [
                 {
                   id: turnItemId,
@@ -147,26 +168,38 @@ const withService = <A, E>(
                   runId: "run-1",
                   nodeId: "node-root",
                   type: "secret_request",
+                  startedAt: openedAt,
+                  updatedAt: openedAt,
                   label: "GitHub token",
                   reason: "Used as GH_TOKEN.",
                   url: "https://github.com/settings/tokens",
                   ...(options.delivery === undefined ? {} : { delivery: options.delivery }),
                   ...(options.fields === undefined ? {} : { fields: options.fields }),
+                  // A card from before cards outlived their call names neither.
+                  ...(options.legacy === true
+                    ? {}
+                    : {
+                        providerInstanceId: "codex",
+                        projectId: options.cardProjectId ?? projectId,
+                      }),
                   secretStatus,
                 },
               ],
             } as never),
           ),
         dispatch: (command) => {
+          // As the orchestrator does, a rejected command id is refused again from its receipt.
+          if (rejected.has(command.commandId)) {
+            return Effect.fail(new Error("previously rejected") as never);
+          }
           if (command.type === "secret_request.record" && failedRecords > 0) {
             failedRecords -= 1;
+            rejected.add(command.commandId);
             return Effect.fail(new Error("orchestrator unavailable") as never);
           }
           return Effect.sync(() => {
             dispatched.push(command);
-            if (options.closedFirst && command.type === "secret_request.record") {
-              secretStatus = "cancelled";
-            } else if (command.type === "secret_request.record" && secretStatus === "pending") {
+            if (command.type === "secret_request.record" && secretStatus === "pending") {
               secretStatus = command.secretStatus;
             }
             return {} as never;
@@ -210,6 +243,51 @@ it.effect("a saved answer becomes a one-use ref, and the thread only learns it w
       const again = yield* service.consume({ ref, projectId }).pipe(Effect.flip);
       assert.include(again.message, "already used");
     }),
+  ),
+);
+
+it.effect("closes a durable card at its expiry without reading or storing a reference", () =>
+  Effect.gen(function* () {
+    const openedAt = yield* DateTime.now;
+    yield* TestClock.adjust(SecretRequests.SECRET_REF_TTL_MS);
+    yield* withService(
+      ({ service, stored, dispatched }) =>
+        Effect.gen(function* () {
+          const error = yield* service
+            .answer({
+              threadId,
+              turnItemId,
+              answer: {
+                type: "reference",
+                reference: { provider: vault, reference: "fake://github/token" },
+              },
+            })
+            .pipe(Effect.flip);
+          assert.equal(error.reason, "request_expired");
+          assert.deepEqual(valuesOf(stored), []);
+          assert.deepEqual(
+            dispatched.map(
+              (command) => command.type === "secret_request.record" && command.secretStatus,
+            ),
+            ["cancelled"],
+          );
+        }),
+      { openedAt, resolver: Layer.mock(SecretResolver.SecretResolver)({}) },
+    );
+  }),
+);
+
+it.effect("decline leaves the card pending when removing leftover values fails", () =>
+  withService(
+    ({ service, dispatched }) =>
+      Effect.gen(function* () {
+        const error = yield* service
+          .answer({ threadId, turnItemId, answer: { type: "decline" } })
+          .pipe(Effect.flip);
+        assert.equal(error.reason, "store_failed");
+        assert.isEmpty(dispatched);
+      }),
+    { removeFails: true },
   ),
 );
 
@@ -358,22 +436,153 @@ it.effect("works in threads with long ids, such as a delegated subagent's", () =
   );
 });
 
+it.effect(
+  "an open card takes its answer after its run ended, and the record names only the card",
+  () =>
+    withService(
+      ({ service, stored, dispatched }) =>
+        Effect.gen(function* () {
+          yield* service.answer({
+            threadId,
+            turnItemId,
+            answer: { type: "save", secret: "ghp_secret" },
+          });
+          const [record] = dispatched;
+          assert.include(record, { type: "secret_request.record", secretStatus: "saved" });
+          // The decider wakes the thread from this record: no value, and no ref or file name.
+          const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+          const sent = JSON.stringify(dispatched);
+          assert.notInclude(sent, "ghp_secret");
+          assert.notInclude(sent, ref.slice("secret-ref:".length));
+          assert.lengthOf(valuesOf(stored), 1);
+        }),
+      { runStatus: "completed" },
+    ),
+);
+
 it.effect("refuses an answer once the agent that asked has stopped", () =>
+  Effect.forEach(
+    [
+      {
+        options: {
+          runStatus: "completed",
+          threadInstanceId: "claude",
+          secretStatus: "cancelled" as const,
+        },
+        reason: "already_answered",
+      },
+      // A card from before cards outlived their call closes with its run.
+      { options: { runStatus: "completed", legacy: true }, reason: "agent_stopped" },
+    ],
+    ({ options, reason }) =>
+      withService(
+        ({ service, stored, dispatched }) =>
+          Effect.gen(function* () {
+            const late = yield* service
+              .answer({ threadId, turnItemId, answer: { type: "save", secret: "ghp_secret" } })
+              .pipe(Effect.flip);
+            assert.equal(late.reason, reason);
+            assert.deepEqual(valuesOf(stored), []);
+            assert.isEmpty(dispatched);
+          }),
+        options,
+      ),
+    { discard: true },
+  ),
+);
+
+it.effect("refuses an answer for a deleted thread or another project before storing it", () =>
+  Effect.forEach(
+    [
+      { options: { deleted: true }, reason: "not_found" },
+      {
+        options: { cardProjectId: ProjectId.make("project-before-move") },
+        reason: "agent_stopped",
+      },
+    ],
+    ({ options, reason }) =>
+      withService(
+        ({ service, stored, dispatched }) =>
+          Effect.gen(function* () {
+            const refused = yield* service
+              .answer({ threadId, turnItemId, answer: { type: "save", secret: "ghp_secret" } })
+              .pipe(Effect.flip);
+            assert.equal(refused.reason, reason);
+            assert.deepEqual(valuesOf(stored), []);
+            assert.deepEqual(dispatched, []);
+          }),
+        options,
+      ),
+    { discard: true },
+  ),
+);
+
+// A wake the queue refused rolls the answer back. The user answers again: the value is stored
+// once and recorded once; the decider's wake message id is the card's, whatever the command id.
+it.effect("an answer refused once can be given again, and is stored and recorded once", () =>
   withService(
     ({ service, stored, dispatched }) =>
       Effect.gen(function* () {
-        const late = yield* service
-          .answer({ threadId, turnItemId, answer: { type: "save", secret: "ghp_secret" } })
-          .pipe(Effect.flip);
-        assert.include(late.message, "has stopped");
+        const answer = service.answer({
+          threadId,
+          turnItemId,
+          answer: { type: "save", secret: "ghp_secret" },
+        });
+        assert.equal((yield* answer.pipe(Effect.flip)).reason, "record_failed");
         assert.deepEqual(valuesOf(stored), []);
-        assert.equal(dispatched.length, 0);
+        yield* answer;
+        assert.lengthOf(valuesOf(stored), 1);
+        assert.lengthOf(dispatched, 1);
+        assert.equal((yield* answer.pipe(Effect.flip)).reason, "already_answered");
+        assert.lengthOf(dispatched, 1);
       }),
-    { runStatus: "completed" },
+    { runStatus: "completed", failedRecords: 1 },
   ),
 );
 
 const SECRET_FILE_TTL_MS = 24 * 60 * 60 * 1000;
+
+// The hourly sweep removes an expired value, but a collect between sweeps must not hand it out.
+it.effect("a saved ref or file just past its day is not handed out before the sweep", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-files-test-" });
+    const startedAt = DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-10T00:00:00.000Z"));
+    yield* TestClock.setTime(startedAt);
+    // No store directory, so no sweep runs as the clock moves.
+    yield* withService(({ service }) =>
+      Effect.gen(function* () {
+        yield* service.answer({
+          threadId,
+          turnItemId,
+          answer: { type: "save", secret: "ghp_secret" },
+        });
+        yield* TestClock.adjust(SECRET_FILE_TTL_MS);
+        assert.isTrue(Option.isSome(yield* service.savedRef({ threadId, turnItemId })));
+        yield* TestClock.adjust(1);
+        const expired = yield* service.savedRef({ threadId, turnItemId }).pipe(Effect.flip);
+        assert.equal(expired.reason, "ref_expired");
+      }),
+    );
+    yield* TestClock.setTime(startedAt);
+    yield* withService(
+      ({ service }) =>
+        Effect.gen(function* () {
+          yield* service.answer({ threadId, turnItemId, answer: { type: "save", secret: "pw" } });
+          const file = singleFile(yield* service.saveToFile({ threadId, turnItemId }));
+          // Written a day and a second ago, as a retry finds it.
+          const old = DateTime.toDateUtc(
+            DateTime.makeUnsafe(startedAt - SECRET_FILE_TTL_MS - 1_000),
+          );
+          yield* fs.utimes(file, old, old);
+          const expired = yield* service.saveToFile({ threadId, turnItemId }).pipe(Effect.flip);
+          assert.equal(expired.reason, "ref_expired");
+          assert.isFalse(yield* fs.exists(file));
+        }),
+      { delivery: "file", directory },
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it.effect("a file request moves its value to an owner-only file, once", () =>
   Effect.gen(function* () {
@@ -420,6 +629,21 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-files-test-" });
+    const fields = [
+      { name: "email", label: "Email" },
+      { name: "password", label: "Password" },
+    ];
+    const interrupted = yield* withService(
+      ({ service, stored }) =>
+        service
+          .answer({
+            threadId,
+            turnItemId,
+            answer: { type: "save", values: { email: "old@acme.dev", password: "old-pw" } },
+          })
+          .pipe(Effect.map(() => new Map(stored))),
+      { delivery: "file", fields },
+    );
     yield* withService(
       ({ service, stored, dispatched }) =>
         Effect.gen(function* () {
@@ -439,6 +663,9 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
           assert.equal(failed.reason, "record_failed");
           assert.deepEqual(valuesOf(stored), []);
 
+          // A save that a crash cut short left its values on the still-open card. The next
+          // answer replaces them, so the agent never gets a mix of two answers.
+          for (const [name, bytes] of interrupted) stored.set(name, bytes);
           yield* answer({ email: "qa@acme.dev", password: "hunter2" });
           assert.include(dispatched[0] as object, { secretStatus: "saved", delivery: "file" });
           assert.deepEqual((dispatched[0] as { fields?: unknown }).fields, [
@@ -458,11 +685,17 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
         delivery: "file",
         directory,
         failedRecords: 1,
-        fields: [
-          { name: "email", label: "Email" },
-          { name: "password", label: "Password" },
-        ],
+        fields,
       },
+    );
+    yield* withService(
+      ({ service, stored }) =>
+        Effect.gen(function* () {
+          for (const [name, bytes] of interrupted) stored.set(name, bytes);
+          yield* service.answer({ threadId, turnItemId, answer: { type: "decline" } });
+          assert.deepEqual(valuesOf(stored), []);
+        }),
+      { delivery: "file", fields },
     );
   }).pipe(Effect.provide(NodeServices.layer)),
 );

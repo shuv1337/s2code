@@ -42,3 +42,6 @@ backend.
 - Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.
 - Never auto-continue a turn that is archived, settled, snoozed, user-stopped, or waiting on a
   blocking user action (approval, question, or secret).
+- Recovery leaves durable secret cards open. Answers commit with a notification before delivery
+  to the provider. Recovery keeps queued secret notifications and resends unaccepted starts
+  through the existing recovery path, using the original message id.
