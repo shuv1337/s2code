@@ -37,9 +37,9 @@ export const SECRET_REQUEST_UNSAVED_NOTE = {
   declined:
     "The user declined. Don't ask for it in chat or another way; say what's blocked and go on without it.",
   cancelled:
-    "The card closed with the run. Ask again with a new clientRequestId only if the secret is still needed.",
+    "The card closed unanswered. Ask again with a new clientRequestId only if the secret is still needed.",
   pending:
-    "The card is still open. A message here says when it is answered; then call request_secret with this requestId. Don't open another card or ask in chat.",
+    "The card is open. A message here says when it is answered; then call request_secret with this requestId. If blocked, end this turn. Don't poll, open another card, or ask in chat.",
 } as const;
 
 /** Ends a delegated task's result while a secret card its child asked for is still open. */
@@ -47,8 +47,7 @@ export const SECRET_REQUEST_OPEN_IN_TASK_NOTE =
   "A secret card this task asked for is still open. When the user answers it, the task continues and its next result follows.";
 
 /**
- * The message that wakes the agent when a card no call was waiting on is answered. It names the
- * card only: the ref or file is handed out by `request_secret`, to the thread that asked.
+ * The wake names the card only: the ref or file is handed out by `request_secret`.
  */
 export const secretRequestAnsweredText = (card: {
   readonly requestId: string;
@@ -57,7 +56,7 @@ export const secretRequestAnsweredText = (card: {
 }): string =>
   card.secretStatus === "saved"
     ? `The user answered the secret card "${card.label}". Call request_secret with requestId "${card.requestId}" to get it.`
-    : `Secret card "${card.label}": ${SECRET_REQUEST_UNSAVED_NOTE.declined}`;
+    : `The user declined the secret card "${card.label}" (requestId "${card.requestId}"). ${SECRET_REQUEST_UNSAVED_NOTE.declined}`;
 
 const SECRET_REQUEST_FAILURE_MESSAGES = {
   load_failed: "Could not load the secret request.",

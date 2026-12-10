@@ -3215,17 +3215,19 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
     it.effect("tracks a child woken by its answered secret card as a follow-up", () =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
         const now = yield* DateTime.now;
-        const parentThreadId = ThreadId.make("thread:secret-wake-parent");
+        const key = "secret-wake";
+        const parentThreadId = ThreadId.make(`thread:${key}:parent`);
         const projectId = ProjectId.make("project:secret-wake");
-        const parentRunId = RunId.make("run:secret-wake-parent");
-        const rootNodeId = NodeId.make("node:secret-wake-parent");
+        const parentRunId = RunId.make(`run:${key}:parent`);
+        const rootNodeId = NodeId.make(`node:${key}:parent`);
         yield* seedParentWithTerminalTask({
           threadId: parentThreadId,
           projectId,
           runId: parentRunId,
           rootNodeId,
-          taskId: NodeId.make("node:secret-wake-seed"),
+          taskId: NodeId.make(`node:${key}:seed`),
           deliveryState: "acknowledged",
           now,
         });
@@ -3234,20 +3236,23 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           projectId,
           parentRunId,
           rootNodeId,
-          name: "secret-wake-child",
+          name: `${key}:child`,
           completionWake: "always",
           continuationPending: false,
           runStatus: "completed",
           now,
         });
-        const cardNodeId = NodeId.make("node:secret-wake-child:root");
+        const cardNodeId = NodeId.make(`node:${key}:child`);
         const seededRun = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs[0]!;
-        const childRun = { ...seededRun, rootNodeId: cardNodeId };
-        yield* (yield* EventSink.EventSinkV2).write({
-          commandId: reconcileCommandId("secret-wake-child-root"),
+        const childRun = {
+          ...seededRun,
+          rootNodeId: cardNodeId,
+          status: "running" as const,
+        };
+        yield* sink.write({
           events: [
             {
-              id: EventId.make("event:secret-wake-child-root"),
+              id: EventId.make(`event:${key}:child-root`),
               type: "run.updated",
               threadId: child.childThreadId,
               runId: childRun.id,
@@ -3256,7 +3261,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             },
           ],
         });
-        const messageId = MessageId.make("message:secret-request:turn-item:secret-wake");
+        const turnItemId = TurnItemId.make(`turn-item:${key}`);
+        const messageId = MessageId.make(`message:secret-request:${turnItemId}`);
         const record = (
           name: string,
           change: Partial<
@@ -3265,23 +3271,33 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         ) =>
           orchestrator.dispatch({
             type: "secret_request.record",
-            commandId: CommandId.make(`command:secret-wake:${name}`),
+            commandId: CommandId.make(`command:${key}:${name}`),
             threadId: child.childThreadId,
             runId: childRun.id,
             nodeId: cardNodeId,
-            turnItemId: TurnItemId.make("turn-item:secret-wake"),
+            turnItemId,
             label: "Deploy token",
             reason: "Publishes the build.",
             secretStatus: "pending",
             ...change,
           });
         yield* record("open", {});
-        yield* record("detach", { detached: true });
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(`event:${key}:child-ended`),
+              type: "run.updated",
+              threadId: child.childThreadId,
+              runId: childRun.id,
+              occurredAt: now,
+              payload: { ...childRun, status: "completed" },
+            },
+          ],
+        });
         yield* orchestrator.recoverDelegatedTasks;
         const reported = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
           (task) => task.id === child.taskId,
         );
-        // The parent learns this result is not the child's last word, after what the child said.
         assert.equal(
           reported?.result,
           `Child task completed without an assistant result.\n\n${SECRET_REQUEST_OPEN_IN_TASK_NOTE}`,
@@ -3298,6 +3314,24 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         assert.notEqual(followup?.id, child.taskId);
         assert.equal(followup?.childThreadId, child.childThreadId);
         assert.isNull(followup?.result);
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(`event:${key}:wake-ended`),
+              type: "run.updated",
+              threadId: child.childThreadId,
+              runId: woken!.id,
+              occurredAt: now,
+              payload: { ...woken!, status: "completed", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        const result = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+          (task) => task.id === followup?.id,
+        );
+        assert.equal(result?.status, "completed");
+        assert.isNotNull(result?.result);
       }),
     );
   },

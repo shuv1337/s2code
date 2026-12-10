@@ -15,14 +15,12 @@ export interface ThreadDeletionPlan {
   readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
 }
 
-/** A closed secret card keeps nothing that says a call waits on it. */
 export function cancelledSecretRequest(
   item: Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }>,
   now: DateTime.Utc,
 ): OrchestrationV2TurnItem {
-  const { detached: _detached, waitingCall: _waitingCall, ...card } = item;
   return {
-    ...card,
+    ...item,
     status: "cancelled",
     secretStatus: "cancelled",
     completedAt: now,

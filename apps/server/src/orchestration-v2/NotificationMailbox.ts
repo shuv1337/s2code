@@ -1,9 +1,19 @@
 import {
   latestProviderTurnForAttempt,
-  type MessageId,
+  MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
+
+const secretRequestWakePrefix = "message:secret-request:";
+
+export const secretRequestWakeMessageId = (requestId: string) =>
+  MessageId.make(`${secretRequestWakePrefix}${requestId}`);
+
+export const isSecretRequestWake = (message: OrchestrationV2ConversationMessage) =>
+  message.creationSource === "server" &&
+  message.notification?.source.kind === "background_task" &&
+  message.id.startsWith(secretRequestWakePrefix);
 
 export function isBufferedProviderNotification(
   message: Pick<

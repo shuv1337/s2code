@@ -78,6 +78,7 @@ const createRun = Effect.fn(function* (
   threadId: ThreadId,
   status: OrchestrationV2Run["status"] = "completed",
   ordinal = 1,
+  at = old,
 ) {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const runId = RunId.make(`run:${threadId}:${ordinal}`);
@@ -85,7 +86,7 @@ const createRun = Effect.fn(function* (
     id: EventId.make(`event:${runId}`),
     type: "run.created",
     threadId,
-    occurredAt: old,
+    occurredAt: at,
     payload: {
       id: runId,
       threadId,
@@ -97,9 +98,9 @@ const createRun = Effect.fn(function* (
       rootNodeId: null,
       activeAttemptId: null,
       status,
-      requestedAt: old,
-      startedAt: status === "queued" ? null : old,
-      completedAt: ["completed", "rolled_back", "failed"].includes(status) ? old : null,
+      requestedAt: at,
+      startedAt: status === "queued" ? null : at,
+      completedAt: ["completed", "rolled_back", "failed"].includes(status) ? at : null,
       checkpointId: null,
       contextHandoffId: null,
     },
@@ -142,8 +143,7 @@ const createItem = Effect.fn(function* (
   });
 });
 
-/** A secret card still open after its run; `detached` once its call let go of it. */
-const createSecretCard = Effect.fn(function* (threadId: ThreadId, runId: RunId, detached: boolean) {
+const createSecretCard = Effect.fn(function* (threadId: ThreadId, runId: RunId) {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   yield* store.apply({
     id: EventId.make(`event:secret:${runId}`),
@@ -171,16 +171,6 @@ const createSecretCard = Effect.fn(function* (threadId: ThreadId, runId: RunId, 
       secretStatus: "pending",
       providerInstanceId,
       projectId: ProjectId.make("project:settlement"),
-      // A crash left the call that waited on it named, in the run that is now over.
-      ...(detached
-        ? { detached: true }
-        : {
-            waitingCall: {
-              id: `call:${runId}`,
-              runId,
-              nodeId: NodeId.make(`node:secret:${runId}`),
-            },
-          }),
     },
   });
 });
@@ -291,12 +281,12 @@ it.effect(
           pendingBackgroundTasks: [{ taskId: "running-task", kind: "subagent" }],
         },
       });
-      // An open secret card holds the thread: settling would close the card the user may answer.
-      // One a crash left attached in a finished run holds it the same way.
-      for (const detached of [true, false]) {
-        const secret = yield* createThread(detached ? "detached-secret" : "stranded-secret");
-        yield* createSecretCard(secret, yield* createRun(secret), detached);
-      }
+      // Settling would close the card the user can still answer.
+      const secret = yield* createThread("durable-secret");
+      yield* createSecretCard(secret, yield* createRun(secret));
+      const movedPastSecret = yield* createThread("completed-after-secret");
+      yield* createSecretCard(movedPastSecret, yield* createRun(movedPastSecret));
+      yield* createRun(movedPastSecret, "completed", 2, DateTime.add(old, { seconds: 1 }));
       const candidates = yield* store.getSettlementCandidates();
       const shell = yield* store.getShellSnapshot({ location: "active" });
       const eligible = candidates.filter((thread) =>
@@ -304,7 +294,17 @@ it.effect(
       );
       assert.deepEqual(
         new Set(eligible.map((thread) => thread.id)),
-        new Set([idle, completed, queued, snoozed, woke, background, persistent, rolledBack]),
+        new Set([
+          idle,
+          completed,
+          queued,
+          snoozed,
+          woke,
+          background,
+          persistent,
+          rolledBack,
+          movedPastSecret,
+        ]),
       );
       assert.deepEqual(
         new Set(eligible.map((thread) => thread.id)),

@@ -81,10 +81,8 @@ export function restartContinuationBlocked(
   return projection.turnItems.some(
     (item) =>
       item.type === "secret_request" &&
-      (item.runId === source.id || item.waitingCall?.runId === source.id) &&
+      item.runId === source.id &&
       (item.secretStatus === "pending" ||
-        // An answer its call never returned wakes the thread instead.
-        (item.waitingCall?.runId === source.id && item.delivered !== true) ||
         (item.secretStatus === "cancelled" &&
           item.completedAt !== null &&
           source.completedAt !== null &&

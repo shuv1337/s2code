@@ -10,7 +10,6 @@ import {
   type OrchestrationV2ThreadProjection,
   isOrchestrationV2WorkActive,
   ThreadId,
-  type TurnItemId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -30,7 +29,7 @@ import {
   restartContinuationRun,
   restartStopRequested,
 } from "./RestartContinuation.ts";
-import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
+import { isBufferedProviderNotification, isSecretRequestWake } from "./NotificationMailbox.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import {
   endOrphanedNativeSubagent,
@@ -430,6 +429,9 @@ export const make = Effect.gen(function* () {
       const bufferedMessageIds = new Set(
         queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
       );
+      const secretWakeIds = new Set(
+        queuedMessages.filter(isSecretRequestWake).map((message) => message.id),
+      );
       const retryableMessageIds = new Set(
         queuedMessages
           .filter(
@@ -446,8 +448,10 @@ export const make = Effect.gen(function* () {
         retryableMessageIds.has(run.userMessageId),
       );
       // Nobody reviews a delegated, agent-sent or scheduled prompt, so it is sent again instead.
-      const unattendedRuns = continueAfterRestart
-        ? unstartedRuns.filter((run) =>
+      const unattendedRuns = unstartedRuns.filter(
+        (run) =>
+          secretWakeIds.has(run.userMessageId) ||
+          (continueAfterRestart &&
             queuedMessages.some(
               (message) =>
                 message.id === run.userMessageId &&
@@ -455,9 +459,8 @@ export const make = Effect.gen(function* () {
                 message.notification === undefined &&
                 message.delegatedCompletion === undefined &&
                 (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
-            ),
-          )
-        : [];
+            )),
+      );
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of unattendedRuns) {
@@ -586,6 +589,8 @@ export const make = Effect.gen(function* () {
         ...queuedRunsInDeliveryOrder({ runs: queuedRuns, messages: queuedMessages }),
       ];
       for (const [index, run] of heldRuns.entries()) {
+        // A committed secret answer remains queued for delivery after activation.
+        if (secretWakeIds.has(run.userMessageId)) continue;
         if (bufferedMessageIds.has(run.userMessageId)) {
           runs.push(run);
           continue;
@@ -692,9 +697,6 @@ export const make = Effect.gen(function* () {
           },
         });
       }
-      // A card two recovered runs name is detached once.
-      const detachedCardIds = new Set<string>();
-      const secretWakes: Array<TurnItemId> = [];
       for (const run of runs) {
         events.push({
           id: yield* allocateEventId(),
@@ -796,28 +798,13 @@ export const make = Effect.gen(function* () {
               candidate.status === "running" ||
               candidate.status === "waiting"),
         )) {
-          // A secret card is T3's own, so it outlives the process. The call that waited on it is
-          // gone: the card stays open, detached, and its answer wakes the thread. A card a later
-          // run waited on is detached below. An older card closes with its run, as it always did.
+          // Durable cards remain answerable after restart. Legacy cards close with their run.
           if (
             item.type === "secret_request" &&
             item.secretStatus === "pending" &&
             item.providerInstanceId !== undefined
-          ) {
-            if (item.detached === true || detachedCardIds.has(item.id)) continue;
-            detachedCardIds.add(item.id);
-            events.push({
-              id: yield* allocateEventId(),
-              type: "turn-item.updated",
-              threadId: projection.thread.id,
-              runId: run.id,
-              ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-              providerInstanceId: run.providerInstanceId,
-              occurredAt: now,
-              payload: { ...item, detached: true, updatedAt: now },
-            });
+          )
             continue;
-          }
           // Cut native subagents do not resume; record them for the continuation to restart.
           if (run.status === "waiting") recordCancelledBackgroundItem(item);
           else if (item.type === "subagent" && item.origin === "provider_native")
@@ -831,35 +818,6 @@ export const make = Effect.gen(function* () {
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
             payload: cancelledItem(item, now),
-          });
-        }
-        for (const item of projection.turnItems) {
-          if (item.type !== "secret_request" || item.waitingCall?.runId !== run.id) continue;
-          // An answer the call held but never returned wakes the thread once the worker runs.
-          if (
-            (item.secretStatus === "saved" || item.secretStatus === "declined") &&
-            item.delivered !== true
-          ) {
-            secretWakes.push(item.id);
-            continue;
-          }
-          if (
-            item.secretStatus !== "pending" ||
-            item.providerInstanceId === undefined ||
-            item.detached === true ||
-            detachedCardIds.has(item.id)
-          )
-            continue;
-          detachedCardIds.add(item.id);
-          // It keeps naming the call's run, so that run is not continued past the card either.
-          events.push({
-            id: yield* allocateEventId(),
-            type: "turn-item.updated",
-            threadId: projection.thread.id,
-            ...(item.runId === null ? {} : { runId: item.runId }),
-            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-            occurredAt: now,
-            payload: { ...item, detached: true, updatedAt: now },
           });
         }
         // Queued runs and unsent resumes leave no visible turn behind, so there is nothing to explain.
@@ -1089,28 +1047,20 @@ export const make = Effect.gen(function* () {
         if (Option.isSome(previous) && previous.value.request.type === "provider-runtime.continue")
           processLossCount += previous.value.request.processLossCount ?? 0;
       }
-      const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = [
-        ...(continuationRun
-          ? [
-              {
-                id: `effect:restart-continuation:${continuationRun.id}`,
-                commandId,
-                threadId: projection.thread.id,
-                request: {
-                  type: "provider-runtime.continue" as const,
-                  sourceRunId: continuationRun.id,
-                  processLossCount,
-                },
+      const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = continuationRun
+        ? [
+            {
+              id: `effect:restart-continuation:${continuationRun.id}`,
+              commandId,
+              threadId: projection.thread.id,
+              request: {
+                type: "provider-runtime.continue",
+                sourceRunId: continuationRun.id,
+                processLossCount,
               },
-            ]
-          : []),
-        ...secretWakes.map((turnItemId) => ({
-          id: `effect:secret-request-wake:${turnItemId}`,
-          commandId,
-          threadId: projection.thread.id,
-          request: { type: "secret-request.wake" as const, turnItemId },
-        })),
-      ];
+            },
+          ]
+        : [];
       const stoppedSessions = projection.providerSessions.filter(
         (candidate) => candidate.status !== "stopped" && candidate.status !== "error",
       ).length;

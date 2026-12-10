@@ -417,13 +417,6 @@ export const OrchestrationV2ToolCapabilities = Schema.Struct({
   supportsDynamicToolCallbacks: Schema.Boolean,
   /** The agent can mark background work it resumes from, so the thread holds as waiting. */
   supportsBackgroundWait: Schema.optional(Schema.Boolean),
-  /**
-   * The provider keeps a T3 MCP call open for an hour, so `request_secret` may wait in the call.
-   * Only Claude and Codex set it. Absent, the call returns `pending` after 45 s, under every other
-   * client's own tool-call timeout: OpenCode 1.x 60 s (MCP SDK default), OpenCode 2 12 h,
-   * Antigravity 180 s; Cursor, Pi, Muse and the ACP agents get the same 45 s.
-   */
-  supportsLongToolCalls: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ToolCapabilities = typeof OrchestrationV2ToolCapabilities.Type;
 
@@ -2048,13 +2041,6 @@ export const OrchestrationV2SecretRequestField = Schema.Struct({
 });
 export type OrchestrationV2SecretRequestField = typeof OrchestrationV2SecretRequestField.Type;
 
-/** A `request_secret` call waiting on a card; a `requestId` call may come from a later run. */
-const OrchestrationV2SecretRequestCall = Schema.Struct({
-  id: Schema.String,
-  runId: RunId,
-  nodeId: NodeId,
-});
-
 const OrchestrationV2SecretRequestFields = {
   type: Schema.Literal("secret_request"),
   label: TrimmedNonEmptyString,
@@ -2070,15 +2056,6 @@ const OrchestrationV2SecretRequestFields = {
    */
   providerInstanceId: Schema.optional(ProviderInstanceId),
   projectId: Schema.optional(ProjectId),
-  /**
-   * The call waiting on this card. While it is pending, or answered and not yet `delivered`, the
-   * answer is that call's to return; once the call lets go of it, the answer wakes the thread.
-   */
-  waitingCall: Schema.optional(OrchestrationV2SecretRequestCall),
-  /** The waiting call returned the answer, so nothing wakes the thread for it. */
-  delivered: Schema.optional(Schema.Boolean),
-  /** No tool call is waiting on this pending card, so its answer wakes the thread. */
-  detached: Schema.optional(Schema.Boolean),
 } as const;
 
 export const OrchestrationV2LinkRequestStatus = Schema.Literals([
@@ -4551,14 +4528,6 @@ const OrchestrationV2InternalCommand = Schema.Union([
     delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
-    /**
-     * With `call`: `detached` lets go of the card if that call still holds it (an answer it
-     * still owes then wakes the thread); absent, the call attaches. `delivered` says the call is
-     * returning the answer it holds.
-     */
-    detached: Schema.optional(Schema.Boolean),
-    delivered: Schema.optional(Schema.Boolean),
-    call: Schema.optional(OrchestrationV2SecretRequestCall),
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({

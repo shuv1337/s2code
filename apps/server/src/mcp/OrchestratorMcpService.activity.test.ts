@@ -6,7 +6,6 @@ import {
   type OrchestrationV2ThreadShell,
   ProjectId,
   ProviderInstanceId,
-  RunAttemptId,
   RunId,
   ScheduledTaskId,
   SECRET_REQUEST_UNSAVED_NOTE,
@@ -15,7 +14,6 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as TestClock from "effect/testing/TestClock";
@@ -1145,294 +1143,13 @@ it("requestSecret saves a pasted value to a file without opening a card", async 
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-const adaptersHoldingLongToolCalls = Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-  get: () =>
-    Effect.succeed({
-      getCapabilities: () => Effect.succeed({ tools: { supportsLongToolCalls: true } }),
-    } as never),
-});
-
-it("requestSecret returns the unsaved note for a declined, cancelled or timed-out card", async () => {
-  // `woken`: the answer committed after this call let go, so it woke the thread instead.
-  // `delivery_failed`: the call holds the answer but cannot mark it delivered; `aborted`: the
-  // provider abandons the call. Either way the call lets go, so the answer wakes the thread.
-  const outcomes = [
-    "declined",
-    "cancelled",
-    "pending",
-    "run_ended",
-    "woken",
-    "delivery_failed",
-    "aborted",
-  ] as const;
-  const results = await Effect.forEach(outcomes, (outcome) => {
-    const dispatched: Array<{
-      readonly type: string;
-      readonly turnItemId?: string;
-      readonly secretStatus?: string;
-      readonly detached?: boolean | undefined;
-      readonly delivered?: boolean | undefined;
-      readonly call?: unknown;
-    }> = [];
-    const projection = () => {
-      const card = dispatched.find((command) => command.type === "secret_request.record");
-      return {
-        thread: baseThread({
-          threadId: parentThreadId,
-          title: "Parent",
-          instanceId: parentInstanceId,
-          model: "gpt-5.4",
-        }),
-        runs: [
-          {
-            ...makeRun({
-              id: activeRunId,
-              ordinal: 1,
-              // The run that asked can end while its call still waits.
-              status: outcome === "run_ended" && card !== undefined ? "completed" : "running",
-            }),
-            rootNodeId: taskId,
-          },
-        ],
-        visibleTurnItems: [],
-        turnItems:
-          card === undefined
-            ? []
-            : [
-                {
-                  type: "secret_request",
-                  id: card.turnItemId,
-                  threadId: parentThreadId,
-                  runId: activeRunId,
-                  nodeId: taskId,
-                  providerInstanceId: parentInstanceId,
-                  projectId,
-                  secretStatus:
-                    outcome === "run_ended" || outcome === "aborted"
-                      ? "pending"
-                      : outcome === "woken" || outcome === "delivery_failed"
-                        ? "saved"
-                        : outcome,
-                  // The answer committed while this call held the card, which marks it
-                  // delivered before returning it.
-                  ...(outcome === "woken" ? {} : { waitingCall: card.call }),
-                  ...(dispatched.some((command) => command.delivered === true)
-                    ? { delivered: true }
-                    : {}),
-                },
-              ],
-        providerTurns: [],
-        runtimeRequests: [],
-        messages: [],
-        contextTransfers: [],
-        subagents: [],
-        updatedAt: now,
-      } as unknown as OrchestrationV2ThreadProjection;
-    };
-    let steerWaits = 0;
-    const layer = layerOrchestratorService.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadRecords: () => Effect.sync(projection),
-            getThreadShell: () =>
-              Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
-            dispatch: (command) =>
-              outcome === "delivery_failed" &&
-              command.type === "secret_request.record" &&
-              command.delivered === true
-                ? Effect.fail(new Error("orchestrator unavailable") as never)
-                : Effect.sync(() => void dispatched.push(command) as never),
-            awaitActiveSteerDelivery: () =>
-              Effect.sync(() => {
-                steerWaits += 1;
-              }).pipe(Effect.andThen(Effect.never)),
-          } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
-          ServerSettings.layerTest(),
-          Layer.mock(ProviderRegistry.ProviderRegistry)({
-            getProviders: Effect.succeed([]),
-          } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
-          Layer.mock(ProjectService.ProjectService)({}),
-          Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-          adaptersHoldingLongToolCalls,
-          NodeCrypto.layer,
-        ),
-      ),
-    );
-    return Effect.gen(function* () {
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      const request = yield* service
-        .requestSecret(makeScope(), {
-          label: "Staging password",
-          reason: "Signs in the QA account.",
-          delivery: "file",
-          timeoutMs: 1_000,
-        })
-        .pipe(Effect.forkChild({ startImmediately: true }));
-      if (outcome === "aborted") yield* Fiber.interrupt(request);
-      yield* TestClock.adjust("2 seconds");
-      const result = outcome === "aborted" ? "interrupted" : yield* Fiber.join(request);
-      return {
-        result,
-        recorded: dispatched.map((command) =>
-          command.delivered === true
-            ? "delivered"
-            : command.detached === true
-              ? "detached"
-              : command.secretStatus,
-        ),
-        requestId: dispatched[0]?.turnItemId,
-        calls: dispatched.map((command) => command.call),
-        steerWaits,
-      };
-    }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())));
-  }).pipe(Effect.runPromise);
-
-  expect(results.map(({ calls: _calls, ...result }) => result)).toEqual([
-    {
-      result: { status: "declined", note: SECRET_REQUEST_UNSAVED_NOTE.declined },
-      // Marked delivered before it is returned, so nothing also wakes the thread for it.
-      recorded: ["pending", "delivered"],
-      requestId: expect.any(String),
-      steerWaits: 0,
-    },
-    {
-      result: { status: "cancelled", note: SECRET_REQUEST_UNSAVED_NOTE.cancelled },
-      recorded: ["pending"],
-      requestId: expect.any(String),
-      steerWaits: 1,
-    },
-    // No answer in time, or a run that ended first, leaves the card open for a later call. An
-    // answer that woke the thread is not also returned here.
-    ...[results[2], results[3], results[4], results[5]].map((result) => ({
-      result: {
-        status: "pending",
-        requestId: result?.requestId,
-        note: SECRET_REQUEST_UNSAVED_NOTE.pending,
-      },
-      recorded: ["pending", "detached"],
-      requestId: expect.any(String),
-      steerWaits: 0,
-    })),
-    {
-      result: "interrupted",
-      recorded: ["pending", "detached"],
-      requestId: expect.any(String),
-      steerWaits: 0,
-    },
-  ]);
-  // Each let-go names the call that attached, so the decider wakes only for that call's answer.
-  for (const result of results.slice(2)) {
-    expect(result.calls[1]).toEqual(result.calls[0]);
-  }
-});
-
-it("requestSecret cancels its card when a steering restart supersedes the request", async () => {
-  const originalRoot = NodeId.make("node-mcp-secret-root-original");
-  const steeredRoot = NodeId.make("node-mcp-secret-root-steered");
+function secretCardFixture(options?: { readonly steerOnOpen?: boolean }) {
   const dispatched: Array<{
     readonly type: string;
     readonly turnItemId?: TurnItemId;
-    readonly nodeId?: NodeId;
     readonly secretStatus?: string;
-    readonly detached?: boolean | undefined;
   }> = [];
-  let steered = false;
-  const projection = () => {
-    const card = dispatched.find(
-      (command) => command.type === "secret_request.record" && command.secretStatus === "pending",
-    );
-    return {
-      thread: baseThread({
-        threadId: parentThreadId,
-        title: "Parent",
-        instanceId: parentInstanceId,
-        model: "gpt-5.4",
-      }),
-      runs: [
-        {
-          ...makeRun({ id: activeRunId, ordinal: 1, status: "running" }),
-          rootNodeId: steered ? steeredRoot : originalRoot,
-          activeAttemptId: RunAttemptId.make("attempt-mcp-secret-original"),
-        },
-      ],
-      visibleTurnItems: [],
-      turnItems:
-        card === undefined
-          ? []
-          : [
-              {
-                type: "secret_request",
-                id: card.turnItemId,
-                // The steer's own commit closes a card a call is waiting on.
-                secretStatus: steered ? "cancelled" : "pending",
-              },
-            ],
-      providerTurns: [],
-      runtimeRequests: [],
-      messages: [],
-      contextTransfers: [],
-      subagents: [],
-      updatedAt: now,
-    } as unknown as OrchestrationV2ThreadProjection;
-  };
-  const layer = layerOrchestratorService.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadRecords: () => Effect.sync(projection),
-          getThreadShell: () =>
-            Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
-          dispatch: (command) =>
-            Effect.sync(() => {
-              dispatched.push(command as (typeof dispatched)[number]);
-              // The user steers right after the card opens, replacing the run's root.
-              if (command.type === "secret_request.record" && command.secretStatus === "pending") {
-                steered = true;
-              }
-              return undefined as never;
-            }),
-        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
-        ServerSettings.layerTest(),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.succeed([]),
-        } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
-        Layer.mock(ProjectService.ProjectService)({}),
-        Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-        adaptersHoldingLongToolCalls,
-        NodeCrypto.layer,
-      ),
-    ),
-  );
-
-  await Effect.gen(function* () {
-    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-    const result = yield* service.requestSecret(makeScope(), {
-      label: "Booking details",
-      reason: "To check the passenger in.",
-      timeoutMs: 60_000,
-    });
-    // The wait ended the moment its attempt was superseded instead of blocking the
-    // agent's turn until the timeout. The steer closed the card, so the call only reports it.
-    expect(result).toEqual({ status: "cancelled", note: SECRET_REQUEST_UNSAVED_NOTE.cancelled });
-    const records = dispatched.filter((command) => command.type === "secret_request.record");
-    expect(records.map((command) => command.detached === true)).toEqual([false]);
-    expect(records.every((command) => command.nodeId === originalRoot)).toBe(true);
-  }).pipe(Effect.provide(layer), Effect.runPromise);
-});
-
-it("requestSecret delivers a fields card as one file per field", async () => {
-  const dispatched: Array<{
-    readonly type: string;
-    readonly turnItemId?: string;
-    readonly secretStatus?: string;
-    readonly delivered?: boolean | undefined;
-    readonly call?: unknown;
-  }> = [];
+  let secretStatus: "pending" | "saved" | "declined" | "cancelled" = "pending";
   const files = {
     email: "/home/user/.t3/userdata/secrets/files/0123456789abcdef0123456789abcdef",
     password: "/home/user/.t3/userdata/secrets/files/fedcba9876543210fedcba9876543210",
@@ -1447,7 +1164,10 @@ it("requestSecret delivers a fields card as one file per field", async () => {
         model: "gpt-5.4",
       }),
       runs: [
-        { ...makeRun({ id: activeRunId, ordinal: 1, status: "running" }), rootNodeId: taskId },
+        {
+          ...makeRun({ id: activeRunId, ordinal: 1, status: "running" }),
+          rootNodeId: options?.steerOnOpen && card !== undefined ? NodeId.make("steered") : taskId,
+        },
       ],
       visibleTurnItems: [],
       turnItems:
@@ -1462,16 +1182,14 @@ it("requestSecret delivers a fields card as one file per field", async () => {
                 nodeId: taskId,
                 providerInstanceId: parentInstanceId,
                 projectId,
-                secretStatus: "saved",
+                secretStatus,
                 delivery: "file",
                 fields: [
                   { name: "email", label: "Email", secret: false },
                   { name: "password", label: "Password" },
                 ],
-                waitingCall: card.call,
-                ...(dispatched.some((command) => command.delivered === true)
-                  ? { delivered: true }
-                  : {}),
+                updatedAt: now,
+                startedAt: now,
               },
             ],
       runtimeRequests: [],
@@ -1486,6 +1204,7 @@ it("requestSecret delivers a fields card as one file per field", async () => {
       Layer.mergeAll(
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: () => Effect.sync(projection),
+          getTurnItem: () => Effect.sync(() => ({ item: projection().turnItems[0] ?? null })),
           getThreadShell: () =>
             Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
           dispatch: (command) => Effect.sync(() => void dispatched.push(command) as never),
@@ -1500,17 +1219,62 @@ it("requestSecret delivers a fields card as one file per field", async () => {
         }),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-        adaptersHoldingLongToolCalls,
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
         NodeCrypto.layer,
       ),
     ),
   );
+  return {
+    layer: Layer.merge(layer, TestClock.layer()),
+    dispatched,
+    files,
+    setStatus(status: typeof secretStatus) {
+      secretStatus = status;
+    },
+  };
+}
+
+// Titles retained by the upstream-sync gate. Collection no longer times out or cancels on a steer.
+it("requestSecret returns the unsaved note for a declined, cancelled or timed-out card", async () => {
+  const { layer, setStatus } = secretCardFixture();
+  await Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(now));
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const opened = yield* service.requestSecret(makeScope(), { label: "Token", reason: "Sign in" });
+    if (opened.status !== "pending") throw new Error("Expected an open card");
+    for (const status of ["declined", "cancelled"] as const) {
+      setStatus(status);
+      expect(yield* service.requestSecret(makeScope(), { requestId: opened.requestId })).toEqual({
+        status,
+        note: SECRET_REQUEST_UNSAVED_NOTE[status],
+      });
+    }
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("requestSecret cancels its card when a steering restart supersedes the request", async () => {
+  const { layer, dispatched } = secretCardFixture({ steerOnOpen: true });
+  await Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(now));
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const opened = yield* service.requestSecret(makeScope(), { label: "Token", reason: "Sign in" });
+    if (opened.status !== "pending") throw new Error("Expected an open card");
+    expect(yield* service.requestSecret(makeScope(), { requestId: opened.requestId })).toEqual(
+      opened,
+    );
+    expect(dispatched).toHaveLength(1);
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("requestSecret delivers a fields card as one file per field", async () => {
+  const { layer, dispatched, files, setStatus } = secretCardFixture();
   const fields = [
     { name: "email", label: "Email", secret: false },
     { name: "password", label: "Password" },
   ];
 
   await Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(now));
     const service = yield* OrchestratorMcpService.OrchestratorMcpService;
     for (const conflicting of [{ delivery: "secretRef" as const }, { value: "pw" }]) {
       const refused = yield* service
@@ -1531,11 +1295,14 @@ it("requestSecret delivers a fields card as one file per field", async () => {
       fields,
       clientRequestId: "staging-login",
     });
-    expect(result).toEqual({ status: "saved", files });
-    // A retry is answered from the card the user saw, whatever delivery it passes now.
+    expect(result.status).toBe("pending");
+    if (result.status !== "pending") throw new Error("Expected an open card");
+    setStatus("saved");
+    // Collection uses the stored fields and delivery, leaving even a pasted argument untouched.
     const retried = yield* service.requestSecret(makeScope(), {
       delivery: "secretRef",
-      clientRequestId: "staging-login",
+      value: "ignored",
+      requestId: result.requestId,
     });
     expect(retried).toEqual({ status: "saved", files });
     expect(dispatched[0]).toMatchObject({

@@ -1473,8 +1473,7 @@ type ShellThreadRow = {
   readonly blocking_failure_payload_json: string | null;
   readonly pending_request_payload_json: string | null;
   readonly pending_secret_request_payload_json: string | null;
-  readonly detached_secret_request_payload_json: string | null;
-  readonly waited_secret_request_payload_json: string | null;
+  readonly durable_secret_request_payload_json: string | null;
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
@@ -2041,30 +2040,24 @@ function secretRequestAsPendingInput(
 }
 
 /**
- * A link card, or a secret card no live call waits on, asks after its run until the user writes
- * again or a later run completes; the shell SQL checks the later run. A secret card asks from its
- * own live run, or from the live run whose call waits on it.
+ * Durable secret and link cards ask after their run until the user writes again or a later run
+ * completes. Legacy secret cards ask only during their own run.
  */
 const waitsOnUser = (
   item: OrchestrationV2TurnItem,
-  liveRunRoots: ReadonlyMap<RunId, NodeId | null>,
+  liveRunIds: ReadonlySet<RunId>,
   latestUserAuthoredMessageAt: DateTime.Utc | null,
   latestCompletedRunRequestedAt: DateTime.Utc | null,
 ) => {
-  if (item.type === "secret_request" && item.runId !== null && liveRunRoots.has(item.runId)) {
+  if (item.type === "secret_request" && item.runId !== null && liveRunIds.has(item.runId)) {
     return true;
   }
-  const stillAsks =
+  return (
+    (item.type === "link_request" ||
+      (item.type === "secret_request" && item.providerInstanceId !== undefined)) &&
     linkCardStillAsks(item, latestUserAuthoredMessageAt) &&
-    linkCardStillAsks(item, latestCompletedRunRequestedAt);
-  if (item.type === "link_request") return stillAsks;
-  // An older card asks only from its own live run.
-  if (item.type !== "secret_request" || item.providerInstanceId === undefined) return false;
-  const callLive =
-    item.waitingCall !== undefined &&
-    liveRunRoots.has(item.waitingCall.runId) &&
-    liveRunRoots.get(item.waitingCall.runId) === item.waitingCall.nodeId;
-  return item.detached !== true && callLive ? true : stillAsks;
+    linkCardStillAsks(item, latestCompletedRunRequestedAt)
+  );
 };
 
 const linkCardStillAsks = (item: OrchestrationV2TurnItem, movedOnAt: DateTime.Utc | null) =>
@@ -2096,9 +2089,7 @@ export function threadShellFromProjection(
   const activityRun =
     runs.filter(isActivityRunForShell).toSorted((left, right) => right.ordinal - left.ordinal)[0] ??
     null;
-  const liveRunRoots = new Map(
-    runs.filter(isActivityRunForShell).map((run) => [run.id, run.rootNodeId] as const),
-  );
+  const liveRunIds = new Set(runs.filter(isActivityRunForShell).map((run) => run.id));
   let pendingRuntimeRequest = pendingRuntimeRequestSummary(
     projection.runtimeRequests
       .filter((request) => request.status === "pending")
@@ -2134,7 +2125,7 @@ export function threadShellFromProjection(
             item.status === "waiting" &&
             waitsOnUser(
               item,
-              liveRunRoots,
+              liveRunIds,
               latestUserAuthoredMessageAt,
               latestCompletedRunRequestedAt,
             ),
@@ -7123,8 +7114,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
                   )
                   OR item.type IN ('command_execution', 'dynamic_tool', 'subagent')
-                  -- An open card may be waited on from a later run than its own.
-                  OR item.type = 'secret_request'
                   OR (
                     item.type = 'user_input_request'
                     AND json_extract(item.payload_json, '$.requestId') IN (
@@ -7143,23 +7132,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     )
                   )
                 )
-              ORDER BY item.ordinal ASC, item.turn_item_id ASC
-            `,
-            // An answer a live run's call held but never returned. Only a call in the card's own
-            // run holds one, so the run index bounds this to the unfinished runs' items.
-            owedSecretRequests: sql<PayloadRow>`
-              SELECT item.payload_json FROM orchestration_v2_projection_turn_items AS item
-                INDEXED BY orchestration_v2_projection_turn_items_run_ordinal_idx
-              WHERE item.run_id IN (
-                  SELECT run_id FROM orchestration_v2_projection_runs
-                  WHERE thread_id = ${threadId}
-                    AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-                )
-                AND item.thread_id = ${threadId} AND item.type = 'secret_request'
-                AND item.status IN ('completed', 'cancelled')
-                AND json_extract(item.payload_json, '$.secretStatus') IN ('saved', 'declined')
-                AND json_extract(item.payload_json, '$.waitingCall.runId') = item.run_id
-                AND json_extract(item.payload_json, '$.delivered') IS NULL
               ORDER BY item.ordinal ASC, item.turn_item_id ASC
             `,
           };
@@ -7186,7 +7158,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             runtimeRequests,
             messages,
             turnItems,
-            owedSecretRequests,
           ] = yield* Effect.all([
             decodeRows(decodeRunPayload, threadId)(readRows("runs")),
             decodeRows(decodeRunAttemptPayload, threadId)(readRows("attempts")),
@@ -7198,7 +7169,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             decodeRows(decodeRuntimeRequestPayload, threadId)(readRows("runtimeRequests")),
             decodeRows(decodeMessagePayload, threadId)(readRows("messages")),
             decodeRows(decodeTurnItemPayload, threadId)(readRows("turnItems")),
-            decodeRows(decodeTurnItemPayload, threadId)(readRows("owedSecretRequests")),
           ]);
           return {
             thread,
@@ -7211,7 +7181,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             providerTurns,
             runtimeRequests,
             messages,
-            turnItems: [...turnItems, ...owedSecretRequests],
+            turnItems,
           } satisfies ProjectionRuntimeRecoveryState;
         },
         (effect, threadId) =>
@@ -10498,34 +10468,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       LIMIT 1
     )`;
 
-    /**
-     * Secret cards that ask outside the run that opened them. Still `waiting`, so active_run_idx
-     * finds them without the settled history; keep `status IN` matching that index exactly. An
-     * older card, from before cards outlived their call, asks only from its own live run.
-     */
-    const secretCallLive = (item: ReturnType<typeof sql.literal>) => sql`EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_runs waiter
-      WHERE waiter.run_id = json_extract(${item}.payload_json, '$.waitingCall.runId')
-        AND waiter.status IN ('preparing', 'starting', 'running', 'waiting')
-        AND json_extract(waiter.payload_json, '$.rootNodeId')
-          = json_extract(${item}.payload_json, '$.waitingCall.nodeId')
-    )`;
-    const openSecretRequest = (item: ReturnType<typeof sql.literal>) => sql`
-      ${item}.status IN ('pending', 'running', 'waiting')
-      AND ${item}.type = 'secret_request' AND ${item}.status = 'waiting'
-      AND json_extract(${item}.payload_json, '$.providerInstanceId') IS NOT NULL`;
-    /** One a live call waits on, from a later run than the one that opened it. */
-    const secretRequestWaitedOn = (alias: string) => {
-      const item = sql.literal(alias);
-      return sql`${openSecretRequest(item)}
-        AND json_extract(${item}.payload_json, '$.detached') IS NOT 1
-        AND ${secretCallLive(item)}`;
-    };
-    /** One no live call waits on (detached, or naming a call whose run is over), after its run. */
+    // Keep status IN aligned with the partial index so finished history is never scanned.
     const secretRequestAsksAfterRun = (alias: string) => {
       const item = sql.literal(alias);
-      return sql`${openSecretRequest(item)}
-        AND (json_extract(${item}.payload_json, '$.detached') = 1 OR NOT ${secretCallLive(item)})
+      return sql`${item}.status IN ('pending', 'running', 'waiting')
+        AND ${item}.type = 'secret_request' AND ${item}.status = 'waiting'
+        AND json_extract(${item}.payload_json, '$.providerInstanceId') IS NOT NULL
         -- linkCardStillAsks: a later completed run has moved past the card.
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runs later
@@ -10701,16 +10649,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND ${secretRequestAsksAfterRun("secret")}
                 ORDER BY secret.updated_at DESC, secret.turn_item_id DESC
                 LIMIT 1
-              ) AS detached_secret_request_payload_json,
-              (
-                SELECT secret.payload_json
-                FROM orchestration_v2_projection_turn_items secret
-                  INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
-                WHERE secret.thread_id = t.thread_id
-                  AND ${secretRequestWaitedOn("secret")}
-                ORDER BY secret.updated_at DESC, secret.turn_item_id DESC
-                LIMIT 1
-              ) AS waited_secret_request_payload_json,
+              ) AS durable_secret_request_payload_json,
               (
                 SELECT link.payload_json
                 FROM orchestration_v2_projection_turn_items link
@@ -11424,20 +11363,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           row.pending_secret_request_payload_json === null
             ? null
             : yield* decodeTurnItemPayload(row.pending_secret_request_payload_json);
-        const waitedSecretCard =
-          row.waited_secret_request_payload_json === null
-            ? null
-            : yield* decodeTurnItemPayload(row.waited_secret_request_payload_json);
         // After its run, a card asks until the user writes again; the SQL checked the later run.
         const cardsAskingAfterRun = [
-          row.detached_secret_request_payload_json === null
+          row.durable_secret_request_payload_json === null
             ? null
-            : yield* decodeTurnItemPayload(row.detached_secret_request_payload_json),
+            : yield* decodeTurnItemPayload(row.durable_secret_request_payload_json),
           row.pending_link_request_payload_json === null
             ? null
             : yield* decodeTurnItemPayload(row.pending_link_request_payload_json),
         ].filter((item) => item !== null && linkCardStillAsks(item, latestUserAuthoredMessageAt));
-        const waitingCards = [liveSecretCard, waitedSecretCard, ...cardsAskingAfterRun].filter(
+        const waitingCards = [liveSecretCard, ...cardsAskingAfterRun].filter(
           (item) => item !== null,
         );
         let pendingRuntimeRequest =

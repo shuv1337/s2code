@@ -42,8 +42,6 @@ backend.
 - Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.
 - Never auto-continue a turn that is archived, settled, snoozed, user-stopped, or waiting on a
   blocking user action (approval, question, or secret).
-- A secret card is T3's own state, not a provider callback, so recovery leaves it open and marks
-  it detached instead of expiring it: the user's answer, not a continuation, wakes the thread.
-  An answer committed while a call waits is that call's until it marks it delivered. If the call
-  lets go first (timeout, abort, failed record) or dies with the process, its release or startup
-  recovery wakes the thread with the card's fixed message id, so the answer arrives once.
+- Recovery leaves durable secret cards open. Answers commit with a notification before delivery
+  to the provider. Recovery keeps queued secret notifications and resends unaccepted starts
+  through the existing recovery path, using the original message id.

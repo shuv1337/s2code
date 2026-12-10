@@ -175,7 +175,9 @@ import {
 } from "./RestartBackgroundNote.ts";
 import {
   isBufferedProviderNotification,
+  isSecretRequestWake,
   isUndeliveredMailboxSteer,
+  secretRequestWakeMessageId,
 } from "./NotificationMailbox.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
@@ -543,7 +545,6 @@ export interface OrchestratorV2Shape {
   readonly hasUnsettledCheckpointCapture: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
-  readonly awaitActiveSteerDelivery: (threadId: ThreadId) => Effect.Effect<void>;
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, OrchestratorV2Error>;
@@ -3862,14 +3863,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     (effect) => Effect.ignore(effect),
   );
 
-  const awaitActiveSteerDelivery = Effect.fn("Orchestrator.awaitActiveSteerDelivery")(
-    function* (threadId: ThreadId) {
-      const effectIds = yield* effectOutbox.listUnsettledSteerEffectIds(threadId);
-      yield* Effect.forEach(effectIds, effectOutbox.awaitSettled, { discard: true });
-    },
-    (effect) => Effect.ignore(effect),
-  );
-
   // A launch without a message prepares its worktree with no run to queue behind. A message
   // waits for it, outside the thread lock the bind needs, rather than start in the checkout.
   const awaitLaunchWorktree = Effect.fn("Orchestrator.awaitLaunchWorktree")(
@@ -7038,28 +7031,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const pending = yield* projectionStore
         .getThreadRecords(input.command.threadId, ["turnItems"], {
           turnItemTypes: ["secret_request"],
+          turnItemRunId: input.run.id,
           turnItemStatuses: ["waiting"],
         })
         .pipe(mapDispatchError(input.command));
       const emitEvent = emit(input.events, input.command);
       for (const item of pending.turnItems) {
         if (item.type !== "secret_request" || item.secretStatus !== "pending") continue;
-        // Stopping a run closes the cards it opened and the one its call is blocked on. A steer
-        // only frees that call, which may wait on a card an earlier run opened: a detached card
-        // blocks nothing and stays open for its answer.
-        const blocksRun =
-          item.detached !== true && (item.waitingCall?.runId ?? item.runId) === input.run.id;
-        const closes =
-          blocksRun || (input.command.type === "run.interrupt" && item.runId === input.run.id);
-        if (!closes) continue;
+        // A steer only dismisses legacy cards that blocked the run.
+        if (item.providerInstanceId !== undefined && input.command.type !== "run.interrupt")
+          continue;
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: input.command.threadId,
-          ...(item.runId === null ? {} : { runId: item.runId }),
+          runId: input.run.id,
           ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-          ...(item.runId === input.run.id
-            ? { providerInstanceId: input.run.providerInstanceId }
-            : {}),
+          providerInstanceId: input.run.providerInstanceId,
           occurredAt: input.now,
           payload: cancelledSecretRequest(item, input.now),
         });
@@ -12175,218 +12162,99 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
-      const projection = yield* projectionStore
-        .getRunCardRecords(command.threadId, command.runId, command.nodeId, "secret_request")
-        .pipe(
-          Effect.mapError(
-            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
-          ),
-        );
+      const [projection, existing] = yield* Effect.all([
+        projectionStore.getRunProviderRecords(command.threadId, command.runId, command.nodeId),
+        projectionStore.getTurnItem({ threadId: command.threadId, itemId: command.turnItemId }),
+      ]).pipe(mapDispatchError(command));
+      const fail = (cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause,
+        });
       const run = projection.runs.find((candidate) => candidate.id === command.runId);
-      if (run === undefined) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Run ${command.runId} was not found.`,
-        });
-      }
-      const existing = projection.turnItems.find((item) => item.id === command.turnItemId);
-      // Only a new card needs its run's current root. A steer restarts the run
-      // under a new root, and the card asked before it must still close.
-      if (existing === undefined && run.rootNodeId !== command.nodeId) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Node ${command.nodeId} is not the root of run ${command.runId}.`,
-        });
-      }
-      if (existing !== undefined && existing.type !== "secret_request") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Turn item ${command.turnItemId} is not a secret request.`,
-        });
-      }
-      if (existing !== undefined && existing.runId !== command.runId) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Secret request ${command.turnItemId} belongs to another run.`,
-        });
-      }
-      // Checked before any answer is kept: deletion closed the card, and nobody may collect it.
-      if (projection.thread.deletedAt !== null) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} is deleted.`,
-        });
-      }
-      const nodeId = existing?.nodeId ?? command.nodeId;
-      const now = yield* DateTime.now;
-      const { call } = command;
+      if (run === undefined) return yield* fail(`Run ${command.runId} was not found.`);
+      const { thread } = projection;
       const pending = command.secretStatus === "pending";
-      const answer = command.secretStatus === "saved" || command.secretStatus === "declined";
-      const open = existing?.secretStatus === "pending" ? existing : undefined;
-      // A card from before cards outlived their call keeps that behaviour: no call names itself
-      // on it, and its answer never wakes the thread.
-      const legacy = existing !== undefined && existing.providerInstanceId === undefined;
-      const holds = (card: { readonly waitingCall?: { readonly id: string } | undefined }) =>
-        call !== undefined && card.waitingCall?.id === call.id;
-      // An answer the waiting call has not returned yet; it is that call's to hand back.
-      const owed =
-        existing !== undefined &&
-        (existing.secretStatus === "saved" || existing.secretStatus === "declined") &&
-        existing.waitingCall !== undefined &&
-        existing.delivered !== true;
-      // The call can hand back an answer only while its run's provider turn is live under the
-      // root it asked from, on the provider that opened the card.
-      const callLive = Effect.fn("orchestrationV2.secretRequest.callLive")(function* (waiting: {
-        readonly runId: RunId;
-        readonly nodeId: NodeId;
-      }) {
-        const waitingRun =
-          waiting.runId === run.id
-            ? run
-            : (yield* projectionStore
-                .getThreadRecords(command.threadId, ["runs"], { runIds: [waiting.runId] })
-                .pipe(mapDispatchError(command))).runs.find(
-                (candidate) => candidate.id === waiting.runId,
-              );
-        return (
-          waitingRun !== undefined &&
-          isLiveRun(waitingRun) &&
-          waitingRun.rootNodeId === waiting.nodeId &&
-          waitingRun.providerInstanceId === existing?.providerInstanceId
-        );
-      });
-      type Change =
-        | { readonly kind: "none" }
-        | { readonly kind: "open"; readonly attach: boolean }
-        | { readonly kind: "answer"; readonly owedTo: boolean }
-        | { readonly kind: "cancel" }
-        | { readonly kind: "delivered" }
-        | { readonly kind: "wake" };
-      const change: Change = yield* Effect.gen(function* () {
-        if (existing === undefined) {
-          return pending
-            ? { kind: "open" as const, attach: command.detached !== true }
-            : { kind: "answer" as const, owedTo: false };
+      if (thread.deletedAt !== null || thread.archivedAt !== null) {
+        return yield* fail(`Thread ${command.threadId} is closed.`);
+      }
+      if (existing === null) {
+        if (!pending) return yield* fail(`Secret request ${command.turnItemId} was not found.`);
+        if (run.rootNodeId !== command.nodeId) {
+          return yield* fail(`Node ${command.nodeId} is not the root of run ${command.runId}.`);
         }
-        if (open !== undefined) {
-          if (command.secretStatus === "cancelled") return { kind: "cancel" as const };
-          if (answer) {
-            // Only a call in the card's own run holds an answer, so startup recovery finds the
-            // answers held by a run that died through that run. A later run's call gets the wake.
-            const attended =
-              !legacy &&
-              open.detached !== true &&
-              open.waitingCall !== undefined &&
-              open.waitingCall.runId === open.runId &&
-              (yield* callLive(open.waitingCall));
-            return { kind: "answer" as const, owedTo: attended };
-          }
-          if (command.detached === true) {
-            // A call lets go only of a card it still holds: a later call may have taken it over.
-            return open.detached === true ||
-              (call !== undefined && open.waitingCall !== undefined && !holds(open))
-              ? { kind: "none" as const }
-              : { kind: "open" as const, attach: false };
-          }
-          return open.detached !== true && open.waitingCall?.id === call?.id
-            ? { kind: "none" as const }
-            : { kind: "open" as const, attach: true };
+        if (
+          !isActiveRun(run) ||
+          run.providerInstanceId !== thread.providerInstanceId ||
+          (yield* stopReachedRun(command, thread.id, run.id))
+        ) {
+          return yield* fail(`Run ${command.runId} is not active.`);
         }
-        // An answer the call still owes: returning it marks it delivered while the call's turn is
-        // live; letting go of it, or a turn that ended, wakes the thread instead.
-        if (owed && holds(existing)) {
-          if (command.delivered === true && (yield* callLive(existing.waitingCall!))) {
-            return { kind: "delivered" as const };
-          }
-          if (command.delivered === true || command.detached === true) {
-            return { kind: "wake" as const };
-          }
+      } else {
+        if (
+          existing.type !== "secret_request" ||
+          existing.threadId !== thread.id ||
+          existing.runId !== run.id
+        ) {
+          return yield* fail(
+            `Turn item ${command.turnItemId} is not a secret request for this run.`,
+          );
         }
-        return { kind: "none" as const };
-      });
-      const unchanged = change.kind === "none";
-      const fresh: Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }> = {
-        id: command.turnItemId,
-        threadId: command.threadId,
-        runId: command.runId,
-        nodeId,
-        providerThreadId: run.providerThreadId,
-        providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal(projection)),
-        status: "waiting",
-        title: command.label,
-        startedAt: now,
-        completedAt: null,
-        updatedAt: now,
-        type: "secret_request",
-        label: command.label,
-        reason: command.reason,
-        ...(command.url === undefined ? {} : { url: command.url }),
-        ...(command.placeholder === undefined ? {} : { placeholder: command.placeholder }),
-        ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
-        ...(command.fields === undefined ? {} : { fields: command.fields }),
-        secretStatus: "pending",
-        providerInstanceId: run.providerInstanceId,
-        projectId: projection.thread.projectId,
-      };
-      // A retry may not change what the user was asked: an existing card keeps what it was
-      // opened with, and where it was asked, even after a restart.
-      const {
-        detached: _detached,
-        waitingCall: _waitingCall,
-        delivered: _delivered,
-        ...card
-      } = existing ?? fresh;
-      const answeredCard = (secretStatus: "saved" | "declined" | "cancelled") => ({
-        ...card,
-        status: secretStatus === "saved" ? ("completed" as const) : ("cancelled" as const),
-        secretStatus,
-        completedAt: now,
-        updatedAt: now,
-      });
-      const turnItem: OrchestrationV2TurnItem | undefined =
-        change.kind === "open"
+        if (pending) return;
+        if (existing.secretStatus !== "pending") {
+          return yield* fail(`Secret request ${command.turnItemId} is already closed.`);
+        }
+        // Storage runs outside the decider. Recheck the card's authority before committing.
+        if (
+          existing.providerInstanceId === undefined
+            ? !isActiveRun(run) && run.status !== "queued"
+            : existing.providerInstanceId !== thread.providerInstanceId ||
+              existing.providerInstanceId !== run.providerInstanceId ||
+              existing.projectId !== thread.projectId
+        ) {
+          return yield* fail(
+            `Secret request ${command.turnItemId} no longer belongs to this agent.`,
+          );
+        }
+      }
+      const now = yield* DateTime.now;
+      const card: Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }> =
+        existing === null
           ? {
-              ...card,
+              id: command.turnItemId,
+              threadId: thread.id,
+              runId: run.id,
+              nodeId: command.nodeId,
+              providerThreadId: run.providerThreadId,
+              providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: yield* nextTurnItemOrdinal(projection),
+              status: "waiting",
+              title: command.label,
+              startedAt: now,
+              completedAt: null,
               updatedAt: now,
-              ...(change.attach
-                ? call === undefined
-                  ? {}
-                  : { waitingCall: call }
-                : { detached: true }),
+              type: "secret_request",
+              label: command.label,
+              reason: command.reason,
+              ...(command.url === undefined ? {} : { url: command.url }),
+              ...(command.placeholder === undefined ? {} : { placeholder: command.placeholder }),
+              ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
+              ...(command.fields === undefined ? {} : { fields: command.fields }),
+              secretStatus: "pending",
+              providerInstanceId: run.providerInstanceId,
+              projectId: thread.projectId,
             }
-          : change.kind === "answer"
-            ? {
-                ...answeredCard(command.secretStatus as "saved" | "declined"),
-                // The call that gets the answer finds itself here, so it never doubles a wake.
-                ...(change.owedTo && open?.waitingCall !== undefined
-                  ? { waitingCall: open.waitingCall }
-                  : {}),
-              }
-            : change.kind === "cancel"
-              ? answeredCard("cancelled")
-              : change.kind === "delivered"
-                ? {
-                    ...existing!,
-                    waitingCall: existing!.waitingCall!,
-                    delivered: true,
-                    updatedAt: now,
-                  }
-                : change.kind === "wake"
-                  ? { ...card, updatedAt: now }
-                  : undefined;
-      if (
-        change.kind === "answer" &&
-        command.secretStatus === "saved" &&
-        projection.thread.snoozedUntil != null
-      ) {
+          : {
+              ...existing,
+              status: command.secretStatus === "saved" ? "completed" : "cancelled",
+              secretStatus: command.secretStatus,
+              completedAt: now,
+              updatedAt: now,
+            };
+      if (command.secretStatus === "saved" && thread.snoozedUntil != null) {
         yield* emit(
           events,
           command,
@@ -12405,31 +12273,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         type: "turn-item.updated",
         threadId: command.threadId,
         runId: command.runId,
-        nodeId,
+        ...(card.nodeId === null ? {} : { nodeId: card.nodeId }),
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
-        payload: turnItem ?? existing!,
+        payload: card,
       });
-      // No live call holds the answer, so it reaches the agent as a notification, as a link
-      // card's does. The message id is fixed, so the card wakes the thread at most once.
-      const wakes =
-        !unchanged &&
-        !legacy &&
-        ((change.kind === "answer" && !change.owedTo && open !== undefined) ||
-          change.kind === "wake") &&
-        projection.thread.archivedAt === null;
-      if (!wakes) return;
-      const answered =
-        (change.kind === "answer" ? command.secretStatus : existing?.secretStatus) === "saved"
-          ? "saved"
-          : "declined";
+      const answered = card.secretStatus;
+      if (
+        card.providerInstanceId === undefined ||
+        (answered !== "saved" && answered !== "declined")
+      )
+        return;
       const message = {
         type: "message.dispatch" as const,
         commandId: command.commandId,
         threadId: command.threadId,
-        messageId: MessageId.make(`message:secret-request:${command.turnItemId}`),
+        messageId: secretRequestWakeMessageId(card.id),
         text: secretRequestAnsweredText({
-          requestId: command.turnItemId,
+          requestId: card.id,
           label: card.label,
           secretStatus: answered,
         }),
@@ -15112,7 +14973,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ),
             )).messages;
     const bufferedMessageIds = new Set(
-      queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
+      queuedMessages
+        .filter(
+          (message) => isBufferedProviderNotification(message) || isSecretRequestWake(message),
+        )
+        .map((message) => message.id),
     );
     for (const run of runs) {
       // A resumed queue can have a lower ordinal than a pending continuation source.
@@ -17212,7 +17077,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           turnItemStatuses: ["waiting"],
         },
       )).turnItems.some(
-        (item) => item.type === "secret_request" && item.secretStatus === "pending",
+        (item) =>
+          item.type === "secret_request" &&
+          item.secretStatus === "pending" &&
+          item.providerInstanceId !== undefined,
       );
       const resultText = openSecretCard
         ? `${result.text}\n\n${SECRET_REQUEST_OPEN_IN_TASK_NOTE}`
@@ -18829,9 +18697,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Answering a message-mode question or a secret card can also start a follow-up.
     return yield* command.type === "runtime-request.respond" ||
     (command.type === "secret_request.record" &&
-      (command.secretStatus !== "pending" ||
-        command.detached === true ||
-        command.delivered === true))
+      (command.secretStatus === "saved" || command.secretStatus === "declined"))
       ? withSubagentParentLock(command.threadId, dispatch)
       : dispatch;
   });
@@ -19574,7 +19440,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ),
     getWorkspaceMoveBlocker,
     hasUnsettledCheckpointCapture,
-    awaitActiveSteerDelivery,
     listAppOwnedChildThreadIds: Effect.fn("OrchestratorV2.listAppOwnedChildThreadIds")(
       function (threadId) {
         return projectionStore

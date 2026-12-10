@@ -1,6 +1,6 @@
 // Answers stay in the secret store behind one-use refs, out of transcripts, projections, clients
 // and model context; `file` requests and pasted secrets go to an owner-only file for the shell.
-// A card outlives its call: once no call waits, its answer wakes the thread, and only the thread,
+// A card outlives its call: its answer wakes the thread, and only the thread,
 // provider and project that asked collect it.
 import {
   CommandId,
@@ -34,7 +34,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 const SECRET_REF_PREFIX = "secret-ref:";
 const storeName = (ref: SecretRef) => `secret-request-${ref.slice(SECRET_REF_PREFIX.length)}`;
 const REF_PATTERN = /^secret-ref:[0-9a-f]{32}$/;
-const SECRET_REF_TTL_MS = 24 * 60 * 60 * 1000;
+export const SECRET_REF_TTL_MS = 24 * 60 * 60 * 1000;
 const STORE_NAME_PATTERN = /^(secret-request-[0-9a-f]{32})\.bin$/;
 const FILE_NAME_PATTERN = /^[0-9a-f]{32}(\.partial)?$/;
 
@@ -174,7 +174,8 @@ const make = Effect.gen(function* () {
       item?.type !== "secret_request" ||
       item.runId === null ||
       item.nodeId === null ||
-      records.thread.deletedAt !== null
+      records.thread.deletedAt !== null ||
+      records.thread.archivedAt !== null
     ) {
       return yield* new SecretRequestError({ reason: "not_found" });
     }
@@ -191,7 +192,8 @@ const make = Effect.gen(function* () {
         ? // A card from before cards outlived their call closes with its run.
           !ThreadManagementService.isTerminalRunStatus(run.status)
         : item.providerInstanceId === records.thread.providerInstanceId &&
-          projectId === records.thread.projectId);
+          item.providerInstanceId === run.providerInstanceId &&
+          item.projectId === records.thread.projectId);
     if (!asking) {
       return yield* new SecretRequestError({ reason: "agent_stopped" });
     }
@@ -260,19 +262,6 @@ const make = Effect.gen(function* () {
           values !== undefined ? removeAnswered(input.threadId, item) : Effect.void,
         ),
       );
-    if (values === undefined) return;
-    // A Stop may have closed the card first; delete unrecorded answers because no one receives their refs.
-    const recorded = yield* threadManagement
-      .getThreadRecords(input.threadId, ["turnItems"], {
-        turnItemTypes: ["secret_request"],
-        messageRoles: [],
-      })
-      .pipe(Effect.mapError((cause) => new SecretRequestError({ reason: "record_failed", cause })));
-    const card = recorded.turnItems.find((candidate) => candidate.id === item.id);
-    if (card?.type === "secret_request" && card.secretStatus !== "saved") {
-      yield* removeAnswered(input.threadId, item);
-      return yield* new SecretRequestError({ reason: "agent_stopped" });
-    }
   }, answerLock.withPermits(1));
 
   const savedRef: SecretRequests["Service"]["savedRef"] = Effect.fn("SecretRequests.savedRef")(

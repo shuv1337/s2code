@@ -325,13 +325,12 @@ it.effect("cancels a stale waiting run when no checkpoint capture can finish it"
   }).pipe(Effect.provide(layer));
 });
 
-// Title kept for the upstream-sync gate: recovery now detaches secret cards rather than closing them.
+// Title kept for the upstream-sync gate: recovery closes legacy cards and leaves durable cards open.
 it.effect(
   "recovery closes a secret card but leaves link and feedback cards and an unread steer open",
   () => {
     const threadId = ThreadId.make("thread_secret_recovery");
     const runId = RunId.make("run_secret_recovery");
-    const earlierRunId = RunId.make("run_secret_recovery_earlier");
     const secretCard = {
       threadId,
       nodeId: null,
@@ -354,13 +353,6 @@ it.effect(
         { runAttemptId: RunAttemptId.make("attempt_secret_recovery"), status: "running" },
       ],
       runs: [
-        // Still draining when the server stopped; it opened a card the later run waited on.
-        {
-          id: earlierRunId,
-          status: "waiting",
-          activeAttemptId: null,
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
         {
           id: runId,
           status: "running",
@@ -377,18 +369,10 @@ it.effect(
           ...secretCard,
           id: "turn-item:secret-request:recovery",
           runId,
-          waitingCall: { id: "call-recovery", runId, nodeId: "node_secret_recovery" },
-        },
-        // The earlier run opened this card and the later one waited on it: detached once.
-        {
-          ...secretCard,
-          id: "turn-item:secret-request:reattached",
-          runId: earlierRunId,
-          waitingCall: { id: "call-reattached", runId, nodeId: "node_secret_recovery" },
         },
         // A card from before cards outlived their call closes with its run, as it always did.
         {
-          id: "turn-item:secret-request:legacy",
+          id: TurnItemId.make("turn-item:secret-request:legacy"),
           threadId,
           runId,
           nodeId: null,
@@ -397,15 +381,6 @@ it.effect(
           secretStatus: "pending",
           label: "GitHub token",
           reason: "Used as GH_TOKEN.",
-        },
-        // Answered while the call waited, which died before returning it: the thread is woken.
-        {
-          ...secretCard,
-          id: "turn-item:secret-request:owed",
-          runId,
-          status: "completed",
-          secretStatus: "saved",
-          waitingCall: { id: "call-owed", runId, nodeId: "node_secret_recovery" },
         },
         {
           id: "turn-item:link-request:recovery",
@@ -470,27 +445,12 @@ it.effect(
       const cards = (committedInput?.events ?? []).flatMap((event) =>
         event.type === "turn-item.updated" ? [event.payload] : [],
       );
-      // The call that waited on the secret card died with the process. The card is T3's own, so
-      // it stays open, and detached so its answer wakes the thread.
-      assert.lengthOf(
-        cards.filter((card) => card.type === "secret_request"),
-        3,
-        "each card is updated once",
-      );
-      for (const id of ["recovery", "reattached"]) {
-        const card = cards.find((item) => item.id === `turn-item:secret-request:${id}`);
-        assert.include(card, { status: "waiting", secretStatus: "pending", detached: true });
-      }
-      assert.equal(
-        cards.find((card) => card.id === "turn-item:secret-request:legacy")?.status,
-        "cancelled",
-      );
-      assert.deepEqual(
-        (committedInput?.effects ?? []).flatMap((effect) =>
-          effect.request.type === "secret-request.wake" ? [effect.request.turnItemId] : [],
-        ),
-        ["turn-item:secret-request:owed"],
-      );
+      const secretCards = cards.filter((card) => card.type === "secret_request");
+      assert.lengthOf(secretCards, 1);
+      assert.include(secretCards[0], {
+        id: TurnItemId.make("turn-item:secret-request:legacy"),
+        secretStatus: "cancelled",
+      });
       // Nothing in memory waits on a link or feedback card; the user can still answer it.
       // Claude never reported reading the steer, so the orchestrator queues it.
       assert.deepEqual(
@@ -508,11 +468,13 @@ it.effect(
 
 it.effect.each([
   "queued",
+  "queued-secret-wake",
   "preparing",
   "starting",
   "starting-other-request",
   "starting-own-request",
   "starting-scheduled",
+  "starting-secret-wake",
   "starting-steered",
   "running",
   "running-delegated",
@@ -525,8 +487,14 @@ it.effect.each([
     ? "starting"
     : scenario.startsWith("running")
       ? "running"
-      : scenario;
-  const resent = scenario === "starting-scheduled" || scenario === "running-delegated";
+      : scenario.startsWith("queued")
+        ? "queued"
+        : scenario;
+  const secretWake = scenario.endsWith("secret-wake");
+  const resent =
+    scenario === "starting-scheduled" ||
+    scenario === "running-delegated" ||
+    scenario === "starting-secret-wake";
   const terminalized =
     status === "preparing" ||
     scenario === "starting-own-request" ||
@@ -541,6 +509,9 @@ it.effect.each([
       : null;
   const threadId = ThreadId.make("thread_queued_restart");
   const runId = RunId.make("run_queued_restart");
+  const userMessageId = MessageId.make(
+    secretWake ? "message:secret-request:card-from-prior-run" : "message_queued_restart",
+  );
   const attemptId = RunAttemptId.make("attempt_queued_restart");
   const steeredAttemptId = RunAttemptId.make("attempt_queued_restart_steered");
   const rootNodeId = NodeId.make("node_queued_restart");
@@ -602,7 +573,7 @@ it.effect.each([
         startedAt,
         rootNodeId,
         activeAttemptId: attemptId,
-        userMessageId: MessageId.make("message_queued_restart"),
+        userMessageId,
         queuePosition: 1,
         providerInstanceId: ProviderInstanceId.make("codex"),
         ...(scenario === "running-resume"
@@ -650,15 +621,21 @@ it.effect.each([
     ],
     subagents: [],
     messages:
-      status === "starting" || status === "running"
+      status === "starting" || status === "running" || secretWake
         ? [
             {
-              id: MessageId.make("message_queued_restart"),
-              ...(scenario.startsWith("running-delegated")
-                ? { createdBy: "agent", creationSource: "mcp" }
-                : scenario === "running-resume"
-                  ? { createdBy: "agent", creationSource: "server" }
-                  : { createdBy: "user" }),
+              id: userMessageId,
+              ...(secretWake
+                ? {
+                    createdBy: "agent",
+                    creationSource: "server",
+                    notification: { source: { kind: "background_task" } },
+                  }
+                : scenario.startsWith("running-delegated")
+                  ? { createdBy: "agent", creationSource: "mcp" }
+                  : scenario === "running-resume"
+                    ? { createdBy: "agent", creationSource: "server" }
+                    : { createdBy: "user" }),
               ...(scenario === "starting-scheduled" ? { scheduledTaskId: "scheduled-task" } : {}),
             },
           ]
@@ -688,7 +665,9 @@ it.effect.each([
           : [],
   } as unknown as OrchestrationV2ThreadProjection;
   const layer = ProviderRuntimeRecovery.layer.pipe(
-    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(
+      ServerSettings.layerTest(secretWake ? { continueThreadsAfterServerUpdate: false } : {}),
+    ),
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
@@ -727,6 +706,7 @@ it.effect.each([
         }),
         Layer.mock(EffectOutbox.EffectOutboxV2)({
           // Three earlier restarts each cut a resend the worker had claimed.
+          cancelUnsettled: () => Effect.succeed([]),
           listByCommandId: () =>
             Effect.succeed(
               scenario === "running-delegated-capped"
@@ -744,6 +724,11 @@ it.effect.each([
       yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
     assert.equal(summary.terminalizedRuns, terminalized ? 1 : 0);
     const command = committedInput;
+    if (scenario === "queued-secret-wake") {
+      assert.isFalse(command?.events.some((event) => event.type === "run.updated") ?? false);
+      assert.isEmpty(written);
+      return;
+    }
     assert.isNotNull(command);
     if (command === null) return;
     const runEvent = command.events.find((event) => event.type === "run.updated");
@@ -758,6 +743,12 @@ it.effect.each([
       written.map((effect) => effect.request),
       resent ? [{ type: "provider-turn.start", runId }] : [],
     );
+    if (secretWake) {
+      assert.equal(
+        runEvent?.type === "run.updated" ? runEvent.payload.userMessageId : null,
+        userMessageId,
+      );
+    }
     if (terminalized) {
       assert.equal(
         attemptEvent?.type === "run-attempt.updated" ? attemptEvent.payload.status : null,

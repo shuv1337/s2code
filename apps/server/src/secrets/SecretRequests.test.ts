@@ -78,7 +78,6 @@ const withService = <A, E>(
     /** The provider instance the thread runs on now; the card's run asked on `codex`. */
     readonly threadInstanceId?: string;
     readonly removeFails?: boolean;
-    readonly closedFirst?: boolean;
     readonly failedRecords?: number;
     readonly deleted?: boolean;
     /** The project the card was asked in, when the thread has moved since. */
@@ -149,6 +148,7 @@ const withService = <A, E>(
               thread: {
                 projectId,
                 providerInstanceId: options.threadInstanceId ?? "codex",
+                archivedAt: null,
                 deletedAt: options.deleted === true ? "2026-12-01T00:00:00.000Z" : null,
               },
               runs: [
@@ -194,9 +194,7 @@ const withService = <A, E>(
           }
           return Effect.sync(() => {
             dispatched.push(command);
-            if (options.closedFirst && command.type === "secret_request.record") {
-              secretStatus = "cancelled";
-            } else if (command.type === "secret_request.record" && secretStatus === "pending") {
+            if (command.type === "secret_request.record" && secretStatus === "pending") {
               secretStatus = command.secretStatus;
             }
             return {} as never;
@@ -415,8 +413,6 @@ it.effect(
 it.effect("refuses an answer once the agent that asked has stopped", () =>
   Effect.forEach(
     [
-      // A Stop closed the card while the answer was being stored.
-      { options: { closedFirst: true }, records: 1 },
       // The run ended and another provider now runs the thread.
       { options: { runStatus: "completed", threadInstanceId: "claude" }, records: 0 },
       // A card from before cards outlived their call closes with its run.
