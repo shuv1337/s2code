@@ -1561,9 +1561,20 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     if (installed && start && runningInsideService && manager.kind === "launchd") {
       // launchd reaps only the job's process group on bootout, so a job-control
       // background child in its own group runs the stop-first install to the end.
+      // The log and installer are checked before detaching, since a background
+      // child's failures never reach this shell's exit status.
       yield* runStep("handing the install to a detached process", "/bin/sh", [
         "-c",
-        `set -m; log=$1; shift; unset ${SERVICE_UNIT_ENV}; "$@" </dev/null >>"$log" 2>&1 &`,
+        [
+          "set -m",
+          "log=$1",
+          "shift",
+          `unset ${SERVICE_UNIT_ENV}`,
+          'exec 3>>"$log" || exit 1',
+          '[ -f "$1" ] && [ -x "$1" ] || exit 1',
+          '"$@" </dev/null >&3 2>&3 3>&- &',
+          'kill -0 "$!"',
+        ].join("\n"),
         "sh",
         logPath,
         runtimePaths.entryPath,

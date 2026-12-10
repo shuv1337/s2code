@@ -51,12 +51,21 @@ const SEA_TARGETS = {
 } as const;
 const packExecutableTarget = process.env.T3CODE_PACK_EXE_TARGET?.trim();
 const cliNodeVersion = rootPackageJson.engines.node;
-// tsdown runs `--build-sea` with this Node even for cross targets. Homebrew and other
-// shared-libnode builds compile SEA out, which otherwise surfaces only as a bare exit 9.
+// tsdown runs `--build-sea` with this Node even for cross targets. Homebrew, other
+// shared-libnode builds, and --without-lief builds cannot build SEAs, which otherwise
+// surfaces only as a bare exit 9. config.gypi flags may read as booleans, 0/1 or strings.
 const nodeBuild: Readonly<Record<string, unknown>> = process.config.variables;
+const buildFlag = (name: string) => {
+  const value = nodeBuild[name];
+  if (value === true || value === 1 || value === "true" || value === "1") return true;
+  if (value === false || value === 0 || value === "false" || value === "0") return false;
+  return undefined;
+};
 if (
   packExecutable &&
-  (nodeBuild.single_executable_application === false || nodeBuild.node_shared === true)
+  (buildFlag("single_executable_application") === false ||
+    buildFlag("node_use_lief") === false ||
+    buildFlag("node_shared") === true)
 ) {
   throw new Error(
     `${process.execPath} (Node ${process.versions.node}) was built without single-executable support, as Homebrew's Node is. Build executables with the official nodejs.org Node ${cliNodeVersion}.`,

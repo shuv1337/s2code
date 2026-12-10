@@ -13,7 +13,8 @@
   not appear on device.
 - **Keychain on simulators.** A simulator `xcodebuild` with `CODE_SIGNING_ALLOWED=NO` or an empty
   `DEVELOPMENT_TEAM` leaves the app without an `application-identifier` entitlement, so Keychain
-  writes (T3 Watch pairing included) fail with `-34018`. Pass `DEVELOPMENT_TEAM=<team>`.
+  writes (T3 Watch pairing included) fail with `-34018`. Drop the `CODE_SIGNING_ALLOWED=NO`
+  override and pass `DEVELOPMENT_TEAM=<team>`.
 
 ## React Compiler
 
