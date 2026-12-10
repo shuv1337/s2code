@@ -5720,9 +5720,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             .pipe(Effect.timeout("10 seconds"));
           const read = response.rateLimitsByLimitId?.codex ?? response.rateLimits;
           // A notification that landed during the read is newer than it.
-          yield* Ref.update(rateLimitSnapshot, (current) =>
-            current === sent ? mergeCodexRateLimits(current, read) : current,
+          const applied = yield* Ref.modify(rateLimitSnapshot, (current) =>
+            current === sent
+              ? ([true, mergeCodexRateLimits(current, read, "read")] as const)
+              : ([false, current] as const),
           );
+          const update = applied ? codexRateLimitsToUpdate(read, sent, "read") : undefined;
+          if (update && adapterOptions.onUsageLimits) {
+            const checkedAt = DateTime.formatIso(yield* DateTime.now);
+            yield* adapterOptions.onUsageLimits({ ...update, checkedAt });
+          }
         }).pipe(
           // The terminal waits on this read, so no failure may skip it; interruption ends both.
           Effect.catchCauseIf(

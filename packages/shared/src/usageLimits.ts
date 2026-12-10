@@ -29,7 +29,7 @@ const MINUTE = 60_000;
 
 /**
  * The quota a model draws on, as alternatives: the model runs while any one source has room, and a
- * source runs out when any of its windows does.
+ * source runs out when any of its windows does. Paid fallbacks such as Codex credits come last.
  */
 function modelQuotaSources(
   provider: ServerProvider | undefined,
@@ -90,6 +90,12 @@ function modelQuotaSources(
   }
 }
 
+/** When a window has room again; an unknown reset never comes. */
+function refillMillis(window: ServerProviderUsageWindow): number {
+  return resetMillis(window) ?? Number.POSITIVE_INFINITY;
+}
+
+/** The spent window whose refill lets the model run again, or undefined while it can run now. */
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
@@ -101,8 +107,21 @@ export function exhaustedUsageWindow(
       !Number.isFinite(Date.parse(window.resetsAt)) ||
       Date.parse(window.resetsAt) > now);
   if (model === undefined) return provider?.usageLimits?.windows.find(isExhausted);
-  const blocked = modelQuotaSources(provider, model).map((source) => source.find(isExhausted));
-  return blocked.every((window) => window !== undefined) ? blocked.at(-1) : undefined;
+  // A source runs again once its last spent window refills; the model, once its first source does.
+  const blocked = modelQuotaSources(provider, model).map((source) =>
+    source
+      .filter(isExhausted)
+      .reduce<ServerProviderUsageWindow | undefined>(
+        (latest, window) =>
+          latest === undefined || refillMillis(window) > refillMillis(latest) ? window : latest,
+        undefined,
+      ),
+  );
+  const spent = blocked.filter((window) => window !== undefined);
+  if (spent.length === 0 || spent.length < blocked.length) return undefined;
+  return spent.reduce((earliest, window) =>
+    refillMillis(window) < refillMillis(earliest) ? window : earliest,
+  );
 }
 
 export function resolveNewThreadModelSelection(input: {
@@ -214,7 +233,10 @@ function pickPoolMember(input: UsageLimitPoolInput, includeSelected: boolean) {
   const source = pooled(input.selection.instanceId);
   if (source?.disableOnUsageLimit !== true) return null;
   const rank = (provider: ServerProvider) => {
-    const used = modelQuotaSources(provider, input.selection.model).flatMap((source) =>
+    const sources = modelQuotaSources(provider, input.selection.model);
+    // Seats with included plan room go before seats running on paid credits.
+    const ranked = provider.driver === "codex" ? sources.slice(0, 1) : sources;
+    const used = ranked.flatMap((source) =>
       source.length === 0 ? [] : [Math.max(...source.map((window) => window.usedPercent))],
     );
     return used.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...used);

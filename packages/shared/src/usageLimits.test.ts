@@ -150,19 +150,34 @@ describe("new thread model fallback", () => {
     expect(exhaustedUsageWindow(antigravity, now, "claude-opus-5-5")?.id).toBe("3p-5h");
   });
   it.each([
-    [false, 40, "secondary"],
-    [true, 40, undefined],
-    [true, 100, "individual"],
+    [false, 60, 40, "secondary"],
+    [true, 60, 40, undefined],
+    // Blocked until the earlier of the weekly refill and the credit cap's reset.
+    [true, 60, 100, "secondary"],
+    // The plan runs again only once its last spent window refills.
+    [false, 100, 40, "secondary"],
   ] as const)(
-    "blocks a spent Codex plan (credits %s, credit cap %s used) on %s",
-    (credits, individualUsed, blockedBy) => {
+    "blocks a spent Codex plan (credits %s, session %s, credit cap %s used) on %s",
+    (credits, primaryUsed, individualUsed, blockedBy) => {
       const codex = provider({
         usageLimits: {
           checkedAt: limited.checkedAt,
           windows: [
-            { ...window, id: "primary", usedPercent: 60 },
-            { ...window, id: "secondary", kind: "weekly", usedPercent: 100 },
-            { ...window, id: "individual", kind: "monthly", usedPercent: individualUsed },
+            { ...window, id: "primary", usedPercent: primaryUsed },
+            {
+              ...window,
+              id: "secondary",
+              kind: "weekly",
+              usedPercent: 100,
+              resetsAt: "2026-09-05T00:00:00.000Z",
+            },
+            {
+              ...window,
+              id: "individual",
+              kind: "monthly",
+              usedPercent: individualUsed,
+              resetsAt: "2026-09-30T00:00:00.000Z",
+            },
           ],
           ...(credits ? { creditsPastPlanLimits: true } : {}),
         },
@@ -344,6 +359,34 @@ describe("usage limit replacement", () => {
         ],
       },
       "idle",
+    ],
+    [
+      "a Codex seat with plan room before one running on credits",
+      {
+        instances: Object.fromEntries(
+          ["spent", "busy", "idle"].map((id) => [id, { driver: ProviderDriverKind.make("codex") }]),
+        ),
+        providers: (
+          [
+            ["spent", 100, 0, false],
+            ["busy", 90, 0, false],
+            ["idle", 100, 5, true],
+          ] as const
+        ).map(([id, weekly, cap, credits]) =>
+          member(id, undefined, {
+            driver: ProviderDriverKind.make("codex"),
+            usageLimits: {
+              checkedAt: "2026-09-03T11:00:00.000Z",
+              windows: [
+                { ...window, id: "secondary", kind: "weekly", usedPercent: weekly },
+                { ...window, id: "individual", kind: "monthly", usedPercent: cap },
+              ],
+              ...(credits ? { creditsPastPlanLimits: true } : {}),
+            },
+          }),
+        ),
+      },
+      "busy",
     ],
     ["no member without the model", { model: "gpt-6.1-sol" }, null],
     ["no exhausted member", { providers: [providers[0]!, member("busy", 100)] }, null],

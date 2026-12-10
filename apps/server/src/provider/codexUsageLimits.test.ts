@@ -47,12 +47,32 @@ describe("codexRateLimitsToLimits", () => {
     ).toBeUndefined();
   });
 
+  const hasCredits = { hasCredits: true, unlimited: false, balance: "12.50" };
   it.each([
-    [null, "secondary"],
-    [{ hasCredits: false, unlimited: false }, "secondary"],
-    [{ hasCredits: true, unlimited: false, balance: "12.50" }, undefined],
-    [{ hasCredits: false, unlimited: true }, undefined],
-  ])("lets credits %j carry work past a spent weekly window", (credits, blockedBy) => {
+    [{ credits: null }, "secondary"],
+    [{ credits: { hasCredits: false, unlimited: false } }, "secondary"],
+    [{ credits: hasCredits }, undefined],
+    [{ credits: { hasCredits: false, unlimited: true } }, undefined],
+    // Workspace hard stops override any balance, as in Codex's TUI.
+    [{ credits: hasCredits, spendControlReached: true }, "secondary"],
+    [{ credits: hasCredits, rateLimitReachedType: "rate_limit_reached" }, undefined],
+    [
+      { credits: hasCredits, rateLimitReachedType: "workspace_owner_credits_depleted" },
+      "secondary",
+    ],
+    [
+      { credits: hasCredits, rateLimitReachedType: "workspace_member_credits_depleted" },
+      "secondary",
+    ],
+    [
+      { credits: hasCredits, rateLimitReachedType: "workspace_owner_usage_limit_reached" },
+      "secondary",
+    ],
+    [
+      { credits: hasCredits, rateLimitReachedType: "workspace_member_usage_limit_reached" },
+      "secondary",
+    ],
+  ])("decides whether %j carries work past a spent weekly window", (account, blockedBy) => {
     const usageLimits = codexRateLimitsToLimits({
       checkedAt,
       snapshot: {
@@ -60,7 +80,7 @@ describe("codexRateLimitsToLimits", () => {
         planType: "pro",
         primary: { usedPercent: 30, resetsAt: 1_784_000_000, windowDurationMins: 300 },
         secondary: { usedPercent: 100, resetsAt: 1_784_500_000, windowDurationMins: 10080 },
-        credits,
+        ...account,
       },
     });
     expect(usageLimits.windows.find((window) => window.id === "secondary")?.usedPercent).toBe(100);
@@ -125,17 +145,18 @@ describe("codexRateLimitsToLimits", () => {
       individualLimit: { remainingPercent: 99, resetsAt: 1_784_500_000 },
       primary: { usedPercent: 0, windowDurationMins: 300 },
       secondary: { usedPercent: 90, windowDurationMins: 10080 },
+      credits: { hasCredits: true, unlimited: false },
     };
-    expect(
-      codexRateLimitsToLimits({
-        checkedAt,
-        snapshot: spark,
-        rateLimitsByLimitId: {
-          codex_bengalfox: spark,
-          codex: { secondary: { usedPercent: 42, windowDurationMins: 10080 } },
-        },
-      }).windows,
-    ).toEqual([
+    const limits = codexRateLimitsToLimits({
+      checkedAt,
+      snapshot: spark,
+      rateLimitsByLimitId: {
+        codex_bengalfox: spark,
+        codex: { secondary: { usedPercent: 42, windowDurationMins: 10080 } },
+      },
+    });
+    expect(limits.creditsPastPlanLimits).toBeUndefined();
+    expect(limits.windows).toEqual([
       {
         id: "secondary",
         kind: "weekly",
@@ -148,6 +169,27 @@ describe("codexRateLimitsToLimits", () => {
 });
 
 describe("codexRateLimitsToUpdate", () => {
+  it("reports credit availability changes between probes and keeps it through sparse ticks", () => {
+    const primary = { usedPercent: 100, resetsAt: 1_784_000_000, windowDurationMins: 300 };
+    const funded = { limitId: "codex", primary, credits: { hasCredits: true, unlimited: false } };
+    expect(codexRateLimitsToUpdate({ credits: null }, funded)).toBeUndefined();
+    expect(codexRateLimitsToUpdate({ primary }, funded)).toBeUndefined();
+    expect(
+      codexRateLimitsToUpdate({ credits: { hasCredits: false, unlimited: false } }, funded),
+    ).toEqual({ windows: [], creditsPastPlanLimits: false });
+    const depleted = { rateLimitReachedType: "workspace_member_credits_depleted" };
+    expect(codexRateLimitsToUpdate(depleted, funded)).toEqual({
+      windows: [],
+      creditsPastPlanLimits: false,
+    });
+    const stopped = mergeCodexRateLimits(funded, depleted)!;
+    // A notification without a reason keeps the hard stop; only a full account read clears it.
+    expect(codexRateLimitsToUpdate({ rateLimitReachedType: null }, stopped)).toBeUndefined();
+    expect(
+      codexRateLimitsToUpdate({ rateLimitReachedType: null, credits: null }, stopped, "read"),
+    ).toEqual({ windows: [], creditsPastPlanLimits: true });
+  });
+
   it("carries only the windows the notification names", () => {
     expect(
       codexRateLimitsToUpdate({

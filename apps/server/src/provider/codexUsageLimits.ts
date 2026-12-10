@@ -31,6 +31,30 @@ export interface CodexRateLimitSnapshot {
     readonly hasCredits: boolean;
     readonly unlimited: boolean;
   } | null;
+  readonly spendControlReached?: boolean | null;
+}
+
+const WORKSPACE_LIMIT_REASONS = new Set([
+  "workspace_owner_credits_depleted",
+  "workspace_member_credits_depleted",
+  "workspace_owner_usage_limit_reached",
+  "workspace_member_usage_limit_reached",
+]);
+
+/**
+ * Whether credits carry work past spent plan windows, as Codex's TUI decides it: a workspace spend
+ * cap or depletion stops them whatever the balance. Undefined while the snapshot says nothing.
+ */
+function codexCreditsPastPlanLimits(snapshot: CodexRateLimitSnapshot): boolean | undefined {
+  if (snapshot.limitId && snapshot.limitId !== "codex") return undefined;
+  if (
+    snapshot.spendControlReached === true ||
+    WORKSPACE_LIMIT_REASONS.has(snapshot.rateLimitReachedType ?? "")
+  ) {
+    return false;
+  }
+  if (!snapshot.credits) return undefined;
+  return snapshot.credits.hasCredits || snapshot.credits.unlimited;
 }
 
 export interface CodexResetCreditsSummary {
@@ -129,13 +153,12 @@ export function codexRateLimitsToLimits(input: {
 }): ServerProviderUsageLimits {
   const resetCredits = codexResetCreditsToContract(input.resetCredits);
   const main = input.rateLimitsByLimitId?.codex ?? input.snapshot;
-  const credits = main.credits ?? input.snapshot.credits;
   return {
     ...makeUsageLimits({
       checkedAt: input.checkedAt,
       windows: codexRateLimitsToWindows(main),
     }),
-    ...(credits?.hasCredits || credits?.unlimited ? { creditsPastPlanLimits: true as const } : {}),
+    ...(codexCreditsPastPlanLimits(main) ? { creditsPastPlanLimits: true as const } : {}),
     ...(resetCredits ? { resetCredits } : {}),
   };
 }
@@ -143,8 +166,13 @@ export function codexRateLimitsToLimits(input: {
 export function codexRateLimitsToUpdate(
   snapshot: CodexRateLimitSnapshot,
   previous?: CodexRateLimitSnapshot,
+  source: CodexRateLimitSource = "notification",
 ): ProviderUsageLimitsUpdate | undefined {
   const previousWindows = previous ? codexRateLimitsToWindows(previous) : [];
+  const next = mergeCodexRateLimits(previous, snapshot, source);
+  const credits = next ? codexCreditsPastPlanLimits(next) : undefined;
+  const creditsChanged =
+    credits !== undefined && credits !== (previous && codexCreditsPastPlanLimits(previous));
   // Token ticks repeat session-cached limits that may predate an account probe or reset.
   const windows = codexRateLimitsToWindows(snapshot).filter((window) => {
     const existing = previousWindows.find((candidate) => candidate.id === window.id);
@@ -156,7 +184,8 @@ export function codexRateLimitsToUpdate(
       existing.windowDurationMins !== window.windowDurationMins
     );
   });
-  return windows.length > 0 ? { windows } : undefined;
+  if (windows.length === 0 && !creditsChanged) return undefined;
+  return { windows, ...(creditsChanged ? { creditsPastPlanLimits: credits } : {}) };
 }
 
 export function codexRateLimitsFailureMessage(error: CodexErrors.CodexAppServerError): string {
@@ -172,25 +201,36 @@ export function codexRateLimitsFailureMessage(error: CodexErrors.CodexAppServerE
   }
 }
 
-/** Rate-limit notifications are partial: omitted fields preserve earlier session values. */
+/** A notification is sparse; an `account/rateLimits/read` answer is the account's whole state. */
+export type CodexRateLimitSource = "notification" | "read";
+
+/**
+ * Rate-limit notifications are partial: omitted fields preserve earlier session values. Like Codex,
+ * a null `credits`, spend-control flag, or (in a notification) limit reason keeps the earlier one.
+ */
 export function mergeCodexRateLimits(
   previous: CodexRateLimitSnapshot | undefined,
   update: CodexRateLimitSnapshot,
+  source: CodexRateLimitSource = "notification",
 ): CodexRateLimitSnapshot | undefined {
   // Model-specific snapshots must not overwrite the main allowance.
   if (update.limitId && update.limitId !== "codex") return previous;
   if (!previous) return update;
+  const read = source === "read";
   return {
     ...previous,
     ...(update.limitId !== undefined ? { limitId: update.limitId } : {}),
     ...(update.planType !== undefined ? { planType: update.planType } : {}),
-    ...(update.rateLimitReachedType !== undefined
-      ? { rateLimitReachedType: update.rateLimitReachedType }
+    ...(read || update.rateLimitReachedType != null
+      ? { rateLimitReachedType: update.rateLimitReachedType ?? null }
+      : {}),
+    ...(read || update.spendControlReached != null
+      ? { spendControlReached: update.spendControlReached ?? null }
       : {}),
     ...(update.primary !== undefined ? { primary: update.primary } : {}),
     ...(update.secondary !== undefined ? { secondary: update.secondary } : {}),
     ...(update.individualLimit !== undefined ? { individualLimit: update.individualLimit } : {}),
-    ...(update.credits !== undefined ? { credits: update.credits } : {}),
+    ...(update.credits != null ? { credits: update.credits } : {}),
   };
 }
 
