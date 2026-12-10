@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],
+    globalSetup: ["../shared/src/testing/longTempDirGlobalSetup.ts"],
     setupFiles: [
       "../shared/src/testing/longTempDir.ts",
       "../shared/src/testing/providerEnv.ts",

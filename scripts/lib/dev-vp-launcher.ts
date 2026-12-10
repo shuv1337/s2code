@@ -1,40 +1,57 @@
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Effect from "effect/Effect";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Runs at entry, before Effect loads.
+import * as NodeChildProcess from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Runs at entry, before Effect loads.
+import * as NodeFS from "node:fs";
 
-const isRunning = (pid: number) => {
+// Linux reads /proc; macOS and other Unixes ask ps. Windows has neither, so nothing is watched.
+function readProcess(pid: number, field: "ppid" | "comm"): string | undefined {
   try {
-    process.kill(pid, 0);
-    return true;
+    const stat = NodeFS.readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+    // comm can hold spaces and parentheses, so fields are read after its last `)`.
+    if (field === "ppid") return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1];
+    return stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    if (
+      (error as NodeJS.ErrnoException).code === "ENOENT" &&
+      NodeFS.existsSync("/proc/self/stat")
+    ) {
+      return undefined;
+    }
   }
-};
+  try {
+    const output = NodeChildProcess.execFileSync("ps", ["-o", `${field}=`, "-p", String(pid)], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    // macOS prints comm as the executable's full path.
+    return output.trim().split("/").pop() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const readParentPid = (pid: number) => Number(readProcess(pid, "ppid")) || undefined;
 
 /**
- * `vp run dev` runs the dev runner under vite-plus's Node CLI, itself under the
- * `vp` binary. Neither passes SIGTERM on nor stops its task when it exits, so
- * signalling the `vp` PID would orphan the dev server. Completes once either
- * launcher is gone; never completes outside `vp run` or on Windows.
+ * `vp run dev` starts the runner under vite-plus's Node CLI, itself under the
+ * `vp` binary. Neither passes SIGTERM on nor stops its task when it exits.
+ * Returns the chain from this process up to its `vp` ancestor, if it has one.
  */
-export const awaitVpLauncherExit = Effect.fn("DevRunner.awaitVpLauncherExit")(function* (
-  env: NodeJS.ProcessEnv,
-) {
-  if (env.VP_RUN !== "1" || (yield* HostProcess.Platform) === "win32") {
-    return yield* Effect.never;
+export function findVpLauncher(): ReadonlyArray<number> | undefined {
+  const chain = [process.pid];
+  for (let depth = 0; depth < 3; depth++) {
+    const parent = readParentPid(chain.at(-1)!);
+    if (parent === undefined || parent <= 1) return undefined;
+    chain.push(parent);
+    if (readProcess(parent, "comm") === "vp") return chain;
   }
-  const cli = process.ppid;
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const ps = (field: "ppid" | "comm", pid: number) =>
-    spawner.string(ChildProcess.make("ps", ["-o", `${field}=`, "-p", String(pid)])).pipe(
-      Effect.map((output) => output.trim()),
-      Effect.orElseSucceed(() => ""),
-    );
-  const parent = Number(yield* ps("ppid", cli));
-  // macOS prints the executable's full path.
-  const parentName = parent > 1 ? (yield* ps("comm", parent)).split("/").pop() : undefined;
-  const vp = parentName === "vp" ? parent : undefined;
-  while (process.ppid === cli && (vp === undefined || isRunning(vp))) {
-    yield* Effect.sleep("1 second");
-  }
-});
+  return undefined;
+}
+
+/**
+ * True once any link of the chain breaks. An exiting process's children are
+ * reparented at once, so this also catches a `vp` left as an unreaped zombie.
+ */
+export function isVpLauncherGone(chain: ReadonlyArray<number>): boolean {
+  return chain.slice(0, -1).some((pid, index) => readParentPid(pid) !== chain[index + 1]);
+}

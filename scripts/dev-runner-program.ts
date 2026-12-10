@@ -26,7 +26,7 @@ import { ChildProcess } from "effect/process";
 import { defaultDevMemoryLimitBytes, enforceDevMemoryLimit } from "./lib/dev-memory-limit.ts";
 import { acquireDevRunnerLock } from "./lib/dev-runner-lock.ts";
 import { type DevShareError, shareDevServer, unshareDevServer } from "./lib/dev-share.ts";
-import { awaitVpLauncherExit } from "./lib/dev-vp-launcher.ts";
+import { isVpLauncherGone } from "./lib/dev-vp-launcher.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { vitePlusTempEnv } from "./lib/vp-temp-env.ts";
 
@@ -183,6 +183,15 @@ export class DevRunnerProcessExitError extends Schema.TaggedError<DevRunnerProce
 ) {
   override get message(): string {
     return `Dev-runner process exited with code ${this.exitCode} in mode "${this.mode}".`;
+  }
+}
+
+export class DevRunnerLauncherExitedError extends Schema.TaggedError<DevRunnerLauncherExitedError>()(
+  "DevRunnerLauncherExitedError",
+  {},
+) {
+  override get message(): string {
+    return "`vp run` exited, so the dev server was stopped.";
   }
 }
 
@@ -1037,12 +1046,6 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
         }),
     ),
     Effect.raceFirst(enforceDevMemoryLimit(memoryLimitBytes)),
-    Effect.raceFirst(
-      awaitVpLauncherExit(process.env).pipe(
-        Effect.andThen(Effect.logWarning("[dev-runner] vp exited; stopping the dev server.")),
-        Effect.as(0),
-      ),
-    ),
   );
   if (exitCode !== 0) {
     return yield* new DevRunnerProcessExitError({
@@ -1152,12 +1155,27 @@ const cliRuntimeLayer = Layer.mergeAll(
   NetService.layer,
 );
 
-export function runDevRunner() {
+const awaitVpLauncherExit = Effect.fn("dev-runner.awaitVpLauncherExit")(function* (
+  chain: ReadonlyArray<number> | undefined,
+) {
+  if (chain === undefined) {
+    yield* Effect.logDebug("[dev-runner] not started by vp; not watching a launcher.");
+    return yield* Effect.never;
+  }
+  while (!isVpLauncherGone(chain)) {
+    yield* Effect.sleep("1 second");
+  }
+  return yield* new DevRunnerLauncherExitedError();
+});
+
+/** `vpLauncher` is read at entry, so stopping vp while seeding or building also stops the runner. */
+export function runDevRunner(vpLauncher?: ReadonlyArray<number>) {
   applyDevelopmentProductOverrides(process.env);
   // runMain interrupts (running finalizers such as the --share unmapping) only
   // on SIGINT/SIGTERM; a closed terminal or dropped SSH session sends SIGHUP.
   process.on("SIGHUP", () => process.kill(process.pid, "SIGTERM"));
   Command.run(devRunnerCli, { version: "0.0.0" }).pipe(
+    Effect.raceFirst(awaitVpLauncherExit(vpLauncher)),
     Effect.scoped,
     Effect.provide(cliRuntimeLayer),
     NodeRuntime.runMain,
