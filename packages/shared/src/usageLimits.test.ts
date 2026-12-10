@@ -30,6 +30,7 @@ import {
   usageLimitPoolStart,
   collectHttpQuotaSources,
   unshownFailedHubAccounts,
+  usageLimitDisplayPercent,
 } from "./usageLimits.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
@@ -622,6 +623,13 @@ describe("usage limit replacement", () => {
 });
 
 describe("pace", () => {
+  it("shows consumed quota and elapsed pace when used display is selected", () => {
+    expect(usageLimitDisplayPercent(80, false)).toBe(80);
+    expect(usageLimitDisplayPercent(80, true)).toBe(20);
+    expect(usageLimitDisplayPercent(40, true)).toBe(60);
+    expect(usageLimitDisplayPercent(100, true)).toBe(0);
+    expect(usageLimitDisplayPercent(0, true)).toBe(100);
+  });
   it("places the clock three fifths through a five-hour window with two hours left", () => {
     expect(elapsedShare(window, now)).toBeCloseTo(0.6);
     expect(paceRemainingPercent(window, now)).toBe(40);

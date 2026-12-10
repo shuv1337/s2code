@@ -17,6 +17,7 @@ import {
   threadLinkLabelText,
   threadLinkRefs,
 } from "./threadLinks.ts";
+import { parseMarkdownWithMath } from "./markdownMath.ts";
 import { relabelThreadLinks } from "./threadLinksCopy.ts";
 
 const ref = (environmentId: string, threadId = "chat-1") => ({
@@ -307,6 +308,25 @@ describe("thread links", () => {
     expect(relabelThreadLinks(link, local, () => title)).toBe(link);
   });
 
+  it("keeps a title's pipes and dollar signs literal in a table cell with math on", () => {
+    const title = "Audit | Fix $x + 1$ bug";
+    const link = formatThreadLink(ref("there", "t1"), title);
+    const table = parseMarkdownWithMath(`| Thread | Status |\n| --- | --- |\n| ${link} | done |`);
+    expect(table.children[0]).toMatchObject({
+      type: "table",
+      children: [
+        {},
+        {
+          children: [
+            { children: [{ type: "link", children: [{ type: "text", value: title }] }] },
+            { children: [{ type: "text", value: "done" }] },
+          ],
+        },
+      ],
+    });
+    expect(threadLinkLabelText(link.slice(1, link.indexOf("](")))).toBe(title);
+  });
+
   it("keeps a link whose title ends a drive path with a backslash", () => {
     for (const title of ["C:\\draft\\", "C:\\", "C:\\*draft\\"]) {
       const link = relabelThreadLinks("<t3-thread://v2/there/t1>", local, () => title);
@@ -518,6 +538,43 @@ describe("hosted thread links", () => {
     const openers = "[x](".repeat(50_000);
     expect(replaceThreadLinks(`${openers} <t3-thread://v2/local/prose>`, () => "linked")).toBe(
       `${openers} linked`,
+    );
+  });
+
+  it("titles hosted links in every Markdown form and writes them as v2 links", () => {
+    const title = titlesIn({ there: { t1: "There" }, local: { "task.foo": "Dotted" } });
+    expect(
+      copy.relabelThreadLinks(
+        [
+          "See https://app.t3.codes/threads/there/t1.",
+          "See https://app.t3.codes/threads/local/task.foo.",
+          "Did you check https://app.t3.codes/threads/there/t1?",
+          "(https://app.t3.codes/threads/there/t1?)",
+          "https://app.t3.codes/threads/there/t1?.x",
+          "[old](https://app.t3.codes/threads/there/t1)",
+          "<https://app.t3.codes/threads/there/t1>",
+          "`https://app.t3.codes/threads/there/t1`",
+          "https://app.t3.codes/threads/there/t1?prompt=go",
+          "https://app.t3.codes/threads/local/task.foo?prompt=go",
+          "https://app.t3.codes/threads/local/task.foo/extra",
+        ].join("\n"),
+        local,
+        title,
+      ),
+    ).toBe(
+      [
+        "See [There](t3-thread://v2/there/t1).",
+        "See [Dotted](t3-thread://v2/local/task.foo).",
+        "Did you check [There](t3-thread://v2/there/t1)?",
+        "([There](t3-thread://v2/there/t1)?)",
+        "https://app.t3.codes/threads/there/t1?.x",
+        "[There](t3-thread://v2/there/t1)",
+        "[There](t3-thread://v2/there/t1)",
+        "`https://app.t3.codes/threads/there/t1`",
+        "https://app.t3.codes/threads/there/t1?prompt=go",
+        "https://app.t3.codes/threads/local/task.foo?prompt=go",
+        "https://app.t3.codes/threads/local/task.foo/extra",
+      ].join("\n"),
     );
   });
 

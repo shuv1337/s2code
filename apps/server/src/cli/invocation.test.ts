@@ -476,9 +476,9 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
         Effect.provideService(HostProcess.Platform, "linux"),
       );
       expect(guidance).toContain(
-        `npm uninstall --global --prefix ${yield* fs.realPath(prefix)} ${packageName}`,
+        `\`npm uninstall --global --prefix ${yield* fs.realPath(prefix)} ${packageName}\``,
       );
-      expect(guidance).not.toMatch(/npm uninstall[^`]*\bt3\b/);
+      expect(guidance).not.toMatch(/`npm uninstall [^`]*\s+t3`/);
       const command = yield* resolveCliCommand("service install").pipe(
         Effect.provideService(HostProcess.Arguments, ["node", entry]),
         Effect.provideService(HostProcess.IsExecutable, false),

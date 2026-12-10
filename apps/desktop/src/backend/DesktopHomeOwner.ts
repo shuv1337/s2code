@@ -4,6 +4,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -70,16 +71,18 @@ const isHomeOwnershipLocked = Effect.fn("DesktopHomeOwner.isHomeOwnershipLocked"
 const HOME_OWNERSHIP_RELEASE_GRACE = Duration.sum(BACKEND_QUIT_STOP_TIMEOUT, Duration.seconds(3));
 const HOME_OWNERSHIP_RELEASE_POLL_INTERVAL = Duration.millis(250);
 
+const canAttachToHomeOwner = Effect.fnUntraced(function* (allowServiceAttachment: boolean) {
+  return (
+    allowServiceAttachment &&
+    Option.exists(yield* readLiveHomeOwner(), (owner) => owner.serviceManaged === true)
+  );
+});
+
 /** A managed service is reconciled by attachment; other owners must release the lock. */
 export const awaitHomeOwnershipRelease = Effect.fn("DesktopHomeOwner.awaitHomeOwnershipRelease")(
   function* (options: { readonly allowServiceAttachment: boolean }) {
     while (yield* isHomeOwnershipLocked()) {
-      if (
-        options.allowServiceAttachment &&
-        Option.exists(yield* readLiveHomeOwner(), (owner) => owner.serviceManaged === true)
-      ) {
-        return true;
-      }
+      if (yield* canAttachToHomeOwner(options.allowServiceAttachment)) return true;
       yield* Effect.sleep(HOME_OWNERSHIP_RELEASE_POLL_INTERVAL);
     }
     return true;
@@ -205,6 +208,23 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
       Effect.ensuring(releaseLock),
       Effect.forkScoped,
     );
+    return true;
+  },
+);
+
+/**
+ * Recheck SSH ownership while waiting: an SSH server can record itself after taking the lock.
+ */
+export const awaitHomeAvailable = Effect.fn("DesktopHomeOwner.awaitHomeAvailable")(
+  function* (options: { readonly allowServiceAttachment: boolean }) {
+    const deadline =
+      (yield* Clock.currentTimeMillis) + Duration.toMillis(HOME_OWNERSHIP_RELEASE_GRACE);
+    while (yield* isHomeOwnershipLocked()) {
+      if (yield* canAttachToHomeOwner(options.allowServiceAttachment)) return true;
+      if (yield* reclaimHomeFromSshServer()) return true;
+      if ((yield* Clock.currentTimeMillis) >= deadline) return false;
+      yield* Effect.sleep(HOME_OWNERSHIP_RELEASE_POLL_INTERVAL);
+    }
     return true;
   },
 );
