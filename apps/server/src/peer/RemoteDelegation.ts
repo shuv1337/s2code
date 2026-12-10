@@ -27,6 +27,7 @@ import {
   subagentResultForRun,
   withExecutedModelNote,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -654,12 +655,14 @@ const make = Effect.gen(function* () {
       executedModel,
       mayStillBeRunning,
       resultRunId,
+      settledRunId,
     }: {
       readonly stoppedThere?: "ran-out" | "stopped" | undefined;
       readonly stopCount?: number | undefined;
       readonly executedModel?: string | undefined;
       readonly mayStillBeRunning?: boolean;
       readonly resultRunId?: RunId | undefined;
+      readonly settledRunId?: RunId | undefined;
     } = {},
   ) {
     const attempt = yield* random.uuidV4();
@@ -676,6 +679,7 @@ const make = Effect.gen(function* () {
         ...(executedModel === undefined ? {} : { executedModel }),
         ...(mayStillBeRunning ? { mayStillBeRunning: true } : {}),
         ...(resultRunId === undefined ? {} : { resultRunId }),
+        ...(settledRunId === undefined ? {} : { settledRunId }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -970,21 +974,38 @@ const make = Effect.gen(function* () {
     const runId = remote.resultRunId;
     if (runId === undefined) return false;
     if (remote.environmentId === hereId) {
-      const records = yield* threads
-        .getThreadRecords(remote.threadId, ["runs", "turnItems", "providerTurns"], {
+      const { runs, turnItems } = yield* threads
+        .getThreadRecords(remote.threadId, ["runs", "turnItems"], {
           runIds: [runId],
           turnItemRunIds: [runId],
           turnItemTypes: ["error"],
         })
         .pipe(Effect.mapError(localFailure));
-      const run = records.runs.find((candidate) => candidate.id === runId);
-      return (
-        run !== undefined && isTerminal(run.status) && !delegatedRunMayStillBeRunning(records, run)
+      const run = runs.find((candidate) => candidate.id === runId);
+      if (run === undefined || !isTerminal(run.status)) return false;
+      if (run.status !== "failed") return true;
+      // Only the provider turns of its active attempt and of its failure decide it.
+      const failedTurnId = latestRootProviderFailureItem(run, turnItems)?.providerTurnId ?? null;
+      const providerTurns = yield* Effect.forEach(
+        [
+          { providerTurnAttemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId] },
+          { providerTurnIds: failedTurnId === null ? [] : [failedTurnId] },
+        ],
+        (filter) =>
+          threads.getThreadRecords(remote.threadId, ["providerTurns"], filter).pipe(
+            Effect.map((records) => records.providerTurns),
+            Effect.mapError(localFailure),
+          ),
+      );
+      return !delegatedRunMayStillBeRunning(
+        { turnItems, providerTurns: providerTurns.flat() },
+        run,
       );
     }
+    // Only the activity view carries the failed run's errors that a dropped stream is read from.
     const read = yield* forwarding.readThread(scope, remote.environmentId, {
       threadId: remote.threadId,
-      view: "messages",
+      view: "activity",
       limit: 1,
       runLimit: 50,
       maxCharsPerItem: 1,
@@ -1100,28 +1121,28 @@ const make = Effect.gen(function* () {
         const count = remote.stopCount === undefined ? "stop" : `stop-${remote.stopCount}`;
         // Named for its run too: a follow-up task shares the thread there and counts its own stops.
         const key = remote.runId === undefined ? count : `${count}:${remote.runId}`;
-        const refused = yield* stopTaskThere(scope, remote, key).pipe(
-          Effect.as(false),
+        yield* stopTaskThere(scope, remote, key).pipe(
           // Its thread there now runs above what this side may touch, say
           // because the parent here was lowered since; no retry changes that.
           Effect.catchIf(isModeRefusal, (error) =>
             Effect.logWarning("A linked environment refused to stop a delegated task", {
               taskId,
               reason: error.message,
-            }).pipe(Effect.as(true)),
+            }),
           ),
         );
-        // A run that may still be running there keeps its warning, and the stop stays owed for
-        // the next start here, unless that run is seen to have settled.
+        // Whether or not the stop got there, a run that may still be running there keeps its
+        // warning, and the stop stays owed for the next start here, until that run has settled.
+        const warned = task.mayStillBeRunning === true;
         if (
-          refused &&
-          task.mayStillBeRunning === true &&
+          warned &&
           !(yield* warnedRunSettled(scope, remote).pipe(Effect.orElseSucceed(() => false)))
         )
           return true;
         yield* complete(parentThreadId, taskId, terminalStatus(task.status), task.result, {
           stoppedThere: "stopped",
           stopCount: remote.stopCount,
+          settledRunId: warned ? remote.resultRunId : undefined,
         });
         return yield* settled(parentThreadId, taskId);
       }
@@ -1310,6 +1331,7 @@ const make = Effect.gen(function* () {
             complete(task.threadId, task.id, terminalStatus(task.status), task.result, {
               stoppedThere: "stopped",
               stopCount: remote.stopCount,
+              settledRunId: task.mayStillBeRunning === true ? remote.resultRunId : undefined,
             }).pipe(Effect.when(confirmed)),
           ),
           Effect.ignoreCause({ log: true }),

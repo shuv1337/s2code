@@ -1115,7 +1115,8 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   runId: Schema.optional(RunId),
   /**
    * The run there whose result the task holds, which a restart's continuation or a later wake
-   * can make another than `runId`; absent on tasks completed before it was kept.
+   * can make another than `runId`. Absent on tasks completed before it was kept, and on a task
+   * whose follower gave up; a warning on such a task names no run, so a stop never clears it.
    */
   resultRunId: Schema.optional(RunId),
   /**
@@ -4434,6 +4435,11 @@ const OrchestrationV2InternalCommand = Schema.Union([
     mayStillBeRunning: Schema.optional(Schema.Literal(true)),
     /** The run there the result came from, kept as `remoteChild.resultRunId` on the task it completes. */
     resultRunId: Schema.optional(RunId),
+    /**
+     * The run there this report saw settled. On a task whose result warns its run may still be
+     * running there, a stop report records nothing unless this names that `resultRunId`.
+     */
+    settledRunId: Schema.optional(RunId),
     /**
      * `ran-out`: the run there ended by itself; `stopped`: a stop from here reached it. Either
      * sets `remoteChild.stoppedThere` on a task this report completes. On a task already

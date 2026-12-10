@@ -11677,6 +11677,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.stoppedThere === undefined) {
         return yield* emitRemoteStopOwed(events, command, task, task.remoteChild!);
       }
+      // A report that has not seen the warned run settle, say a cancel's stop that raced the
+      // warned result, leaves the warning standing.
+      if (
+        task.mayStillBeRunning === true &&
+        (task.remoteChild?.resultRunId === undefined ||
+          command.settledRunId !== task.remoteChild.resultRunId)
+      )
+        return;
       const owesStop =
         task.status === "cancelled" ||
         task.status === "interrupted" ||
