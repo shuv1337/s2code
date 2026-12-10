@@ -1096,12 +1096,22 @@ const RequestSecretFields = Schema.Array(
   );
 
 export const OrchestratorMcpRequestSecretInput = Schema.Struct({
-  label: TrimmedNonEmptyString.annotate({
-    description: "Card title, such as 'GitHub webhook secret'.",
-  }),
-  reason: TrimmedNonEmptyString.annotate({
-    description: "What it is for and where to get it. A link goes in `url`.",
-  }),
+  /** Required for a new card; the handler checks, since a `requestId` call names neither. */
+  label: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "Card title, such as 'GitHub webhook secret'.",
+    }),
+  ),
+  reason: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "What it is for and where to get it. A link goes in `url`.",
+    }),
+  ),
+  /**
+   * From a `pending` result or the answer's wake message, which both say to pass it back. It has
+   * no description of its own, so the tool list costs agents no more than before.
+   */
+  requestId: Schema.optional(TurnItemId),
   url: Schema.optional(
     TrimmedNonEmptyString.check(
       Schema.makeFilter((value) => secretRequestPageUrl(value) !== null, {
@@ -1153,11 +1163,18 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
     }),
   }),
   Schema.Struct({
-    status: Schema.Literals(["declined", "cancelled", "timed_out"]).annotate({
+    status: Schema.Literals(["declined", "cancelled"]).annotate({
       description:
-        "declined: user chose not to; don't ask again. cancelled: ended with the run. timed_out: no answer in time. After cancelled or timed_out, ask again with a new `clientRequestId` only if still needed.",
+        "declined: user chose not to; don't ask again. cancelled: ended with the run; ask again with a new `clientRequestId` only if still needed.",
     }),
     note: Schema.optional(Schema.String).annotate({ description: "What to do next." }),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("pending").annotate({
+      description: "The card is still open; a message tells you when it is answered.",
+    }),
+    requestId: TurnItemId.annotate({ description: "Pass it back to get the answer." }),
+    note: Schema.String.annotate({ description: "What to do next." }),
   }),
 ]);
 export type OrchestratorMcpRequestSecretResult = typeof OrchestratorMcpRequestSecretResult.Type;

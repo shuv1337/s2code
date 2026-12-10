@@ -963,6 +963,20 @@ function threadCreateInitialMessage(
   };
 }
 
+function cancelledSecretRequest(
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }>,
+  now: DateTime.Utc,
+): OrchestrationV2TurnItem {
+  const { detached: _detached, ...card } = item;
+  return {
+    ...card,
+    status: "cancelled",
+    secretStatus: "cancelled",
+    completedAt: now,
+    updatedAt: now,
+  };
+}
+
 // Provider wakes can start follow-up work; monitor updates only report progress.
 // Dispatch takes the parent's lock for follow-ups because intake writes the parent.
 function mayStartSubagentFollowup(
@@ -6377,6 +6391,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (command.type === "thread.archive" || command.type === "thread.settle") {
       yield* closePendingLinkRequests({ command, events, threadId: command.threadId, now });
+      yield* closePendingSecretRequests({ command, events, threadId: command.threadId, now });
     }
 
     if (liveSessions.length > 0) {
@@ -7026,27 +7041,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const pending = yield* projectionStore
         .getThreadRecords(input.command.threadId, ["turnItems"], {
           turnItemTypes: ["secret_request"],
-          turnItemRunId: input.run.id,
           turnItemStatuses: ["waiting"],
         })
         .pipe(mapDispatchError(input.command));
       const emitEvent = emit(input.events, input.command);
       for (const item of pending.turnItems) {
         if (item.type !== "secret_request" || item.secretStatus !== "pending") continue;
+        // Stopping a run closes the cards it opened. A steer only frees the call blocked on a
+        // card, which may be one an earlier run opened: a detached card blocks nothing and
+        // stays open for its answer.
+        const closes =
+          input.command.type === "run.interrupt"
+            ? item.runId === input.run.id
+            : item.detached !== true;
+        if (!closes) continue;
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: input.command.threadId,
-          runId: input.run.id,
+          ...(item.runId === null ? {} : { runId: item.runId }),
           ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-          providerInstanceId: input.run.providerInstanceId,
+          ...(item.runId === input.run.id
+            ? { providerInstanceId: input.run.providerInstanceId }
+            : {}),
           occurredAt: input.now,
-          payload: {
-            ...item,
-            status: "cancelled",
-            secretStatus: "cancelled",
-            completedAt: input.now,
-            updatedAt: input.now,
-          },
+          payload: cancelledSecretRequest(item, input.now),
         });
       }
     },
@@ -12158,6 +12176,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     function* (
       command: Extract<OrchestrationV2InternalCommand, { readonly type: "secret_request.record" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
       const projection = yield* projectionStore
         .getRunCardRecords(command.threadId, command.runId, command.nodeId, "secret_request")
@@ -12200,10 +12219,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const nodeId = existing?.nodeId ?? command.nodeId;
       const now = yield* DateTime.now;
+      const pending = command.secretStatus === "pending";
+      // A call that stops waiting leaves the card open and detached; one that waits attaches it.
+      const detached = pending && command.detached === true;
       const unchanged =
         existing !== undefined &&
-        (existing.secretStatus !== "pending" || command.secretStatus === "pending");
-      const pending = command.secretStatus === "pending";
+        (existing.secretStatus !== "pending" ||
+          (pending && (existing.detached === true) === detached));
       const turnItem: OrchestrationV2TurnItem = unchanged
         ? existing
         : {
@@ -12241,6 +12263,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
             ...(command.fields === undefined ? {} : { fields: command.fields }),
             secretStatus: command.secretStatus,
+            ...(detached ? { detached: true } : {}),
           };
       if (
         !unchanged &&
@@ -12270,6 +12293,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: turnItem,
       });
+      // No call waits on a detached card, so its answer reaches the agent as a notification, as
+      // a link card's does. An attached card's answer returns from the waiting call instead.
+      const { wake } = command;
+      if (
+        wake === undefined ||
+        unchanged ||
+        pending ||
+        command.secretStatus === "cancelled" ||
+        existing?.detached !== true ||
+        projection.thread.archivedAt !== null ||
+        projection.thread.deletedAt !== null
+      ) {
+        return;
+      }
+      const message = {
+        type: "message.dispatch" as const,
+        commandId: command.commandId,
+        threadId: command.threadId,
+        messageId: wake.messageId,
+        text: wake.text,
+        notification: { ...wake.notification, sourceRunId: run.id },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" as const },
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+      };
+      yield* dispatchMessage(message, events, effects);
+      // A delegated child that already reported is woken into a follow-up task, so what it does
+      // with the secret still reaches its parent.
+      yield* recordSubagentFollowup(message, events).pipe(mapDispatchError(command));
     },
   );
 
@@ -12695,6 +12748,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             completedAt: input.now,
             updatedAt: input.now,
           },
+        });
+      }
+    },
+  );
+
+  /**
+   * Closes every secret card still open in the thread, in any run. A card outlives the call and
+   * the run that asked, so stopping, settling or archiving the thread is what ends it; the answer
+   * the user was typing is then refused.
+   */
+  const closePendingSecretRequests = Effect.fn("orchestrationV2.closePendingSecretRequests")(
+    function* (input: {
+      readonly command: OrchestrationV2ServerCommand;
+      readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
+      readonly threadId: ThreadId;
+      readonly now: DateTime.Utc;
+    }) {
+      const { turnItems } = yield* projectionStore
+        .getThreadRecords(input.threadId, ["turnItems"], {
+          turnItemTypes: ["secret_request"],
+          turnItemStatuses: ["waiting"],
+          messageRoles: [],
+        })
+        .pipe(mapDispatchError(input.command));
+      for (const item of turnItems) {
+        if (item.type !== "secret_request" || item.secretStatus !== "pending") continue;
+        yield* emit(
+          input.events,
+          input.command,
+        )({
+          type: "turn-item.updated",
+          threadId: input.threadId,
+          ...(item.runId === null ? {} : { runId: item.runId }),
+          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+          occurredAt: input.now,
+          payload: cancelledSecretRequest(item, input.now),
         });
       }
     },
@@ -14973,6 +15062,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     yield* closePendingLinkRequests({ ...input, threadId: thread.id });
+    yield* closePendingSecretRequests({ ...input, threadId: thread.id });
   });
 
   const dispatchInterruptUnresponsive = Effect.fn("Orchestrator.dispatchInterruptUnresponsive")(
@@ -15432,12 +15522,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
       ).pipe(
         Effect.andThen(
-          dismissPendingSecretRequests({
-            command,
-            events,
-            run,
-            now,
-          }),
+          // A held Stop has closed every open card in the thread already.
+          command.holdQueue === true
+            ? Effect.void
+            : dismissPendingSecretRequests({
+                command,
+                events,
+                run,
+                now,
+              }),
         ),
       );
 
@@ -18017,7 +18110,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchCreatedThreadRecord(command, events);
         break;
       case "secret_request.record":
-        yield* dispatchSecretRequestRecord(command, events);
+        yield* dispatchSecretRequestRecord(command, events, effects);
         break;
       case "feedback_request.record":
         yield* dispatchFeedbackRequestRecord(command, events);
@@ -18580,8 +18673,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? withSubagentParentLock(message.threadId, dispatch)
           : dispatch,
       );
-    // Answering a message-mode question can also start a follow-up.
-    return yield* command.type === "runtime-request.respond"
+    // Answering a message-mode question or a detached secret card can also start a follow-up.
+    return yield* command.type === "runtime-request.respond" ||
+    (command.type === "secret_request.record" && command.wake !== undefined)
       ? withSubagentParentLock(command.threadId, dispatch)
       : dispatch;
   });

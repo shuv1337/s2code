@@ -14,6 +14,7 @@ import {
   type ModelSelection,
   NodeId,
   type OrchestrationV2Run,
+  type OrchestrationV2ServerCommand,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -3203,6 +3204,104 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         const followup = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
           (task) => task.id === resumed?.delegatedTaskId,
         );
+        assert.equal(followup?.childThreadId, child.childThreadId);
+        assert.isNull(followup?.result);
+      }),
+    );
+
+    // A child that got `pending` from request_secret ends its turn, and its task reports to the
+    // parent then. The answer wakes the child later; that run must report to the parent too.
+    it.effect("tracks a child woken by its answered secret card as a follow-up", () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = yield* DateTime.now;
+        const parentThreadId = ThreadId.make("thread:secret-wake-parent");
+        const projectId = ProjectId.make("project:secret-wake");
+        const parentRunId = RunId.make("run:secret-wake-parent");
+        const rootNodeId = NodeId.make("node:secret-wake-parent");
+        yield* seedParentWithTerminalTask({
+          threadId: parentThreadId,
+          projectId,
+          runId: parentRunId,
+          rootNodeId,
+          taskId: NodeId.make("node:secret-wake-seed"),
+          deliveryState: "acknowledged",
+          now,
+        });
+        const child = yield* seedRestartCancelledChild({
+          parentThreadId,
+          projectId,
+          parentRunId,
+          rootNodeId,
+          name: "secret-wake-child",
+          completionWake: "always",
+          continuationPending: false,
+          runStatus: "completed",
+          now,
+        });
+        const cardNodeId = NodeId.make("node:secret-wake-child:root");
+        const seededRun = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs[0]!;
+        const childRun = { ...seededRun, rootNodeId: cardNodeId };
+        yield* (yield* EventSink.EventSinkV2).write({
+          commandId: reconcileCommandId("secret-wake-child-root"),
+          events: [
+            {
+              id: EventId.make("event:secret-wake-child-root"),
+              type: "run.updated",
+              threadId: child.childThreadId,
+              runId: childRun.id,
+              occurredAt: now,
+              payload: childRun,
+            },
+          ],
+        });
+        const messageId = MessageId.make("message:secret-wake");
+        const record = (
+          name: string,
+          change: Partial<
+            Extract<OrchestrationV2ServerCommand, { readonly type: "secret_request.record" }>
+          >,
+        ) =>
+          orchestrator.dispatch({
+            type: "secret_request.record",
+            commandId: CommandId.make(`command:secret-wake:${name}`),
+            threadId: child.childThreadId,
+            runId: childRun.id,
+            nodeId: cardNodeId,
+            turnItemId: TurnItemId.make("turn-item:secret-wake"),
+            label: "Deploy token",
+            reason: "Publishes the build.",
+            secretStatus: "pending",
+            ...change,
+          });
+        yield* record("open", {});
+        yield* record("detach", { detached: true });
+        yield* orchestrator.recoverDelegatedTasks;
+        const reported = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+          (task) => task.id === child.taskId,
+        );
+        assert.isNotNull(reported?.result);
+
+        yield* record("saved", {
+          secretStatus: "saved",
+          wake: {
+            messageId,
+            text: "The user answered the secret card.",
+            notification: {
+              source: { kind: "background_task" },
+              outcome: "completed",
+              summary: "Secret saved: Deploy token",
+            },
+          },
+        });
+        const woken = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs.find(
+          (run) => run.userMessageId === messageId,
+        );
+        assert.isDefined(woken?.delegatedTaskId);
+        const followup = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+          (task) => task.id === woken?.delegatedTaskId,
+        );
+        assert.notEqual(followup?.id, child.taskId);
         assert.equal(followup?.childThreadId, child.childThreadId);
         assert.isNull(followup?.result);
       }),

@@ -42,3 +42,5 @@ backend.
 - Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.
 - Never auto-continue a turn that is archived, settled, snoozed, user-stopped, or waiting on a
   blocking user action (approval, question, or secret).
+- A secret card is T3's own state, not a provider callback, so recovery leaves it open and marks
+  it detached instead of expiring it: the user's answer, not a continuation, wakes the thread.

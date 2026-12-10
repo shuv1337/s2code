@@ -411,6 +411,8 @@ export const CodexProviderCapabilitiesV2 = {
     emitsToolOutput: true,
     supportsMcpTools: true,
     supportsDynamicToolCallbacks: true,
+    // CODEX_T3_MCP_TOOL_TIMEOUT_SEC keeps a T3 call open past request_secret's longest wait.
+    supportsLongToolCalls: true,
   },
   approvals: {
     supportsCommandApproval: true,

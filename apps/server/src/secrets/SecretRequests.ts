@@ -1,11 +1,13 @@
 // Answers stay in the secret store behind one-use refs; orchestration records only request status.
-// Consuming tools keep values out of transcripts, projections, clients and model context.
-// A `file` request instead moves its value to an owner-only file for the agent's own shell.
-// A secret the user pasted in chat goes straight to such a file, with no card.
+// Values stay out of transcripts, projections, clients and model context; `file` requests and
+// pasted secrets go to an owner-only file for the agent's shell. A card outlives its call: once
+// detached, its answer wakes the thread, and only the thread and provider that asked collect it.
 import {
   CommandId,
+  MessageId,
   SecretRef,
   SecretRequestError,
+  secretRequestAnsweredText,
   type OrchestrationV2TurnItem,
   type ProjectId,
   type SecretReference,
@@ -174,12 +176,17 @@ const make = Effect.gen(function* () {
     if (item.secretStatus !== "pending") {
       return yield* new SecretRequestError({ reason: "already_answered" });
     }
+    // An open card takes its answer after its run, which then wakes the thread. Once another
+    // provider runs the thread, the agent that asked is gone and nobody may collect it.
     const run = records.runs.find((candidate) => candidate.id === item.runId);
-    if (run === undefined || ThreadManagementService.isTerminalRunStatus(run.status)) {
+    if (
+      run === undefined ||
+      (ThreadManagementService.isTerminalRunStatus(run.status) &&
+        run.providerInstanceId !== records.thread.providerInstanceId)
+    ) {
       return yield* new SecretRequestError({ reason: "agent_stopped" });
     }
     // Create before recording so racing answers cannot overwrite values or show saved before storage.
-    // Existing values on pending cards finish earlier saves whose recording failed.
     const values =
       input.answer.type === "decline"
         ? undefined
@@ -188,6 +195,11 @@ const make = Effect.gen(function* () {
           : (answerValues(item, input.answer) ??
             (yield* new SecretRequestError({ reason: "fields_mismatch" })));
     if (values !== undefined) {
+      // A pending card has handed out nothing, so a value already stored is left from an answer
+      // that a crash cut short. This answer must not keep it beside, or instead of, its own.
+      if ((yield* removeAnswered(input.threadId, item)).includes(false)) {
+        return yield* new SecretRequestError({ reason: "store_failed" });
+      }
       const savedAt = yield* Clock.currentTimeMillis;
       // Cleared when interrupted too, or a retry would keep these values beside its own.
       yield* Effect.forEach(values, ([field, value]) =>
@@ -203,7 +215,6 @@ const make = Effect.gen(function* () {
               new TextEncoder().encode(encoded),
             )
             .pipe(
-              Effect.catchIf(ServerSecretStore.isSecretAlreadyExistsError, () => Effect.void),
               Effect.mapError(
                 (error) => new SecretRequestError({ reason: "store_failed", cause: error }),
               ),
@@ -227,6 +238,20 @@ const make = Effect.gen(function* () {
         ...(item.delivery === undefined ? {} : { delivery: item.delivery }),
         ...(item.fields === undefined ? {} : { fields: item.fields }),
         secretStatus,
+        // Sent only when no call waits on the card. It names the card, never the ref or value.
+        wake: {
+          messageId: MessageId.make(`message:secret-request:${item.id}`),
+          text: secretRequestAnsweredText({
+            requestId: item.id,
+            label: item.label,
+            secretStatus,
+          }),
+          notification: {
+            source: { kind: "background_task" },
+            outcome: secretStatus === "saved" ? "completed" : "cancelled",
+            summary: `Secret ${secretStatus}: ${item.label}`,
+          },
+        },
       })
       .pipe(
         Effect.mapError((cause) => new SecretRequestError({ reason: "record_failed", cause })),
@@ -236,7 +261,7 @@ const make = Effect.gen(function* () {
         ),
       );
     if (values === undefined) return;
-    // The wait may have closed the card; delete unrecorded answers because no one receives their refs.
+    // A Stop may have closed the card first; delete unrecorded answers because no one receives their refs.
     const recorded = yield* threadManagement
       .getThreadRecords(input.threadId, ["turnItems"], {
         turnItemTypes: ["secret_request"],

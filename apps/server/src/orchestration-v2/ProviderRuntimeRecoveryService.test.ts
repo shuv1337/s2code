@@ -325,6 +325,8 @@ it.effect("cancels a stale waiting run when no checkpoint capture can finish it"
   }).pipe(Effect.provide(layer));
 });
 
+// The upstream-sync preflight pins this title. Recovery now leaves the secret card open too, and
+// detaches it; rename the test once the preflight's baseline can take a rename.
 it.effect(
   "recovery closes a secret card but leaves link and feedback cards and an unread steer open",
   () => {
@@ -427,9 +429,10 @@ it.effect(
       const cards = (committedInput?.events ?? []).flatMap((event) =>
         event.type === "turn-item.updated" ? [event.payload] : [],
       );
+      // The call that waited on the secret card died with the process. The card is T3's own, so
+      // it stays open, and detached so its answer wakes the thread.
       const secret = cards.find((card) => card.type === "secret_request");
-      assert.equal(secret?.status, "cancelled");
-      assert.equal(secret?.type === "secret_request" ? secret.secretStatus : null, "cancelled");
+      assert.include(secret, { status: "waiting", secretStatus: "pending", detached: true });
       // Nothing in memory waits on a link or feedback card; the user can still answer it.
       // Claude never reported reading the steer, so the orchestrator queues it.
       assert.deepEqual(

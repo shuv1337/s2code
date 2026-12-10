@@ -792,6 +792,22 @@ export const make = Effect.gen(function* () {
               candidate.status === "running" ||
               candidate.status === "waiting"),
         )) {
+          // A secret card is T3's own, so it outlives the process. The call that waited on it is
+          // gone: the card stays open, detached, and its answer wakes the thread.
+          if (item.type === "secret_request" && item.secretStatus === "pending") {
+            if (item.detached === true) continue;
+            events.push({
+              id: yield* allocateEventId(),
+              type: "turn-item.updated",
+              threadId: projection.thread.id,
+              runId: run.id,
+              ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: now,
+              payload: { ...item, detached: true, updatedAt: now },
+            });
+            continue;
+          }
           // Cut native subagents do not resume; record them for the continuation to restart.
           if (run.status === "waiting") recordCancelledBackgroundItem(item);
           else if (item.type === "subagent" && item.origin === "provider_native")

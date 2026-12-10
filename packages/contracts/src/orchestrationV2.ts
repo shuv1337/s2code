@@ -417,6 +417,11 @@ export const OrchestrationV2ToolCapabilities = Schema.Struct({
   supportsDynamicToolCallbacks: Schema.Boolean,
   /** The agent can mark background work it resumes from, so the thread holds as waiting. */
   supportsBackgroundWait: Schema.optional(Schema.Boolean),
+  /**
+   * The provider keeps a T3 MCP call open for an hour, so `request_secret` may wait in the call.
+   * Absent, the call returns `pending` within the provider's own tool timeout.
+   */
+  supportsLongToolCalls: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ToolCapabilities = typeof OrchestrationV2ToolCapabilities.Type;
 
@@ -2050,6 +2055,8 @@ const OrchestrationV2SecretRequestFields = {
   delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
   fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
   secretStatus: OrchestrationV2SecretRequestStatus,
+  /** No tool call is waiting on this pending card, so its answer wakes the thread. */
+  detached: Schema.optional(Schema.Boolean),
 } as const;
 
 export const OrchestrationV2LinkRequestStatus = Schema.Literals([
@@ -4522,6 +4529,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
+    /** With `pending`: whether a tool call still waits on the card. */
+    detached: Schema.optional(Schema.Boolean),
+    /** Tells the agent a detached card was answered, in the commit that closes it. */
+    wake: Schema.optional(
+      Schema.Struct({
+        messageId: MessageId,
+        text: Schema.String,
+        notification: OrchestrationV2Notification,
+      }),
+    ),
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({

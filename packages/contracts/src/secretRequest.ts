@@ -32,15 +32,28 @@ export const SecretRequestAnswerInput = Schema.Struct({
 });
 export type SecretRequestAnswerInput = typeof SecretRequestAnswerInput.Type;
 
-/** What the agent reads when its card ends without a secret. */
+/** What the agent reads when its call returns without a secret. */
 export const SECRET_REQUEST_UNSAVED_NOTE = {
   declined:
     "The user declined. Don't ask for it in chat or another way; say what's blocked and go on without it.",
   cancelled:
     "The card closed with the run. Ask again with a new clientRequestId only if the secret is still needed.",
-  timed_out:
-    "No answer in time. Don't ask in chat; ask again with a new clientRequestId only if it is still needed.",
+  pending:
+    "The card is still open. A message here says when it is answered; then call request_secret with this requestId. Don't open another card or ask in chat.",
 } as const;
+
+/**
+ * The message that wakes the agent when a card no call was waiting on is answered. It names the
+ * card only: the ref or file is handed out by `request_secret`, to the thread that asked.
+ */
+export const secretRequestAnsweredText = (card: {
+  readonly requestId: string;
+  readonly label: string;
+  readonly secretStatus: "saved" | "declined";
+}): string =>
+  card.secretStatus === "saved"
+    ? `The user answered the secret card "${card.label}". Call request_secret with requestId "${card.requestId}" to get it.`
+    : `Secret card "${card.label}": ${SECRET_REQUEST_UNSAVED_NOTE.declined}`;
 
 const SECRET_REQUEST_FAILURE_MESSAGES = {
   load_failed: "Could not load the secret request.",

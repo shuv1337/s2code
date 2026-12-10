@@ -754,6 +754,8 @@ export const ClaudeProviderCapabilitiesV2 = {
     supportsMcpTools: true,
     supportsDynamicToolCallbacks: true,
     supportsBackgroundWait: true,
+    // CLAUDE_T3_MCP_TOOL_TIMEOUT_MS keeps a T3 call open past request_secret's longest wait.
+    supportsLongToolCalls: true,
   },
   approvals: {
     supportsCommandApproval: true,

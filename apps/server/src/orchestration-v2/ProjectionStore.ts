@@ -1473,6 +1473,7 @@ type ShellThreadRow = {
   readonly blocking_failure_payload_json: string | null;
   readonly pending_request_payload_json: string | null;
   readonly pending_secret_request_payload_json: string | null;
+  readonly detached_secret_request_payload_json: string | null;
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
@@ -2039,10 +2040,10 @@ function secretRequestAsPendingInput(
 }
 
 /**
- * A secret card is answered while its agent waits in the run. A link card's
- * agent asked without waiting, so the card waits on the user after its run,
- * until the user writes in the thread again or a later run completes, either of
- * which moves past it. The shell SQL checks the later run in its link queries.
+ * A secret card is answered while its agent waits in the run. A link card's agent asked without
+ * waiting, and a detached secret card's stopped waiting: either waits on the user after its run,
+ * until the user writes in the thread again or a later run completes, which moves past it. The
+ * shell SQL checks the later run in its link and detached secret queries.
  */
 const waitsOnUser = (
   item: OrchestrationV2TurnItem,
@@ -2050,7 +2051,7 @@ const waitsOnUser = (
   latestUserAuthoredMessageAt: DateTime.Utc | null,
   latestCompletedRunRequestedAt: DateTime.Utc | null,
 ) =>
-  (item.type === "link_request" &&
+  ((item.type === "link_request" || (item.type === "secret_request" && item.detached === true)) &&
     linkCardStillAsks(item, latestUserAuthoredMessageAt) &&
     linkCardStillAsks(item, latestCompletedRunRequestedAt)) ||
   (item.type === "secret_request" && item.runId !== null && liveRunIds.has(item.runId));
@@ -10465,6 +10466,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     // Mirrors isBackgroundWakeRunForShell. Stored sources keep the legacy encoding, where a
     // command is background_command and a subagent is background_task with work "subagent".
+    /**
+     * A secret card no call waits on, in a run that may have ended. It is still `waiting`, so
+     * the live-item index finds it without reading the thread's settled history. Keep the
+     * `status IN` term matching active_run_idx exactly.
+     */
+    const detachedSecretRequest = (alias: string) => {
+      const item = sql.literal(alias);
+      return sql`
+        ${item}.status IN ('pending', 'running', 'waiting')
+        AND ${item}.type = 'secret_request' AND ${item}.status = 'waiting'
+        AND json_extract(${item}.payload_json, '$.detached') = 1
+        -- linkCardStillAsks: a later completed run has moved past the card.
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs later
+          WHERE later.thread_id = ${item}.thread_id AND later.status = 'completed'
+            AND later.requested_at > COALESCE(
+              json_extract(${item}.payload_json, '$.startedAt'), ${item}.updated_at
+            )
+            AND NOT ${isSilentShellRun("later")}
+        )`;
+    };
     const isBackgroundWakeShellRun = (alias: string) => {
       const run = sql.literal(alias);
       return sql`EXISTS (
@@ -10620,6 +10642,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ORDER BY secret.updated_at DESC, secret.turn_item_id DESC
                 LIMIT 1
               ) AS pending_secret_request_payload_json,
+              (
+                SELECT secret.payload_json
+                FROM orchestration_v2_projection_turn_items secret
+                  INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+                WHERE secret.thread_id = t.thread_id
+                  AND ${detachedSecretRequest("secret")}
+                ORDER BY secret.updated_at DESC, secret.turn_item_id DESC
+                LIMIT 1
+              ) AS detached_secret_request_payload_json,
               (
                 SELECT link.payload_json
                 FROM orchestration_v2_projection_turn_items link
@@ -11096,6 +11127,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       )
                   )
               )
+              -- Settling closes an open secret card, so one the user may still answer holds
+              -- the thread open, as a link card does.
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_turn_items secret
+                  INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+                WHERE secret.thread_id = t.thread_id
+                  AND ${detachedSecretRequest("secret")}
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_messages message
+                    WHERE message.thread_id = t.thread_id AND message.role = 'user'
+                      AND json_extract(message.payload_json, '$.createdBy') = 'user'
+                      AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
+                      AND NOT ${isIdleCompactionMessage("message")}
+                      AND message.updated_at > COALESCE(
+                        json_extract(secret.payload_json, '$.startedAt'), secret.updated_at
+                      )
+                  )
+              )
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;
             if (rows.length === 0) return [];
@@ -11311,19 +11360,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           row.latest_user_authored_message_at === null
             ? null
             : DateTime.makeUnsafe(row.latest_user_authored_message_at);
-        const waitingCards = [
+        const liveSecretCard =
           row.pending_secret_request_payload_json === null
             ? null
-            : yield* decodeTurnItemPayload(row.pending_secret_request_payload_json),
+            : yield* decodeTurnItemPayload(row.pending_secret_request_payload_json);
+        // After its run, a card asks until the user writes again; the SQL checked the later run.
+        const cardsAskingAfterRun = [
+          row.detached_secret_request_payload_json === null
+            ? null
+            : yield* decodeTurnItemPayload(row.detached_secret_request_payload_json),
           row.pending_link_request_payload_json === null
             ? null
             : yield* decodeTurnItemPayload(row.pending_link_request_payload_json),
-        ]
-          .filter((item) => item !== null)
-          .filter(
-            (item) =>
-              item.type !== "link_request" || linkCardStillAsks(item, latestUserAuthoredMessageAt),
-          );
+        ].filter((item) => item !== null && linkCardStillAsks(item, latestUserAuthoredMessageAt));
+        const waitingCards = [liveSecretCard, ...cardsAskingAfterRun].filter(
+          (item) => item !== null,
+        );
         let pendingRuntimeRequest =
           row.pending_request_payload_json !== null
             ? pendingRuntimeRequestSummary(

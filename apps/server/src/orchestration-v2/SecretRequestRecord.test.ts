@@ -22,6 +22,7 @@ import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -248,7 +249,12 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
     },
   });
 
-  const record = (commandId: string, nodeId: NodeId, turnItemId: TurnItemId) =>
+  const record = (
+    commandId: string,
+    nodeId: NodeId,
+    turnItemId: TurnItemId,
+    change: { readonly detached?: true; readonly secretStatus?: "saved" | "declined" } = {},
+  ) =>
     orchestrator.dispatch({
       type: "secret_request.record",
       commandId: CommandId.make(commandId),
@@ -259,7 +265,44 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
       label: "Booking details",
       reason: "To check the passenger in.",
       secretStatus: "pending" as const,
+      ...change,
+      // An answer always carries the wake; the decider sends it only for a detached card.
+      ...(change.secretStatus === undefined
+        ? {}
+        : {
+            wake: {
+              messageId: MessageId.make(`message:answered:${turnItemId}`),
+              text: `The user answered ${turnItemId}.`,
+              notification: {
+                source: { kind: "background_task" as const },
+                outcome: "completed" as const,
+                summary: "Secret saved",
+              },
+            },
+          }),
     });
+  const endRun = Effect.gen(function* () {
+    const run = (yield* orchestrator.getThreadProjection(seededThreadId)).runs.find(
+      (candidate) => candidate.id === seededRunId,
+    )!;
+    yield* projections.apply({
+      id: EventId.make(`${scope}:run-completed`),
+      type: "run.updated",
+      threadId: seededThreadId,
+      occurredAt: now,
+      payload: { ...run, status: "completed", completedAt: now },
+    });
+  });
+  const wakes = (turnItemId: TurnItemId) =>
+    orchestrator
+      .getThreadProjection(seededThreadId)
+      .pipe(
+        Effect.map((projection) =>
+          projection.messages.filter(
+            (message) => message.id === MessageId.make(`message:answered:${turnItemId}`),
+          ),
+        ),
+      );
   const readCard = (id: TurnItemId) =>
     projections
       .getThreadRecords(seededThreadId, ["turnItems"], {
@@ -279,6 +322,8 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
     turnId: seededTurnId,
     record,
     readCard,
+    endRun,
+    wakes,
   };
 });
 
@@ -486,6 +531,9 @@ it.effect(
       const interrupted = yield* seedRunningTurn("secret-interrupt-dismiss");
       const interruptCard = TurnItemId.make("turn-item:secret:interrupt");
       yield* interrupted.record("open:interrupt", interrupted.rootNodeId, interruptCard);
+      yield* interrupted.record("detach:interrupt", interrupted.rootNodeId, interruptCard, {
+        detached: true,
+      });
       yield* orchestrator.dispatch({
         type: "run.interrupt",
         commandId: CommandId.make("interrupt-while-secret"),
@@ -498,5 +546,99 @@ it.effect(
         (yield* orchestrator.getThreadShell(interrupted.threadId))?.pendingRuntimeRequest,
       );
       yield* orchestrator.awaitActiveSteerDelivery(interrupted.threadId);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "a detached secret card outlives its run, wakes the thread when answered, and closes only when the user stops or moves on",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      // Cards are stamped by the clock, after the seeded run was requested.
+      yield* TestClock.setTime(DateTime.toEpochMillis(now) + 60_000);
+      const card = TurnItemId.make("turn-item:secret:durable");
+      const openDetached = Effect.fn("openDetached")(function* (scope: string, live = false) {
+        const seeded = yield* seedRunningTurn(scope, live);
+        yield* seeded.record(`${scope}:open`, seeded.rootNodeId, card);
+        yield* seeded.record(`${scope}:detach`, seeded.rootNodeId, card, { detached: true });
+        if (live) return seeded;
+        yield* seeded.endRun;
+        // The agent is done, and the thread still asks the user for the secret.
+        assert.equal((yield* seeded.readCard(card))?.detached, true);
+        assert.isNotNull(
+          (yield* orchestrator.getThreadShell(seeded.threadId))?.pendingRuntimeRequest,
+        );
+        return seeded;
+      });
+
+      // The answer lands after the run: the same commit saves the card and wakes the thread.
+      const answered = yield* openDetached("secret-durable-answer");
+      yield* answered.record("answer:saved", answered.rootNodeId, card, { secretStatus: "saved" });
+      const saved = yield* answered.readCard(card);
+      assert.equal(saved?.secretStatus, "saved");
+      assert.isUndefined(saved?.detached);
+      const [wake] = yield* answered.wakes(card);
+      assert.equal(wake?.notification?.sourceRunId, answered.runId);
+      const woken = (yield* orchestrator.getThreadProjection(answered.threadId)).runs.find(
+        (run) => run.userMessageId === wake?.id,
+      );
+      assert.isDefined(woken);
+      assert.isNull((yield* orchestrator.getThreadShell(answered.threadId))?.pendingRuntimeRequest);
+
+      // A call is still waiting on an attached card, and returns the answer itself.
+      const attached = yield* seedRunningTurn("secret-durable-attached");
+      yield* attached.record("attached:open", attached.rootNodeId, card);
+      yield* attached.record("attached:saved", attached.rootNodeId, card, {
+        secretStatus: "saved",
+      });
+      assert.equal((yield* attached.readCard(card))?.secretStatus, "saved");
+      assert.deepEqual(yield* attached.wakes(card), []);
+
+      // Stop, settle and archive close the card. An answer that lost that race changes nothing
+      // and wakes nobody.
+      for (const close of ["thread.stop", "thread.settle", "thread.archive"] as const) {
+        const closed = yield* openDetached(`secret-durable-${close}`);
+        yield* orchestrator.dispatch({
+          type: close,
+          commandId: CommandId.make(`close:${close}`),
+          threadId: closed.threadId,
+        });
+        assert.equal((yield* closed.readCard(card))?.secretStatus, "cancelled", close);
+        yield* closed.record(`late:${close}`, closed.rootNodeId, card, { secretStatus: "saved" });
+        assert.equal((yield* closed.readCard(card))?.secretStatus, "cancelled", close);
+        assert.deepEqual(yield* closed.wakes(card), [], close);
+      }
+
+      // No call waits on a detached card, so a steer has nothing to unblock by closing it.
+      const steered = yield* openDetached("secret-durable-steered", true);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("steer-past-detached"),
+        threadId: steered.threadId,
+        messageId: MessageId.make("message:steer-past-detached"),
+        text: "also check the lights",
+        attachments: [],
+        dispatchMode: { type: "steer_active", targetRunId: steered.runId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      assert.equal((yield* steered.readCard(card))?.secretStatus, "pending");
+
+      // Once the user writes again the thread no longer waits on the card, which stays open.
+      const movedOn = yield* openDetached("secret-durable-moved-on");
+      yield* TestClock.adjust("1 second");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("moved-on"),
+        threadId: movedOn.threadId,
+        messageId: MessageId.make("message:moved-on"),
+        text: "never mind, look at the lights first",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      assert.isNull((yield* orchestrator.getThreadShell(movedOn.threadId))?.pendingRuntimeRequest);
+      assert.equal((yield* movedOn.readCard(card))?.secretStatus, "pending");
     }).pipe(Effect.provide(layerTest)),
 );

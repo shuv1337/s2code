@@ -1145,13 +1145,21 @@ it("requestSecret saves a pasted value to a file without opening a card", async 
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
+const adaptersHoldingLongToolCalls = Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+  get: () =>
+    Effect.succeed({
+      getCapabilities: () => Effect.succeed({ tools: { supportsLongToolCalls: true } }),
+    } as never),
+});
+
 it("requestSecret returns the unsaved note for a declined, cancelled or timed-out card", async () => {
-  const outcomes = ["declined", "cancelled", "pending"] as const;
+  const outcomes = ["declined", "cancelled", "pending", "run_ended"] as const;
   const results = await Effect.forEach(outcomes, (outcome) => {
     const dispatched: Array<{
       readonly type: string;
       readonly turnItemId?: string;
       readonly secretStatus?: string;
+      readonly detached?: boolean | undefined;
     }> = [];
     const projection = () => {
       const card = dispatched.find((command) => command.type === "secret_request.record");
@@ -1163,13 +1171,27 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
           model: "gpt-5.4",
         }),
         runs: [
-          { ...makeRun({ id: activeRunId, ordinal: 1, status: "running" }), rootNodeId: taskId },
+          {
+            ...makeRun({
+              id: activeRunId,
+              ordinal: 1,
+              // The run that asked can end while its call still waits.
+              status: outcome === "run_ended" && card !== undefined ? "completed" : "running",
+            }),
+            rootNodeId: taskId,
+          },
         ],
         visibleTurnItems: [],
         turnItems:
           card === undefined
             ? []
-            : [{ type: "secret_request", id: card.turnItemId, secretStatus: outcome }],
+            : [
+                {
+                  type: "secret_request",
+                  id: card.turnItemId,
+                  secretStatus: outcome === "run_ended" ? "pending" : outcome,
+                },
+              ],
         providerTurns: [],
         runtimeRequests: [],
         messages: [],
@@ -1200,7 +1222,7 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+          adaptersHoldingLongToolCalls,
           NodeCrypto.layer,
         ),
       ),
@@ -1217,7 +1239,14 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* TestClock.adjust("2 seconds");
       const result = yield* Fiber.join(request);
-      return { result, recorded: dispatched.map((command) => command.secretStatus), steerWaits };
+      return {
+        result,
+        recorded: dispatched.map((command) =>
+          command.detached === true ? "detached" : command.secretStatus,
+        ),
+        requestId: dispatched[0]?.turnItemId,
+        steerWaits,
+      };
     }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())));
   }).pipe(Effect.runPromise);
 
@@ -1225,18 +1254,26 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
     {
       result: { status: "declined", note: SECRET_REQUEST_UNSAVED_NOTE.declined },
       recorded: ["pending"],
+      requestId: expect.any(String),
       steerWaits: 0,
     },
     {
       result: { status: "cancelled", note: SECRET_REQUEST_UNSAVED_NOTE.cancelled },
       recorded: ["pending"],
+      requestId: expect.any(String),
       steerWaits: 1,
     },
-    {
-      result: { status: "timed_out", note: SECRET_REQUEST_UNSAVED_NOTE.timed_out },
-      recorded: ["pending", "cancelled"],
+    // No answer in time, or a run that ended first, leaves the card open for a later call.
+    ...[results[2], results[3]].map((result) => ({
+      result: {
+        status: "pending",
+        requestId: result?.requestId,
+        note: SECRET_REQUEST_UNSAVED_NOTE.pending,
+      },
+      recorded: ["pending", "detached"],
+      requestId: expect.any(String),
       steerWaits: 0,
-    },
+    })),
   ]);
 });
 
@@ -1248,6 +1285,7 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
     readonly turnItemId?: TurnItemId;
     readonly nodeId?: NodeId;
     readonly secretStatus?: string;
+    readonly detached?: boolean | undefined;
   }> = [];
   let steered = false;
   const projection = () => {
@@ -1272,7 +1310,14 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
       turnItems:
         card === undefined
           ? []
-          : [{ type: "secret_request", id: card.turnItemId, secretStatus: "pending" }],
+          : [
+              {
+                type: "secret_request",
+                id: card.turnItemId,
+                // The steer's own commit closes a card a call is waiting on.
+                secretStatus: steered ? "cancelled" : "pending",
+              },
+            ],
       providerTurns: [],
       runtimeRequests: [],
       messages: [],
@@ -1306,7 +1351,7 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+        adaptersHoldingLongToolCalls,
         NodeCrypto.layer,
       ),
     ),
@@ -1319,11 +1364,11 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
       reason: "To check the passenger in.",
       timeoutMs: 60_000,
     });
-    // The wait ended the moment its attempt was superseded instead of blocking
-    // the agent's turn until the timeout, and the card closed with it.
+    // The wait ended the moment its attempt was superseded instead of blocking the
+    // agent's turn until the timeout. The steer closed the card, so the call only reports it.
     expect(result).toEqual({ status: "cancelled", note: SECRET_REQUEST_UNSAVED_NOTE.cancelled });
     const records = dispatched.filter((command) => command.type === "secret_request.record");
-    expect(records.map((command) => command.secretStatus)).toEqual(["pending", "cancelled"]);
+    expect(records.map((command) => command.detached === true)).toEqual([false]);
     expect(records.every((command) => command.nodeId === originalRoot)).toBe(true);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
@@ -1381,7 +1426,7 @@ it("requestSecret delivers a fields card as one file per field", async () => {
         }),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+        adaptersHoldingLongToolCalls,
         NodeCrypto.layer,
       ),
     ),

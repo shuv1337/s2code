@@ -74,6 +74,8 @@ const withService = <A, E>(
     readonly fields?: ReadonlyArray<{ readonly name: string; readonly label: string }>;
     readonly directory?: string;
     readonly runStatus?: string;
+    /** The provider instance the thread runs on now; the card's run asked on `codex`. */
+    readonly threadInstanceId?: string;
     readonly removeFails?: boolean;
     readonly closedFirst?: boolean;
     readonly failedRecords?: number;
@@ -138,8 +140,14 @@ const withService = <A, E>(
         getThreadRecords: () =>
           Effect.yieldNow.pipe(
             Effect.as({
-              thread: { projectId },
-              runs: [{ id: "run-1", status: options.runStatus ?? "running" }],
+              thread: { projectId, providerInstanceId: options.threadInstanceId ?? "codex" },
+              runs: [
+                {
+                  id: "run-1",
+                  status: options.runStatus ?? "running",
+                  providerInstanceId: "codex",
+                },
+              ],
               turnItems: [
                 {
                   id: turnItemId,
@@ -358,18 +366,54 @@ it.effect("works in threads with long ids, such as a delegated subagent's", () =
   );
 });
 
+it.effect(
+  "an open card takes its answer after its run ended, with a wake naming only the card",
+  () =>
+    withService(
+      ({ service, stored, dispatched }) =>
+        Effect.gen(function* () {
+          yield* service.answer({
+            threadId,
+            turnItemId,
+            answer: { type: "save", secret: "ghp_secret" },
+          });
+          const [record] = dispatched;
+          assert.include(record, { type: "secret_request.record", secretStatus: "saved" });
+          const wake = record?.type === "secret_request.record" ? record.wake : undefined;
+          assert.include(wake?.text, `requestId "${turnItemId}"`);
+          // The wake is a conversation message: no value, and no ref or file name to fetch it by.
+          const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+          const sent = JSON.stringify(dispatched);
+          assert.notInclude(sent, "ghp_secret");
+          assert.notInclude(sent, ref.slice("secret-ref:".length));
+          assert.lengthOf(valuesOf(stored), 1);
+        }),
+      { runStatus: "completed" },
+    ),
+);
+
 it.effect("refuses an answer once the agent that asked has stopped", () =>
-  withService(
-    ({ service, stored, dispatched }) =>
-      Effect.gen(function* () {
-        const late = yield* service
-          .answer({ threadId, turnItemId, answer: { type: "save", secret: "ghp_secret" } })
-          .pipe(Effect.flip);
-        assert.include(late.message, "has stopped");
-        assert.deepEqual(valuesOf(stored), []);
-        assert.equal(dispatched.length, 0);
-      }),
-    { runStatus: "completed" },
+  Effect.forEach(
+    [
+      // A Stop closed the card while the answer was being stored.
+      { options: { closedFirst: true }, records: 1 },
+      // The run ended and another provider now runs the thread.
+      { options: { runStatus: "completed", threadInstanceId: "claude" }, records: 0 },
+    ],
+    ({ options, records }) =>
+      withService(
+        ({ service, stored, dispatched }) =>
+          Effect.gen(function* () {
+            const late = yield* service
+              .answer({ threadId, turnItemId, answer: { type: "save", secret: "ghp_secret" } })
+              .pipe(Effect.flip);
+            assert.equal(late.reason, "agent_stopped");
+            assert.deepEqual(valuesOf(stored), []);
+            assert.equal(dispatched.length, records);
+          }),
+        options,
+      ),
+    { discard: true },
   ),
 );
 
@@ -420,6 +464,21 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-files-test-" });
+    const fields = [
+      { name: "email", label: "Email" },
+      { name: "password", label: "Password" },
+    ];
+    const interrupted = yield* withService(
+      ({ service, stored }) =>
+        service
+          .answer({
+            threadId,
+            turnItemId,
+            answer: { type: "save", values: { email: "old@acme.dev", password: "old-pw" } },
+          })
+          .pipe(Effect.map(() => new Map(stored))),
+      { delivery: "file", fields },
+    );
     yield* withService(
       ({ service, stored, dispatched }) =>
         Effect.gen(function* () {
@@ -439,6 +498,9 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
           assert.equal(failed.reason, "record_failed");
           assert.deepEqual(valuesOf(stored), []);
 
+          // A save that a crash cut short left its values on the still-open card. The next
+          // answer replaces them, so the agent never gets a mix of two answers.
+          for (const [name, bytes] of interrupted) stored.set(name, bytes);
           yield* answer({ email: "qa@acme.dev", password: "hunter2" });
           assert.include(dispatched[0] as object, { secretStatus: "saved", delivery: "file" });
           assert.deepEqual((dispatched[0] as { fields?: unknown }).fields, [
@@ -458,10 +520,7 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
         delivery: "file",
         directory,
         failedRecords: 1,
-        fields: [
-          { name: "email", label: "Email" },
-          { name: "password", label: "Password" },
-        ],
+        fields,
       },
     );
   }).pipe(Effect.provide(NodeServices.layer)),
