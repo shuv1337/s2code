@@ -630,6 +630,17 @@ export function applyServerSettingsPatch(
     ...(patch.fallbackModelSelection !== undefined
       ? { fallbackModelSelection: patch.fallbackModelSelection }
       : {}),
+    ...(patch.refusalFailback !== undefined
+      ? {
+          refusalFailback: {
+            enabled: patch.refusalFailback.enabled ?? current.refusalFailback.enabled,
+            target:
+              patch.refusalFailback.target !== undefined
+                ? patch.refusalFailback.target
+                : current.refusalFailback.target,
+          },
+        }
+      : {}),
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
       : {}),

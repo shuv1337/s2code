@@ -739,4 +739,36 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
         .speechPostProcessingModelSelection,
     ).toBeNull();
   });
+
+  it("replaces refusalFailback.target without retaining stale model options", () => {
+    const withOptions = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      refusalFailback: {
+        enabled: true,
+        target: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6-astra",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      },
+    });
+    const replaced = applyServerSettingsPatch(withOptions, {
+      refusalFailback: {
+        target: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet-5-5",
+        },
+      },
+    });
+    expect(replaced.refusalFailback).toEqual({
+      enabled: true,
+      target: {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-5-5",
+      },
+    });
+    const cleared = applyServerSettingsPatch(replaced, {
+      refusalFailback: { enabled: false, target: null },
+    });
+    expect(cleared.refusalFailback).toEqual({ enabled: false, target: null });
+  });
 });

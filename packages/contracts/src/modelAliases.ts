@@ -27,14 +27,28 @@ const ModelAliases = Schema.Array(
   ),
 );
 
+const RefusalFailbackSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  target: Schema.NullOr(ModelSelection).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+});
+
+const RefusalFailbackSettingsPatch = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  target: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+});
+
 export const ModelAliasSettingsFields = {
   modelAliasesEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   modelAliases: ModelAliases.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  refusalFailback: RefusalFailbackSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed({ enabled: false, target: null })),
+  ),
 };
 
 export const ModelAliasSettingsPatchFields = {
   modelAliasesEnabled: Schema.optionalKey(Schema.Boolean),
   modelAliases: Schema.optionalKey(ModelAliases),
+  refusalFailback: Schema.optionalKey(RefusalFailbackSettingsPatch),
 };
 
 export const ModelRouting = Schema.Struct({
