@@ -6121,6 +6121,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             providerInstanceId: command.modelSelection.instanceId,
             modelSelection: command.modelSelection,
+            ...(thread.modelRouting != null &&
+            !modelSelectionsEqual(thread.modelSelection, command.modelSelection)
+              ? { modelRouting: null }
+              : {}),
             updatedAt: now,
           };
       }
@@ -7434,6 +7438,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...input.projection.thread,
             providerInstanceId: input.modelSelection.instanceId,
             modelSelection: input.modelSelection,
+            ...(input.projection.thread.modelRouting == null ? {} : { modelRouting: null }),
             updatedAt: now,
           },
         });
@@ -7802,6 +7807,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...input.projection.thread,
           providerInstanceId: input.modelSelection.instanceId,
           modelSelection: input.modelSelection,
+          ...(input.projection.thread.modelRouting == null ? {} : { modelRouting: null }),
           updatedAt: now,
         },
       });
@@ -9529,6 +9535,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ordinal,
         providerInstanceId: modelSelection.instanceId,
         modelSelection,
+        ...(command.modelRouting === undefined ? {} : { modelRouting: command.modelRouting }),
         providerThreadId,
         userMessageId: command.messageId,
         rootNodeId,
@@ -10383,6 +10390,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ordinal,
       providerInstanceId: modelSelection.instanceId,
       modelSelection,
+      ...(command.modelRouting === undefined ? {} : { modelRouting: command.modelRouting }),
       providerThreadId: providerThread.id,
       userMessageId: command.messageId,
       rootNodeId,

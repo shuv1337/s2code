@@ -2166,26 +2166,26 @@ const make = Effect.gen(function* () {
         // One with its result keeps it, but its thread there may run follow-up work.
         if (task.remoteChild === undefined) continue;
         const commandId = CommandId.make(`${input.commandId}:stop:${task.id}`);
-        const command =
+        yield* (input.remoteDispatch ?? dispatch)(
           task.result === null
             ? {
-                type: "delegated_task.remote.complete" as const,
+                type: "delegated_task.remote.complete",
                 commandId,
                 parentThreadId: input.threadId,
                 taskId: task.id,
-                status: "interrupted" as const,
+                status: "interrupted",
                 result:
                   input.reason === undefined
                     ? "Stopped with its parent."
                     : `Stopped with its parent: ${input.reason}`,
               }
             : {
-                type: "delegated_task.remote.stop" as const,
+                type: "delegated_task.remote.stop",
                 commandId,
                 parentThreadId: input.threadId,
                 taskId: task.id,
-              };
-        yield* (input.remoteDispatch?.(command) ?? dispatch(command)).pipe(
+              },
+        ).pipe(
           Effect.catch((error) =>
             Effect.logWarning("Unable to stop a delegated task", {
               parentThreadId: input.threadId,

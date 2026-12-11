@@ -745,9 +745,9 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       const replied = yield* Deferred.make<void>();
       const slowToReply: typeof threads = {
         ...threads,
-        dispatch: ((command, resolution) =>
+        dispatch: (command) =>
           threads
-            .dispatch(command, resolution)
+            .dispatch(command)
             .pipe(
               Effect.tap(() =>
                 command.commandId.endsWith("late-claim")
@@ -756,7 +756,7 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
                     )
                   : Effect.void,
               ),
-            )) as typeof threads.dispatch,
+            ),
       };
       const refusedAgain = yield* SpawnGroup.groupSpawnedThread(
         agent(true),

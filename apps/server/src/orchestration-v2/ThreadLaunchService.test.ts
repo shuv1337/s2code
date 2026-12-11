@@ -749,7 +749,7 @@ function poolHarness(usedPercent: {
   });
 }
 
-it.effect("launches the first aliased message atomically on the selected pool's best seat", () => {
+it.effect("launches an alias on the pool's best seat and keeps it on the next turn", () => {
   const harness = poolHarness({
     codex: 50,
     spare: 10,
@@ -757,6 +757,7 @@ it.effect("launches the first aliased message atomically on the selected pool's 
   });
   return Effect.gen(function* () {
     const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
     const request = launchInput({
       command: "command:alias",
       thread: "thread:alias",
@@ -774,6 +775,29 @@ it.effect("launches the first aliased message atomically on the selected pool's 
       launched.projection.runs.map((run) => run.modelSelection),
       [spare],
     );
+    assert.deepStrictEqual(
+      launched.projection.runs[0]?.modelRouting,
+      launched.projection.thread.modelRouting,
+    );
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("command:alias:next"),
+      threadId: launched.threadId,
+      messageId: MessageId.make("message:alias:next"),
+      text: "Next turn",
+      attachments: [],
+      modelAlias: "fast",
+      modelSelection,
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const projection = yield* threads.getThreadProjection(launched.threadId);
+    assert.deepStrictEqual(
+      projection.runs.map((run) => run.modelSelection),
+      [spare, spare],
+    );
+    assert.equal(projection.runs[1]?.modelRouting?.rationale, "Kept on current seat.");
   }).pipe(Effect.provide(harness.layer));
 });
 

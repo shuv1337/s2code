@@ -64,6 +64,11 @@ type DispatchResolution = Pick<InstanceResolution, "threadStart">;
 type DispatchFailure =
   | Orchestrator.OrchestratorV2Error
   | ThreadManagementProviderInstanceDisabledError;
+type DispatchError<Command> =
+  | DispatchFailure
+  | (Command extends DispatchWithoutModelAlias
+      ? never
+      : ThreadManagementModelAliasUnavailableError);
 
 export function makeDispatchWithModelAliases(
   resolve: Effect.Success<typeof makeModelAliasResolver>,
@@ -111,17 +116,10 @@ export function makeDispatchWithModelAliases(
       modelRouting: resolved.modelRouting,
     };
   });
-  function dispatch(
-    command: DispatchWithoutModelAlias,
+  function dispatch<Command extends OrchestrationV2ServerCommand>(
+    command: Command,
     resolution?: DispatchResolution,
-  ): Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, DispatchFailure>;
-  function dispatch(
-    command: OrchestrationV2ServerCommand,
-    resolution?: DispatchResolution,
-  ): Effect.Effect<
-    Orchestrator.OrchestratorV2DispatchResult,
-    DispatchFailure | ThreadManagementModelAliasUnavailableError
-  >;
+  ): Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, DispatchError<Command>>;
   function dispatch(command: OrchestrationV2ServerCommand, resolution?: DispatchResolution) {
     if (command.type !== "message.dispatch" || command.modelAlias === undefined) {
       return hydrate(command).pipe(Effect.andThen(dispatchRouted(command, resolution)));

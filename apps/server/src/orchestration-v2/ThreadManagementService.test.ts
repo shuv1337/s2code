@@ -208,7 +208,9 @@ it.effect(
       expect(routed).not.toHaveProperty("modelRouting");
       yield* threads.dispatch(routed);
       const at = yield* DateTime.now;
-      expect(commands.pop()).toMatchObject({
+      const dispatched = commands.pop();
+      expect(dispatched).not.toHaveProperty("deliveryIntent");
+      expect(dispatched).toMatchObject({
         modelSelection: selection,
         modelSelectionExplicit: true,
         modelRouting: { alias: "fast", rationale: "First choice.", at },

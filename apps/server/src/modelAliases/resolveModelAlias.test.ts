@@ -11,6 +11,7 @@ import { resolveModelAlias } from "./resolveModelAlias.ts";
 const projectId = ProjectId.make("project:alias-routing");
 const primary = { instanceId: ProviderInstanceId.make("codex_work"), model: "gpt-test" };
 const backup = { instanceId: ProviderInstanceId.make("claude"), model: "haiku-test" };
+const configuredBackup = { ...backup, options: [{ id: "effort", value: "low" }] };
 const checkedAt = "2026-12-01T00:00:00.000Z";
 
 const provider = (selection: typeof primary, driver: string): ServerProvider => ({
@@ -140,9 +141,16 @@ describe("resolveModelAlias", () => {
       selection: backup,
     },
     {
-      label: "keeps the current seat on a follow-up",
-      input: { seat: backup, threadStart: false },
-      selection: backup,
+      label: "keeps the current seat with the alias candidate's options on a follow-up",
+      input: {
+        seat: { ...backup, options: [{ id: "effort", value: "high" }] },
+        threadStart: false,
+        settings: {
+          ...settings,
+          modelAliases: [{ name: "fast", candidates: [primary, configuredBackup] }],
+        },
+      },
+      selection: configuredBackup,
     },
   ] satisfies ReadonlyArray<{
     label: string;

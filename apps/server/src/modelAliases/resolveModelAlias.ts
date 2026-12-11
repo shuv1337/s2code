@@ -1,5 +1,5 @@
 import type { ModelSelection, ProjectId, ServerProvider, ServerSettings } from "@t3tools/contracts";
-import { usageLimitInstanceIssue } from "@t3tools/shared/usageLimits";
+import { areUsageLimitPoolPeers, usageLimitInstanceIssue } from "@t3tools/shared/usageLimits";
 
 interface ModelAliasInput {
   readonly alias: string;
@@ -42,24 +42,23 @@ export function resolveModelAlias(
   if (alias === undefined) return { error: "No alias with that name is configured." };
 
   const { seat, threadStart } = input;
-  const candidates = alias.candidates.map((selection) => ({
-    selection,
-    issue: candidateIssue(input, selection),
-  }));
-  if (
-    !threadStart &&
-    seat !== null &&
-    candidates.some(
-      ({ selection, issue }) =>
-        issue === null &&
-        selection.instanceId === seat.instanceId &&
-        selection.model === seat.model,
-    )
-  ) {
-    return { selection: seat, rationale: "Kept on current seat." };
+  if (!threadStart && seat !== null) {
+    const seatCandidate = alias.candidates.find(
+      (selection) =>
+        selection.model === seat.model &&
+        (selection.instanceId === seat.instanceId ||
+          areUsageLimitPoolPeers(input.settings, selection.instanceId, seat.instanceId)),
+    );
+    if (seatCandidate !== undefined) {
+      const selection = { ...seatCandidate, instanceId: seat.instanceId };
+      if (candidateIssue(input, selection) === null) {
+        return { selection, rationale: "Kept on current seat." };
+      }
+    }
   }
   const skipped: string[] = [];
-  for (const { selection, issue } of candidates) {
+  for (const selection of alias.candidates) {
+    const issue = candidateIssue(input, selection);
     if (issue === null) {
       return {
         selection,
