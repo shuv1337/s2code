@@ -1,6 +1,5 @@
 // @effect-diagnostics globalTimers:off - The retry backoff runs outside an Effect runtime.
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -35,12 +34,11 @@ import { msg } from "gt-i18n";
 import { m as mNow } from "../i18n/messages.ts";
 import { t3Platform } from "../platform/native.ts";
 import { discardAttachmentFiles, uploadAttachmentsForSend } from "./composerAttachments.ts";
-import { setComposerDraftModelAlias } from "./composerDrafts.ts";
 import { environmentShell } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, sessionHasScope } from "./server.ts";
 import { workspaceConnections } from "./threadList.ts";
-import { environmentThreadShells, threadEnvironment } from "./threads.ts";
+import { clearComposerModelPick, environmentThreadShells, threadEnvironment } from "./threads.ts";
 import { gitEnvironment } from "./vcs.ts";
 
 /**
@@ -457,23 +455,19 @@ export function retryQueuedChat(messageId: MessageId): Promise<void> {
   return replaceChat(messageId, ({ failure: _failure, ...chat }) => chat);
 }
 
-/** Replaces a rejected alias in place; the original prompt and files stay in the outbox. */
+/** Changes the model of a failed launch without moving its prompt or files. */
 export async function retryQueuedChatWithModel(
   messageId: MessageId,
   modelSelection: ModelSelection,
 ): Promise<boolean> {
   const chat = readOutbox().find((entry) => entry.messageId === messageId);
-  if (inFlight.has(messageId) || chat?.failure === undefined || chat.modelAlias === undefined)
-    return false;
+  if (inFlight.has(messageId) || chat?.failure === undefined) return false;
   const release = holdQueuedChat(messageId);
   const { failure: _failure, modelAlias: _alias, ...content } = chat;
   const corrected = { ...content, modelSelection };
   try {
     await replaceChat(messageId, () => corrected);
-    await setComposerDraftModelAlias(
-      scopedThreadKey({ environmentId: chat.environmentId, threadId: chat.threadId }),
-      undefined,
-    );
+    await clearComposerModelPick({ environmentId: chat.environmentId, threadId: chat.threadId });
     return true;
   } catch {
     appAtomRegistry.set(

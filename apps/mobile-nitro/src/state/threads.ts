@@ -232,6 +232,11 @@ export function selectThreadModelAlias(ref: ThreadRef, modelAlias: string) {
   void setComposerDraftModelAlias(scopedThreadKey(ref), modelAlias);
 }
 
+export function clearComposerModelPick(ref: ThreadRef): Promise<void> {
+  updateComposerSettings(ref, ({ modelSelection: _modelSelection, ...settings }) => settings);
+  return setComposerDraftModelAlias(scopedThreadKey(ref), undefined);
+}
+
 /** The permissions the next message runs with; the server records them on the turn. */
 export function setComposerRuntimeMode(ref: ThreadRef, runtimeMode: RuntimeMode) {
   updateComposerSettings(ref, (current) => ({ ...current, runtimeMode }));

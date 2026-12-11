@@ -49,20 +49,7 @@ async function confirmDelete(task: PendingTask): Promise<boolean> {
 
 async function openTask(task: PendingTask, environmentLabel: string | null) {
   if (task.failure !== undefined) {
-    if (task.modelAlias !== undefined) {
-      changeModel(task);
-      return;
-    }
-    const index = await showAlert(mNow(msg("Could not start thread")), task.failure, [
-      { title: mNow(msg("Cancel")), style: "cancel" },
-      {
-        title: mNow(msg({ context: "verb, deletes a pending task" })`Delete`),
-        style: "destructive",
-      },
-      { title: mNow(msg("Retry")) },
-    ]);
-    if (index === 1) await confirmDelete(task);
-    if (index === 2) await retryQueuedChat(task.messageId);
+    changeModel(task);
     return;
   }
   const index = await showAlert(
@@ -82,12 +69,11 @@ async function openTask(task: PendingTask, environmentLabel: string | null) {
 }
 
 function changeModel(task: PendingTask): void {
-  if (task.modelAlias === undefined) return;
   openModelPickerForDraft({
     environmentId: task.environmentId,
     projectId: task.projectId,
     selection: task.modelSelection,
-    modelAlias: task.modelAlias,
+    ...(task.modelAlias === undefined ? {} : { modelAlias: task.modelAlias }),
     runtimeMode: task.runtimeMode,
     onSelectModel: async (selection) => {
       if (!(await retryQueuedChatWithModel(task.messageId, selection))) {
@@ -158,11 +144,10 @@ export function PendingTaskRow(props: {
     }),
   );
   const failed = task.failure !== undefined;
-  const canChangeModel = failed && task.modelAlias !== undefined;
   const menu: MenuEntry[] = [
-    ...(failed ? [{ id: "retry", title: m(msg("Retry")), systemImage: "arrow.clockwise" }] : []),
-    ...(canChangeModel
+    ...(failed
       ? [
+          { id: "retry", title: m(msg("Retry")), systemImage: "arrow.clockwise" },
           {
             id: "change-model",
             title: m(msg("Retry with another model")),
@@ -244,7 +229,7 @@ export function PendingTaskRow(props: {
         >
           {task.failure ?? m(msg("Sends on reconnect"))}
         </Text>
-        {canChangeModel ? (
+        {failed ? (
           <Text
             fontSize={13}
             fontWeight="medium"
