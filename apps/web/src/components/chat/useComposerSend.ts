@@ -80,6 +80,7 @@ import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   beginBackgroundDraftSubmissionByRef,
+  resolveLiveComposerDraftTarget,
   clearBackgroundDraftSubmissionByRef,
   finalizePromotedDraftThreadByRef,
   markPromotedDraftThreadByRef,
@@ -124,6 +125,7 @@ import {
 import { useMultipleModelSend } from "./useMultipleModelSend";
 import type { SideChatMessage } from "./useSideChat";
 import { type ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
+import { activeComposerModelAlias, composerModelAliasInput } from "./modelAliasComposer";
 import {
   getUploadedAttachments,
   refreshExpiredAttachmentUploads,
@@ -182,6 +184,21 @@ const ENVIRONMENT_UNAVAILABLE_SEND_TOAST_TRAIL_SIZE = 3;
 
 function readEnvironmentPresentation(environmentId: EnvironmentId) {
   return appAtomRegistry.get(environmentPresentations.presentationsAtom).get(environmentId);
+}
+
+function clearSentStaleModelAlias(
+  environmentId: EnvironmentId,
+  target: ComposerThreadTarget,
+  storedAlias: string | undefined,
+) {
+  if (storedAlias === undefined) return;
+  const settings = appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId));
+  if (settings === null || activeComposerModelAlias(settings, storedAlias, false) !== undefined)
+    return;
+  const liveTarget = resolveLiveComposerDraftTarget(target);
+  const drafts = useComposerDraftStore.getState();
+  if (liveTarget !== null && drafts.getComposerDraft(liveTarget)?.modelAlias === storedAlias)
+    drafts.setModelAlias(liveTarget, null);
 }
 
 function liveAttachmentCapabilities(
@@ -650,8 +667,9 @@ export function useComposerSend(input: ComposerSendInput) {
       return true;
     };
     if (onSideChat && sendCtx && sideChatCommand && sideChatDisabledReason === null) {
-      const replyTo =
-        useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
+      const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+      const replyTo = draft?.replyTo ?? null;
+      const sideAlias = composerModelAliasInput(sendCtx.modelAlias, "auto");
       const prompt = withReplyReference(sideChatCommand.prompt, replyTo);
       const { sendableTerminalContexts, hasSendableContent } = deriveComposerSendState({
         prompt,
@@ -721,6 +739,7 @@ export function useComposerSend(input: ComposerSendInput) {
         const attachmentIds = boundAttachmentIds(attachments, snapshot.attachments);
         return onSideChat({
           attachments,
+          ...sideAlias,
           ...withMessageContext({
             text: snapshot.messageText || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
             context: buildMessageContext({
@@ -745,6 +764,8 @@ export function useComposerSend(input: ComposerSendInput) {
         );
       }
       if (sendsDraft) {
+        if (startedOk && sideAlias.modelAlias === undefined)
+          clearSentStaleModelAlias(environmentId, composerDraftTarget, draft?.modelAlias);
         if (startedOk && capabilities.supportsAttachmentUploads) {
           releaseDraftAttachments(snapshot.attachments);
         }
@@ -781,7 +802,7 @@ export function useComposerSend(input: ComposerSendInput) {
       onAdvanceActivePendingUserInput();
       return;
     }
-    if (!sendCtx?.providerAvailable) {
+    if (!sendCtx) {
       notifyDirectAnnotationAttached();
       return;
     }
@@ -855,6 +876,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const promptForSend = withReplyReference(draftPrompt, replyTo);
     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
     if (queuedRunEdit.isEditing) {
+      if (!sendCtx.providerAvailable) return;
       // A queued message stays in its thread, so saving `/side` would send it to main.
       if (!directAnnotation && parseSideChatCommand(promptAtSend)) {
         toastManager.add(
@@ -1095,6 +1117,15 @@ export function useComposerSend(input: ComposerSendInput) {
       dispatchMode,
       freshContext: freshArm !== undefined,
     });
+    const aliasInput = composerModelAliasInput(sendCtx.modelAlias, turnDispatchMode);
+    if (!sendCtx.providerAvailable && (aliasInput.modelAlias === undefined || compactBeforeSend)) {
+      setThreadError(
+        threadIdForSend,
+        sendCtx.concreteProviderSendBlockReason ?? m(msg("No provider available")),
+      );
+      notifyDirectAnnotationAttached();
+      return;
+    }
     if (missingWorktreeBaseBranch) {
       setThreadError(
         threadIdForSend,
@@ -1168,13 +1199,17 @@ export function useComposerSend(input: ComposerSendInput) {
     );
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
-    const outgoingMessageText = formatOutgoingPrompt({
-      provider: ctxSelectedProvider,
-      model: ctxSelectedModel,
-      models: ctxSelectedProviderModels,
-      effort: ctxSelectedPromptEffort,
-      text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
-    });
+    const promptText = messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT;
+    const outgoingMessageText =
+      aliasInput.modelAlias !== undefined
+        ? promptText
+        : formatOutgoingPrompt({
+            provider: ctxSelectedProvider,
+            model: ctxSelectedModel,
+            models: ctxSelectedProviderModels,
+            effort: ctxSelectedPromptEffort,
+            text: promptText,
+          });
     if (
       isCurrentRouteThread() &&
       composerRef.current?.validateProviderInput(outgoingMessageText) === false
@@ -1352,7 +1387,12 @@ export function useComposerSend(input: ComposerSendInput) {
             sameIds(attachmentIds, attachmentIdsBeforeAnnotation));
         // The reply is not in the prompt, so cancelling or changing it is checked on its own.
         const liveReply = liveDraft?.replyTo ?? null;
-        return !promptUnchanged || !attachmentsUnchanged || liveReply !== replyTo;
+        return (
+          !promptUnchanged ||
+          !attachmentsUnchanged ||
+          liveReply !== replyTo ||
+          liveDraft?.modelAlias !== draftBeforePreparation?.modelAlias
+        );
       };
       const draftBeforeDecline = useComposerDraftStore
         .getState()
@@ -1675,6 +1715,7 @@ export function useComposerSend(input: ComposerSendInput) {
           },
           modelSelection: ctxSelectedModelSelection,
           modelSelectionExplicit: ctxModelSelectionExplicit,
+          ...aliasInput,
           titleSeed: title,
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
@@ -1712,6 +1753,12 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (aliasInput.modelAlias === undefined)
+          clearSentStaleModelAlias(
+            environmentId,
+            composerDraftTarget,
+            draftBeforePreparation?.modelAlias,
+          );
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

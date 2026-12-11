@@ -213,9 +213,13 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
   isSendBusy: boolean;
   isSendHeld?: boolean;
   sendDisabledReason: string | null;
+  concreteProviderSendBlockReason?: string | null | undefined;
+  modelAlias?: string | undefined;
+  freshContext?: boolean;
   isEnvironmentUnavailable: boolean;
   hasSendableContent: boolean;
   canResume: boolean;
+  resumeUsesConcreteModel?: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
   isEditingQueuedMessage: boolean;
   onSubmitMessage: React.MouseEventHandler<HTMLButtonElement>;
@@ -243,10 +247,14 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
         isSendBusy={props.isSendBusy}
         isSendHeld={props.isSendHeld ?? false}
         sendDisabledReason={props.sendDisabledReason}
+        concreteProviderSendBlockReason={props.concreteProviderSendBlockReason}
+        modelAlias={props.modelAlias}
+        freshContext={props.freshContext ?? false}
         isEnvironmentUnavailable={props.isEnvironmentUnavailable}
         isPreparingWorktree={props.isPreparingWorktree}
         hasSendableContent={props.hasSendableContent}
         canResume={props.canResume}
+        resumeUsesConcreteModel={props.resumeUsesConcreteModel ?? false}
         preserveComposerFocusOnPointerDown={props.preserveComposerFocusOnPointerDown ?? false}
         isEditingQueuedMessage={props.isEditingQueuedMessage}
         onSubmitMessage={props.onSubmitMessage}

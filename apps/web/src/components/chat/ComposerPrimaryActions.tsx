@@ -21,6 +21,7 @@ import type { MessageResolver } from "~/i18n/messages";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { useShortcutModifierState } from "../../shortcutModifierState";
+import { composerModelAliasForMode } from "./modelAliasComposer";
 import { StageBackdropButtonArt, useSidebarStageBackdropVariant } from "../SidebarStageBackdrop";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -57,10 +58,14 @@ interface ComposerPrimaryActionsProps {
   /** A send is armed and waiting for its attachments to finish preparing or uploading. */
   isSendHeld?: boolean;
   sendDisabledReason: string | null;
+  concreteProviderSendBlockReason?: string | null | undefined;
+  modelAlias?: string | undefined;
+  freshContext?: boolean;
   isEnvironmentUnavailable: boolean;
   isPreparingWorktree: boolean;
   hasSendableContent: boolean;
   canResume?: boolean;
+  resumeUsesConcreteModel?: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
   isEditingQueuedMessage?: boolean;
   onSubmitMessage?: MouseEventHandler<HTMLButtonElement>;
@@ -255,10 +260,14 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isSendBusy,
   isSendHeld = false,
   sendDisabledReason,
+  concreteProviderSendBlockReason,
+  modelAlias,
+  freshContext = false,
   isEnvironmentUnavailable,
   isPreparingWorktree,
   hasSendableContent,
   canResume = false,
+  resumeUsesConcreteModel = false,
   preserveComposerFocusOnPointerDown = false,
   isEditingQueuedMessage = false,
   onSubmitMessage,
@@ -279,18 +288,23 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     : undefined;
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const shortcutModifiers = useShortcutModifierState();
-  const isQueuing =
-    !isEditingQueuedMessage &&
-    resolveComposerDispatchMode({
-      running: isRunning,
-      activeTurnDefault: followUpBehavior,
-      canSteer,
-      alternateModifier: isMacPlatform(navigator.platform)
-        ? shortcutModifiers.metaKey
-        : shortcutModifiers.ctrlKey,
-    }) === "queue";
+  const dispatchMode = resolveComposerDispatchMode({
+    running: isRunning,
+    activeTurnDefault: followUpBehavior,
+    canSteer,
+    alternateModifier: isMacPlatform(navigator.platform)
+      ? shortcutModifiers.metaKey
+      : shortcutModifiers.ctrlKey,
+  });
+  const isQueuing = !isEditingQueuedMessage && dispatchMode === "queue";
   const alternateAction = alternateComposerDispatchAction(followUpBehavior);
-  const isSendDisabled = !canOperateThread || sendDisabledReason !== null;
+  const showResume = canResume && !hasSendableContent && !isEditingQueuedMessage;
+  const canUseAlias =
+    !(showResume && resumeUsesConcreteModel) &&
+    composerModelAliasForMode(modelAlias, dispatchMode, freshContext) !== undefined;
+  const providerBlock = pendingAction || canUseAlias ? null : concreteProviderSendBlockReason;
+  const blockedReason = sendDisabledReason ?? providerBlock ?? null;
+  const isSendDisabled = !canOperateThread || blockedReason !== null;
   const stageBackdropVariant = useSidebarStageBackdropVariant(environmentIdentificationMode);
 
   const renderStopGenerationButton = (insidePendingAction: boolean) => (
@@ -392,8 +406,6 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     );
   }
 
-  const showResume = canResume && !hasSendableContent && !isEditingQueuedMessage;
-
   const compactTokens =
     compactBeforeSendTokens !== null && !showResume && !isEditingQueuedMessage
       ? formatContextWindowTokens(compactBeforeSendTokens, formattingLocale)
@@ -415,7 +427,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     ? gt`Environment disconnected`
     : isSendHeld
       ? gt`Sending when ready`
-      : (sendDisabledReason ??
+      : (blockedReason ??
         (isPreparingWorktree
           ? gt`Preparing worktree`
           : isSendBusy
