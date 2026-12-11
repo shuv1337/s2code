@@ -284,7 +284,8 @@ function makeHarness(options: HarnessOptions = {}) {
             const threads = yield* ThreadManagement.ThreadManagementService;
             return ThreadManagement.ThreadManagementService.of({
               ...threads,
-              dispatch: (command) => interceptDispatch(command, threads.dispatch),
+              dispatch: ((command) =>
+                interceptDispatch(command, threads.dispatch)) as typeof threads.dispatch,
             });
           }),
         ).pipe(Layer.provide(layerThreadManagement));
@@ -679,6 +680,7 @@ function poolHarness(usedPercent: {
   readonly claudeUsedPercent?: number;
   /** `codex_spare` advertises only this model instead. */
   readonly spareModel?: string;
+  readonly modelAliases?: NonNullable<HarnessOptions["serverSettings"]>["modelAliases"];
 }) {
   const member = (
     selection: { readonly instanceId: ProviderInstanceId; readonly model: string },
@@ -716,6 +718,9 @@ function poolHarness(usedPercent: {
         : [claudeAdapter, { ...claudeAdapter, instanceId: claudeSpare.instanceId }]),
     ],
     serverSettings: {
+      ...(usedPercent.modelAliases === undefined
+        ? {}
+        : { modelAliasesEnabled: true, modelAliases: usedPercent.modelAliases }),
       providerInstances: {
         [modelSelection.instanceId]: pooledAs(adapter.driver),
         [spare.instanceId]: pooledAs(adapter.driver),
@@ -743,6 +748,58 @@ function poolHarness(usedPercent: {
     ],
   });
 }
+
+it.effect("launches an alias on the pool's best seat and keeps it on the next turn", () => {
+  const harness = poolHarness({
+    codex: 50,
+    spare: 10,
+    modelAliases: [{ name: "fast", candidates: [modelSelection] }],
+  });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const request = launchInput({
+      command: "command:alias",
+      thread: "thread:alias",
+      message: "Start",
+    });
+    const launched = yield* launches.launch({
+      ...request,
+      modelSelection: { ...modelSelection, instanceId: ProviderInstanceId.make("unconfigured") },
+      initialMessage: { text: "Start", attachments: [], modelAlias: "fast" },
+    });
+    assert.deepStrictEqual(launched.projection.thread.modelSelection, spare);
+    assert.equal(launched.projection.thread.modelRouting?.alias, "fast");
+    assert.equal(launched.projection.thread.modelRouting?.rationale, "First choice.");
+    assert.deepStrictEqual(
+      launched.projection.runs.map((run) => run.modelSelection),
+      [spare],
+    );
+    assert.deepStrictEqual(
+      launched.projection.runs[0]?.modelRouting,
+      launched.projection.thread.modelRouting,
+    );
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("command:alias:next"),
+      threadId: launched.threadId,
+      messageId: MessageId.make("message:alias:next"),
+      text: "Next turn",
+      attachments: [],
+      modelAlias: "fast",
+      modelSelection,
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const projection = yield* threads.getThreadProjection(launched.threadId);
+    assert.deepStrictEqual(
+      projection.runs.map((run) => run.modelSelection),
+      [spare, spare],
+    );
+    assert.equal(projection.runs[1]?.modelRouting?.rationale, "Kept on current seat.");
+  }).pipe(Effect.provide(harness.layer));
+});
 
 const launchedInstance = (
   name: string,

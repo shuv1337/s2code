@@ -20,6 +20,7 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ThreadId,
   TurnItemId,
+  type ModelRouting,
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
@@ -672,7 +673,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     ProviderAdapterRegistry.layerFromAdapters([adapter, ...extraAdapters]),
     { runEffectWorker: false },
   );
-  const startFirstTurn = Effect.gen(function* () {
+  const startTurn = Effect.fn("test.startTurn")(function* (modelRouting?: ModelRouting) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
     const threadId = ThreadId.make(`thread:${name}`);
@@ -706,6 +707,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
       text: "first",
       attachments: [],
       modelSelection: runSelection,
+      ...(modelRouting === undefined ? {} : { modelRouting }),
       dispatchMode: { type: "start_immediately" },
       createdBy: "user",
       creationSource: "web",
@@ -716,7 +718,17 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
     return threadId;
   });
-  return { cwd, events, started, steered, steeredSelections, interrupted, layer, startFirstTurn };
+  return {
+    cwd,
+    events,
+    started,
+    steered,
+    steeredSelections,
+    interrupted,
+    layer,
+    startTurn,
+    startFirstTurn: startTurn(),
+  };
 });
 
 it.effect.each([
@@ -1361,7 +1373,7 @@ it.effect(
 
 it.effect("restarts the turn for an image when native steering takes text only", () =>
   Effect.gen(function* () {
-    const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+    const { started, steered, layer, startTurn } = yield* nextTurnSelectionHarness(
       "steering-text-only-attachment",
       true,
       true,
@@ -1371,10 +1383,13 @@ it.effect("restarts the turn for an image when native steering takes text only",
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const threadId = yield* startFirstTurn;
+      const modelRouting = { alias: "fast", rationale: "First choice.", at: yield* DateTime.now };
+      const threadId = yield* startTurn(modelRouting);
       const before = yield* orchestrator.getThreadProjection(threadId);
       const originalStart = before.runs[0]!.startedAt;
       assert.isNotNull(originalStart);
+      assert.deepEqual(before.thread.modelRouting, modelRouting);
+      assert.deepEqual(before.runs[0]?.modelRouting, modelRouting);
       // A feedback card the run showed before the restart, still waiting for the user.
       const card = {
         type: "feedback_request.record" as const,
@@ -1412,7 +1427,7 @@ it.effect("restarts the turn for an image when native steering takes text only",
             sizeBytes: 4,
           },
         ],
-        modelSelection: runSelection,
+        modelSelection: composerSelection,
         dispatchMode: { type: "steer_active", targetRunId: started[0]!.runId },
         createdBy: "user",
         creationSource: "web",
@@ -1420,6 +1435,9 @@ it.effect("restarts the turn for an image when native steering takes text only",
       yield* worker.drain();
       const after = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(after.runs[0]?.id, before.runs[0]?.id);
+      assert.deepEqual(after.runs[0]?.modelSelection, composerSelection);
+      assert.isNull(after.runs[0]?.modelRouting);
+      assert.isNull(after.thread.modelRouting);
       assert.deepEqual(after.runs[0]?.startedAt, originalStart);
       assert.equal(after.attempts[0]?.status, "superseded");
       const restartedAt = yield* DateTime.now;

@@ -46,9 +46,11 @@ function queueEntry(
     truncated: characters.length > limit,
   };
 }
+type NonMessageCommand = Exclude<OrchestrationV2Command, { type: "message.dispatch" }>;
+
 const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
   threadId: ThreadId | undefined,
-  command: (common: { commandId: CommandId; threadId: ThreadId }) => OrchestrationV2Command,
+  command: (common: { commandId: CommandId; threadId: ThreadId }) => NonMessageCommand,
 ) {
   const { threads, projection } = yield* readThread(threadId);
   const result = yield* threads
@@ -436,7 +438,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
           .pipe(Effect.mapError(dispatchFailure));
       }
-      let command: OrchestrationV2Command;
+      let command: NonMessageCommand;
       switch (input.action) {
         case "snooze":
           if (input.snoozedUntil === undefined) {

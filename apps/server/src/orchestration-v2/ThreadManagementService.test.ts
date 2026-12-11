@@ -6,7 +6,8 @@ import {
   EventId,
   MessageId,
   NodeId,
-  type OrchestrationV2Command,
+  OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
   ProviderThreadId,
@@ -28,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -112,7 +114,7 @@ const layerDispatchChokepointTest =
     settingsLayer: ReturnType<typeof ServerSettings.layerTest>,
     providers: ReadonlyArray<ServerProvider> = [],
   ) =>
-  (dispatched: Array<string>) =>
+  (dispatched: Array<string>, record?: (command: OrchestrationV2ServerCommand) => void) =>
     ThreadManagementService.layer.pipe(
       Layer.provide(
         Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
@@ -135,6 +137,7 @@ const layerDispatchChokepointTest =
           getRunCount: () => Effect.succeed(1),
           dispatch: (command) =>
             Effect.sync(() => {
+              record?.(command);
               dispatched.push(
                 (command.type === "message.dispatch" ||
                   command.type === "delegated_task.request") &&
@@ -149,6 +152,119 @@ const layerDispatchChokepointTest =
       Layer.provide(settingsLayer),
       Layer.provideMerge(layerReceiptsTest),
     );
+
+it.effect(
+  "routes aliases only for new work and strips claimed routing at the wire boundary",
+  () => {
+    const current = { instanceId: ProviderInstanceId.make("codex_work"), model: "test" };
+    const selection = { instanceId: ProviderInstanceId.make("claude"), model: "haiku" };
+    const commands: OrchestrationV2ServerCommand[] = [];
+    const layerTest = layerDispatchChokepointTest(
+      ServerSettings.layerTest({
+        modelAliasesEnabled: true,
+        modelAliases: [{ name: "fast", candidates: [selection] }],
+        providerInstances: {
+          [current.instanceId]: { driver: "codex", enabled: true },
+          [selection.instanceId]: { driver: "claudeAgent", enabled: true },
+        },
+      }),
+      [
+        {
+          instanceId: selection.instanceId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-12-01T00:00:00.000Z",
+          models: [{ slug: selection.model, name: "Haiku", isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+    )([], (command) => commands.push(command));
+    const decode = Schema.decodeUnknownSync(OrchestrationV2Command);
+    const threadId = ThreadId.make("thread:thread-management:chokepoint");
+    const targetRunId = RunId.make("run:thread-management:active");
+    const forgedRouting = { alias: "fake", rationale: "Fake", at: "2026-12-01T00:00:00.000Z" };
+    const message = {
+      type: "message.dispatch",
+      commandId: "command:thread-management:alias",
+      threadId,
+      messageId: "message:thread-management:alias",
+      text: "Next step",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      modelSelection: current,
+      dispatchMode: { type: "start_immediately" },
+      modelRouting: forgedRouting,
+    };
+
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const routed = decode({ ...message, modelAlias: "fast", deliveryIntent: "auto" });
+      expect(routed).not.toHaveProperty("modelRouting");
+      yield* threads.dispatch(routed);
+      const at = yield* DateTime.now;
+      const dispatched = commands.pop();
+      expect(dispatched).not.toHaveProperty("deliveryIntent");
+      expect(dispatched).toMatchObject({
+        modelSelection: selection,
+        modelSelectionExplicit: true,
+        modelRouting: { alias: "fast", rationale: "First choice.", at },
+      });
+      const failure = yield* threads
+        .dispatch(decode({ ...message, modelAlias: "missing" }))
+        .pipe(Effect.flip);
+      expect(failure._tag).toBe("ThreadManagementModelAliasUnavailableError");
+      expect(commands).toHaveLength(0);
+
+      for (const type of ["steer_active", "restart_active"] as const) {
+        const steerOrRestart = decode({
+          ...message,
+          modelAlias: "fast",
+          dispatchMode: { type, targetRunId },
+        });
+        yield* threads.dispatch(steerOrRestart);
+        expect(commands.pop()).toEqual(steerOrRestart);
+      }
+      const delegated = decode({
+        type: "delegated_task.request",
+        commandId: message.commandId,
+        parentThreadId: threadId,
+        parentRunId: targetRunId,
+        parentNodeId: NodeId.make("node:thread-management:parent"),
+        task: "Next step",
+        modelAlias: "fast",
+        modelRouting: forgedRouting,
+        modelSelection: current,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* threads.dispatch(delegated);
+      expect(delegated).not.toHaveProperty("modelAlias");
+      expect(commands.pop()).toEqual(delegated);
+
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      yield* receipts.insertIfAbsent({
+        commandId: routed.commandId,
+        threadId,
+        commandType: "message.dispatch",
+        acceptedAt: at,
+        resultSequence: 1,
+        status: "accepted",
+        error: null,
+      });
+      const retry = decode({ ...message, modelAlias: "missing" });
+      yield* threads.dispatch(retry);
+      expect(commands.pop()).toEqual(retry);
+    }).pipe(Effect.provide(layerTest));
+  },
+);
 
 it.effect.each(["message.dispatch", "delegated_task.request"] as const)(
   "the dispatch chokepoint moves a %s off an instance auto-disabled for quota to a pooled peer",

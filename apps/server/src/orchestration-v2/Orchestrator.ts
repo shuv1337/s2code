@@ -963,8 +963,8 @@ function metadataUpdateContinuation(
 // A later command for the first message would leave the new thread committed with no run,
 // and every client would show it idle until that command landed.
 function threadCreateInitialMessage(
-  command: Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
-): Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> | undefined {
+  command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.create" }>,
+): Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }> | undefined {
   if (command.initialMessage === undefined) return undefined;
   const { workspaceStrategy, ...message } = command.initialMessage;
   return {
@@ -973,6 +973,7 @@ function threadCreateInitialMessage(
     commandId: command.commandId,
     threadId: command.threadId,
     modelSelection: command.modelSelection,
+    ...(command.modelRouting === undefined ? {} : { modelRouting: command.modelRouting }),
     dispatchMode:
       workspaceStrategy === undefined
         ? { type: "start_immediately" }
@@ -3076,6 +3077,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.modelSelection,
         queuedRun.modelSelection,
       );
+      const modelRouting = queuedRun.modelRouting ?? null;
+      const routingChanged = modelRouting !== (projection.thread.modelRouting ?? null);
       // The picker may already have moved ahead of the native conversation.
       const switchFromActiveProvider =
         followsCurrent &&
@@ -3562,7 +3565,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       yield* writeSystemEvents(
         [
           ...closedSecretCards,
-          ...(selectionChanged
+          ...(selectionChanged || routingChanged
             ? [
                 {
                   type:
@@ -3576,6 +3579,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     ...projection.thread,
                     providerInstanceId: queuedRun.providerInstanceId,
                     modelSelection: queuedRun.modelSelection,
+                    ...(routingChanged ? { modelRouting } : {}),
                     updatedAt: now,
                   },
                 },
@@ -6117,6 +6121,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             providerInstanceId: command.modelSelection.instanceId,
             modelSelection: command.modelSelection,
+            ...(thread.modelRouting != null &&
+            !modelSelectionsEqual(thread.modelSelection, command.modelSelection)
+              ? { modelRouting: null }
+              : {}),
             updatedAt: now,
           };
       }
@@ -7430,6 +7438,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...input.projection.thread,
             providerInstanceId: input.modelSelection.instanceId,
             modelSelection: input.modelSelection,
+            ...(input.projection.thread.modelRouting == null ? {} : { modelRouting: null }),
             updatedAt: now,
           },
         });
@@ -7727,6 +7736,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...targetRun,
       providerInstanceId: input.modelSelection.instanceId,
       modelSelection: input.modelSelection,
+      ...(selectionChanged && targetRun.modelRouting != null ? { modelRouting: null } : {}),
       providerThreadId: restartProviderThread.id,
       rootNodeId: nextRootNodeId,
       activeAttemptId: nextAttemptId,
@@ -7798,6 +7808,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...input.projection.thread,
           providerInstanceId: input.modelSelection.instanceId,
           modelSelection: input.modelSelection,
+          ...(input.projection.thread.modelRouting == null ? {} : { modelRouting: null }),
           updatedAt: now,
         },
       });
@@ -8019,7 +8030,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     requiredProviderInstanceId?: ProviderInstanceId,
@@ -9061,6 +9072,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ordinal,
         providerInstanceId: modelSelection.instanceId,
         modelSelection,
+        ...(command.modelRouting === undefined ? {} : { modelRouting: command.modelRouting }),
         providerThreadId: queuedProviderThread.id,
         userMessageId: command.messageId,
         rootNodeId,
@@ -9300,9 +9312,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (transfer) => transfer.id !== pendingMergeBackTransfer?.id,
     );
     const now = yield* DateTime.now;
+    const modelRouting = command.modelRouting ?? null;
+    const routingChanged = modelRouting !== (projection.thread.modelRouting ?? null);
     if (
       !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
-      projection.thread.providerInstanceId !== modelSelection.instanceId
+      projection.thread.providerInstanceId !== modelSelection.instanceId ||
+      routingChanged
     ) {
       yield* emit(
         events,
@@ -9319,6 +9334,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...projection.thread,
           providerInstanceId: modelSelection.instanceId,
           modelSelection,
+          ...(routingChanged ? { modelRouting } : {}),
           updatedAt: now,
         },
       });
@@ -9520,6 +9536,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ordinal,
         providerInstanceId: modelSelection.instanceId,
         modelSelection,
+        ...(command.modelRouting === undefined ? {} : { modelRouting: command.modelRouting }),
         providerThreadId,
         userMessageId: command.messageId,
         rootNodeId,
@@ -10374,6 +10391,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ordinal,
       providerInstanceId: modelSelection.instanceId,
       modelSelection,
+      ...(command.modelRouting === undefined ? {} : { modelRouting: command.modelRouting }),
       providerThreadId: providerThread.id,
       userMessageId: command.messageId,
       rootNodeId,
@@ -14068,7 +14086,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let updatedRun =
       command.modelSelection === undefined
         ? queuedRun
-        : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
+        : {
+            ...queuedRun,
+            modelSelection,
+            providerInstanceId: modelSelection.instanceId,
+            ...(queuedRun.modelRouting == null ||
+            modelSelectionsEqual(queuedRun.modelSelection, modelSelection)
+              ? {}
+              : { modelRouting: null }),
+          };
     if (
       updatedRun.steerWhenReadyRunId !== undefined &&
       (isSlashCommand({

@@ -244,6 +244,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getThreadLinkMetadata: unused,
     ensureLegacyTranscript: unused,
     dispatch: unused,
+    resolveModelAlias: unused,
     resolveThreadStartInstance: unused,
     listWatchThreadIds: () => Effect.die("unused"),
     searchThread: () => Effect.die("unused"),

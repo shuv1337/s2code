@@ -90,6 +90,10 @@ import {
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import {
+  makeDispatchWithModelAliases,
+  makeModelAliasResolver,
+} from "../modelAliases/dispatchModelAlias.ts";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
 
@@ -461,14 +465,9 @@ export interface ThreadManagementServiceShape {
   readonly ensureLegacyTranscript: (
     threadId: ThreadId,
   ) => Effect.Effect<void, LegacyV1ThreadImporter.LegacyV1ThreadImportError>;
-  readonly dispatch: (
-    command: OrchestrationV2ServerCommand,
-    /** `threadStart: false` when the caller already placed the thread with `resolveThreadStartInstance`. */
-    resolution?: Pick<InstanceResolution, "threadStart">,
-  ) => Effect.Effect<
-    Orchestrator.OrchestratorV2DispatchResult,
-    Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
-  >;
+  /** `threadStart: false` when the caller already placed the thread with `resolveThreadStartInstance`. */
+  readonly dispatch: ReturnType<typeof makeDispatchWithModelAliases>;
+  readonly resolveModelAlias: Effect.Success<typeof makeModelAliasResolver>;
   /** The instance a new thread starts on: a named one as asked (or refused), else its pool's pick. */
   readonly resolveThreadStartInstance: (input: {
     readonly modelSelection: ModelSelection;
@@ -980,13 +979,19 @@ const make = Effect.gen(function* () {
       ...(input.named === undefined ? {} : { named: input.named }),
     });
 
-  const dispatch: ThreadManagementServiceShape["dispatch"] = (command, resolution) =>
-    ensureCommandTranscripts(command).pipe(
-      Effect.andThen(routeAroundSpentInstance(command, resolution)),
-      Effect.flatMap((routed) =>
-        assertDispatchTargetEnabled(routed).pipe(Effect.andThen(orchestrator.dispatch(routed))),
+  const resolveModelAlias = yield* makeModelAliasResolver;
+  const dispatch = makeDispatchWithModelAliases(
+    resolveModelAlias,
+    orchestrator,
+    hasReceipt,
+    ensureCommandTranscripts,
+    (command, resolution) =>
+      routeAroundSpentInstance(command, resolution).pipe(
+        Effect.flatMap((routed) =>
+          assertDispatchTargetEnabled(routed).pipe(Effect.andThen(orchestrator.dispatch(routed))),
+        ),
       ),
-    );
+  );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
     input,
@@ -2258,6 +2263,7 @@ const make = Effect.gen(function* () {
       );
     }),
     dispatch,
+    resolveModelAlias,
     getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
       function (threadId, cursor, throughEntryId, conversationOnly, workMode) {
         return ensureProjectionTranscript(threadId).pipe(

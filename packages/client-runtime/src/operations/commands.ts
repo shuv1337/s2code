@@ -228,6 +228,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   };
   readonly modelSelection?: ModelSelection;
   readonly modelSelectionExplicit?: boolean;
+  readonly modelAlias?: string;
   readonly titleSeed?: string;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
@@ -928,6 +929,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
       initialMessage: {
         messageId: input.message.messageId,
+        ...(input.modelAlias === undefined ? {} : { modelAlias: input.modelAlias }),
         text: input.message.text,
         ...(context ? { context } : {}),
         attachments,
@@ -963,6 +965,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
         ...(input.modelSelectionExplicit === true ? { modelSelectionExplicit: true } : {}),
+        ...(input.modelAlias === undefined ? {} : { modelAlias: input.modelAlias }),
         ...(input.sourceProposedPlan === undefined
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
@@ -995,6 +998,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.modelSelectionExplicit === true ? { modelSelectionExplicit: true } : {}),
+      ...(input.modelAlias === undefined ? {} : { modelAlias: input.modelAlias }),
       ...(input.sourceProposedPlan === undefined
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),

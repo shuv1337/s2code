@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import type { ThreadManagementModelAliasUnavailableError } from "../modelAliases/dispatchModelAlias.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
@@ -20,7 +21,10 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
 
 // These failures precede commitCommand; generic dispatch errors can follow commits and remain ambiguous.
 function dispatchWasNotAccepted(
-  error: Orchestrator.OrchestratorV2Error | ThreadManagement.ThreadManagementError,
+  error:
+    | Orchestrator.OrchestratorV2Error
+    | ThreadManagement.ThreadManagementError
+    | ThreadManagementModelAliasUnavailableError,
 ) {
   switch (error._tag) {
     case "OrchestratorCommandRejectedError":
@@ -37,6 +41,7 @@ function dispatchWasNotAccepted(
     case "OrchestratorSteerBlockedByQuestionError":
     case "ThreadManagementProviderInstanceDisabledError":
     case "ThreadManagementProviderInstanceUnavailableError":
+    case "ThreadManagementModelAliasUnavailableError":
     case "ThreadManagementWorktreeRestoreError":
       return true;
     default:
@@ -341,7 +346,8 @@ export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(functi
       Effect.tapError((error) => {
         if (
           error._tag === "ThreadManagementProviderInstanceDisabledError" ||
-          error._tag === "ThreadManagementProviderInstanceUnavailableError"
+          error._tag === "ThreadManagementProviderInstanceUnavailableError" ||
+          error._tag === "ThreadManagementModelAliasUnavailableError"
         ) {
           return AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths);
         }
