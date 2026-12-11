@@ -214,6 +214,24 @@ describe("server browser element refs", () => {
     expect(await page.getByRole("option", { name: "Applied" }).count()).toBe(1);
   });
 
+  it("keeps refs for a portaled date picker controlled from inside an ARIA modal", async () => {
+    await page.setContent(`
+      <div role="dialog" aria-modal="true" aria-label="Settings">
+        <button aria-expanded="true" aria-controls="date-hint :calendar:">Start date</button>
+        <p id="date-hint">Choose a day</p>
+      </div>
+      <div id=":calendar:" role="dialog" aria-label="Calendar">
+        <button onclick="this.textContent='Selected'">December 10</button>
+      </div>
+    `);
+
+    const { accessibilityTree } = await takeSnapshot();
+    await ServerBrowserPage.click(page, {
+      locator: buttonLocator(accessibilityTree, "December 10"),
+    });
+    expect(await page.getByRole("button", { name: "Selected" }).count()).toBe(1);
+  });
+
   it("keeps actionable refs when a page root is still aria-hidden after a modal closes", async () => {
     await page.setContent(`
       <main aria-hidden="true">

@@ -492,7 +492,9 @@ const activeModal = async (page: Page) => {
 };
 
 const PORTALED_MODAL_CONTENT =
-  ':is([role~="listbox"], [role~="menu"], [role~="tooltip"], [role~="status"], [role~="alert"], :popover-open)' +
+  '[role~="listbox"], [role~="menu"], [role~="tooltip"], [role~="status"], [role~="alert"], :popover-open';
+const ARIA_RELATIONS = "[aria-controls], [aria-owns]";
+const EXPOSED_ELEMENTS =
   ':visible:not([inert], [inert] *, [aria-hidden="true" i], [aria-hidden="true" i] *)';
 const hasRefs = (tree: string) => /\[ref=(?:f\d+)?e\d+\]/.test(tree);
 
@@ -513,10 +515,24 @@ const readSnapshotTree = async (page: Page, deadline: number) => {
   const modal = await activeModal(page);
   if (!modal) return fromPage(false);
   if (!(await modal.and(page.locator("dialog:modal")).count())) {
-    const portaledContent = page.locator(PORTALED_MODAL_CONTENT);
+    const linkedIds = await modal
+      .locator(ARIA_RELATIONS)
+      .or(modal.and(page.locator(ARIA_RELATIONS)))
+      .evaluateAll((elements) =>
+        elements.flatMap((element) =>
+          `${element.getAttribute("aria-controls") ?? ""} ${element.getAttribute("aria-owns") ?? ""}`
+            .split(/[\t\n\f\r ]+/)
+            .filter(Boolean),
+        ),
+      );
+    const linkedSelectors = [...new Set(linkedIds)].map(
+      (id) => `[id="${id.replace(/["\\]/g, "\\$&")}"]`,
+    );
+    const selector = `:is(${[PORTALED_MODAL_CONTENT, ...linkedSelectors].join(", ")})${EXPOSED_ELEMENTS}`;
+    const portaledContent = page.locator(selector);
     const [all, inside] = await Promise.all([
       portaledContent.count(),
-      modal.locator(PORTALED_MODAL_CONTENT).or(modal.and(portaledContent)).count(),
+      modal.locator(selector).or(modal.and(portaledContent)).count(),
     ]);
     // One page snapshot keeps refs valid for both the dialog and its portaled controls.
     if (all > inside) return fromPage(true);
