@@ -561,7 +561,9 @@ jobs:
     timeout-minutes: 25
     env:
       KTLINT_VERSION: "2.0.0"
+      KTLINT_SHA256: "863fb449dff3d682a28eef9d00efec86e7da80228a413a11d235eda7472478e5"
       DETEKT_VERSION: "1.23.8"
+      DETEKT_SHA256: "2ce2ff952e150baf28a29cda70a363b0340b3e81a55f43e51ec5edffc3d066c1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -587,7 +589,7 @@ jobs:
           path: |
             ${{ runner.temp }}/mobile-native-lint/ktlint
             ${{ runner.temp }}/mobile-native-lint/detekt-cli.jar
-          key: mobile-native-lint-${{ runner.os }}-${{ runner.arch }}-ktlint-${{ env.KTLINT_VERSION }}-detekt-${{ env.DETEKT_VERSION }}
+          key: mobile-native-lint-${{ runner.os }}-${{ runner.arch }}-ktlint-${{ env.KTLINT_VERSION }}-${{ env.KTLINT_SHA256 }}-detekt-${{ env.DETEKT_VERSION }}-${{ env.DETEKT_SHA256 }}
 
       - name: Install Kotlin lint tools
         env:
@@ -602,13 +604,13 @@ jobs:
             curl -fsSL --retry 2 --retry-max-time 120 --max-time 60 -o detekt-cli.jar \
               "https://github.com/detekt/detekt/releases/download/v$DETEKT_VERSION/detekt-cli-$DETEKT_VERSION-all.jar"
           fi
-          shasum -a 256 -c - <<'EOF'
-          863fb449dff3d682a28eef9d00efec86e7da80228a413a11d235eda7472478e5  ktlint
-          2ce2ff952e150baf28a29cda70a363b0340b3e81a55f43e51ec5edffc3d066c1  detekt-cli.jar
+          shasum -a 256 -c - <<EOF
+          $KTLINT_SHA256  ktlint
+          $DETEKT_SHA256  detekt-cli.jar
           EOF
           cat > detekt <<'EOF'
           #!/bin/bash
-          exec java -jar "$(dirname "$0")/detekt-cli.jar" "$@"
+          exec "${JAVA_HOME_21_X64:+$JAVA_HOME_21_X64/bin/}java" -jar "$(dirname "$0")/detekt-cli.jar" "$@"
           EOF
           chmod +x ktlint detekt
           echo "$tools_dir" >> "$GITHUB_PATH"
