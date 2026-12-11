@@ -635,7 +635,12 @@ export const DeviceError = Schema.Union([
 ]);
 export type DeviceError = typeof DeviceError.Type;
 
-export const DeviceAgentSessionOwner = Schema.Literals(["this_thread", "another_session"]);
+export const DeviceAgentSessionOwner = Schema.Struct({
+  session: Schema.String,
+  isCurrentThread: Schema.Boolean,
+  threadId: Schema.optionalKey(ThreadId),
+  threadTitle: Schema.optionalKey(Schema.String),
+});
 export type DeviceAgentSessionOwner = typeof DeviceAgentSessionOwner.Type;
 
 const DeviceToolDevice = Schema.Struct({

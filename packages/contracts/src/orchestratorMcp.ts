@@ -868,7 +868,7 @@ export const OrchestratorMcpProviderPool = Schema.Struct({
   omittedModels: Schema.optional(NonNegativeInt),
 }).annotate({
   description:
-    "Members that can take work now. `models`: those every member has. Pass `pool` (or `driver` on older servers) as target.pool with one.",
+    "Members that can take work now. `models`: those every member has. Pass `driver` as target.pool with one.",
 });
 export type OrchestratorMcpProviderPool = typeof OrchestratorMcpProviderPool.Type;
 

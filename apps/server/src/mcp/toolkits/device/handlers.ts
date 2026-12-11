@@ -1,4 +1,5 @@
 import {
+  type DeviceAgentSessionOwner,
   type DeviceError,
   type DeviceHostId,
   type DeviceHostSummary,
@@ -29,6 +30,16 @@ function agentDeviceTargetArgs(device: DeviceSummary): ReadonlyArray<string> {
 
 const shellWord = (value: string) =>
   /^[a-zA-Z0-9_./:-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
+
+function busyAgentDeviceWarning(owner: DeviceAgentSessionOwner, command: string): string {
+  const { session, threadId, threadTitle } = owner;
+  const holder = threadTitle ? `${JSON.stringify(threadTitle)} (${threadId})` : threadId;
+  const label = `${JSON.stringify(session)}${holder ? ` in thread ${holder}` : ""}`;
+  return [
+    `DEVICE_IN_USE: agent-device session ${label} holds this device. Do not use the device or close its session unless the user explicitly asks you to take it over. Otherwise, choose an unreserved device from device_list or wait.`,
+    `If authorized, run ${shellWord(command)} close --session=${shellWord(session)} or call device_close in the owning thread, without shutting down the device. Then open the app with your own launcher session.`,
+  ].join(" ");
+}
 
 /** `targetArgs` are the flags the command still needs; a bound launcher needs none. */
 function agentDeviceQuickStart(
@@ -277,6 +288,17 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
 
 const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
 
+const withOwnerTitle = Effect.fn("handlers.withOwnerTitle")(function* (
+  owner: DeviceAgentSessionOwner | undefined,
+) {
+  if (owner?.threadId === undefined) return owner;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const thread = yield* threads
+    .getThreadShell(owner.threadId)
+    .pipe(Effect.orElseSucceed(() => null));
+  return thread ? { ...owner, threadTitle: slicePrefix(thread.title, 64) } : owner;
+});
+
 const handlers = {
   device_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
@@ -315,10 +337,16 @@ const handlers = {
           Object.entries(state.hostStatuses).filter(([id]) => !hostId || id === hostId),
         ),
         hosts: hostId ? state.hosts.filter((host) => host.id === hostId) : state.hosts,
-        devices: listedDevices.map((device) => {
-          const agentSessionOwner = ownersByHost.get(device.hostId)?.get(device.id);
-          return agentSessionOwner ? { ...device, agentSessionOwner } : device;
-        }),
+        devices: yield* Effect.forEach(
+          listedDevices,
+          (device) =>
+            withOwnerTitle(ownersByHost.get(device.hostId)?.get(device.id)).pipe(
+              Effect.map((agentSessionOwner) =>
+                agentSessionOwner ? { ...device, agentSessionOwner } : device,
+              ),
+            ),
+          { concurrency: 4 },
+        ),
         open,
       };
     }).pipe(Effect.mapError(toolError)),
@@ -343,17 +371,6 @@ const handlers = {
             "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
         });
       }
-      const holders = yield* settleClaims({
-        threadId: scope.thread.threadId,
-        hostId: target.hostId,
-        deviceId: target.id,
-      });
-      const owners = yield* devices.agentSessionOwners(target.hostId, scope.thread.threadId);
-      if (owners.get(target.id) === "another_session") {
-        return yield* new DeviceToolUnavailableError({
-          reason: `DEVICE_IN_USE: ${target.id} on host ${target.hostId} is reserved by another agent-device session. Choose an unreserved device from device_list or wait for this one.`,
-        });
-      }
       const session = yield* devices
         .open(
           {
@@ -374,10 +391,9 @@ const handlers = {
           ),
         );
       const after = yield* devices.state;
-      const device =
-        after.devices.find(
-          (candidate) => candidate.hostId === session.hostId && candidate.id === session.deviceId,
-        ) ?? target;
+      const device = after.devices.find(
+        (candidate) => candidate.hostId === session.hostId && candidate.id === session.deviceId,
+      ) ?? { ...target, hostId: session.hostId, id: session.deviceId };
       // Target the opened device: an Expo device and its agent-device daemon
       // exist only once its session runs, and Android ids change on boot.
       const opened = {
@@ -385,7 +401,10 @@ const handlers = {
         hostId: session.hostId,
         deviceId: session.deviceId,
       };
+      const holders = yield* settleClaims(opened);
       const agent = yield* devices.agentTarget(opened);
+      const owners = yield* devices.agentSessionOwners(opened.hostId, opened.threadId);
+      const agentSessionOwner = yield* withOwnerTitle(owners.get(opened.deviceId));
       const hostKind = after.hosts.find((host) => host.id === device.hostId)?.kind;
       const targetArgs = [
         ...(agent.agentDeviceId === null
@@ -401,18 +420,19 @@ const handlers = {
         });
       }
       const command = launcher.value;
-      const agentSessionOwner = owners.get(device.id);
       return {
         device: agentSessionOwner ? { ...device, agentSessionOwner } : device,
         agentDevice: { command, targetArgs, session: agent.session },
         quickStart: [
-          ...(holders.length > 0
-            ? [
-                holders.length === 1
-                  ? `Thread ${holders[0]} also has this device open and may be driving it. If a command fails with DEVICE_IN_USE, open another device from device_list or wait for that thread.`
-                  : `Threads ${holders.join(", ")} also have this device open and may be driving it. If a command fails with DEVICE_IN_USE, open another device from device_list or wait for those threads.`,
-              ]
-            : []),
+          ...(agentSessionOwner && !agentSessionOwner.isCurrentThread
+            ? [busyAgentDeviceWarning(agentSessionOwner, command)]
+            : holders.length > 0
+              ? [
+                  holders.length === 1
+                    ? `Thread ${holders[0]} also has this device open and may be driving it. If a command fails with DEVICE_IN_USE, open another device from device_list or wait for that thread.`
+                    : `Threads ${holders.join(", ")} also have this device open and may be driving it. If a command fails with DEVICE_IN_USE, open another device from device_list or wait for those threads.`,
+                ]
+              : []),
           agentDeviceQuickStart(
             device,
             [],

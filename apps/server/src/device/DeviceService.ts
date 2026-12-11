@@ -289,7 +289,7 @@ export class DeviceService extends Context.Service<
       shouldRelease: (session: DeviceSession) => Effect.Effect<boolean>,
     ) => Effect.Effect<void>;
     readonly reconcileRunningHosts: Effect.Effect<void>;
-    /** Active claims on the host's shared agent-device daemon, without starting it. */
+    /** Active claims reported by running agent-device daemons, without starting one. */
     readonly agentSessionOwners: (
       hostId: DeviceHostId,
       threadId: ThreadId,
@@ -409,7 +409,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const boundLaunchers = new Map<string, string>();
   /** Launchers on a session the host leases to every thread; the host ends it, not a retiring thread. */
   const hostSessionLaunchers = new Set<string>();
-  const claimName = (session: DeviceSession) =>
+  const claimName = (session: Pick<DeviceSession, "threadId" | "hostId" | "deviceId">) =>
     agentDeviceSession(session.threadId, session.hostId, session.deviceId).pipe(
       Effect.provideService(Digest.Digest, digest),
     );
@@ -1576,17 +1576,30 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   )(function* (hostId, threadId) {
     const ready = yield* currentReadiness(hostId);
     const owners = new Map<DeviceId, DeviceAgentSessionOwner>();
-    if (!ready?.listAgentSessions || ready.devices.agentEndpoint) return owners;
+    if (!ready?.listAgentSessions) return owners;
     const sessions = yield* ready.listAgentSessions.pipe(
       Effect.timeout("5 seconds"),
       Effect.orElseSucceed(() => []),
     );
+    if (sessions.length === 0) return owners;
+    const { state } = yield* SynchronizedRef.get(stateRef);
+    const threadsBySession = new Map(
+      yield* Effect.forEach(
+        state.sessions.filter((session) => session.hostId === hostId),
+        (session) =>
+          claimName(session).pipe(Effect.map((name) => [name, session.threadId] as const)),
+      ),
+    );
     for (const { name, deviceId } of sessions) {
-      if (!deviceId || owners.get(deviceId) === "another_session") continue;
-      const own = yield* agentDeviceSession(threadId, hostId, deviceId).pipe(
-        Effect.provideService(Digest.Digest, digest),
-      );
-      owners.set(deviceId, name === own ? "this_thread" : "another_session");
+      if (!deviceId || owners.get(deviceId)?.isCurrentThread === false) continue;
+      const ownerThreadId =
+        threadsBySession.get(name) ??
+        (name === (yield* claimName({ threadId, hostId, deviceId })) ? threadId : undefined);
+      owners.set(deviceId, {
+        session: name,
+        isCurrentThread: ownerThreadId === threadId,
+        ...(ownerThreadId === undefined ? {} : { threadId: ownerThreadId }),
+      });
     }
     return owners;
   });

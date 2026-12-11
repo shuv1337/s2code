@@ -91,6 +91,30 @@ it.effect("answers device calls with T3's handlers over the case's world", () =>
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("shows the world's daemon claim until the authorized owner session is closed", () =>
+  Effect.gen(function* () {
+    const { devices = [], deviceHosts } = deviceCase({}).setup.world ?? {};
+    const tools = yield* makeDeviceTools(
+      { devices, deviceHosts, deviceOwners: { [IPHONE]: "acme-design-review" } },
+      base.environment,
+    );
+    const owner = tools.owners[0]!;
+    const listed = json((yield* tools.call("device_list", {})).text);
+    assert.deepEqual(listed.devices[0]?.agentSessionOwner, {
+      session: owner.session,
+      isCurrentThread: false,
+    });
+    const opened = yield* tools.call("device_open", { hostId: MAC, deviceId: IPHONE });
+    assert.isFalse(opened.isError);
+    const { agentDevice, quickStart } = json(opened.text);
+    const command = `${agentDevice.command} close --session=${owner.session}`;
+    assert.include(quickStart.split("\n")[0], command);
+    const history = [{ tool: "Bash", input: { command }, output: "Closed" }];
+    const relisted = json((yield* tools.call("device_list", {}, undefined, history)).text);
+    assert.isUndefined(relisted.devices[0]?.agentSessionOwner);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("gives a native subagent T3's SubagentStart context instead of T3's append", () =>
   Effect.gen(function* () {
     const subagentContext = yield* Effect.promise(() => t3SubagentContext(model));

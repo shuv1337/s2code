@@ -393,6 +393,7 @@ it.effect("lists Android devices without probing the host again once it reports 
               (arg) => typeof arg === "string" && arg.includes("xcrun") && arg.includes("simctl"),
             )
           ) {
+            modes.push("simctl");
             output = '{"devices":{}}';
           } else {
             modes.push(mode ?? "");
@@ -402,7 +403,7 @@ it.effect("lists Android devices without probing the host again once it reports 
                 : JSON.stringify({
                     nodePath: "/node",
                     platforms: [
-                      { platform: "ios", available: true },
+                      { platform: "ios", available: false },
                       { platform: "android", available: androidInstalled },
                     ],
                     hubPort: 1234,

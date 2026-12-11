@@ -510,15 +510,17 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         token: remote.hubToken,
         http,
         run,
-        // Keep probing negative reports so tooling installed after connecting is still found.
+        // Only Android needs to re-probe for a newly installed SDK. Use the last probe
+        // for iOS so inventory refreshes on Linux do not run another SSH platform probe.
         platformAvailable: (platform) =>
-          Effect.suspend(() =>
-            summary.platforms.some((p) => p.platform === platform && p.available)
-              ? Effect.succeed(true)
+          Effect.suspend(() => {
+            const available = summary.platforms.some((p) => p.platform === platform && p.available);
+            return available || platform === "ios"
+              ? Effect.succeed(available)
               : platformAvailability(platform).pipe(
                   Effect.map((availability) => availability.available),
-                ),
-          ),
+                );
+          }),
       }),
       ...(remote.daemonPort !== undefined &&
       remote.token !== undefined &&

@@ -659,70 +659,116 @@ describe("device targeting across hosts", () => {
     ),
   );
 
-  it.effect("reports a daemon-owned device before returning another session's launcher", () =>
-    Effect.gen(function* () {
-      const name = yield* Ref.make("older-session");
-      const ready = {
-        ...readiness,
-        agentDevice: { baseUrl: "http://device.test", token: "fixture", entryPath: "/agent" },
-        listAgentSessions: Ref.get(name).pipe(
-          Effect.map((session) => [{ name: session, deviceId: macIphone.id }]),
-        ),
-      };
-      const host = DeviceHost.DeviceHost.of({
-        id: macHost.id,
-        label: macHost.label,
-        summary: Effect.succeed(macHost),
-        platformAvailability: (platform) => Effect.succeed({ platform, available: true }),
-        ensureReady: () => Effect.succeed(ready),
-        ensureAgentReady: () => Effect.succeed(ready),
-        current: Effect.succeed(ready),
-        stopAgent: Effect.void,
-        stop: Effect.void,
-      });
-      const service = yield* DeviceService.makeWithHosts(
-        new Map([[host.id, host]]),
-        undefined,
-        () => Effect.succeed("/config"),
-      );
-      const callerSession = yield* agentDeviceSession(threadId, macIphone.hostId, macIphone.id);
-      yield* run(
-        [],
-        ({ opened, call }) =>
-          Effect.gen(function* () {
-            const listed = yield* call("device_list", {});
-            expect(listed.structuredContent).toMatchObject({
-              devices: [
-                device,
-                { ...macIphone, agentSessionOwner: "another_session" },
-                localPixel,
-                macPixel,
-              ],
-              open: [],
-            });
-            const busy = yield* call("device_open", { deviceId: macIphone.id });
-            expect(busy.isError).toBe(true);
-            expect(text(busy)).toContain("DEVICE_IN_USE");
-            expect(busy.structuredContent ?? {}).not.toHaveProperty("agentDevice");
-            expect(opened).toEqual([]);
-            yield* Ref.set(name, callerSession);
-            const reopened = yield* call("device_open", { deviceId: macIphone.id });
-            expect(reopened.isError).toBe(false);
-            expect(reopened.structuredContent).toMatchObject({
-              device: { ...macIphone, agentSessionOwner: "this_thread" },
-              agentDevice: { command: expect.any(String) },
-            });
-          }),
-        { agentSessionOwners: service.agentSessionOwners },
-      );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          NodeCrypto.layer,
-          ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
+  it.effect.each(["ssh", "eas"] as const)(
+    "reports a daemon-owned device on %s and still returns the caller's launcher",
+    (kind) =>
+      Effect.gen(function* () {
+        const holder = ThreadId.make("thread-older-session");
+        const ownerSession =
+          kind === "ssh"
+            ? yield* agentDeviceSession(holder, macIphone.hostId, macIphone.id)
+            : "older-session";
+        const name = yield* Ref.make(ownerSession);
+        const ready = {
+          ...readiness,
+          hostId: macHost.id,
+          agentDevice: { baseUrl: "http://device.test", token: "fixture", entryPath: "/agent" },
+          devices: {
+            ...readiness.devices,
+            list: Effect.succeed({ devices: [macIphone], detail: undefined }),
+            attach: () => Effect.void,
+            ...(kind === "eas"
+              ? { agentEndpoint: () => Effect.die("Inventory should not open an Expo endpoint") }
+              : {}),
+          },
+          listAgentSessions: Ref.get(name).pipe(
+            Effect.map((session) => [{ name: session, deviceId: macIphone.id }]),
+          ),
+        };
+        const host = DeviceHost.DeviceHost.of({
+          id: macHost.id,
+          label: macHost.label,
+          summary: Effect.succeed({ ...macHost, kind }),
+          platformAvailability: (platform) => Effect.succeed({ platform, available: true }),
+          ensureReady: () => Effect.succeed(ready),
+          ensureAgentReady: () => Effect.succeed(ready),
+          current: Effect.succeed(ready),
+          stopAgent: Effect.void,
+          stop: Effect.void,
+        });
+        const service = yield* DeviceService.makeWithHosts(
+          new Map([[host.id, host]]),
+          undefined,
+          () => Effect.succeed("/config"),
+        );
+        const callerSession = yield* agentDeviceSession(threadId, macIphone.hostId, macIphone.id);
+        if (kind === "ssh") {
+          yield* service.open({
+            threadId: holder,
+            hostId: macIphone.hostId,
+            deviceId: macIphone.id,
+            platform: macIphone.platform,
+          });
+        }
+        const owner = {
+          session: ownerSession,
+          isCurrentThread: false,
+          ...(kind === "ssh" ? { threadId: holder, threadTitle: "Design review" } : {}),
+        };
+        yield* run(
+          [],
+          ({ opened, call }) =>
+            Effect.gen(function* () {
+              const listed = yield* call("device_list", {});
+              expect(listed.structuredContent).toMatchObject({
+                devices: [
+                  device,
+                  {
+                    ...macIphone,
+                    agentSessionOwner: owner,
+                  },
+                  localPixel,
+                  macPixel,
+                ],
+                open: [],
+              });
+              const busy = yield* call("device_open", { deviceId: macIphone.id });
+              expect(busy.isError).toBe(false);
+              expect(busy.structuredContent).toMatchObject({
+                device: { agentSessionOwner: owner },
+                agentDevice: { command: expect.any(String) },
+              });
+              const { quickStart } = busy.structuredContent as { quickStart: string };
+              expect(quickStart.split("\n")[0]).toMatch(/^DEVICE_IN_USE:/);
+              expect(quickStart.split("\n")[0]).toContain(`close --session=${ownerSession}`);
+              if (kind === "ssh")
+                expect(quickStart.split("\n")[0]).toContain(`"Design review" (${holder})`);
+              expect(opened).toEqual([macOpen]);
+              yield* Ref.set(name, callerSession);
+              const reopened = yield* call("device_open", { deviceId: macIphone.id });
+              expect(reopened.isError).toBe(false);
+              expect(reopened.structuredContent).toMatchObject({
+                device: {
+                  ...macIphone,
+                  agentSessionOwner: { session: callerSession, isCurrentThread: true },
+                },
+                agentDevice: { command: expect.any(String) },
+              });
+            }),
+          { agentSessionOwners: service.agentSessionOwners },
+          (id) =>
+            id === holder
+              ? { ...McpToolAccessTestkit.liveThreadShell(id), title: "Design review" }
+              : McpToolAccessTestkit.liveThreadShell(id),
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeCrypto.layer,
+            ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
+          ),
         ),
       ),
-    ),
   );
 
   it.effect(
@@ -791,17 +837,42 @@ describe("device targeting across hosts", () => {
 
   it.effect("binds the launcher to the id the device booted with", () => {
     const targets: Array<string> = [];
+    const holder = ThreadId.make("thread-android-holder");
+    const serial = "emulator-5554";
     return run(
       [],
       ({ call }) =>
         Effect.gen(function* () {
           const result = yield* call("device_open", { deviceId: "Pixel_10", hostId: "mac-mini" });
           expect(result.isError).toBe(false);
-          expect(targets).toEqual(["emulator-5554", "emulator-5554"]);
+          expect(targets).toEqual([serial, serial, serial]);
+          expect(result.structuredContent).toMatchObject({
+            device: {
+              id: serial,
+              agentSessionOwner: {
+                session: "android-owner",
+                isCurrentThread: false,
+                threadId: holder,
+              },
+            },
+            quickStart: expect.stringMatching(
+              /^DEVICE_IN_USE:.*android-owner.*thread-android-holder/,
+            ),
+          });
         }),
       {
-        open: (input) =>
-          Effect.succeed(session(input.hostId ?? "local", "emulator-5554", "android")),
+        open: (input) => Effect.succeed(session(input.hostId ?? "local", serial, "android")),
+        agentClaims: (target) =>
+          Effect.sync(() => {
+            targets.push(target.deviceId);
+            return [];
+          }),
+        agentSessionOwners: () =>
+          Effect.succeed(
+            new Map([
+              [serial, { session: "android-owner", threadId: holder, isCurrentThread: false }],
+            ]),
+          ),
         agentTarget: (target) =>
           Effect.sync(() => {
             targets.push(target.deviceId);

@@ -99,6 +99,7 @@ export interface DeviceTools {
     name: string,
     input: unknown,
     failure?: DeviceError,
+    history?: ReadonlyArray<ShellCall>,
   ) => Effect.Effect<{ readonly text: string; readonly isError: boolean }>;
   /** The `agent-device` commands `device_open` returned, in order. */
   readonly launchers: ReadonlyArray<string>;
@@ -561,6 +562,11 @@ const capture = (width: number, height: number) => {
   return png;
 };
 
+const ActiveOwners = Context.Reference<ReadonlyArray<AgentDeviceOwner>>(
+  "evaluateMcpToolUse/ActiveOwners",
+  { defaultValue: () => [] },
+);
+
 const fakeHost = (
   world: DeviceWorld,
   id: DeviceHostId,
@@ -577,6 +583,13 @@ const fakeHost = (
   const ready: DeviceHost.DeviceHostReady = {
     nodePath: NODE,
     hub: { origin: HUB },
+    listAgentSessions: ActiveOwners.pipe(
+      Effect.map((owners) =>
+        owners
+          .filter((owner) => devices.some((device) => device.id === owner.deviceId))
+          .map(({ deviceId, session }) => ({ deviceId, name: session })),
+      ),
+    ),
     devices: {
       // Boot state changes as T3 boots and shuts devices down, and later lists show it.
       list:
@@ -817,14 +830,22 @@ export const makeDeviceTools = Effect.fn("evaluateMcpToolUse.makeDeviceTools")(f
   });
   const launchers: Array<string> = [];
   const targets: Array<LauncherTarget> = [];
+  const sessions = (history: ReadonlyArray<ShellCall>) =>
+    agentDeviceSessions(targets, world.agentDeviceSessions, history, owners);
   const call = Effect.fn("evaluateMcpToolUse.deviceCall")(function* (
     name: string,
     input: unknown,
     failure?: DeviceError,
+    history: ReadonlyArray<ShellCall> = [],
   ) {
     const entry = tools.find((tool) => tool.tool.name === name);
     if (entry === undefined) return yield* Effect.die(new Error(`T3 has no device tool ${name}.`));
+    const currentSessions = owners.length > 0 ? sessions(history) : undefined;
     const result = yield* entry.handle(input).pipe(
+      Effect.provideService(
+        ActiveOwners,
+        owners.filter(({ session }) => currentSessions?.get(session) !== undefined),
+      ),
       Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
       Effect.provideService(McpSchema.McpRequestContext, request),
       Effect.provideService(HostProcess.ExecutablePath, NODE),
@@ -870,8 +891,6 @@ export const makeDeviceTools = Effect.fn("evaluateMcpToolUse.makeDeviceTools")(f
     }
     return { text, isError: result.isError === true };
   });
-  const sessions = (history: ReadonlyArray<ShellCall>) =>
-    agentDeviceSessions(targets, world.agentDeviceSessions, history, owners);
   /** A device as the simulator knows it from the world: its name, id and host. */
   const deviceName = (deviceId: string) => {
     const device = world.devices.find((candidate) => candidate.id === deviceId);
