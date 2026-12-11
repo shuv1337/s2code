@@ -5,7 +5,7 @@ interface ModelAliasInput {
   readonly alias: string;
   readonly settings: ServerSettings;
   readonly providers: readonly ServerProvider[];
-  readonly projectId: ProjectId;
+  readonly projectId: ProjectId | null;
   readonly now: number;
   readonly seat: ModelSelection | null;
   readonly threadStart: boolean;

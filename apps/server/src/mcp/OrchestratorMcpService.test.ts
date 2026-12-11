@@ -11,7 +11,8 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  type OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpDelegateTaskInput,
   type Project,
   OrchestratorMcpTarget,
   type OrchestrationV2ThreadShell,
@@ -97,6 +98,10 @@ import { idleThreadProjection } from "./McpToolAccess.testkit.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
+const decodeDelegation = Schema.decodeUnknownEffect(
+  Schema.toCodecJson(OrchestratorMcpDelegateTaskInput),
+);
+const encodeCapabilities = Schema.encodeEffect(OrchestratorMcpCapabilitiesResult);
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -3976,6 +3981,99 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(bare.code, "provider_unavailable");
           assert.include(bare.message, "No V2 provider adapter is registered.");
           assert.equal(yield* orchestrator.countThreads(), threadsAfterMove);
+
+          yield* settings.updateSettings({
+            projectSettingsOverrides: {
+              [projectId]: {
+                providerInstances: {
+                  [codexInstanceId]: { enabled: true },
+                  [altInstanceId]: { enabled: true },
+                },
+              },
+            },
+          });
+          const aliasRequest = yield* decodeDelegation({
+            task: "Review the migration.",
+            target: { pool: "alias:review" },
+            clientRequestId: "alias-review",
+          });
+          const wireCapabilities = () =>
+            service.capabilities(scope).pipe(Effect.flatMap(encodeCapabilities));
+          const beforeAliases = yield* wireCapabilities();
+          yield* settings.updateSettings({
+            modelAliases: [
+              {
+                name: "review",
+                description: "Review database migrations.",
+                candidates: [
+                  { instanceId: altInstanceId, model },
+                  {
+                    instanceId: codexInstanceId,
+                    model,
+                    options: [{ id: "reasoningEffort", value: "high" }],
+                  },
+                ],
+              },
+              { name: "spent", candidates: [{ instanceId: altInstanceId, model }] },
+            ],
+          });
+          assert.equal(JSON.stringify(yield* wireCapabilities()), JSON.stringify(beforeAliases));
+          const off = yield* service.delegateTask(scope, aliasRequest).pipe(Effect.flip);
+          assert.equal(off.code, "model_alias_unavailable");
+          assert.include(off.message, "off in Labs");
+
+          yield* settings.updateSettings({ modelAliasesEnabled: true });
+          assert.deepEqual((yield* wireCapabilities()).pools, [
+            ...(beforeAliases.pools ?? []),
+            {
+              pool: "alias:review",
+              label: "alias:review",
+              description: "Review database migrations.",
+              available: true,
+              memberInstanceIds: [altInstanceId, codexInstanceId],
+              models: [model],
+            },
+            {
+              pool: "alias:spent",
+              label: "alias:spent",
+              available: false,
+              memberInstanceIds: [altInstanceId],
+              models: [model],
+            },
+          ]);
+          const peerCapabilities = yield* service.capabilities({
+            ...scope,
+            thread: undefined,
+            client: { sessionId: "peer", label: "Peer", access: "full-access", linked: true },
+          });
+          assert.deepEqual(peerCapabilities.pools, beforeAliases.pools);
+          for (const [pool, reason] of [
+            ["alias:unknown", "No alias with that name"],
+            ["alias:spent", "No candidate can run now"],
+          ] as const) {
+            const error = yield* service
+              .delegateTask(scope, { ...aliasRequest, target: { pool } })
+              .pipe(Effect.flip);
+            assert.equal(error.code, "model_alias_unavailable");
+            assert.include(error.message, reason);
+          }
+          assert.equal(yield* orchestrator.countThreads(), threadsAfterMove);
+          yield* decodeTarget(aliasRequest.target).pipe(Effect.flip);
+
+          const aliased = yield* service.delegateTask(scope, aliasRequest);
+          assert.equal(aliased.resolvedInstanceId, codexInstanceId);
+          const child = yield* orchestrator.getThreadProjection(aliased.childThreadId!);
+          assert.deepEqual(child.thread.modelSelection, {
+            instanceId: codexInstanceId,
+            model,
+            options: [{ id: "reasoningEffort", value: "high" }],
+          });
+          assert.equal(child.thread.modelRouting?.alias, "review");
+          assert.include(child.thread.modelRouting?.rationale, "Skipped codex-alt");
+          assert.deepEqual(child.runs[0]?.modelRouting, child.thread.modelRouting);
+          yield* settings.updateSettings({ modelAliasesEnabled: false });
+          assert.equal((yield* service.delegateTask(scope, aliasRequest)).taskId, aliased.taskId);
+          assert.equal(yield* orchestrator.countThreads(), threadsAfterMove + 1);
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),
@@ -4905,11 +5003,12 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
-  it.effect.each(["new launch", "retry"] as const)(
+  it.effect.each(["new launch", "retry", "alias launch"] as const)(
     "inherits tool overrides and a one-line title on a cross-project %s",
     (attempt) =>
       Effect.gen(function* () {
         const retry = attempt === "retry";
+        const alias = attempt === "alias launch" ? "review" : undefined;
         const strategy = {
           type: "worktree",
           baseRef: "original-target-head",
@@ -4985,6 +5084,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             launch: (input) => {
               assert.deepEqual(input.workspaceStrategy, retry ? strategy : { type: "root" });
               assert.equal(input.title, "Review notes");
+              assert.equal(input.modelRouting?.alias, alias);
               const effective = resolveAgentTools(settings, input.projectId, input.toolOverrides);
               assert.deepEqual(
                 effective.servers.map((server) => server.name),
@@ -5013,7 +5113,12 @@ describe("OrchestratorMcpService provider resolution", () => {
             }),
           ]),
           adapterRegistryLayer([codexInstanceId]),
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest({
+            modelAliasesEnabled: alias !== undefined,
+            modelAliases: [
+              { name: "review", candidates: [{ instanceId: codexInstanceId, model: "gpt-5.4" }] },
+            ],
+          }),
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         );
@@ -5021,7 +5126,10 @@ describe("OrchestratorMcpService provider resolution", () => {
           Effect.flatMap((service) =>
             service.delegateTask(scope, {
               task: "Retry the worktree launch.",
-              target: { projectId: child.thread.projectId },
+              target: {
+                projectId: child.thread.projectId,
+                ...(alias === undefined ? {} : { pool: `alias:${alias}` as const }),
+              },
               title: "\n  Review notes \nIgnored subtitle",
               ...(retry ? { isolation: "worktree" } : {}),
               clientRequestId: "preparing-retry",

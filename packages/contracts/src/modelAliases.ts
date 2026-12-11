@@ -6,6 +6,11 @@ import { ModelSelection } from "./modelSelection.ts";
 
 export const ModelAliasName = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]{0,31}$/));
 
+const isModelAliasName = Schema.is(ModelAliasName);
+export const ModelAliasPoolId = Schema.TemplateLiteral(["alias:", Schema.String]).check(
+  Schema.makeFilter((value) => isModelAliasName(value.slice("alias:".length))),
+);
+
 const ModelAliasDescription = Schema.String.check(
   Schema.makeFilter((value) => !/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(value), {
     description: "a single line of plain text",

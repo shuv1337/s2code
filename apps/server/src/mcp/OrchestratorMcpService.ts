@@ -4,8 +4,10 @@ import {
   type RunId,
   idleCompactionOf,
   isProviderAvailable,
+  isProviderDriverKind,
   MessageId,
   type ModelSelection,
+  type ModelRouting,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
@@ -134,6 +136,10 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { poolStartSelection } from "./poolStart.ts";
+import {
+  modelAliasCapabilityPools,
+  resolveDelegatedModelAlias,
+} from "../modelAliases/mcpModelAliases.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -208,6 +214,7 @@ function promptTitle(prompt: string): string {
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
+  readonly modelRouting?: ModelRouting;
 }
 
 type TerminalTaskStatus = Extract<
@@ -340,7 +347,9 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
 }
 
 /** A target that names an instance is binding; one that does not may start anywhere in its pool. */
-function namedInstance(target: OrchestratorMcpTarget | undefined) {
+function namedInstance(
+  target: Pick<OrchestratorMcpTarget, "providerInstanceId" | "allowPoolFailover"> | undefined,
+) {
   return target?.providerInstanceId === undefined
     ? undefined
     : { allowPoolFailover: target.allowPoolFailover === true };
@@ -1930,7 +1939,7 @@ const make = Effect.gen(function* () {
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
-    readonly target: OrchestratorMcpTarget | undefined;
+    readonly target: OrchestratorMcpDelegateTaskInput["target"];
     readonly providers: ReadonlyArray<ServerProvider>;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
@@ -1943,6 +1952,8 @@ const make = Effect.gen(function* () {
     const inheritedSelection = input.parent.thread.modelSelection;
     let instanceId = requestedInstanceId;
     let requestedModel = input.target?.model;
+    let modelRouting: ModelRouting | undefined;
+    let optionsForTarget = input.target?.options;
 
     const pool = input.target?.pool;
     if (pool !== undefined) {
@@ -1952,19 +1963,35 @@ const make = Effect.gen(function* () {
           "Pass target.pool, or providerInstanceId or driverKind, not both.",
         );
       }
-      const started = yield* poolStartSelection({
-        pool,
-        model: requestedModel,
-        inherited: inheritedSelection,
+      const placement = {
         settings: yield* serverSettings.getSettings.pipe(
           Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
         ),
         providers: input.providers,
         projectId: input.skipProjectEnablementFilter ? null : input.parent.thread.projectId,
         now: yield* Clock.currentTimeMillis,
-      });
-      instanceId = started.instanceId;
-      requestedModel = started.model;
+      };
+      if (isProviderDriverKind(pool)) {
+        const started = yield* poolStartSelection({
+          ...placement,
+          pool,
+          model: requestedModel,
+          inherited: inheritedSelection,
+        });
+        instanceId = started.instanceId;
+        requestedModel = started.model;
+      } else {
+        const resolved = yield* resolveDelegatedModelAlias({
+          ...placement,
+          pool,
+          target: input.target,
+          orchestrationCapableInstanceIds,
+        });
+        instanceId = resolved.selection.instanceId;
+        requestedModel = resolved.selection.model;
+        optionsForTarget = resolved.selection.options;
+        modelRouting = resolved.modelRouting;
+      }
     }
 
     if (instanceId === undefined && requestedDriver !== undefined) {
@@ -2069,7 +2096,7 @@ const make = Effect.gen(function* () {
     const optionCatalogModel =
       requestedModel === undefined
         ? undefined
-        : modelCatalogSwitchedByOptions(provider, model, input.target?.options);
+        : modelCatalogSwitchedByOptions(provider, model, optionsForTarget);
     if (requestedModel !== undefined && optionCatalogModel === undefined) {
       yield* requireAdvertisedModel(provider, model);
     }
@@ -2078,7 +2105,7 @@ const make = Effect.gen(function* () {
     const requestedOptions = yield* validateModelOptions(
       provider,
       model,
-      input.target?.options,
+      optionsForTarget,
       optionCatalogModel,
     );
     if (input.skipAgentModeRefusal !== true) {
@@ -2094,6 +2121,7 @@ const make = Effect.gen(function* () {
     }
 
     const inheritsOptions =
+      modelRouting === undefined &&
       instanceId === inheritedSelection.instanceId &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
@@ -2121,6 +2149,7 @@ const make = Effect.gen(function* () {
     return {
       modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
       supportedRuntimeModes: provider.supportedRuntimeModes,
+      ...(modelRouting === undefined ? {} : { modelRouting }),
     };
   });
 
@@ -3184,9 +3213,11 @@ const make = Effect.gen(function* () {
         cwd,
       );
       const inherited = parent?.thread.modelSelection;
+      const now = yield* Clock.currentTimeMillis;
+      const projectId = parent?.thread.projectId ?? null;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
-      return {
+      const capabilities = {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
         inheritedModel: inherited?.model ?? null,
@@ -3256,8 +3287,8 @@ const make = Effect.gen(function* () {
         pools: usageLimitPools({
           settings,
           providers,
-          projectId: parent?.thread.projectId ?? null,
-          now: yield* Clock.currentTimeMillis,
+          projectId,
+          now,
           eligible: (provider) =>
             providerConstraints(provider, orchestrationCapableInstanceIds.has(provider.instanceId))
               .length === 0,
@@ -3308,6 +3339,18 @@ const make = Effect.gen(function* () {
           maxBatchThreads: 20,
         },
       };
+      // Older peers decode every pool as a provider driver. Remote delegation uses thread launch.
+      if (scope.client?.linked === true) return capabilities;
+      const aliasPools = modelAliasCapabilityPools({
+        settings,
+        providers,
+        orchestrationCapableInstanceIds,
+        projectId,
+        now,
+      });
+      return aliasPools.length === 0
+        ? capabilities
+        : { ...capabilities, pools: [...capabilities.pools, ...aliasPools] };
     }),
     usageLimits: Effect.fn("OrchestratorMcpService.usageLimits")(function* (scope) {
       yield* loadCaller(scope, []);
@@ -3488,7 +3531,7 @@ const make = Effect.gen(function* () {
             };
           }
         }
-        const target =
+        const target: ResolvedTarget =
           existing === null
             ? yield* resolveTargetRechecking({
                 parent: { thread: { ...parent.thread, projectId } },
@@ -3513,6 +3556,7 @@ const make = Effect.gen(function* () {
             projectId,
             title: title ?? parent.thread.title,
             modelSelection: target.modelSelection,
+            ...(target.modelRouting === undefined ? {} : { modelRouting: target.modelRouting }),
             ...(existing !== null || namedInstance(input.target) === undefined
               ? {}
               : { namedInstance: namedInstance(input.target)! }),
@@ -3588,21 +3632,29 @@ const make = Effect.gen(function* () {
               .getThreadShell(IdAllocator.derive.delegatedTaskThread({ commandId }))
               .pipe(Effect.mapError(threadManagementFailure))
           : null;
-      const target = yield* resolveTargetRechecking({
-        parent,
-        target:
-          pooledChild === null
-            ? input.target
-            : {
-                ...Struct.omit(input.target ?? {}, ["pool"]),
-                providerInstanceId: pooledChild.modelSelection.instanceId,
-                model: pooledChild.modelSelection.model,
-              },
-        providers,
-        cwd: yield* parentWorkspaceCwd(parent),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-      });
+      const reusedAliasTarget =
+        pooledChild !== null &&
+        input.target?.pool !== undefined &&
+        !isProviderDriverKind(input.target.pool)
+          ? { modelSelection: pooledChild.modelSelection, supportedRuntimeModes: undefined }
+          : undefined;
+      const target: ResolvedTarget =
+        reusedAliasTarget ??
+        (yield* resolveTargetRechecking({
+          parent,
+          target:
+            pooledChild === null
+              ? input.target
+              : {
+                  ...Struct.omit(input.target ?? {}, ["pool"]),
+                  providerInstanceId: pooledChild.modelSelection.instanceId,
+                  model: pooledChild.modelSelection.model,
+                },
+          providers,
+          cwd: yield* parentWorkspaceCwd(parent),
+          skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+          skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        }));
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3715,6 +3767,7 @@ const make = Effect.gen(function* () {
                 task: taskPrompt(input),
                 ...(title === undefined ? {} : { title }),
                 modelSelection,
+                ...(target.modelRouting === undefined ? {} : { modelRouting: target.modelRouting }),
                 runtimeMode,
                 interactionMode,
                 ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
