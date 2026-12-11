@@ -167,6 +167,162 @@ describe("server browser element refs", () => {
   };
   const repeatedRows = `<ul>${Array.from({ length: 5 }, (_, i) => `<li>row ${i + 1}<button data-testid="delete-row" onclick="this.parentElement.remove()">delete</button></li>`).join("")}</ul>`;
 
+  it("keeps the active Settings dialog actionable above a long chat", async () => {
+    await page.setContent(`
+      <main inert>${"<button>Earlier chat action</button>".repeat(400)}</main>
+      <aside aria-hidden="true"><button>Background sidebar action</button></aside>
+      <div role="dialog" aria-modal="true" aria-label="Settings">
+        <button onclick="this.textContent='Saved'">Save changes</button>
+        <div role="group" aria-hidden="true"><button>Hidden action</button></div>
+        <div role="status">Changes are saved locally</div>
+      </div>
+    `);
+
+    const { accessibilityTree, visibleText } = await takeSnapshot();
+    expect(accessibilityTree).toContain('dialog "Settings"');
+    expect(accessibilityTree).not.toMatch(
+      /Earlier chat action|Background sidebar action|Hidden action/,
+    );
+    expect(visibleText.startsWith("Save changes")).toBe(true);
+    await ServerBrowserPage.click(page, {
+      locator: buttonLocator(accessibilityTree, "Save changes"),
+    });
+    expect(await page.getByRole("button", { name: "Saved" }).count()).toBe(1);
+  });
+
+  it("keeps refs for a portaled listbox and toast outside an ARIA modal", async () => {
+    await page.setContent(`
+      <div role="dialog" aria-modal="true" aria-label="Settings">
+        <input role="combobox" aria-label="Theme" aria-expanded="true" aria-controls="themes">
+      </div>
+      <div id="themes" role="listbox" aria-label="Themes">
+        <div role="option" onclick="this.textContent='Applied'">Ocean</div>
+      </div>
+      <div role="status" aria-label="Toast">Theme loaded</div>
+    `);
+
+    const { accessibilityTree } = await takeSnapshot();
+    const lines = String(accessibilityTree).split("\n");
+    expect(lines.some((line) => line.includes('listbox "Themes"') && line.includes("[ref="))).toBe(
+      true,
+    );
+    expect(lines.some((line) => line.includes('status "Toast"') && line.includes("[ref="))).toBe(
+      true,
+    );
+    const option = lines.find((line) => line.includes('option "Ocean"'));
+    await ServerBrowserPage.click(page, { locator: locators(option)[0]! });
+    expect(await page.getByRole("option", { name: "Applied" }).count()).toBe(1);
+  });
+
+  it("keeps refs for a portaled date picker controlled from inside an ARIA modal", async () => {
+    await page.setContent(`
+      <div role="dialog" aria-modal="true" aria-label="Settings">
+        <button aria-expanded="true" aria-controls="date-hint :calendar:">Start date</button>
+        <p id="date-hint">Choose a day</p>
+      </div>
+      <div id=":calendar:" role="dialog" aria-label="Calendar">
+        <button onclick="this.textContent='Selected'">December 10</button>
+      </div>
+    `);
+
+    const { accessibilityTree } = await takeSnapshot();
+    await ServerBrowserPage.click(page, {
+      locator: buttonLocator(accessibilityTree, "December 10"),
+    });
+    expect(await page.getByRole("button", { name: "Selected" }).count()).toBe(1);
+  });
+
+  it("keeps actionable refs when a page root is still aria-hidden after a modal closes", async () => {
+    await page.setContent(`
+      <main aria-hidden="true">
+        <button onclick="this.textContent='Saved'">Save changes</button>
+      </main>
+    `);
+
+    const { accessibilityTree } = await takeSnapshot();
+    const button = String(accessibilityTree)
+      .split("\n")
+      .find((line) => line.includes("Save changes"));
+    await ServerBrowserPage.click(page, { locator: locators(button)[0]! });
+    expect(await page.locator("button").textContent()).toBe("Saved");
+  });
+
+  it("follows the topmost native modal when it differs from DOM order", async () => {
+    await page.setContent(`
+      <dialog id="top" aria-label="Confirm"><button onclick="this.parentElement.close()">Confirm</button></dialog>
+      <dialog id="bottom" aria-label="Settings"><button>Cancel</button></dialog>
+      <script>
+        document.getElementById("bottom").showModal();
+        document.getElementById("top").showModal();
+      </script>
+    `);
+
+    const { accessibilityTree } = await takeSnapshot();
+    expect(accessibilityTree).toContain('dialog "Confirm"');
+    expect(accessibilityTree).not.toContain('dialog "Settings"');
+    await ServerBrowserPage.click(page, { locator: buttonLocator(accessibilityTree, "Confirm") });
+    expect((await takeSnapshot()).accessibilityTree).toContain('dialog "Settings"');
+  });
+
+  it("keeps the topmost native modal in the tree after focus moves to the body", async () => {
+    await page.setContent(`
+      <dialog id="top" aria-label="Confirm"><button onclick="this.parentElement.close()">Confirm</button></dialog>
+      <dialog id="bottom" aria-label="Settings"><button>Cancel</button></dialog>
+      <script>
+        document.getElementById("bottom").showModal();
+        document.getElementById("top").showModal();
+        document.activeElement.blur();
+      </script>
+    `);
+
+    const { accessibilityTree } = await takeSnapshot();
+    await ServerBrowserPage.click(page, { locator: buttonLocator(accessibilityTree, "Confirm") });
+    expect(await page.locator("#top").isVisible()).toBe(false);
+  });
+
+  it("falls back to the page tree without recapturing when a modal closes during its snapshot", async () => {
+    await page.setContent(`
+      <button>Open Settings</button>
+      <dialog id="settings" aria-label="Settings"><button>Save changes</button></dialog>
+      <script>document.getElementById("settings").showModal()</script>
+    `);
+    const dialog = page.locator("#settings");
+    const locator = page.locator.bind(page);
+    using _locator = vi.spyOn(page, "locator").mockImplementation((selector, options) => {
+      const matched = locator(selector, options);
+      if (selector.includes("dialog:modal")) {
+        const modal = matched.first();
+        const ariaSnapshot = modal.ariaSnapshot.bind(modal);
+        vi.spyOn(modal, "ariaSnapshot").mockImplementationOnce(async (snapshotOptions) => {
+          await dialog.evaluate((element) => (element as { remove: () => void }).remove());
+          return ariaSnapshot(snapshotOptions);
+        });
+        vi.spyOn(matched, "first").mockReturnValue(modal);
+      }
+      return matched;
+    });
+    using pageState = vi.spyOn(page, "evaluate");
+
+    const { accessibilityTree } = await takeSnapshot();
+    expect(buttonLocator(accessibilityTree, "Open Settings")).toMatch(/^aria-ref=/);
+    expect(await dialog.count()).toBe(0);
+    expect(pageState).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the start of a long JSON line and doesn't split a supplementary character", async () => {
+    const json = JSON.stringify({ text: `xx${"😀".repeat(10_250)}` });
+    await page.setContent(`<pre>${json}</pre>`);
+
+    const { visibleText, accessibilityTree } = await takeSnapshot();
+    expect(visibleText.startsWith('{"text":"xx😀')).toBe(true);
+    expect(visibleText.length).toBeLessThanOrEqual(20_000);
+    const tree = String(accessibilityTree);
+    expect(visibleText.isWellFormed()).toBe(true);
+    expect(tree.isWellFormed()).toBe(true);
+    expect(tree).toContain("xx😀");
+    expect(tree).toMatch(/truncated \d+ chars; retained \d+ chars/);
+  });
+
   it("clicks the fifth repeated delete control without touching row one", async () => {
     await page.setContent(repeatedRows);
     const result = await takeSnapshot();

@@ -253,7 +253,8 @@ function makeContext(onClose?: (context: BrowserContext) => void, initialUrl = "
       visibleText: "delete",
     })),
     ariaSnapshot: vi.fn(async () => '- button "delete" [ref=e1]'),
-    locator: vi.fn((): unknown => {
+    locator: vi.fn((selector: string): unknown => {
+      if (selector.includes("dialog:modal")) return { count: async () => 0 };
       throw new Error("Unexpected locator action");
     }),
     isClosed: () => closed,
@@ -2530,7 +2531,9 @@ it.effect(
             .pipe(Effect.flip);
           expect(stale._tag).toBe("PreviewAutomationInvalidSelectorError");
         }
-        expect(contexts[0]!.page.locator).not.toHaveBeenCalled();
+        expect(contexts[0]!.page.locator).not.toHaveBeenCalledWith(
+          expect.stringMatching(/^aria-ref=/),
+        );
         expect(
           yield* broker.invoke({
             scope,

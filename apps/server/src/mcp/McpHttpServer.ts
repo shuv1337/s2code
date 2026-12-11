@@ -97,6 +97,7 @@ import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
+import { boundAccessibilityTree, snapshotTextPrefix } from "../preview/snapshotText.ts";
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import * as PreviewHandlers from "./toolkits/preview/handlers.ts";
@@ -490,12 +491,8 @@ const MAX_SNAPSHOT_IDENTIFIER_CHARS = 2_048;
 
 const encodeJsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const utf8Length = (text: string) => Buffer.byteLength(text, "utf8");
-const cutText = (text: string, max: number) => {
-  if (text.length <= max) return text;
-  // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
-  const last = text.charCodeAt(max - 1);
-  return `${text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max)}…`;
-};
+const cutText = (text: string, max: number) =>
+  text.length <= max ? text.toWellFormed() : `${snapshotTextPrefix(text, max)}…`;
 
 const cutEntryStrings = <A>(entry: A): A =>
   typeof entry === "object" && entry !== null
@@ -573,9 +570,11 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
   };
   let visibleTextChars = Math.min(metadata.visibleText.length, MAX_SNAPSHOT_VISIBLE_TEXT_CHARS);
   let ariaTreeChars = Math.min(ariaTree?.length ?? 0, 20_000);
+  let boundedTree =
+    ariaTree === undefined ? undefined : boundAccessibilityTree(ariaTree, ariaTreeChars);
   const value = () => ({
     ...bounded,
-    ...(ariaTree === undefined ? {} : { accessibilityTree: cutText(ariaTree, ariaTreeChars) }),
+    ...(boundedTree === undefined ? {} : { accessibilityTree: boundedTree.text }),
     visibleText: cutText(metadata.visibleText, visibleTextChars),
     ...lists,
   });
@@ -598,6 +597,7 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
       visibleTextChars = halveToFloor(visibleTextChars);
     } else if (key === "accessibilityTree") {
       ariaTreeChars = halveToFloor(ariaTreeChars);
+      if (ariaTree !== undefined) boundedTree = boundAccessibilityTree(ariaTree, ariaTreeChars);
     } else {
       const keep = Math.floor(lists[key].length / 2);
       dropped[key] += lists[key].length - keep;
@@ -610,8 +610,8 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
       `visibleText after ${visibleTextChars} characters (use preview_evaluate for more)`,
     );
   }
-  if (ariaTree !== undefined && ariaTreeChars < ariaTree.length) {
-    omitted.push(`accessibilityTree after ${ariaTreeChars} characters`);
+  if (ariaTree !== undefined && boundedTree && boundedTree.retainedChars < ariaTree.length) {
+    omitted.push(`accessibilityTree after ${boundedTree.retainedChars} characters`);
   }
   for (const key of shedOrder) {
     if (dropped[key] > 0) {
