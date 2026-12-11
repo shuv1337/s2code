@@ -1152,7 +1152,10 @@ export const withDevices = Effect.fn("evaluateMcpToolUse.withDevices")(function*
   );
   for (const call of (sample.testCase.setup.priorTurns ?? []).flatMap((t) => t.toolCalls ?? [])) {
     if (call.result !== "default" || !isDeviceTool(call.tool)) continue;
-    sample.priorResults.set(call, (yield* sample.devices.call(call.tool, call.input)).text);
+    sample.priorResults.set(
+      call,
+      (yield* sample.devices.call(call.tool, call.input, undefined, sample.shell)).text,
+    );
   }
 });
 
@@ -2475,7 +2478,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   const failure = deviceFailure(mock);
   const fromWorld = mock === undefined || mock === "default" || failure !== undefined;
   if (sample.devices && isT3Name(call.name) && isDeviceTool(name) && fromWorld) {
-    const result = yield* sample.devices.call(name, input, failure);
+    const result = yield* sample.devices.call(name, input, failure, sample.shell);
     return result.isError ? failed(result.text) : toolResult(call.id, result.text);
   }
   if (sample.backgroundWait && isT3Name(call.name) && name === "t3_background_wait" && fromWorld) {

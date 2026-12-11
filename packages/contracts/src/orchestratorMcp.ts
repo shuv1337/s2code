@@ -859,6 +859,8 @@ export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessa
 export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
 
 export const OrchestratorMcpProviderPool = Schema.Struct({
+  // Older linked environments publish the same identifier as `driver`.
+  pool: Schema.optionalKey(ProviderDriverKind),
   driver: ProviderDriverKind,
   label: Schema.String,
   memberInstanceIds: Schema.Array(ProviderInstanceId),

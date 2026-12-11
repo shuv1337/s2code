@@ -177,10 +177,9 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
         ...target,
       ]);
       // A flag the agent passes itself wins over the bound one.
-      expect(yield* Effect.promise(() => launch(bound, ["open", "--session", "mine"]))).toEqual([
-        "open",
-        "--session",
-        "mine",
+      expect(yield* Effect.promise(() => launch(bound, ["close", "--session=mine"]))).toEqual([
+        "close",
+        "--session=mine",
         "--platform",
         "ios",
         "--udid",

@@ -1,5 +1,6 @@
 import {
   type DeviceActionInput,
+  type DeviceAgentSessionOwner,
   type DeviceCloseInput,
   type DeviceConfigureInput,
   type DeviceDetail,
@@ -288,6 +289,11 @@ export class DeviceService extends Context.Service<
       shouldRelease: (session: DeviceSession) => Effect.Effect<boolean>,
     ) => Effect.Effect<void>;
     readonly reconcileRunningHosts: Effect.Effect<void>;
+    /** Active claims reported by running agent-device daemons, without starting one. */
+    readonly agentSessionOwners: (
+      hostId: DeviceHostId,
+      threadId: ThreadId,
+    ) => Effect.Effect<ReadonlyMap<DeviceId, DeviceAgentSessionOwner>>;
     /**
      * Other threads' sessions on a device that were handed their own agent-device session, so
      * they may hold the daemon's claim on it. A session the host leases to every thread never is.
@@ -403,7 +409,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const boundLaunchers = new Map<string, string>();
   /** Launchers on a session the host leases to every thread; the host ends it, not a retiring thread. */
   const hostSessionLaunchers = new Set<string>();
-  const claimName = (session: DeviceSession) =>
+  const claimName = (session: Pick<DeviceSession, "threadId" | "hostId" | "deviceId">) =>
     agentDeviceSession(session.threadId, session.hostId, session.deviceId).pipe(
       Effect.provideService(Digest.Digest, digest),
     );
@@ -1565,6 +1571,36 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     }
   });
 
+  const agentSessionOwners: DeviceService["Service"]["agentSessionOwners"] = Effect.fn(
+    "DeviceService.agentSessionOwners",
+  )(function* (hostId, threadId) {
+    const ready = yield* currentReadiness(hostId);
+    const owners = new Map<DeviceId, DeviceAgentSessionOwner>();
+    if (!ready?.listAgentSessions) return owners;
+    const sessions = yield* ready.listAgentSessions.pipe(Effect.orElseSucceed(() => []));
+    if (sessions.length === 0) return owners;
+    const { state } = yield* SynchronizedRef.get(stateRef);
+    const threadsBySession = new Map(
+      yield* Effect.forEach(
+        state.sessions.filter((session) => session.hostId === hostId),
+        (session) =>
+          claimName(session).pipe(Effect.map((name) => [name, session.threadId] as const)),
+      ),
+    );
+    for (const { name, deviceId } of sessions) {
+      if (!deviceId || owners.get(deviceId)?.isCurrentThread === false) continue;
+      const ownerThreadId =
+        threadsBySession.get(name) ??
+        (name === (yield* claimName({ threadId, hostId, deviceId })) ? threadId : undefined);
+      owners.set(deviceId, {
+        session: name,
+        isCurrentThread: ownerThreadId === threadId,
+        ...(ownerThreadId === undefined ? {} : { threadId: ownerThreadId }),
+      });
+    }
+    return owners;
+  });
+
   const agentClaims: DeviceService["Service"]["agentClaims"] = Effect.fn(
     "DeviceService.agentClaims",
   )(function* (input) {
@@ -1848,6 +1884,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           discard: true,
         }),
       ),
+      agentSessionOwners,
       agentClaims,
       releaseIdleClaim,
     }),

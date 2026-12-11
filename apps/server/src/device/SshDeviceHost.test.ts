@@ -387,21 +387,30 @@ it.effect("lists Android devices without probing the host again once it reports 
                   ),
                 )
               : "";
-          const mode = /const mode = "([^"]+)"/.exec(script)?.[1] ?? "";
-          modes.push(mode);
-          output =
-            mode === ""
-              ? "Pixel_8\n"
-              : JSON.stringify({
-                  nodePath: "/node",
-                  platforms: [
-                    { platform: "ios", available: true },
-                    { platform: "android", available: androidInstalled },
-                  ],
-                  hubPort: 1234,
-                  hubToken: "hub-token",
-                  helpers: { serveSimAxSettings: null, serveSimCli: null },
-                });
+          const mode = /const mode = "([^"]+)"/.exec(script)?.[1];
+          if (
+            command.args.some(
+              (arg) => typeof arg === "string" && arg.includes("xcrun") && arg.includes("simctl"),
+            )
+          ) {
+            modes.push("simctl");
+            output = '{"devices":{}}';
+          } else {
+            modes.push(mode ?? "");
+            output =
+              mode === undefined
+                ? "Pixel_8\n"
+                : JSON.stringify({
+                    nodePath: "/node",
+                    platforms: [
+                      { platform: "ios", available: false },
+                      { platform: "android", available: androidInstalled },
+                    ],
+                    hubPort: 1234,
+                    hubToken: "hub-token",
+                    helpers: { serveSimAxSettings: null, serveSimCli: null },
+                  });
+          }
         }
         return ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(123),
@@ -464,7 +473,7 @@ it.effect("lists Android devices without probing the host again once it reports 
     expect(yield* androidNames).toEqual(["Pixel_8"]);
     expect(modes.splice(0)).toEqual(["probe", ""]);
 
-    // Android is now known to be available, so listing only runs `emulator -list-avds`.
+    // Android is now known to be available, so it only needs `emulator -list-avds`.
     expect(yield* androidNames).toEqual(["Pixel_8"]);
     expect(modes.splice(0)).toEqual([""]);
 

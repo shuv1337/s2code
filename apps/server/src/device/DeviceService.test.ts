@@ -48,6 +48,9 @@ import { agentDeviceSession, releaseAgentDeviceSession } from "./AgentDeviceTarg
 import { ensureDeviceHub } from "./DeviceToolchain.ts";
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeBootRequest = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ platform: Schema.String, id: Schema.String })),
+);
 const decodeBootError = Schema.decodeUnknownSync(Schema.fromJsonString(DeviceBootError));
 const encodeBootError = Schema.encodeSync(Schema.fromJsonString(DeviceBootError));
 
@@ -211,6 +214,7 @@ const fixture = Effect.fn("fixture")(function* (
   const discoveryErrors = yield* Ref.make<Array<{ message: string; error?: string }>>([]);
   const androidAvailable = yield* Ref.make(true);
   const iosAvailable = yield* Ref.make(true);
+  const simctlDevices = yield* Ref.make('{"devices":{}}');
   const encoderResult = yield* Ref.make({ code: 0, stdout: " V....D libx264", stderr: "" });
   const screenshotBody = yield* Ref.make(minimalPng);
   const listing = { hangs: false, requested: yield* Deferred.make<void>() };
@@ -278,13 +282,18 @@ const fixture = Effect.fn("fixture")(function* (
       }
       if (request.url.endsWith("/boot")) {
         yield* onBoot;
-        booted = true;
+        if (request.body._tag !== "Uint8Array") throw new Error("Missing boot body");
+        const { platform, id } = decodeBootRequest(new TextDecoder().decode(request.body.body));
+        const android = platform === "android";
+        if (android) booted = true;
         return HttpClientResponse.fromWeb(
           request,
           Response.json(
             bootError
               ? { ok: false, ...(typeof bootError === "string" ? { error: bootError } : bootError) }
-              : { ok: true, serial: "emulator-5554" },
+              : android
+                ? { ok: true, serial: "emulator-5554" }
+                : { ok: true, id },
           ),
         );
       }
@@ -340,7 +349,9 @@ const fixture = Effect.fn("fixture")(function* (
           )
         : command === "adb" && args.includes("sys.boot_completed")
           ? Effect.succeed({ code: 0, stdout: "1\n", stderr: "" })
-          : Ref.get(encoderResult);
+          : command === "xcrun" && args[0] === "simctl" && args[1] === "list"
+            ? Ref.get(simctlDevices).pipe(Effect.map((stdout) => ({ code: 0, stdout, stderr: "" })))
+            : Ref.get(encoderResult);
   const ready: DeviceHost.DeviceHostReady = {
     nodePath: process.execPath,
     hub: { origin: "http://device.test" },
@@ -491,6 +502,7 @@ const fixture = Effect.fn("fixture")(function* (
     discoveryErrors,
     androidAvailable,
     iosAvailable,
+    simctlDevices,
     listing,
     endDevice,
     shutdownRequested,
@@ -498,6 +510,41 @@ const fixture = Effect.fn("fixture")(function* (
 });
 
 describe("device setup consent", () => {
+  it.effect("relists and opens a new iOS Simulator that the hub leaves out", () =>
+    Effect.gen(function* () {
+      const { service, simctlDevices, requests } = yield* fixture();
+      const id = DeviceId.make("06D7FCB6-0000-4000-8000-000000000000");
+      const initial = yield* service.configure({ enabled: true });
+      expect(initial.devices.some((device) => device.id === id)).toBe(false);
+      yield* Ref.set(
+        simctlDevices,
+        JSON.stringify({
+          devices: {
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+              { udid: id, name: "New iPhone", state: "Shutdown", isAvailable: true },
+            ],
+          },
+        }),
+      );
+      const refreshed = yield* service.list;
+      expect(refreshed.devices.find((device) => device.id === id)).toMatchObject({
+        name: "New iPhone",
+        version: "iOS 27.0",
+        booted: false,
+      });
+      const target = yield* service.locateDevice({ deviceId: id });
+      expect(Option.getOrUndefined(target)?.id).toBe(id);
+      const opened = yield* service.open({
+        hostId: LOCAL_DEVICE_HOST_ID,
+        deviceId: id,
+        platform: "ios",
+        threadId: ThreadId.make("new-simulator"),
+      });
+      expect(opened.deviceId).toBe(id);
+      expect(requests.some((url) => url.endsWith("/api/devices/boot"))).toBe(true);
+    }),
+  );
+
   it.effect("exposes daemon startup diagnostics through agent readiness and host status", () =>
     Effect.gen(function* () {
       const startupError = new DeviceHost.AgentDeviceStartError({

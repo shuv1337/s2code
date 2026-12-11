@@ -66,6 +66,22 @@ const HubDeviceList = Schema.Struct({
     Schema.Array(Schema.Struct({ message: Schema.String, error: Schema.optional(Schema.String) })),
   ),
 });
+const SimctlDeviceList = Schema.fromJsonString(
+  Schema.Struct({
+    devices: Schema.Record(
+      Schema.String,
+      Schema.Array(
+        Schema.Struct({
+          udid: Schema.String,
+          name: Schema.String,
+          state: Schema.String,
+          isAvailable: Schema.Boolean,
+        }),
+      ),
+    ),
+  }),
+);
+const decodeSimctlDeviceList = Schema.decodeEffect(SimctlDeviceList);
 const HubActionResult = Schema.Struct({
   ok: Schema.Boolean,
   id: Schema.optional(Schema.String),
@@ -204,15 +220,48 @@ export const makeDeviceHubOperations = (options: {
     );
   });
 
+  // expo-device-hub omits simulators without a last-used or last-booted timestamp.
+  const listIosSimulators = Effect.gen(function* () {
+    if (!(yield* options.platformAvailable("ios"))) return [];
+    const listed = yield* run("xcrun", ["simctl", "list", "devices", "available", "--json"], {
+      timeoutMs: 5_000,
+    });
+    if (listed.code !== 0) return [];
+    const { devices } = yield* decodeSimctlDeviceList(listed.stdout);
+    return Object.entries(devices).flatMap(([runtime, devices]) => {
+      const version = /^com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)$/.exec(
+        runtime,
+      )?.[1];
+      if (!version) return [];
+      return devices
+        .filter((device) => device.isAvailable)
+        .map((device): HostDevice => ({
+          id: device.udid,
+          name: device.name,
+          version: `iOS ${version.replaceAll("-", ".")}`,
+          platform: "ios",
+          booted: device.state === "Booted",
+          physical: false,
+        }));
+    });
+  }).pipe(
+    Effect.orElseSucceed(() => []),
+    Effect.withSpan("DeviceHubOperations.listIosSimulators"),
+  );
+
   const list: DeviceOperations["list"] = Effect.gen(function* () {
-    const listed = yield* fetchJson(
-      HttpClientRequest.get(`${origin}/api/devices`),
-      HubDeviceList,
-    ).pipe(
-      Effect.mapError(
-        (cause) => new DeviceOperationError({ operation: "list", reason: "request_failed", cause }),
-      ),
-      Effect.timeoutOption(Duration.seconds(LIST_TIMEOUT_SECONDS)),
+    const [listed, simulatorInventory] = yield* Effect.all(
+      [
+        fetchJson(HttpClientRequest.get(`${origin}/api/devices`), HubDeviceList).pipe(
+          Effect.mapError(
+            (cause) =>
+              new DeviceOperationError({ operation: "list", reason: "request_failed", cause }),
+          ),
+          Effect.timeoutOption(Duration.seconds(LIST_TIMEOUT_SECONDS)),
+        ),
+        listIosSimulators,
+      ],
+      { concurrency: 2 },
     );
     if (Option.isNone(listed)) {
       return {
@@ -224,7 +273,12 @@ export const makeDeviceHubOperations = (options: {
       };
     }
     const hubList = listed.value;
-    const devices: Array<HostDevice> = [...hubList.simulators, ...hubList.emulators];
+    const listedSimulatorIds = new Set(hubList.simulators.map((device) => device.id));
+    const devices: Array<HostDevice> = [
+      ...hubList.simulators,
+      ...simulatorInventory.filter((device) => !listedSimulatorIds.has(device.id)),
+      ...hubList.emulators,
+    ];
     const androidAvailable = yield* options.platformAvailable("android");
     const avdsAvailable =
       androidAvailable && (yield* options.avdsAvailable ?? Effect.succeed(true));
