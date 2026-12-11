@@ -167,6 +167,54 @@ describe("server browser element refs", () => {
   };
   const repeatedRows = `<ul>${Array.from({ length: 5 }, (_, i) => `<li>row ${i + 1}<button data-testid="delete-row" onclick="this.parentElement.remove()">delete</button></li>`).join("")}</ul>`;
 
+  it("keeps the active Settings dialog actionable above a long chat", async () => {
+    await page.setContent(`
+      <main inert>${"<button>Earlier chat action</button>".repeat(400)}</main>
+      <aside aria-hidden="true"><button>Background sidebar action</button></aside>
+      <div role="dialog" aria-modal="true" aria-label="Settings">
+        <button onclick="this.textContent='Saved'">Save changes</button>
+        <div role="group" aria-hidden="true"><button>Hidden action</button></div>
+      </div>
+    `);
+
+    const { accessibilityTree } = await takeSnapshot();
+    expect(accessibilityTree).toContain('dialog "Settings"');
+    expect(accessibilityTree).not.toMatch(
+      /Earlier chat action|Background sidebar action|Hidden action/,
+    );
+    await ServerBrowserPage.click(page, {
+      locator: buttonLocator(accessibilityTree, "Save changes"),
+    });
+    expect(await page.getByRole("button", { name: "Saved" }).count()).toBe(1);
+  });
+
+  it("follows the topmost native modal when it differs from DOM order", async () => {
+    await page.setContent(`
+      <dialog id="top" aria-label="Confirm"><button onclick="this.parentElement.close()">Confirm</button></dialog>
+      <dialog id="bottom" aria-label="Settings"><button>Cancel</button></dialog>
+      <script>
+        document.getElementById("bottom").showModal();
+        document.getElementById("top").showModal();
+      </script>
+    `);
+
+    const { accessibilityTree } = await takeSnapshot();
+    expect(accessibilityTree).toContain('dialog "Confirm"');
+    expect(accessibilityTree).not.toContain('dialog "Settings"');
+    await ServerBrowserPage.click(page, { locator: buttonLocator(accessibilityTree, "Confirm") });
+    expect((await takeSnapshot()).accessibilityTree).toContain('dialog "Settings"');
+  });
+
+  it("keeps a supplementary character whole at the browser text limit", async () => {
+    await page.setContent(`<p>x${"😀".repeat(10_250)}</p>`);
+
+    const { visibleText, accessibilityTree } = await takeSnapshot();
+    expect(visibleText.startsWith("x😀")).toBe(true);
+    expect(visibleText.length).toBeLessThanOrEqual(20_000);
+    expect(visibleText.isWellFormed()).toBe(true);
+    expect(String(accessibilityTree).isWellFormed()).toBe(true);
+  });
+
   it("clicks the fifth repeated delete control without touching row one", async () => {
     await page.setContent(repeatedRows);
     const result = await takeSnapshot();

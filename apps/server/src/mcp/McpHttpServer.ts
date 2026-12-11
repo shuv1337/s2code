@@ -67,6 +67,7 @@ import {
   MAX_TOOL_OUTPUT_IMAGES,
 } from "@t3tools/shared/toolOutput";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { boundAccessibilityTree } from "../preview/snapshotText.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   MCP_TOOL_EXPOSURE_HEADER,
@@ -491,10 +492,10 @@ const MAX_SNAPSHOT_IDENTIFIER_CHARS = 2_048;
 const encodeJsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const utf8Length = (text: string) => Buffer.byteLength(text, "utf8");
 const cutText = (text: string, max: number) => {
-  if (text.length <= max) return text;
+  if (text.length <= max) return text.toWellFormed();
   // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
   const last = text.charCodeAt(max - 1);
-  return `${text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max)}…`;
+  return `${text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max).toWellFormed()}…`;
 };
 
 const cutEntryStrings = <A>(entry: A): A =>
@@ -575,7 +576,9 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
   let ariaTreeChars = Math.min(ariaTree?.length ?? 0, 20_000);
   const value = () => ({
     ...bounded,
-    ...(ariaTree === undefined ? {} : { accessibilityTree: cutText(ariaTree, ariaTreeChars) }),
+    ...(ariaTree === undefined
+      ? {}
+      : { accessibilityTree: boundAccessibilityTree(ariaTree, ariaTreeChars) }),
     visibleText: cutText(metadata.visibleText, visibleTextChars),
     ...lists,
   });

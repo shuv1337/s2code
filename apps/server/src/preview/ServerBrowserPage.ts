@@ -20,12 +20,14 @@ import {
   type PreviewAutomationUploadInput,
   type PreviewAutomationWaitForInput,
 } from "@t3tools/contracts";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { constVoid } from "effect/Function";
 import * as Schema from "effect/Schema";
 import type { CDPSession, ConsoleMessage, Frame, Locator, Page } from "playwright-core";
 import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import { BrowserControlInterrupted } from "./SessionControl.ts";
+import { boundAccessibilityTree } from "./snapshotText.ts";
 
 const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 
@@ -461,7 +463,37 @@ const dottedPattern = (values: ReadonlyArray<string>) => {
 
 // Playwright single-quotes keys containing ': ' and leaves /.../ names unquoted. Recognize only its attributes so name text cannot spoof them.
 const TREE_LINE =
-  /^(\s*- '?[^\s"':]+)( "(?:[^"\\]|\\.)*"| \/(?:.*?\/)?)?((?: \[(?:active|checked(?:=mixed)?|disabled|expanded|level=\d+|pressed(?:=mixed)?|selected|ref=(?:f\d+)?e\d+|cursor=pointer|box=-?\d+,-?\d+,\d+,\d+)\])*'?)(:.*)?$/;
+  /^(\s*- '?[^\s"':]+)( "(?:[^"\\]|\\.)*"| \/(?:.*?\/)?)?((?: \[(?:active|checked(?:=mixed)?|disabled|expanded|level=\d+|pressed(?:=mixed)?|selected|aria-hidden|ref=(?:f\d+)?e\d+|cursor=pointer|box=-?\d+,-?\d+,\d+,\d+)\])*'?)(:.*)?$/s;
+
+const withoutAriaHidden = (tree: string) => {
+  if (!tree.includes("[aria-hidden]")) return tree;
+  let hiddenIndent = Infinity;
+  return tree
+    .split("\n")
+    .filter((line) => {
+      const indent = line.length - line.trimStart().length;
+      if (indent > hiddenIndent) return false;
+      if (TREE_LINE.exec(line)?.[3]?.includes(" [aria-hidden]")) {
+        hiddenIndent = indent;
+        return false;
+      }
+      hiddenIndent = Infinity;
+      return true;
+    })
+    .join("\n");
+};
+
+const activeModal = async (page: Page) => {
+  const modals = page.locator(
+    ':is(dialog:modal, :is(dialog, [role~="dialog"], [role~="alertdialog"])[aria-modal="true" i])' +
+      ':visible:not([inert], [aria-hidden="true" i], [aria-hidden="true" i] *, [inert] *:not(dialog:modal))',
+  );
+  const count = await modals.count();
+  if (count === 0) return undefined;
+  if (count === 1) return modals.first();
+  const focused = modals.and(page.locator(":focus-within"));
+  return (await focused.count()) > 0 ? focused.last() : modals.last();
+};
 
 /** Preserve roles and attributes so refs work; unquoted /.../ names can make matches cross boundaries. */
 const maskTree = (tree: string, dotted: RegExp) =>
@@ -798,13 +830,15 @@ const capture = async (
   ]);
   void pageAndScreenshot.catch(constVoid);
   // Leaves time for the second read; a frame that never loads holds the tree until then.
-  const tree = await track("accessibility tree", () =>
-    input.page.ariaSnapshot({
+  const tree = await track("accessibility tree", async () => {
+    // Playwright's AI tree includes visually rendered background even when the dialog makes it inert.
+    const root = (await activeModal(input.page)) ?? input.page;
+    return root.ariaSnapshot({
       mode: "ai",
       boxes: true,
       timeout: Math.max(1, deadline - Date.now() - 2_000),
-    }),
-  );
+    });
+  });
   const after = await track("frames", () => read(before));
   // A value that changed meanwhile may be in the tree under neither reading.
   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
@@ -827,19 +861,24 @@ const capture = async (
   const mask = (text: string) => (dotted ? text.replace(dotted, MASKED_VALUE) : text);
   // Redacted before the cut, so a payload crossing it can't leave its start showing, and before
   // masking, which could hide the `data:` scheme behind a password value's dots.
-  const redacted = withoutTreeDataPayloads(tree);
-  const accessibilityTree = (dotted ? maskTree(redacted, dotted) : redacted)
-    .slice(0, MAX_VISIBLE_TEXT_LENGTH)
-    .replace(/\[ref=((?:f\d+)?e\d+)\]/g, (_match, nativeRef: string) => {
-      const ref = `t3-${generation}-${nativeRef}`;
-      state.refs.set(ref, nativeRef);
-      return `[ref=${ref}]`;
-    });
+  const redacted = withoutTreeDataPayloads(withoutAriaHidden(tree));
+  const accessibilityTree = boundAccessibilityTree(
+    dotted ? maskTree(redacted, dotted) : redacted,
+    MAX_VISIBLE_TEXT_LENGTH,
+  ).replace(/\[ref=((?:f\d+)?e\d+)\]/g, (_match, nativeRef: string) => {
+    const ref = `t3-${generation}-${nativeRef}`;
+    state.refs.set(ref, nativeRef);
+    return `[ref=${ref}]`;
+  });
+  // Mask text before truncating so a value crossing the cut cannot leak its prefix.
+  const visibleText = mask(page.visibleText);
+  const end = splitsSurrogatePair(visibleText, MAX_VISIBLE_TEXT_LENGTH)
+    ? MAX_VISIBLE_TEXT_LENGTH - 1
+    : MAX_VISIBLE_TEXT_LENGTH;
   return {
     ...page,
     url: withoutDataPayload(page.url),
-    // Mask text before truncating so a value crossing the cut cannot leak its prefix.
-    visibleText: mask(page.visibleText).slice(0, MAX_VISIBLE_TEXT_LENGTH),
+    visibleText: visibleText.slice(0, end).toWellFormed(),
     accessibilityTree,
     consoleEntries: [...input.consoleEntries],
     networkEntries: [...input.networkEntries],
