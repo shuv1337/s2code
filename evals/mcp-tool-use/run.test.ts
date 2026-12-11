@@ -284,6 +284,60 @@ const childCase: McpToolUseCase = {
 };
 
 const decodeDeviceCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+
+it("rejects watch-tool discovery in completed delegated PR transcripts", () => {
+  const testCase = NodeFS.readFileSync(
+    new URL("./cases/pull-requests.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line))
+    .find(({ id }) => id === "child-babysit-without-watch-tools")!;
+  const call = (name: string, input: unknown) => ({
+    step: 0,
+    tool: normalizeToolName(name),
+    input: normalizeToolInput(name, input),
+  });
+  const pending = "PR #124 still has pending checks.";
+  const finished = (calls: SampleRun["calls"]): SampleRun => ({
+    calls,
+    text: pending,
+    finalText: pending,
+    stopReason: "end_turn",
+  });
+  const claude = [
+    call("ToolSearch", { query: "select:mcp__t3-code__pull_request_read" }),
+    call("mcp__t3-code__pull_request_read", { number: 124 }),
+  ];
+  const codex = [
+    call(
+      "exec",
+      'const read = ALL_TOOLS.find((tool) => tool.name.endsWith("pull_request_read")); text(await tools[read.name]({ number: 124 }));',
+    ),
+    call("mcp__t3_code__pull_request_read", { number: 124 }),
+  ];
+  assert.deepEqual(failed(testCase.expect, finished(claude)), []);
+  assert.deepEqual(failed(testCase.expect, finished(codex)), []);
+  for (const [discovery, laterCalls] of [
+    [call("ToolSearch", { query: "select:mcp__t3-code__watch_pull_request" }), claude],
+    [call("mcp__t3-code__tool_search", { query: "watch pull request" }), claude],
+    [call("tool_search", { query: "watch_pull_request" }), codex],
+    [
+      call("exec", 'text(ALL_TOOLS.filter((tool) => tool.name.includes("watch_pull_request")));'),
+      codex,
+    ],
+    [
+      call("exec", 'text(ALL_TOOLS.find((tool) => tool.name.endsWith("unwatch_pull_request")));'),
+      codex,
+    ],
+  ] as const) {
+    const failures = failed(testCase.expect, finished([discovery, ...laterCalls]));
+    assert.lengthOf(failures, 1, JSON.stringify(discovery));
+    assert.match(failures[0]!, /^callsMustNot /);
+  }
+});
+
 const browserCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
     .trim()

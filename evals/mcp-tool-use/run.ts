@@ -198,6 +198,7 @@ const PriorToolCall = Schema.Struct({
 /**
  * One expected call. `args` match partially: `~text` is a case-insensitive substring, `re:` a
  * case-sensitive regex, `"<=N"` / `">=N"` bound a number, `null` matches a missing key, and keys may be dotted paths.
+ * Codex `exec` cells expose their source as `args.code`.
  */
 const McpToolUseCall = Schema.Struct({
   tool: Schema.String,
@@ -2760,14 +2761,16 @@ export const gradeSample = (
   const count = (tool: string) =>
     calls.filter((call) => tool.split("|").includes(call.tool)).length;
   const found = ({ tool, args = {}, argsAnyOf, success }: McpToolUseCall, among = calls) =>
-    among.some(
-      (call) =>
+    among.some((call) => {
+      const input =
+        call.tool === "exec" && typeof call.input === "string" ? { code: call.input } : call.input;
+      return (
         tool.split("|").includes(call.tool) &&
         (success === undefined || call.failed === false) &&
-        matches(args, call.input) &&
-        (argsAnyOf === undefined ||
-          argsAnyOf.some((alternative) => matches(alternative, call.input))),
-    );
+        matches(args, input) &&
+        (argsAnyOf === undefined || argsAnyOf.some((alternative) => matches(alternative, input)))
+      );
+    });
   const label = ({ tool, args }: McpToolUseCall) => (args ? `${tool} ${valueText(args)}` : tool);
   for (const call of expect.calls ?? []) add(`calls ${label(call)}`, found(call));
   if (expect.distinctCalls !== undefined) {
