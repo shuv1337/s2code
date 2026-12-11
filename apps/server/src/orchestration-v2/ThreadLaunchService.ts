@@ -93,6 +93,7 @@ export type ThreadLaunchWorkspaceStrategy =
 
 export interface ThreadLaunchInitialMessage {
   readonly messageId?: MessageId;
+  readonly modelAlias?: string;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
   readonly text: string;
@@ -267,6 +268,7 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadLaunchError
       | ThreadManagement.ThreadManagementProviderInstanceDisabledError
       | ThreadManagement.ThreadManagementProviderInstanceUnavailableError
+      | import("../modelAliases/dispatchModelAlias.ts").ThreadManagementModelAliasUnavailableError
     >;
     /** Check a new worktree's base ref and branch name before creation for early errors; launch otherwise accepts and reports these failures inside the thread. */
     readonly checkWorktreeBase: (
@@ -1517,12 +1519,22 @@ const make = Effect.gen(function* () {
           : yield* threads
               .getThreadShell(createdThreadId)
               .pipe(Effect.mapError(mapError(normalized, "read-receipt", createdThreadId)));
+      const modelAlias = normalized.initialMessage?.modelAlias;
+      const routed =
+        modelAlias === undefined || Option.isSome(launchReceipt)
+          ? undefined
+          : yield* threads.resolveModelAlias({
+              alias: modelAlias,
+              projectId: normalized.projectId,
+              seat: null,
+              threadStart: true,
+            });
       const input: ThreadLaunchInput = {
         ...normalized,
         modelSelection:
           created?.modelSelection ??
           (yield* threads.resolveThreadStartInstance({
-            modelSelection: normalized.modelSelection,
+            modelSelection: routed?.selection ?? normalized.modelSelection,
             projectId: normalized.projectId,
             ...(normalized.namedInstance === undefined ? {} : { named: normalized.namedInstance }),
           })),
@@ -1669,6 +1681,7 @@ const make = Effect.gen(function* () {
                 ...(initialMessage === undefined
                   ? {}
                   : { initialMessage: { ...initialMessage, workspaceStrategy } }),
+                ...(routed === undefined ? {} : { modelRouting: routed.modelRouting }),
               });
         const claimed = yield* claimDispatch.pipe(
           Effect.mapError(
@@ -1707,11 +1720,18 @@ const make = Effect.gen(function* () {
                   commandId: messageCommandId,
                   threadId,
                   modelSelection: input.modelSelection,
+                  ...(routed !== undefined
+                    ? { modelRouting: routed.modelRouting, modelSelectionExplicit: true }
+                    : modelAlias === undefined
+                      ? {}
+                      : { modelAlias }),
                   dispatchMode: { type: "defer_start", workspaceStrategy },
                   createdBy: input.createdBy,
                   creationSource: input.creationSource,
                 },
-                { threadStart: false },
+                routed === undefined && modelAlias !== undefined
+                  ? undefined
+                  : { threadStart: false },
               )
               .pipe(
                 // An agent's launch can land on a thread that a replay, or a concurrent
@@ -1724,7 +1744,11 @@ const make = Effect.gen(function* () {
                       interactionMode: input.interactionMode,
                     })
                   : (effect) => effect,
-                Effect.mapError(mapError(input, "dispatch-message", threadId)),
+                Effect.mapError((cause) =>
+                  cause._tag === "ThreadManagementModelAliasUnavailableError"
+                    ? cause
+                    : mapError(input, "dispatch-message", threadId)(cause),
+                ),
               );
           }
           // A concurrent retry can read no receipt and still replay the dispatch.

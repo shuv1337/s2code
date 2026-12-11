@@ -1,0 +1,74 @@
+import type { ModelSelection, ProjectId, ServerProvider, ServerSettings } from "@t3tools/contracts";
+import { usageLimitInstanceIssue } from "@t3tools/shared/usageLimits";
+
+interface ModelAliasInput {
+  readonly alias: string;
+  readonly settings: ServerSettings;
+  readonly providers: readonly ServerProvider[];
+  readonly projectId: ProjectId;
+  readonly now: number;
+  readonly seat: ModelSelection | null;
+  readonly threadStart: boolean;
+}
+
+function oneLine(text: string, maxLength: number): string {
+  const line = text.slice(0, maxLength).replace(/\s+/g, " ").trim();
+  return text.length > maxLength ? `${line.slice(0, maxLength - 1)}…` : line;
+}
+
+function candidateIssue(input: ModelAliasInput, selection: ModelSelection): string | null {
+  const provider = input.providers.find(({ instanceId }) => instanceId === selection.instanceId);
+  if (provider === undefined) return "is not configured";
+  // Do not copy provider process diagnostics into a durable routing reason.
+  const issue = usageLimitInstanceIssue({
+    ...input,
+    selection,
+    providers: [{ ...provider, message: undefined, unavailableReason: undefined }],
+  });
+  if (issue !== null) return issue;
+  if (provider.status !== "ready") return "is not ready";
+  return provider.models.some(
+    (model) => model.slug === selection.model || model.aliases?.includes(selection.model),
+  )
+    ? null
+    : "does not offer this model";
+}
+
+export function resolveModelAlias(
+  input: ModelAliasInput,
+): { selection: ModelSelection; rationale: string } | { error: string } {
+  if (!input.settings.modelAliasesEnabled) return { error: "Model aliases are off in Labs." };
+  const alias = input.settings.modelAliases.find(({ name }) => name === input.alias);
+  if (alias === undefined) return { error: "No alias with that name is configured." };
+
+  const { seat, threadStart } = input;
+  const candidates = alias.candidates.map((selection) => ({
+    selection,
+    issue: candidateIssue(input, selection),
+  }));
+  if (
+    !threadStart &&
+    seat !== null &&
+    candidates.some(
+      ({ selection, issue }) =>
+        issue === null &&
+        selection.instanceId === seat.instanceId &&
+        selection.model === seat.model,
+    )
+  ) {
+    return { selection: seat, rationale: "Kept on current seat." };
+  }
+  const skipped: string[] = [];
+  for (const { selection, issue } of candidates) {
+    if (issue === null) {
+      return {
+        selection,
+        rationale: skipped.length === 0 ? "First choice." : `Skipped ${skipped[0]}.`,
+      };
+    }
+    skipped.push(
+      `${oneLine(selection.instanceId, 40)} · ${oneLine(selection.model, 48)}: ${oneLine(issue, 120)}`,
+    );
+  }
+  return { error: `No candidate can run now: ${skipped.join("; ")}.` };
+}

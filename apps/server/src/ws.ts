@@ -3012,6 +3012,9 @@ export const layerWsRpc = (
                                   : { messageId: input.initialMessage.messageId }),
                                 text: input.initialMessage.text,
                                 attachments: input.initialMessage.attachments,
+                                ...(input.initialMessage.modelAlias === undefined
+                                  ? {}
+                                  : { modelAlias: input.initialMessage.modelAlias }),
                                 ...(input.initialMessage.context === undefined
                                   ? {}
                                   : { context: input.initialMessage.context }),
@@ -3080,6 +3083,13 @@ export const layerWsRpc = (
                         cause,
                       }),
                     ThreadManagementProviderInstanceUnavailableError: (cause) =>
+                      new OrchestrationV2ThreadLaunchError({
+                        commandId: input.commandId,
+                        projectId: input.projectId,
+                        message: cause.message,
+                        cause,
+                      }),
+                    ThreadManagementModelAliasUnavailableError: (cause) =>
                       new OrchestrationV2ThreadLaunchError({
                         commandId: input.commandId,
                         projectId: input.projectId,

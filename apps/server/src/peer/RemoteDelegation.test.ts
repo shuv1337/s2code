@@ -731,13 +731,13 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
       there(Effect.succeed(new Map()), (real) => real.getMessagesById(threadId, ids)),
     interruptThread: (input) =>
       there(mocked.interruptThread(input), (real) => real.interruptThread(input)),
-    dispatch: (command) =>
+    dispatch: ((command, resolution) =>
       there(mocked.dispatch(command), (real) =>
         recordStop(command.commandId, "thread.stop").pipe(
           Effect.when(Effect.succeed(command.type === "thread.stop")),
-          Effect.andThen(real.dispatch(command)),
+          Effect.andThen(real.dispatch(command, resolution)),
         ),
-      ),
+      )) as ThreadManagement.ThreadManagementService["Service"]["dispatch"],
     stopDelegatedTasks: (input) =>
       there(mocked.stopDelegatedTasks(input), (real) =>
         recordStop(input.commandId, "delegated-tasks").pipe(
