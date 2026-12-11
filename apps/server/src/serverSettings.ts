@@ -29,6 +29,7 @@ import {
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
@@ -59,6 +60,7 @@ import {
   deriveLegacyProjectOverrides,
   fallbackTextGenerationModelSelection,
   isModelSelectionProviderEnabled,
+  stampRefusalFailbackEnabledAt,
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
@@ -480,12 +482,18 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, E, R>,
   ) =>
     writeSemaphore.withPermits(1)(
-      Ref.get(currentSettingsRef).pipe(
-        Effect.flatMap(update),
-        Effect.flatMap(normalizeServerSettings),
-        Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
-        Effect.map(resolveTextGenerationProvider),
-      ),
+      Effect.gen(function* () {
+        const current = yield* Ref.get(currentSettingsRef);
+        const updated = yield* update(current);
+        const normalized = yield* normalizeServerSettings(updated);
+        const nextSettings = stampRefusalFailbackEnabledAt(
+          current,
+          normalized,
+          DateTime.formatIso(yield* DateTime.now),
+        );
+        yield* Ref.set(currentSettingsRef, nextSettings);
+        return resolveTextGenerationProvider(nextSettings);
+      }),
     );
 
   return {
@@ -1752,7 +1760,11 @@ const make = Effect.gen(function* () {
       current,
       withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
     );
-    const next = yield* normalizeServerSettings(persisted.settings);
+    const next = stampRefusalFailbackEnabledAt(
+      current,
+      yield* normalizeServerSettings(persisted.settings),
+      DateTime.formatIso(yield* DateTime.now),
+    );
     const resolved = yield* Effect.uninterruptibleMask(() =>
       Effect.gen(function* () {
         yield* bumpSecretWriteGeneration;

@@ -17,6 +17,7 @@ import { createModelSelection } from "./model.ts";
 import { resolveProjectScripts } from "./projectScripts.ts";
 import {
   applyServerSettingsPatch,
+  stampRefusalFailbackEnabledAt,
   fallbackTextGenerationModelSelection,
   modelFavoriteChanges,
   modelPreferencesMigrationPatch,
@@ -738,5 +739,56 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
       applyServerSettingsPatch(pinned, { speechPostProcessingModelSelection: null })
         .speechPostProcessingModelSelection,
     ).toBeNull();
+  });
+
+  it("replaces refusalFailback.target without retaining stale model options", () => {
+    const withOptions = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      refusalFailback: {
+        enabled: true,
+        target: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6-astra",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      },
+    });
+    const replaced = applyServerSettingsPatch(withOptions, {
+      refusalFailback: {
+        target: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet-5-5",
+        },
+      },
+    });
+    expect(replaced.refusalFailback).toEqual({
+      enabled: true,
+      target: {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-5-5",
+      },
+      enabledAt: null,
+    });
+    const stamped = stampRefusalFailbackEnabledAt(
+      DEFAULT_SERVER_SETTINGS,
+      replaced,
+      "2026-12-11T01:00:00.000Z",
+    );
+    expect(stamped.refusalFailback.enabledAt).toBe("2026-12-11T01:00:00.000Z");
+    const unchanged = stampRefusalFailbackEnabledAt(stamped, stamped, "2026-12-11T02:00:00.000Z");
+    expect(unchanged.refusalFailback.enabledAt).toBe("2026-12-11T01:00:00.000Z");
+    const retargeted = stampRefusalFailbackEnabledAt(
+      stamped,
+      applyServerSettingsPatch(stamped, {
+        refusalFailback: {
+          target: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-astra" },
+        },
+      }),
+      "2026-12-11T02:00:00.000Z",
+    );
+    expect(retargeted.refusalFailback.enabledAt).toBe("2026-12-11T02:00:00.000Z");
+    const cleared = applyServerSettingsPatch(retargeted, {
+      refusalFailback: { enabled: false, target: null },
+    });
+    expect(cleared.refusalFailback).toEqual({ enabled: false, target: null, enabledAt: null });
   });
 });

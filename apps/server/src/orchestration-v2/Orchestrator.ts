@@ -197,6 +197,7 @@ import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { refusalFailbackDispatchIssue } from "./refusalFailbackDetector.ts";
 import {
   DispatchModeLimit,
   exceededDispatchModeLimit,
@@ -8040,6 +8041,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.manualContinuationOfRunId,
       command.restartContinuationOfRunId,
       command.usageLimitContinuationOfRunId,
+      command.refusalFailbackOfRunId,
       command.steerFollowUpOfRunId,
       command.delegatedCompletion?.parentRunId,
       ...(command.dispatchMode.type === "steer_active" ||
@@ -8174,6 +8176,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         });
         return;
+      }
+    }
+
+    if (command.refusalFailbackOfRunId !== undefined) {
+      const reason = refusalFailbackDispatchIssue(
+        projection,
+        command.refusalFailbackOfRunId,
+        yield* DateTime.now,
+        {
+          settings: yield* serverSettings.getSettings.pipe(Effect.orDie),
+          modelSelection: command.modelSelection,
+        },
+      );
+      if (reason !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: reason,
+        });
       }
     }
 
@@ -8885,10 +8906,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       requestedSelection = queueTailModelSelection(projection);
     }
     // Server wakes reach this without the dispatch chokepoint, so a spent instance moves here too.
-    const modelSelection = yield* resolveSpentInstance(
-      requestedSelection,
-      projection.thread.projectId,
-    ).pipe(Effect.orDie);
+    const modelSelection =
+      command.refusalFailbackOfRunId !== undefined
+        ? yield* resolveSpentInstance(requestedSelection, projection.thread.projectId, {
+            threadStart: false,
+            named: { allowPoolFailover: false },
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause,
+                }),
+            ),
+          )
+        : yield* resolveSpentInstance(requestedSelection, projection.thread.projectId).pipe(
+            Effect.orDie,
+          );
     if (
       requiredProviderInstanceId !== undefined &&
       modelSelection.instanceId !== requiredProviderInstanceId
@@ -8909,6 +8944,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const worktreeSetupUnresolved = worktreeSetupPending(projection);
     const sentByUserFromClient =
       command.steerFollowUpOfRunId === undefined &&
+      command.refusalFailbackOfRunId === undefined &&
       command.createdBy === "user" &&
       (command.creationSource === "web" || command.creationSource === "mobile") &&
       command.scheduledTaskId === undefined;

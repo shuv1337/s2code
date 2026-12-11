@@ -18,6 +18,7 @@ import { Switch } from "../ui/switch";
 import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 import { ModelAliasesSettings } from "./ModelAliasesSettings";
 import { ScopedSwitch } from "./ScopedSwitch";
+import { RefusalFailbackSettings } from "./RefusalFailbackSettings";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -54,6 +55,7 @@ export function LabsSettingsPanel() {
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
         <AgentFeedbackRow />
+        <RefusalFailbackSettings />
       </SettingsSection>
     </SettingsPageContainer>
   );

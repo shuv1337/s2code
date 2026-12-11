@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { IsoDateTime } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { isProviderDriverKind } from "./providerInstance.ts";
@@ -39,14 +40,30 @@ const ModelAliases = Schema.Array(
   ),
 );
 
+const RefusalFailbackSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  target: Schema.NullOr(ModelSelection).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Server-stamped when enabled with a target; failures before this instant are never swept. */
+  enabledAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+});
+
+const RefusalFailbackSettingsPatch = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  target: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+});
+
 export const ModelAliasSettingsFields = {
   modelAliasesEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   modelAliases: ModelAliases.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  refusalFailback: RefusalFailbackSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed({ enabled: false, target: null, enabledAt: null })),
+  ),
 };
 
 export const ModelAliasSettingsPatchFields = {
   modelAliasesEnabled: Schema.optionalKey(Schema.Boolean),
   modelAliases: Schema.optionalKey(ModelAliases),
+  refusalFailback: Schema.optionalKey(RefusalFailbackSettingsPatch),
 };
 
 export const ModelRouting = Schema.Struct({

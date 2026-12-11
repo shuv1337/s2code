@@ -941,6 +941,23 @@ const make = Effect.gen(function* () {
         });
       }
       const selection = keepSeat ? { ...requested, instanceId: seat } : requested;
+      if (command.type === "message.dispatch" && command.refusalFailbackOfRunId !== undefined) {
+        // Refusal failback binds strictly to the configured target without pool substitution.
+        yield* resolveInstance(selection, thread.projectId, {
+          threadStart: false,
+          named: { allowPoolFailover: false },
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new Orchestrator.OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause,
+              }),
+          ),
+        );
+        return command;
+      }
       // Without `named` the resolver never refuses; named refusals come from resolveThreadStartInstance.
       const replacement = yield* resolveInstance(selection, thread.projectId, { threadStart }).pipe(
         Effect.orDie,

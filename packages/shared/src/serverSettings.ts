@@ -6,6 +6,7 @@ import {
   defaultInstanceIdForDriver,
   globalIdleCompaction,
   type IdleCompactionMode,
+  type IsoDateTime,
   isProviderAvailable,
   isUnconfiguredDefaultInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
@@ -29,7 +30,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
 import { fromLenientJson } from "./schemaJson.ts";
-import { createModelSelection, readCustomModelEntries } from "./model.ts";
+import { createModelSelection, modelSelectionsEqual, readCustomModelEntries } from "./model.ts";
 import {
   getBackgroundActivityBaseProfile,
   normalizeBackgroundActivitySettings,
@@ -630,6 +631,29 @@ export function applyServerSettingsPatch(
     ...(patch.fallbackModelSelection !== undefined
       ? { fallbackModelSelection: patch.fallbackModelSelection }
       : {}),
+    ...(patch.refusalFailback !== undefined
+      ? {
+          refusalFailback: (() => {
+            const enabled = patch.refusalFailback.enabled ?? current.refusalFailback.enabled;
+            const target =
+              patch.refusalFailback.target !== undefined
+                ? patch.refusalFailback.target
+                : current.refusalFailback.target;
+            const sameTarget =
+              target !== null &&
+              current.refusalFailback.target !== null &&
+              modelSelectionsEqual(target, current.refusalFailback.target);
+            return {
+              enabled,
+              target,
+              enabledAt:
+                enabled && current.refusalFailback.enabled && sameTarget
+                  ? current.refusalFailback.enabledAt
+                  : null,
+            };
+          })(),
+        }
+      : {}),
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
       : {}),
@@ -725,6 +749,36 @@ export function applyServerSettingsPatch(
     ...nextWithReplacements,
     textGenerationModelSelection: createModelSelection(instanceId, model, options),
   };
+}
+
+export function stampRefusalFailbackEnabledAt(
+  current: ServerSettings,
+  next: ServerSettings,
+  nowIso: IsoDateTime,
+): ServerSettings {
+  const { enabled, target } = next.refusalFailback;
+  if (!enabled || target === null) {
+    return next.refusalFailback.enabledAt === null
+      ? next
+      : { ...next, refusalFailback: { ...next.refusalFailback, enabledAt: null } };
+  }
+  const sameActiveTarget =
+    current.refusalFailback.enabled &&
+    current.refusalFailback.enabledAt !== null &&
+    current.refusalFailback.target !== null &&
+    modelSelectionsEqual(current.refusalFailback.target, target);
+  if (sameActiveTarget) {
+    return next.refusalFailback.enabledAt === current.refusalFailback.enabledAt
+      ? next
+      : {
+          ...next,
+          refusalFailback: {
+            ...next.refusalFailback,
+            enabledAt: current.refusalFailback.enabledAt,
+          },
+        };
+  }
+  return { ...next, refusalFailback: { enabled, target, enabledAt: nowIso } };
 }
 
 export function resolveModelPreferences(

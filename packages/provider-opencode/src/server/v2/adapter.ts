@@ -723,6 +723,18 @@ const isUsageLimit = (error: {
   error.type === "provider.rate-limit" ||
   claudeUsageLimit(error.message) !== undefined;
 
+export function openCode2ExecutionFailure(
+  error: EventOf<"session.execution.failed">["data"]["error"],
+) {
+  const { type, message, status, response } = error;
+  return makeProviderFailure({
+    message: readableProviderErrorMessage(message, status, response?.body),
+    code: type,
+    class: isUsageLimit(error) ? "usage_limit" : "provider_error",
+    resetAt: claudeUsageLimit(message)?.resetAt ?? null,
+  });
+}
+
 const INTERRUPT_TIMEOUT = 10_000;
 const INSTRUCTIONS_KEY = "t3-code";
 const RECONNECT_ATTEMPTS = 5;
@@ -3355,18 +3367,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           });
         case "session.execution.interrupted":
           return yield* endExecution(state, turn, { status: "interrupted" });
-        case "session.execution.failed": {
-          const { type, message, status, response } = event.data.error;
+        case "session.execution.failed":
           return yield* endExecution(state, turn, {
             status: "failed",
-            failure: makeProviderFailure({
-              message: readableProviderErrorMessage(message, status, response?.body),
-              code: type,
-              class: isUsageLimit(event.data.error) ? "usage_limit" : "provider_error",
-              resetAt: claudeUsageLimit(message)?.resetAt ?? null,
-            }),
+            failure: openCode2ExecutionFailure(event.data.error),
           });
-        }
         default:
           return;
       }

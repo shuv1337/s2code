@@ -5679,7 +5679,7 @@ function claudeRewrittenVersion(
     : undefined;
 }
 
-function providerFailureFromResult(
+export function providerFailureFromResult(
   message: SDKResultMessage,
   receivedAt: DateTime.Utc,
   failureHint?: string,
