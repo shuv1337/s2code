@@ -4,10 +4,7 @@ import {
   type RunId,
   idleCompactionOf,
   isProviderAvailable,
-  isProviderDriverKind,
   MessageId,
-  type ModelSelection,
-  type ModelRouting,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
@@ -137,9 +134,11 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { poolStartSelection } from "./poolStart.ts";
 import {
-  modelAliasCapabilityPools,
-  resolveDelegatedModelAlias,
+  appendModelAliasPools,
+  makeResolveDelegationTarget,
+  type ResolvedTarget,
 } from "../modelAliases/mcpModelAliases.ts";
+import { advertisedModel, validateModelOptions } from "./modelTargetOptions.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -209,12 +208,6 @@ function promptTitle(prompt: string): string {
     title += segment;
   }
   return title;
-}
-
-interface ResolvedTarget {
-  readonly modelSelection: ModelSelection;
-  readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
-  readonly modelRouting?: ModelRouting;
 }
 
 type TerminalTaskStatus = Extract<
@@ -484,12 +477,6 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
 
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
-const advertisedModel = (provider: ServerProvider, model: string) =>
-  provider.models.find((candidate) => candidate.slug === model) ??
-  provider.models.find((candidate) =>
-    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-  );
-
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
 function antigravitySuffixedModel(provider: ServerProvider, model: string) {
   if (provider.driver !== "antigravity" || advertisedModel(provider, model)) return;
@@ -617,62 +604,6 @@ function knownOptions(
   if (options === undefined || descriptors === undefined) return options;
   return options.filter((option) => descriptors.some((descriptor) => descriptor.id === option.id));
 }
-
-/** Skip checks without descriptors; reject duplicate IDs because consumers disagree on precedence. */
-function invalidOptionSelections(
-  selections: ReadonlyArray<ProviderOptionSelection>,
-  descriptors: ReadonlyArray<ProviderOptionDescriptor> | undefined,
-): ReadonlyArray<string> {
-  const problems: Array<string> = [];
-  const seen = new Set<string>();
-  for (const selection of selections) {
-    if (seen.has(selection.id)) {
-      problems.push(`Option ${selection.id} was specified more than once.`);
-      continue;
-    }
-    seen.add(selection.id);
-    if (descriptors === undefined) continue;
-    const descriptor = descriptors.find((candidate) => candidate.id === selection.id);
-    if (descriptor === undefined) {
-      const known = descriptors.map((candidate) => candidate.id).join(", ");
-      problems.push(`Unknown option ${selection.id}; supported options: ${known || "none"}.`);
-      continue;
-    }
-    if (descriptor.type === "boolean" && typeof selection.value !== "boolean") {
-      problems.push(`Option ${selection.id} expects a boolean value.`);
-      continue;
-    }
-    if (
-      descriptor.type === "select" &&
-      !descriptor.options.some((choice) => choice.id === selection.value)
-    ) {
-      const choices = descriptor.options.map((choice) => choice.id).join(", ");
-      problems.push(`Option ${selection.id} must be one of: ${choices}.`);
-    }
-  }
-  return problems;
-}
-
-/** Validate and normalize requested options against the model's advertised option descriptors. */
-export const validateModelOptions = (
-  provider: ServerProvider,
-  model: string,
-  options: ReadonlyArray<ProviderOptionSelection> | undefined,
-  descriptorModel: ServerProviderModel | undefined = advertisedModel(provider, model),
-): Effect.Effect<ReadonlyArray<ProviderOptionSelection> | undefined, OrchestratorMcpFailure> => {
-  const descriptors = descriptorModel?.capabilities?.optionDescriptors;
-  const normalized = withLegacyUltracodeEffort(descriptors, options);
-  if (normalized === undefined) return Effect.undefined;
-  const invalid = invalidOptionSelections(normalized, descriptors);
-  return invalid.length > 0
-    ? Effect.fail(
-        failure(
-          "invalid_request",
-          `Model ${model} on provider ${provider.instanceId} rejected options: ${invalid.join(" ")}`,
-        ),
-      )
-    : Effect.succeed(normalized);
-};
 
 function taskStatusForRun(
   run: Pick<OrchestrationV2Run, "status" | "restartCancelledBackgroundWork"> | undefined,
@@ -1939,7 +1870,7 @@ const make = Effect.gen(function* () {
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
-    readonly target: OrchestratorMcpDelegateTaskInput["target"];
+    readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
@@ -1952,9 +1883,6 @@ const make = Effect.gen(function* () {
     const inheritedSelection = input.parent.thread.modelSelection;
     let instanceId = requestedInstanceId;
     let requestedModel = input.target?.model;
-    let modelRouting: ModelRouting | undefined;
-    let optionsForTarget = input.target?.options;
-
     const pool = input.target?.pool;
     if (pool !== undefined) {
       if (requestedInstanceId !== undefined || requestedDriver !== undefined) {
@@ -1963,35 +1891,19 @@ const make = Effect.gen(function* () {
           "Pass target.pool, or providerInstanceId or driverKind, not both.",
         );
       }
-      const placement = {
+      const started = yield* poolStartSelection({
+        pool,
+        model: requestedModel,
+        inherited: inheritedSelection,
         settings: yield* serverSettings.getSettings.pipe(
           Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
         ),
         providers: input.providers,
         projectId: input.skipProjectEnablementFilter ? null : input.parent.thread.projectId,
         now: yield* Clock.currentTimeMillis,
-      };
-      if (isProviderDriverKind(pool)) {
-        const started = yield* poolStartSelection({
-          ...placement,
-          pool,
-          model: requestedModel,
-          inherited: inheritedSelection,
-        });
-        instanceId = started.instanceId;
-        requestedModel = started.model;
-      } else {
-        const resolved = yield* resolveDelegatedModelAlias({
-          ...placement,
-          pool,
-          target: input.target,
-          orchestrationCapableInstanceIds,
-        });
-        instanceId = resolved.selection.instanceId;
-        requestedModel = resolved.selection.model;
-        optionsForTarget = resolved.selection.options;
-        modelRouting = resolved.modelRouting;
-      }
+      });
+      instanceId = started.instanceId;
+      requestedModel = started.model;
     }
 
     if (instanceId === undefined && requestedDriver !== undefined) {
@@ -2096,7 +2008,7 @@ const make = Effect.gen(function* () {
     const optionCatalogModel =
       requestedModel === undefined
         ? undefined
-        : modelCatalogSwitchedByOptions(provider, model, optionsForTarget);
+        : modelCatalogSwitchedByOptions(provider, model, input.target?.options);
     if (requestedModel !== undefined && optionCatalogModel === undefined) {
       yield* requireAdvertisedModel(provider, model);
     }
@@ -2105,7 +2017,7 @@ const make = Effect.gen(function* () {
     const requestedOptions = yield* validateModelOptions(
       provider,
       model,
-      optionsForTarget,
+      input.target?.options,
       optionCatalogModel,
     );
     if (input.skipAgentModeRefusal !== true) {
@@ -2121,7 +2033,6 @@ const make = Effect.gen(function* () {
     }
 
     const inheritsOptions =
-      modelRouting === undefined &&
       instanceId === inheritedSelection.instanceId &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
@@ -2149,8 +2060,16 @@ const make = Effect.gen(function* () {
     return {
       modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
       supportedRuntimeModes: provider.supportedRuntimeModes,
-      ...(modelRouting === undefined ? {} : { modelRouting }),
     };
+  });
+
+  const resolveDelegationTarget = makeResolveDelegationTarget({
+    resolveTargetRechecking,
+    withWorkspaceModels,
+    getSettings: serverSettings.getSettings.pipe(
+      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+    ),
+    orchestrationCapableInstanceIds: loadOrchestrationCapableInstanceIds(),
   });
 
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
@@ -3339,18 +3258,14 @@ const make = Effect.gen(function* () {
           maxBatchThreads: 20,
         },
       };
-      // Older peers decode every pool as a provider driver. Remote delegation uses thread launch.
-      if (scope.client?.linked === true) return capabilities;
-      const aliasPools = modelAliasCapabilityPools({
+      return appendModelAliasPools(capabilities, {
         settings,
         providers,
         orchestrationCapableInstanceIds,
-        projectId,
+        parent: parent?.thread,
+        linked: scope.client?.linked === true,
         now,
       });
-      return aliasPools.length === 0
-        ? capabilities
-        : { ...capabilities, pools: [...capabilities.pools, ...aliasPools] };
     }),
     usageLimits: Effect.fn("OrchestratorMcpService.usageLimits")(function* (scope) {
       yield* loadCaller(scope, []);
@@ -3533,7 +3448,7 @@ const make = Effect.gen(function* () {
         }
         const target: ResolvedTarget =
           existing === null
-            ? yield* resolveTargetRechecking({
+            ? yield* resolveDelegationTarget({
                 parent: { thread: { ...parent.thread, projectId } },
                 target: input.target,
                 providers: yield* loadProviders,
@@ -3632,29 +3547,14 @@ const make = Effect.gen(function* () {
               .getThreadShell(IdAllocator.derive.delegatedTaskThread({ commandId }))
               .pipe(Effect.mapError(threadManagementFailure))
           : null;
-      const reusedAliasTarget =
-        pooledChild !== null &&
-        input.target?.pool !== undefined &&
-        !isProviderDriverKind(input.target.pool)
-          ? { modelSelection: pooledChild.modelSelection, supportedRuntimeModes: undefined }
-          : undefined;
-      const target: ResolvedTarget =
-        reusedAliasTarget ??
-        (yield* resolveTargetRechecking({
-          parent,
-          target:
-            pooledChild === null
-              ? input.target
-              : {
-                  ...Struct.omit(input.target ?? {}, ["pool"]),
-                  providerInstanceId: pooledChild.modelSelection.instanceId,
-                  model: pooledChild.modelSelection.model,
-                },
-          providers,
-          cwd: yield* parentWorkspaceCwd(parent),
-          skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-          skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-        }));
+      const target = yield* resolveDelegationTarget({
+        parent,
+        target: input.target,
+        providers,
+        cwd: yield* parentWorkspaceCwd(parent),
+        isRetryOfAcceptedDelegation,
+        pooledSelection: pooledChild?.modelSelection,
+      });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,

@@ -3,12 +3,19 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { ModelSelection } from "./modelSelection.ts";
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { isProviderDriverKind } from "./providerInstance.ts";
 
 export const ModelAliasName = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]{0,31}$/));
 
 const isModelAliasName = Schema.is(ModelAliasName);
 export const ModelAliasPoolId = Schema.TemplateLiteral(["alias:", Schema.String]).check(
   Schema.makeFilter((value) => isModelAliasName(value.slice("alias:".length))),
+);
+const isModelAliasPoolId = Schema.is(ModelAliasPoolId);
+// Keep the MCP output schema's existing string field for both kinds of pool ID.
+export const CapabilityPoolId = TrimmedNonEmptyString.check(
+  Schema.makeFilter((value) => isProviderDriverKind(value) || isModelAliasPoolId(value)),
 );
 
 const ModelAliasDescription = Schema.String.check(

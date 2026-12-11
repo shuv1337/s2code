@@ -54,7 +54,7 @@ import {
   ProviderOptionSelectionValue,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { ModelAliasPoolId } from "./modelAliases.ts";
+import { CapabilityPoolId, ModelAliasPoolId } from "./modelAliases.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerProviderUsageWindow } from "./providerUsageLimits.ts";
 import { ServerProviderAuthStatus, ServerProviderState } from "./server.ts";
@@ -114,9 +114,11 @@ export const OrchestratorMcpAllowPoolFailover = Schema.Boolean.annotate({
   description: "If named seat fails, allow a pool fallback.",
 });
 
-export const OrchestratorMcpPoolSelector = Schema.optional(ProviderDriverKind).annotate({
+const poolSelectorAnnotations = {
   description: "From capabilities `pools`; auto-select seat.",
-});
+};
+export const OrchestratorMcpPoolSelector =
+  Schema.optional(ProviderDriverKind).annotate(poolSelectorAnnotations);
 
 /** The member a `pool` request landed on. */
 const OrchestratorMcpResolvedInstanceId = Schema.optional(ProviderInstanceId);
@@ -171,9 +173,9 @@ export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
 
 const OrchestratorMcpDelegateTarget = OrchestratorMcpTarget.mapFields((fields) => ({
   ...fields,
-  pool: Schema.optional(Schema.Union([ProviderDriverKind, ModelAliasPoolId])).annotate({
-    description: "From capabilities `pools`; auto-select seat.",
-  }),
+  pool: Schema.optional(Schema.Union([ProviderDriverKind, ModelAliasPoolId])).annotate(
+    poolSelectorAnnotations,
+  ),
 }));
 
 export const OrchestratorMcpRuntimeMode = Schema.Union([Schema.Literal("inherit"), RuntimeMode]);
@@ -871,8 +873,8 @@ export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
 
 export const OrchestratorMcpProviderPool = Schema.Struct({
   // Older linked environments publish the same identifier as `driver`.
-  pool: Schema.optionalKey(ProviderDriverKind),
-  driver: ProviderDriverKind,
+  pool: Schema.optionalKey(CapabilityPoolId),
+  driver: CapabilityPoolId,
   label: Schema.String,
   memberInstanceIds: Schema.Array(ProviderInstanceId),
   models: Schema.Array(Schema.String),
@@ -882,15 +884,6 @@ export const OrchestratorMcpProviderPool = Schema.Struct({
     "Members that can take work now. `models`: those every member has. Pass `driver` as target.pool with one.",
 });
 export type OrchestratorMcpProviderPool = typeof OrchestratorMcpProviderPool.Type;
-
-const OrchestratorMcpAliasPool = Schema.Struct({
-  pool: ModelAliasPoolId,
-  label: ModelAliasPoolId,
-  description: Schema.optionalKey(Schema.String),
-  available: Schema.Boolean,
-  memberInstanceIds: Schema.Array(ProviderInstanceId),
-  models: Schema.Array(Schema.String),
-});
 
 export const OrchestratorMcpThreadImportInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
@@ -1017,9 +1010,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   providers: Schema.Array(OrchestratorMcpProviderCapability),
   /** Absent from environments older than pools. */
-  pools: Schema.optional(
-    Schema.Array(Schema.Union([OrchestratorMcpProviderPool, OrchestratorMcpAliasPool])),
-  ),
+  pools: Schema.optional(Schema.Array(OrchestratorMcpProviderPool)),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,

@@ -104,26 +104,29 @@ const isAgentModePick = (
  * it against one. So only a full-access caller may pick one. `held` is the selection the caller
  * already runs with or the thread already has; repeating it grants nothing new.
  */
-export function refuseAgentModePick(input: {
+export function agentModePickRefusal(input: {
   readonly callerRuntimeMode: RuntimeMode;
   readonly picked: ReadonlyArray<ProviderOptionSelection> | undefined;
   readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly held: ReadonlyArray<ProviderOptionSelection> | undefined;
-}): Effect.Effect<void, OrchestratorMcpFailure> {
-  if (input.callerRuntimeMode === "full-access") return Effect.void;
+}): OrchestratorMcpFailure | undefined {
+  if (input.callerRuntimeMode === "full-access") return;
   const pick = input.picked?.find(
     (selection) =>
       isAgentModePick(selection, input.descriptors) &&
       !input.held?.some((held) => held.id === selection.id && held.value === selection.value),
   );
   return pick === undefined
-    ? Effect.void
-    : Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "runtime_mode_escalation_denied",
-          message: `Option ${pick.id} sets the agent's own mode, which T3 cannot hold to ${input.callerRuntimeMode}. Only a full-access caller may set it; leave it out.`,
-        }),
-      );
+    ? undefined
+    : new OrchestratorMcpFailure({
+        code: "runtime_mode_escalation_denied",
+        message: `Option ${pick.id} sets the agent's own mode, which T3 cannot hold to ${input.callerRuntimeMode}. Only a full-access caller may set it; leave it out.`,
+      });
+}
+
+export function refuseAgentModePick(input: Parameters<typeof agentModePickRefusal>[0]) {
+  const refusal = agentModePickRefusal(input);
+  return refusal === undefined ? Effect.void : Effect.fail(refusal);
 }
 
 /** `options` without the agent's own mode, for work that starts where only full access may pick one. */

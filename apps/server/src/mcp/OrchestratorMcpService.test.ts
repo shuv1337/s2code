@@ -3752,6 +3752,23 @@ describe("OrchestratorMcpService provider resolution", () => {
         const providers = Effect.sync(() =>
           [...usage].map(([instanceId, usedPercent]) => ({
             ...providerSnapshot({ instanceId, driver, model }),
+            models: [
+              {
+                slug: model,
+                name: model,
+                isCustom: false,
+                capabilities: {
+                  optionDescriptors: [
+                    {
+                      id: "reasoningEffort",
+                      label: "Reasoning",
+                      type: "select" as const,
+                      options: [{ id: "high", label: "High" }],
+                    },
+                  ],
+                },
+              },
+            ],
             usageLimits: {
               checkedAt: "2026-09-13T00:00:00.000Z",
               windows: [{ id: "five_hour", kind: "session" as const, label: "5h", usedPercent }],
@@ -4000,13 +4017,18 @@ describe("OrchestratorMcpService provider resolution", () => {
           const wireCapabilities = () =>
             service.capabilities(scope).pipe(Effect.flatMap(encodeCapabilities));
           const beforeAliases = yield* wireCapabilities();
+          const staleCandidate = {
+            instanceId: codexInstanceId,
+            model,
+            options: [{ id: "reasoningEffort", value: "retired" }],
+          };
           yield* settings.updateSettings({
             modelAliases: [
               {
                 name: "review",
                 description: "Review database migrations.",
                 candidates: [
-                  { instanceId: altInstanceId, model },
+                  staleCandidate,
                   {
                     instanceId: codexInstanceId,
                     model,
@@ -4014,7 +4036,11 @@ describe("OrchestratorMcpService provider resolution", () => {
                   },
                 ],
               },
-              { name: "spent", candidates: [{ instanceId: altInstanceId, model }] },
+              {
+                name: "stale",
+                description: "",
+                candidates: [staleCandidate],
+              },
             ],
           });
           assert.equal(JSON.stringify(yield* wireCapabilities()), JSON.stringify(beforeAliases));
@@ -4027,29 +4053,43 @@ describe("OrchestratorMcpService provider resolution", () => {
             ...(beforeAliases.pools ?? []),
             {
               pool: "alias:review",
-              label: "alias:review",
-              description: "Review database migrations.",
-              available: true,
-              memberInstanceIds: [altInstanceId, codexInstanceId],
-              models: [model],
+              driver: "alias:review",
+              label: "review: Review database migrations.",
+              memberInstanceIds: [codexInstanceId],
+              models: [],
             },
             {
-              pool: "alias:spent",
-              label: "alias:spent",
-              available: false,
-              memberInstanceIds: [altInstanceId],
-              models: [model],
+              pool: "alias:stale",
+              driver: "alias:stale",
+              label: "stale (unavailable: no eligible candidate)",
+              memberInstanceIds: [codexInstanceId],
+              models: [],
             },
           ]);
-          const peerCapabilities = yield* service.capabilities({
-            ...scope,
-            thread: undefined,
-            client: { sessionId: "peer", label: "Peer", access: "full-access", linked: true },
-          });
-          assert.deepEqual(peerCapabilities.pools, beforeAliases.pools);
+          for (const linked of [false, true]) {
+            const outsideCapabilities = yield* service.capabilities({
+              ...scope,
+              thread: undefined,
+              client: { sessionId: "outside", label: "Outside", access: "full-access", linked },
+            });
+            assert.deepEqual(outsideCapabilities.pools, beforeAliases.pools);
+          }
+          for (const allowPoolFailover of [false, true]) {
+            const error = yield* service
+              .delegateTask(scope, {
+                ...aliasRequest,
+                target: { pool: "alias:review", allowPoolFailover },
+              })
+              .pipe(Effect.flip);
+            assert.equal(error.code, "invalid_request");
+            assert.equal(
+              error.message,
+              "An alias sets the provider, model, and options. Omit model, options, and allowPoolFailover.",
+            );
+          }
           for (const [pool, reason] of [
             ["alias:unknown", "No alias with that name"],
-            ["alias:spent", "No candidate can run now"],
+            ["alias:stale", "No candidate can run now"],
           ] as const) {
             const error = yield* service
               .delegateTask(scope, { ...aliasRequest, target: { pool } })
@@ -4069,7 +4109,10 @@ describe("OrchestratorMcpService provider resolution", () => {
             options: [{ id: "reasoningEffort", value: "high" }],
           });
           assert.equal(child.thread.modelRouting?.alias, "review");
-          assert.include(child.thread.modelRouting?.rationale, "Skipped codex-alt");
+          assert.include(
+            child.thread.modelRouting?.rationale,
+            "reasoningEffort must be one of: high",
+          );
           assert.deepEqual(child.runs[0]?.modelRouting, child.thread.modelRouting);
           yield* settings.updateSettings({ modelAliasesEnabled: false });
           assert.equal((yield* service.delegateTask(scope, aliasRequest)).taskId, aliased.taskId);
@@ -5003,12 +5046,12 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
-  it.effect.each(["new launch", "retry", "alias launch"] as const)(
+  it.effect.each(["new launch", "retry"] as const)(
     "inherits tool overrides and a one-line title on a cross-project %s",
     (attempt) =>
       Effect.gen(function* () {
         const retry = attempt === "retry";
-        const alias = attempt === "alias launch" ? "review" : undefined;
+        const alias = retry ? undefined : "review";
         const strategy = {
           type: "worktree",
           baseRef: "original-target-head",

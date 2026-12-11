@@ -5,33 +5,38 @@ interface ModelAliasInput {
   readonly alias: string;
   readonly settings: ServerSettings;
   readonly providers: readonly ServerProvider[];
-  readonly projectId: ProjectId | null;
+  readonly projectId: ProjectId;
   readonly now: number;
   readonly seat: ModelSelection | null;
   readonly threadStart: boolean;
+  readonly prepareCandidate?: (selection: ModelSelection, provider: ServerProvider) => Candidate;
 }
+
+type Candidate = { selection: ModelSelection } | { error: string };
 
 function oneLine(text: string, maxLength: number): string {
   const line = text.slice(0, maxLength).replace(/\s+/g, " ").trim();
   return text.length > maxLength ? `${line.slice(0, maxLength - 1)}…` : line;
 }
 
-function candidateIssue(input: ModelAliasInput, selection: ModelSelection): string | null {
+function resolveCandidate(input: ModelAliasInput, selection: ModelSelection): Candidate {
   const provider = input.providers.find(({ instanceId }) => instanceId === selection.instanceId);
-  if (provider === undefined) return "is not configured";
+  if (provider === undefined) return { error: "is not configured" };
   // Do not copy provider process diagnostics into a durable routing reason.
   const issue = usageLimitInstanceIssue({
     ...input,
     selection,
     providers: [{ ...provider, message: undefined, unavailableReason: undefined }],
   });
-  if (issue !== null) return issue;
-  if (provider.status !== "ready") return "is not ready";
-  return provider.models.some(
-    (model) => model.slug === selection.model || model.aliases?.includes(selection.model),
+  if (issue !== null) return { error: issue };
+  if (provider.status !== "ready") return { error: "is not ready" };
+  if (
+    !provider.models.some(
+      (model) => model.slug === selection.model || model.aliases?.includes(selection.model),
+    )
   )
-    ? null
-    : "does not offer this model";
+    return { error: "does not offer this model" };
+  return input.prepareCandidate?.(selection, provider) ?? { selection };
 }
 
 export function resolveModelAlias(
@@ -53,23 +58,23 @@ export function resolveModelAlias(
           areUsageLimitPoolPeers(input.settings, selection.instanceId, seat.instanceId),
       );
     if (seatCandidate !== undefined) {
-      const selection = { ...seatCandidate, instanceId: seat.instanceId };
-      if (candidateIssue(input, selection) === null) {
-        return { selection, rationale: "Kept on current seat." };
+      const candidate = resolveCandidate(input, { ...seatCandidate, instanceId: seat.instanceId });
+      if ("selection" in candidate) {
+        return { ...candidate, rationale: "Kept on current seat." };
       }
     }
   }
   const skipped: string[] = [];
   for (const selection of alias.candidates) {
-    const issue = candidateIssue(input, selection);
-    if (issue === null) {
+    const candidate = resolveCandidate(input, selection);
+    if ("selection" in candidate) {
       return {
-        selection,
+        ...candidate,
         rationale: skipped.length === 0 ? "First choice." : `Skipped ${skipped[0]}.`,
       };
     }
     skipped.push(
-      `${oneLine(selection.instanceId, 40)} · ${oneLine(selection.model, 48)}: ${oneLine(issue, 120)}`,
+      `${oneLine(selection.instanceId, 40)} · ${oneLine(selection.model, 48)}: ${oneLine(candidate.error, 120)}`,
     );
   }
   return { error: `No candidate can run now: ${skipped.join("; ")}.` };

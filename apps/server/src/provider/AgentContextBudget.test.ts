@@ -210,6 +210,8 @@ it.effect("agent context matches the committed budget", () =>
         ),
       ),
     };
+    const capabilities = agentTools.find(({ tool }) => tool.name === "orchestrator_capabilities");
+    expect(utf8Bytes(JSON.stringify(capabilities?.tool.outputSchema ?? null))).toBe(3_701);
 
     if (
       yield* Config.Boolean("S2CODE_REGENERATE_AGENT_CONTEXT_BUDGET").pipe(
