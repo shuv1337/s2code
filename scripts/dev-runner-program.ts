@@ -1164,24 +1164,17 @@ const awaitVpLauncherExit = Effect.fn("dev-runner.awaitVpLauncherExit")(function
   return yield* new DevRunnerLauncherExitedError();
 });
 
-export function runWithVpLauncher<A, E, R>(
-  launcher: ReturnType<typeof findVpLauncher>,
-  run: Effect.Effect<A, E, R>,
-) {
-  return launcher === undefined
-    ? Effect.logDebug("[dev-runner] no Vite+ launcher found; skipping launcher watch.").pipe(
-        Effect.andThen(run),
-      )
-    : Effect.raceFirst(awaitVpLauncherExit(launcher), run);
-}
-
 export function runDevRunner(launcher: ReturnType<typeof findVpLauncher>) {
   applyDevelopmentProductOverrides(process.env);
   // runMain interrupts (running finalizers such as the --share unmapping) only
   // on SIGINT/SIGTERM; a closed terminal or dropped SSH session sends SIGHUP.
   process.on("SIGHUP", () => process.kill(process.pid, "SIGTERM"));
-  runWithVpLauncher(
-    launcher,
-    Command.run(devRunnerCli, { version: "0.0.0" }).pipe(Effect.scoped),
-  ).pipe(Effect.provide(cliRuntimeLayer), NodeRuntime.runMain);
+  const run = Command.run(devRunnerCli, { version: "0.0.0" }).pipe(Effect.scoped);
+  const watchedRun =
+    launcher === undefined
+      ? Effect.logDebug("[dev-runner] no Vite+ launcher found; skipping launcher watch.").pipe(
+          Effect.andThen(run),
+        )
+      : Effect.raceFirst(awaitVpLauncherExit(launcher), run);
+  watchedRun.pipe(Effect.provide(cliRuntimeLayer), NodeRuntime.runMain);
 }
