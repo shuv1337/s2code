@@ -45,6 +45,10 @@ import { vitePlusCommand } from "./check-changed-command.ts";
 import { vitePlusTempEnv } from "./lib/vp-temp-env.ts";
 
 const GiB = 1024 ** 3;
+const DEFAULT_STEP_TIMEOUT_SECONDS = 900;
+const DEFAULT_SECONDS_PER_TEST_FILE = 6;
+// A hung test run still gives up within an hour; pass --timeout for longer runs.
+const MAX_SCALED_STEP_TIMEOUT_SECONDS = 3600;
 
 // A typecheck or test step can take several cores and gigabytes of memory, so
 // allow one step per two cores and per 6 GiB of available memory.
@@ -95,6 +99,7 @@ export const compactStepOutput = (output: string, maxLines = 40): string => {
 export interface Step<R> {
   readonly name: string;
   readonly run: Effect.Effect<{ readonly ok: boolean; readonly output: string }, never, R>;
+  readonly testFileCount?: number;
   // Budget slots the step holds: one per worker it runs in parallel.
   readonly weight?: number;
   // Vitest runs started together race to rebuild node_modules/.vitest-cache (ENOTEMPTY).
@@ -107,7 +112,7 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
   steps: ReadonlyArray<Step<R>>,
   options: {
     readonly concurrency: number;
-    readonly timeoutSeconds: number;
+    readonly timeoutSeconds?: number | undefined;
     readonly compact?: boolean;
   },
 ) {
@@ -120,17 +125,24 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
     steps,
     (step) => {
       const timed = Effect.gen(function* () {
+        const timeoutSeconds =
+          options.timeoutSeconds ??
+          Math.min(
+            MAX_SCALED_STEP_TIMEOUT_SECONDS,
+            Math.max(
+              DEFAULT_STEP_TIMEOUT_SECONDS,
+              (step.testFileCount ?? 0) * DEFAULT_SECONDS_PER_TEST_FILE,
+            ),
+          );
         const started = yield* Clock.currentTimeMillis;
-        const result = yield* Effect.timeoutOption(step.run, `${options.timeoutSeconds} seconds`);
+        const result = yield* Effect.timeoutOption(step.run, `${timeoutSeconds} seconds`);
         const seconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
         const outcome: Outcome = Option.match(result, {
           onNone: () => "TIMEOUT",
           onSome: ({ ok }) => (ok ? "pass" : "FAIL"),
         });
         const time =
-          outcome === "TIMEOUT"
-            ? `killed after ${options.timeoutSeconds}s`
-            : `${seconds.toFixed(1)}s`;
+          outcome === "TIMEOUT" ? `killed after ${timeoutSeconds}s` : `${seconds.toFixed(1)}s`;
         if (!options.compact || outcome !== "pass") {
           yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
           const output = Option.getOrUndefined(result)?.output.trimEnd();
@@ -367,9 +379,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         platform === "darwin" ? NodeOS.totalmem() : process.availableMemory(),
       ),
   );
-  const timeoutSeconds = Option.getOrElse(
+  const timeoutSeconds = Option.getOrUndefined(
     yield* override("timeout", input.timeout, "CHECK_CHANGED_TIMEOUT"),
-    () => 900,
   );
 
   const lines = (...args: Array<string>) => gitLines(root, args);
@@ -684,18 +695,22 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
               "--passWithNoTests",
               ...vitestTests,
             ]),
+            testFileCount: vitestTests.length,
             serial: true,
           },
         ]
       : []),
     ...(nodeTests.length > 0
       ? [
-          command(`node --test (${nodeTests.length} files)`, [
-            "exec",
-            "node",
-            "--test",
-            ...nodeTests,
-          ]),
+          {
+            ...command(`node --test (${nodeTests.length} files)`, [
+              "exec",
+              "node",
+              "--test",
+              ...nodeTests,
+            ]),
+            testFileCount: nodeTests.length,
+          },
         ]
       : []),
     ...(compilerApps.length > 0
@@ -725,7 +740,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   }
   if (results.some((result) => result.outcome === "TIMEOUT")) {
     summary.push(
-      `  TIMEOUT: ran past ${timeoutSeconds}s and was killed; this is not a check failure. ` +
+      "  TIMEOUT: a step ran past its deadline and was killed; this is not a check failure. " +
         "Raise --timeout or lower --concurrency.",
     );
   }
@@ -780,7 +795,8 @@ export const checkChangedCommand = Command.make(
     ),
     timeout: Flag.Int("timeout").pipe(
       Flag.withDescription(
-        "Seconds before a step is killed; also CHECK_CHANGED_TIMEOUT. Defaults to 900.",
+        `Seconds before a step is killed; also CHECK_CHANGED_TIMEOUT. ` +
+          `Defaults to ${DEFAULT_STEP_TIMEOUT_SECONDS}, or ${DEFAULT_SECONDS_PER_TEST_FILE} seconds per selected test file if greater.`,
       ),
       Flag.optional,
     ),

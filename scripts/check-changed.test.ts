@@ -93,6 +93,30 @@ describe("check:changed", () => {
       }),
   );
 
+  it.effect("lets a large test selection run past the ordinary deadline unless overridden", () =>
+    Effect.gen(function* () {
+      const run = Effect.sleep("20 minutes").pipe(Effect.as({ ok: true, output: "" }));
+      const large = { name: "test (442 files)", testFileCount: 442, run };
+      const defaults = yield* runSteps(
+        [large, { name: "node --test (10 files)", testFileCount: 10, run }, { name: "lint", run }],
+        { concurrency: 3 },
+      ).pipe(Effect.forkChild);
+      const overridden = yield* runSteps([large], { concurrency: 1, timeoutSeconds: 950 }).pipe(
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("20 minutes");
+
+      assert.deepStrictEqual(yield* Fiber.join(defaults), [
+        { name: large.name, outcome: "pass", time: "1200.0s" },
+        { name: "node --test (10 files)", outcome: "TIMEOUT", time: "killed after 900s" },
+        { name: "lint", outcome: "TIMEOUT", time: "killed after 900s" },
+      ]);
+      assert.deepStrictEqual(yield* Fiber.join(overridden), [
+        { name: large.name, outcome: "TIMEOUT", time: "killed after 950s" },
+      ]);
+    }),
+  );
+
   it("opens the built desktop app only for startup, settlement, and sidebar changes", () => {
     const packages = readWorkspace();
     const launches = (file: string) => decide([file], packages, false).outputs.desktop_launch;

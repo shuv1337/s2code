@@ -1,3 +1,8 @@
+import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import type { ConfigPlugin, ExportedConfig } from "expo/config-plugins";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 // Keep config parsing independent of local env files and build credentials.
@@ -57,6 +62,41 @@ it.each([
   expect(config.ios?.infoPlist).not.toHaveProperty("S2CodeApsEnvironment");
   expect(pluginOptions(config, "expo-notifications")).toBeUndefined();
   expect(pluginOptions(config, "expo-widgets")).toMatchObject({ enablePushNotifications: false });
+});
+
+it("generates a Watch target without the phone's App Group entitlement", async () => {
+  using ios = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "t3-watch-"));
+  const require = NodeModule.createRequire(import.meta.url);
+  const withT3Watch = require("./plugins/withT3Watch.cjs") as ConfigPlugin<{
+    groupIdentifier: string;
+  }>;
+  const bundleIdentifier = "dev.shuv.shuv2code";
+  const groupIdentifier = `group.${bundleIdentifier}`;
+  const appGroups = "com.apple.security.application-groups";
+  const config = {
+    name: "S2Code",
+    slug: "shuv2code",
+    ios: { bundleIdentifier, entitlements: { [appGroups]: [groupIdentifier] } },
+  };
+  const applied: ExportedConfig = withT3Watch(config, { groupIdentifier });
+  await applied.mods!.ios!.dangerous!({
+    ...applied,
+    modRawConfig: config,
+    modResults: {},
+    modRequest: {
+      platform: "ios",
+      modName: "dangerous",
+      introspect: false,
+      projectRoot: import.meta.dirname,
+      platformProjectRoot: ios.path,
+    },
+  });
+
+  expect(NodeFS.readdirSync(NodePath.join(ios.path, "T3Watch"))).toEqual(["Info.plist"]);
+  expect(applied.extra?.eas?.build?.experimental?.ios?.appExtensions).toEqual([
+    { targetName: "T3Watch", bundleIdentifier: `${bundleIdentifier}.watchkitapp` },
+  ]);
+  expect(applied.ios?.entitlements?.[appGroups]).toEqual([groupIdentifier]);
 });
 
 it.each(["development", "production"])(
