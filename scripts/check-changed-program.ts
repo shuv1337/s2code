@@ -47,6 +47,8 @@ import { vitePlusTempEnv } from "./lib/vp-temp-env.ts";
 const GiB = 1024 ** 3;
 const DEFAULT_STEP_TIMEOUT_SECONDS = 900;
 const DEFAULT_SECONDS_PER_TEST_FILE = 6;
+// A hung test run still gives up within an hour; pass --timeout for longer runs.
+const MAX_SCALED_STEP_TIMEOUT_SECONDS = 3600;
 
 // A typecheck or test step can take several cores and gigabytes of memory, so
 // allow one step per two cores and per 6 GiB of available memory.
@@ -125,9 +127,12 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
       const timed = Effect.gen(function* () {
         const timeoutSeconds =
           options.timeoutSeconds ??
-          Math.max(
-            DEFAULT_STEP_TIMEOUT_SECONDS,
-            (step.testFileCount ?? 0) * DEFAULT_SECONDS_PER_TEST_FILE,
+          Math.min(
+            MAX_SCALED_STEP_TIMEOUT_SECONDS,
+            Math.max(
+              DEFAULT_STEP_TIMEOUT_SECONDS,
+              (step.testFileCount ?? 0) * DEFAULT_SECONDS_PER_TEST_FILE,
+            ),
           );
         const started = yield* Clock.currentTimeMillis;
         const result = yield* Effect.timeoutOption(step.run, `${timeoutSeconds} seconds`);
