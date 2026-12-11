@@ -20,14 +20,13 @@ import {
   type PreviewAutomationUploadInput,
   type PreviewAutomationWaitForInput,
 } from "@t3tools/contracts";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { constVoid } from "effect/Function";
 import * as Schema from "effect/Schema";
 import type { CDPSession, ConsoleMessage, Frame, Locator, Page } from "playwright-core";
 import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import { BrowserControlInterrupted } from "./SessionControl.ts";
-import { boundAccessibilityTree } from "./snapshotText.ts";
+import { boundAccessibilityTree, snapshotTextPrefix, TREE_LINE } from "./snapshotText.ts";
 
 const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 
@@ -461,10 +460,6 @@ const dottedPattern = (values: ReadonlyArray<string>) => {
   return pattern;
 };
 
-// Playwright single-quotes keys containing ': ' and leaves /.../ names unquoted. Recognize only its attributes so name text cannot spoof them.
-const TREE_LINE =
-  /^(\s*- '?[^\s"':]+)( "(?:[^"\\]|\\.)*"| \/(?:.*?\/)?)?((?: \[(?:active|checked(?:=mixed)?|disabled|expanded|level=\d+|pressed(?:=mixed)?|selected|aria-hidden|ref=(?:f\d+)?e\d+|cursor=pointer|box=-?\d+,-?\d+,\d+,\d+)\])*'?)(:.*)?$/s;
-
 const withoutAriaHidden = (tree: string) => {
   if (!tree.includes("[aria-hidden]")) return tree;
   let hiddenIndent = Infinity;
@@ -492,7 +487,54 @@ const activeModal = async (page: Page) => {
   if (count === 0) return undefined;
   if (count === 1) return modals.first();
   const focused = modals.and(page.locator(":focus-within"));
-  return (await focused.count()) > 0 ? focused.last() : modals.last();
+  // DOM order doesn't tell us which native modal is on top.
+  return (await focused.count()) === 1 ? focused.first() : undefined;
+};
+
+const PORTALED_MODAL_CONTENT =
+  ':is([role~="listbox"], [role~="menu"], [role~="tooltip"], [role~="status"], [role~="alert"], :popover-open)' +
+  ':visible:not([inert], [inert] *, [aria-hidden="true" i], [aria-hidden="true" i] *)';
+const hasRefs = (tree: string) => /\[ref=(?:f\d+)?e\d+\]/.test(tree);
+
+const readSnapshotTree = async (page: Page, deadline: number) => {
+  const snapshot = (root: Page | Locator) =>
+    root.ariaSnapshot({
+      mode: "ai",
+      boxes: true,
+      // Leave time for the second frame read if Playwright waits for an iframe.
+      timeout: Math.max(1, deadline - Date.now() - 2_000),
+    });
+  const fromPage = async (pruneHidden: boolean) => {
+    const raw = await snapshot(page);
+    const exposed = pruneHidden ? withoutAriaHidden(raw) : raw;
+    return { raw, exposed: hasRefs(exposed) ? exposed : raw, modalText: undefined };
+  };
+
+  const modal = await activeModal(page);
+  if (!modal) return fromPage(false);
+  if (!(await modal.and(page.locator("dialog:modal")).count())) {
+    const portaledContent = page.locator(PORTALED_MODAL_CONTENT);
+    const [all, inside] = await Promise.all([
+      portaledContent.count(),
+      modal.locator(PORTALED_MODAL_CONTENT).or(modal.and(portaledContent)).count(),
+    ]);
+    // One page snapshot keeps refs valid for both the dialog and its portaled controls.
+    if (all > inside) return fromPage(true);
+  }
+  try {
+    const raw = await snapshot(modal);
+    const exposed = withoutAriaHidden(raw);
+    if (!hasRefs(exposed)) return fromPage(false);
+    const modalText = await modal.evaluateAll(
+      ([element]) => (element as { readonly innerText?: string } | undefined)?.innerText,
+    );
+    return modalText === undefined ? fromPage(false) : { raw, exposed, modalText };
+  } catch (cause) {
+    if (!(cause instanceof Error && cause.message.includes("does not match any element"))) {
+      throw cause;
+    }
+    return fromPage(false);
+  }
 };
 
 /** Preserve roles and attributes so refs work; unquoted /.../ names can make matches cross boundaries. */
@@ -829,16 +871,7 @@ const capture = async (
     ),
   ]);
   void pageAndScreenshot.catch(constVoid);
-  // Leaves time for the second read; a frame that never loads holds the tree until then.
-  const tree = await track("accessibility tree", async () => {
-    // Playwright's AI tree includes visually rendered background even when the dialog makes it inert.
-    const root = (await activeModal(input.page)) ?? input.page;
-    return root.ariaSnapshot({
-      mode: "ai",
-      boxes: true,
-      timeout: Math.max(1, deadline - Date.now() - 2_000),
-    });
-  });
+  const tree = await track("accessibility tree", () => readSnapshotTree(input.page, deadline));
   const after = await track("frames", () => read(before));
   // A value that changed meanwhile may be in the tree under neither reading.
   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
@@ -847,7 +880,7 @@ const capture = async (
   // Unread frames can expose values only if their content appears in the tree.
   const unread = readers.flatMap((reader, i) => (after[i] ? [] : reader.frames));
   const filled = /^\s*- iframe (?:\[active\] )?\[ref=(\S+?)\].*:$/gm;
-  for (const [, ref] of unread.length ? tree.matchAll(filled) : []) {
+  for (const [, ref] of unread.length ? tree.raw.matchAll(filled) : []) {
     const iframe = await track("frames", () =>
       input.page.locator(`aria-ref=${ref}`).elementHandle({ timeout: 2_000 }),
     );
@@ -861,24 +894,23 @@ const capture = async (
   const mask = (text: string) => (dotted ? text.replace(dotted, MASKED_VALUE) : text);
   // Redacted before the cut, so a payload crossing it can't leave its start showing, and before
   // masking, which could hide the `data:` scheme behind a password value's dots.
-  const redacted = withoutTreeDataPayloads(withoutAriaHidden(tree));
+  const redacted = withoutTreeDataPayloads(tree.exposed);
   const accessibilityTree = boundAccessibilityTree(
     dotted ? maskTree(redacted, dotted) : redacted,
     MAX_VISIBLE_TEXT_LENGTH,
-  ).replace(/\[ref=((?:f\d+)?e\d+)\]/g, (_match, nativeRef: string) => {
+  ).text.replace(/\[ref=((?:f\d+)?e\d+)\]/g, (_match, nativeRef: string) => {
     const ref = `t3-${generation}-${nativeRef}`;
     state.refs.set(ref, nativeRef);
     return `[ref=${ref}]`;
   });
   // Mask text before truncating so a value crossing the cut cannot leak its prefix.
-  const visibleText = mask(page.visibleText);
-  const end = splitsSurrogatePair(visibleText, MAX_VISIBLE_TEXT_LENGTH)
-    ? MAX_VISIBLE_TEXT_LENGTH - 1
-    : MAX_VISIBLE_TEXT_LENGTH;
   return {
     ...page,
     url: withoutDataPayload(page.url),
-    visibleText: visibleText.slice(0, end).toWellFormed(),
+    visibleText: snapshotTextPrefix(
+      mask(tree.modalText ?? page.visibleText),
+      MAX_VISIBLE_TEXT_LENGTH,
+    ),
     accessibilityTree,
     consoleEntries: [...input.consoleEntries],
     networkEntries: [...input.networkEntries],

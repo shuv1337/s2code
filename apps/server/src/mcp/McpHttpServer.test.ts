@@ -851,7 +851,7 @@ it.effect("bounds ARIA output without cutting an escaped line", () =>
     Effect.gen(function* () {
       const control = '- button "Continue" [ref=t3-snapshot-e1]';
       const prefix = `${control}\n- text: "`;
-      const accessibilityTree = `${prefix}${"x".repeat(9_998 - prefix.length)}\\x01${"😀".repeat(8_000)}"`;
+      const accessibilityTree = `${prefix}${"😀\\x01".repeat(4_000)}"`;
       yield* serveSnapshots("mcp-snapshot-escaped-tree", { ...snapshotResult, accessibilityTree });
 
       const result = yield* callSnapshot({ includeImage: true });
@@ -861,8 +861,17 @@ it.effect("bounds ARIA output without cutting an escaped line", () =>
       expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(
         McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES,
       );
-      expect(decodeJsonText(text)).toMatchObject({ accessibilityTree: control });
-      expect(result.structuredContent).toMatchObject({ accessibilityTree: control });
+      const tree = (decodeJsonText(text) as { accessibilityTree: string }).accessibilityTree;
+      const retained = /truncated \d+ chars; retained (\d+) chars/.exec(tree)?.[1];
+      expect(retained).toBeDefined();
+      const originalPrefix = accessibilityTree.slice(0, Number(retained));
+      expect(originalPrefix).toMatch(/(?:😀|\\x01)$/u);
+      expect(originalPrefix.length).toBeGreaterThan(prefix.length);
+      expect(tree).toContain(`${originalPrefix}…"`);
+      expect(result.structuredContent).toMatchObject({
+        accessibilityTree: tree,
+        omitted: expect.arrayContaining([`accessibilityTree after ${retained} characters`]),
+      });
 
       const saved = yield* callSnapshot({ save: true });
       expect(saved.isError).toBe(false);
