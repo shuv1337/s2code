@@ -292,6 +292,14 @@ interface ActiveTurn {
     | undefined;
   interrupted: boolean;
   unsent: boolean;
+  /** The plain prompt as sent, kept while it may go out once more after its request was dropped. */
+  prompt: Parameters<OpenCode2Client.OpenCode2Api["client"]["session"]["prompt"]>[0] | undefined;
+  /** The prompt request was dropped and waits on a reconnect to go out again. */
+  resending: boolean;
+  /** Done once OpenCode is seen running this prompt: an execution, output or a tool. */
+  readonly taken: Deferred.Deferred<void>;
+  /** Done once Stop is asked for, whatever becomes of the interrupt request. */
+  readonly stop: Deferred.Deferred<void>;
   readonly steers: Set<string>;
   readonly settledInbox: Set<string>;
   // Reconnects replay finished tools, so each nested html_render / send_to_user takes its record only once.
@@ -415,6 +423,8 @@ interface ThreadState {
   t3Mcp: McpRegistration | undefined;
   /** The user's MCP servers OpenCode may hold for this thread, kept until a removal succeeds. */
   userMcp: Array<{ readonly name: string; readonly directory: string }>;
+  /** Whether the connected server has loaded the tracked user servers' tools; a reconnect clears it. */
+  userMcpLoaded: boolean;
   /** The servers the last turn gave the thread; rules written between turns keep to them. */
   userServers: ReadonlyArray<ResolvedMcpServer> | undefined;
   instructions: string | undefined;
@@ -743,6 +753,8 @@ const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY = "2 seconds";
 const RECONCILE_TIMEOUT = "15 seconds";
 const RECONNECT_WAIT = "30 seconds";
+const TAKEN_EVENT =
+  /^session\.(?:(?:text|reasoning|tool|compaction)\.|step\.ended$|execution\.started$)/;
 const OWNED_RECONNECT_SCHEDULE = Schedule.exponential(RECONNECT_DELAY).pipe(
   Schedule.modifyDelay(({ duration }) =>
     Effect.succeed(Duration.min(duration, Duration.seconds(30))),
@@ -1235,6 +1247,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       mcp: [],
       t3Mcp: undefined,
       userMcp: [],
+      userMcpLoaded: false,
       userServers: undefined,
       instructions: undefined,
     });
@@ -2026,6 +2039,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       retry: undefined,
       interrupted: false,
       unsent: false,
+      prompt: undefined,
+      resending: false,
+      taken: Deferred.makeUnsafe(),
+      stop: Deferred.makeUnsafe(),
       steers: new Set(),
       settledInbox: new Set(),
       takenPages: new Set(),
@@ -3193,6 +3210,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         yield* emitRetry(state, turn, "completed");
         turn.retry = undefined;
       }
+      // Recorded before any item is shown: a tool like todowrite runs without one.
+      if (TAKEN_EVENT.test(event.type)) Deferred.doneUnsafe(turn.taken, Exit.void);
       switch (event.type) {
         case "session.text.started":
         case "session.reasoning.started":
@@ -3877,6 +3896,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const external = state.externalPrompts.get(event.data.inboxID);
         state.externalPrompts.delete(event.data.inboxID);
         const turn = state.active;
+        // OpenCode cancelled the turn's own prompt, so a failed send must not bring it back.
+        if (
+          event.type === "session.inbox.cancelled" &&
+          turn !== undefined &&
+          event.data.inboxID === promptOf(turn.providerTurn)
+        ) {
+          turn.prompt = undefined;
+        }
         if (turn !== undefined && turn.steers.delete(event.data.inboxID)) {
           turn.settledInbox.add(event.data.inboxID);
           if (event.type === "session.inbox.cancelled") yield* endIfSettled(state, turn);
@@ -3977,7 +4004,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (read === null) return { outcome: "missing" as const };
           // Without this turn's start in history, all retrieved turns are older.
           const found = start === null || read.at(-1)?.id === start;
-          if (!found) return undefined;
+          if (!found) return before === undefined ? { outcome: "unsent" as const } : undefined;
           const recent = before !== undefined && before !== null ? read.slice(0, -1) : read;
           for (const message of recent) {
             if (message.type === "user" && turn.steers.delete(message.id)) {
@@ -4135,11 +4162,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             if (state.active !== turn) return;
             if (sessionId in active) {
               turn.heldEnd = undefined;
+              Deferred.doneUnsafe(turn.taken, Exit.void);
               return;
             }
             if (ended?.outcome === "missing") {
               return yield* finishTurn(state, { status: "interrupted" }, "broken");
             }
+            // Its prompt request failed before OpenCode took it; the send waits on this reconnect.
+            if (turn.resending && ended?.outcome === "unsent") return;
             const terminal: TurnTerminal =
               ended?.outcome === "succeeded"
                 ? { status: turn.interrupted ? "interrupted" : "completed" }
@@ -4317,6 +4347,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       // The gap may have started a pending prompt unseen, so none may set a later wake's boundary.
       for (const state of threads.values()) {
+        state.userMcpLoaded = false;
         state.goalFresh = false;
         state.goalRefreshing = false;
         state.goalRevision += 1;
@@ -5015,7 +5046,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           );
       }
       // As for T3's server: before 2.2.6 a new server's tools load 100 ms after it connects.
-      if (fresh && compareSemverVersions(connection.version, "2.2.6") < 0) {
+      // A restarted server loads the tools of servers still tracked here anew.
+      const reloaded = fresh || (servers.length > 0 && !state.userMcpLoaded);
+      state.userMcpLoaded = true;
+      if (reloaded && compareSemverVersions(connection.version, "2.2.6") < 0) {
         yield* Effect.sleep(MCP_TOOL_RELOAD_SETTLE);
       }
     });
@@ -5500,17 +5534,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const files = yield* promptFiles(turnInput.message.attachments);
       const messageText = turnInput.resume ? "" : yield* promptText(turnInput);
       if (!sending()) return;
-      return yield* client.session
-        .prompt({
-          sessionID,
-          id,
-          text: messageText,
-          ...(files.length === 0 ? {} : { files }),
-          ...(skills.length === 0
-            ? {}
-            : { skills: skills.map((id) => ({ id: Skill.ID.make(id) })) }),
-        })
-        .pipe(Effect.asVoid);
+      turn.prompt = {
+        sessionID,
+        id,
+        text: messageText,
+        ...(files.length === 0 ? {} : { files }),
+        ...(skills.length === 0 ? {} : { skills: skills.map((id) => ({ id: Skill.ID.make(id) })) }),
+      };
+      return yield* client.session.prompt(turn.prompt).pipe(Effect.asVoid);
     });
 
     const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
@@ -5782,6 +5813,64 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (started === undefined) return;
           const { state, sessionId, turn } = started;
           yield* submit(sessionId, turnInput, state, turn).pipe(
+            // The server dropped the prompt request. The next reconnect shows whether OpenCode took
+            // it. If not, the same request goes out once more: OpenCode admits a prompt ID at most
+            // once, so this is safe even if the first request did reach it.
+            Effect.catchIf(
+              (cause) =>
+                state.active === turn &&
+                turn.prompt !== undefined &&
+                ServerReachability.openCodeTransportFailure(connection.url, cause) !== undefined,
+              (cause) =>
+                Effect.gen(function* () {
+                  const stopped = () => Deferred.isDoneUnsafe(turn.stop);
+                  const endStopped = lock.withPermit(
+                    Effect.suspend(() => {
+                      if (state.active !== turn) return Effect.void;
+                      markUnsettled(state);
+                      return finishTurn(state, { status: "interrupted" });
+                    }),
+                  );
+                  turn.resending = true;
+                  yield* setStartupPhase("connecting");
+                  yield* Effect.raceAll([
+                    Deferred.await(reconnected),
+                    Deferred.await(turn.taken),
+                    Deferred.await(turn.stop),
+                  ]).pipe(
+                    Effect.timeout(RECONNECT_WAIT),
+                    Effect.ignore,
+                    // A reconnect still under way reports the phase itself.
+                    Effect.ensuring(
+                      Effect.suspend(() =>
+                        streamFailure === undefined ? setStartupPhase(undefined) : Effect.void,
+                      ),
+                    ),
+                  );
+                  if (state.active !== turn) return;
+                  if (stopped()) return yield* endStopped;
+                  // OpenCode took the first request after all; the turn stays with its execution.
+                  if (Deferred.isDoneUnsafe(turn.taken)) return;
+                  // Cancelled meanwhile, or no reconnect within the wait: the send failed.
+                  if (turn.prompt === undefined || streamFailure !== undefined) return yield* cause;
+                  // A restarted server kept nothing of this turn's setup but the session.
+                  const mcp = yield* mcpSetupFor(
+                    turnInput.threadId,
+                    directoryOf(turnInput.runtimePolicy.cwd),
+                  );
+                  state.userServers = mcp.userServers;
+                  yield* writeRules(state, turnInput.runtimePolicy, mcp.userServers);
+                  yield* prepareTurn(sessionId, state, turnInput, mcp);
+                  if (state.active !== turn) return;
+                  if (stopped()) return yield* endStopped;
+                  const request = turn.prompt;
+                  if (request === undefined) return yield* cause;
+                  // From here it is a sent prompt like any other, and has had its one resend.
+                  turn.prompt = undefined;
+                  turn.resending = false;
+                  yield* client.session.prompt(request);
+                }).pipe(Effect.ensuring(Effect.sync(() => void (turn.resending = false)))),
+            ),
             // Forget externally deleted sessions so the next turn recreates them with handoff.
             Effect.catchTags({
               SessionNotFoundError: () =>
@@ -5936,7 +6025,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             state?.active?.providerTurn.id === interruptInput.providerTurnId
               ? state.active
               : undefined;
-          if (turn !== undefined) turn.interrupted = true;
+          if (turn !== undefined) {
+            turn.interrupted = true;
+            // A prompt still waiting to be sent again has nothing to interrupt; its send, woken
+            // here, ends the turn.
+            const unsent = turn.resending && !Deferred.isDoneUnsafe(turn.taken);
+            Deferred.doneUnsafe(turn.stop, Exit.void);
+            if (unsent) return;
+          }
           if (state !== undefined && !interruptInput.preserveBackgroundWork)
             yield* stopBackground(
               state,

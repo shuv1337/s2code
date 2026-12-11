@@ -14,6 +14,7 @@ S2Code detects your installed version automatically. OpenCode 1.x has **Limited 
 - **Managed local server** (default): Leave **Server URL** empty. Uses your configured password, `OPENCODE_SERVER_PASSWORD`, or a generated password.
 - **External server**: Set **Server URL** and password in provider settings (does not forward local `OPENCODE_SERVER_PASSWORD`).
 - **Updating a local service**: When **Server URL** points to a local OpenCode background service (using its exact host/port—`127.0.0.1` for `0.0.0.0`, `[::1]` for `[::]`, not `localhost`), S2Code upgrades the CLI and restarts the service (interrupting active turns; configure service env vars with `opencode service set env <name> <value>`). Other external servers must be restarted manually.
+- **Server drops a prompt** (OpenCode 2): If the server drops or restarts while a prompt is being sent, S2Code waits for the reconnect and sends that prompt again, once. A turn OpenCode had already started ends the way OpenCode left it.
 
 ### S2Code orchestration tools
 

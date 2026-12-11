@@ -3650,6 +3650,148 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  const droppedTo = (
+    history: ReadonlyArray<unknown>,
+    active: Record<string, unknown> = {},
+  ): ReadonlyArray<ProviderReplayEntry> => [
+    ...reconnected(active).slice(0, 5),
+    reply("message.list", { data: history, cursor: {} }),
+  ];
+  const promptOut = out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" });
+  const promptDropped = reply("session.prompt", "<drop>");
+  const sentPrompt = { id: PROMPT_ID, time: { created: 1 }, text: "hi", type: "user" };
+  const succeeds = event("session.execution.succeeded", { sessionID: SESSION }, "end");
+
+  // regression: #595 a service restart failed turns whose prompt OpenCode had not even taken
+  it.effect.each([
+    {
+      when: "the reconnect finds OpenCode never took it",
+      after: [...droppedTo([]), promptOut, promptAccepted, succeeds],
+      sent: 2,
+      ends: "completed",
+    },
+    {
+      when: "the prompt sent again is dropped too",
+      after: [...droppedTo([]), promptOut, promptDropped],
+      sent: 2,
+      ends: "failed",
+    },
+    {
+      when: "OpenCode cancelled it before the reconnect",
+      after: [
+        event("session.inbox.cancelled", { sessionID: SESSION, inboxID: PROMPT_ID }),
+        ...droppedTo([]),
+      ],
+      sent: 1,
+      ends: "failed",
+    },
+    {
+      when: "the reconnect finds it delivered and its execution gone",
+      after: droppedTo([sentPrompt]),
+      sent: 1,
+      ends: "interrupted",
+    },
+    {
+      when: "the reconnect finds it running",
+      after: [
+        ...droppedTo([sentPrompt], { [SESSION]: { type: "running" } }),
+        ...openRequests([]),
+        succeeds,
+      ],
+      sent: 1,
+      ends: "completed",
+    },
+    {
+      when: "a tool with no item runs for it on the live stream",
+      after: [
+        event("session.tool.input.started", {
+          sessionID: SESSION,
+          assistantMessageID: "msg_assistant_after",
+          id: "call_todo",
+          name: "todowrite",
+        }),
+        succeeds,
+      ],
+      sent: 1,
+      ends: "completed",
+    },
+    { when: "Stop is pressed while it waits", after: [], stop: true, sent: 1, ends: "interrupted" },
+    {
+      when: "no reconnect finishes within the wait",
+      after: reconnected({}).slice(0, 4),
+      hang: true,
+      elapse: true,
+      sent: 1,
+      ends: "failed",
+    },
+  ] as ReadonlyArray<{
+    readonly when: string;
+    readonly after: ReadonlyArray<ProviderReplayEntry>;
+    readonly stop?: boolean;
+    readonly hang?: boolean;
+    readonly elapse?: boolean;
+    readonly sent: number;
+    readonly ends: "completed" | "failed" | "interrupted";
+  }>)(
+    "after the server drops a prompt request and $when, $sent sent and the turn $ends",
+    ({ after, stop, hang, elapse, sent, ends }) =>
+      Effect.gen(function* () {
+        const gate = makeProviderReplayGate(["end"]);
+        const waiting = yield* Deferred.make<void>();
+        const terminal =
+          yield* Deferred.make<
+            Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
+          >();
+        let prompts = 0;
+        const { runtime, thread } = yield* resumed([promptOut, promptDropped, ...after], {
+          replayGate: gate,
+          onPrompt: () => void (prompts += 1),
+          // The reconnect is in flight once its first read is answered; hanging it there keeps it so.
+          beforeResponse: (path) =>
+            hang === true && path === "/api/session/active"
+              ? Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.void,
+        });
+        // One consumer: the events stream is a queue, so two readers would split it.
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) =>
+            event.type === "turn.terminal"
+              ? Deferred.succeed(terminal, event)
+              : hang !== true &&
+                  event.type === "provider_session.updated" &&
+                  event.providerSession.startupPhase === "connecting"
+                ? Deferred.succeed(waiting, undefined)
+                : Effect.void,
+          ),
+          Effect.forkScoped,
+        );
+        const started = yield* runtime
+          .startTurn(turnInput(thread))
+          .pipe(Effect.exit, Effect.forkScoped);
+        if (stop === true || elapse === true) {
+          // The send must still be waiting; one that already ended is a regression, not a hang.
+          yield* Effect.raceFirst(
+            Deferred.await(waiting),
+            Fiber.join(started).pipe(Effect.andThen(Effect.die(new Error("the send ended")))),
+          );
+        }
+        if (stop === true) {
+          yield* runtime.interruptTurn({
+            providerThread: thread,
+            providerTurnId: yield* providerTurnId,
+          });
+        }
+        if (elapse === true) yield* TestClock.adjust("30 seconds");
+        // The original failure may not surface once the turn is kept, resent or stopped.
+        assert.equal(Exit.isFailure(yield* Fiber.join(started)), ends === "failed");
+        gate.release("end");
+        const ended = yield* Deferred.await(terminal);
+        assert.equal(ended.status, ends);
+        assert.notProperty(ended, "promptDropped");
+        assert.equal(prompts, sent);
+      }),
+  );
+
   it.effect.each([200, 503])(
     "finishes a workspace command with no execution after an HTTP %s status check",
     (status) =>
@@ -5024,6 +5166,54 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         assert.equal((yield* Fiber.join(nextTerminal))?.status, "completed");
       }).pipe(Effect.scoped),
   );
+  it.effect("sends a dropped prompt again over the T3 MCP server the reconnect restored", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* sessions.set({
+        environmentId: mcpEnvironmentId,
+        threadId,
+        providerSessionId: "mcp:opencode2-adapter",
+        providerInstanceId: instanceId,
+        endpoint: mcpEndpoint,
+        authorizationHeader: "Bearer thread-credential",
+        browserToolsAvailable: false,
+      });
+      yield* Effect.addFinalizer(() => sessions.clear(threadId));
+      const [exit, subscribe, ...unsent] = droppedTo([]);
+      const calls: Array<string> = [];
+      const { runtime, thread } = yield* resumed(
+        [
+          ...addT3Mcp(),
+          promptOut,
+          promptDropped,
+          exit!,
+          subscribe!,
+          // Restored and settled by the reconnect before it reconciles, then re-read by the send.
+          ...addT3Mcp(),
+          ...unsent,
+          ...addT3Mcp(),
+          promptOut,
+          promptAccepted,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          removeMcp(threadMcpName),
+          reply("mcp.remove", null),
+        ],
+        {
+          mcpReachable: true,
+          onPrompt: () => void calls.push("prompt"),
+          onMcpAdd: () => void calls.push("add"),
+        },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const started = yield* runtime.startTurn(turnInput(thread)).pipe(Effect.forkScoped);
+      yield* TestClock.adjust("250 millis");
+      yield* TestClock.adjust("250 millis");
+      yield* Fiber.join(started);
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+      assert.deepEqual(calls, ["add", "prompt", "add", "add", "prompt"]);
+    }).pipe(Effect.scoped),
+  );
+
   const addUserExecutor = (command: string, directory = WORK) => [
     out("mcp.add", {
       server: userExecutorName,
@@ -5517,6 +5707,53 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
   ];
   const removeUserMcp = (server: string) =>
     out("mcp.remove", { server: userMcpName(server), "location[directory]": WORK });
+
+  it.effect("lets a restarted server reload a thread's own MCP tools before sending again", () =>
+    Effect.gen(function* () {
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
+      yield* setUserTools(["docs"], []);
+      const readded = yield* Deferred.make<void>();
+      let adds = 0;
+      let prompts = 0;
+      const { runtime, thread } = yield* resumed(
+        [
+          userToolRules(["docs"], []),
+          reply("session.update", null),
+          ...addUserMcp("docs"),
+          promptOut,
+          promptDropped,
+          ...droppedTo([]),
+          ...addUserMcp("docs"),
+          promptOut,
+          promptAccepted,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          removeUserMcp("docs"),
+          reply("mcp.remove", null),
+        ],
+        {
+          external: true,
+          mcpReachable: false,
+          onPrompt: () => void (prompts += 1),
+          onMcpAdd: () => {
+            if (++adds === 2) Deferred.doneUnsafe(readded, Exit.void);
+          },
+        },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const started = yield* runtime.startTurn(turnInput(thread)).pipe(Effect.forkScoped);
+      yield* TestClock.adjust("250 millis");
+      // On a regression the send ends first; fail on that instead of waiting out the timeout.
+      yield* Effect.raceFirst(Deferred.await(readded), Fiber.join(started));
+      yield* TestClock.adjust("249 millis");
+      assert.equal(prompts, 1, "sent again before the reloaded tools settled");
+      yield* TestClock.adjust("1 millis");
+      yield* Fiber.join(started);
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+      assert.equal(prompts, 2);
+      yield* runtime.unloadThread!({ providerThread: thread });
+    }),
+  );
 
   it.effect("keeps a thread's own MCP servers and skill switches in step with settings", () =>
     Effect.gen(function* () {

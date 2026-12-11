@@ -217,6 +217,7 @@ const replayHttpClient = (
           });
         }
         if (body === "<hang>") return new Promise<Response>(() => {});
+        if (body === "<drop>") throw new Error("The replayed OpenCode connection dropped.");
         if (typeof body === "object" && body !== null && "status" in body && "body" in body) {
           return new Response(encodeJson(body.body), {
             status: Number(body.status),
