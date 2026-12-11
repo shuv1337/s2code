@@ -1017,7 +1017,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
               model: input.modelSelection.model,
               reasoningEffort: effort ?? undefined,
               agentFeedback: input.agentFeedback ?? "off",
-              pullRequestWatchTools: input.pullRequestWatchTools ?? true,
+              pullRequestWatchTools: input.pullRequestWatchTools === true,
             },
             {
               browser: input.browserToolsAvailable ?? true,
@@ -8618,7 +8618,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimePolicy: turnInput.runtimePolicy,
               modelSelection: turnInput.modelSelection,
               hasT3Mcp: mcpSession !== undefined,
-              pullRequestWatchTools: mcpSession?.subagent !== true,
+              pullRequestWatchTools:
+                McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession),
               agentFeedback: turnInput.agentFeedback ?? "off",
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,

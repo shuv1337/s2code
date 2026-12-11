@@ -4258,10 +4258,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           Effect.timeout(INVENTORY_TIMEOUT),
           Effect.as(true),
           Effect.catchCause((cause) =>
-            Effect.logWarning("Could not add an MCP server to OpenCode.", cause).pipe(
-              Effect.annotateLogs({ mcpServer: registration.name }),
-              Effect.as(false),
-            ),
+            Effect.logWarning("Could not add an MCP server to OpenCode.", {
+              server: registration.name,
+              errorTag: causeErrorTag(cause),
+              reasonCount: cause.reasons.length,
+            }).pipe(Effect.as(false)),
           ),
         );
     });
@@ -4288,21 +4289,31 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       currentScope = scope;
       yield* Scope.close(previous, Exit.void);
       // A restarted server forgets runtime MCP registrations, even if a turn is still open in T3.
-      const registrations = [...threads.values()].filter((state) => state.t3Mcp !== undefined);
+      const registrations = [...threads.values()].flatMap((state) => {
+        const registration = state.t3Mcp;
+        if (registration === undefined) return [];
+        state.mcp = state.mcp.filter(
+          (mcp) => mcp.name !== registration.name || mcp.directory !== registration.directory,
+        );
+        return [{ state, registration }];
+      });
       if (registrations.length > 0 && (yield* next.mcpReachable)) {
+        let restored = false;
         yield* Effect.forEach(
           registrations,
-          (state) =>
+          ({ state, registration }) =>
             Effect.gen(function* () {
-              const registration = state.t3Mcp;
-              if (registration === undefined || threads.get(state.sessionId) !== state) return;
-              if (!state.mcp.some((current) => sameRegistration(current, registration))) {
+              if (threads.get(state.sessionId) !== state) return;
+              if (yield* addT3Mcp(registration)) {
                 state.mcp = [...state.mcp, registration];
+                restored = true;
               }
-              yield* addT3Mcp(registration);
             }),
           { concurrency: 4, discard: true },
         ).pipe(Effect.timeout(INVENTORY_TIMEOUT), Effect.ignore);
+        if (restored && compareSemverVersions(next.version, "2.2.6") < 0) {
+          yield* Effect.sleep(MCP_TOOL_RELOAD_SETTLE);
+        }
       }
       // The gap may have started a pending prompt unseen, so none may set a later wake's boundary.
       for (const state of threads.values()) {
@@ -5072,7 +5083,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
           harness: "OpenCode",
           model: turnInput.modelSelection.model,
-          pullRequestWatchTools: mcpAvailable && mcpSession?.subagent !== true,
+          pullRequestWatchTools:
+            McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession),
           runtimePolicy: turnInput.runtimePolicy,
         }),
         t3OrchestrationSystemPrompt(

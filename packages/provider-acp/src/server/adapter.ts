@@ -1198,7 +1198,7 @@ function negotiatedCapabilities(
 
 interface AcpMcpContext {
   readonly servers: ReadonlyArray<EffectAcpSchema.McpServer>;
-  readonly pullRequestWatchTools?: boolean;
+  readonly pullRequestWatchTools: boolean;
   readonly acpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly processEnvironment?: NodeJS.ProcessEnv;
@@ -1289,8 +1289,11 @@ export function acpMcpContext(
   callLauncher: string | undefined,
   resolveCommand: (server: string, command: string) => string = (_server, command) => command,
 ): AcpMcpContext {
+  const pullRequestWatchTools =
+    McpProviderSession.shouldIncludePullRequestWatchInstructions(session);
   if (session === undefined) {
     return {
+      pullRequestWatchTools,
       servers: [],
       acpServers: [],
       httpServers: [],
@@ -1346,7 +1349,7 @@ export function acpMcpContext(
   }
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
-    pullRequestWatchTools: session.subagent !== true,
+    pullRequestWatchTools,
     servers: [
       {
         name: "t3-code",
@@ -3831,7 +3834,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ): AcpAdapterV2RuntimeInput => {
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
-            pullRequestWatchTools: mcpContext.pullRequestWatchTools === true,
+            pullRequestWatchTools: mcpContext.pullRequestWatchTools,
             runtimePolicy: input.runtimePolicy,
             ...(input.runtimePolicy.workspace === undefined
               ? {}
@@ -11375,7 +11378,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
             runtimePolicy: turnInput.runtimePolicy,
-            pullRequestWatchTools: mcpSession !== undefined && mcpSession.subagent !== true,
+            pullRequestWatchTools:
+              McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession),
             pullRequestLinking:
               sessionSetup === null ||
               flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,

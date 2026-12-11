@@ -2887,9 +2887,7 @@ export function makeClaudeQueryOptions(input: {
         buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,
-          pullRequestWatchTools:
-            input.mcpServers?.[CLAUDE_T3_MCP_SERVER] !== undefined &&
-            input.pullRequestWatchTools !== false,
+          pullRequestWatchTools: input.pullRequestWatchTools ?? true,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
@@ -15240,7 +15238,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : { mcpServers: mcpOverrides.mcpServers }),
             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
-            pullRequestWatchTools: mcpSession?.subagent !== true,
+            pullRequestWatchTools:
+              McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession),
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}

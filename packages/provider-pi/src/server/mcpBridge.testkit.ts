@@ -56,6 +56,7 @@ export async function loadMcpBridge(
   options: {
     readonly modern?: boolean;
     readonly browserToolsAvailable?: boolean;
+    readonly watchTools?: boolean;
     readonly result?: unknown;
     readonly toolSearchAvailable?: boolean;
     readonly toolSearchDisabled?: boolean;
@@ -90,6 +91,9 @@ export async function loadMcpBridge(
       annotations: { readOnlyHint: false },
     },
     { name: "preview_snapshot", description: "Inspect the collaborative browser." },
+    ...(options.watchTools
+      ? [{ name: "watch_pull_request" }, { name: "unwatch_pull_request" }]
+      : []),
   ].map((tool) => ({
     ...tool,
     inputSchema: options.inputSchema ?? { type: "object", properties: {} },

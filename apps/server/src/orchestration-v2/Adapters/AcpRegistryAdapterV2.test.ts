@@ -1658,11 +1658,7 @@ describe("AcpRegistryAdapterV2", () => {
       Effect.gen(function* () {
         const runtimeInstructions = {
           type: "text",
-          text: buildRuntimeInstructions({
-            harness: "acpRegistry",
-            model: "default",
-            pullRequestWatchTools: false,
-          }),
+          text: buildRuntimeInstructions({ harness: "acpRegistry", model: "default" }),
         };
         const promptBlocks = (ordinal: number) => [
           {

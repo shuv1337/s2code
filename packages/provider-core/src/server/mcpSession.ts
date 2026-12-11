@@ -78,6 +78,11 @@ export interface McpProviderSessionConfig {
   readonly gatewaySignInRequired?: (server: string) => Effect.Effect<boolean>;
 }
 
+/** Keep the legacy guidance when no T3 credential is configured. */
+export const shouldIncludePullRequestWatchInstructions = (
+  session: McpProviderSessionConfig | undefined,
+): boolean => session?.subagent !== true;
+
 export function withAgentDeviceEnvironment(
   base: NodeJS.ProcessEnv,
   config: Pick<McpProviderSessionConfig, "agentDeviceEnvironment"> | undefined,

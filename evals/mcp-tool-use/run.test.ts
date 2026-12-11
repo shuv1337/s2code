@@ -11,6 +11,7 @@ import { assert, expect, it } from "@effect/vitest";
 import {
   answerToolCall,
   buildBase,
+  buildCodexBase,
   buildMessages,
   failedEarly,
   executeCodex,
@@ -328,6 +329,24 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
   const prompt = buildMessages(makeSample(childCase, base)).at(-1)?.content.at(-1);
   assert.equal(prompt?.text, taskPrompt({ task: childCase.prompt, role: "implementation" }));
   assert.notEqual(prompt?.text, childCase.prompt);
+
+  const codex = buildCodexBase(
+    {
+      input: [
+        {
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: "<t3_code_runtime>captured</t3_code_runtime>" }],
+        },
+        { type: "additional_tools", tools: [{ tools: [{ name: "exec" }] }] },
+      ],
+      reasoning: { effort: "high" },
+    },
+    { model: "gpt-6.1-sol", keepUserInstructions: false, subagent: true },
+  );
+  const codexAppend = JSON.stringify(codex.codex?.input);
+  assert.include(codexAppend, "<pull_request_linking>");
+  assert.notMatch(codexAppend, /\b(?:un)?watch_pull_request\b/);
 });
 
 it("answers simple mocked commands itself and gives the simulator the sample's history", () => {

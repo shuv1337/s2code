@@ -70,6 +70,7 @@ import {
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { shouldIncludePullRequestWatchInstructions } from "@t3tools/provider-core/server/mcpSession";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "./providerErrorMessage.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -3640,7 +3641,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 harness: "OpenCode",
                 model: turn.modelSelection.model,
                 agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
-                pullRequestWatchTools: hasT3Mcp && mcpSession.subagent !== true,
+                pullRequestWatchTools: shouldIncludePullRequestWatchInstructions(mcpSession),
                 runtimePolicy: turn.runtimePolicy,
               }),
             ]

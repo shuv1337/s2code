@@ -3204,7 +3204,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                         mcpServers,
                         hasDeviceTools,
                         hasBrowserTools,
-                        mcpServers !== undefined && mcpSession?.subagent !== true,
+                        McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession),
                         delivered,
                         dropped?.text,
                       );

@@ -92,7 +92,8 @@ describe("Pi orchestration prompt section", () => {
       assert.isDefined(result);
       assert.isTrue(result!.systemPrompt.startsWith(`${event.systemPrompt}\n\n`));
       assert.include(result!.systemPrompt, "orchestrator_capabilities");
-      assert.include(result!.systemPrompt, PULL_REQUEST_LINKING_INSTRUCTIONS);
+      assert.include(result!.systemPrompt, "<pull_request_linking>");
+      assert.notMatch(result!.systemPrompt, /\b(?:un)?watch_pull_request\b/);
       assert.include(result!.systemPrompt, "## T3 Code browser");
       const withoutBrowser = await loadMcpBridge();
       assert.notInclude(
@@ -119,8 +120,31 @@ describe("Pi orchestration prompt section", () => {
     );
     assert.isUndefined(result);
     assert.include(sections.t3_code_orchestration, "orchestrator_capabilities");
-    assert.include(sections.t3_code_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
+    assert.include(sections.t3_code_orchestration, "<pull_request_linking>");
+    assert.notMatch(sections.t3_code_orchestration, /\b(?:un)?watch_pull_request\b/);
   });
+
+  it.each([false, true])(
+    "only guides PR watching with both discoverable tools (excluded: %s)",
+    async (excluded) => {
+      const bridge = await loadMcpBridge({
+        modern: true,
+        toolSearchAvailable: true,
+        watchTools: true,
+        allowsTool: (name) => !excluded || name !== "mcp__t3-code__unwatch_pull_request",
+      });
+      const sections: Record<string, string> = {};
+      await bridge.handlers.get("before_agent_start")!(
+        { systemPrompt: "base", systemPromptOptions: { sections } },
+        { ui: { notify: assert.fail } },
+      );
+      if (excluded) {
+        assert.notMatch(sections.t3_code_orchestration, /\b(?:un)?watch_pull_request\b/);
+      } else {
+        assert.include(sections.t3_code_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
+      }
+    },
+  );
 });
 
 describe("Pi image media types", () => {

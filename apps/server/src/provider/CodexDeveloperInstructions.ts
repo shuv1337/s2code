@@ -33,7 +33,7 @@ const toolInstructions = (tools: T3CodeToolAvailability): string =>
 
 export interface CodexRuntimeInfo {
   readonly agentFeedback?: AgentFeedbackMode;
-  readonly pullRequestWatchTools?: boolean;
+  readonly pullRequestWatchTools: boolean;
   readonly model: string;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;

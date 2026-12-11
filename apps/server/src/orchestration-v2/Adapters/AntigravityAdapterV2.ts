@@ -191,7 +191,7 @@ export function makeAntigravityAcpAdapterFlavor(
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
             sessionSystemPromptAppend: buildPullRequestLinkingInstructions(
-              input.pullRequestWatchTools === true,
+              input.pullRequestWatchTools ?? true,
             ),
           }),
         )
