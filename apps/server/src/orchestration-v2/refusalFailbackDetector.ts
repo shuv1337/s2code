@@ -1,101 +1,97 @@
-import type { OrchestrationV2ProviderFailure, ProviderDriverKind } from "@t3tools/contracts";
+import {
+  isDelegatedAppThread,
+  type OrchestrationV2ProviderFailure,
+  type ProviderDriverKind,
+  type RunId,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import * as DateTime from "effect/DateTime";
 
-const SINGLE_VENDOR_DRIVERS: Readonly<Record<string, string>> = {
+import type { ProjectionRecords } from "./ProjectionStore.ts";
+
+export type VerifiedVendor = "anthropic" | "openai" | "google" | "xai";
+
+const SINGLE_VENDOR_DRIVERS: Readonly<Record<string, VerifiedVendor>> = {
   claudeAgent: "anthropic",
   codex: "openai",
   grok: "xai",
-  antigravity: "google",
 };
 
-const MULTI_VENDOR_DRIVERS = new Set<string>([
-  "opencode",
-  "cursor",
-  "pi",
-  "kiro",
-  "muse",
-  "fx",
-  "acpRegistry",
-]);
+const PREFIX_REQUIRED_DRIVERS = new Set<string>(["opencode", "pi"]);
 
-const VENDOR_ALIASES: Readonly<Record<string, string>> = {
+const VERIFIED_PREFIX_VENDORS: Readonly<Record<string, VerifiedVendor>> = {
   anthropic: "anthropic",
-  claude: "anthropic",
   openai: "openai",
   "openai-codex": "openai",
-  codex: "openai",
-  xai: "xai",
-  "x-ai": "xai",
-  grok: "xai",
   google: "google",
   "google-ai": "google",
   "google-vertex": "google",
-  gemini: "google",
-  antigravity: "google",
+  xai: "xai",
+  "x-ai": "xai",
 };
 
-const AGGREGATOR_PREFIXES = new Set<string>([
-  "openrouter",
-  "bedrock",
-  "amazon-bedrock",
-  "vertex",
-  "azure",
-  "github-copilot",
-]);
+const CANONICAL_MODEL_VENDORS: ReadonlyArray<readonly [RegExp, VerifiedVendor]> = [
+  [/^claude-(?:opus|sonnet|haiku|fable|\d)/iu, "anthropic"],
+  [/^(?:gpt-\d|gpt-daybreak-|o[1-9](?:[-.]|$)|codex(?:[-.]|$)|chatgpt-)/iu, "openai"],
+  [/^gemini-(?:\d|pro\b|flash\b|ultra\b|exp\b)/iu, "google"],
+  [/^grok-(?:\d|build\b|code\b|mini\b|fast\b|beta\b)/iu, "xai"],
+];
 
-const INDETERMINATE_VENDOR_PREFIXES = new Set<string>([
-  "auto",
-  "default",
-  "opencode",
-  "cursor",
-  "local",
-  "custom",
-  "internal",
-  "unknown",
-]);
-
-const VENDOR_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
-
-function normalizeVendorToken(token: string): string | null {
-  const lowered = token.trim().toLowerCase();
-  if (lowered.length === 0 || INDETERMINATE_VENDOR_PREFIXES.has(lowered)) {
-    return null;
+function modelVendorFromCanonicalId(leaf: string): VerifiedVendor | null {
+  for (const [pattern, vendor] of CANONICAL_MODEL_VENDORS) {
+    if (pattern.test(leaf)) return vendor;
   }
-  const canonical = VENDOR_ALIASES[lowered];
-  if (canonical !== undefined) return canonical;
-  return VENDOR_SEGMENT_PATTERN.test(lowered) ? lowered : null;
+  return null;
 }
 
 /**
- * Resolves the canonical upstream model vendor for a (driver, model) pair.
- * Single-vendor drivers resolve from the driver kind; multi-vendor drivers require an explicit
- * `vendor/` model prefix (unwrapping one aggregator hop such as `openrouter/anthropic/...`).
- * Returns `null` whenever the upstream vendor cannot be determined conservatively.
+ * Resolves a `(driver, model)` pair to a verified upstream vendor (`anthropic`, `openai`,
+ * `google`, `xai`) from its canonical model ID. Fails closed (`null`) for unknown gateways,
+ * custom provider IDs, aliases, mismatched driver/prefix pairs, or unrecognized model IDs.
  */
 export function resolveUpstreamVendor(
   driver: ProviderDriverKind | null,
   model: string,
-): string | null {
+  provider?: Pick<ServerProvider, "models"> | undefined,
+): VerifiedVendor | null {
   if (driver === null) return null;
-  const singleVendor = SINGLE_VENDOR_DRIVERS[driver];
-  if (singleVendor !== undefined) return singleVendor;
-  if (!MULTI_VENDOR_DRIVERS.has(driver)) return null;
-
   const trimmed = model.trim();
-  const slashIndex = trimmed.indexOf("/");
-  if (slashIndex <= 0 || slashIndex === trimmed.length - 1) return null;
+  if (trimmed.length === 0) return null;
 
-  const first = trimmed.slice(0, slashIndex).trim().toLowerCase();
-  const rest = trimmed.slice(slashIndex + 1).trim();
-  if (rest.length === 0) return null;
-
-  if (AGGREGATOR_PREFIXES.has(first)) {
-    const nestedSlash = rest.indexOf("/");
-    if (nestedSlash <= 0 || nestedSlash === rest.length - 1) return null;
-    const nested = rest.slice(0, nestedSlash).trim().toLowerCase();
-    if (AGGREGATOR_PREFIXES.has(nested)) return null;
-    return normalizeVendorToken(nested);
+  if (provider !== undefined) {
+    const exactMatch = provider.models.find((entry) => entry.slug === trimmed);
+    if (
+      exactMatch === undefined &&
+      provider.models.some((entry) => entry.aliases?.includes(trimmed))
+    ) {
+      // Aliases (e.g. `antigravity-default`, `opus-4.6`) do not prove a canonical vendor.
+      return null;
+    }
   }
-  return normalizeVendorToken(first);
+
+  const lowered = trimmed.toLowerCase();
+  const expectedDriverVendor = SINGLE_VENDOR_DRIVERS[driver];
+
+  if (lowered.includes("/")) {
+    const segments = lowered.split("/");
+    // Multi-hop gateway prefixes (e.g. `openrouter/anthropic/...`) fail closed.
+    if (segments.length !== 2) return null;
+    const [prefix, leaf] = segments;
+    if (!prefix || !leaf) return null;
+    const prefixVendor = VERIFIED_PREFIX_VENDORS[prefix];
+    if (prefixVendor === undefined) return null;
+    const leafVendor = modelVendorFromCanonicalId(leaf);
+    if (leafVendor === null || leafVendor !== prefixVendor) return null;
+    if (expectedDriverVendor !== undefined && expectedDriverVendor !== leafVendor) return null;
+    return leafVendor;
+  }
+
+  if (PREFIX_REQUIRED_DRIVERS.has(driver)) return null;
+  const leafVendor = modelVendorFromCanonicalId(lowered);
+  if (leafVendor === null) return null;
+  if (expectedDriverVendor !== undefined && expectedDriverVendor !== leafVendor) return null;
+  return leafVendor;
 }
 
 function normalizeErrorCode(code: string | null | undefined): string | null {
@@ -103,6 +99,7 @@ function normalizeErrorCode(code: string | null | undefined): string | null {
   const trimmed = code.trim();
   if (trimmed.length === 0) return null;
   return trimmed
+    .replace(/([A-Z]+)([A-Z][a-z])/gu, "$1_$2")
     .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
     .replace(/[-\s]+/gu, "_")
     .toLowerCase();
@@ -113,14 +110,13 @@ const CLAUDE_ROOT_REFUSAL_HINT = /--dangerously-skip-permissions|root\/sudo priv
 const CLAUDE_API_SAFETY_CODES = new Set<string>([
   "api_error_400",
   "api_error",
-  "sdk_result_error",
   "error_during_execution",
 ]);
 
 const CLAUDE_SAFETY_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
   /\boutput blocked by content filtering policy\b/iu,
-  /\b(?:flagged|blocked|rejected)\b[^.\n]{0,60}\b(?:usage policy|acceptable use policy|content filtering policy|safety (?:policy|classifier|filter))\b/iu,
-  /\bviolat(?:e|es|ing)\s+(?:our\s+|anthropic'?s\s+)?(?:usage|acceptable use|safety)\s+polic(?:y|ies)\b/iu,
+  /\b(?:this|your)\s+(?:request|prompt|input|content)\s+(?:was|has been)\s+(?:flagged|blocked|rejected)\b[^.\n]{0,80}\b(?:usage policy|acceptable use policy|content filtering policy)\b/iu,
+  /\b(?:this|your)\s+(?:request|prompt|input|content)\b[^.\n]{0,40}\bviolat(?:e|es|ing)\s+(?:our|anthropic'?s)\s+(?:usage|acceptable use)\s+policy\b/iu,
 ];
 
 const CODEX_EXPLICIT_REFUSAL_CODES = new Set<string>([
@@ -129,7 +125,6 @@ const CODEX_EXPLICIT_REFUSAL_CODES = new Set<string>([
   "safety_violation",
   "policy_violation",
   "cyber_policy_violation",
-  "refusal",
 ]);
 
 const CODEX_GENERIC_REQUEST_CODES = new Set<string>([
@@ -137,38 +132,29 @@ const CODEX_GENERIC_REQUEST_CODES = new Set<string>([
   "bad_request",
   "invalid_request",
   "invalid_request_error",
-  "response_too_many_failed_attempts",
 ]);
 
 const CODEX_MANAGED_REQUIREMENT_HINT =
   /managed requirements do not allow|\b(?:approval_policy|sandbox_mode)\b/iu;
 
 const CODEX_SAFETY_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
-  /\brejected as a result of our safety system\b/iu,
-  /\blimited access to this content for safety reasons\b/iu,
-  /\bcontent[_ ]policy[_ ]violation\b/iu,
-  /\b(?:flagged|blocked|rejected)\b[^.\n]{0,60}\b(?:usage polic(?:y|ies)|content (?:policy|management policy|filter)|cyber[- ]?safety|safety (?:policy|classifier|system))\b/iu,
-  /\bviolat(?:e|es|ing)\s+(?:our\s+|openai'?s\s+)?(?:usage|content|safety)\s+polic(?:y|ies)\b/iu,
-  /\bcyber[- ]?safety\s+(?:policy|classifier|filter|check)\b/iu,
+  /\byour request was rejected as a result of our safety system\b/iu,
+  /\bwe've limited access to this content for safety reasons\b/iu,
+  /\bcontent_policy_violation\b/iu,
+  /\b(?:this|your)\s+(?:request|prompt|input|content)\s+(?:was|has been)\s+(?:flagged|blocked|rejected)\b[^.\n]{0,80}\b(?:usage polic(?:y|ies)|content (?:policy|management policy|filter)|safety (?:policy|classifier|system)|cyber[- ]?safety\s+(?:policy|classifier|filter))\b/iu,
+  /\b(?:this|your)\s+(?:request|prompt|input|content)\b[^.\n]{0,40}\bviolat(?:e|es|ing)\s+(?:our|openai'?s)\s+(?:usage|content|safety)\s+polic(?:y|ies)\b/iu,
 ];
-
-const ACP_SAFETY_REFUSAL_DRIVERS = new Set<string>(["grok", "kiro", "fx", "acpRegistry"]);
-
-const OPENCODE_EXPLICIT_REFUSAL_CODES = new Set<string>([
-  ...CODEX_EXPLICIT_REFUSAL_CODES,
-  "prohibited_content",
-]);
 
 const OPENCODE_SAFETY_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
   ...CLAUDE_SAFETY_MESSAGE_PATTERNS,
   ...CODEX_SAFETY_MESSAGE_PATTERNS,
-  /\bPROHIBITED_CONTENT\b/u,
 ];
 
 /**
  * Conservative, provider-specific classifier over the persisted root provider failure.
- * Inspects only the structured failure (`class`, `code`, `retryable`, `message`)—never assistant
- * prose. Antigravity is excluded because its agent maps `QUOTA_EXHAUSTED` to ACP `refusal`.
+ * Only supports drivers whose adapter failure mapping surfaces a verified API safety refusal
+ * (`claudeAgent`, `codex`, `opencode`). Generic ACP `stopReason: "refusal"` and Antigravity
+ * quota refusals always return `false`.
  */
 export function isSafetyRefusalFailure(
   driver: ProviderDriverKind | null,
@@ -180,14 +166,9 @@ export function isSafetyRefusalFailure(
   const code = normalizeErrorCode(failure.code);
   const message = failure.message;
 
-  if (driver === "antigravity") {
-    return false;
-  }
-
   if (driver === "claudeAgent") {
     if (CLAUDE_ROOT_REFUSAL_HINT.test(message)) return false;
-    if (code === "refusal") return true;
-    if (code !== null && !CLAUDE_API_SAFETY_CODES.has(code)) return false;
+    if (code === null || !CLAUDE_API_SAFETY_CODES.has(code)) return false;
     return CLAUDE_SAFETY_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
   }
 
@@ -198,14 +179,72 @@ export function isSafetyRefusalFailure(
     return CODEX_SAFETY_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
   }
 
-  if (ACP_SAFETY_REFUSAL_DRIVERS.has(driver)) {
-    return code === "refusal";
-  }
-
   if (driver === "opencode") {
-    if (code !== null && OPENCODE_EXPLICIT_REFUSAL_CODES.has(code)) return true;
+    if (code !== "api_error") return false;
     return OPENCODE_SAFETY_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
   }
 
   return false;
+}
+
+/**
+ * Serialized dispatch-time revalidation run inside `Orchestrator`'s per-thread lock so concurrent
+ * archive/settle/snooze/provider-switch/follow-up commands cannot race a failback dispatch.
+ */
+export function refusalFailbackDispatchIssue(
+  projection: Pick<
+    ProjectionRecords<"runs" | "runtimeRequests">,
+    "thread" | "runs" | "runtimeRequests"
+  >,
+  sourceRunId: RunId,
+  now: DateTime.Utc,
+): string | null {
+  const { thread, runs, runtimeRequests } = projection;
+  const source = runs.find((candidate) => candidate.id === sourceRunId);
+  if (source === undefined || source.status !== "failed") {
+    return "Refusal failback source run is no longer failed.";
+  }
+  if (latestExecutedRun(runs)?.id !== source.id) {
+    return "Refusal failback source run is no longer the latest executed run.";
+  }
+  if (runs.some((candidate) => candidate.ordinal > source.ordinal)) {
+    return "A newer run already exists on this thread.";
+  }
+  if (
+    runs.some(
+      (candidate) =>
+        candidate.status === "preparing" ||
+        candidate.status === "starting" ||
+        candidate.status === "running" ||
+        candidate.status === "waiting" ||
+        candidate.status === "queued",
+    )
+  ) {
+    return "Another run is already active or queued on this thread.";
+  }
+  if (source.delegatedTaskId !== undefined || isDelegatedAppThread(thread)) {
+    return "Delegated runs and subagent threads do not fail back.";
+  }
+  if (source.failoverChainId !== undefined) {
+    return "Run is already part of a failover or failback chain.";
+  }
+  if (thread.providerInstanceId !== source.providerInstanceId) {
+    return "Thread has already moved to another provider instance.";
+  }
+  if (thread.archivedAt !== null || thread.deletedAt !== null) {
+    return "Thread is archived or deleted.";
+  }
+  if (thread.settledOverride === "settled") {
+    return "Thread is settled.";
+  }
+  if (
+    thread.snoozedUntil != null &&
+    DateTime.toEpochMillis(thread.snoozedUntil) > DateTime.toEpochMillis(now)
+  ) {
+    return "Thread is snoozed.";
+  }
+  if (runtimeRequests.some((request) => request.status === "pending")) {
+    return "Thread has a pending runtime request.";
+  }
+  return null;
 }

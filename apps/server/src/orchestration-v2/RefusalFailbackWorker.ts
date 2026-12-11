@@ -1,8 +1,9 @@
 import {
   CommandId,
-  isDelegatedAppThread,
   MessageId,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2TurnItem,
   type ProviderDriverKind,
@@ -33,7 +34,11 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import type { ProjectionRecords } from "./ProjectionStore.ts";
-import { isSafetyRefusalFailure, resolveUpstreamVendor } from "./refusalFailbackDetector.ts";
+import {
+  isSafetyRefusalFailure,
+  refusalFailbackDispatchIssue,
+  resolveUpstreamVendor,
+} from "./refusalFailbackDetector.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 export const REFUSAL_FAILBACK_ID_PREFIX = "refusal-failback:";
@@ -41,14 +46,23 @@ const RETRY_SWEEP_DELAY = Duration.seconds(30);
 const RATIONALE_PREFIX = "failback after safety refusal from ";
 const MAX_RATIONALE_LENGTH = 256;
 
-const MUTATING_TURN_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
-  "file_change",
-  "command_execution",
-  "dynamic_tool",
-  "subagent",
-  "thread_created",
-  "fork",
+// Allowlist of strictly passive turn items so approvals and any unknown/new item types fail closed.
+const PASSIVE_TURN_ITEM_TYPES = new Set<string>([
+  "user_message",
+  "assistant_message",
+  "reasoning",
+  "error",
+  "system_notice",
+  "notification",
+  "handoff",
+  "compaction",
+  "file_search",
+  "web_search",
+  "proposed_plan",
+  "todo_list",
 ]);
+
+const ACCEPTED_APPROVAL_DECISIONS = new Set<string>(["accept", "acceptForSession", "acceptAlways"]);
 
 function oneLine(text: string, maxLength: number): string {
   const line = text.replace(/\s+/gu, " ").trim();
@@ -76,29 +90,49 @@ function driverForInstance(
   );
 }
 
+function isPassiveTurnItem(item: OrchestrationV2TurnItem): boolean {
+  if (PASSIVE_TURN_ITEM_TYPES.has(item.type)) return true;
+  if (item.type === "checkpoint") {
+    return item.files.length === 0 && (item.filesTotal?.count ?? 0) === 0;
+  }
+  return false;
+}
+
 function hasMutatingRunActivity(
-  runId: RunId,
+  run: Pick<OrchestrationV2Run, "id" | "rootNodeId">,
   turnItems: readonly OrchestrationV2TurnItem[],
+  runtimeRequests: readonly OrchestrationV2RuntimeRequest[],
 ): boolean {
-  return turnItems.some(
-    (item) =>
-      item.runId === runId &&
-      (MUTATING_TURN_ITEM_TYPES.has(item.type) ||
-        (item.type === "checkpoint" &&
-          (item.files.length > 0 || (item.filesTotal?.count ?? 0) > 0))),
+  if (turnItems.some((item) => item.runId === run.id && !isPassiveTurnItem(item))) {
+    return true;
+  }
+  return runtimeRequests.some(
+    (request) =>
+      run.rootNodeId !== null &&
+      request.nodeId === run.rootNodeId &&
+      request.status === "resolved" &&
+      request.decision !== undefined &&
+      ACCEPTED_APPROVAL_DECISIONS.has(request.decision),
   );
 }
 
-function isResendableUserMessage(
+function isGenuineUserMessage(
   message: OrchestrationV2ConversationMessage | undefined,
+  run: Pick<OrchestrationV2Run, "outputSchema">,
 ): message is OrchestrationV2ConversationMessage {
   return (
     message !== undefined &&
     message.role === "user" &&
+    message.createdBy === "user" &&
+    (message.creationSource === "web" || message.creationSource === "mobile") &&
+    message.scheduledTaskId === undefined &&
+    message.senderThreadId === undefined &&
+    message.linkedSender === undefined &&
     message.notification === undefined &&
     message.delegatedCompletion === undefined &&
     message.idleCompaction === undefined &&
     message.workflowScript !== true &&
+    run.outputSchema === undefined &&
     (message.text.trim().length > 0 || message.attachments.length > 0)
   );
 }
@@ -121,7 +155,7 @@ export type RefusalFailbackDecision =
 
 /**
  * Decides whether a failed run qualifies for an opt-in, single-attempt refusal failback to a
- * pre-configured target on a different provider instance and upstream vendor.
+ * pre-configured target on a different provider instance and verified upstream vendor.
  */
 export function refusalFailbackDecision(input: {
   readonly projection: ProjectionRecords<"runs" | "turnItems" | "runtimeRequests">;
@@ -131,7 +165,7 @@ export function refusalFailbackDecision(input: {
   readonly settings: ServerSettingsValue;
   readonly now: number;
 }): RefusalFailbackDecision {
-  const { enabled, target } = input.settings.refusalFailback;
+  const { enabled, target, enabledAt } = input.settings.refusalFailback;
   if (!enabled) {
     return { kind: "skip", reason: "Refusal failback is disabled.", recordReceipt: false };
   }
@@ -142,66 +176,42 @@ export function refusalFailbackDecision(input: {
       recordReceipt: false,
     };
   }
+  const enabledAtMs = enabledAt === null ? NaN : Date.parse(enabledAt);
+  if (!Number.isFinite(enabledAtMs)) {
+    return {
+      kind: "skip",
+      reason: "Refusal failback activation timestamp is missing.",
+      recordReceipt: false,
+    };
+  }
 
   const { thread, runs, turnItems, runtimeRequests } = input.projection;
   const run = latestExecutedRun(runs);
   if (run?.id !== input.runId || run.status !== "failed") {
     return { kind: "skip", reason: "Run is not the latest failed run.", recordReceipt: true };
   }
-  if (
-    runs.some(
-      (candidate) =>
-        candidate.status === "preparing" ||
-        candidate.status === "starting" ||
-        candidate.status === "running" ||
-        candidate.status === "waiting" ||
-        candidate.status === "queued",
-    )
-  ) {
+
+  const dispatchIssue = refusalFailbackDispatchIssue(
+    input.projection,
+    input.runId,
+    DateTime.makeUnsafe(input.now),
+  );
+  if (dispatchIssue !== null) {
+    return { kind: "skip", reason: dispatchIssue, recordReceipt: true };
+  }
+
+  const failedAtMs = run.completedAt ? DateTime.toEpochMillis(run.completedAt) : NaN;
+  if (!Number.isFinite(failedAtMs) || failedAtMs < enabledAtMs) {
     return {
       kind: "skip",
-      reason: "Another run is already active or queued on this thread.",
-      recordReceipt: true,
-    };
-  }
-  if (run.delegatedTaskId !== undefined || isDelegatedAppThread(thread)) {
-    return {
-      kind: "skip",
-      reason: "Delegated runs and subagent threads do not fail back.",
-      recordReceipt: true,
-    };
-  }
-  if (run.failoverChainId !== undefined) {
-    return {
-      kind: "skip",
-      reason: "Run is already part of a failover or failback chain.",
-      recordReceipt: true,
-    };
-  }
-  if (thread.providerInstanceId !== run.providerInstanceId) {
-    return {
-      kind: "skip",
-      reason: "Thread has already moved to another provider instance.",
-      recordReceipt: true,
-    };
-  }
-  if (thread.archivedAt !== null || thread.deletedAt !== null) {
-    return { kind: "skip", reason: "Thread is archived or deleted.", recordReceipt: true };
-  }
-  if (thread.settledOverride === "settled") {
-    return { kind: "skip", reason: "Thread is settled.", recordReceipt: true };
-  }
-  if (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > input.now) {
-    return { kind: "skip", reason: "Thread is snoozed.", recordReceipt: true };
-  }
-  if (runtimeRequests.some((request) => request.status === "pending")) {
-    return {
-      kind: "skip",
-      reason: "Thread has a pending runtime request.",
+      reason: "Refused run completed before refusal failback was enabled for this target.",
       recordReceipt: true,
     };
   }
 
+  const sourceProvider = input.providers.find(
+    (entry) => entry.instanceId === run.providerInstanceId,
+  );
   const sourceDriver = driverForInstance(run.providerInstanceId, input.providers, input.settings);
   const failure = latestRootProviderFailure(run, turnItems);
   if (!isSafetyRefusalFailure(sourceDriver, failure)) {
@@ -212,19 +222,19 @@ export function refusalFailbackDecision(input: {
     };
   }
 
-  if (hasMutatingRunActivity(run.id, turnItems)) {
+  if (hasMutatingRunActivity(run, turnItems, runtimeRequests)) {
     return {
       kind: "skip",
       reason:
-        "Refused run had mutating activity; skipping failback to avoid duplicating side effects.",
+        "Refused run had mutating or unverified activity; skipping failback to avoid duplicating side effects.",
       recordReceipt: true,
     };
   }
 
-  if (!isResendableUserMessage(input.userMessage)) {
+  if (!isGenuineUserMessage(input.userMessage, run)) {
     return {
       kind: "skip",
-      reason: "Original user message cannot be re-sent safely.",
+      reason: "Only genuinely user-authored messages can fail back.",
       recordReceipt: true,
     };
   }
@@ -249,19 +259,23 @@ export function refusalFailbackDecision(input: {
   }
 
   const targetDriver = driverForInstance(target.instanceId, input.providers, input.settings);
-  const sourceVendor = resolveUpstreamVendor(sourceDriver, run.modelSelection.model);
+  const sourceVendor = resolveUpstreamVendor(
+    sourceDriver,
+    run.modelSelection.model,
+    sourceProvider,
+  );
   if (sourceVendor === null) {
     return {
       kind: "skip",
-      reason: `Refusal failback skipped: could not determine upstream vendor for refusing provider (${run.providerInstanceId} · ${run.modelSelection.model}).`,
+      reason: `Refusal failback skipped: could not determine verified upstream vendor for refusing provider (${run.providerInstanceId} · ${run.modelSelection.model}).`,
       recordReceipt: true,
     };
   }
-  const targetVendor = resolveUpstreamVendor(targetDriver, target.model);
+  const targetVendor = resolveUpstreamVendor(targetDriver, target.model, targetProvider);
   if (targetVendor === null) {
     return {
       kind: "skip",
-      reason: `Refusal failback skipped: could not determine upstream vendor for failback target (${target.instanceId} · ${target.model}).`,
+      reason: `Refusal failback skipped: could not determine verified upstream vendor for failback target (${target.instanceId} · ${target.model}).`,
       recordReceipt: true,
     };
   }
@@ -302,14 +316,10 @@ export function refusalFailbackDecision(input: {
       recordReceipt: true,
     };
   }
-  if (
-    !targetProvider.models.some(
-      (model) => model.slug === target.model || model.aliases?.includes(target.model),
-    )
-  ) {
+  if (!targetProvider.models.some((model) => model.slug === target.model)) {
     return {
       kind: "skip",
-      reason: `Refusal failback skipped: target provider does not offer model ${target.model}.`,
+      reason: `Refusal failback skipped: target provider does not offer canonical model ${target.model}.`,
       recordReceipt: true,
     };
   }
@@ -328,6 +338,7 @@ export function refusalFailbackDecision(input: {
       messageId: MessageId.make(id),
       threadId: thread.id,
       failoverChainId: run.id,
+      refusalFailbackOfRunId: run.id,
       modelSelection: target,
       modelSelectionExplicit: true,
       modelRouting: {
@@ -335,12 +346,13 @@ export function refusalFailbackDecision(input: {
         rationale,
         at: DateTime.makeUnsafe(input.now),
       },
+      ...(run.freshContext === true ? { freshContext: true } : {}),
       text: input.userMessage.text,
       ...(input.userMessage.context === undefined ? {} : { context: input.userMessage.context }),
       attachments: input.userMessage.attachments,
       dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "server",
+      createdBy: input.userMessage.createdBy,
+      creationSource: input.userMessage.creationSource,
     },
   };
 }
@@ -361,7 +373,8 @@ export const layer = Layer.effectDiscard(
       const serverSettings = yield* settings.getSettings;
       if (
         !serverSettings.refusalFailback.enabled ||
-        serverSettings.refusalFailback.target === null
+        serverSettings.refusalFailback.target === null ||
+        serverSettings.refusalFailback.enabledAt === null
       ) {
         return;
       }
@@ -427,7 +440,8 @@ export const layer = Layer.effectDiscard(
       const serverSettings = yield* settings.getSettings;
       if (
         !serverSettings.refusalFailback.enabled ||
-        serverSettings.refusalFailback.target === null
+        serverSettings.refusalFailback.target === null ||
+        serverSettings.refusalFailback.enabledAt === null
       ) {
         return;
       }

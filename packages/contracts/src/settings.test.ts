@@ -397,14 +397,25 @@ it("decodes optional model alias descriptions as trimmed, single-line text", () 
 
 it("defaults refusalFailback off with null target and decodes patches", () => {
   const target = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-5-5" };
-  expect(decodeServerSettings({}).refusalFailback).toEqual({ enabled: false, target: null });
+  expect(decodeServerSettings({}).refusalFailback).toEqual({
+    enabled: false,
+    target: null,
+    enabledAt: null,
+  });
   expect(decodeServerSettings({ refusalFailback: {} }).refusalFailback).toEqual({
     enabled: false,
     target: null,
+    enabledAt: null,
   });
   expect(
-    decodeServerSettings({ refusalFailback: { enabled: true, target } }).refusalFailback,
-  ).toEqual({ enabled: true, target });
+    decodeServerSettings({
+      refusalFailback: { enabled: true, target, enabledAt: "2026-12-11T00:00:00.000Z" },
+    }).refusalFailback,
+  ).toEqual({
+    enabled: true,
+    target,
+    enabledAt: "2026-12-11T00:00:00.000Z",
+  });
   expect(decodeServerSettingsPatch({ refusalFailback: { enabled: true } }).refusalFailback).toEqual(
     { enabled: true },
   );

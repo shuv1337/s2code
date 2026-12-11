@@ -1366,7 +1366,7 @@ function parseCodexRetryProgress(
   return { attempt, maxAttempts };
 }
 
-function codexErrorInfoCode(value: unknown): string | null {
+export function codexErrorInfoCode(value: unknown): string | null {
   if (typeof value === "string") {
     return value;
   }
@@ -1413,7 +1413,7 @@ function codexUsageLimitError(
   );
 }
 
-function codexTerminalFailureClass(
+export function codexTerminalFailureClass(
   errorInfo: CodexErrorInfo | null | undefined,
   code: string | null,
 ) {
@@ -1446,7 +1446,7 @@ function codexTerminalErrorNeedsEvidence(
  * Codex wraps structured service failures in generic turn errors. Preserve the
  * inner code and safe message; sharing allowance limits also change the class.
  */
-function withCodexManagedFailure(
+export function withCodexManagedFailure(
   failure: OrchestrationV2ProviderFailure,
   nativeError: unknown,
 ): OrchestrationV2ProviderFailure {

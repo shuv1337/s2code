@@ -1,48 +1,77 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it as effectIt } from "@effect/vitest";
 import {
   ChatAttachmentId,
   CommandId,
   DEFAULT_SERVER_SETTINGS,
+  EventId,
   MessageId,
+  type ModelSelection,
   NodeId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProviderFailure,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
   RunId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2TurnItem,
+  ScheduledTaskId,
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { it as effectIt } from "@effect/vitest";
+import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { describe, expect, it } from "vite-plus/test";
 
-import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as ModelManifest from "../provider/ModelManifest.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { providerFailureFromResult } from "./Adapters/ClaudeAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
-import * as EventStore from "./EventStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import type { ProjectionRecords } from "./ProjectionStore.ts";
-import * as ProjectionStore from "./ProjectionStore.ts";
+import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
 import * as RefusalFailbackWorker from "./RefusalFailbackWorker.ts";
 import {
   REFUSAL_FAILBACK_ID_PREFIX,
   formatRefusalFailbackRationale,
   refusalFailbackDecision,
 } from "./RefusalFailbackWorker.ts";
+import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import { refusalFailbackDispatchIssue } from "./refusalFailbackDetector.ts";
 
 type Projection = ProjectionRecords<"runs" | "turnItems" | "runtimeRequests">;
 
@@ -50,23 +79,49 @@ const claudeDriver = ProviderDriverKind.make("claudeAgent");
 const codexDriver = ProviderDriverKind.make("codex");
 const openCodeDriver = ProviderDriverKind.make("opencode");
 const cursorDriver = ProviderDriverKind.make("cursor");
+const antigravityDriver = ProviderDriverKind.make("antigravity");
 
 const claudeInstance = ProviderInstanceId.make("claudeAgent");
 const claudeBackupInstance = ProviderInstanceId.make("claude_backup");
 const codexInstance = ProviderInstanceId.make("codex");
+const codexPeerInstance = ProviderInstanceId.make("codex_peer");
 const openCodeInstance = ProviderInstanceId.make("opencode");
 const cursorInstance = ProviderInstanceId.make("cursor");
+const antigravityInstance = ProviderInstanceId.make("antigravity");
 
 const projectId = ProjectId.make("project:failback");
 const threadId = ThreadId.make("thread:failback");
 const runId = RunId.make("run:refused");
 const rootNodeId = NodeId.make("node:refused");
 const userMessageId = MessageId.make("message:user-1");
-const at = DateTime.makeUnsafe("2026-12-11T00:00:00.000Z");
+const enabledAtIso = "2026-12-11T00:00:00.000Z";
+const at = DateTime.makeUnsafe("2026-12-11T00:05:00.000Z");
+const beforeEnabledAt = DateTime.makeUnsafe("2026-12-10T23:59:00.000Z");
 const nowMs = DateTime.toEpochMillis(at);
 
-const sourceSelection = { instanceId: claudeInstance, model: "claude-opus-5-5" };
-const targetSelection = { instanceId: codexInstance, model: "gpt-6-astra" };
+const sourceSelection: ModelSelection = { instanceId: claudeInstance, model: "claude-opus-5-5" };
+const targetSelection: ModelSelection = { instanceId: codexInstance, model: "gpt-6-astra" };
+
+const claudeSafetyFailure = providerFailureFromResult(
+  {
+    type: "result",
+    subtype: "error_during_execution",
+    is_error: true,
+    errors: [
+      'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}',
+    ],
+    num_turns: 1,
+    duration_ms: 100,
+    duration_api_ms: 90,
+    total_cost_usd: 0,
+    session_id: "sess-1",
+    uuid: "uuid-1",
+    usage: {},
+    modelUsage: {},
+    permission_denials: [],
+  } as never,
+  at,
+)!;
 
 const attachment = {
   type: "image" as const,
@@ -112,19 +167,15 @@ const baseFailureItem = {
   status: "failed",
   ordinal: 2,
   updatedAt: at,
-  failure: {
-    class: "provider_error",
-    code: "api_error_400",
-    retryable: null,
-    message:
-      'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}',
-  },
+  failure: claudeSafetyFailure,
 };
 
 const makeProvider = (
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,
-  models: ReadonlyArray<string>,
+  models: ReadonlyArray<
+    string | { readonly slug: string; readonly aliases?: ReadonlyArray<string> }
+  >,
   overrides?: Partial<ServerProvider>,
 ): ServerProvider => ({
   instanceId,
@@ -134,8 +185,18 @@ const makeProvider = (
   version: null,
   status: "ready",
   auth: { status: "authenticated" },
-  checkedAt: "2026-12-11T00:00:00.000Z",
-  models: models.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: null })),
+  checkedAt: enabledAtIso,
+  models: models.map((entry) =>
+    typeof entry === "string"
+      ? { slug: entry, name: entry, isCustom: false, capabilities: null }
+      : {
+          slug: entry.slug,
+          name: entry.slug,
+          ...(entry.aliases === undefined ? {} : { aliases: entry.aliases }),
+          isCustom: false,
+          capabilities: null,
+        },
+  ),
   slashCommands: [],
   skills: [],
   ...overrides,
@@ -144,14 +205,24 @@ const makeProvider = (
 const baseProviders: ReadonlyArray<ServerProvider> = [
   makeProvider(claudeInstance, claudeDriver, ["claude-opus-5-5", "claude-sonnet-5-5"]),
   makeProvider(claudeBackupInstance, claudeDriver, ["claude-sonnet-5-5"]),
-  makeProvider(codexInstance, codexDriver, ["gpt-6-astra"]),
+  makeProvider(codexInstance, codexDriver, [
+    { slug: "gpt-6-astra", aliases: ["codex-latest"] },
+    "gpt-5-codex",
+  ]),
+  makeProvider(codexPeerInstance, codexDriver, ["gpt-6-astra"]),
   makeProvider(openCodeInstance, openCodeDriver, [
     "anthropic/claude-sonnet-5-5",
     "openai/gpt-5",
     "openrouter/auto",
     "opencode/big-pickle",
+    "uni/medium-gpt",
+    "uni/gpt-5",
   ]),
   makeProvider(cursorInstance, cursorDriver, ["auto", "claude-opus-4-8", "openai/gpt-5"]),
+  makeProvider(antigravityInstance, antigravityDriver, [
+    { slug: "claude-opus-4-6", aliases: ["antigravity-default"] },
+    "gemini-3-pro",
+  ]),
 ];
 
 const baseSettings = {
@@ -159,13 +230,16 @@ const baseSettings = {
   refusalFailback: {
     enabled: true,
     target: targetSelection,
+    enabledAt: enabledAtIso,
   },
   providerInstances: {
     [claudeInstance]: { driver: claudeDriver, enabled: true },
     [claudeBackupInstance]: { driver: claudeDriver, enabled: true },
     [codexInstance]: { driver: codexDriver, enabled: true },
+    [codexPeerInstance]: { driver: codexDriver, enabled: true },
     [openCodeInstance]: { driver: openCodeDriver, enabled: true },
     [cursorInstance]: { driver: cursorDriver, enabled: true },
+    [antigravityInstance]: { driver: antigravityDriver, enabled: true },
   },
 } as typeof DEFAULT_SERVER_SETTINGS;
 
@@ -218,7 +292,7 @@ function decide(overrides?: {
 }
 
 describe("refusalFailbackDecision", () => {
-  it("dispatches one deterministic message.dispatch preserving original text and attachments", () => {
+  it("dispatches one deterministic message.dispatch preserving user text, attachments, and sender provenance", () => {
     const decision = decide({
       projection: {
         extraTurnItems: [
@@ -242,6 +316,7 @@ describe("refusalFailbackDecision", () => {
       messageId: MessageId.make(expectedId),
       threadId,
       failoverChainId: runId,
+      refusalFailbackOfRunId: runId,
       modelSelection: targetSelection,
       modelSelectionExplicit: true,
       modelRouting: {
@@ -253,17 +328,32 @@ describe("refusalFailbackDecision", () => {
       attachments: baseUserMessage.attachments,
       dispatchMode: { type: "start_immediately" },
       createdBy: "user",
-      creationSource: "server",
+      creationSource: "web",
     });
   });
 
-  it("allows cross-vendor failback to a multi-vendor driver with an explicit different vendor prefix", () => {
+  it("preserves mobile creationSource and freshContext on genuine user messages", () => {
+    const decision = decide({
+      projection: { run: { freshContext: true } },
+      hasUserMessageOverride: true,
+      userMessage: { ...baseUserMessage, creationSource: "mobile" },
+    });
+    expect(decision.kind).toBe("dispatch");
+    if (decision.kind === "dispatch") {
+      expect(decision.command.createdBy).toBe("user");
+      expect(decision.command.creationSource).toBe("mobile");
+      expect(decision.command.freshContext).toBe(true);
+    }
+  });
+
+  it("allows cross-vendor failback to a verified multi-vendor model", () => {
     const decision = decide({
       settings: {
         ...baseSettings,
         refusalFailback: {
           enabled: true,
           target: { instanceId: openCodeInstance, model: "openai/gpt-5" },
+          enabledAt: enabledAtIso,
         },
       },
     });
@@ -296,7 +386,10 @@ describe("refusalFailbackDecision", () => {
     {
       name: "feature disabled (OFF by default)",
       overrides: {
-        settings: { ...baseSettings, refusalFailback: { enabled: false, target: targetSelection } },
+        settings: {
+          ...baseSettings,
+          refusalFailback: { enabled: false, target: targetSelection, enabledAt: null },
+        },
       },
       expectedReasonPart: "disabled",
       recordReceipt: false,
@@ -304,10 +397,30 @@ describe("refusalFailbackDecision", () => {
     {
       name: "target unset",
       overrides: {
-        settings: { ...baseSettings, refusalFailback: { enabled: true, target: null } },
+        settings: {
+          ...baseSettings,
+          refusalFailback: { enabled: true, target: null, enabledAt: null },
+        },
       },
       expectedReasonPart: "No refusal failback target",
       recordReceipt: false,
+    },
+    {
+      name: "activation timestamp missing",
+      overrides: {
+        settings: {
+          ...baseSettings,
+          refusalFailback: { enabled: true, target: targetSelection, enabledAt: null },
+        },
+      },
+      expectedReasonPart: "activation timestamp is missing",
+      recordReceipt: false,
+    },
+    {
+      name: "run completed before opt-in activation timestamp",
+      overrides: { projection: { run: { completedAt: beforeEnabledAt } } },
+      expectedReasonPart: "completed before refusal failback was enabled",
+      recordReceipt: true,
     },
     {
       name: "run already in a failback/failover chain",
@@ -336,7 +449,7 @@ describe("refusalFailbackDecision", () => {
           extraRuns: [{ ...baseRun, id: RunId.make("run:queued"), ordinal: 2, status: "queued" }],
         },
       },
-      expectedReasonPart: "active or queued",
+      expectedReasonPart: "newer run already exists",
       recordReceipt: true,
     },
     {
@@ -390,7 +503,7 @@ describe("refusalFailbackDecision", () => {
           extraTurnItems: [{ type: "file_change", id: "item:fc", runId, nodeId: rootNodeId }],
         },
       },
-      expectedReasonPart: "mutating activity",
+      expectedReasonPart: "mutating or unverified activity",
       recordReceipt: true,
     },
     {
@@ -402,27 +515,66 @@ describe("refusalFailbackDecision", () => {
           ],
         },
       },
-      expectedReasonPart: "mutating activity",
+      expectedReasonPart: "mutating or unverified activity",
       recordReceipt: true,
     },
     {
-      name: "run had dynamic_tool mutating activity",
+      name: "run had approval_request turn item",
       overrides: {
         projection: {
-          extraTurnItems: [{ type: "dynamic_tool", id: "item:tool", runId, nodeId: rootNodeId }],
+          extraTurnItems: [{ type: "approval_request", id: "item:ap", runId, nodeId: rootNodeId }],
         },
       },
-      expectedReasonPart: "mutating activity",
+      expectedReasonPart: "mutating or unverified activity",
       recordReceipt: true,
     },
     {
-      name: "run had subagent mutating activity",
+      name: "run had resolved accept approval runtime request",
       overrides: {
         projection: {
-          extraTurnItems: [{ type: "subagent", id: "item:sub", runId, nodeId: rootNodeId }],
+          runtimeRequests: [{ nodeId: rootNodeId, status: "resolved", decision: "accept" }],
         },
       },
-      expectedReasonPart: "mutating activity",
+      expectedReasonPart: "mutating or unverified activity",
+      recordReceipt: true,
+    },
+    {
+      name: "run had resolved acceptForSession approval runtime request",
+      overrides: {
+        projection: {
+          runtimeRequests: [
+            { nodeId: rootNodeId, status: "resolved", decision: "acceptForSession" },
+          ],
+        },
+      },
+      expectedReasonPart: "mutating or unverified activity",
+      recordReceipt: true,
+    },
+    {
+      name: "run had resolved acceptAlways approval runtime request",
+      overrides: {
+        projection: {
+          runtimeRequests: [{ nodeId: rootNodeId, status: "resolved", decision: "acceptAlways" }],
+        },
+      },
+      expectedReasonPart: "mutating or unverified activity",
+      recordReceipt: true,
+    },
+    {
+      name: "run had unknown/unclassified turn item (fails closed)",
+      overrides: {
+        projection: {
+          extraTurnItems: [
+            {
+              type: "future_custom_tool",
+              id: "item:unknown",
+              runId,
+              nodeId: rootNodeId,
+            } as unknown as OrchestrationV2TurnItem,
+          ],
+        },
+      },
+      expectedReasonPart: "mutating or unverified activity",
       recordReceipt: true,
     },
     {
@@ -440,13 +592,71 @@ describe("refusalFailbackDecision", () => {
           ],
         },
       },
-      expectedReasonPart: "mutating activity",
+      expectedReasonPart: "mutating or unverified activity",
       recordReceipt: true,
     },
     {
       name: "missing original user message",
       overrides: { hasUserMessageOverride: true, userMessage: undefined },
-      expectedReasonPart: "cannot be re-sent safely",
+      expectedReasonPart: "Only genuinely user-authored messages",
+      recordReceipt: true,
+    },
+    {
+      name: "agent-authored message",
+      overrides: {
+        hasUserMessageOverride: true,
+        userMessage: { ...baseUserMessage, createdBy: "agent" },
+      },
+      expectedReasonPart: "Only genuinely user-authored messages",
+      recordReceipt: true,
+    },
+    {
+      name: "server-created message",
+      overrides: {
+        hasUserMessageOverride: true,
+        userMessage: { ...baseUserMessage, creationSource: "server" },
+      },
+      expectedReasonPart: "Only genuinely user-authored messages",
+      recordReceipt: true,
+    },
+    {
+      name: "mcp-created message",
+      overrides: {
+        hasUserMessageOverride: true,
+        userMessage: { ...baseUserMessage, creationSource: "mcp" },
+      },
+      expectedReasonPart: "Only genuinely user-authored messages",
+      recordReceipt: true,
+    },
+    {
+      name: "scheduled task run (including freshContext scheduled run)",
+      overrides: {
+        projection: { run: { freshContext: true } },
+        hasUserMessageOverride: true,
+        userMessage: {
+          ...baseUserMessage,
+          scheduledTaskId: ScheduledTaskId.make("sched:1"),
+        },
+      },
+      expectedReasonPart: "Only genuinely user-authored messages",
+      recordReceipt: true,
+    },
+    {
+      name: "peer thread-sent message (senderThreadId)",
+      overrides: {
+        hasUserMessageOverride: true,
+        userMessage: { ...baseUserMessage, senderThreadId: ThreadId.make("thread:peer") },
+      },
+      expectedReasonPart: "Only genuinely user-authored messages",
+      recordReceipt: true,
+    },
+    {
+      name: "workflow script message",
+      overrides: {
+        hasUserMessageOverride: true,
+        userMessage: { ...baseUserMessage, workflowScript: true },
+      },
+      expectedReasonPart: "Only genuinely user-authored messages",
       recordReceipt: true,
     },
     {
@@ -457,6 +667,7 @@ describe("refusalFailbackDecision", () => {
           refusalFailback: {
             enabled: true,
             target: { instanceId: claudeInstance, model: "claude-sonnet-5-5" },
+            enabledAt: enabledAtIso,
           },
         },
       },
@@ -471,6 +682,22 @@ describe("refusalFailbackDecision", () => {
           refusalFailback: {
             enabled: true,
             target: { instanceId: claudeBackupInstance, model: "claude-sonnet-5-5" },
+            enabledAt: enabledAtIso,
+          },
+        },
+      },
+      expectedReasonPart: "same upstream vendor (anthropic)",
+      recordReceipt: true,
+    },
+    {
+      name: "different driver but same upstream vendor (claudeAgent -> antigravity claude-opus-4-6)",
+      overrides: {
+        settings: {
+          ...baseSettings,
+          refusalFailback: {
+            enabled: true,
+            target: { instanceId: antigravityInstance, model: "claude-opus-4-6" },
+            enabledAt: enabledAtIso,
           },
         },
       },
@@ -485,6 +712,7 @@ describe("refusalFailbackDecision", () => {
           refusalFailback: {
             enabled: true,
             target: { instanceId: openCodeInstance, model: "anthropic/claude-sonnet-5-5" },
+            enabledAt: enabledAtIso,
           },
         },
       },
@@ -492,41 +720,28 @@ describe("refusalFailbackDecision", () => {
       recordReceipt: true,
     },
     {
-      name: "indeterminate target upstream vendor (cursor auto)",
+      name: "custom OpenCode provider id on target side (uni/medium-gpt)",
       overrides: {
         settings: {
           ...baseSettings,
           refusalFailback: {
             enabled: true,
-            target: { instanceId: cursorInstance, model: "auto" },
+            target: { instanceId: openCodeInstance, model: "uni/medium-gpt" },
+            enabledAt: enabledAtIso,
           },
         },
       },
-      expectedReasonPart: "could not determine upstream vendor for failback target",
+      expectedReasonPart: "could not determine verified upstream vendor for failback target",
       recordReceipt: true,
     },
     {
-      name: "indeterminate target upstream vendor (opencode openrouter/auto)",
-      overrides: {
-        settings: {
-          ...baseSettings,
-          refusalFailback: {
-            enabled: true,
-            target: { instanceId: openCodeInstance, model: "openrouter/auto" },
-          },
-        },
-      },
-      expectedReasonPart: "could not determine upstream vendor for failback target",
-      recordReceipt: true,
-    },
-    {
-      name: "indeterminate source upstream vendor (opencode/big-pickle)",
+      name: "custom OpenCode provider id on source side (uni/medium-gpt)",
       overrides: {
         projection: {
           thread: { providerInstanceId: openCodeInstance },
           run: {
             providerInstanceId: openCodeInstance,
-            modelSelection: { instanceId: openCodeInstance, model: "opencode/big-pickle" },
+            modelSelection: { instanceId: openCodeInstance, model: "uni/medium-gpt" },
           },
           failure: {
             failure: {
@@ -537,7 +752,37 @@ describe("refusalFailbackDecision", () => {
           },
         },
       },
-      expectedReasonPart: "could not determine upstream vendor for refusing provider",
+      expectedReasonPart: "could not determine verified upstream vendor for refusing provider",
+      recordReceipt: true,
+    },
+    {
+      name: "indeterminate target upstream vendor (cursor auto)",
+      overrides: {
+        settings: {
+          ...baseSettings,
+          refusalFailback: {
+            enabled: true,
+            target: { instanceId: cursorInstance, model: "auto" },
+            enabledAt: enabledAtIso,
+          },
+        },
+      },
+      expectedReasonPart: "could not determine verified upstream vendor for failback target",
+      recordReceipt: true,
+    },
+    {
+      name: "catalog alias target (codex-latest) fails closed",
+      overrides: {
+        settings: {
+          ...baseSettings,
+          refusalFailback: {
+            enabled: true,
+            target: { instanceId: codexInstance, model: "codex-latest" },
+            enabledAt: enabledAtIso,
+          },
+        },
+      },
+      expectedReasonPart: "could not determine verified upstream vendor for failback target",
       recordReceipt: true,
     },
     {
@@ -565,7 +810,7 @@ describe("refusalFailbackDecision", () => {
               driver: codexDriver,
               enabled: true,
               usageLimitDisabled: {
-                at: "2026-12-11T00:00:00.000Z",
+                at: enabledAtIso,
                 message: "Usage limit reached",
               },
             },
@@ -582,11 +827,12 @@ describe("refusalFailbackDecision", () => {
           ...baseSettings,
           refusalFailback: {
             enabled: true,
-            target: { instanceId: codexInstance, model: "gpt-nonexistent" },
+            target: { instanceId: codexInstance, model: "gpt-9-nonexistent" },
+            enabledAt: enabledAtIso,
           },
         },
       },
-      expectedReasonPart: "does not offer model",
+      expectedReasonPart: "does not offer canonical model",
       recordReceipt: true,
     },
   ])("skips when $name", ({ overrides, expectedReasonPart, recordReceipt }) => {
@@ -599,234 +845,705 @@ describe("refusalFailbackDecision", () => {
   });
 });
 
-describe("RefusalFailbackWorker layer idempotency", () => {
-  effectIt.effect(
-    "dispatches at most once per refused runId even when run.updated fires repeatedly",
+describe("refusalFailbackDispatchIssue", () => {
+  it("returns null when thread and source run remain eligible", () => {
+    expect(refusalFailbackDispatchIssue(makeProjection(), runId, at)).toBeNull();
+  });
+
+  it("rejects when a newer run was dispatched concurrently", () => {
+    const issue = refusalFailbackDispatchIssue(
+      makeProjection({
+        extraRuns: [{ ...baseRun, id: RunId.make("run:newer"), ordinal: 2, status: "completed" }],
+      }),
+      runId,
+      at,
+    );
+    expect(issue).toContain("latest executed run");
+  });
+});
+
+interface RuntimeMember {
+  readonly driver: ProviderDriverKind;
+  readonly models: ReadonlyArray<string>;
+  readonly enabled?: boolean;
+  readonly disableOnUsageLimit?: boolean;
+  readonly usageLimitDisabled?: { readonly at: string; readonly message: string };
+  readonly failure?: OrchestrationV2ProviderFailure;
+}
+
+const layerPlatform = Layer.merge(
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+  Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+    resolveLink: () => Effect.die("unused title link"),
+  }),
+);
+const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
+  prefix: "t3-refusal-failback-",
+});
+const layerCheckpointStore = CheckpointStore.layer.pipe(
+  Layer.provide(
+    VcsDriverRegistry.layer.pipe(
+      Layer.provide(VcsProcess.layer),
+      Layer.provide(layerServerConfig),
+      Layer.provide(layerPlatform),
+    ),
+  ),
+);
+
+const makeRuntimeProviderInstance = (
+  instanceId: ProviderInstanceId,
+  member: RuntimeMember,
+  startedTurns: Ref.Ref<ReadonlyArray<ProviderInstanceId>>,
+): ProviderInstance => {
+  const defaultModel = member.models[0] ?? "gpt-6-astra";
+  const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    instanceId,
+    driver: member.driver,
+    getCapabilities: () => Effect.succeed(AcpProviderCapabilitiesV2),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+    openSession: (sessionInput) =>
+      Effect.gen(function* () {
+        const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const now = yield* DateTime.now;
+        const unused = () => Effect.die("unused by refusal failback tests");
+        const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+          instanceId,
+          driver: member.driver,
+          providerSessionId: sessionInput.providerSessionId,
+          providerSession: {
+            id: sessionInput.providerSessionId,
+            driver: member.driver,
+            providerInstanceId: instanceId,
+            status: "ready",
+            cwd: sessionInput.runtimePolicy.cwd ?? process.cwd(),
+            model: defaultModel,
+            capabilities: AcpProviderCapabilitiesV2,
+            createdAt: now,
+            updatedAt: now,
+            lastError: null,
+          },
+          events: Stream.fromPubSub(events),
+          ensureThread: (threadInput) =>
+            Effect.succeed({
+              id: ProviderThreadId.make(`provider-thread:${instanceId}:${threadInput.threadId}`),
+              driver: member.driver,
+              providerInstanceId: instanceId,
+              providerSessionId: sessionInput.providerSessionId,
+              appThreadId: threadInput.threadId,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver: member.driver,
+                nativeId: `${instanceId}:${threadInput.threadId}`,
+                strength: "strong",
+              },
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: null,
+              lastRunOrdinal: null,
+              handoffIds: [],
+              contextUsage: null,
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+            }),
+          resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+          compactThread: unused,
+          startTurn: (turnInput) =>
+            Effect.gen(function* () {
+              yield* Ref.update(startedTurns, (list) => [...list, instanceId]);
+              const providerTurnId = ProviderTurnId.make(
+                `provider-turn:${instanceId}:${turnInput.attemptId}`,
+              );
+              const startedAt = yield* DateTime.now;
+              const status = member.failure === undefined ? "completed" : "failed";
+              yield* PubSub.publish(events, {
+                type: "provider_turn.updated",
+                driver: member.driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId: turnInput.providerThread.id,
+                  nodeId: turnInput.rootNodeId,
+                  runAttemptId: turnInput.attemptId,
+                  nativeTurnRef: {
+                    driver: member.driver,
+                    nativeId: `native-turn:${turnInput.attemptId}`,
+                    strength: "strong",
+                  },
+                  ordinal: turnInput.runOrdinal,
+                  status,
+                  startedAt,
+                  completedAt: startedAt,
+                },
+              });
+              yield* PubSub.publish(events, {
+                type: "turn.terminal",
+                driver: member.driver,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId,
+                runOrdinal: turnInput.runOrdinal,
+                ...(member.failure === undefined
+                  ? { status: "completed", failure: null }
+                  : {
+                      status: "failed",
+                      failureItemOrdinal: turnInput.runOrdinal * 100 + 2,
+                      failure: member.failure,
+                    }),
+                threadDisposition: "reusable",
+              });
+            }).pipe(Effect.forkDetach, Effect.asVoid),
+          steerTurn: () => Effect.void,
+          interruptTurn: () => Effect.void,
+          respondToRuntimeRequest: () => Effect.void,
+          readThreadSnapshot: unused,
+          rollbackThread: unused,
+          forkThread: unused,
+        };
+        return runtime;
+      }),
+  };
+  return {
+    instanceId,
+    driverKind: member.driver,
+    continuationIdentity: {
+      driverKind: member.driver,
+      continuationKey: `account:${instanceId}`,
+    },
+    displayName: undefined,
+    enabled: member.enabled ?? true,
+    snapshot: {
+      getSnapshot: Effect.succeed(
+        makeProvider(instanceId, member.driver, member.models, {
+          enabled: member.enabled ?? true,
+        }),
+      ),
+    } as unknown as ProviderInstance["snapshot"],
+    orchestrationAdapter: adapter,
+    textGeneration: {} as ProviderInstance["textGeneration"],
+  };
+};
+
+interface RuntimeBoot {
+  readonly databasePath?: string;
+  readonly refusalFailback: typeof DEFAULT_SERVER_SETTINGS.refusalFailback;
+  readonly failbackWorker?: boolean;
+  readonly registryTick?: SubscriptionRef.SubscriptionRef<number>;
+  readonly onRejectedReceipt?: (commandId: CommandId) => Effect.Effect<void>;
+}
+
+const runFailbackRuntime = <A, E, R>(
+  membersMap: Record<string, RuntimeMember>,
+  boot: RuntimeBoot,
+  body: (input: {
+    readonly startedTurns: Ref.Ref<ReadonlyArray<ProviderInstanceId>>;
+  }) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const workspaceScope = yield* Effect.scope;
+    const startedTurns = yield* Ref.make<ReadonlyArray<ProviderInstanceId>>([]);
+    const members = Object.entries(membersMap).map(
+      ([id, member]) => [ProviderInstanceId.make(id), member] as const,
+    );
+    const layerInstances = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+      getInstance: (instanceId) =>
+        Effect.succeed(
+          members
+            .filter(([id]) => id === instanceId)
+            .map(([id, member]) => makeRuntimeProviderInstance(id, member, startedTurns))[0],
+        ),
+      listInstances: Effect.succeed(
+        members.map(([id, member]) => makeRuntimeProviderInstance(id, member, startedTurns)),
+      ),
+      listUnavailable: Effect.succeed([]),
+      streamChanges: Stream.empty,
+      subscribeChanges: Effect.never,
+    });
+    const layerSettings = ServerSettings.layerTest({
+      refusalFailback: boot.refusalFailback,
+      providerInstances: Object.fromEntries(
+        members.map(([id, member]) => [
+          id,
+          {
+            driver: member.driver,
+            enabled: member.enabled ?? true,
+            ...(member.disableOnUsageLimit === undefined
+              ? {}
+              : { disableOnUsageLimit: member.disableOnUsageLimit }),
+            ...(member.usageLimitDisabled === undefined
+              ? {}
+              : { usageLimitDisabled: member.usageLimitDisabled }),
+          },
+        ]),
+      ),
+    });
+    const providerList = members.map(([id, member]) =>
+      makeProvider(id, member.driver, member.models, { enabled: member.enabled ?? true }),
+    );
+    const layerProviders = Layer.mock(ProviderRegistry.ProviderRegistry)({
+      getProviders: Effect.succeed(providerList),
+      streamChanges: boot.registryTick
+        ? SubscriptionRef.changes(boot.registryTick).pipe(Stream.map(() => providerList))
+        : Stream.empty,
+    });
+    const layerEventSink =
+      boot.onRejectedReceipt === undefined
+        ? RuntimeLayer.layerEventSink
+        : Layer.effect(
+            EventSink.EventSinkV2,
+            Effect.gen(function* () {
+              const realSink = yield* EventSink.EventSinkV2;
+              return EventSink.EventSinkV2.of({
+                ...realSink,
+                commitRejectedCommand: (input) =>
+                  realSink
+                    .commitRejectedCommand(input)
+                    .pipe(Effect.tap(() => boot.onRejectedReceipt!(input.commandId))),
+              });
+            }),
+          ).pipe(Layer.provide(RuntimeLayer.layerEventSink));
+    const layerRuntime = Layer.mergeAll(
+      RuntimeLayer.layer,
+      layerEventSink,
+      ProjectStore.layer,
+      CommandReceiptStore.layer,
+      boot.failbackWorker === false
+        ? Layer.empty
+        : RefusalFailbackWorker.layer.pipe(
+            Layer.provide(Layer.merge(RuntimeLayer.layer, layerEventSink)),
+          ),
+    ).pipe(
+      Layer.provide(McpSessionRegistryTestkit.layer),
+      Layer.provide(McpProviderSessions.layer),
+      Layer.provide(
+        boot.databasePath === undefined
+          ? SqlitePersistence.layerMemory
+          : SqlitePersistence.layerFromPath(boot.databasePath),
+      ),
+      Layer.provide(layerCheckpointStore),
+      Layer.provide(layerServerConfig),
+      Layer.provide(ModelManifest.layerTest),
+      Layer.provide(layerInstances),
+      Layer.provide(
+        Layer.mock(GitWorkflow.GitWorkflowService)({
+          pruneWorktrees: () => Effect.void,
+          createWorktree: () => Effect.succeed({} as never),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+      ),
+      Layer.provide(
+        Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
+          runForThread: () => Effect.succeed({ status: "no-script" }),
+        }),
+      ),
+      Layer.provide(layerNoTaskFolders),
+      Layer.provide(layerPlatform),
+      Layer.provideMerge(layerProviders.pipe(Layer.provideMerge(layerSettings))),
+    );
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* EffectWorker.runDaemon.pipe(Effect.forkScoped);
+        return yield* body({ startedTurns }).pipe(Scope.provide(workspaceScope));
+      }).pipe(Effect.provide(layerRuntime)),
+    );
+  }).pipe(Effect.scoped);
+
+const startUserThread = Effect.fn("RefusalFailbackTest.startUserThread")(function* (
+  name: string,
+  selection: ModelSelection,
+  workspaceRoot?: string,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const now = DateTime.formatIso(yield* DateTime.now);
+  const pid = ProjectId.make(`project:${name}`);
+  const tid = ThreadId.make(`thread:${name}`);
+  yield* projects.apply({
+    sequence: 0,
+    eventId: EventId.make(`seed:${pid}`),
+    aggregateKind: "project",
+    aggregateId: pid,
+    occurredAt: now,
+    commandId: null,
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    type: "project.created",
+    payload: {
+      projectId: pid,
+      title: name,
+      workspaceRoot: workspaceRoot ?? (yield* checkpointWorkspace(name)),
+      defaultModelSelection: selection,
+      scripts: [],
+      createdAt: now,
+      updatedAt: now,
+    },
+  });
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create:${name}`),
+    threadId: tid,
+    projectId: pid,
+    title: name,
+    modelSelection: selection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  yield* threads.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make(`send:${name}:1`),
+    messageId: MessageId.make(`send:${name}:1`),
+    threadId: tid,
+    text: "Explain how memory protection works in this kernel module.",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+  return tid;
+});
+
+const awaitThread = Effect.fn("RefusalFailbackTest.awaitThread")(function* (
+  tid: ThreadId,
+  ready: (projection: OrchestrationV2ThreadProjection) => boolean,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const afterSequence = yield* eventSink.latestSequence();
+  const current = yield* orchestrator.getThreadProjection(tid);
+  if (ready(current)) return current;
+  const [match] = yield* eventSink.stream({ afterSequence }).pipe(
+    Stream.mapEffect(() => orchestrator.getThreadProjection(tid)),
+    Stream.filter(ready),
+    Stream.take(1),
+    Stream.runCollect,
+  );
+  return match ?? (yield* Effect.die("Event stream ended before thread reached expected state."));
+});
+
+const isSettledRuns = (count: number) => (projection: OrchestrationV2ThreadProjection) =>
+  projection.runs.length === count &&
+  projection.runs.every((run) => ["completed", "failed", "interrupted"].includes(run.status));
+
+describe("RefusalFailbackWorker runtime integration", () => {
+  effectIt.live(
+    "accepts exactly one failback dispatch and stays idempotent across restart and registry refresh",
     () =>
       Effect.gen(function* () {
-        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
-        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
-        const firstDispatchDone = yield* Deferred.make<void>();
-        const secondEventSettled = yield* Deferred.make<void>();
-        const settingsReads = yield* Ref.make(0);
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-refusal-restart-" });
+        const databasePath = `${dir}/state.sqlite`;
+        const workspaceRoot = yield* checkpointWorkspace("refusal-restart");
+        const bootEnabledAt = DateTime.formatIso(
+          DateTime.subtract(yield* DateTime.now, { minutes: 1 }),
+        );
+        const members: Record<string, RuntimeMember> = {
+          [claudeInstance]: {
+            driver: claudeDriver,
+            models: ["claude-opus-5-5"],
+            failure: claudeSafetyFailure,
+          },
+          [codexInstance]: {
+            driver: codexDriver,
+            models: ["gpt-6-astra"],
+          },
+        };
+        const refusalFailback = {
+          enabled: true,
+          target: targetSelection,
+          enabledAt: bootEnabledAt,
+        };
 
-        const persistenceLayer = Layer.mergeAll(
-          CommandReceiptStore.layer,
-          EventSink.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                EventStore.layer,
-                ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
-                CommandReceiptStore.layer,
-              ),
-            ),
-          ),
-        ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
-
-        const stubOrchestrator = Layer.succeed(
-          Orchestrator.OrchestratorV2,
-          Orchestrator.OrchestratorV2.of({
-            streamDomainEvents: Stream.fromQueue(events),
-            getShellSnapshot: () => Effect.succeed({ snapshotSequence: 0, threads: [] }),
-            getThreadRecords: () => Effect.succeed(makeProjection()),
-            getMessagesById: () => Effect.succeed(new Map([[userMessageId, baseUserMessage]])),
-          } as unknown as Orchestrator.OrchestratorV2["Service"]),
+        // Boot 1: refusal triggers one accepted failback dispatch creating run #2.
+        const firstBoot = yield* runFailbackRuntime(
+          members,
+          { databasePath, refusalFailback },
+          () =>
+            Effect.gen(function* () {
+              const tid = yield* startUserThread("restart", sourceSelection, workspaceRoot);
+              const projection = yield* awaitThread(tid, isSettledRuns(2));
+              const receipt = yield* CommandReceiptStore.CommandReceiptStoreV2.use((store) =>
+                store.getByCommandId(
+                  CommandId.make(`${REFUSAL_FAILBACK_ID_PREFIX}${projection.runs[0]!.id}`),
+                ),
+              );
+              return { tid, projection, receipt };
+            }),
         );
 
-        const stubThreads = Layer.effect(
-          ThreadManagement.ThreadManagementService,
-          Effect.gen(function* () {
-            const eventSink = yield* EventSink.EventSinkV2;
-            return ThreadManagement.ThreadManagementService.of({
-              dispatch: (command: OrchestrationV2ServerCommand) =>
-                Effect.gen(function* () {
-                  yield* eventSink.commitRejectedCommand({
-                    commandId: command.commandId,
-                    threadId: command.type === "message.dispatch" ? command.threadId : threadId,
-                    commandType: command.type,
-                    rejectedAt: at,
-                    error: "recorded-receipt-for-test",
-                  });
-                  yield* Ref.update(dispatched, (list) => [...list, command]);
-                  yield* Deferred.succeed(firstDispatchDone, undefined);
-                  return { sequence: 2 };
-                }),
-            } as unknown as ThreadManagement.ThreadManagementService["Service"]);
-          }),
+        expect(firstBoot.projection.runs).toHaveLength(2);
+        expect(firstBoot.projection.runs[0]?.status).toBe("failed");
+        expect(firstBoot.projection.runs[1]?.status).toBe("completed");
+        expect(firstBoot.projection.runs[1]?.providerInstanceId).toBe(codexInstance);
+        expect(firstBoot.projection.runs[1]?.failoverChainId).toBe(
+          firstBoot.projection.runs[0]?.id,
+        );
+        expect(firstBoot.projection.runs[1]?.modelRouting?.alias).toBeNull();
+        expect(firstBoot.projection.runs[1]?.modelRouting?.rationale).toBe(
+          "failback after safety refusal from claudeAgent · claude-opus-5-5",
+        );
+        expect(Option.isSome(firstBoot.receipt)).toBe(true);
+        if (Option.isSome(firstBoot.receipt)) {
+          expect(firstBoot.receipt.value.status).toBe("accepted");
+        }
+
+        // Boot 2: restart against the same SQLite DB, trigger registry refresh, and drain via sentinel.
+        const registryTick = yield* SubscriptionRef.make(0);
+        const afterRestart = yield* runFailbackRuntime(
+          members,
+          { databasePath, refusalFailback, registryTick },
+          () =>
+            Effect.gen(function* () {
+              yield* SubscriptionRef.update(registryTick, (n) => n + 1);
+              const sentinel = yield* startUserThread(
+                "restart-sentinel",
+                sourceSelection,
+                workspaceRoot,
+              );
+              yield* awaitThread(sentinel, isSettledRuns(2));
+              return yield* Orchestrator.OrchestratorV2.use((o) =>
+                o.getThreadProjection(firstBoot.tid),
+              );
+            }),
         );
 
-        const stubSettings = Layer.succeed(
-          ServerSettings.ServerSettingsService,
-          ServerSettings.ServerSettingsService.of({
-            getSettings: Ref.updateAndGet(settingsReads, (n) => n + 1).pipe(
-              Effect.tap((count) =>
-                // 1: initial sweep, 2: first failed event, 3: second failed event
-                count >= 3 ? Deferred.succeed(secondEventSettled, undefined) : Effect.void,
-              ),
-              Effect.as(baseSettings),
-            ),
-          } as unknown as ServerSettings.ServerSettingsService["Service"]),
-        );
-
-        const stubRegistry = Layer.succeed(
-          ProviderRegistry.ProviderRegistry,
-          ProviderRegistry.ProviderRegistry.of({
-            getProviders: Effect.succeed(baseProviders),
-            streamChanges: Stream.empty,
-          } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
-        );
-
-        const workerLayer = RefusalFailbackWorker.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              stubOrchestrator,
-              stubThreads.pipe(Layer.provide(persistenceLayer)),
-              stubSettings,
-              stubRegistry,
-              persistenceLayer,
-            ),
-          ),
-        );
-
-        const failedEvent = {
-          type: "run.updated",
-          payload: { id: runId, threadId, status: "failed" },
-        } as unknown as OrchestrationV2DomainEvent;
-
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            yield* Layer.build(workerLayer);
-            yield* Queue.offer(events, failedEvent);
-            yield* Deferred.await(firstDispatchDone);
-            // Re-emitting the same failed run event hits the persisted SQLite command receipt.
-            yield* Queue.offer(events, failedEvent);
-            yield* Deferred.await(secondEventSettled);
-          }),
-        );
-
-        const sent = yield* Ref.get(dispatched);
-        expect(sent).toHaveLength(1);
-        expect(sent[0]?.commandId).toBe(CommandId.make(`${REFUSAL_FAILBACK_ID_PREFIX}${runId}`));
-      }),
+        expect(afterRestart.runs).toHaveLength(2);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  effectIt.effect(
-    "persists skip rationale receipt when vendor is indeterminate and never dispatches",
+  effectIt.live(
+    "never sweeps refusals that occurred while disabled after enabling on restart or registry refresh",
     () =>
       Effect.gen(function* () {
-        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
-        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
-        const receiptWritten = yield* Deferred.make<void>();
-
-        const persistenceLayer = Layer.mergeAll(
-          CommandReceiptStore.layer,
-          EventSink.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                EventStore.layer,
-                ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
-                CommandReceiptStore.layer,
-              ),
-            ),
-          ),
-        ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
-
-        const stubOrchestrator = Layer.succeed(
-          Orchestrator.OrchestratorV2,
-          Orchestrator.OrchestratorV2.of({
-            streamDomainEvents: Stream.fromQueue(events),
-            getShellSnapshot: () => Effect.succeed({ snapshotSequence: 0, threads: [] }),
-            getThreadRecords: () => Effect.succeed(makeProjection()),
-            getMessagesById: () => Effect.succeed(new Map([[userMessageId, baseUserMessage]])),
-          } as unknown as Orchestrator.OrchestratorV2["Service"]),
-        );
-
-        const stubThreads = Layer.succeed(
-          ThreadManagement.ThreadManagementService,
-          ThreadManagement.ThreadManagementService.of({
-            dispatch: (command: OrchestrationV2ServerCommand) =>
-              Ref.update(dispatched, (list) => [...list, command]).pipe(Effect.as({ sequence: 2 })),
-          } as unknown as ThreadManagement.ThreadManagementService["Service"]),
-        );
-
-        const indeterminateSettings = {
-          ...baseSettings,
-          refusalFailback: {
-            enabled: true,
-            target: { instanceId: cursorInstance, model: "auto" },
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-refusal-optin-" });
+        const databasePath = `${dir}/state.sqlite`;
+        const workspaceRoot = yield* checkpointWorkspace("refusal-optin");
+        const members: Record<string, RuntimeMember> = {
+          [claudeInstance]: {
+            driver: claudeDriver,
+            models: ["claude-opus-5-5"],
+            failure: claudeSafetyFailure,
+          },
+          [codexInstance]: {
+            driver: codexDriver,
+            models: ["gpt-6-astra"],
           },
         };
 
-        const stubSettings = Layer.succeed(
-          ServerSettings.ServerSettingsService,
-          ServerSettings.ServerSettingsService.of({
-            getSettings: Effect.succeed(indeterminateSettings),
-          } as unknown as ServerSettings.ServerSettingsService["Service"]),
+        // Boot 1: feature disabled; refusal happens before opt-in.
+        const preOptIn = yield* runFailbackRuntime(
+          members,
+          {
+            databasePath,
+            refusalFailback: { enabled: false, target: null, enabledAt: null },
+          },
+          () =>
+            Effect.gen(function* () {
+              const tid = yield* startUserThread("pre-optin", sourceSelection, workspaceRoot);
+              const projection = yield* awaitThread(tid, isSettledRuns(1));
+              return {
+                tid,
+                runId: projection.runs[0]!.id,
+                completedAt: projection.runs[0]!.completedAt!,
+              };
+            }),
         );
 
-        const stubRegistry = Layer.succeed(
-          ProviderRegistry.ProviderRegistry,
-          ProviderRegistry.ProviderRegistry.of({
-            getProviders: Effect.succeed(baseProviders),
-            streamChanges: Stream.empty,
-          } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+        // Boot 2: enable with enabledAt strictly after the old run's completion timestamp.
+        const enabledAfterOldRun = DateTime.formatIso(
+          DateTime.add(preOptIn.completedAt, { seconds: 1 }),
+        );
+        const expectedSkipCommandId = CommandId.make(
+          `${REFUSAL_FAILBACK_ID_PREFIX}${preOptIn.runId}`,
+        );
+        const skippedPreOptIn = yield* Deferred.make<void>();
+        const registryTick = yield* SubscriptionRef.make(0);
+
+        const afterEnable = yield* runFailbackRuntime(
+          members,
+          {
+            databasePath,
+            refusalFailback: {
+              enabled: true,
+              target: targetSelection,
+              enabledAt: enabledAfterOldRun,
+            },
+            registryTick,
+            onRejectedReceipt: (commandId) =>
+              commandId === expectedSkipCommandId
+                ? Deferred.succeed(skippedPreOptIn, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+          },
+          () =>
+            Effect.gen(function* () {
+              yield* Deferred.await(skippedPreOptIn);
+              yield* SubscriptionRef.update(registryTick, (n) => n + 1);
+              const projection = yield* Orchestrator.OrchestratorV2.use((o) =>
+                o.getThreadProjection(preOptIn.tid),
+              );
+              const receipt = yield* CommandReceiptStore.CommandReceiptStoreV2.use((store) =>
+                store.getByCommandId(expectedSkipCommandId),
+              );
+              return { projection, receipt };
+            }),
         );
 
-        const spyEventSink = Layer.effect(
-          EventSink.EventSinkV2,
-          Effect.gen(function* () {
-            const realSink = yield* EventSink.EventSinkV2;
-            return EventSink.EventSinkV2.of({
-              ...realSink,
-              commitRejectedCommand: (input) =>
-                realSink
-                  .commitRejectedCommand(input)
-                  .pipe(Effect.tap(() => Deferred.succeed(receiptWritten, undefined))),
-            });
-          }),
-        ).pipe(Layer.provide(persistenceLayer));
-
-        const workerLayer = Layer.merge(
-          RefusalFailbackWorker.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                persistenceLayer,
-                stubOrchestrator,
-                stubThreads,
-                stubSettings,
-                stubRegistry,
-                spyEventSink,
-              ),
-            ),
-          ),
-          persistenceLayer,
-        );
-
-        const failedEvent = {
-          type: "run.updated",
-          payload: { id: runId, threadId, status: "failed" },
-        } as unknown as OrchestrationV2DomainEvent;
-
-        const storedReceipt = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const services = yield* Layer.build(workerLayer);
-            yield* Queue.offer(events, failedEvent);
-            yield* Deferred.await(receiptWritten);
-            const receiptStore = yield* CommandReceiptStore.CommandReceiptStoreV2.pipe(
-              Effect.provide(services),
-            );
-            return yield* receiptStore.getByCommandId(
-              CommandId.make(`${REFUSAL_FAILBACK_ID_PREFIX}${runId}`),
-            );
-          }),
-        );
-
-        expect(yield* Ref.get(dispatched)).toHaveLength(0);
-        expect(Option.isSome(storedReceipt)).toBe(true);
-        if (Option.isSome(storedReceipt)) {
-          expect(storedReceipt.value.error).toContain(
-            "could not determine upstream vendor for failback target",
+        expect(afterEnable.projection.runs).toHaveLength(1);
+        expect(Option.isSome(afterEnable.receipt)).toBe(true);
+        if (Option.isSome(afterEnable.receipt)) {
+          expect(afterEnable.receipt.value.status).toBe("rejected");
+          expect(afterEnable.receipt.value.error).toContain(
+            "completed before refusal failback was enabled",
           );
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  effectIt.live(
+    "revalidates thread state under Orchestrator lock and refuses pool substitution when target is spent",
+    () =>
+      runFailbackRuntime(
+        {
+          [claudeInstance]: {
+            driver: claudeDriver,
+            models: ["claude-opus-5-5"],
+            failure: claudeSafetyFailure,
+          },
+          [codexInstance]: {
+            driver: codexDriver,
+            models: ["gpt-6-astra"],
+            enabled: false,
+            disableOnUsageLimit: true,
+            usageLimitDisabled: { at: enabledAtIso, message: "Usage limit reached" },
+          },
+          [codexPeerInstance]: {
+            driver: codexDriver,
+            models: ["gpt-6-astra"],
+            enabled: true,
+            disableOnUsageLimit: true,
+          },
+        },
+        {
+          refusalFailback: { enabled: false, target: null, enabledAt: null },
+          failbackWorker: false,
+        },
+        ({ startedTurns }) =>
+          Effect.gen(function* () {
+            const tid = yield* startUserThread("dispatch-guards", sourceSelection);
+            const failed = yield* awaitThread(tid, isSettledRuns(1));
+            const sourceRunId = failed.runs[0]!.id;
+
+            // 1. Target codex instance is spent while codex_peer is healthy: must fail closed, no pool failover.
+            const poolError = yield* ThreadManagement.ThreadManagementService.use((threads) =>
+              threads.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`${REFUSAL_FAILBACK_ID_PREFIX}${sourceRunId}:pool`),
+                messageId: MessageId.make(`${REFUSAL_FAILBACK_ID_PREFIX}${sourceRunId}:pool`),
+                threadId: tid,
+                failoverChainId: sourceRunId,
+                refusalFailbackOfRunId: sourceRunId,
+                modelSelection: targetSelection,
+                modelSelectionExplicit: true,
+                text: "Explain memory protection.",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              }),
+            ).pipe(Effect.flip);
+            expect(poolError._tag).toBe("OrchestratorDispatchError");
+            expect(yield* Ref.get(startedTurns)).not.toContain(codexPeerInstance);
+
+            // 2. Thread is settled concurrently before Orchestrator acquires lock: must reject.
+            yield* Orchestrator.OrchestratorV2.use((o) =>
+              o.dispatch({
+                type: "thread.settle",
+                commandId: CommandId.make("settle:dispatch-guards"),
+                threadId: tid,
+              }),
+            );
+            const settledError = yield* Orchestrator.OrchestratorV2.use((o) =>
+              o.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`${REFUSAL_FAILBACK_ID_PREFIX}${sourceRunId}:settled`),
+                messageId: MessageId.make(`${REFUSAL_FAILBACK_ID_PREFIX}${sourceRunId}:settled`),
+                threadId: tid,
+                failoverChainId: sourceRunId,
+                refusalFailbackOfRunId: sourceRunId,
+                modelSelection: { instanceId: codexPeerInstance, model: "gpt-6-astra" },
+                modelSelectionExplicit: true,
+                text: "Explain memory protection.",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              }),
+            ).pipe(Effect.flip);
+            expect(settledError._tag).toBe("OrchestratorDispatchError");
+
+            const finalProjection = yield* Orchestrator.OrchestratorV2.use((o) =>
+              o.getThreadProjection(tid),
+            );
+            expect(finalProjection.runs).toHaveLength(1);
+          }),
+      ),
+  );
+
+  effectIt.live(
+    "persists skip rationale receipt when target vendor is indeterminate and dispatches no run",
+    () =>
+      Effect.gen(function* () {
+        const receiptWritten = yield* Deferred.make<CommandId>();
+        const bootEnabledAt = DateTime.formatIso(
+          DateTime.subtract(yield* DateTime.now, { minutes: 1 }),
+        );
+        const result = yield* runFailbackRuntime(
+          {
+            [claudeInstance]: {
+              driver: claudeDriver,
+              models: ["claude-opus-5-5"],
+              failure: claudeSafetyFailure,
+            },
+            [openCodeInstance]: {
+              driver: openCodeDriver,
+              models: ["uni/medium-gpt"],
+            },
+          },
+          {
+            refusalFailback: {
+              enabled: true,
+              target: { instanceId: openCodeInstance, model: "uni/medium-gpt" },
+              enabledAt: bootEnabledAt,
+            },
+            onRejectedReceipt: (commandId) =>
+              Deferred.succeed(receiptWritten, commandId).pipe(Effect.asVoid),
+          },
+          () =>
+            Effect.gen(function* () {
+              const tid = yield* startUserThread("indeterminate", sourceSelection);
+              const projection = yield* awaitThread(tid, isSettledRuns(1));
+              const commandId = yield* Deferred.await(receiptWritten);
+              const receipt = yield* CommandReceiptStore.CommandReceiptStoreV2.use((store) =>
+                store.getByCommandId(commandId),
+              );
+              const finalProjection = yield* Orchestrator.OrchestratorV2.use((o) =>
+                o.getThreadProjection(tid),
+              );
+              return { projection, finalProjection, receipt };
+            }),
+        );
+
+        expect(result.finalProjection.runs).toHaveLength(1);
+        expect(Option.isSome(result.receipt)).toBe(true);
+        if (Option.isSome(result.receipt)) {
+          expect(result.receipt.value.status).toBe("rejected");
+          expect(result.receipt.value.error).toContain("verified upstream vendor");
         }
       }),
   );

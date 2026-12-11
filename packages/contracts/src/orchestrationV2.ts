@@ -4636,6 +4636,7 @@ export type OrchestrationV2ServerCommand =
   | Exclude<OrchestrationV2Command, ModelRoutingCommand>
   | (Extract<OrchestrationV2Command, ModelRoutingCommand> & {
       readonly modelRouting?: ModelRouting;
+      readonly refusalFailbackOfRunId?: RunId;
     })
   | OrchestrationV2InternalCommand;
 

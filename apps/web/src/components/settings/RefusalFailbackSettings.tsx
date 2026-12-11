@@ -1,5 +1,9 @@
 import { type ModelSelection } from "@t3tools/contracts";
-import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
+import {
+  createModelSelection,
+  modelSelectionsEqual,
+  pickModelSelection,
+} from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 
@@ -9,8 +13,8 @@ import { useEnvironmentProviders, useEnvironments } from "../../state/environmen
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
+import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
-import { ScopedSwitch } from "./ScopedSwitch";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -18,18 +22,22 @@ import {
   SettingsRow,
 } from "./settingsLayout";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
-import {
-  useScopedSettings,
-  useScopedSettingsMixed,
-  useUpdateScopedSettings,
-} from "./useScopedSettings";
+import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+
+function nullableModelSelectionsEqual(
+  left: ModelSelection | null,
+  right: ModelSelection | null,
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return modelSelectionsEqual(left, right);
+}
 
 /** Opt-in single-attempt failback to one alternate provider after a detected safety refusal. */
 export function RefusalFailbackSettings() {
   const gt = useGT();
-  const { target: scopeTarget, connectedEnvironments } = useSettingsScope();
+  const { target: scopeTarget, targets, connectedEnvironments } = useSettingsScope();
   const settings = useScopedSettings();
-  const mixed = useScopedSettingsMixed(["refusalFailback"]);
   const updateSettings = useUpdateScopedSettings();
   const navigate = useNavigate();
   const { environments } = useEnvironments();
@@ -46,6 +54,24 @@ export function RefusalFailbackSettings() {
   const modelDisabledReason = useScopedModelDisabledReason(settings, entries);
 
   const { enabled, target: failbackTarget } = settings.refusalFailback;
+  const firstRefusalFailback = targets[0]?.settings.refusalFailback;
+  const mixedEnabled =
+    firstRefusalFailback !== undefined &&
+    targets.some(
+      (candidate) => candidate.settings.refusalFailback.enabled !== firstRefusalFailback.enabled,
+    );
+  const mixedTarget =
+    firstRefusalFailback !== undefined &&
+    targets.some(
+      (candidate) =>
+        !nullableModelSelectionsEqual(
+          candidate.settings.refusalFailback.target,
+          firstRefusalFailback.target,
+        ),
+    );
+  const hasAnyTarget =
+    failbackTarget !== null ||
+    targets.some((candidate) => candidate.settings.refusalFailback.target !== null);
   const modelOptions = getCustomModelOptionsByInstance(
     settings,
     providers,
@@ -63,7 +89,7 @@ export function RefusalFailbackSettings() {
   const effortDisabledReason = failbackTarget
     ? modelDisabledReason(failbackTarget.instanceId, failbackTarget.model)
     : null;
-  const triggerLabel = mixed
+  const triggerLabel = mixedTarget
     ? gt({ context: "values differ across targets" })`Mixed`
     : failbackTarget === null
       ? gt`Choose model`
@@ -79,41 +105,41 @@ export function RefusalFailbackSettings() {
       });
       return;
     }
-    updateSettings({ refusalFailback: { enabled, target: value } });
+    updateSettings({ refusalFailback: { target: value } });
   };
 
   return (
     <SettingsRow
       serverScoped
       settingKeys={["refusalFailback"]}
-      mixed={mixed}
+      mixed={mixedEnabled}
       id="refusal-failback"
       title={gt`Refusal failback`}
       description={gt`After a provider safety refusal on a turn with no file or command changes, resend the unmodified prompt once to another provider. The failback model applies its own safety policy.`}
       control={
-        <ScopedSwitch
-          settingKeys={["refusalFailback"]}
-          checked={enabled}
+        <Switch
+          mixed={mixedEnabled}
+          checked={mixedEnabled ? false : enabled}
           onCheckedChange={(checked) =>
             updateSettings({
-              refusalFailback: { enabled: Boolean(checked), target: failbackTarget },
+              refusalFailback: { enabled: Boolean(checked) },
             })
           }
           aria-label={gt`Refusal failback`}
         />
       }
     >
-      {enabled || failbackTarget !== null || mixed ? (
+      {enabled || hasAnyTarget || mixedEnabled || mixedTarget ? (
         <div className="mt-2 mb-2 border-l-2 border-border/60 ps-3">
           <SettingsRow
             serverScoped
             settingKeys={["refusalFailback"]}
-            mixed={mixed}
+            mixed={mixedTarget}
             className="px-0 py-2 sm:px-0"
             title={gt`Failback target`}
             description={gt`Must use a different provider instance and upstream vendor than the one that refused. Runs at most once per refused turn.`}
             resetAction={
-              failbackTarget !== null && !mixed ? (
+              hasAnyTarget ? (
                 <SettingResetButton
                   ariaLabel={gt`Clear failback target`}
                   onClick={() => setTarget(null)}
@@ -152,11 +178,14 @@ export function RefusalFailbackSettings() {
                     }}
                     onInstanceModelChange={(instanceId, model) =>
                       setTarget(
-                        pickModelSelection(mixed ? null : failbackTarget, instanceId, model),
+                        pickModelSelection(mixedTarget ? null : failbackTarget, instanceId, model),
                       )
                     }
                   />
-                  {!mixed && failbackTarget !== null && !effortDisabledReason && activeEntry ? (
+                  {!mixedTarget &&
+                  failbackTarget !== null &&
+                  !effortDisabledReason &&
+                  activeEntry ? (
                     <TraitsPicker
                       provider={activeEntry.driverKind}
                       models={activeEntry.models}

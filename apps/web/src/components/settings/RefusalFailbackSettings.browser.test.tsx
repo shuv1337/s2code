@@ -13,6 +13,7 @@ import "~/index.css";
 import { render } from "../../../test/render";
 
 const envId = EnvironmentId.make("env-1");
+const env2Id = EnvironmentId.make("env-2");
 const claudeInstance = ProviderInstanceId.make("claudeAgent");
 const codexInstance = ProviderInstanceId.make("codex");
 
@@ -47,45 +48,55 @@ const testProviders: ReadonlyArray<ServerProvider> = [
   },
 ];
 
+interface MockEnvTarget {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly settings: UnifiedSettings;
+}
+
 const { state, updateSettings } = vi.hoisted(() => ({
   state: {
+    scopeKind: "environment" as "environment" | "all",
     settings: null as UnifiedSettings | null,
+    targets: [] as ReadonlyArray<MockEnvTarget>,
   },
   updateSettings: vi.fn(),
 }));
 
+function buildScopeValue() {
+  const connectedEnvironments = state.targets.map((entry) => ({
+    environmentId: entry.environmentId,
+    label: entry.label,
+    serverConfig: {
+      settings: entry.settings,
+      environment: { platform: "linux", capabilities: {} },
+    },
+  }));
+  const targets = state.targets.map((entry) => ({
+    environmentId: entry.environmentId,
+    label: entry.label,
+    projectId: null,
+    settings: entry.settings,
+  }));
+  return {
+    scope:
+      state.scopeKind === "all"
+        ? {
+            kind: "all",
+            environmentIds: state.targets.map((entry) => entry.environmentId),
+            members: [],
+          }
+        : { kind: "environment", environmentId: envId, members: [] },
+    target: targets[0] ?? null,
+    targets,
+    connectedEnvironments,
+  };
+}
+
 vi.mock(import("./SettingsScopeContext"), async (original) => ({
   ...(await original()),
-  useSettingsScope: (() => ({
-    scope: { kind: "environment", environmentId: envId, members: [] },
-    target: { environmentId: envId, projectId: null, settings: state.settings },
-    targets: [{ environmentId: envId, projectId: null, settings: state.settings }],
-    connectedEnvironments: [
-      {
-        environmentId: envId,
-        label: "Local",
-        serverConfig: {
-          settings: state.settings,
-          environment: { platform: "linux", capabilities: {} },
-        },
-      },
-    ],
-  })) as never,
-  useOptionalSettingsScope: (() => ({
-    scope: { kind: "environment", environmentId: envId, members: [] },
-    target: { environmentId: envId, projectId: null, settings: state.settings },
-    targets: [{ environmentId: envId, projectId: null, settings: state.settings }],
-    connectedEnvironments: [
-      {
-        environmentId: envId,
-        label: "Local",
-        serverConfig: {
-          settings: state.settings,
-          environment: { platform: "linux", capabilities: {} },
-        },
-      },
-    ],
-  })) as never,
+  useSettingsScope: (() => buildScopeValue()) as never,
+  useOptionalSettingsScope: (() => buildScopeValue()) as never,
 }));
 
 vi.mock(import("./useScopedSettings"), async (original) => ({
@@ -100,23 +111,23 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironments: (() => ({
-    environments: [
-      {
-        environmentId: envId,
-        label: "Local",
-        serverConfig: {
-          settings: state.settings,
-          environment: { platform: "linux", capabilities: {} },
-        },
+    environments: state.targets.map((entry) => ({
+      environmentId: entry.environmentId,
+      label: entry.label,
+      serverConfig: {
+        settings: entry.settings,
+        environment: { platform: "linux", capabilities: {} },
       },
-    ],
+    })),
   })) as never,
-  useEnvironmentProviders: (() => new Map([[envId, testProviders]])) as never,
+  useEnvironmentProviders: (() =>
+    new Map(state.targets.map((entry) => [entry.environmentId, testProviders]))) as never,
 }));
 
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
-  useEnvironmentsWithScope: (() => new Set([envId])) as never,
+  useEnvironmentsWithScope: (() =>
+    new Set(state.targets.map((entry) => entry.environmentId))) as never,
 }));
 
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
@@ -130,16 +141,39 @@ vi.mock(import("./useScopedModelAvailability"), () => ({
 
 import { RefusalFailbackSettings } from "./RefusalFailbackSettings";
 
-function setup(overrides?: Partial<UnifiedSettings["refusalFailback"]>) {
-  updateSettings.mockReset();
-  state.settings = {
+function makeSettings(overrides?: Partial<UnifiedSettings["refusalFailback"]>): UnifiedSettings {
+  return {
     ...DEFAULT_UNIFIED_SETTINGS,
     refusalFailback: {
       enabled: false,
       target: null,
+      enabledAt: null,
       ...overrides,
     },
   };
+}
+
+function setup(overrides?: Partial<UnifiedSettings["refusalFailback"]>) {
+  updateSettings.mockReset();
+  const settings = makeSettings(overrides);
+  state.scopeKind = "environment";
+  state.settings = settings;
+  state.targets = [{ environmentId: envId, label: "Local", settings }];
+}
+
+function setupAllEnvironments(
+  first: Partial<UnifiedSettings["refusalFailback"]>,
+  second: Partial<UnifiedSettings["refusalFailback"]>,
+) {
+  updateSettings.mockReset();
+  const firstSettings = makeSettings(first);
+  const secondSettings = makeSettings(second);
+  state.scopeKind = "all";
+  state.settings = firstSettings;
+  state.targets = [
+    { environmentId: envId, label: "Local", settings: firstSettings },
+    { environmentId: env2Id, label: "Remote", settings: secondSettings },
+  ];
 }
 
 it("defaults off with the safety-policy disclosure and toggles refusalFailback", async () => {
@@ -155,7 +189,7 @@ it("defaults off with the safety-policy disclosure and toggles refusalFailback",
 
   await userEvent.click(toggle);
   expect(updateSettings).toHaveBeenCalledWith({
-    refusalFailback: { enabled: true, target: null },
+    refusalFailback: { enabled: true },
   });
 });
 
@@ -163,6 +197,7 @@ it("shows the target picker and clear control when enabled with a target", async
   setup({
     enabled: true,
     target: { instanceId: codexInstance, model: "gpt-6-astra" },
+    enabledAt: "2026-12-11T00:00:00.000Z",
   });
   await using _screen = await render(<RefusalFailbackSettings />);
 
@@ -173,6 +208,44 @@ it("shows the target picker and clear control when enabled with a target", async
 
   await userEvent.click(clearButton);
   expect(updateSettings).toHaveBeenCalledWith({
-    refusalFailback: { enabled: true, target: null },
+    refusalFailback: { target: null },
+  });
+});
+
+it("sends only the changed field in All environments scope without overwriting the other field", async () => {
+  setupAllEnvironments(
+    {
+      enabled: true,
+      target: { instanceId: codexInstance, model: "gpt-6-astra" },
+      enabledAt: "2026-12-11T00:00:00.000Z",
+    },
+    {
+      enabled: false,
+      target: { instanceId: claudeInstance, model: "claude-sonnet-5-5" },
+      enabledAt: null,
+    },
+  );
+  await using _screen = await render(<RefusalFailbackSettings />);
+
+  const toggle = page.getByRole("switch", { name: "Refusal failback" });
+  await userEvent.click(toggle);
+  expect(updateSettings).toHaveBeenLastCalledWith({
+    refusalFailback: { enabled: true },
+  });
+
+  const picker = page.getByRole("button", { name: "Failback target model" });
+  await expect.element(picker).toHaveTextContent("Mixed");
+  await userEvent.click(picker);
+  await userEvent.click(page.getByRole("option", { name: /GPT-6 Astra/i }));
+  expect(updateSettings).toHaveBeenLastCalledWith({
+    refusalFailback: {
+      target: { instanceId: codexInstance, model: "gpt-6-astra" },
+    },
+  });
+
+  const clearButton = page.getByRole("button", { name: "Clear failback target" });
+  await userEvent.click(clearButton);
+  expect(updateSettings).toHaveBeenLastCalledWith({
+    refusalFailback: { target: null },
   });
 });
