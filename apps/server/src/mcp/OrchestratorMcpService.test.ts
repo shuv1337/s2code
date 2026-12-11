@@ -4026,21 +4026,22 @@ describe("OrchestratorMcpService provider resolution", () => {
             model,
             options: [{ id: "reasoningEffort", value: "retired" }],
           };
+          const reviewCandidates = [
+            staleCandidate,
+            {
+              instanceId: codexInstanceId,
+              model,
+              options: [{ id: "reasoningEffort", value: "high" }],
+            },
+          ];
+          const reviewAlias = {
+            name: "review",
+            description: "Review database migrations.",
+            candidates: [...reviewCandidates, { instanceId: altInstanceId, model }],
+          };
           yield* settings.updateSettings({
             modelAliases: [
-              {
-                name: "review",
-                description: "Review database migrations.",
-                candidates: [
-                  staleCandidate,
-                  {
-                    instanceId: codexInstanceId,
-                    model,
-                    options: [{ id: "reasoningEffort", value: "high" }],
-                  },
-                  { instanceId: altInstanceId, model },
-                ],
-              },
+              reviewAlias,
               {
                 name: "stale",
                 description: "",
@@ -4127,6 +4128,20 @@ describe("OrchestratorMcpService provider resolution", () => {
             clientRequestId: "alias-review-compatible-peer",
           });
           assert.equal(eligiblePeer.resolvedInstanceId, altInstanceId);
+          yield* settings.updateSettings({
+            modelAliases: [
+              {
+                ...reviewAlias,
+                candidates: [...reviewCandidates, { ...staleCandidate, instanceId: altInstanceId }],
+              },
+            ],
+          });
+          const stalePeer = yield* service.delegateTask(scope, {
+            ...aliasRequest,
+            clientRequestId: "alias-review-stale-peer",
+          });
+          const keptChild = yield* orchestrator.getThreadProjection(stalePeer.childThreadId!);
+          assert.equal(keptChild.thread.modelSelection.instanceId, codexInstanceId);
           yield* settings.updateSettings({ modelAliasesEnabled: false });
           const invalidRetry = yield* service
             .delegateTask(scope, {
@@ -4136,7 +4151,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             .pipe(Effect.flip);
           assert.equal(invalidRetry.code, "invalid_request");
           assert.equal((yield* service.delegateTask(scope, aliasRequest)).taskId, aliased.taskId);
-          assert.equal(yield* orchestrator.countThreads(), threadsAfterMove + 2);
+          assert.equal(yield* orchestrator.countThreads(), threadsAfterMove + 3);
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),

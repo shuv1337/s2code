@@ -126,7 +126,7 @@ const resolveAliasForThread = Effect.fnUntraced(function* (
       ),
     ),
   );
-  return resolveModelAlias({
+  const resolution = resolveModelAlias({
     ...context,
     alias,
     projectId: thread.projectId,
@@ -134,6 +134,7 @@ const resolveAliasForThread = Effect.fnUntraced(function* (
     threadStart: true,
     checkCandidate: (selection) => checked.get(selection) ?? { error: "is not configured" },
   });
+  return { resolution, checkedCandidates: checked };
 });
 
 export const appendModelAliasPools = Effect.fnUntraced(function* (
@@ -153,10 +154,10 @@ export const appendModelAliasPools = Effect.fnUntraced(function* (
     settings.modelAliases,
     ({ name, description, candidates }) =>
       resolveAliasForThread(input, parent, name).pipe(
-        Effect.map((resolved) => {
+        Effect.map(({ resolution }) => {
           const pool = `alias:${name}`;
           const text = description?.trim();
-          const available = "selection" in resolved;
+          const available = "selection" in resolution;
           return {
             pool,
             driver: pool,
@@ -199,7 +200,11 @@ export function makeResolveDelegationAlias(
       settings: yield* deps.getSettings,
       orchestrationCapableInstanceIds: yield* deps.orchestrationCapableInstanceIds,
     };
-    const resolved = yield* resolveAliasForThread(context, thread, alias);
+    const { resolution: resolved, checkedCandidates } = yield* resolveAliasForThread(
+      context,
+      thread,
+      alias,
+    );
     if ("error" in resolved) {
       return yield* new OrchestratorMcpFailure({
         code: "model_alias_unavailable",
@@ -207,11 +212,13 @@ export function makeResolveDelegationAlias(
       });
     }
     const proposed = yield* deps.resolvePoolPlacement(resolved.selection, thread.projectId);
-    const members = context.settings.modelAliases.find(({ name }) => name === alias)?.candidates;
     const checked =
       proposed.instanceId !== resolved.selection.instanceId &&
-      members?.some(
-        ({ instanceId, model }) => instanceId === proposed.instanceId && model === proposed.model,
+      [...checkedCandidates.values()].some(
+        (candidate) =>
+          "selection" in candidate &&
+          candidate.selection.instanceId === proposed.instanceId &&
+          candidate.selection.model === proposed.model,
       )
         ? yield* checkAliasCandidate(context, thread, proposed)
         : undefined;
