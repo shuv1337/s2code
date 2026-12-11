@@ -26,6 +26,7 @@ import { ChildProcess } from "effect/process";
 import { defaultDevMemoryLimitBytes, enforceDevMemoryLimit } from "./lib/dev-memory-limit.ts";
 import { acquireDevRunnerLock } from "./lib/dev-runner-lock.ts";
 import { type DevShareError, shareDevServer, unshareDevServer } from "./lib/dev-share.ts";
+import { type findVpLauncher, isVpLauncherGone } from "./lib/dev-vp-launcher.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { vitePlusTempEnv } from "./lib/vp-temp-env.ts";
 
@@ -182,6 +183,15 @@ export class DevRunnerProcessExitError extends Schema.TaggedError<DevRunnerProce
 ) {
   override get message(): string {
     return `Dev-runner process exited with code ${this.exitCode} in mode "${this.mode}".`;
+  }
+}
+
+class DevRunnerLauncherExitedError extends Schema.TaggedError<DevRunnerLauncherExitedError>()(
+  "DevRunnerLauncherExitedError",
+  {},
+) {
+  override get message(): string {
+    return "The Vite+ launcher exited; the dev runner was stopped.";
   }
 }
 
@@ -1145,14 +1155,26 @@ const cliRuntimeLayer = Layer.mergeAll(
   NetService.layer,
 );
 
-export function runDevRunner() {
+const awaitVpLauncherExit = Effect.fn("dev-runner.awaitVpLauncherExit")(function* (
+  launcher: NonNullable<ReturnType<typeof findVpLauncher>>,
+) {
+  while (!isVpLauncherGone(launcher)) {
+    yield* Effect.sleep("1 second");
+  }
+  return yield* new DevRunnerLauncherExitedError();
+});
+
+export function runDevRunner(launcher: ReturnType<typeof findVpLauncher>) {
   applyDevelopmentProductOverrides(process.env);
   // runMain interrupts (running finalizers such as the --share unmapping) only
   // on SIGINT/SIGTERM; a closed terminal or dropped SSH session sends SIGHUP.
   process.on("SIGHUP", () => process.kill(process.pid, "SIGTERM"));
-  Command.run(devRunnerCli, { version: "0.0.0" }).pipe(
-    Effect.scoped,
-    Effect.provide(cliRuntimeLayer),
-    NodeRuntime.runMain,
-  );
+  const run = Command.run(devRunnerCli, { version: "0.0.0" }).pipe(Effect.scoped);
+  const watchedRun =
+    launcher === undefined
+      ? Effect.logDebug("[dev-runner] no Vite+ launcher found; skipping launcher watch.").pipe(
+          Effect.andThen(run),
+        )
+      : Effect.raceFirst(awaitVpLauncherExit(launcher), run);
+  watchedRun.pipe(Effect.provide(cliRuntimeLayer), NodeRuntime.runMain);
 }
