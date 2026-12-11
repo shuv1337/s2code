@@ -7736,6 +7736,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...targetRun,
       providerInstanceId: input.modelSelection.instanceId,
       modelSelection: input.modelSelection,
+      ...(selectionChanged && targetRun.modelRouting != null ? { modelRouting: null } : {}),
       providerThreadId: restartProviderThread.id,
       rootNodeId: nextRootNodeId,
       activeAttemptId: nextAttemptId,

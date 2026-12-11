@@ -381,6 +381,20 @@ describe("server model preferences", () => {
   });
 });
 
+it("decodes optional model alias descriptions as trimmed, single-line text", () => {
+  const candidate = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-test" };
+  const fast = { name: "fast", candidates: [candidate] };
+  const deep = { name: "deep", candidates: [candidate] };
+  const modelAliases = [{ ...fast, description: "  Short coding tasks  " }, deep];
+  const expected = [{ ...fast, description: "Short coding tasks" }, deep];
+  expect(decodeServerSettings({}).modelAliases).toEqual([]);
+  expect(decodeServerSettings({ modelAliases }).modelAliases).toEqual(expected);
+  expect(decodeServerSettingsPatch({ modelAliases }).modelAliases).toEqual(expected);
+  for (const description of ["line\n", "tab\tinside", "line\u2028break", "a".repeat(121)]) {
+    expect(() => decodeServerSettingsPatch({ modelAliases: [{ ...fast, description }] })).toThrow();
+  }
+});
+
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {

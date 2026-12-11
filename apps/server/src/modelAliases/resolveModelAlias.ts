@@ -43,12 +43,15 @@ export function resolveModelAlias(
 
   const { seat, threadStart } = input;
   if (!threadStart && seat !== null) {
-    const seatCandidate = alias.candidates.find(
-      (selection) =>
-        selection.model === seat.model &&
-        (selection.instanceId === seat.instanceId ||
-          areUsageLimitPoolPeers(input.settings, selection.instanceId, seat.instanceId)),
-    );
+    const seatCandidate =
+      alias.candidates.find(
+        (selection) => selection.model === seat.model && selection.instanceId === seat.instanceId,
+      ) ??
+      alias.candidates.find(
+        (selection) =>
+          selection.model === seat.model &&
+          areUsageLimitPoolPeers(input.settings, selection.instanceId, seat.instanceId),
+      );
     if (seatCandidate !== undefined) {
       const selection = { ...seatCandidate, instanceId: seat.instanceId };
       if (candidateIssue(input, selection) === null) {

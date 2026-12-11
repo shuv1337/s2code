@@ -57,6 +57,36 @@ const spentCredits = {
 } as const;
 
 describe("resolveModelAlias", () => {
+  it("keeps the exact candidate's options on both turns when an earlier pool peer is spent", () => {
+    const high = { ...primary, options: [{ id: "effort", value: "high" }] };
+    const low = {
+      ...high,
+      instanceId: ProviderInstanceId.make("codex_spare"),
+      options: [{ id: "effort", value: "low" }],
+    };
+    const pooled = { driver: codex.driver, enabled: true, disableOnUsageLimit: true };
+    const request = {
+      ...input,
+      providers: [
+        { ...codex, usageLimits: { checkedAt, windows: [spentPlan] } },
+        provider(low, "codex"),
+      ],
+      settings: {
+        ...settings,
+        modelAliases: [{ name: "fast", candidates: [high, low] }],
+        providerInstances: { [high.instanceId]: pooled, [low.instanceId]: pooled },
+      },
+    };
+
+    const first = resolveModelAlias(request);
+    expect(first).toMatchObject({ selection: low });
+    if (!("selection" in first)) throw new Error(first.error);
+    expect(resolveModelAlias({ ...request, seat: first.selection, threadStart: false })).toEqual({
+      selection: low,
+      rationale: "Kept on current seat.",
+    });
+  });
+
   it.each([
     {
       label: "uses alias order at thread start, even with a seat hint",
