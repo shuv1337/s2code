@@ -356,7 +356,11 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             }),
           );
 
-          yield* runDevRunnerWithInput({ ...devServerInput, t3Home: input.t3Home }).pipe(
+          yield* runDevRunnerWithInput({
+            ...devServerInput,
+            t3Home: input.t3Home,
+            seed: false,
+          }).pipe(
             Effect.provide(Layer.mergeAll(emptyConfigLayer, netServiceLayer, spawnerLayer)),
             Effect.provideService(HostProcess.Platform, "linux"),
             Effect.provideService(HostProcess.WorkingDirectory, input.cwd),
@@ -381,6 +385,31 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             ambientHome: path.join(root, "ambient-home"),
           });
           assert.equal(home, path.join(path.resolve(root), ".t3"));
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("claims a fresh explicit home and leaves a foreign home untouched", () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* makeWorktree;
+          const start = (t3Home: string) =>
+            spawnedHome({ t3Home, cwd: root, ambientHome: undefined });
+          const freshHome = path.join(root, "fresh");
+          assert.equal(yield* start(freshHome), freshHome);
+          assert.equal(
+            yield* fs.readFileString(path.join(freshHome, ".product-identity")),
+            "s2code\n",
+          );
+
+          const foreignHome = path.join(root, "foreign");
+          const foreignMarker = path.join(foreignHome, ".product-identity");
+          yield* fs.makeDirectory(foreignHome);
+          yield* fs.writeFileString(foreignMarker, "t3code\n");
+          const failure = yield* start(foreignHome).pipe(Effect.flip);
+          assert.equal(failure._tag, "DevRunnerProductHomeError");
+          assert.deepStrictEqual(yield* fs.readDirectory(foreignHome), [".product-identity"]);
+          assert.equal(yield* fs.readFileString(foreignMarker), "t3code\n");
         }).pipe(Effect.scoped),
       );
 
