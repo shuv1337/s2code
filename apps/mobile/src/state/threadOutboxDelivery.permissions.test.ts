@@ -13,7 +13,12 @@ import { AsyncResult, type Atom } from "effect/reactivity";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-outbox-model";
+import {
+  decodeQueuedThreadMessage,
+  encodeQueuedThreadMessage,
+  threadOutboxRetryDelayMs,
+  type QueuedThreadMessage,
+} from "./thread-outbox-model";
 
 const state = vi.hoisted(() => ({
   draftText: "Keep this draft separate",
@@ -524,7 +529,7 @@ describe("queued task launches", () => {
   }
 
   it("resends an unedited launch instead of handing its text back", async () => {
-    await loseLaunchReply(queuedTask());
+    await loseLaunchReply({ ...queuedTask(), modelAlias: "fast" });
     await fireRetry();
 
     expect(state.draftText).toBe("Keep this draft separate");
@@ -533,6 +538,8 @@ describe("queued task launches", () => {
     expect(state.start).toHaveBeenCalledTimes(2);
     expect(resent.commandId).toBe(first.commandId);
     expect(resent.message.messageId).toBe(first.message.messageId);
+    expect(first.modelAlias).toBe("fast");
+    expect(resent.modelAlias).toBe("fast");
     expect(remaining()).toEqual([]);
   });
 
@@ -544,6 +551,32 @@ describe("queued task launches", () => {
     expect(state.start).toHaveBeenCalledOnce();
     expect(remaining()).toEqual([]);
   });
+});
+
+it("delivers a restored alias follow-up after a socket retry even if the current model is unavailable", async () => {
+  setOperateGrant("secondary", true);
+  state.modelUnavailable.mockReturnValue(true);
+  const queued = decodeQueuedThreadMessage(
+    JSON.parse(
+      JSON.stringify(
+        encodeQueuedThreadMessage(message({ modelAlias: "fast", dispatchMode: "queue" })),
+      ),
+    ),
+  );
+  await state.manager.enqueue(queued);
+  state.start.mockResolvedValueOnce(
+    AsyncResult.failure(Cause.fail(new Error("Socket is not connected"))),
+  );
+  await runDrain();
+  expect(remaining()).toEqual([expect.objectContaining({ modelAlias: "fast" })]);
+
+  state.cleanups.splice(0).forEach((cleanup) => cleanup());
+  await runDrain();
+  expect(state.start.mock.calls.map(([call]) => call.input)).toEqual([
+    expect.objectContaining({ commandId: "command", modelAlias: "fast", dispatchMode: "queue" }),
+    expect.objectContaining({ commandId: "command", modelAlias: "fast", dispatchMode: "queue" }),
+  ]);
+  expect(remaining()).toEqual([]);
 });
 
 describe("compaction before a queued send", () => {

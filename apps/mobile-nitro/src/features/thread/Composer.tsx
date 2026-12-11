@@ -60,6 +60,7 @@ import { useIsSplitExpanded } from "../../navigation/splitView.ts";
 import { useIOSChromePosture, usesLargeIOSComposerControls } from "../../ui/chromePosture.ts";
 
 import { openModelPicker, useModelSummary, useThreadPicks } from "../modelPicker/ModelPicker.tsx";
+import { ModelRoutingBadge } from "./ModelRoutingBadge.tsx";
 import { isModelSelectionUnavailable } from "../modelPicker/modelOptions.ts";
 import { ProviderIcon } from "../modelPicker/ProviderIcon.tsx";
 import { armLiveActivityForLocalWork } from "../notifications/pushRegistration.ts";
@@ -348,9 +349,14 @@ function ComposerNotice(props: {
 }
 
 /** The model the next message runs on; opens the picker. Spelled out only on a multi-line draft. */
-function ModelChip(props: { readonly threadRef: ScopedThreadRef; readonly compact: boolean }) {
+function ModelChip(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly compact: boolean;
+  readonly showAlias: boolean;
+}) {
   const theme = useTheme();
-  const summary = useModelSummary(props.threadRef);
+  const summary = useModelSummary(props.threadRef, props.showAlias);
+  const compact = props.compact && !summary.isAlias;
   return (
     <Pressable
       onPress={() => openModelPicker(props.threadRef)}
@@ -362,12 +368,15 @@ function ModelChip(props: { readonly threadRef: ScopedThreadRef; readonly compac
         paddingLeft: 6,
         paddingRight: 6,
         // Only the spelled-out label truncates; shrinking the icon-only chip would clip it.
-        flexShrink: props.compact ? 0 : 1,
+        flexShrink: compact ? 0 : 1,
         minWidth: 0,
       }}
     >
       {summary.driver === null ? null : <ProviderIcon driver={summary.driver} size={16} />}
-      {props.compact ? null : (
+      {summary.isAlias ? (
+        <Icon name="arrow.triangle.branch" size={16} color={theme.secondary} />
+      ) : null}
+      {compact ? null : (
         <Text
           fontSize={13}
           color={theme.foreground}
@@ -607,8 +616,12 @@ export function Composer(props: {
   );
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const operateDenied = connected && !canOperate;
+  const redirectsApproval = (props.run?.approvals.length ?? 0) > 0;
+  const modelAlias = queuedEdit === null && !redirectsApproval ? picks.modelAlias : undefined;
   const modelUnavailable =
-    connected && isModelSelectionUnavailable(picks.config, picks.selection, picks.projectId);
+    modelAlias === undefined &&
+    connected &&
+    isModelSelectionUnavailable(picks.config, picks.selection, picks.projectId);
   const attachments = useDraftAttachments(composerKey);
   const uploadStatuses = useAttachmentUploadStatuses();
   const hasServerConfig = useAtomValue(
@@ -665,7 +678,6 @@ export function Composer(props: {
     !savingEdit &&
     !uploading;
   const controls = props.run?.controls;
-  const redirectsApproval = (props.run?.approvals.length ?? 0) > 0;
   // `/side`, `/clear`, `/usage` and Codex's `/feedback` run here, so they never queue or steer.
   const draftRunsLocally = composerRunsDraftLocally({
     text: draft,
@@ -680,7 +692,11 @@ export function Composer(props: {
       editingQueuedMessage: queuedEdit !== null,
       running: controls?.busy === true && !draftRunsLocally,
       canSteer: controls?.canSteer === true,
-      followUpBehavior: redirectsApproval ? "steer" : followUpBehavior,
+      followUpBehavior: redirectsApproval
+        ? "steer"
+        : modelAlias === undefined
+          ? followUpBehavior
+          : "queue",
       deliveryDeferred: !draftRunsLocally && (!connected || (controls?.queuedCount ?? 0) > 0),
     },
     m,
@@ -695,6 +711,7 @@ export function Composer(props: {
       props.onSend === undefined &&
       connected &&
       queuedEdit === null &&
+      modelAlias === undefined &&
       !showResume &&
       !(freshSession && local.offersFreshSession),
     selection: picks.selection,
@@ -867,6 +884,7 @@ export function Composer(props: {
       ...(freshContext ? { freshContext: true } : {}),
       ...(compactFirst ? { compactFirst: true } : {}),
       modelSelection: picks.selection,
+      ...(modelAlias === undefined ? {} : { modelAlias }),
     });
     const failure =
       result === null
@@ -1071,7 +1089,7 @@ export function Composer(props: {
     <>
       {compactControl}
       {/* The expanded row spells out the model, as apps/mobile's expanded toolbar does. */}
-      <ModelChip threadRef={props.threadRef} compact={!expanded} />
+      <ModelChip threadRef={props.threadRef} compact={!expanded} showAlias={queuedEdit === null} />
       {expanded ? <View layout={{ flex: 1 }} /> : null}
       {/* apps/mobile hides dictation where no transcriber is available. */}
       {dictation.isAvailable ? (
@@ -1135,6 +1153,7 @@ export function Composer(props: {
         onEdit={menuEdit}
       />
       {props.accessory}
+      {props.run === undefined ? null : <ModelRoutingBadge threadRef={props.threadRef} />}
       {queuedEdit === null ? null : (
         <View
           layout={{

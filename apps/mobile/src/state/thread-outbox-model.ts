@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   IsoDateTime,
   MessageId,
+  ModelAliasName,
   ModelSelection,
   OrchestrationMessageContext,
   ProjectId,
@@ -28,6 +29,7 @@ import {
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
 import * as Schema from "effect/Schema";
+import { modelAliasForDispatch } from "@t3tools/client-runtime/model-alias-picker";
 
 export {
   resolveThreadOutboxDeliveryAction,
@@ -69,6 +71,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   modelSelection: Schema.optional(ModelSelection),
+  modelAlias: Schema.optional(ModelAliasName),
   modelSelectionExplicit: Schema.optional(Schema.Boolean),
   dispatchMode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   compactBeforeSend: Schema.optional(Schema.Boolean),
@@ -107,6 +110,7 @@ export interface QueuedThreadMessage {
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly modelSelection?: ModelSelectionType;
+  readonly modelAlias?: string;
   /** The user picked `modelSelection`; otherwise it is the thread's selection at enqueue. */
   readonly modelSelectionExplicit?: boolean;
   readonly runtimeMode?: RuntimeModeType;
@@ -145,7 +149,7 @@ export function resolveQueuedThreadSettings(
       readonly models: ReadonlyArray<Pick<ServerProviderModel, "slug" | "capabilities">>;
     }
   > = [],
-): ThreadSettingsSnapshot {
+) {
   const modelSelection = withImplicitFastModeSelection(
     message.modelSelection ?? thread.modelSelection,
     providers,
@@ -155,6 +159,7 @@ export function resolveQueuedThreadSettings(
   );
   return {
     modelSelection,
+    modelAlias: modelAliasForDispatch(message.modelAlias, message.dispatchMode),
     runtimeMode: message.runtimeMode ?? thread.runtimeMode,
     interactionMode: resolveProviderInteractionMode(
       provider,

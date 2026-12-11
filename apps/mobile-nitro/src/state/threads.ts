@@ -3,6 +3,7 @@ import {
   resolveComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { useAtomMount } from "@effect/atom-react";
+import { modelAliasForDispatch } from "@t3tools/client-runtime/model-alias-picker";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
 import {
   createSteadyShellAtoms,
@@ -184,6 +185,7 @@ type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: Thr
 /** The composer's pending picks for a thread, as apps/mobile keeps them in its draft settings. */
 export type ComposerSettings = {
   readonly modelSelection?: ModelSelection;
+  readonly modelAlias?: string;
   readonly runtimeMode?: RuntimeMode;
 };
 
@@ -209,7 +211,10 @@ function updateComposerSettings(
  */
 export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection) {
   const pick = { ...modelSelection };
-  updateComposerSettings(ref, (current) => ({ ...current, modelSelection: pick }));
+  updateComposerSettings(ref, ({ modelAlias: _modelAlias, ...current }) => ({
+    ...current,
+    modelSelection: pick,
+  }));
   const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   if (thread?.modelSelection.instanceId !== pick.instanceId) return;
   void runAtomCommand(appAtomRegistry, threadEnvironment.setModelSelection, {
@@ -222,6 +227,10 @@ export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection
       current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
     );
   });
+}
+
+export function selectThreadModelAlias(ref: ThreadRef, modelAlias: string) {
+  updateComposerSettings(ref, (current) => ({ ...current, modelAlias }));
 }
 
 /** The permissions the next message runs with; the server records them on the turn. */
@@ -257,6 +266,7 @@ export function sendMessage(
     readonly compactFirst?: boolean;
     /** The model the composer shows; without it, the composer's pick. */
     readonly modelSelection?: ModelSelection | null;
+    readonly modelAlias?: string;
   },
 ) {
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
@@ -274,9 +284,11 @@ export function sendMessage(
       : resolveComposerDispatchMode({
           running,
           alternateModifier: false,
-          activeTurnDefault: readPreferences().followUpBehavior,
+          activeTurnDefault:
+            input.modelAlias === undefined ? readPreferences().followUpBehavior : "queue",
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
+  const modelAlias = modelAliasForDispatch(input.modelAlias, dispatchMode);
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
   const interactionMode = thread.projection.thread.interactionMode;
   const compaction = input.compactFirst
@@ -314,6 +326,7 @@ export function sendMessage(
           ...(input.context === undefined ? {} : { context: input.context }),
         },
         ...(modelSelection ? { modelSelection } : {}),
+        ...(modelAlias === undefined ? {} : { modelAlias }),
         runtimeMode,
         interactionMode,
         dispatchMode,

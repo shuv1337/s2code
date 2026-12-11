@@ -80,6 +80,10 @@
       "types": "./src/modelSearch.ts",
       "default": "./src/modelSearch.ts"
     },
+    "./model-alias-picker": {
+      "types": "./src/modelAliasPicker.ts",
+      "default": "./src/modelAliasPicker.ts"
+    },
     "./upload-progress": {
       "types": "./src/uploadProgress.ts",
       "default": "./src/uploadProgress.ts"

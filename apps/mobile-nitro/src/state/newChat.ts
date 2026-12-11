@@ -1,6 +1,7 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import { findModelAlias } from "@t3tools/client-runtime/model-alias-picker";
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -215,7 +216,11 @@ export async function startNewChat(input: {
   const settings = appAtomRegistry.get(
     composerSettingsAtom({ environmentId, threadId: draft.threadId }),
   );
-  const modelSelection = settings.modelSelection ?? defaultNewThreadModel(config, project);
+  const modelSelection =
+    settings.modelSelection ??
+    defaultNewThreadModel(config, project) ??
+    findModelAlias(config?.settings, settings.modelAlias)?.candidates[0] ??
+    null;
   if (modelSelection === null) {
     return { failure: mNow(msg("No model is available on this environment.")) };
   }
@@ -259,6 +264,7 @@ export async function startNewChat(input: {
     attachments: input.attachments,
     title,
     modelSelection,
+    ...(settings.modelAlias === undefined ? {} : { modelAlias: settings.modelAlias }),
     runtimeMode,
     interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
     projectId: project.id,

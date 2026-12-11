@@ -46,6 +46,7 @@ import {
   useEffectEvent,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import { Pressable, ScrollView, View } from "react-native";
@@ -75,6 +76,7 @@ import {
   withStoredThreadModelOptions,
 } from "../../lib/modelOptions";
 import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
+import { findModelAlias, visibleModelAliases } from "@t3tools/client-runtime/model-alias-picker";
 import { applyProviderOptionSelection } from "../../lib/providerOptions";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import {
@@ -103,6 +105,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useNewTaskFlow } from "./new-task-flow-provider";
+import { ModelAliasSection } from "./ModelAliasSection";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import {
   createProviderCatalogRefreshRunner,
@@ -305,6 +308,8 @@ type ThreadSettingsSessionProps = {
   readonly onPromptChange: (prompt: string) => void;
   readonly reportedModelSelection?: ModelSelection | null;
   readonly onSelectModel: (option: ModelOption) => void;
+  readonly modelAlias?: string | undefined;
+  readonly onSelectAlias?: ((name: string) => void) | undefined;
   readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
   readonly optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
@@ -340,6 +345,8 @@ type ThreadSettingsSessionValue = {
   readonly providerExpansionOverrides: ReadonlySet<string>;
   readonly hasLegacyModels: boolean;
   readonly pendingModel: ModelOption | null;
+  readonly pendingAlias: string | null;
+  readonly aliasSection: ReactElement | null;
   readonly favoritesOnly: boolean;
   readonly providerFilter: string | null;
   readonly searchQuery: string;
@@ -520,6 +527,10 @@ function ThreadSettingsSessionProvider(
     () => new Set(),
   );
   const [pendingModel, setPendingModel] = useState<ModelOption | null>(null);
+  const [pendingAlias, setPendingAlias] = useState<string | null>(null);
+  const aliases =
+    props.onSelectAlias && !manageHidden ? visibleModelAliases(settings, searchQuery) : [];
+  const displayedAlias = pendingModel ? undefined : (pendingAlias ?? props.modelAlias);
   // A staged prompt rewrites the draft text it was made from; if that text changes while the
   // sheet is open (outbox recovery appends a message), the rewrite is dropped, not saved over it.
   const [stagedPrompt, setStagedPrompt] = useState<{
@@ -534,14 +545,17 @@ function ThreadSettingsSessionProvider(
     option.selection.instanceId === props.selectedModel?.instanceId &&
     option.selection.model === props.selectedModel.model;
   const isDisplayed = (option: ModelOption) =>
-    pendingModel ? option.key === pendingModel.key : isApplied(option);
+    displayedAlias === undefined &&
+    (pendingModel ? option.key === pendingModel.key : isApplied(option));
 
   const displayedDescriptors = pendingModel
     ? resolveProviderOptionDescriptors({
         capabilities: pendingModel.capabilities,
         selections: pendingModel.selection.options,
       })
-    : props.optionDescriptors;
+    : displayedAlias === undefined
+      ? props.optionDescriptors
+      : [];
   const promptTraits = getPromptControlledTraits(displayedDescriptors, displayedPrompt);
   const appliedModel =
     props.providerGroups.flatMap((group) => group.models).find((option) => isApplied(option)) ??
@@ -587,6 +601,12 @@ function ThreadSettingsSessionProvider(
     group.models.some((model) => model.isLegacy),
   );
   const commitPendingModel = () => {
+    if (pendingAlias !== null) {
+      if (!findModelAlias(settings, pendingAlias)) return false;
+      void Haptics.selectionAsync();
+      props.onSelectAlias?.(pendingAlias);
+      return true;
+    }
     if (pendingModel) {
       if (!canCommitPendingModel(pendingModel, props.providerGroups)) {
         Dialog.alert(
@@ -657,6 +677,7 @@ function ThreadSettingsSessionProvider(
 
   const pressModel = (option: ModelOption) => {
     void Haptics.selectionAsync();
+    setPendingAlias(null);
     if (isApplied(option) || option.key !== pendingModel?.key) {
       setStagedPrompt(null);
     }
@@ -664,7 +685,7 @@ function ThreadSettingsSessionProvider(
       pendingModelAfterPress({
         current,
         pressed: option,
-        pressedIsApplied: isApplied(option),
+        pressedIsApplied: props.modelAlias === undefined && isApplied(option),
         restoreSelection: props.restoreSelection,
       }),
     );
@@ -697,6 +718,20 @@ function ThreadSettingsSessionProvider(
     providerExpansionOverrides,
     hasLegacyModels,
     pendingModel,
+    pendingAlias,
+    aliasSection:
+      aliases.length > 0 ? (
+        <ModelAliasSection
+          aliases={aliases}
+          selectedAlias={displayedAlias}
+          onSelectAlias={(name) => {
+            void Haptics.selectionAsync();
+            setPendingModel(null);
+            setStagedPrompt(null);
+            setPendingAlias(name === props.modelAlias ? null : name);
+          }}
+        />
+      ) : null,
     favoritesOnly,
     providerFilter,
     searchQuery,
@@ -1226,7 +1261,9 @@ function ThreadSettingsMainContent(props: {
     session.providerFilter !== null ||
     session.searchQuery.trim().length > 0;
   const listItems = [
-    ...(catalogItems.length === 0 ? ([{ kind: "empty", key: "empty" }] as const) : catalogItems),
+    ...(catalogItems.length === 0 && !(session.aliasSection && session.searchQuery.trim())
+      ? ([{ kind: "empty", key: "empty" }] as const)
+      : catalogItems),
     { kind: "options", key: "options" },
   ] satisfies ReadonlyArray<ThreadSettingsCatalogItem>;
   // Rows recycle without an entering fade: keyed fades remounted every row scrolled into view and
@@ -1289,6 +1326,7 @@ function ThreadSettingsMainContent(props: {
       contentContainerStyle={{ paddingTop: 4 }}
       contentInsetAdjustmentBehavior="automatic"
       data={listItems}
+      ListHeaderComponent={session.aliasSection}
       estimatedItemSize={ROW_MIN_HEIGHT.item}
       extraData={animationsReady}
       getItemType={(item) =>
@@ -1517,9 +1555,10 @@ function ThreadSettingsModelsScreen() {
           session.hasLegacyModels,
         ]}
         confirm={{
-          label: session.pendingModel
-            ? gt({ context: "verb, button" })`Save`
-            : gt({ context: "button that closes the sheet" })`Done`,
+          label:
+            session.pendingModel || session.pendingAlias !== null
+              ? gt({ context: "verb, button" })`Save`
+              : gt({ context: "button that closes the sheet" })`Done`,
           onPress: commitAndClose,
         }}
         hideBottomBorder
@@ -1662,6 +1701,12 @@ export function ExistingThreadSettingsRouteScreen({
       {...(lockedProviderInstanceId ? { lockedProviderInstanceId } : {})}
       providerGroups={groupByProvider(modelOptions)}
       selectedModel={modelSelection}
+      modelAlias={draftSettings.modelAlias}
+      onSelectAlias={
+        draftKey === threadKey
+          ? (modelAlias) => updateComposerDraftSettings(draftKey, { modelAlias })
+          : undefined
+      }
       prompt={prompt}
       onPromptChange={(text) => setComposerDraftText(draftKey, text)}
       reportedModelSelection={reportedModelSelection}
@@ -1690,6 +1735,7 @@ export function ExistingThreadSettingsRouteScreen({
 export function NewTaskThreadSettingsRouteScreen() {
   const flow = useNewTaskFlow();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
+  const draftSettings = useComposerDraftSettings(flow.draftKey);
   const optionDescriptors = resolveProviderOptionDescriptors({
     capabilities: flow.selectedModelOption?.capabilities,
     selections: flow.selectedModel?.options,
@@ -1703,6 +1749,14 @@ export function NewTaskThreadSettingsRouteScreen() {
       {...(flow.selectedModel ? { providerInstanceId: flow.selectedModel.instanceId } : {})}
       providerGroups={flow.providerGroups}
       selectedModel={flow.selectedModel}
+      modelAlias={draftSettings.modelAlias}
+      onSelectAlias={
+        flow.draftKey
+          ? (modelAlias) => {
+              if (flow.draftKey) updateComposerDraftSettings(flow.draftKey, { modelAlias });
+            }
+          : undefined
+      }
       prompt={flow.prompt}
       onPromptChange={flow.setPrompt}
       onSelectModel={(option) => flow.setSelectedModelKey(option.key, option.selection.options)}

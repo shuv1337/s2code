@@ -142,6 +142,7 @@ import {
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
+import { modelAliasForDispatch } from "@t3tools/client-runtime/model-alias-picker";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
 import { useAtomCommand } from "./use-atom-command";
@@ -496,7 +497,7 @@ export function useThreadComposerState(input: {
       : null;
   const nowMinuteMs = useNowMinuteMs();
   const compactTokens =
-    selectedDraft.freshContext === true
+    selectedDraft.freshContext === true || selectedDraft.modelAlias !== undefined
       ? null
       : resumeCompactionTokens(modelSelection, "", new Date(nowMinuteMs).toISOString());
   const fullHistoryThreadKeys = useAtomValue(fullHistoryThreadKeysAtom);
@@ -804,7 +805,27 @@ export function useThreadComposerState(input: {
       return null;
     }
 
-    if (modelUnavailable) {
+    // A redirect must steer the waiting turn. An alias otherwise applies to a new turn.
+    const activeTurnDefault =
+      beforeDispatch !== undefined ? "steer" : draft.modelAlias ? "queue" : followUpBehavior;
+    const followUpAction = resolveComposerDispatchMode({
+      running: activeThreadBusy && canSteerActiveTurn,
+      alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
+      activeTurnDefault,
+    });
+    const setupRunning = [selectedThreadActivityRun?.status, selectedThreadRuntime?.status].some(
+      (status) => status === "preparing" || status === "starting",
+    );
+    const followUpDispatchMode = setupRunning
+      ? "queue"
+      : followUpAction === "auto"
+        ? null
+        : followUpAction;
+    const modelAlias =
+      beforeDispatch === undefined
+        ? modelAliasForDispatch(draft.modelAlias, followUpDispatchMode ?? undefined)
+        : undefined;
+    if (modelUnavailable && modelAlias === undefined) {
       alertModelUnavailable();
       return null;
     }
@@ -871,6 +892,7 @@ export function useThreadComposerState(input: {
         current.text !== draft.text ||
         JSON.stringify(current.context) !== JSON.stringify(draft.context) ||
         JSON.stringify(current.modelSelection) !== JSON.stringify(draft.modelSelection) ||
+        current.modelAlias !== draft.modelAlias ||
         current.runtimeMode !== draft.runtimeMode ||
         current.interactionMode !== draft.interactionMode ||
         current.attachments.length !== attachments.length ||
@@ -883,23 +905,6 @@ export function useThreadComposerState(input: {
       }
     }
 
-    // Resolve at send time because outbox delivery may be delayed.
-    // An approval redirect must steer the waiting turn instead of queueing behind it.
-    const activeTurnDefault = beforeDispatch !== undefined ? "steer" : followUpBehavior;
-    const followUpAction = resolveComposerDispatchMode({
-      running: activeThreadBusy && canSteerActiveTurn,
-      alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
-      activeTurnDefault,
-    });
-    const setupRunning = [selectedThreadActivityRun?.status, selectedThreadRuntime?.status].some(
-      (status) => status === "preparing" || status === "starting",
-    );
-    const followUpDispatchMode = setupRunning
-      ? "queue"
-      : followUpAction === "auto"
-        ? null
-        : followUpAction;
-
     // A redirect belongs to the approval it answers; the armed session waits for the next message.
     const freshContext = beforeDispatch === undefined && isFreshSessionPending(threadKey);
     const metadata = makeQueuedMessageMetadata();
@@ -907,6 +912,7 @@ export function useThreadComposerState(input: {
     // announced compacts, since the notice's minute clock can trail the exact deadline.
     const compactBeforeSend =
       compactTokens !== null &&
+      modelAlias === undefined &&
       !freshContext &&
       followUpDispatchMode === null &&
       appAtomRegistry.get(fullHistoryThreadKeysAtom)[threadKey] !== true &&
@@ -923,6 +929,7 @@ export function useThreadComposerState(input: {
       attachments,
       context: draft.context,
       modelSelection,
+      ...(modelAlias === undefined ? {} : { modelAlias }),
       ...(draft.modelSelection === undefined ? {} : { modelSelectionExplicit: true }),
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
