@@ -859,6 +859,8 @@ export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessa
 export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
 
 export const OrchestratorMcpProviderPool = Schema.Struct({
+  // Older linked environments publish the same identifier as `driver`.
+  pool: Schema.optionalKey(ProviderDriverKind),
   driver: ProviderDriverKind,
   label: Schema.String,
   memberInstanceIds: Schema.Array(ProviderInstanceId),
@@ -866,7 +868,7 @@ export const OrchestratorMcpProviderPool = Schema.Struct({
   omittedModels: Schema.optional(NonNegativeInt),
 }).annotate({
   description:
-    "Members that can take work now. `models`: those every member has. Pass `driver` as target.pool with one.",
+    "Members that can take work now. `models`: those every member has. Pass `pool` (or `driver` on older servers) as target.pool with one.",
 });
 export type OrchestratorMcpProviderPool = typeof OrchestratorMcpProviderPool.Type;
 

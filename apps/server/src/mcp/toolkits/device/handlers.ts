@@ -297,14 +297,28 @@ const handlers = {
             (hostId === undefined || session.hostId === hostId),
         )
         .map((session) => ({ hostId: session.hostId, deviceId: session.deviceId }));
+      const listedDevices = hostId
+        ? state.devices.filter((device) => device.hostId === hostId)
+        : state.devices;
+      const ownersByHost = new Map(
+        yield* Effect.forEach(
+          new Set(listedDevices.map((device) => device.hostId)),
+          (id) =>
+            devices
+              .agentSessionOwners(id, scope.thread.threadId)
+              .pipe(Effect.map((owners) => [id, owners] as const)),
+          { concurrency: 4 },
+        ),
+      );
       return {
         hostStatuses: Object.fromEntries(
           Object.entries(state.hostStatuses).filter(([id]) => !hostId || id === hostId),
         ),
         hosts: hostId ? state.hosts.filter((host) => host.id === hostId) : state.hosts,
-        devices: hostId
-          ? state.devices.filter((device) => device.hostId === hostId)
-          : state.devices,
+        devices: listedDevices.map((device) => {
+          const agentSessionOwner = ownersByHost.get(device.hostId)?.get(device.id);
+          return agentSessionOwner ? { ...device, agentSessionOwner } : device;
+        }),
         open,
       };
     }).pipe(Effect.mapError(toolError)),
@@ -327,6 +341,17 @@ const handlers = {
         return yield* new DeviceToolUnavailableError({
           reason:
             "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
+        });
+      }
+      const holders = yield* settleClaims({
+        threadId: scope.thread.threadId,
+        hostId: target.hostId,
+        deviceId: target.id,
+      });
+      const owners = yield* devices.agentSessionOwners(target.hostId, scope.thread.threadId);
+      if (owners.get(target.id) === "another_session") {
+        return yield* new DeviceToolUnavailableError({
+          reason: `DEVICE_IN_USE: ${target.id} on host ${target.hostId} is reserved by another agent-device session. Choose an unreserved device from device_list or wait for this one.`,
         });
       }
       const session = yield* devices
@@ -360,7 +385,6 @@ const handlers = {
         hostId: session.hostId,
         deviceId: session.deviceId,
       };
-      const holders = yield* settleClaims(opened);
       const agent = yield* devices.agentTarget(opened);
       const hostKind = after.hosts.find((host) => host.id === device.hostId)?.kind;
       const targetArgs = [
@@ -377,8 +401,9 @@ const handlers = {
         });
       }
       const command = launcher.value;
+      const agentSessionOwner = owners.get(device.id);
       return {
-        device,
+        device: agentSessionOwner ? { ...device, agentSessionOwner } : device,
         agentDevice: { command, targetArgs, session: agent.session },
         quickStart: [
           ...(holders.length > 0

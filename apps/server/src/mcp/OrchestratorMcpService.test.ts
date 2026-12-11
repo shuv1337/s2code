@@ -3831,14 +3831,18 @@ describe("OrchestratorMcpService provider resolution", () => {
             attachments: [],
             dispatchMode: { type: "start_immediately" },
           });
-          assert.deepEqual((yield* service.capabilities(scope)).pools, [
+          const { pools } = yield* service.capabilities(scope);
+          assert.deepEqual(pools, [
             {
               driver,
+              pool: driver,
               label: "Codex pool",
               memberInstanceIds: [codexInstanceId, altInstanceId],
               models: [model],
             },
           ]);
+          yield* decodeTarget({ pool: pools?.[0]?.label }).pipe(Effect.flip);
+          const poolTarget = yield* decodeTarget({ pool: pools?.[0]?.pool });
           yield* settings.updateSettings({
             providerModelPreferences: {
               [altInstanceId]: { hiddenModels: [model], modelOrder: [] },
@@ -3881,7 +3885,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           const delegate = () =>
             service.delegateTask(scope, {
               task: "Review the change.",
-              target: { pool: driver },
+              target: poolTarget,
               mode: "async",
               clientRequestId: "pool-delegate",
             });

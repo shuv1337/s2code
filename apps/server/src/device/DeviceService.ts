@@ -1,5 +1,6 @@
 import {
   type DeviceActionInput,
+  type DeviceAgentSessionOwner,
   type DeviceCloseInput,
   type DeviceConfigureInput,
   type DeviceDetail,
@@ -288,6 +289,11 @@ export class DeviceService extends Context.Service<
       shouldRelease: (session: DeviceSession) => Effect.Effect<boolean>,
     ) => Effect.Effect<void>;
     readonly reconcileRunningHosts: Effect.Effect<void>;
+    /** Active claims on the host's shared agent-device daemon, without starting it. */
+    readonly agentSessionOwners: (
+      hostId: DeviceHostId,
+      threadId: ThreadId,
+    ) => Effect.Effect<ReadonlyMap<DeviceId, DeviceAgentSessionOwner>>;
     /**
      * Other threads' sessions on a device that were handed their own agent-device session, so
      * they may hold the daemon's claim on it. A session the host leases to every thread never is.
@@ -1565,6 +1571,26 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     }
   });
 
+  const agentSessionOwners: DeviceService["Service"]["agentSessionOwners"] = Effect.fn(
+    "DeviceService.agentSessionOwners",
+  )(function* (hostId, threadId) {
+    const ready = yield* currentReadiness(hostId);
+    const owners = new Map<DeviceId, DeviceAgentSessionOwner>();
+    if (!ready?.listAgentSessions || ready.devices.agentEndpoint) return owners;
+    const sessions = yield* ready.listAgentSessions.pipe(
+      Effect.timeout("5 seconds"),
+      Effect.orElseSucceed(() => []),
+    );
+    for (const { name, deviceId } of sessions) {
+      if (!deviceId || owners.get(deviceId) === "another_session") continue;
+      const own = yield* agentDeviceSession(threadId, hostId, deviceId).pipe(
+        Effect.provideService(Digest.Digest, digest),
+      );
+      owners.set(deviceId, name === own ? "this_thread" : "another_session");
+    }
+    return owners;
+  });
+
   const agentClaims: DeviceService["Service"]["agentClaims"] = Effect.fn(
     "DeviceService.agentClaims",
   )(function* (input) {
@@ -1848,6 +1874,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           discard: true,
         }),
       ),
+      agentSessionOwners,
       agentClaims,
       releaseIdleClaim,
     }),

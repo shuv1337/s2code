@@ -635,10 +635,18 @@ export const DeviceError = Schema.Union([
 ]);
 export type DeviceError = typeof DeviceError.Type;
 
+export const DeviceAgentSessionOwner = Schema.Literals(["this_thread", "another_session"]);
+export type DeviceAgentSessionOwner = typeof DeviceAgentSessionOwner.Type;
+
+const DeviceToolDevice = Schema.Struct({
+  ...DeviceSummary.fields,
+  agentSessionOwner: Schema.optionalKey(DeviceAgentSessionOwner),
+});
+
 export const DeviceToolListResult = Schema.Struct({
   hostStatuses: DeviceHostStatuses,
   hosts: Schema.Array(DeviceHostSummary),
-  devices: Schema.Array(DeviceSummary),
+  devices: Schema.Array(DeviceToolDevice),
   open: Schema.Array(Schema.Struct({ hostId: DeviceHostId, deviceId: DeviceId })),
 });
 export type DeviceToolListResult = typeof DeviceToolListResult.Type;
@@ -661,7 +669,7 @@ export const DeviceToolOpenInput = Schema.Struct({
 export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;
 
 export const DeviceToolOpenResult = Schema.Struct({
-  device: DeviceSummary,
+  device: DeviceToolDevice,
   agentDevice: Schema.Struct({
     command: Schema.String,
     targetArgs: Schema.Array(Schema.String),

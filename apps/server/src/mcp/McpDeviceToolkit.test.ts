@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { agentDeviceSession } from "../device/AgentDeviceTarget.ts";
 import {
   DeviceHostUnavailableError,
   DeviceId,
@@ -19,6 +20,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 
@@ -144,6 +146,7 @@ const layerDeviceServiceMock = Layer.mock(DeviceService.DeviceService)({
     }),
 
   sessionsForThread: (id) => Effect.succeed(id === threadId ? [openSession] : []),
+  agentSessionOwners: () => Effect.succeed(new Map()),
   agentClaims: () => Effect.succeed([]),
   locateSession: (input) =>
     Effect.succeed(
@@ -545,6 +548,7 @@ describe("device targeting across hosts", () => {
           return session(input.hostId ?? "local", input.deviceId, input.platform);
         }),
       sessionsForThread: () => Effect.succeed(sessions),
+      agentSessionOwners: () => Effect.succeed(new Map()),
       agentClaims: () => Effect.succeed([]),
       locateDevice: (input) =>
         Effect.succeed(
@@ -652,6 +656,72 @@ describe("device targeting across hosts", () => {
           { hostId: "mac-mini", deviceId: "MAC-UDID" },
         ]);
       }),
+    ),
+  );
+
+  it.effect("reports a daemon-owned device before returning another session's launcher", () =>
+    Effect.gen(function* () {
+      const name = yield* Ref.make("older-session");
+      const ready = {
+        ...readiness,
+        agentDevice: { baseUrl: "http://device.test", token: "fixture", entryPath: "/agent" },
+        listAgentSessions: Ref.get(name).pipe(
+          Effect.map((session) => [{ name: session, deviceId: macIphone.id }]),
+        ),
+      };
+      const host = DeviceHost.DeviceHost.of({
+        id: macHost.id,
+        label: macHost.label,
+        summary: Effect.succeed(macHost),
+        platformAvailability: (platform) => Effect.succeed({ platform, available: true }),
+        ensureReady: () => Effect.succeed(ready),
+        ensureAgentReady: () => Effect.succeed(ready),
+        current: Effect.succeed(ready),
+        stopAgent: Effect.void,
+        stop: Effect.void,
+      });
+      const service = yield* DeviceService.makeWithHosts(
+        new Map([[host.id, host]]),
+        undefined,
+        () => Effect.succeed("/config"),
+      );
+      const callerSession = yield* agentDeviceSession(threadId, macIphone.hostId, macIphone.id);
+      yield* run(
+        [],
+        ({ opened, call }) =>
+          Effect.gen(function* () {
+            const listed = yield* call("device_list", {});
+            expect(listed.structuredContent).toMatchObject({
+              devices: [
+                device,
+                { ...macIphone, agentSessionOwner: "another_session" },
+                localPixel,
+                macPixel,
+              ],
+              open: [],
+            });
+            const busy = yield* call("device_open", { deviceId: macIphone.id });
+            expect(busy.isError).toBe(true);
+            expect(text(busy)).toContain("DEVICE_IN_USE");
+            expect(busy.structuredContent ?? {}).not.toHaveProperty("agentDevice");
+            expect(opened).toEqual([]);
+            yield* Ref.set(name, callerSession);
+            const reopened = yield* call("device_open", { deviceId: macIphone.id });
+            expect(reopened.isError).toBe(false);
+            expect(reopened.structuredContent).toMatchObject({
+              device: { ...macIphone, agentSessionOwner: "this_thread" },
+              agentDevice: { command: expect.any(String) },
+            });
+          }),
+        { agentSessionOwners: service.agentSessionOwners },
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeCrypto.layer,
+          ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
+        ),
+      ),
     ),
   );
 

@@ -3291,6 +3291,7 @@ const make = Effect.gen(function* () {
               ),
           });
           return {
+            pool: pool.driver,
             ...pool,
             models: listed.map((model) => model.slug),
             ...(omitted === 0 ? {} : { omittedModels: omitted }),
