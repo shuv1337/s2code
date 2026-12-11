@@ -157,6 +157,7 @@ it.each(["check-changed.ts", "dev-runner.ts", "test-cached.ts"])(
     checkout.write("pnpm-lock.yaml", lockfile);
     checkout.write(installedLockfile, lockfile.replaceAll("1.0.0", "1.1.0"));
     const files = [`scripts/${entry}`, "scripts/lib/dependency-preflight.ts"];
+    if (entry === "dev-runner.ts") files.push("scripts/lib/dev-vp-launcher.ts");
     if (entry === "test-cached.ts") files.push("scripts/lib/cached-tests.ts");
     for (const file of files) {
       checkout.write(
