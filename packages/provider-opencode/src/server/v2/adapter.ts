@@ -3815,6 +3815,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (turn !== undefined) {
           turn.awaitingStart = false;
           turn.heldEnd = undefined;
+          Deferred.doneUnsafe(turn.taken, Exit.void);
           return;
         }
       }
@@ -3954,7 +3955,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         return;
       }
       if (turn.awaitingStart) {
-        if (event.type === "session.execution.started") turn.awaitingStart = false;
+        if (event.type === "session.execution.started") {
+          turn.awaitingStart = false;
+          Deferred.doneUnsafe(turn.taken, Exit.void);
+        }
         return;
       }
       return yield* onTurnEvent(state, turn, event);
@@ -5823,14 +5827,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 ServerReachability.openCodeTransportFailure(connection.url, cause) !== undefined,
               (cause) =>
                 Effect.gen(function* () {
-                  const stopped = () => Deferred.isDoneUnsafe(turn.stop);
-                  const endStopped = lock.withPermit(
-                    Effect.suspend(() => {
-                      if (state.active !== turn) return Effect.void;
-                      markUnsettled(state);
-                      return finishTurn(state, { status: "interrupted" });
-                    }),
-                  );
+                  // Ended, taken by OpenCode after all, or stopped: Stop settles the turn itself.
+                  const settled = () =>
+                    state.active !== turn ||
+                    Deferred.isDoneUnsafe(turn.taken) ||
+                    Deferred.isDoneUnsafe(turn.stop);
                   turn.resending = true;
                   yield* setStartupPhase("connecting");
                   yield* Effect.raceAll([
@@ -5847,29 +5848,49 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                       ),
                     ),
                   );
-                  if (state.active !== turn) return;
-                  if (stopped()) return yield* endStopped;
-                  // OpenCode took the first request after all; the turn stays with its execution.
-                  if (Deferred.isDoneUnsafe(turn.taken)) return;
+                  if (settled()) return;
                   // Cancelled meanwhile, or no reconnect within the wait: the send failed.
                   if (turn.prompt === undefined || streamFailure !== undefined) return yield* cause;
                   // A restarted server kept nothing of this turn's setup but the session.
-                  const mcp = yield* mcpSetupFor(
-                    turnInput.threadId,
-                    directoryOf(turnInput.runtimePolicy.cwd),
-                  );
-                  state.userServers = mcp.userServers;
-                  yield* writeRules(state, turnInput.runtimePolicy, mcp.userServers);
-                  yield* prepareTurn(sessionId, state, turnInput, mcp);
-                  if (state.active !== turn) return;
-                  if (stopped()) return yield* endStopped;
+                  const prepared = yield* Effect.gen(function* () {
+                    const mcp = yield* mcpSetupFor(
+                      turnInput.threadId,
+                      directoryOf(turnInput.runtimePolicy.cwd),
+                    );
+                    state.userServers = mcp.userServers;
+                    yield* writeRules(state, turnInput.runtimePolicy, mcp.userServers);
+                    yield* prepareTurn(sessionId, state, turnInput, mcp);
+                  }).pipe(Effect.exit);
+                  // An execution, Stop or a cancellation may have arrived while preparing, and an
+                  // execution keeps the turn even if preparing failed.
+                  if (settled()) return;
+                  yield* prepared;
                   const request = turn.prompt;
                   if (request === undefined) return yield* cause;
                   // From here it is a sent prompt like any other, and has had its one resend.
                   turn.prompt = undefined;
                   turn.resending = false;
                   yield* client.session.prompt(request);
-                }).pipe(Effect.ensuring(Effect.sync(() => void (turn.resending = false)))),
+                }).pipe(
+                  // Cut off before the prompt went out again, nothing else would end the turn.
+                  Effect.onInterrupt(() =>
+                    lock.withPermit(
+                      Effect.suspend(() => {
+                        if (
+                          !turn.resending ||
+                          state.active !== turn ||
+                          Deferred.isDoneUnsafe(turn.taken) ||
+                          Deferred.isDoneUnsafe(turn.stop)
+                        ) {
+                          return Effect.void;
+                        }
+                        markUnsettled(state);
+                        return finishTurn(state, { status: "interrupted" });
+                      }),
+                    ),
+                  ),
+                  Effect.ensuring(Effect.sync(() => void (turn.resending = false))),
+                ),
             ),
             // Forget externally deleted sessions so the next turn recreates them with handoff.
             Effect.catchTags({
@@ -6025,13 +6046,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             state?.active?.providerTurn.id === interruptInput.providerTurnId
               ? state.active
               : undefined;
+          // A prompt waiting to go out again is disarmed at once, and its send gives the turn up.
+          const waiting = turn?.resending === true;
           if (turn !== undefined) {
             turn.interrupted = true;
-            // A prompt still waiting to be sent again has nothing to interrupt; its send, woken
-            // here, ends the turn.
-            const unsent = turn.resending && !Deferred.isDoneUnsafe(turn.taken);
+            turn.prompt = undefined;
             Deferred.doneUnsafe(turn.stop, Exit.void);
-            if (unsent) return;
+          }
+          // Whether OpenCode runs that prompt is unknown until the reconnect under way has read it.
+          if (waiting && streamFailure !== undefined) {
+            yield* Deferred.await(reconnected).pipe(Effect.timeout(RECONNECT_WAIT), Effect.ignore);
+            if (state?.active !== turn) return;
           }
           if (state !== undefined && !interruptInput.preserveBackgroundWork)
             yield* stopBackground(
@@ -6055,12 +6080,26 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   turn === undefined ? Effect.succeed({ interrupted: false }) : Effect.fail(error),
               }),
               Effect.timeoutOption(INTERRUPT_TIMEOUT),
+              // Its send is gone, so an unreachable server must not leave the turn open.
+              Effect.catchIf(
+                () => waiting,
+                () => Effect.succeedNone,
+              ),
               Effect.tapError(() =>
                 Effect.sync(() => {
                   if (turn !== undefined && state?.active === turn) turn.interrupted = false;
                 }),
               ),
             );
+          // OpenCode is not running the prompt, or cannot say: Stop ends the turn.
+          if (
+            waiting &&
+            state?.active === turn &&
+            (Option.isNone(reply) || !reply.value.interrupted)
+          ) {
+            markUnsettled(state);
+            return yield* lock.withPermit(finishTurn(state, { status: "interrupted" }));
+          }
           if (reply._tag === "None") {
             if (turn === undefined && interruptInput.requestRuntimeRestart !== true)
               return yield* Effect.logWarning(
