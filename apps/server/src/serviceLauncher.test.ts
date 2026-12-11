@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Isolated launcher migration subprocesses and fixtures, never a live service.
+// oxlint-disable effecttsgo/node-builtin-import -- Isolated launcher migration subprocess tests.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
 import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises the CLI's real stdout and stderr through a subprocess and an HTTP fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the CLI's real stdout and stderr through a subprocess and an HTTP fixture.
 import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - runs once at test setup, outside any Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- runs once at test setup, outside any Effect runtime.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterAll, inject } from "vite-plus/test";

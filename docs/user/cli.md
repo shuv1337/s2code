@@ -18,11 +18,12 @@ See [Install S2Code](./install.md#command-line) for the fork installer or run `n
 
 ## Background service and updates
 
-| Command                               | Description                                                                                                                                         |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `s2code service`                      | Manage the background service (`install`, `status`, `restart`, `uninstall`, `protect [--undo]`). See [Background service](./background-service.md). |
-| `s2code update [version]`             | Update `s2code` and the service on the installed channel (`--allow-downgrade`, `--yes`).                                                            |
-| `s2code install` / `s2code uninstall` | Install or remove the `s2code` launcher and background service (keeps the fork's `userdata`).                                                       |
+| Command                   | Description                                                                                                                                         |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `s2code service`          | Manage the background service (`install`, `status`, `restart`, `uninstall`, `protect [--undo]`). See [Background service](./background-service.md). |
+| `s2code update [version]` | Update `t3` and the service (`--channel nightly`, `--allow-downgrade`, `--yes`).                                                                    |
+| `s2code install`          | Install this version as the `t3` command. To install the background service, run `s2code service install`.                                          |
+| `s2code uninstall`        | Remove the launcher, background service, and downloaded versions (keeps `~/.t3/userdata` and `service.env`).                                        |
 
 ## Threads, projects, and workflows
 

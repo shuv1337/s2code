@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Hash stable notification identities synchronously before the outbox write.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Hash stable notification identities synchronously before the outbox write.
 import * as NodeCrypto from "node:crypto";
 import {
   AuthOrchestrationReadScope,

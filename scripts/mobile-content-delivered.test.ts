@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Disposable Git fixtures exercise the same committed-tree comparison used by CI.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable Git fixtures exercise the same committed-tree comparison used by CI.
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

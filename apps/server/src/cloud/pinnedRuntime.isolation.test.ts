@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Exercises runtime ownership on disposable filesystem fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises runtime ownership on disposable filesystem fixtures.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ensureProductHome } from "@t3tools/shared/productHome";
 import * as Effect from "effect/Effect";

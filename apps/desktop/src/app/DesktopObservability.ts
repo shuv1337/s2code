@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - flushSync must write before the process exits.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- flushSync must write before the process exits.
 import * as NodeFS from "node:fs";
 import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
 import { makeAsyncRotatingFileSink } from "@t3tools/shared/logging";

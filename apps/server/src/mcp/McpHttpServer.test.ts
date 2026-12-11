@@ -10,7 +10,6 @@ import {
   DeviceId,
   EnvironmentId,
   IssueTrackerKind,
-  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PreviewTabId,
   ProjectId,
@@ -1659,128 +1658,6 @@ it.effect("gives outside clients an upload URL on the origin their request reach
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("hides tools for links and refuses another environment while the beta is off", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const token = "linksToken";
-      const scope: McpInvocationContext.McpThreadInvocationScope = {
-        environmentId,
-        requestNamespace: token,
-        thread: {
-          threadId: ThreadId.make("thread-links"),
-          providerSessionId: token,
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
-        client: undefined,
-        capabilities: new Set(["orchestration"]),
-        issuedAt: 1,
-      };
-      const LinksToolkit = Toolkit.make(
-        Tool.make("links", {
-          description: "Lists links.",
-          success: Schema.Struct({ links: Schema.Number }),
-          failure: OrchestratorMcpFailure,
-          failureMode: "return",
-        }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff),
-        Tool.make("where", {
-          description: "Says where it ran.",
-          parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
-          success: Schema.Struct({ ranIn: Schema.String }),
-          failure: OrchestratorMcpFailure,
-          failureMode: "return",
-        }),
-      );
-      const settingsContext = yield* Layer.build(ServerSettings.layerTest());
-      const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
-      const serverLayer = McpHttpServer.layerMcpTransport(
-        McpHttpServer.toolkitRegistration(
-          LinksToolkit,
-          McpToolAccess.toLayer(LinksToolkit, {
-            links: McpToolAccess.reads(() => Effect.succeed({ links: 0 })),
-            where: McpToolAccess.reads(() => Effect.succeed({ ranIn: "here" })),
-          }),
-        ),
-      ).pipe(
-        Layer.provide(Layer.succeedContext(settingsContext)),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
-        Layer.provide(
-          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            resolve: (presented) => Effect.succeed(presented === token ? scope : undefined),
-          }),
-        ),
-      );
-      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
-        Layer.build,
-      );
-      const httpClient = yield* HttpClient.HttpClient;
-      const headers = {
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${token}`,
-      };
-      const initialize = yield* httpClient.post("/mcp", {
-        headers,
-        body: HttpBody.text(
-          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
-          "application/json",
-        ),
-      });
-      const rpc = (method: string, params: object) =>
-        httpClient
-          .post("/mcp", {
-            headers: {
-              ...headers,
-              "mcp-session-id": initialize.headers["mcp-session-id"]!,
-              "mcp-protocol-version": "2025-06-18",
-            },
-            body: HttpBody.text(
-              JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
-              "application/json",
-            ),
-          })
-          .pipe(Effect.flatMap((response) => response.json));
-      const listed = () =>
-        rpc("tools/list", {}).pipe(
-          Effect.map((body) =>
-            (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools.map(
-              (tool) => tool.name,
-            ),
-          ),
-        );
-      const ranIn = (where: EnvironmentId) =>
-        rpc("tools/call", { name: "where", arguments: { environmentId: where } }).pipe(
-          Effect.map(
-            (body) =>
-              (
-                body as {
-                  result: {
-                    isError?: boolean;
-                    structuredContent?: unknown;
-                    content: ReadonlyArray<{ text: string }>;
-                  };
-                }
-              ).result,
-          ),
-        );
-      const elsewhere = EnvironmentId.make("environment-elsewhere");
-
-      expect(yield* listed()).toEqual(["where"]);
-      expect(yield* ranIn(elsewhere)).toMatchObject({
-        isError: true,
-        content: [{ text: expect.stringContaining("Linked environments is off on this machine") }],
-      });
-      expect((yield* ranIn(environmentId)).structuredContent).toEqual({ ranIn: "here" });
-
-      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
-      expect(yield* listed()).toEqual(["links", "where"]);
-      // On, the call goes on to the forwarding, which this server lacks.
-      expect(yield* ranIn(elsewhere)).toMatchObject({
-        isError: true,
-        content: [{ text: expect.stringContaining("cannot reach linked environments") }],
-      });
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
 it.effect("offers agent feedback tools only while the setting is on, to every client", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -2251,163 +2128,169 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("exchanges account states only with a full-access peer link", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const record = (account: string): ProviderAccountUsageLimitRecord => ({
-        account,
-        driver: ProviderDriverKind.make("codex"),
-        spent: true,
-        changedAt: "2026-11-03T00:00:00.000Z",
-        origin: { environmentId, label: "Box" },
-      });
-      const exchanged: Array<
-        [ReadonlyArray<ProviderAccountUsageLimitRecord>, ProviderAccountSync.RecordSource]
-      > = [];
-      const laptop = EnvironmentId.make("env-laptop");
-      const clientScope = (
-        access: AuthMcpClientAccess,
-        linked: boolean,
-      ): McpInvocationContext.McpInvocationScope => ({
-        environmentId,
-        requestNamespace: "client:sync",
-        thread: undefined,
-        client: { sessionId: "sync", label: "T3 Code · laptop", access, linked },
-        capabilities: new Set(["orchestration"]),
-        issuedAt: 1,
-      });
-      const clients = new Map([
-        ["link", clientScope("full-access", true)],
-        ["readOnlyLink", clientScope("read-only", true)],
-        ["outside", clientScope("full-access", false)],
-      ]);
-      const threadScope: McpInvocationContext.McpThreadInvocationScope = {
-        environmentId,
-        requestNamespace: "agent",
-        thread: {
-          threadId: ThreadId.make("thread-sync"),
-          providerSessionId: "agent",
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
-        client: undefined,
-        capabilities: new Set(["orchestration"]),
-        issuedAt: 1,
-      };
-      const settingsContext = yield* Layer.build(ServerSettings.layerTest());
-      const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
-      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
-      const serverLayer = McpHttpServer.layerMcpTransport(
-        McpHttpServer.layerProviderAccountSyncToolkit,
-      ).pipe(
-        Layer.provide(Layer.succeedContext(settingsContext)),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
-        Layer.provide(
-          Layer.mock(ProviderAccountSync.ProviderAccountSync)({
-            exchange: (records, from) =>
-              Effect.sync(() => {
-                exchanged.push([records, from]);
-                return [record("here@example.com")];
-              }),
-          }),
-        ),
-        Layer.provide(
-          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            resolve: (token) => Effect.succeed(token === "agent" ? threadScope : undefined),
-          }),
-        ),
-        Layer.provide(
-          Layer.succeed(McpHttpServer.McpClientAuthenticator, {
-            authenticate: (request) =>
-              Effect.succeed(clients.get(request.headers.authorization?.slice(7) ?? "")),
-          }),
-        ),
-      );
-      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
-        Layer.build,
-      );
-      const httpClient = yield* HttpClient.HttpClient;
-      /** Lists and calls the tool as `token`; the HTTP status when the session is refused. */
-      const sync = (token: string, limit?: string) =>
-        Effect.gen(function* () {
-          const headers = {
-            accept: "application/json, text/event-stream",
-            authorization: `Bearer ${token}`,
-            ...(limit === undefined ? {} : { "t3-mode-limit": limit }),
-          };
-          const initialize = yield* httpClient.post("/mcp", {
-            headers,
-            body: HttpBody.text(
-              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
-              "application/json",
-            ),
-          });
-          if (initialize.status !== 200) return initialize.status;
-          const rpc = (id: number, method: string, params: object) =>
-            httpClient
-              .post("/mcp", {
-                headers: {
-                  ...headers,
-                  "mcp-session-id": initialize.headers["mcp-session-id"]!,
-                  "mcp-protocol-version": "2025-06-18",
-                },
-                body: HttpBody.text(
-                  JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-                  "application/json",
-                ),
-              })
-              .pipe(Effect.flatMap((response) => response.json));
-          const listed = (yield* rpc(2, "tools/list", {})) as {
-            readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
-          };
-          const called = (yield* rpc(3, "tools/call", {
-            name: "t3_provider_account_sync",
-            arguments: { from: laptop, records: [record("there@example.com")] },
-          })) as {
-            readonly error?: { readonly message: string };
-            readonly result?: {
-              readonly isError?: boolean;
-              readonly structuredContent?: unknown;
-              readonly content: ReadonlyArray<{ readonly text: string }>;
-            };
-          };
-          return {
-            listed: listed.result.tools.map((tool) => tool.name),
-            outcome:
-              called.error?.message ??
-              (called.result?.isError === true
-                ? (decodeJsonText(called.result.content[0]!.text) as { code: string }).code
-                : called.result?.structuredContent),
-          };
+it.effect.each([false, true])(
+  "exchanges account states only with a full-access peer link",
+  (denyLinks) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const record = (account: string): ProviderAccountUsageLimitRecord => ({
+          account,
+          driver: ProviderDriverKind.make("codex"),
+          spent: true,
+          changedAt: "2026-11-03T00:00:00.000Z",
+          origin: { environmentId, label: "Box" },
         });
+        const exchanged: Array<
+          [ReadonlyArray<ProviderAccountUsageLimitRecord>, ProviderAccountSync.RecordSource]
+        > = [];
+        const laptop = EnvironmentId.make("env-laptop");
+        const clientScope = (
+          access: AuthMcpClientAccess,
+          linked: boolean,
+        ): McpInvocationContext.McpInvocationScope => ({
+          environmentId,
+          requestNamespace: "client:sync",
+          thread: undefined,
+          client: { sessionId: "sync", label: "T3 Code · laptop", access, linked },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        });
+        const clients = new Map([
+          ["link", clientScope("full-access", true)],
+          ["readOnlyLink", clientScope("read-only", true)],
+          ["outside", clientScope("full-access", false)],
+        ]);
+        const threadScope: McpInvocationContext.McpThreadInvocationScope = {
+          environmentId,
+          requestNamespace: "agent",
+          thread: {
+            threadId: ThreadId.make("thread-sync"),
+            providerSessionId: "agent",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const policy = yield* ManagedPolicy.fromDocument("/test/policy.json", {
+          schemaVersion: 1,
+          organization: "Test",
+          limits: { linkedEnvironments: !denyLinks },
+        });
+        const settingsContext = yield* Layer.build(ServerSettings.layerTest({}, policy.summary));
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          McpHttpServer.layerProviderAccountSyncToolkit,
+        ).pipe(
+          Layer.provide(Layer.succeedContext(settingsContext)),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(
+            Layer.mock(ProviderAccountSync.ProviderAccountSync)({
+              exchange: (records, from) =>
+                Effect.sync(() => {
+                  exchanged.push([records, from]);
+                  return [record("here@example.com")];
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              resolve: (token) => Effect.succeed(token === "agent" ? threadScope : undefined),
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(McpHttpServer.McpClientAuthenticator, {
+              authenticate: (request) =>
+                Effect.succeed(clients.get(request.headers.authorization?.slice(7) ?? "")),
+            }),
+          ),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        /** Lists and calls the tool as `token`; the HTTP status when the session is refused. */
+        const sync = (token: string, limit?: string) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              ...(limit === undefined ? {} : { "t3-mode-limit": limit }),
+            };
+            const initialize = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            if (initialize.status !== 200) return initialize.status;
+            const rpc = (id: number, method: string, params: object) =>
+              httpClient
+                .post("/mcp", {
+                  headers: {
+                    ...headers,
+                    "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                    "mcp-protocol-version": "2025-06-18",
+                  },
+                  body: HttpBody.text(
+                    JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+                    "application/json",
+                  ),
+                })
+                .pipe(Effect.flatMap((response) => response.json));
+            const listed = (yield* rpc(2, "tools/list", {})) as {
+              readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
+            };
+            const called = (yield* rpc(3, "tools/call", {
+              name: "t3_provider_account_sync",
+              arguments: { from: laptop, records: [record("there@example.com")] },
+            })) as {
+              readonly error?: { readonly message: string };
+              readonly result?: {
+                readonly isError?: boolean;
+                readonly structuredContent?: unknown;
+                readonly content: ReadonlyArray<{ readonly text: string }>;
+              };
+            };
+            return {
+              listed: listed.result.tools.map((tool) => tool.name),
+              outcome:
+                called.error?.message ??
+                (called.result?.isError === true
+                  ? (decodeJsonText(called.result.content[0]!.text) as { code: string }).code
+                  : called.result?.structuredContent),
+            };
+          });
 
-      expect(yield* sync("link")).toEqual({
-        listed: ["t3_provider_account_sync"],
-        outcome: { environmentId, records: [record("here@example.com")] },
-      });
-      // The caller is named by the label its session was paired under, whatever its records say.
-      expect(exchanged).toEqual([
-        [[record("there@example.com")], { environmentId: laptop, label: "T3 Code · laptop" }],
-      ]);
+        if (denyLinks) {
+          expect(yield* sync("link")).toBe(403);
+          expect(exchanged).toHaveLength(0);
+          return;
+        }
+        expect(yield* sync("link")).toEqual({
+          listed: ["t3_provider_account_sync"],
+          outcome: { environmentId, records: [record("here@example.com")] },
+        });
+        // The caller is named by the label its session was paired under, whatever its records say.
+        expect(exchanged).toEqual([
+          [[record("there@example.com")], { environmentId: laptop, label: "T3 Code · laptop" }],
+        ]);
 
-      const hidden = { listed: [], outcome: "Tool 't3_provider_account_sync' not found" };
-      expect(yield* sync("outside")).toEqual(hidden);
-      expect(yield* sync("agent")).toEqual(hidden);
-      // A link sees the tool, but one paired or narrowed below full access cannot change settings.
-      expect(yield* sync("readOnlyLink")).toEqual({
-        listed: ["t3_provider_account_sync"],
-        outcome: "capability_denied",
-      });
-      expect(yield* sync("link", "auto/default")).toEqual({
-        listed: ["t3_provider_account_sync"],
-        outcome: "capability_denied",
-      });
-      expect(exchanged).toHaveLength(1);
-
-      yield* settings.updateSettings({ linkedEnvironmentsEnabled: false });
-      expect(yield* sync("link")).toBe(403);
-      expect(exchanged).toHaveLength(1);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+        const hidden = { listed: [], outcome: "Tool 't3_provider_account_sync' not found" };
+        expect(yield* sync("outside")).toEqual(hidden);
+        expect(yield* sync("agent")).toEqual(hidden);
+        // A link sees the tool, but one paired or narrowed below full access cannot change settings.
+        expect(yield* sync("readOnlyLink")).toEqual({
+          listed: ["t3_provider_account_sync"],
+          outcome: "capability_denied",
+        });
+        expect(yield* sync("link", "auto/default")).toEqual({
+          listed: ["t3_provider_account_sync"],
+          outcome: "capability_denied",
+        });
+        expect(exchanged).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("lists optional tools per exposure mode only after tool_search loads them", () =>

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native helper ownership checks at the filesystem boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Native helper ownership checks at the filesystem boundary.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

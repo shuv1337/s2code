@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Shared by the Node CLI bootstrap and the process launcher.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Shared by the Node CLI bootstrap and the process launcher.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The Linux socket budget applies to the path passed to Node.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The Linux socket budget applies to the path passed to Node.
 import * as NodePath from "node:path";
 import * as HostProcess from "./HostProcess.ts";
 

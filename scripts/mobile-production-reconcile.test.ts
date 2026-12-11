@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Executes the actual CI reconciliation shell with offline command fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- Executes the actual CI reconciliation shell with offline command fixtures.
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

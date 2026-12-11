@@ -24,6 +24,11 @@ vi.mock("../platform/native.ts", () => ({
   t3Platform: () => mocks,
   randomUUID: () => "follow-up-message",
 }));
+vi.mock("../platform/deviceSignals.ts", () => ({
+  currentAppState: () => "active",
+  onAppStateChange: () => () => {},
+}));
+vi.mock("../ui/uikit.ts", () => ({ alert: vi.fn() }));
 vi.mock("./composerAttachments.ts", () => ({
   uploadAttachmentsForSend: mocks.uploadAttachmentsForSend,
   discardAttachmentFiles: vi.fn(),

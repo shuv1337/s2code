@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bridges the SDK's internal retry callback to the owning run.
 import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
 import * as Schema from "effect/Schema";

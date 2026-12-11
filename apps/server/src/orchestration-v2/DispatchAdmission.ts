@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Receipt identity is a pure synchronous digest; Effect Crypto requires a runtime service.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Receipt identity is a pure synchronous digest; Effect Crypto requires a runtime service.
 import * as NodeCrypto from "node:crypto";
 import { WatchCommandErrorCode, type OrchestrationV2ServerCommand } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";

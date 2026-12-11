@@ -77,6 +77,11 @@
   "d203713c8ff65b1e": "PRs",
   "307416b42698c471": "Issues",
   "9549028c19657d3b": "Workflow",
+  "875130258f1dc96e": [
+    "„",
+    ["name"],
+    "“ konnte nicht hochgeladen werden. Prüfe die Verbindung und versuche es erneut."
+  ],
   "f080d6e3b4b5fd44": ["Entferne Anhänge, bis es höchstens ", ["max"], " sind."],
   "35325225704f953e": "Fehlgeschlagenen Anhang erneut versuchen oder entfernen",
   "3b7e9f240a52a34f": "Dieser Server unterstützt keine Bild-Uploads.",
@@ -107,6 +112,7 @@
   "a2a632e48a4cb54c": "Dieses Projekt ist noch nicht geladen.",
   "8ad88d03b55218b9": "In dieser Umgebung ist kein Modell verfügbar.",
   "adfbaeb670de7c00": "Entwürfe bleiben in dieser Sitzung erhalten, konnten aber nicht auf diesem Gerät gespeichert werden.",
+  "170a65c89426fe11": "Thread konnte nicht gestartet werden",
   "fc1c573f44c6329b": "Der Thread konnte nicht gestartet werden.",
   "09c44e6aaef78c23": "Der Pull Request konnte nicht ausgecheckt werden.",
   "370aa14a5261f671": "Der PR-Worktree hat lokale Änderungen und konnte nicht auf den PR-Head aktualisiert werden. Löse sie, bevor du es erneut versuchst.",
@@ -665,10 +671,10 @@
   "4aaff4a18bbcecf1": "Löschen",
   "05c448e34ad034e3": "Ausstehende Aufgabe konnte nicht gelöscht werden",
   "83a3930d77ed6c30": "Die Aufgabe wird gesendet.",
-  "170a65c89426fe11": "Thread konnte nicht gestartet werden",
   "a5b360c6b92c3a94": "Mit einem anderen Modell erneut versuchen",
   "ee0820e62d23424b": "Wird gesendet, sobald sich die Umgebung wieder verbindet.",
   "0664e8245ff87941": ["Wird gesendet, sobald sich ", ["environment"], " wieder verbindet."],
+  "5ed58f4bd714f5b2": "Die Aufgabe konnte nicht im Postausgang gespeichert werden.",
   "70989c70aca57392": "Nicht gesendet",
   "52bae2226f9ab016": "Löschen",
   "f2c2d92538d121a6": "Fehlgeschlagen",
@@ -1136,6 +1142,7 @@
   "1d6d1bc6b624d711": "Als Markdown kopieren",
   "83d282f3430621a8": "Bild-URL kopieren",
   "63be85f17b77b3ff": "Bild-URLs kopieren",
+  "7239a03c39af3e5c": "Modellaliasnamen",
   "b88b311fbef74019": "Beaufsichtigt",
   "1d90e83ff6260ec8": "Änderungen automatisch annehmen",
   "bad8d825cfbc6c4c": "Auto",
@@ -1147,7 +1154,6 @@
   "31339673e5f0d894": "Mehr anzeigen",
   "9102cb0042528fe0": "Laufzeit",
   "7ea4418c69b344ce": "Optionen",
-  "7239a03c39af3e5c": "Modellaliasnamen",
   "3affeaee1763fbcb": "Favoriten",
   "64f1aeaf473ec492": "Keine passenden Modelle",
   "7aad45683a1c4096": "Keine Lieblingsmodelle",
@@ -2416,6 +2422,8 @@
   "ba5546045af86fc2": "Schriftgröße",
   "65ff4c2423e824b4": "Wortumbruch",
   "47918b4364fd4f57": "Terminal",
+  "c3a48b9bbe9004ae": "Verbrauchte Nutzung anzeigen",
+  "9fb5b0ab2b41bf4d": "Nutzungsbalken von 0 % bis 100 % Verbrauch füllen, statt die verbleibende Menge zu leeren.",
   "7ce1b1a6af4ca98c": "Der Thread konnte nicht aus dem Archiv wiederhergestellt werden.",
   "042e6c3043feea7e": "Thread konnte nicht wiederhergestellt werden",
   "10cef7320fb0d0e9": "Wiederherstellen",
@@ -2584,8 +2592,6 @@
   "7f4410b72f4ab572": ["Beta: ", ["feature"]],
   "2f50aa20dc2b1bf0": "Thread-Gruppen",
   "af6b4f3907152a1f": "Hält zusammengehörige Threads eines Rechners in der Thread-Liste zusammen, auch mit Threads aus anderen Projekten und von anderen Rechnern. Seine Agenten können Gruppen lesen und ändern. Schalte es für jeden Rechner ein. Gruppen erstellst und bearbeitest du im Web oder auf dem Desktop.",
-  "1c1929d5704758d3": "Verknüpfte Umgebungen",
-  "c7bf5f50c9f01bd4": "Lass Agenten auf einem Rechner auf deinen anderen Rechnern arbeiten und deren Agenten auf ihm. Schalte es für jeden Rechner ein. Solange es aus ist, startet nichts Neues über eine Verknüpfung; laufende Aufgaben werden beendet.",
   "eaa192350a5a77de": "Schneller Worktree-Checkout",
   "852caba091be79ab": "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
   "6bcab932555ed08c": "Berichte gehen an das T3-Team. Ein von dir angeforderter Bericht wird dir zuerst in einer Karte mit einer Übersicht der letzten Runden angezeigt. Aktiviere dort „Unterhaltung mitsenden“, um die Nachrichten der Runden hinzuzufügen, um die es im Bericht geht.",
@@ -2879,6 +2885,8 @@
   "098016eeb5240d42": "Vorlage für Zusammenfassungsschlüssel",
   "5984e018661f9cab": "Zusammenfassungsfenster (Sekunden, 10–3600)",
   "b98c377bedb0388e": "Beim Zusammenfassen wird die neueste Payload ausgeführt, wenn das Zeitfenster ab der ersten Zustellung endet. Leere Schlüssel werden normal ausgeführt.",
+  "c582e63ceef6b938": "Gate-Skript (optional)",
+  "88ce790ab2ad728f": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet.",
   "c1f15438a2629bc7": "Aktiviert",
   "732147fca729ea83": "Aufgabe erstellen",
   "bfea440b9c1f4c9d": "Änderungen speichern",
@@ -3057,6 +3065,14 @@
   "fd51645cde0e6cce": "bereich in arbeit",
   "92d59673ade785d3": "use last project",
   "f5de81fe9637381f": "neue threads",
+  "1eeeba74738311e6": "verbrauchte nutzung anzeigen",
+  "c574c9ec59fa6145": "nutzungslimits",
+  "772245fdd12318ab": "nutzungsbalken",
+  "71c594e13438765f": "balkenrichtung",
+  "24c14f913d529100": "verbraucht",
+  "5850f79d2878dffd": "übrig",
+  "60c30249e2f08911": "kontingent",
+  "d3763974939986f2": "prozent",
   "188778c40233720d": "design",
   "43d902dbe42420e5": "dunkler modus",
   "5f26aef235acd5f7": "heller modus",
@@ -3172,6 +3188,7 @@
   "776b57ff6b80a04d": "Einstellungen durchsuchen",
   "a2e7c3bdcb180f43": ["Keine Einstellungen für „", ["query"], "“ gefunden."],
   "92d06a062c5b5236": "Umgebung hinzufügen",
+  "caba0d2991f8a230": "Erweitert",
   "fe315230bfb476ef": "Transkriptionsmodelle",
   "5dcbe777fa8e5518": "Cloud-Anbieter",
   "0fbd3d602ac34d33": "Anbieter",
@@ -3368,7 +3385,13 @@
   "a30f97d7f85ecb99": "Selected",
   "de8c535b20542f32": "Vergessen",
   "c067130b3f0daf9d": [["title"], " vergessen"],
-  "4c038f36c3acf7ca": ["Methode auf ", ["environment"]],
+  "44efb3045fac788d": "Download abbrechen",
+  "9915f362476c5c3d": ["Bereit auf ", ["environment"]],
+  "44393bcb4395f090": ["Empfohlen für ", ["language"], " · ", ["size"]],
+  "fe5ad1d5661bd858": "Herunterladen",
+  "fafccd7fbcb05edd": [["size"], " herunterladen und für die Transkription verwenden?"],
+  "f48e45a740513248": ["Audio wird über ", ["environment"], " mit deren API-Schlüssel gesendet."],
+  "245c4473a9c5c88f": "Modelle",
   "7fd64dbb5d3ef423": "Cloud-Anbieter",
   "bd9f90b23eb90dc2": "Eigenen API-Schlüssel verwenden",
   "f524249a7d244eac": "Transkribieren auf",
@@ -3378,6 +3401,9 @@
   "cf7b299d62d7e728": "Nicht mehr gekoppelt",
   "98bc1a76b6820fb6": "On-device transcription is not available on this device. Choose a connected environment above to transcribe with a local server model or a cloud provider.",
   "c02995cbae1365a0": "Dictation on this device needs iOS 26 or later, a supported device, and a supported language. Choose a connected environment above to transcribe on a server or cloud provider.",
+  "bc80ec6e30170e5f": "Transkription auf dem Gerät",
+  "5d91deb6e6c5cb88": "Bereit",
+  "b4239818d2052662": "Auf diesem Gerät nicht verfügbar",
   "52b49895273b823e": "Mikrofonzugriff",
   "73e8f5b4ef64f915": "Erlaube den Mikrofonzugriff, um aufzunehmen und deine Mikrofone zu sehen.",
   "1af77ca9175754fc": [
@@ -3386,7 +3412,9 @@
     " in den Einstellungen ein, um die Spracheingabe zu nutzen."
   ],
   "71ed2e273170fb9a": "Mikrofonzugriff erlauben",
-  "8826d571202a4a94": "Bevorzugte Reihenfolge",
+  "e88db7d860006478": "Modelle, Cloud-Anbieter und Mikrofone",
+  "514df1d43762b1f4": "Wähle unter „Transkribieren auf“ eine Umgebung, um ihre Modelle und ihren Cloud-Anbieter zu verwalten.",
+  "5e35e364facce359": "Mikrofone",
   "62f9788402a6a6eb": "Voice input uses the first connected microphone in this list. Tap a row to reorder it. A wired or Bluetooth microphone is added by name when detected or used; swipe left on a named microphone to forget it.",
   "4e85a11ace639888": "Detect connected microphones",
   "9eb02ae37e08e478": [
@@ -3414,7 +3442,6 @@
   "6584426816280685": "Umgebung nicht verbunden",
   "70db8b135e278033": "Schlüssel konnten nicht geladen werden · Erneut versuchen",
   "6c91097864a2f81e": "API-Schlüssel werden geprüft…",
-  "f48e45a740513248": ["Audio wird über ", ["environment"], " mit deren API-Schlüssel gesendet."],
   "e4b437458f47d6e7": "Aktualisiere die Umgebung, um diesen Anbieter zu nutzen",
   "48f6766374016e4a": [["model"], " · Tippen, um Modell oder Schlüssel zu ändern"],
   "1923e86125bf5ba8": [["model"], " · Tippen, um das Modell zu ändern"],
@@ -3478,9 +3505,6 @@
   "3c6e3d936701c4ca": [["model"], " (in Verwendung)"],
   "703685bb1916cc7e": "Wird überprüft…",
   "ec53e7669c2028c5": ["Wird heruntergeladen: ", ["percent"], " %"],
-  "fe5ad1d5661bd858": "Herunterladen",
-  "fafccd7fbcb05edd": [["size"], " herunterladen und für die Transkription verwenden?"],
-  "44efb3045fac788d": "Download abbrechen",
   "ebaeeffa8f5c215f": "Dieses Modell verwenden",
   "1fb72ef67210fc7b": "Gib einen Namen für dieses Konto ein.",
   "a51bc05af73b61af": [
@@ -3688,6 +3712,7 @@
   "13f7bdd4cffdd47c": "Modell nicht verfügbar. Modelleinstellungen öffnen.",
   "d718fdf33b5ef28a": "Deine nächste Nachricht startet eine neue Sitzung. Der Agent sieht frühere Nachrichten in diesem Thread nicht.",
   "4fd2650e76e97386": "Wird transkribiert",
+  "771962ef67527f6f": "Leertaste zum Übernehmen",
   "59d08d0655f9c685": "Diese Verbindung kann diese Aufgabe nicht steuern. Du kannst deinen Entwurf weiterhin bearbeiten.",
   "0fd616f271df36e3": "offen",
   "d373676784a91203": "geschlossen",
@@ -3707,6 +3732,7 @@
   "6cd96f5df77bdddd": "unter dem Tempo",
   "0d005f86cce397b6": "Dieser Anbieter meldet derzeit keine Limits.",
   "809a44f7d19a7a67": "Nutzung verwalten",
+  "0f31682a17c49180": [["used"], " % verbraucht"],
   "6742616f8bdf1698": ["Fork von ", ["title"]],
   "df92dd799e6892c1": "Fork konnte nicht bestätigt werden",
   "56ecc44609d48e5f": "Verbinde dich erneut und prüfe die Thread-Liste, bevor du es noch einmal versuchst.",
@@ -3765,6 +3791,11 @@
     " verknüpft. Der Agent kann diese Verknüpfung so verwenden, wie sie ist; ändere ihren Zugriff unter Einstellungen → Umgebungen."
   ],
   "d2a1bf41151c3ed6": "Code einfügen",
+  "ed38905fcb789a13": [
+    "Deine Sitzung auf ",
+    ["targetName"],
+    " kann keine Kopplungscodes erstellen."
+  ],
   "3fe4e2693d596ef8": "Erstelle auf einem Rechner einen Link: Einstellungen → Freigabe & Zugriff → Autorisierte Clients → Link erstellen, und füge dann seinen Code hier ein.",
   "5ae70b7170d030dc": [
     "Erstelle einen Link auf ",
@@ -3775,6 +3806,8 @@
   "39b198b273068df8": "Wird verknüpft…",
   "27c5912abdd81aef": "Diesen Link verwenden",
   "b99a1372e730f8ce": "Verknüpfen",
+  "3736b4f57bef5d72": "Einschalten",
+  "1ea17acfdb86b419": "Stattdessen einen Kopplungscode verwenden",
   "f5416717675d12c3": "Verknüpft",
   "5d012fd36123ffc3": "Angezeigt wird, was zuvor gelesen wurde.",
   "91dd9851247de1ac": "diese Umgebung",
@@ -3811,6 +3844,7 @@
   "46537f0d9f731ba8": "Die Anmeldeseite konnte nicht geöffnet werden.",
   "26b95e1b582381ed": "Erlaube den Zugriff in deinem Browser. Danach öffnet er eine Seite, die vielleicht nicht lädt: Kopiere die Adresse dieser Seite und füge sie hier ein.",
   "08ace06c89b1257e": "Anmeldung abschließen",
+  "688280f8a1e75025": "Deaktivieren",
   "702686f194689cec": "Nicht mehr fragen",
   "da64789fe051c23a": "Datei",
   "59663bc2895bd020": "Thread nicht gefunden",
@@ -3889,13 +3923,17 @@
   "3e6dabf84db3ba18": "Antworten senden",
   "fab1b6c87b210073": "Ohne Antwort schließen",
   "c6fddc4b4b84daae": "Diese Verbindung kann keine Antworten absenden.",
-  "2cbc00fbd0a5f4eb": "Workflow stoppen?",
-  "db2eeccf47a34fa3": "Agent stoppen?",
-  "70bba14fec24ad1c": ["Alle laufenden Agenten in ", ["label"], " werden gestoppt."],
-  "fac83bd7643624dd": [["label"], " stoppen?"],
-  "dbdf2bf688ab29ef": "Stoppen",
-  "82da957e7e4f0b27": "Workflow konnte nicht gestoppt werden",
-  "00dc6c25d399e444": "Agent konnte nicht gestoppt werden",
+  "d842d00ea0b81447": "Branch",
+  "7a101aceb8045610": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " läuft"],
+        "other": [["count"], " laufen"]
+      }
+    ]
+  ],
   "20102b1884591f73": "Noch keine Agenten",
   "c0ba1ec68e4e3faf": "Befehl",
   "56a4f42d7088ad75": "Monitor",
@@ -4050,6 +4088,9 @@
     ]
   ],
   "62f99ca5873199c0": [["open"], " offen · ", ["linked"], " verknüpft"],
+  "db2eeccf47a34fa3": "Agent stoppen?",
+  "fac83bd7643624dd": [["label"], " stoppen?"],
+  "dbdf2bf688ab29ef": "Stoppen",
   "e24e37b097fc521a": ["In ", ["editor"], " öffnen"],
   "6e1ce29c65b7790b": [
     [
@@ -4202,6 +4243,10 @@
   "9e54267112d61252": "Sonstige",
   "47405be6479f2642": "Thread",
   "4c363d865e9f082e": "Projekt auswählen",
+  "2cbc00fbd0a5f4eb": "Workflow stoppen?",
+  "70bba14fec24ad1c": ["Alle laufenden Agenten in ", ["label"], " werden gestoppt."],
+  "82da957e7e4f0b27": "Workflow konnte nicht gestoppt werden",
+  "00dc6c25d399e444": "Agent konnte nicht gestoppt werden",
   "5d3ec9d6b326fe06": "Einordnung konnte nicht gestartet werden",
   "38f9abb166d8185b": [
     ["message"],
@@ -4222,6 +4267,7 @@
   "b7a969be583e9bde": "Diese Verbindung kann keine Anbieterkonten verwalten.",
   "f4371ee0a9c00c07": "Dieses Konto meldet in den ausgewählten Umgebungen keine Limits mehr.",
   "48ccf4190b671dc7": ["Zurücksetzung ", ["time"]],
+  "c7f781342da64658": ["Gleichmäßiges Tempo: jetzt ", ["elapsed"], " % verbraucht"],
   "5b31351313f09d8a": ["Gleichmäßiges Tempo: jetzt ", ["evenPace"], " % übrig"],
   "2de85d59e0eebe92": ["Stellt ", ["percent"], " % des Pools wieder her"],
   "fb2fe827fc0ce688": "Angemeldet",
@@ -4231,6 +4277,7 @@
   "552e139c0166cffe": "Im Tempo",
   "e9a32d3bc6c4b17d": "Unter dem Tempo",
   "b6ce3d3b43671157": "Konto",
+  "7a394a97cf7b831e": "verbraucht",
   "748868c96e771b99": "Wähle eine Umgebung, um Limits zu sehen.",
   "51aa0219340d940c": "Kein Anbieter in den ausgewählten Umgebungen meldet Abo-Limits.",
   "0feee62454e0bc13": [
@@ -4914,6 +4961,14 @@
   "8e4409d2062d8f3d": "Dort konnte kein Kopplungscode erstellt werden",
   "123b603bb41f3798": "Verknüpfen fehlgeschlagen",
   "778771cda9fabf61": "einen Rechner",
+  "0f383e3376d7de0b": ["Zugriff auf ", ["target"], " wird geprüft…"],
+  "375a5129f8602c27": [["target"], " ist in dieser App ausgeschaltet."],
+  "99cddd640ca89e9f": "Einschalten, um ohne Kopplungscode zu verknüpfen.",
+  "36f90da0385c22bf": ["Verbindung zu ", ["target"], " wird hergestellt…"],
+  "a225a064cdcfc41a": [["target"], " hat dieses Gerät noch nicht genehmigt."],
+  "9a0dec0467a9d35e": ["Verbindung zu ", ["target"], " konnte nicht hergestellt werden."],
+  "30a32098730e9c3b": [["target"], " ist in S2Code nicht online."],
+  "b5acd20053f3e15a": "Starte S2Code dort und verbinde dich neu, um ohne Kopplungscode zu verknüpfen.",
   "3286abe604774ebb": "Wartet auf eine Antwort im ursprünglichen Thread",
   "c2214771bde36125": "Rechner verknüpft",
   "2cf067643b7be5e5": [["target"], " verknüpft"],
@@ -7428,9 +7483,9 @@
   "1264a8595d7f54c0": "Die Uhr dieses Geräts geht falsch",
   "4b3c32488aeb6888": ["Die Sitzung dieses Geräts auf ", ["host"], " ist abgelaufen"],
   "4f999b756625e3c9": ["Der Zugriff dieses Geräts auf ", ["host"], " wurde widerrufen"],
-  "0c0684c81f51b8c0": ["S2Code on ", ["host"], " did not receive this device's sign-in"],
-  "187e55ba1afc5075": "S2 Connect rejected this device's sign-in proof",
-  "707e6b4495017442": ["S2Code on ", ["host"], " rejected this device's sign-in proof"],
+  "0c0684c81f51b8c0": ["S2Code auf ", ["host"], " hat die Anmeldung dieses Geräts nicht erhalten"],
+  "187e55ba1afc5075": "S2 Connect hat den Anmeldenachweis dieses Geräts abgelehnt",
+  "707e6b4495017442": ["S2Code auf ", ["host"], " hat den Anmeldenachweis dieses Geräts abgelehnt"],
   "6897a3d08cf9fb1d": [["host"], " ist nicht mit deinem S2-Connect-Konto verknüpft"],
   "5f7b29c45cee4892": "S2 Connect hat einen Fehler zurückgegeben",
   "9cb566bb725d2984": ["Der Tunnel von ", ["host"], " wird noch eingerichtet"],
@@ -7488,9 +7543,9 @@
     " und versuche es dann erneut."
   ],
   "fe85257eab659e21": [
-    "This device's session on ",
+    "Die Sitzung dieses Geräts auf ",
     ["host"],
-    " expired. Retry, or sign out of S2 Connect and sign in again."
+    " ist abgelaufen. Versuche es erneut oder melde dich bei S2 Connect ab und wieder an."
   ],
   "296de0abdaad2844": [
     "Die Sitzung dieses Geräts auf ",
@@ -7513,7 +7568,7 @@
     ["host"],
     "."
   ],
-  "e5a7d0ce501e28eb": "Retry. If it keeps failing, sign out of S2 Connect and sign in again.",
+  "e5a7d0ce501e28eb": "Versuche es erneut. Wenn es weiterhin fehlschlägt, melde dich bei S2 Connect ab und wieder an.",
   "16c7db717f07a9cc": [
     "Prüfe, ob ein Reverse-Proxy vor ",
     ["host"],
@@ -7555,9 +7610,9 @@
   "78e71c35396e1200": "Ein VPN, eine Firewall oder ein DNS-Filter auf diesem Gerät kann den Tunnel blockieren.",
   "1a91e028fcc66d25": "Versuche ein anderes Netzwerk oder füge eine direkte Route hinzu, etwa eine Tailscale-Adresse.",
   "0695682d115b3f0f": [
-    "This device's sign-in to ",
+    "Die Anmeldung dieses Geräts bei ",
     ["host"],
-    " does not grant the required access. Retry, or sign out of S2 Connect and sign in again."
+    " gewährt nicht den erforderlichen Zugriff. Versuche es erneut oder melde dich bei S2 Connect ab und wieder an."
   ],
   "be9c037310085460": [
     "Die Anmeldung dieses Geräts bei ",
@@ -7567,9 +7622,9 @@
     ", der die benötigten Berechtigungen enthält."
   ],
   "3b95d726708f9b1a": [
-    "S2Code on ",
+    "S2Code auf ",
     ["host"],
-    " did not accept this device's sign-in. Retry, or sign out of S2 Connect and sign in again."
+    " hat die Anmeldung dieses Geräts nicht akzeptiert. Versuche es erneut oder melde dich bei S2 Connect ab und wieder an."
   ],
   "a13e24621d73dee1": [
     "Die Anmeldung dieses Geräts bei ",
@@ -7633,14 +7688,14 @@
     ["host"],
     ", einem anderen Rechner. Füge sie stattdessen als eigene Umgebung hinzu."
   ],
-  "41bb971eb0eef18d": "Only an address S2 Connect found can be paired directly.",
+  "41bb971eb0eef18d": "Nur eine Adresse, die S2 Connect gefunden hat, kann direkt gekoppelt werden.",
   "3706b4712aa54731": "Verbinde dich mit dieser Umgebung, bevor du direkt koppelst.",
-  "d835b090341e59a0": "Connect to this environment through S2 Connect before pairing directly.",
-  "e27f48d29998acac": "Update S2Code on this environment to pair directly.",
+  "d835b090341e59a0": "Verbinde dich über S2 Connect mit dieser Umgebung, bevor du direkt koppelst.",
+  "e27f48d29998acac": "Aktualisiere S2Code in dieser Umgebung, um direkt zu koppeln.",
   "2f27f3ecb9bf8c15": ["Die Umgebung konnte keinen Kopplungscode ausstellen: ", ["cause"]],
   "fdf05ae83a79abfe": "Diese Umgebung ist nicht mehr gespeichert.",
   "515cd49a93147b17": "Dieses Gerät konnte die Kopplungsanfrage nicht signieren.",
-  "b24c59230404c7fa": "You signed out of S2 Connect while pairing.",
+  "b24c59230404c7fa": "Du hast dich während der Kopplung von S2 Connect abgemeldet.",
   "9e0bfb0117e752dd": "Die URL der Umgebung ist ungültig.",
   "78b74c9039fcde9a": "Nur gespeicherte Bearer-Umgebungen können bearbeitet werden.",
   "3aebd53b885b54da": "Die gespeicherten Bearer-Zugangsdaten sind nicht verfügbar.",
@@ -7685,6 +7740,7 @@
   "52b4d993806cfd39": ["Dieser Browser kann ", ["codec"], " nicht decodieren."],
   "76db937530aeb1a3": ["Videodecoder: ", ["message"]],
   "9689a1f05388dacc": "Dieser Browser kann den WebRTC-Stream dieses Geräts nicht abspielen.",
+  "fb333d76045b519b": "Dieses Gerät ist nicht mehr verfügbar. Öffne es erneut, um fortzufahren.",
   "a39d28427152ff07": "Dieser Device Hub stellt keine festen Duo-Display-Feeds bereit.",
   "f87190afbed03e8a": "Der Gerätestream empfängt kein Video mehr. Verbinde neu…",
   "734a300760368b8c": [
@@ -8308,7 +8364,6 @@
   "6b5f4968cdc321b8": [["count"], " gestoppt"],
   "b0ae5317e8dcfc58": [["count"], " inaktiv"],
   "c9e7bc311a041f09": "Projekt",
-  "d842d00ea0b81447": "Branch",
   "b92ed6e2a1ff7185": "Worktree",
   "4e224d52b9ff3685": "Arbeitsbereich",
   "63288c286cbe98fd": [
@@ -8686,7 +8741,6 @@
   "8596c2ed86e11334": "Ungültige Antwort des Sprachstreams.",
   "f821e2d5a7b9f13b": "Die Sprachverbindung wurde getrennt. Bitte nimm erneut auf.",
   "08a665e9d68c0120": "Verbindung zur Live-Transkription fehlgeschlagen.",
-  "83d4b58f3b272668": "Sprachaufnahmen sind auf fünf Minuten begrenzt.",
   "e5dd1bc7e06d05c5": "Mikrofonaudio konnte nicht gesendet werden.",
   "2aa7bc5b038bc9b2": "Die Live-Transkription konnte nicht abgeschlossen werden.",
   "35bce3e0c031e2f9": "Komprimieren des Kontexts fehlgeschlagen",
@@ -10512,6 +10566,7 @@
   "69643c4709fff61e": [["hours"], " Std. ", ["minutes"], " Min. ", ["seconds"], " s"],
   "49be54dbb30869ff": [["hours"], " Std. ", ["seconds"], " s"],
   "a0617ef433010e57": "PR",
+  "c58b93a7d1fc5b54": "Issue",
   "bbb46141e6b2842e": "ID oder Link",
   "b6696b946a92478c": [["name"], " (Setup, beim Erledigen)"],
   "28876a1af0f91aaf": [["name"], " (Setup)"],
@@ -12358,7 +12413,7 @@
   "7b7075fbefa09a51": ["Route ", ["route"], " entfernen"],
   "8b2c656056276495": "Automatisch gefunden",
   "e5b172ccc7d67441": "Direkt gekoppelt",
-  "127ba62104f73bfb": "Removed when you sign out of S2 Connect or switch accounts.",
+  "127ba62104f73bfb": "Wird entfernt, wenn du dich von S2 Connect abmeldest oder das Konto wechselst.",
   "3d4be11b053efa4a": ["Route ", ["position"], " von ", ["count"]],
   "ebecc712208e02ad": [["address"], " · automatisch gefunden"],
   "5a6ecd53c23f1ef1": [["address"], " · direkt gekoppelt"],
@@ -12667,6 +12722,7 @@
   "a5bbe09b0c89d86c": "Beim Zusammenfassen wird die neueste Payload ausgeführt, wenn das Zeitfenster ab der ersten Zustellung endet. Leere Schlüssel werden normal ausgeführt.",
   "0e2233fb297f7c07": "Intervalle müssen mindestens 1 Minute betragen. Passe dieses Intervall vor dem Speichern an.",
   "5910fee0e62286fd": "Diese Aufgabe lief bisher mehr als einmal pro Minute. Zum Speichern ist ein Intervall von mindestens 1 Minute nötig.",
+  "b751a2090c6d9411": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet.",
   "831c6136a8c83755": "Die Uhrzeit verwendet die Zeitzone der Umgebung, die von der deines Smartphones abweichen kann.",
   "377aa4ea24aa0c3b": "Speichere die Aufgabe, um ihre Webhook-URL zu erhalten.",
   "b10990191d5d5b76": "Signaturprüfung auf Desktop/Web konfiguriert.",
@@ -12719,6 +12775,7 @@
   ],
   "8555dc2bbbcff497": "Diktieren auf diesem Gerät erfordert Android 12 oder neuer und Google-Sprachdienste, die deine Sprache unterstützen. Die Spracheingabe deiner Tastatur ist davon unabhängig.",
   "f643b88554b29310": "Diktieren auf diesem Gerät erfordert iOS 26 oder neuer, ein unterstütztes Gerät und eine unterstützte Sprache. Das Diktieren deiner Tastatur ist davon unabhängig.",
+  "19263db00cd9f2e1": "Modelle, Cloud-Anbieter, Mikrofone und Vorlesen",
   "e24e7413a7f190ff": "Die Spracheingabe verwendet das erste verbundene Mikrofon in dieser Liste. Ein kabelgebundenes oder Bluetooth-Mikrofon wird beim ersten Diktieren mit ihm namentlich hinzugefügt; bis dahin fällt es unter „Sonstige“. Wische auf einem benannten Mikrofon nach links, um es zu vergessen. Android verwendet eventuell trotzdem ein anderes Mikrofon, wenn das bevorzugte nicht geroutet werden kann.",
   "a8d3f1c412a28aa6": "Die Spracheingabe verwendet das erste verbundene Mikrofon in dieser Liste. Ein kabelgebundenes oder Bluetooth-Mikrofon wird beim ersten Diktieren mit ihm namentlich hinzugefügt; bis dahin fällt es unter „Sonstige“. Wische auf einem benannten Mikrofon nach links, um es zu vergessen.",
   "149b7764c5cbf7b3": [["title"], ", ", ["kind"], ", ", ["position"], " von ", ["count"]],
@@ -12748,6 +12805,7 @@
   "43585b71a2f6edd2": "Download wird verifiziert…",
   "97e8846a95676d83": [["percent"], " % heruntergeladen · Zum Abbrechen tippen"],
   "ad4b2266be8e33a7": ["Downloadfortschritt von ", ["model"]],
+  "488fc9e2bd5323f0": [["model"], " herunterladen"],
   "9a31254219130c6a": [
     {
       "i": 1,
@@ -12777,6 +12835,7 @@
   ],
   "fd5639b545281ae6": "Es konnte nicht nach Updates gesucht werden.",
   "caa740edef55246a": "Zeitüberschreitung bei der Suche nach Updates. Versuch es erneut.",
+  "a9030c9eba6d00fd": "rechner verknüpfen",
   "843add799b088347": "schriftgröße",
   "96cc94129a2d07b1": "code",
   "6478d64cbee44450": "diffs",
@@ -12807,12 +12866,10 @@
   "42fe2a15ae1a545c": "vorschau-browser",
   "04999b7c7a17727c": "erledigen",
   "fdd539ba2fe4dd04": "zurückstellen",
-  "c574c9ec59fa6145": "nutzungslimits",
   "0fd8b9a4441ca901": "automatisch fortsetzen",
   "4fa5f8de74277060": "thread-verhalten",
   "71f9ecae9e2b676f": "co-autoren",
   "b97458947ebf9019": "in host-ordner klonen",
-  "a9030c9eba6d00fd": "rechner verknüpfen",
   "1760c55a7a195c2c": "klon-cache",
   "e35396ecf826c594": "Geteilte Inhalte konnten nicht importiert werden",
   "e081de9587c0d7b0": "Die geteilten Inhalte konnten nicht gespeichert werden.",
@@ -13052,6 +13109,7 @@
     " kann nicht geladen werden"
   ],
   "22061afc7cad5f74": "Adresse der Seite, die dein Browser geöffnet hat",
+  "67e7460f83b95fb1": [["server"], " für Agenten in S2Code deaktivieren"],
   "8aecbd38f1facf71": "Erlaube den Zugriff in deinem Browser. Danach öffnet er eine Seite, die vielleicht nicht lädt: Kopiere die Adresse dieser Seite und füge sie hier ein.",
   "84e18c31e5655032": "Details zum Modellrouting anzeigen",
   "4740c38b2edd194d": "Nur lesen. Diese Subagenten können keine Nachrichten annehmen.",
@@ -13086,7 +13144,6 @@
     " oder entferne ihn aus dem Entwurf."
   ],
   "355c1fda8a1cc178": "Aufgabe konnte nicht eingereiht werden",
-  "5ed58f4bd714f5b2": "Die Aufgabe konnte nicht im Postausgang gespeichert werden.",
   "e5a6480346fec1d3": "Wähle einen Basis-Branch, bevor du einen Worktree erstellst.",
   "b36dbdd5a03a16ad": "Warte, bis der Import der geteilten Inhalte abgeschlossen ist.",
   "e6c73e602ae27cbf": "Öffnet die Projektauswahl",
@@ -13211,10 +13268,6 @@
   ],
   "3c7d6219554ab7dc": "Zu viele Anhänge.",
   "7a107d22578ec4fd": ["Referenz für ", ["label"], " in ", ["source"]],
-  "6de8e51516a62beb": ["Workflow ", ["label"], " wird gestoppt"],
-  "008cfd4cecc13fd4": ["Workflow ", ["label"], " stoppen"],
-  "c601a451642efad7": ["Agent ", ["label"], " wird gestoppt"],
-  "30fce0881e60f363": ["Agent ", ["label"], " stoppen"],
   "721cb639ea5ceb9c": "Vom Anbieter verwalteter Agent. Seine Arbeit erscheint im Transkript.",
   "80c7d5ba3fa1bc47": "Öffnet den Thread dieses Agenten",
   "1d6d80b2f96bbc4e": [
@@ -13368,7 +13421,6 @@
   "93588122692ad0be": "Thread wird geöffnet…",
   "8f8642c009bcb299": [["environment"], " ist ausgeschaltet"],
   "25d88defe97b83fd": "Schalte sie ein, um diesen Thread zu öffnen.",
-  "3736b4f57bef5d72": "Einschalten",
   "867fcf71df86d4e0": ["Verbindung zu ", ["environment"], " wird hergestellt"],
   "004a7c346792b455": [["environment"], " nicht erreichbar"],
   "b0ef7fe4b1bf4c1d": "Der Thread wird geöffnet, sobald die Verbindung steht.",
@@ -13600,6 +13652,7 @@
   "7d74a624fd65f8a2": "Lange drücken zum Kopieren.",
   "5bc8a1e94c73fec7": [["preview"], ", Tool-Aufruf fehlgeschlagen"],
   "8c619cae0c6c6a08": [["preview"], ", angemeldet"],
+  "a10f79215faceff5": [["preview"], ", deaktiviert"],
   "366f45c9a43941f7": "Öffnet den Thread dieses Agenten. Lange drücken zum Kopieren.",
   "ab6c733017464571": "Öffnet die Anmeldung. Lange drücken zum Kopieren.",
   "27846e85774afe71": "Doppeltippen, um alle Details auszublenden. Lange drücken zum Kopieren.",
@@ -13626,6 +13679,7 @@
   ],
   "e7588632064e0364": "Kopiert",
   "83be7aade7ff6360": "Angemeldet",
+  "2f534072153fe558": "Deaktiviert",
   "ec21b232e0eacd4a": "Anmelden",
   "fb0dd04bced1d557": "Weniger anzeigen",
   "44ac2acedecb3119": "Vollständiges Skript anzeigen",
@@ -13671,6 +13725,10 @@
       }
     ]
   ],
+  "6de8e51516a62beb": ["Workflow ", ["label"], " wird gestoppt"],
+  "008cfd4cecc13fd4": ["Workflow ", ["label"], " stoppen"],
+  "c601a451642efad7": ["Agent ", ["label"], " wird gestoppt"],
+  "30fce0881e60f363": ["Agent ", ["label"], " stoppen"],
   "5661986afecc9e5e": "Umlenkung · wartet darauf, gelesen zu werden",
   "270bc6ec122a3a2f": "Umlenkung wartet darauf, dass der Agent sie nach Ende des laufenden Befehls liest",
   "f79d0bbc0cdc88f6": "Umlenkung",
@@ -13713,6 +13771,18 @@
   "20b2af0ee024aed5": [["environment"], " · ", ["detail"]],
   "a4620bf76d66be52": "Erlauben",
   "25c7d7571a5d3ccf": "Nicht erlauben",
+  "38d68ba0b865e92e": ["Segment ", ["index"], ", ", ["account"], ", ", ["used"], " % verbraucht"],
+  "97ae0f5d60afd341": [
+    "Segment ",
+    ["index"],
+    ", ",
+    ["account"],
+    ", ",
+    ["used"],
+    " % verbraucht, ",
+    ["timeLeft"],
+    " % des Zeitfensters übrig"
+  ],
   "ab1e5c251a7e98be": ["Segment ", ["index"], ", ", ["account"], ", ", ["remaining"], " % übrig"],
   "10dd7f02db88e9bd": [
     "Segment ",
@@ -13726,6 +13796,52 @@
     " % des Zeitfensters übrig"
   ],
   "94cdb67e3a37baf6": "Kontodetails anzeigen",
+  "9bf9b364249a5911": [
+    "Segment ",
+    ["index"],
+    ", ",
+    ["account"],
+    ", ",
+    ["used"],
+    " % verbraucht, ",
+    ["resetsIn"],
+    ", ",
+    [
+      "credits",
+      "plural",
+      {
+        "one": [["credits"], " Reset-Guthaben angespart"],
+        "other": [["credits"], " Reset-Guthaben angespart"]
+      }
+    ]
+  ],
+  "de9f2cc636afcbcc": [
+    "Segment ",
+    ["index"],
+    ", ",
+    ["account"],
+    ", ",
+    ["used"],
+    " % verbraucht, ",
+    ["resetsIn"]
+  ],
+  "e5335fa1b7001d1d": [
+    "Segment ",
+    ["index"],
+    ", ",
+    ["account"],
+    ", ",
+    ["used"],
+    " % verbraucht, ",
+    [
+      "credits",
+      "plural",
+      {
+        "one": [["credits"], " Reset-Guthaben angespart"],
+        "other": [["credits"], " Reset-Guthaben angespart"]
+      }
+    ]
+  ],
   "4dc2eff55b627972": [
     "Segment ",
     ["index"],
@@ -13774,6 +13890,21 @@
   ],
   "d0fa717d49d42313": "Konto-E-Mail ausblenden",
   "9028c87074e02483": "Konto-E-Mail anzeigen",
+  "5b846858b8f65524": [
+    {
+      "t": "Text",
+      "i": 1,
+      "c": [
+        {
+          "i": 2,
+          "v": "v"
+        },
+        "%"
+      ]
+    },
+    " ",
+    "verbraucht"
+  ],
   "15e5138588b1ae1d": [
     "noch",
     " ",
@@ -13797,6 +13928,13 @@
     " konnte die Limits nicht aktualisieren. Die zuletzt bekannten Werte werden angezeigt."
   ],
   "726ece0c7139ce8a": "Dieses Konto meldet in den ausgewählten Umgebungen keine Limits mehr.",
+  "e888395725d21116": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% verbraucht"
+  ],
   "3ef5c308620f2dd2": [
     {
       "i": 1,
@@ -13811,6 +13949,14 @@
       "i": 1,
       "v": "v"
     }
+  ],
+  "e38451cf750023a4": [
+    "Gleichmäßiges Tempo: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " % sollten jetzt verbraucht sein"
   ],
   "d0c561575b60fb4c": [
     "Gleichmäßiges Tempo: ",
@@ -13938,6 +14084,7 @@
   "e530f384a0d19632": "Diktieren abbrechen",
   "f03e8cc5b9869a42": "Diktieren beenden",
   "27462e1470f4846e": "Spracheingabe wird vorbereitet",
+  "af3f008d527296eb": "Spracheingabe stoppen",
   "90a904efa41ed1d8": "Mikrofoneinstellungen öffnen",
   "7b24d6356be51736": "Diktieren starten",
   "28e0e9951a3121ab": [["status"], ", Diktieren in ", ["destination"]],
@@ -14181,116 +14328,5 @@
   "1ab119761e56e578": "Legt helle und dunkle Darstellung fest",
   "24acaf6376f08666": ["Design ", ["theme"]],
   "fc81bc22e1922b68": ["Darstellung ", ["mode"]],
-  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
-  "fb333d76045b519b": "Dieses Gerät ist nicht mehr verfügbar. Öffne es erneut, um fortzufahren.",
-  "c3a48b9bbe9004ae": "Verbrauchte Nutzung anzeigen",
-  "9fb5b0ab2b41bf4d": "Nutzungsbalken von 0 % bis 100 % Verbrauch füllen, statt die verbleibende Menge zu leeren.",
-  "5b846858b8f65524": [
-    {
-      "t": "Text",
-      "i": 1,
-      "c": [
-        {
-          "i": 2,
-          "v": "v"
-        },
-        "%"
-      ]
-    },
-    " ",
-    "verbraucht"
-  ],
-  "e888395725d21116": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "% verbraucht"
-  ],
-  "38d68ba0b865e92e": ["Segment ", ["index"], ", ", ["account"], ", ", ["used"], " % verbraucht"],
-  "97ae0f5d60afd341": [
-    "Segment ",
-    ["index"],
-    ", ",
-    ["account"],
-    ", ",
-    ["used"],
-    " % verbraucht, ",
-    ["timeLeft"],
-    " % des Zeitfensters übrig"
-  ],
-  "9bf9b364249a5911": [
-    "Segment ",
-    ["index"],
-    ", ",
-    ["account"],
-    ", ",
-    ["used"],
-    " % verbraucht, ",
-    ["resetsIn"],
-    ", ",
-    [
-      "credits",
-      "plural",
-      {
-        "one": [["credits"], " Reset-Guthaben angespart"],
-        "other": [["credits"], " Reset-Guthaben angespart"]
-      }
-    ]
-  ],
-  "de9f2cc636afcbcc": [
-    "Segment ",
-    ["index"],
-    ", ",
-    ["account"],
-    ", ",
-    ["used"],
-    " % verbraucht, ",
-    ["resetsIn"]
-  ],
-  "e5335fa1b7001d1d": [
-    "Segment ",
-    ["index"],
-    ", ",
-    ["account"],
-    ", ",
-    ["used"],
-    " % verbraucht, ",
-    [
-      "credits",
-      "plural",
-      {
-        "one": [["credits"], " Reset-Guthaben angespart"],
-        "other": [["credits"], " Reset-Guthaben angespart"]
-      }
-    ]
-  ],
-  "1eeeba74738311e6": "verbrauchte nutzung anzeigen",
-  "772245fdd12318ab": "nutzungsbalken",
-  "71c594e13438765f": "balkenrichtung",
-  "24c14f913d529100": "verbraucht",
-  "5850f79d2878dffd": "übrig",
-  "60c30249e2f08911": "kontingent",
-  "d3763974939986f2": "prozent",
-  "0f31682a17c49180": [["used"], " % verbraucht"],
-  "c7f781342da64658": ["Gleichmäßiges Tempo: jetzt ", ["elapsed"], " % verbraucht"],
-  "7a394a97cf7b831e": "verbraucht",
-  "e38451cf750023a4": [
-    "Gleichmäßiges Tempo: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " % sollten jetzt verbraucht sein"
-  ],
-  "7a101aceb8045610": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " läuft"],
-        "other": [["count"], " laufen"]
-      }
-    ]
-  ]
+  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt."
 }

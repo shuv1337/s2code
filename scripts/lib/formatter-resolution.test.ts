@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Checks the installed formatter this checkout resolves.
+// oxlint-disable effecttsgo/node-builtin-import -- Checks the installed formatter this checkout resolves.
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect Crypto does not expose Ed25519 signing.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect Crypto does not expose Ed25519 signing.
 import * as NodeCrypto from "node:crypto";
 import type { EnvironmentId, PeerEnvironmentProof } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";

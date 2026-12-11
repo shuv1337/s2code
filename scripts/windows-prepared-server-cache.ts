@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Uses node:fs/promises lstat and readdir withFileTypes to reject symlinks and subdirectories.
+// oxlint-disable effecttsgo/node-builtin-import -- Uses node:fs/promises lstat and readdir withFileTypes to reject symlinks and subdirectories.
 import * as NodeFSP from "node:fs/promises";
 
 import { statFile } from "@electron/asar";

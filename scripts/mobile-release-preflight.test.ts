@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Offline release CLI fixtures exercise native signing and file cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- Offline release CLI fixtures exercise native signing and file cleanup.
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Fetch forbids custom Host headers; node:http sends explicit Host over loopback.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Fetch forbids custom Host headers; node:http sends explicit Host over loopback.
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";

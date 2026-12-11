@@ -1,4 +1,4 @@
-import { VoiceError, type AuthEnvironmentScope } from "@t3tools/contracts";
+import { managedCapabilityDenial, VoiceError, type AuthEnvironmentScope } from "@t3tools/contracts";
 import { clientRequestIdPolicyFor, environmentPolicyFor } from "@t3tools/shared/voice/allowlist";
 import { voiceErrorFacts } from "@t3tools/shared/voice/logRedaction";
 import { summarizeToolResult } from "@t3tools/shared/voice/resultSummary";
@@ -84,10 +84,8 @@ const make = Effect.gen(function* () {
     if (clientRequestIdPolicyFor(name) === "overwrite") parameters.clientRequestId = callId;
     else delete parameters.clientRequestId;
     const environmentId = yield* environment.getEnvironmentId;
-    const linkedEnvironments = yield* settings.getSettings.pipe(
-      Effect.map((value) => value.linkedEnvironmentsEnabled),
-      Effect.orElseSucceed(() => false),
-    );
+    const linkedEnvironments =
+      managedCapabilityDenial(settings.managedPolicy, "linkedEnvironments") === undefined;
     const result = yield* mcp
       .call({ name, arguments: applyEnvironment(name, parameters, environmentId) })
       .pipe(

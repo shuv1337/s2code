@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real installer fixtures use disposable homes and local archives.
+// oxlint-disable effecttsgo/node-builtin-import -- Real installer fixtures use disposable homes and local archives.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line extendsNativeError:off -- Thrown and rejected by browser voice APIs, never in an Effect failure channel.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Thrown and rejected by browser voice APIs, never in an Effect failure channel.
 export class VoiceSessionError extends Error {
   readonly code: string;
   readonly recoverable: boolean;

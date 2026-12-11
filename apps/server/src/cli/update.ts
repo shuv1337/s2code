@@ -167,7 +167,11 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
     );
     const releases = yield* decodeReleaseIndex(body).pipe(
       Effect.mapError(
-        () => new CliUpdateError({ reason: "The s2code release index had an unexpected shape." }),
+        (cause) =>
+          new CliUpdateError({
+            reason: "The s2code release index had an unexpected shape.",
+            cause,
+          }),
       ),
     );
     const version = newestCliReleaseVersion(releases, channel, {
@@ -345,8 +349,11 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
   const remember = (launcher: string) =>
     recordPinnedRuntimeLauncher({ baseDir: input.baseDir, launcher }).pipe(
       Effect.mapError(
-        () =>
-          new CliUpdateError({ reason: `Could not record the s2code launcher at ${launcher}.` }),
+        (cause) =>
+          new CliUpdateError({
+            reason: `Could not record the s2code launcher at ${launcher}.`,
+            cause,
+          }),
       ),
     );
   // argv0 names the runtime, not the script that ran it, so repoint every one that runs it.
@@ -418,14 +425,15 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
       if ((yield* fs.readFileString(alias).pipe(Effect.orElseSucceed(() => ""))) === repaired) {
         continue;
       }
-      yield* fs
-        .writeFileString(alias, repaired)
-        .pipe(
-          Effect.mapError(
-            () =>
-              new CliUpdateError({ reason: `Could not update the s2code launcher at ${alias}.` }),
-          ),
-        );
+      yield* fs.writeFileString(alias, repaired).pipe(
+        Effect.mapError(
+          (cause) =>
+            new CliUpdateError({
+              reason: `Could not update the s2code launcher at ${alias}.`,
+              cause,
+            }),
+        ),
+      );
       continue;
     }
     const replacement =
@@ -439,7 +447,11 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
           });
     yield* replacement.pipe(
       Effect.mapError(
-        () => new CliUpdateError({ reason: `Could not update the s2code launcher at ${alias}.` }),
+        (cause) =>
+          new CliUpdateError({
+            reason: `Could not update the s2code launcher at ${alias}.`,
+            cause,
+          }),
       ),
     );
   }

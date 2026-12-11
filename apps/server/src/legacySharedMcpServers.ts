@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Legacy secret names are sha256 digests computed while reading the file.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Legacy secret names are sha256 digests computed while reading the file.
 import * as NodeCrypto from "node:crypto";
 
 import { suggestMcpServerName } from "@t3tools/contracts";

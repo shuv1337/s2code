@@ -1,8 +1,8 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Exercise the real Vite+ task runner as a child process.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercise the real Vite+ task runner as a child process.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Create the cache and disk-backed temporary fixture.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Create the cache and disk-backed temporary fixture.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Use the host paths Vite+ receives in its environment.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Use the host paths Vite+ receives in its environment.
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "vite-plus/test";

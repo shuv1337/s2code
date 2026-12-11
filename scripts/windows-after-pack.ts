@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Inspect the final Windows payload before installer creation.
+// oxlint-disable effecttsgo/node-builtin-import -- Inspect the final Windows payload before installer creation.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import { signWindowsFile, windowsSignableFiles } from "./lib/windows-stage-signing.ts";

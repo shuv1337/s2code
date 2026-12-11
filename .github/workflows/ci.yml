@@ -46,11 +46,8 @@ jobs:
             args:
               - --frozen-lockfile
 
-      - name: Check formatting
-        run: vp fmt --check
-
-      - name: Lint
-        run: vp run lint
+      - name: Check formatting, lint and types
+        run: vp run check
 
       - name: Check fork identity and release invariants
         run: vp test run packages/shared/src/channelIdentity.test.ts packages/shared/src/productIdentity.test.ts scripts/lib/fork-release.test.ts

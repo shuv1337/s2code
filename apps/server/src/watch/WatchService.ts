@@ -313,6 +313,7 @@ const make = Effect.gen(function* () {
         input.cursor === undefined
           ? undefined
           : yield* decodeCursor(Buffer.from(input.cursor, "base64url").toString("utf8")).pipe(
+              // oxlint-disable-next-line t3code/require-error-cause -- Reply with a fixed validation code for a caller-supplied cursor.
               Effect.mapError(() => new WatchServiceError({ code: "invalid_envelope" })),
             );
       const rows = yield* threads

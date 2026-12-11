@@ -506,6 +506,15 @@ jobs:
           node scripts/build-npm-launcher.ts --archives-dir prepared/release-assets --version "$RELEASE_VERSION" --output-dir prepared/npm-packages "${args[@]}"
       - name: Log disk before publish
         run: df -h /
+      - name: Check nightly order
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          RELEASE_TAG: v${{ needs.preflight.outputs.version }}
+        with:
+          retries: 3
+          script: |
+            const { assertNightlyOrder } = require('./.github/scripts/check-nightly-release.cjs');
+            await assertNightlyOrder({ github, context, tag: process.env.RELEASE_TAG });
       - name: Shape assets, publish the verified release and index, then npm and its dist-tags
         id: publish
         env:

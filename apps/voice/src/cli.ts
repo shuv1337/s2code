@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// oxlint-disable effecttsgo/node-builtin-import -- The standalone voice CLI opens scenario files before it initializes the Effect runtime.
 /**
  * s2-voice CLI. Config from S2_VOICE_CONFIG / env. OpenAI key from env only
  * (inject via `op run`). Never prints tokens or keys.

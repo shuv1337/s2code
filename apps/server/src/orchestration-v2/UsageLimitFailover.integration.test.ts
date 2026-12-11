@@ -400,20 +400,18 @@ const runPool = <A, E, R>(
               ? SubscriptionRef.changes(boot.probesReady).pipe(Stream.map(() => []))
               : Stream.empty,
             getProviders: settings.getSettings.pipe(
-              Effect.flatMap(({ providerInstances }) =>
-                Effect.map(
-                  boot.probesReady ? SubscriptionRef.get(boot.probesReady) : Effect.succeed(true),
-                  (ready) =>
-                    members.map(([id, member]) =>
-                      !ready && id === fresh
-                        ? {
-                            ...serverProvider(id, member, true),
-                            auth: { status: "unknown" as const },
-                            models: [],
-                          }
-                        : serverProvider(id, member, providerInstances[id]?.enabled !== false),
-                    ),
-                ),
+              Effect.zipWith(
+                boot.probesReady ? SubscriptionRef.get(boot.probesReady) : Effect.succeed(true),
+                ({ providerInstances }, ready) =>
+                  members.map(([id, member]) =>
+                    !ready && id === fresh
+                      ? {
+                          ...serverProvider(id, member, true),
+                          auth: { status: "unknown" as const },
+                          models: [],
+                        }
+                      : serverProvider(id, member, providerInstances[id]?.enabled !== false),
+                  ),
               ),
               Effect.orDie,
             ),

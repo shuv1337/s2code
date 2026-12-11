@@ -59,18 +59,18 @@ export const PlanetscaleDatabase = Effect.gen(function* () {
   const mode = relayDatabaseMode(stage);
   const database =
     mode === "shared-database"
-      ? yield* Effect.gen(function* () {
-          const { clusterSize, replicas } = yield* relayDatabaseSizingConfig.pipe(
-            withoutWorkerConfigCapture,
-          );
-          return yield* Planetscale.PostgresDatabase("RelayPostgresDatabase", {
-            name: "t3coderelay",
-            region: { slug: "us-west" },
-            clusterSize,
-            migrations: { dir: schema.out, table: "relay_migrations" },
-            replicas,
-          }).pipe(RemovalPolicy.retain());
-        })
+      ? yield* relayDatabaseSizingConfig.pipe(
+          withoutWorkerConfigCapture,
+          Effect.flatMap(({ clusterSize, replicas }) =>
+            Planetscale.PostgresDatabase("RelayPostgresDatabase", {
+              name: "t3coderelay",
+              region: { slug: "us-west" },
+              clusterSize,
+              migrations: { dir: schema.out, table: "relay_migrations" },
+              replicas,
+            }).pipe(RemovalPolicy.retain()),
+          ),
+        )
       : yield* Planetscale.PostgresDatabase.ref("RelayPostgresDatabase", {
           stage: "prod",
         });

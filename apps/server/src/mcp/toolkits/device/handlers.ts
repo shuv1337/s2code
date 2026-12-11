@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
@@ -28,16 +29,28 @@ function agentDeviceTargetArgs(device: DeviceSummary): ReadonlyArray<string> {
     : ["--platform", "android", "--serial", device.id];
 }
 
-const shellWord = (value: string) =>
-  /^[a-zA-Z0-9_./:-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
+const plainWord = /^[a-zA-Z0-9_./:-]+$/;
 
-function busyAgentDeviceWarning(owner: DeviceAgentSessionOwner, command: string): string {
+const shellWord = (value: string) =>
+  plainWord.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
+
+// PowerShell reads a quoted first word as a string, not a command, unless it follows `&`.
+const commandWord = (value: string, platform: NodeJS.Platform) =>
+  platform === "win32" && !plainWord.test(value)
+    ? "& '" + value.replaceAll("'", "''") + "'"
+    : shellWord(value);
+
+function busyAgentDeviceWarning(
+  owner: DeviceAgentSessionOwner,
+  command: string,
+  platform: NodeJS.Platform,
+): string {
   const { session, threadId, threadTitle } = owner;
   const holder = threadTitle ? `${JSON.stringify(threadTitle)} (${threadId})` : threadId;
   const label = `${JSON.stringify(session)}${holder ? ` in thread ${holder}` : ""}`;
   return [
     `DEVICE_IN_USE: agent-device session ${label} holds this device. Do not use the device or close its session unless the user explicitly asks you to take it over. Otherwise, choose an unreserved device from device_list or wait.`,
-    `If authorized, run ${shellWord(command)} close --session=${shellWord(session)} or call device_close in the owning thread, without shutting down the device. Then open the app with your own launcher session.`,
+    `If authorized, run ${commandWord(command, platform)} close --session=${shellWord(session)} or call device_close in the owning thread, without shutting down the device. Then open the app with your own launcher session.`,
   ].join(" ");
 }
 
@@ -46,11 +59,13 @@ function agentDeviceQuickStart(
   device: DeviceSummary,
   targetArgs = agentDeviceTargetArgs(device),
   command = "agent-device",
-  host?:
+  host:
     | { readonly kind: "eas" }
-    | { readonly kind: "simlock"; readonly installDirectory?: string },
+    | { readonly kind: "simlock"; readonly installDirectory?: string }
+    | undefined,
+  platform: NodeJS.Platform,
 ): string {
-  const executable = shellWord(command);
+  const executable = commandWord(command, platform);
   const target = targetArgs.map(shellWord).join(" ");
   const run = (args: string) => [executable, args, target].filter(Boolean).join(" ");
   const platformNotes =
@@ -105,6 +120,7 @@ function agentDeviceQuickStart(
 const requireDeviceAccess = McpInvocationContext.requireThreadMcpCapability("device").pipe(
   Effect.mapError(
     () =>
+      // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; this instruction replaces the capability denial
       new DeviceToolUnavailableError({
         reason:
           "Agent device access is turned off for this environment. Ask the user to turn on the Device hub and Agent device access in Settings > Integrations > Devices; it applies when the agent session next starts, such as in a new thread.",
@@ -420,12 +436,13 @@ const handlers = {
         });
       }
       const command = launcher.value;
+      const platform = yield* HostProcess.Platform;
       return {
         device: agentSessionOwner ? { ...device, agentSessionOwner } : device,
         agentDevice: { command, targetArgs, session: agent.session },
         quickStart: [
           ...(agentSessionOwner && !agentSessionOwner.isCurrentThread
-            ? [busyAgentDeviceWarning(agentSessionOwner, command)]
+            ? [busyAgentDeviceWarning(agentSessionOwner, command, platform)]
             : holders.length > 0
               ? [
                   holders.length === 1
@@ -445,6 +462,7 @@ const handlers = {
               : hostKind === "eas"
                 ? { kind: "eas" }
                 : undefined,
+            platform,
           ),
         ].join("\n"),
       };

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The pure recognizer needs both POSIX and Windows path rules.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The pure recognizer needs both POSIX and Windows path rules.
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 

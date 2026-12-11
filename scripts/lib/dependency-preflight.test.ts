@@ -1,9 +1,9 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Exercise the CLI before third-party code loads.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercise the CLI before third-party code loads.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Create and remove disposable pnpm lock and link fixtures.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Create and remove disposable pnpm lock and link fixtures.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Use host paths for the CLI fixture.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Use host paths for the CLI fixture.
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 import { dependencyPreflightProblem } from "./dependency-preflight.ts";

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The process fixture runs real shell commands with isolated config files.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -949,14 +948,18 @@ describe("DesktopShellEnvironment", () => {
   it.effect("uses the default SSH release source when startup discovery times out", () =>
     Effect.gen(function* () {
       const spawned = yield* Effect.forEach([0, 1], () => Deferred.make<void>());
-      const env = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+      const env = { SHELL: "/usr/bin/fish", PATH: "/usr/bin" };
       let attempts = 0;
       yield* runShellEnvironment({
         env,
         platform: "darwin",
+        userShell: env.SHELL,
         handler: () => "",
         processSpawner: ChildProcessSpawner.make((command) => {
-          if (command._tag !== "StandardCommand" || command.command !== env.SHELL) {
+          if (
+            command._tag !== "StandardCommand" ||
+            (command.command !== env.SHELL && command.command !== "/bin/zsh")
+          ) {
             return Effect.succeed(makeProcess(""));
           }
           return Deferred.succeed(spawned[attempts++]!, undefined).pipe(
@@ -971,9 +974,9 @@ describe("DesktopShellEnvironment", () => {
               service.awaitDiscovery,
             ).pipe(Effect.forkChild({ startImmediately: true }));
             yield* Deferred.await(spawned[0]!);
-            yield* TestClock.adjust("5 seconds");
-            yield* Deferred.await(spawned[1]!);
             yield* TestClock.adjust("20 seconds");
+            yield* Deferred.await(spawned[1]!);
+            yield* TestClock.adjust("5 seconds");
             assert.deepEqual(yield* Fiber.join(runner), { archiveVersion: "0.0.22" });
             assert.isFalse(yield* service.awaitDiscovery);
             return true;
@@ -1066,7 +1069,7 @@ describe("DesktopShellEnvironment", () => {
     }),
   );
 
-  it.effect("recovers the login-shell PATH when the first probe outlasts the timeout", () =>
+  it.effect("recovers the login-shell PATH on a slow cold start without respawning the shell", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
       const output = envOutput({ PATH: "/opt/homebrew/bin:/usr/bin" });
@@ -1080,7 +1083,6 @@ describe("DesktopShellEnvironment", () => {
             return Effect.succeed(makeProcess(""));
           }
           shellProbes += 1;
-          if (shellProbes > 1) return Effect.succeed(makeProcess(output));
           // A cold start: the first login shell answers, but only after 7s.
           const slow = Effect.sleep("7 seconds");
           const stdout = Stream.fromEffect(slow.pipe(Effect.as(textEncoder.encode(output))));
@@ -1106,11 +1108,13 @@ describe("DesktopShellEnvironment", () => {
         use: (service) =>
           Effect.gen(function* () {
             yield* service.installIntoProcess;
-            yield* TestClock.adjust("10 minutes");
+            yield* TestClock.adjust("10 seconds");
+            assert.isTrue(yield* service.awaitUserShellDiscovery);
             return true;
           }),
       }).pipe(Effect.provide(Logger.layer([])));
 
+      assert.equal(shellProbes, 1);
       assert.equal(env.PATH, "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
     }),
   );
@@ -1280,8 +1284,8 @@ describe("DesktopShellEnvironment", () => {
               }
             }
             pwshProbes += 1;
-            // Both startup probes and their slow retries outlast their timeouts.
-            if (failure === "timeout" && pwshProbes <= 4)
+            // Both startup probes outlast their timeouts.
+            if (failure === "timeout" && pwshProbes <= 2)
               return Effect.succeed(makeSlowProcess("", "1 hour"));
             return Effect.succeed(
               makeProcess(envOutput({ PATH: "C:\\mise\\installs\\node\\bin;C:\\Windows" })),

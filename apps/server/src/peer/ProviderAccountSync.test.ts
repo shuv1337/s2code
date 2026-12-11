@@ -143,7 +143,6 @@ const makeHost = Effect.fn(function* (input: {
   ).pipe(
     Layer.provide(
       ServerSettingsModule.ServerSettingsService.layerTest({
-        linkedEnvironmentsEnabled: true,
         providerInstances: input.instances,
       }),
     ),

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Expo build-time materialization of public Firebase app configuration.
+// oxlint-disable effecttsgo/node-builtin-import -- Expo build-time materialization of public Firebase app configuration.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { assertFirebaseDestination } from "./mobile-release-identity.ts";

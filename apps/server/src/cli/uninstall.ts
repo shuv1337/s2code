@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- the Windows cleanup child must outlive this process, and scoped ChildProcess kills children on exit
 // Windows cleanup must outlive this executable to delete its directory; scoped ChildProcess kills children on exit.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
@@ -36,7 +36,7 @@ import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 
 export class CliUninstallError extends Schema.TaggedError<CliUninstallError>()(
   "CliUninstallError",
-  { reason: Schema.String },
+  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
     return this.reason;
@@ -81,10 +81,7 @@ export const findOwnedLauncher = Effect.fn("cli.uninstall.find_launcher")(functi
       contents !== windowsForwarderShim(legacy)
     )
       return undefined;
-    const target = (yield* readLauncherTarget(shimPath, input.version))?.target;
-    return target !== undefined && launcherOwnsVersionsDir(path, input.versionsDir, target)
-      ? shimPath
-      : undefined;
+    return (yield* ownsLauncher(shimPath, input.versionsDir, input.version)) ? shimPath : undefined;
   }
   if (
     !isVersionExecutable(path, input.versionsDir, input.launchedAs) &&
@@ -109,6 +106,7 @@ export const findOwnedLauncher = Effect.fn("cli.uninstall.find_launcher")(functi
 const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
   launcher: string,
   versionsDir: string,
+  version?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -116,23 +114,27 @@ const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
   const realVersionsDir = yield* fs
     .realPath(versionsDir)
     .pipe(Effect.orElseSucceed(() => versionsDir));
-  const scriptTarget = platform === "win32" ? undefined : yield* readPosixLauncherTarget(launcher);
-  // The link or script text keeps a pruned (dangling) target; the real path sees through a
-  // symlinked T3 home.
-  const targets =
+  const scriptTarget =
     platform === "win32"
-      ? [(yield* readLauncherTarget(launcher))?.target]
+      ? (yield* readLauncherTarget(launcher, version))?.target
+      : yield* readPosixLauncherTarget(launcher);
+  // The link or script text keeps a pruned (dangling) target; the real path sees through a
+  // symlinked or junctioned T3 home.
+  const targets = [
+    ...(platform === "win32"
+      ? []
       : [
           yield* fs.readLink(launcher).pipe(
             Effect.map((link) => path.resolve(path.dirname(launcher), link)),
             Effect.orElseSucceed(() => undefined),
           ),
           yield* fs.realPath(launcher).pipe(Effect.orElseSucceed(() => undefined)),
-          scriptTarget,
-          scriptTarget !== undefined
-            ? yield* fs.realPath(scriptTarget).pipe(Effect.orElseSucceed(() => undefined))
-            : undefined,
-        ];
+        ]),
+    scriptTarget,
+    scriptTarget !== undefined
+      ? yield* fs.realPath(scriptTarget).pipe(Effect.orElseSucceed(() => undefined))
+      : undefined,
+  ];
   return targets.some(
     (target) =>
       target !== undefined &&
@@ -413,13 +415,15 @@ export const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
       yield* Console.log(`Left ${launcher}: it no longer runs this s2code.`);
       continue;
     }
-    yield* fs
-      .remove(launcher, { force: true })
-      .pipe(
-        Effect.mapError(
-          () => new CliUninstallError({ reason: `Could not remove the launcher at ${launcher}.` }),
-        ),
-      );
+    yield* fs.remove(launcher, { force: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new CliUninstallError({
+            reason: `Could not remove the launcher at ${launcher}.`,
+            cause,
+          }),
+      ),
+    );
     yield* Console.log(`Removed ${launcher}.`);
   }
   if (plan.runtimeDir !== undefined) {
@@ -439,7 +443,8 @@ export const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
         .remove(plan.runtimeDir, { recursive: true, force: true })
         .pipe(
           Effect.mapError(
-            () => new CliUninstallError({ reason: `Could not remove ${plan.runtimeDir}.` }),
+            (cause) =>
+              new CliUninstallError({ reason: `Could not remove ${plan.runtimeDir}.`, cause }),
           ),
         );
       yield* Console.log(`Removed ${plan.runtimeDir}.`);
@@ -451,7 +456,8 @@ export const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
       Object.fromEntries(NETWORK_SETTINGS.map((key) => [key, undefined])),
     ).pipe(
       Effect.mapError(
-        () => new CliUninstallError({ reason: `Could not update ${plan.networkSettings}.` }),
+        (cause) =>
+          new CliUninstallError({ reason: `Could not update ${plan.networkSettings}.`, cause }),
       ),
     );
     yield* Console.log(`Reset the local network and host settings in ${plan.networkSettings}.`);

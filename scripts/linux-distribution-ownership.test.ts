@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Disposable package trees and offline publisher fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable package trees and offline publisher fixtures.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";

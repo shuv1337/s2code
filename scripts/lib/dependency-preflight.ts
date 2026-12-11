@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Resolve installed dependencies before loading Effect.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Resolve installed dependencies before loading Effect.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Resolve checkout paths before loading Effect.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Resolve checkout paths before loading Effect.
 import * as NodePath from "node:path";
 
 function readIfPresent(path: string): string | undefined {

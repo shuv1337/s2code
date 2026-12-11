@@ -671,7 +671,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   const layer = ProviderReplayHarness.layerWithRegistry(
     { name },
     ProviderAdapterRegistry.layerFromAdapters([adapter, ...extraAdapters]),
-    { runEffectWorker: false },
+    { runEffectWorker: false, runContinuationWorker: false },
   );
   const startTurn = Effect.fn("test.startTurn")(function* (modelRouting?: ModelRouting) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

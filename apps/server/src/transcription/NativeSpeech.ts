@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native packages must resolve beside the SEA executable.
 import * as NodeModule from "node:module";
 
 const requireNative = NodeModule.createRequire(import.meta.url);

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Evaluates the installed SDK bundle in an isolated VM without starting a provider.
+// oxlint-disable effecttsgo/node-builtin-import -- Evaluates the installed SDK bundle in an isolated VM without starting a provider.
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";

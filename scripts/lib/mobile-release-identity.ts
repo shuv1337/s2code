@@ -29,7 +29,7 @@ export const MOBILE_VARIANTS = {
   },
 } as const;
 type Environment = Readonly<Record<string, string | undefined>>;
-// @effect-diagnostics-next-line extendsNativeError:off -- Thrown synchronously from Expo config and release preflight, outside Effect.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Thrown synchronously from Expo config and release preflight, outside Effect.
 export class MobileReleaseConfigurationError extends Error {}
 
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;

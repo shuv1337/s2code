@@ -124,6 +124,7 @@ const hydrate = Effect.gen(function* () {
 
 const persist = Effect.fn("RelayRegistrationCleanup.persist")(function* (next: State) {
   const encoded = yield* Schema.encodeEffect(stateJson)(next).pipe(
+    // oxlint-disable-next-line t3code/require-error-cause -- Schema issues can embed the stored registration signature.
     Effect.mapError(() => new RelayRegistrationStorageError()),
   );
   yield* Effect.tryPromise({

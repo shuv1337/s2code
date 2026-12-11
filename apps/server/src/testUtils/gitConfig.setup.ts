@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Vitest setup runs before an Effect runtime exists.
 import * as NodeOS from "node:os";
 import { isolateGitEnv } from "@t3tools/shared/testing/gitEnv";
 

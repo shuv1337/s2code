@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   preview: vi.fn(),
   openLink: vi.fn(async () => undefined),
   navigate: vi.fn(async (): Promise<void> => undefined),
+  push: vi.fn(),
   openScratchProject: vi.fn(async () => null),
   confirm: vi.fn(async (_message: string) => true),
   connectPairing: vi.fn(async (_input: { pairingUrl: string }) => ({ _tag: "Success" })),
@@ -26,6 +27,7 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
   useNavigate: (() => state.navigate) as never,
   useRouter: (() => ({
     navigate: state.navigate,
+    history: { push: state.push },
     subscribe: () => () => undefined,
     state: { matches: [{ params: state.routeParams }] },
   })) as never,
@@ -310,7 +312,7 @@ it("opens a remote thread from a startup link with Local environment disabled", 
   state.localEnvironmentDisabled = true;
   await using _coordinator = await mount("s2code://threads/remote-env/thread-one");
   await vi.waitFor(() =>
-    expect(state.navigate).toHaveBeenCalledExactlyOnceWith({ href: "/remote-env/thread-one" }),
+    expect(state.push).toHaveBeenCalledExactlyOnceWith("/remote-env/thread-one"),
   );
   expect(state.openScratchProject).not.toHaveBeenCalled();
 });
@@ -320,7 +322,7 @@ it("opens a remote startup thread while the enabled local environment is still c
   state.primaryReady = false;
   await using _coordinator = await mount("s2code://threads/remote-env/thread-one");
   await vi.waitFor(() =>
-    expect(state.navigate).toHaveBeenCalledExactlyOnceWith({ href: "/remote-env/thread-one" }),
+    expect(state.push).toHaveBeenCalledExactlyOnceWith("/remote-env/thread-one"),
   );
   expect(state.openScratchProject).not.toHaveBeenCalled();
 });

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Assert the child environment uses host-formatted paths.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Assert the child environment uses host-formatted paths.
 import * as NodePath from "node:path";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { installerTestEnv } from "./installer-test-env.ts";

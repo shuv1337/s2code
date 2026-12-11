@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Generate a P-256 key for the real APNs signer.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Generate a P-256 key for the real APNs signer.
 import * as NodeCrypto from "node:crypto";
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";

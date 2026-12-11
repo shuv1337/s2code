@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercise real subprocess ancestry and signals.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise real subprocess ancestry and signals.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { resolveProductEnvironment } from "@t3tools/shared/productIdentity";
 import * as Effect from "effect/Effect";

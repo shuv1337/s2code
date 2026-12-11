@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Incremental hashing keeps the 652 MB model out of JS memory; Effect Crypto only digests whole buffers.
+// oxlint-disable effecttsgo/node-builtin-import -- Incremental hashing keeps the 652 MB model out of JS memory; Effect Crypto only digests whole buffers.
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

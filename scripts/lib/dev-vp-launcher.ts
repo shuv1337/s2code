@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Inspect ancestry before Effect loads.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Inspect ancestry before Effect loads.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Inspect ancestry before Effect loads.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Inspect ancestry before Effect loads.
 import * as NodeFS from "node:fs";
 
 const VITE_PLUS_ENTRY = /(?:^|\/)vite-plus\/(?:bin\/vpr?|dist\/bin\.js)$/u;
