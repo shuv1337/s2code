@@ -35,6 +35,21 @@ function setup() {
   } satisfies ComponentProps<typeof ComposerPrimaryActions>;
 }
 
+it("shows the concrete provider's block reason for a steer but allows queueing through an alias", async () => {
+  const props = {
+    ...setup(),
+    hasSendableContent: true,
+    modelAlias: "quick",
+    concreteProviderSendBlockReason: "Sign in to the selected provider",
+  };
+  await using screen = await render(<ComposerPrimaryActions {...props} followUpBehavior="steer" />);
+  await expect
+    .element(screen.getByRole("button", { name: props.concreteProviderSendBlockReason }))
+    .toBeDisabled();
+  await screen.rerender(<ComposerPrimaryActions {...props} followUpBehavior="queue" />);
+  await expect.element(screen.getByRole("button", { name: "Queue message" })).toBeEnabled();
+});
+
 it.each(["resume", "draft", "question"] as const)(
   "keeps repeat Stop clicks from reaching the action that replaces it (%s)",
   async (mode) => {

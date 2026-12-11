@@ -24,7 +24,7 @@ export function ModelAliasChip({
   target: ComposerThreadTarget;
   size: ComposerControlSize;
   disabled: boolean;
-  clearMultipleModels: () => void;
+  clearMultipleModels: (selection: null) => void;
 }) {
   const gt = useGT();
   return (
@@ -47,7 +47,7 @@ export function ModelAliasChip({
           value={selected ?? ""}
           onValueChange={(value) => {
             cancelHeldComposerSend(composerTargetKey(target));
-            if (value) clearMultipleModels();
+            if (value) clearMultipleModels(null);
             useComposerDraftStore.getState().setModelAlias(target, value || null);
           }}
         >

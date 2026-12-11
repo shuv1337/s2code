@@ -188,6 +188,44 @@ it("shows the resolved model and carries the selected alias on both send paths",
   launch.release();
 });
 
+it("sends with the concrete model after an alias is renamed and clears the stale choice on success", async () => {
+  const thread = threadWithHistory("renamed-model-alias", 1);
+  const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const model = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    settings: { modelAliasesEnabled: true, modelAliases: [{ name: "fast", candidates: [model] }] },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const drafts = useComposerDraftStore.getState();
+  drafts.setModelAlias(target, "quick");
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect
+    .element(page.getByRole("button", { name: "Model aliases", exact: true }))
+    .toBeVisible();
+  expect(drafts.getComposerDraft(target)?.modelAlias).toBe("quick");
+
+  await page.getByTestId("composer-editor").click();
+  await insertText("Send with the concrete model");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => {
+    const command = dispatchedCommands().find(({ type }) => type === "message.dispatch");
+    expect(command).toMatchObject({ threadId: thread.id, modelSelection: model });
+    expect(command).not.toHaveProperty("modelAlias");
+    expect(drafts.getComposerDraft(target)?.modelAlias).toBeUndefined();
+  });
+});
+
 it("a new draft does not load its reserved thread before the server lists it", async () => {
   using _environment = installFakeEnvironment([]);
   using fetchSpy = vi.spyOn(globalThis, "fetch");
@@ -640,6 +678,15 @@ it("/side sends the draft's attachments and context, and keeps them when it does
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
     holdCommand: (command) => holdFork && command.type === "thread.fork",
+    settings: {
+      modelAliasesEnabled: true,
+      modelAliases: [
+        {
+          name: "quick",
+          candidates: [{ instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" }],
+        },
+      ],
+    },
   });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -655,6 +702,8 @@ it("/side sends the draft's attachments and context, and keeps them when it does
   });
   using _uploads = acceptAttachmentUploads();
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await page.getByRole("button", { name: "Model aliases", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "quick" }).click();
 
   const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
   const image = page.getByRole("img", { name: "shot.png" });
@@ -687,6 +736,7 @@ it("/side sends the draft's attachments and context, and keeps them when it does
   await sentMessage(
     {
       text: "what is this?",
+      modelAlias: "quick",
       attachments: [expect.objectContaining({ type: "image", id: "upload-1" })],
       context: {
         version: 1,

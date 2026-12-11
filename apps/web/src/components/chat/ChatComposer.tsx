@@ -1,6 +1,10 @@
 import { VoiceControls } from "../../voice/VoiceControls";
 import { ModelAliasChip } from "./ModelAliasChip";
-import { composerModelAliasMenu } from "./modelAliasComposer";
+import {
+  activeComposerModelAlias,
+  composerModelAliasForMode,
+  composerModelAliasMenu,
+} from "./modelAliasComposer";
 import { copySnapshot } from "./copySnapshot";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -71,7 +75,7 @@ import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
+import { parseSideChatCommand, serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import {
   canFallbackLocalFileToPath,
   type FolderDropTarget,
@@ -444,6 +448,7 @@ export interface ChatComposerHandle {
     modelAlias?: string;
     multipleModelSelections: ReadonlyArray<ModelSelection> | null;
     providerAvailable: boolean;
+    concreteProviderSendBlockReason?: string;
     selectedProvider: ProviderDriverKind;
     selectedModel: string;
     selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
@@ -815,7 +820,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isEditingQueuedMessage = editingQueuedAttachments !== null;
   const applyThreadModelPick = useApplyThreadModelPick();
   const composerDraft = useComposerThreadDraft(composerDraftTarget);
-  const modelAlias = isEditingQueuedMessage ? undefined : composerDraft.modelAlias;
+  const modelAlias = activeComposerModelAlias(
+    settings,
+    composerDraft.modelAlias,
+    isEditingQueuedMessage,
+  );
   const aliasMenu = composerModelAliasMenu(settings);
   const composerDraftTargetKeyRef = useRef("");
   const committedComposerDraftTargetRef = useRef(composerDraftTarget);
@@ -931,7 +940,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const handleMultipleModelSelectionsChangeStable = useStableCallback(
     (next: React.SetStateAction<ReadonlyArray<ModelSelection> | null>) => {
       cancelHeldSend();
-      if (next !== null) useComposerDraftStore.getState().setModelAlias(composerDraftTarget, null);
+      if (typeof next !== "function" && next !== null)
+        useComposerDraftStore.getState().setModelAlias(composerDraftTarget, null);
       setMultipleModelSelections(next);
     },
   );
@@ -1217,17 +1227,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
+  const concreteProviderSendBlockReason = noProviderAvailable
+    ? gt`No provider available`
+    : multipleModelSelections === null
+      ? providerSendBlockReason
+      : null;
+  const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
+  // A send declines the approvals shown here to redirect the agent, so it steers the waiting
+  // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
+  const followUpBehavior = pendingApprovals.some(
+    (approval) => !heldRequestIds.has(approval.requestId),
+  )
+    ? "steer"
+    : settings.followUpBehavior;
+  const defaultDispatchMode = resolveComposerDispatchMode({
+    running: phase === "running" || phase === "connecting",
+    alternateModifier: false,
+    activeTurnDefault: followUpBehavior,
+    canSteer,
+  });
   const sendDisabledReason =
     externalSendDisabledReason ??
     (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
     (activePendingProgress
       ? attachmentBlockReason
-      : (attachmentBlockReason ??
-        runtimeModeCeilingDenial ??
-        (multipleModelSelections === null && modelAlias === undefined
-          ? providerSendBlockReason
-          : null)));
-  const isSendDisabled = sendDisabledReason !== null;
+      : (attachmentBlockReason ?? runtimeModeCeilingDenial ?? null));
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
@@ -1464,13 +1488,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
 
   const isComposerApprovalState = activePendingApproval !== null;
-  // A send declines the approvals shown here to redirect the agent, so it steers the waiting
-  // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
-  const followUpBehavior = pendingApprovals.some(
-    (approval) => !heldRequestIds.has(approval.requestId),
-  )
-    ? "steer"
-    : settings.followUpBehavior;
   const composerSuggestionsVisible = composerMenuOpen;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
@@ -1528,8 +1545,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     phase === "running" ||
     isSendBusy ||
     composerSendHeld ||
-    isSendDisabled ||
-    (noProviderAvailable && modelAlias === undefined) ||
+    sendDisabledReason !== null ||
+    (modelAlias === undefined && concreteProviderSendBlockReason !== null) ||
     projectSelectionRequired ||
     environmentUnavailable !== null ||
     (!hasMessageToSend && !showResumeAction);
@@ -2341,9 +2358,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (activePendingProgress ? attachmentBlockReason : sendDisabledReason) ??
     (speechInput.preparing ? gt`Preparing voice input` : null);
   const primaryActionEnvironmentUnavailable =
-    environmentUnavailable !== null ||
-    (!activePendingProgress &&
-      ((noProviderAvailable && modelAlias === undefined) || projectSelectionRequired));
+    environmentUnavailable !== null || (!activePendingProgress && projectSelectionRequired);
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
@@ -2616,18 +2631,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       readonly ctrlEnter?: boolean;
     },
   ) => {
+    const resolvedDispatchMode = dispatchMode ?? defaultDispatchMode;
+    const providerMode =
+      props.sideChatAvailable === true && parseSideChatCommand(promptRef.current)
+        ? "auto"
+        : resolvedDispatchMode;
+    const providerBlock =
+      submissionTarget === "provider-turn" &&
+      composerModelAliasForMode(modelAlias, providerMode, freshSessionArmed) === undefined
+        ? concreteProviderSendBlockReason
+        : null;
+    if (providerBlock !== null) {
+      event?.preventDefault();
+      setThreadError(activeThreadId, providerBlock);
+      return false;
+    }
     if (voiceInputActive && !options?.afterDictation) {
       event?.preventDefault();
       const queuedOwnerKey = attachmentTargetKey;
       const capturedDraftTarget = composerDraftTarget;
-      const resolvedDispatchMode =
-        dispatchMode ??
-        resolveComposerDispatchMode({
-          running: phase === "running" || phase === "connecting",
-          alternateModifier: false,
-          activeTurnDefault: followUpBehavior,
-          canSteer,
-        });
       const capturedDetachedSend =
         questionAttachmentTarget === null ? (captureDetachedSend?.() ?? null) : null;
       const capturedSendContext =
@@ -2744,17 +2766,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       event,
       onSend: (sendEvent) => {
         providerInputRejectedRef.current = false;
-        onSend(
-          sendEvent,
-          dispatchMode ??
-            resolveComposerDispatchMode({
-              running: phase === "running" || phase === "connecting",
-              alternateModifier: false,
-              activeTurnDefault: followUpBehavior,
-              canSteer,
-            }),
-          submissionIntent,
-        );
+        onSend(sendEvent, resolvedDispatchMode, submissionIntent);
         return !providerInputRejectedRef.current;
       },
     });
@@ -2902,8 +2914,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeThread,
     activeThreadRuns,
   );
-  // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
-  const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
   const offeredPromptSuggestion =
     phase !== "running" &&
@@ -3099,7 +3109,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               target={composerDraftTarget}
               size={composerControlsCollapsed ? "xs" : "sm"}
               disabled={!canOperateThread || isSendBusy || composerMenusClosed}
-              clearMultipleModels={() => handleMultipleModelSelectionsChangeStable(null)}
+              clearMultipleModels={handleMultipleModelSelectionsChangeStable}
             />
           ) : null
         }
@@ -4207,9 +4217,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   : selection,
               )
             : null,
-        providerAvailable:
-          multipleModelSelections !== null ||
-          (!noProviderAvailable && providerSendBlockReason === null),
+        providerAvailable: concreteProviderSendBlockReason === null,
+        ...(concreteProviderSendBlockReason === null ? {} : { concreteProviderSendBlockReason }),
         selectedProvider,
         selectedModel,
         selectedProviderModels,
@@ -4293,9 +4302,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       multipleModelSelections,
       setMultipleModelSelections,
       routeKind,
-      noProviderAvailable,
       modelAlias,
-      providerSendBlockReason,
+      concreteProviderSendBlockReason,
       selectedPromptEffort,
       selectedProvider,
       selectedProviderModels,
@@ -4875,6 +4883,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     isSendBusy={isSendBusy}
                     isSendHeld={composerSendHeld}
                     sendDisabledReason={primaryActionSendDisabledReason}
+                    concreteProviderSendBlockReason={concreteProviderSendBlockReason}
+                    modelAlias={modelAlias}
+                    freshContext={freshSessionArmed}
                     isEnvironmentUnavailable={primaryActionEnvironmentUnavailable}
                     isPreparingWorktree={isPreparingWorktree}
                     hasSendableContent={hasMessageToSend || voiceInputActive}
