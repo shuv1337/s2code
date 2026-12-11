@@ -181,7 +181,11 @@ it("defaults off with the safety-policy disclosure and toggles refusalFailback",
   await using _screen = await render(<RefusalFailbackSettings />);
 
   await expect
-    .element(page.getByText(/The failback model applies its own safety policy\./))
+    .element(
+      page.getByText(
+        /unmodified message, its attachments, and prior conversation context.*The failback model applies its own safety policy\./,
+      ),
+    )
     .toBeVisible();
   const toggle = page.getByRole("switch", { name: "Refusal failback" });
   await expect.element(toggle).not.toBeChecked();

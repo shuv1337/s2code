@@ -20287,7 +20287,7 @@
   "15cf1e5f6faf65ee": "Żaden głos nie pasuje.",
   "20fa193a53007665": "Nie zapisano celu przełączenia awaryjnego",
   "42aedfdb3216c18a": "Przełączenie po odmowie",
-  "220f2ec0a83e38c8": "Po odmowie ze względów bezpieczeństwa w turze bez zmian w plikach i poleceń wyślij niezmieniony prompt raz do innego dostawcy. Model zastępczy stosuje własną politykę bezpieczeństwa.",
+  "c09927fa398e2c9e": "Po odmowie ze względów bezpieczeństwa przez dostawcę w turze bez zmian plików ani poleceń ponownie wysyła niezmienioną wiadomość, jej załączniki i wcześniejszy kontekst rozmowy raz do innego dostawcy. Model zapasowy stosuje własną politykę bezpieczeństwa.",
   "c48f0b8288d5c3de": "Cel przełączenia",
   "32e3de4ce73b7b8e": "Musi używać innej instancji dostawcy i innego dostawcy nadrzędnego niż ten, który odmówił. Uruchamia się co najwyżej raz na odrzuconą turę.",
   "66f04d3f97b16c0a": "Wyczyść cel przełączenia",

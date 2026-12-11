@@ -1,10 +1,13 @@
 import {
   isDelegatedAppThread,
+  type ModelSelection,
   type OrchestrationV2ProviderFailure,
   type ProviderDriverKind,
   type RunId,
   type ServerProvider,
+  type ServerSettings as ServerSettingsValue,
 } from "@t3tools/contracts";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 
@@ -46,31 +49,26 @@ function modelVendorFromCanonicalId(leaf: string): VerifiedVendor | null {
 }
 
 /**
- * Resolves a `(driver, model)` pair to a verified upstream vendor (`anthropic`, `openai`,
- * `google`, `xai`) from its canonical model ID. Fails closed (`null`) for unknown gateways,
- * custom provider IDs, aliases, mismatched driver/prefix pairs, or unrecognized model IDs.
+ * Resolves a `(driver, model, provider)` tuple to a verified upstream vendor (`anthropic`,
+ * `openai`, `google`, `xai`) backed by a canonical, non-custom provider catalog model entry.
+ * Fails closed (`null`) when catalog evidence is missing, the model is custom or an alias,
+ * uses an unknown gateway or custom provider ID, or mismatches the driver/prefix vendor.
  */
 export function resolveUpstreamVendor(
   driver: ProviderDriverKind | null,
   model: string,
-  provider?: Pick<ServerProvider, "models"> | undefined,
+  provider: Pick<ServerProvider, "models"> | undefined,
 ): VerifiedVendor | null {
-  if (driver === null) return null;
+  if (driver === null || provider === undefined) return null;
   const trimmed = model.trim();
   if (trimmed.length === 0) return null;
 
-  if (provider !== undefined) {
-    const exactMatch = provider.models.find((entry) => entry.slug === trimmed);
-    if (
-      exactMatch === undefined &&
-      provider.models.some((entry) => entry.aliases?.includes(trimmed))
-    ) {
-      // Aliases (e.g. `antigravity-default`, `opus-4.6`) do not prove a canonical vendor.
-      return null;
-    }
+  const catalogEntry = provider.models.find((entry) => entry.slug === trimmed);
+  if (catalogEntry === undefined || catalogEntry.isCustom) {
+    return null;
   }
 
-  const lowered = trimmed.toLowerCase();
+  const lowered = catalogEntry.slug.toLowerCase();
   const expectedDriverVendor = SINGLE_VENDOR_DRIVERS[driver];
 
   if (lowered.includes("/")) {
@@ -140,10 +138,15 @@ const CODEX_MANAGED_REQUIREMENT_HINT =
 const CODEX_SAFETY_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
   /\byour request was rejected as a result of our safety system\b/iu,
   /\bwe've limited access to this content for safety reasons\b/iu,
-  /\bcontent_policy_violation\b/iu,
   /\b(?:this|your)\s+(?:request|prompt|input|content)\s+(?:was|has been)\s+(?:flagged|blocked|rejected)\b[^.\n]{0,80}\b(?:usage polic(?:y|ies)|content (?:policy|management policy|filter)|safety (?:policy|classifier|system)|cyber[- ]?safety\s+(?:policy|classifier|filter))\b/iu,
   /\b(?:this|your)\s+(?:request|prompt|input|content)\b[^.\n]{0,40}\bviolat(?:e|es|ing)\s+(?:our|openai'?s)\s+(?:usage|content|safety)\s+polic(?:y|ies)\b/iu,
 ];
+
+const OPENCODE_API_SAFETY_CODES = new Set<string>([
+  "api_error",
+  "provider.bad_request",
+  "provider.unknown",
+]);
 
 const OPENCODE_SAFETY_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
   ...CLAUDE_SAFETY_MESSAGE_PATTERNS,
@@ -180,7 +183,7 @@ export function isSafetyRefusalFailure(
   }
 
   if (driver === "opencode") {
-    if (code !== "api_error") return false;
+    if (code === null || !OPENCODE_API_SAFETY_CODES.has(code)) return false;
     return OPENCODE_SAFETY_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
   }
 
@@ -189,7 +192,8 @@ export function isSafetyRefusalFailure(
 
 /**
  * Serialized dispatch-time revalidation run inside `Orchestrator`'s per-thread lock so concurrent
- * archive/settle/snooze/provider-switch/follow-up commands cannot race a failback dispatch.
+ * settings changes or archive/settle/snooze/provider-switch/follow-up commands cannot race a
+ * failback dispatch.
  */
 export function refusalFailbackDispatchIssue(
   projection: Pick<
@@ -198,7 +202,26 @@ export function refusalFailbackDispatchIssue(
   >,
   sourceRunId: RunId,
   now: DateTime.Utc,
+  config: {
+    readonly settings: Pick<ServerSettingsValue, "refusalFailback">;
+    readonly modelSelection: ModelSelection | undefined;
+  },
 ): string | null {
+  const { enabled, target, enabledAt } = config.settings.refusalFailback;
+  if (!enabled) {
+    return "Refusal failback is disabled.";
+  }
+  if (target === null) {
+    return "No refusal failback target is configured.";
+  }
+  if (config.modelSelection === undefined || !modelSelectionsEqual(config.modelSelection, target)) {
+    return "Refusal failback target changed before dispatch.";
+  }
+  const enabledAtMs = enabledAt === null ? NaN : Date.parse(enabledAt);
+  if (!Number.isFinite(enabledAtMs)) {
+    return "Refusal failback activation timestamp is missing.";
+  }
+
   const { thread, runs, runtimeRequests } = projection;
   const source = runs.find((candidate) => candidate.id === sourceRunId);
   if (source === undefined || source.status !== "failed") {
@@ -227,6 +250,13 @@ export function refusalFailbackDispatchIssue(
   }
   if (source.failoverChainId !== undefined) {
     return "Run is already part of a failover or failback chain.";
+  }
+  if (source.freshContext === true) {
+    return "Fresh-context runs do not fail back.";
+  }
+  const failedAtMs = source.completedAt ? DateTime.toEpochMillis(source.completedAt) : NaN;
+  if (!Number.isFinite(failedAtMs) || failedAtMs < enabledAtMs) {
+    return "Refused run completed before refusal failback was enabled for this target.";
   }
   if (thread.providerInstanceId !== source.providerInstanceId) {
     return "Thread has already moved to another provider instance.";

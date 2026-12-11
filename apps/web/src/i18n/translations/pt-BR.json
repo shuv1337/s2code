@@ -18895,7 +18895,7 @@
   "15cf1e5f6faf65ee": "Nenhuma voz corresponde.",
   "20fa193a53007665": "Destino de failback não salvo",
   "42aedfdb3216c18a": "Failback após recusa",
-  "220f2ec0a83e38c8": "Após uma recusa de segurança do provedor em um turno sem alterações de arquivos ou comandos, reenvia o prompt sem modificações uma vez para outro provedor. O modelo de failback aplica sua própria política de segurança.",
+  "c09927fa398e2c9e": "Após uma recusa de segurança de um provedor em um turno sem alterações de arquivos ou comandos, reenvia uma vez a mensagem sem alterações, seus anexos e o contexto anterior da conversa para outro provedor. O modelo alternativo aplica sua própria política de segurança.",
   "c48f0b8288d5c3de": "Destino de failback",
   "32e3de4ce73b7b8e": "Deve usar uma instância de provedor e um fornecedor upstream diferentes daquele que recusou. Executa no máximo uma vez por turno recusado.",
   "66f04d3f97b16c0a": "Limpar destino de failback",

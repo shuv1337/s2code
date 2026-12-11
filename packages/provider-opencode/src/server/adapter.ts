@@ -982,6 +982,18 @@ function openCodeErrorMessage(event: Extract<OpenCodeEvent, { type: "session.err
   );
 }
 
+export function openCodeSessionErrorFailure(
+  event: Extract<OpenCodeEvent, { type: "session.error" }>,
+) {
+  const error = event.properties.error;
+  const usageLimit = error?.name === "APIError" && error.data.statusCode === 429;
+  return makeProviderFailure({
+    message: openCodeErrorMessage(event),
+    code: error?.name ?? null,
+    class: usageLimit ? "usage_limit" : "provider_error",
+  });
+}
+
 function terminalStatusForError(
   event: Extract<OpenCodeEvent, { type: "session.error" }>,
   turn: ActiveOpenCodeTurn,
@@ -3312,13 +3324,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   : [threads.get(event.properties.sessionID)].filter(
                       (state): state is OpenCodeThreadState => state !== undefined,
                     );
-              const error = event.properties.error;
-              const usageLimit = error?.name === "APIError" && error.data.statusCode === 429;
-              const failure = makeProviderFailure({
-                message: openCodeErrorMessage(event),
-                code: error?.name ?? null,
-                class: usageLimit ? "usage_limit" : "provider_error",
-              });
+              const failure = openCodeSessionErrorFailure(event);
               if (
                 !isMessageAbortedError(event) &&
                 (event.properties.sessionID === undefined ||

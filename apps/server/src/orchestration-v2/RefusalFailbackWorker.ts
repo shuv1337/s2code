@@ -2,6 +2,7 @@ import {
   CommandId,
   MessageId,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ExecutionNode,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ServerCommand,
@@ -100,20 +101,27 @@ function isPassiveTurnItem(item: OrchestrationV2TurnItem): boolean {
 
 function hasMutatingRunActivity(
   run: Pick<OrchestrationV2Run, "id" | "rootNodeId">,
+  nodes: readonly OrchestrationV2ExecutionNode[],
   turnItems: readonly OrchestrationV2TurnItem[],
   runtimeRequests: readonly OrchestrationV2RuntimeRequest[],
 ): boolean {
   if (turnItems.some((item) => item.runId === run.id && !isPassiveTurnItem(item))) {
     return true;
   }
-  return runtimeRequests.some(
-    (request) =>
-      run.rootNodeId !== null &&
-      request.nodeId === run.rootNodeId &&
-      request.status === "resolved" &&
-      request.decision !== undefined &&
-      ACCEPTED_APPROVAL_DECISIONS.has(request.decision),
-  );
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  return runtimeRequests.some((request) => {
+    if (
+      request.status !== "resolved" ||
+      request.decision === undefined ||
+      !ACCEPTED_APPROVAL_DECISIONS.has(request.decision)
+    ) {
+      return false;
+    }
+    if (run.rootNodeId !== null && request.nodeId === run.rootNodeId) return true;
+    const node = nodeById.get(request.nodeId);
+    // Fail closed if an accepted approval's node record is absent from the projection.
+    return node === undefined || node.runId === run.id;
+  });
 }
 
 function isGenuineUserMessage(
@@ -158,7 +166,7 @@ export type RefusalFailbackDecision =
  * pre-configured target on a different provider instance and verified upstream vendor.
  */
 export function refusalFailbackDecision(input: {
-  readonly projection: ProjectionRecords<"runs" | "turnItems" | "runtimeRequests">;
+  readonly projection: ProjectionRecords<"runs" | "nodes" | "turnItems" | "runtimeRequests">;
   readonly runId: RunId;
   readonly userMessage: OrchestrationV2ConversationMessage | undefined;
   readonly providers: readonly ServerProvider[];
@@ -185,7 +193,7 @@ export function refusalFailbackDecision(input: {
     };
   }
 
-  const { thread, runs, turnItems, runtimeRequests } = input.projection;
+  const { thread, runs, nodes, turnItems, runtimeRequests } = input.projection;
   const run = latestExecutedRun(runs);
   if (run?.id !== input.runId || run.status !== "failed") {
     return { kind: "skip", reason: "Run is not the latest failed run.", recordReceipt: true };
@@ -195,18 +203,10 @@ export function refusalFailbackDecision(input: {
     input.projection,
     input.runId,
     DateTime.makeUnsafe(input.now),
+    { settings: input.settings, modelSelection: target },
   );
   if (dispatchIssue !== null) {
     return { kind: "skip", reason: dispatchIssue, recordReceipt: true };
-  }
-
-  const failedAtMs = run.completedAt ? DateTime.toEpochMillis(run.completedAt) : NaN;
-  if (!Number.isFinite(failedAtMs) || failedAtMs < enabledAtMs) {
-    return {
-      kind: "skip",
-      reason: "Refused run completed before refusal failback was enabled for this target.",
-      recordReceipt: true,
-    };
   }
 
   const sourceProvider = input.providers.find(
@@ -222,7 +222,7 @@ export function refusalFailbackDecision(input: {
     };
   }
 
-  if (hasMutatingRunActivity(run, turnItems, runtimeRequests)) {
+  if (hasMutatingRunActivity(run, nodes, turnItems, runtimeRequests)) {
     return {
       kind: "skip",
       reason:
@@ -247,13 +247,17 @@ export function refusalFailbackDecision(input: {
     };
   }
 
+  const sourceConfig = input.settings.providerInstances[run.providerInstanceId];
   const targetProvider = input.providers.find((entry) => entry.instanceId === target.instanceId);
   const targetConfig = input.settings.providerInstances[target.instanceId];
-  // Startup snapshots cannot verify target auth or catalog until its probe finishes.
+  // Startup snapshots cannot verify provider auth or non-custom catalogs until probes finish.
   if (
-    targetConfig !== undefined &&
-    targetConfig.enabled !== false &&
-    (targetProvider === undefined || targetProvider.auth.status === "unknown")
+    (sourceConfig !== undefined &&
+      sourceConfig.enabled !== false &&
+      (sourceProvider === undefined || sourceProvider.auth.status === "unknown")) ||
+    (targetConfig !== undefined &&
+      targetConfig.enabled !== false &&
+      (targetProvider === undefined || targetProvider.auth.status === "unknown"))
   ) {
     return { kind: "defer" };
   }
@@ -346,7 +350,6 @@ export function refusalFailbackDecision(input: {
         rationale,
         at: DateTime.makeUnsafe(input.now),
       },
-      ...(run.freshContext === true ? { freshContext: true } : {}),
       text: input.userMessage.text,
       ...(input.userMessage.context === undefined ? {} : { context: input.userMessage.context }),
       attachments: input.userMessage.attachments,
@@ -383,7 +386,7 @@ export const layer = Layer.effectDiscard(
 
       const projection = yield* orchestrator.getThreadRecords(
         threadId,
-        ["runs", "turnItems", "runtimeRequests"],
+        ["runs", "nodes", "turnItems", "runtimeRequests"],
         { turnItemRunIds: [runId] },
       );
       const run = latestExecutedRun(projection.runs);

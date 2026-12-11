@@ -8183,6 +8183,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection,
         command.refusalFailbackOfRunId,
         yield* DateTime.now,
+        {
+          settings: yield* serverSettings.getSettings.pipe(Effect.orDie),
+          modelSelection: command.modelSelection,
+        },
       );
       if (reason !== null) {
         return yield* new OrchestratorDispatchError({
