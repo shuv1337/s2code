@@ -291,7 +291,7 @@ const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
 const withOwnerTitle = Effect.fn("handlers.withOwnerTitle")(function* (
   owner: DeviceAgentSessionOwner | undefined,
 ) {
-  if (owner?.threadId === undefined) return owner;
+  if (owner?.threadId === undefined || owner.isCurrentThread) return owner;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const thread = yield* threads
     .getThreadShell(owner.threadId)

@@ -854,11 +854,8 @@ export const make = Effect.fn("EasDeviceHost.make")(function* (config: EasDevice
               Effect.map((claims) =>
                 claims.map(({ name }) => ({ name, deviceId: running.sessionId })),
               ),
-              Effect.catch((error) =>
-                sessions.get(running.sessionId) === running && !running.stopping
-                  ? Effect.fail(error)
-                  : Effect.succeed([]),
-              ),
+              // Each query has its own deadline; retain claims from other daemons.
+              Effect.orElseSucceed(() => []),
             ),
           { concurrency: 4 },
         ).pipe(Effect.map((lists) => lists.flat())),

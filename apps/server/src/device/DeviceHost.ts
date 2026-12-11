@@ -149,6 +149,7 @@ export interface DeviceOperations {
 }
 
 export interface DeviceHostReady {
+  /** Each daemon query has its own deadline; one unavailable daemon must not hide the others. */
   readonly listAgentSessions?: Effect.Effect<
     ReadonlyArray<AgentDeviceDaemonSession>,
     DeviceOperationError

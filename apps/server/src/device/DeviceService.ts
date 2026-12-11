@@ -1577,10 +1577,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     const ready = yield* currentReadiness(hostId);
     const owners = new Map<DeviceId, DeviceAgentSessionOwner>();
     if (!ready?.listAgentSessions) return owners;
-    const sessions = yield* ready.listAgentSessions.pipe(
-      Effect.timeout("5 seconds"),
-      Effect.orElseSucceed(() => []),
-    );
+    const sessions = yield* ready.listAgentSessions.pipe(Effect.orElseSucceed(() => []));
     if (sessions.length === 0) return owners;
     const { state } = yield* SynchronizedRef.get(stateRef);
     const threadsBySession = new Map(

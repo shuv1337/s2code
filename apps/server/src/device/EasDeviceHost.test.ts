@@ -6,9 +6,11 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ServerConfig from "../config.ts";
@@ -55,6 +57,7 @@ const fakeExpo = (
     readonly omitCreatedFromActive?: boolean;
     /** The session's agent-device daemon answers with a server error. */
     readonly failAgent?: () => boolean;
+    readonly onListAgentSessions?: (sessionId: string) => Effect.Effect<void>;
   } = {},
 ) => {
   const calls: Array<{ operation: string; variables: Record<string, unknown> }> = [];
@@ -96,13 +99,15 @@ const fakeExpo = (
           const rpc = JSON.parse(new TextDecoder().decode(request.body.body)) as {
             params: { command: string; session: string };
           };
-          if (rpc.params.command === "session_list")
+          if (rpc.params.command === "session_list") {
+            yield* options.onListAgentSessions?.(url.pathname.split("/")[1]!) ?? Effect.void;
             return HttpClientResponse.fromWeb(
               request,
               Response.json({
                 result: { ok: true, data: { sessions: [{ name: "manual", id: "UDID-1" }] } },
               }),
             );
+          }
           if (rpc.params.command === "close") releases.push(rpc.params.session);
         }
         if (options.failAgent?.())
@@ -216,7 +221,7 @@ const fakeExpo = (
                       status: options.status?.() ?? "IN_PROGRESS",
                       remoteConfig: {
                         __typename: "AgentDeviceRunSessionRemoteConfig",
-                        agentDeviceRemoteSessionUrl: "https://agent.test",
+                        agentDeviceRemoteSessionUrl: `https://agent.test/${body.variables.id}`,
                         agentDeviceRemoteSessionToken: "agent-token",
                         webPreviewToken: "preview-token",
                         previewApiUrl: "https://preview.test?token=preview-token",
@@ -298,7 +303,7 @@ describe("Expo Simulators host", () => {
       const listed = (yield* ready.devices.list).devices;
       expect(listed.find((device) => device.id === "session-1")?.booted).toBe(true);
       expect(yield* ready.devices.agentEndpoint!("session-1")).toEqual({
-        baseUrl: "https://agent.test",
+        baseUrl: "https://agent.test/session-1",
         token: "agent-token",
         agentDeviceId: "UDID-1",
       });
@@ -455,6 +460,43 @@ describe("Expo Simulators host", () => {
       yield* Scope.close(scope, Exit.void);
       expect(expo.stopped()).toEqual(["session-1", "session-2"]);
     }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("reports the healthy Expo daemon's owner when another daemon times out", () =>
+    Effect.gen(function* () {
+      const stalled = yield* Deferred.make<void>();
+      const expo = fakeExpo({
+        onListAgentSessions: (id) =>
+          id === "session-1"
+            ? Deferred.succeed(stalled, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.void,
+      });
+      const host = yield* makeHost(expo, config(), yield* Scope.make());
+      const service = yield* DeviceService.makeWithHosts(new Map([["eas", host]]), undefined, () =>
+        Effect.succeed("/eas-agent.json"),
+      );
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const [catalog] = (yield* ready.devices.list).devices;
+      yield* ready.devices.boot(catalog!);
+      yield* ready.devices.boot(catalog!);
+      const listing = yield* service
+        .agentSessionOwners("eas", ThreadId.make("caller"))
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(stalled);
+      yield* TestClock.adjust("5 seconds");
+      expect([...(yield* Fiber.join(listing))]).toEqual([
+        ["session-2", { session: "manual", isCurrentThread: false }],
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          layer,
+          NodeCrypto.layer,
+          ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
+        ),
+      ),
+    ),
   );
 
   it.effect("keeps a session it could not stop counted, listed, and retried", () =>
