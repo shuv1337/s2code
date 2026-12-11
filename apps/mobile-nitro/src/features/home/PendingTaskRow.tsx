@@ -49,7 +49,18 @@ async function confirmDelete(task: PendingTask): Promise<boolean> {
 
 async function openTask(task: PendingTask, environmentLabel: string | null) {
   if (task.failure !== undefined) {
-    changeModel(task);
+    const index = await showAlert(mNow(msg("Could not start thread")), task.failure, [
+      { title: mNow(msg("Cancel")), style: "cancel" },
+      {
+        title: mNow(msg({ context: "verb, deletes a pending task" })`Delete`),
+        style: "destructive",
+      },
+      { title: mNow(msg("Retry")) },
+      { title: mNow(msg("Retry with another model")) },
+    ]);
+    if (index === 1) await confirmDelete(task);
+    if (index === 2) await retryQueuedChat(task.messageId);
+    if (index === 3) changeModel(task);
     return;
   }
   const index = await showAlert(
@@ -229,16 +240,6 @@ export function PendingTaskRow(props: {
         >
           {task.failure ?? m(msg("Sends on reconnect"))}
         </Text>
-        {failed ? (
-          <Text
-            fontSize={13}
-            fontWeight="medium"
-            color={theme.primaryText}
-            layout={{ marginTop: 4, marginLeft: titleInset }}
-          >
-            {m(msg("Retry with another model"))}
-          </Text>
-        ) : null}
         {task.branch !== null || props.environmentLabel !== null ? (
           <View
             layout={{
