@@ -9,7 +9,7 @@ interface ModelAliasInput {
   readonly now: number;
   readonly seat: ModelSelection | null;
   readonly threadStart: boolean;
-  readonly prepareCandidate?: (selection: ModelSelection, provider: ServerProvider) => Candidate;
+  readonly checkCandidate?: (selection: ModelSelection) => Candidate;
 }
 
 type Candidate = { selection: ModelSelection } | { error: string };
@@ -19,7 +19,10 @@ function oneLine(text: string, maxLength: number): string {
   return text.length > maxLength ? `${line.slice(0, maxLength - 1)}…` : line;
 }
 
-function resolveCandidate(input: ModelAliasInput, selection: ModelSelection): Candidate {
+export function resolveModelAliasCandidate(
+  input: Pick<ModelAliasInput, "providers" | "settings" | "projectId" | "now">,
+  selection: ModelSelection,
+): { selection: ModelSelection; provider: ServerProvider } | { error: string } {
   const provider = input.providers.find(({ instanceId }) => instanceId === selection.instanceId);
   if (provider === undefined) return { error: "is not configured" };
   // Do not copy provider process diagnostics into a durable routing reason.
@@ -36,7 +39,7 @@ function resolveCandidate(input: ModelAliasInput, selection: ModelSelection): Ca
     )
   )
     return { error: "does not offer this model" };
-  return input.prepareCandidate?.(selection, provider) ?? { selection };
+  return { selection, provider };
 }
 
 export function resolveModelAlias(
@@ -46,6 +49,8 @@ export function resolveModelAlias(
   const alias = input.settings.modelAliases.find(({ name }) => name === input.alias);
   if (alias === undefined) return { error: "No alias with that name is configured." };
 
+  const checkCandidate =
+    input.checkCandidate ?? ((selection) => resolveModelAliasCandidate(input, selection));
   const { seat, threadStart } = input;
   if (!threadStart && seat !== null) {
     const seatCandidate =
@@ -58,18 +63,18 @@ export function resolveModelAlias(
           areUsageLimitPoolPeers(input.settings, selection.instanceId, seat.instanceId),
       );
     if (seatCandidate !== undefined) {
-      const candidate = resolveCandidate(input, { ...seatCandidate, instanceId: seat.instanceId });
+      const candidate = checkCandidate({ ...seatCandidate, instanceId: seat.instanceId });
       if ("selection" in candidate) {
-        return { ...candidate, rationale: "Kept on current seat." };
+        return { selection: candidate.selection, rationale: "Kept on current seat." };
       }
     }
   }
   const skipped: string[] = [];
   for (const selection of alias.candidates) {
-    const candidate = resolveCandidate(input, selection);
+    const candidate = checkCandidate(selection);
     if ("selection" in candidate) {
       return {
-        ...candidate,
+        selection: candidate.selection,
         rationale: skipped.length === 0 ? "First choice." : `Skipped ${skipped[0]}.`,
       };
     }

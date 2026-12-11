@@ -1,72 +1,145 @@
 import {
   isProviderDriverKind,
-  type ModelRouting,
   type ModelSelection,
   type OrchestrationV2ThreadProjection,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpFailure,
   type OrchestratorMcpTarget,
+  type ProjectId,
   type ProviderInstanceId,
-  type RuntimeMode,
+  type ProviderOptionSelection,
   type ServerProvider,
+  type ServerProviderModel,
   type ServerSettings,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
-import { agentModePickRefusal } from "../mcp/delegatedTaskModes.ts";
-import { advertisedModel, checkModelOptions } from "../mcp/modelTargetOptions.ts";
-import { resolveModelAlias } from "./resolveModelAlias.ts";
+import { refuseAgentModePick } from "../mcp/delegatedTaskModes.ts";
+import { resolveModelAlias, resolveModelAliasCandidate } from "./resolveModelAlias.ts";
 
 type Thread = OrchestrationV2ThreadProjection["thread"];
-type CandidateContext = {
+type CandidateChecks = {
+  readonly advertisedModel: (
+    provider: ServerProvider,
+    model: string,
+  ) => ServerProviderModel | undefined;
+  readonly validateModelOptions: (
+    provider: ServerProvider,
+    model: string,
+    options: readonly ProviderOptionSelection[] | undefined,
+    descriptorModel: ServerProviderModel | undefined,
+  ) => Effect.Effect<readonly ProviderOptionSelection[] | undefined, OrchestratorMcpFailure>;
+};
+type CandidateContext = CandidateChecks & {
   readonly settings: ServerSettings;
   readonly providers: readonly ServerProvider[];
   readonly orchestrationCapableInstanceIds: ReadonlySet<ProviderInstanceId>;
   readonly now: number;
 };
 
-function resolveAliasForThread(context: CandidateContext, thread: Thread, alias: string) {
+type DelegationTarget =
+  | { readonly kind: "concrete"; readonly target: OrchestratorMcpTarget | undefined }
+  | { readonly kind: "alias"; readonly name: string };
+
+export function validateDelegationAliasTarget(
+  input: OrchestratorMcpDelegateTaskInput["target"],
+): Effect.Effect<DelegationTarget, OrchestratorMcpFailure> {
+  if (input === undefined) return Effect.succeed({ kind: "concrete", target: undefined });
+  const { pool, ...target } = input;
+  if (pool === undefined || isProviderDriverKind(pool)) {
+    return Effect.succeed({ kind: "concrete", target: { ...target, pool } });
+  }
+  if (target.providerInstanceId !== undefined || target.driverKind !== undefined) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Pass target.pool, or providerInstanceId or driverKind, not both.",
+      }),
+    );
+  }
+  if (
+    target.model !== undefined ||
+    target.options !== undefined ||
+    target.allowPoolFailover !== undefined
+  ) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message:
+          "An alias sets the provider, model, and options. Omit model, options, and allowPoolFailover.",
+      }),
+    );
+  }
+  return Effect.succeed({ kind: "alias", name: pool.slice("alias:".length) });
+}
+
+const checkAliasCandidate = Effect.fnUntraced(function* (
+  context: CandidateContext,
+  thread: Thread,
+  selection: ModelSelection,
+) {
+  const candidate = resolveModelAliasCandidate(
+    { ...context, projectId: thread.projectId },
+    selection,
+  );
+  if ("error" in candidate) return candidate;
+  if (!context.orchestrationCapableInstanceIds.has(selection.instanceId)) {
+    return { error: "has no V2 provider adapter" };
+  }
+  const { provider } = candidate;
+  const model = context.advertisedModel(provider, selection.model);
+  return yield* context
+    .validateModelOptions(provider, selection.model, selection.options, model)
+    .pipe(
+      Effect.tap((picked) =>
+        refuseAgentModePick({
+          callerRuntimeMode: thread.runtimeMode,
+          picked,
+          descriptors: model?.capabilities?.optionDescriptors ?? [],
+          held:
+            selection.instanceId === thread.modelSelection.instanceId
+              ? thread.modelSelection.options
+              : undefined,
+        }),
+      ),
+      Effect.map((options) => ({
+        selection: { ...selection, ...(options === undefined ? {} : { options }) },
+      })),
+      Effect.catch((error) => Effect.succeed({ error: error.message })),
+    );
+});
+
+const resolveAliasForThread = Effect.fnUntraced(function* (
+  context: CandidateContext,
+  thread: Thread,
+  alias: string,
+) {
+  const candidates = context.settings.modelAliasesEnabled
+    ? (context.settings.modelAliases.find(({ name }) => name === alias)?.candidates ?? [])
+    : [];
+  const checked = new Map(
+    yield* Effect.forEach(candidates, (selection) =>
+      checkAliasCandidate(context, thread, selection).pipe(
+        Effect.map((result) => [selection, result] as const),
+      ),
+    ),
+  );
   return resolveModelAlias({
     ...context,
     alias,
     projectId: thread.projectId,
     seat: null,
     threadStart: true,
-    prepareCandidate: (selection, provider) => {
-      if (!context.orchestrationCapableInstanceIds.has(selection.instanceId)) {
-        return { error: "has no V2 provider adapter" };
-      }
-      const model = advertisedModel(provider, selection.model);
-      const options = checkModelOptions(provider, selection.model, selection.options, model);
-      if (Result.isFailure(options)) return { error: options.failure.message };
-      const refusal = agentModePickRefusal({
-        callerRuntimeMode: thread.runtimeMode,
-        picked: options.success,
-        descriptors: model?.capabilities?.optionDescriptors ?? [],
-        held:
-          selection.instanceId === thread.modelSelection.instanceId
-            ? thread.modelSelection.options
-            : undefined,
-      });
-      return refusal === undefined
-        ? {
-            selection: {
-              ...selection,
-              ...(options.success === undefined ? {} : { options: options.success }),
-            },
-          }
-        : { error: refusal.message };
-    },
+    checkCandidate: (selection) => checked.get(selection) ?? { error: "is not configured" },
   });
-}
+});
 
-export function appendModelAliasPools(
+export const appendModelAliasPools = Effect.fnUntraced(function* (
   capabilities: OrchestratorMcpCapabilitiesResult,
   input: CandidateContext & { readonly parent: Thread | undefined; readonly linked: boolean },
-): OrchestratorMcpCapabilitiesResult {
+) {
   const { parent, settings } = input;
   if (
     parent === undefined ||
@@ -76,116 +149,84 @@ export function appendModelAliasPools(
   ) {
     return capabilities;
   }
-  const aliases = settings.modelAliases.map(({ name, description, candidates }) => {
-    const pool = `alias:${name}`;
-    const text = description?.trim();
-    const available = "selection" in resolveAliasForThread(input, parent, name);
-    return {
-      pool,
-      driver: pool,
-      label: `${name}${text ? `: ${text}` : ""}${available ? "" : " (unavailable: no eligible candidate)"}`,
-      memberInstanceIds: [...new Set(candidates.map(({ instanceId }) => instanceId))],
-      models: [],
-    };
-  });
+  const aliases = yield* Effect.forEach(
+    settings.modelAliases,
+    ({ name, description, candidates }) =>
+      resolveAliasForThread(input, parent, name).pipe(
+        Effect.map((resolved) => {
+          const pool = `alias:${name}`;
+          const text = description?.trim();
+          const available = "selection" in resolved;
+          return {
+            pool,
+            driver: pool,
+            label: `${name}${text ? `: ${text}` : ""}${available ? "" : " (unavailable: no eligible candidate)"}`,
+            memberInstanceIds: [...new Set(candidates.map(({ instanceId }) => instanceId))],
+            models: [],
+          };
+        }),
+      ),
+  );
   return { ...capabilities, pools: [...(capabilities.pools ?? []), ...aliases] };
-}
+});
 
-type ConcreteTargetInput = {
-  readonly parent: { readonly thread: Thread };
-  readonly target: OrchestratorMcpTarget | undefined;
-  readonly providers: readonly ServerProvider[];
-  readonly cwd: string | undefined;
-  readonly skipProjectEnablementFilter?: boolean;
-  readonly skipAgentModeRefusal?: boolean;
-};
-
-export type ResolvedTarget = {
-  readonly modelSelection: ModelSelection;
-  readonly supportedRuntimeModes: readonly RuntimeMode[] | undefined;
-  readonly modelRouting?: ModelRouting;
-};
-
-export function makeResolveDelegationTarget(deps: {
-  readonly resolveTargetRechecking: (
-    input: ConcreteTargetInput,
-  ) => Effect.Effect<ResolvedTarget, OrchestratorMcpFailure>;
-  readonly withWorkspaceModels: (
-    providers: readonly ServerProvider[],
-    cwd: string | undefined,
-  ) => readonly ServerProvider[];
-  readonly getSettings: Effect.Effect<ServerSettings, OrchestratorMcpFailure>;
-  readonly orchestrationCapableInstanceIds: Effect.Effect<ReadonlySet<ProviderInstanceId>>;
-}) {
-  return Effect.fn("ModelAliases.resolveDelegation")(function* (
-    input: Omit<
-      ConcreteTargetInput,
-      "target" | "skipProjectEnablementFilter" | "skipAgentModeRefusal"
-    > & {
-      readonly target: OrchestratorMcpDelegateTaskInput["target"];
-      readonly isRetryOfAcceptedDelegation?: boolean;
-      readonly pooledSelection?: ModelSelection | undefined;
-    },
-  ): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
-    const { pool, ...target } = input.target ?? {};
-    if (pool === undefined || isProviderDriverKind(pool)) {
-      const pooled = input.pooledSelection;
-      const concreteTarget = input.target === undefined ? undefined : { ...target, pool };
-      return yield* deps.resolveTargetRechecking({
-        ...input,
-        target:
-          pooled !== undefined
-            ? { ...target, providerInstanceId: pooled.instanceId, model: pooled.model }
-            : concreteTarget,
-        skipProjectEnablementFilter: input.isRetryOfAcceptedDelegation === true,
-        skipAgentModeRefusal: input.isRetryOfAcceptedDelegation === true,
-      });
-    }
-    if (input.pooledSelection !== undefined) {
-      return { modelSelection: input.pooledSelection, supportedRuntimeModes: undefined };
-    }
-    if (target.providerInstanceId !== undefined || target.driverKind !== undefined) {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: "Pass target.pool, or providerInstanceId or driverKind, not both.",
-      });
-    }
-    if (
-      target.model !== undefined ||
-      target.options !== undefined ||
-      target.allowPoolFailover !== undefined
-    ) {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message:
-          "An alias sets the provider, model, and options. Omit model, options, and allowPoolFailover.",
-      });
-    }
-    const alias = pool.slice("alias:".length);
-    const now = yield* Clock.currentTimeMillis;
-    const providers = deps.withWorkspaceModels(input.providers, input.cwd);
-    const resolved = resolveAliasForThread(
-      {
-        providers,
-        now,
-        settings: yield* deps.getSettings,
-        orchestrationCapableInstanceIds: yield* deps.orchestrationCapableInstanceIds,
-      },
-      input.parent.thread,
-      alias,
-    );
+export function makeResolveDelegationAlias(
+  deps: CandidateChecks & {
+    readonly withWorkspaceModels: (
+      providers: readonly ServerProvider[],
+      cwd: string | undefined,
+    ) => readonly ServerProvider[];
+    readonly getSettings: Effect.Effect<ServerSettings, OrchestratorMcpFailure>;
+    readonly orchestrationCapableInstanceIds: Effect.Effect<ReadonlySet<ProviderInstanceId>>;
+    readonly resolvePoolPlacement: (
+      selection: ModelSelection,
+      projectId: ProjectId,
+    ) => Effect.Effect<ModelSelection, OrchestratorMcpFailure>;
+  },
+) {
+  return Effect.fn("ModelAliases.resolveDelegation")(function* (input: {
+    readonly alias: string;
+    readonly thread: Thread;
+    readonly providers: readonly ServerProvider[];
+    readonly cwd: string | undefined;
+  }) {
+    const { alias, thread } = input;
+    const context = {
+      advertisedModel: deps.advertisedModel,
+      validateModelOptions: deps.validateModelOptions,
+      providers: deps.withWorkspaceModels(input.providers, input.cwd),
+      now: yield* Clock.currentTimeMillis,
+      settings: yield* deps.getSettings,
+      orchestrationCapableInstanceIds: yield* deps.orchestrationCapableInstanceIds,
+    };
+    const resolved = yield* resolveAliasForThread(context, thread, alias);
     if ("error" in resolved) {
       return yield* new OrchestratorMcpFailure({
         code: "model_alias_unavailable",
         message: `Model alias "${alias}": ${resolved.error}`,
       });
     }
+    const proposed = yield* deps.resolvePoolPlacement(resolved.selection, thread.projectId);
+    const members = context.settings.modelAliases.find(({ name }) => name === alias)?.candidates;
+    const checked =
+      proposed.instanceId !== resolved.selection.instanceId &&
+      members?.some(
+        ({ instanceId, model }) => instanceId === proposed.instanceId && model === proposed.model,
+      )
+        ? yield* checkAliasCandidate(context, thread, proposed)
+        : undefined;
+    const modelSelection =
+      checked !== undefined && "selection" in checked ? checked.selection : resolved.selection;
+    const rationale =
+      modelSelection.instanceId === resolved.selection.instanceId
+        ? resolved.rationale
+        : "Usage pool selected an eligible alias candidate.";
     return {
-      modelSelection: resolved.selection,
-      supportedRuntimeModes: providers.find(
-        (provider) => provider.instanceId === resolved.selection.instanceId,
+      modelSelection,
+      supportedRuntimeModes: context.providers.find(
+        (provider) => provider.instanceId === modelSelection.instanceId,
       )?.supportedRuntimeModes,
-      modelRouting: { alias, rationale: resolved.rationale, at: DateTime.makeUnsafe(now) },
+      modelRouting: { alias, rationale, at: DateTime.makeUnsafe(context.now) },
     };
   });
 }

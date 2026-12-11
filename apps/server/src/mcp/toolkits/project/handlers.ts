@@ -52,7 +52,6 @@ import { poolStartSelection } from "../../poolStart.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
-import { validateModelOptions } from "../../modelTargetOptions.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
@@ -435,7 +434,7 @@ const launchesThread = McpToolAccess.startsThreads(
           if (optionCatalogModel === undefined) {
             yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
           }
-          const options = yield* validateModelOptions(
+          const options = yield* OrchestrationMcp.validateModelOptions(
             provider,
             model,
             requestedSelection.options,
