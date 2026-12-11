@@ -7,6 +7,7 @@ import {
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
+  type ModelRouting,
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
   type OrchestrationV2DelegatedFrom,
@@ -113,6 +114,7 @@ export interface ThreadLaunchInput {
   /** The caller chose `title`, so a first message keeps it. */
   readonly titleRenamed?: boolean;
   readonly modelSelection: ModelSelection;
+  readonly modelRouting?: ModelRouting;
   /** The caller named `modelSelection.instanceId`; see `InstanceResolution.named`. */
   readonly namedInstance?: { readonly allowPoolFailover: boolean };
   readonly runtimeMode: RuntimeMode;
@@ -1539,6 +1541,7 @@ const make = Effect.gen(function* () {
             ...(normalized.namedInstance === undefined ? {} : { named: normalized.namedInstance }),
           })),
       };
+      const modelRouting = routed?.modelRouting ?? input.modelRouting;
       yield* ProjectCloneTracker.rejectCommandsDuringClone(cloneTracker, {
         type: "thread.create",
         projectId: input.projectId,
@@ -1681,7 +1684,7 @@ const make = Effect.gen(function* () {
                 ...(initialMessage === undefined
                   ? {}
                   : { initialMessage: { ...initialMessage, workspaceStrategy } }),
-                ...(routed === undefined ? {} : { modelRouting: routed.modelRouting }),
+                ...(modelRouting === undefined ? {} : { modelRouting }),
               });
         const claimed = yield* claimDispatch.pipe(
           Effect.mapError(
@@ -1720,8 +1723,8 @@ const make = Effect.gen(function* () {
                   commandId: messageCommandId,
                   threadId,
                   modelSelection: input.modelSelection,
-                  ...(routed !== undefined
-                    ? { modelRouting: routed.modelRouting, modelSelectionExplicit: true }
+                  ...(modelRouting !== undefined
+                    ? { modelRouting, modelSelectionExplicit: true }
                     : modelAlias === undefined
                       ? {}
                       : { modelAlias }),

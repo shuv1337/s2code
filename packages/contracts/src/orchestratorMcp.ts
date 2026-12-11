@@ -54,6 +54,7 @@ import {
   ProviderOptionSelectionValue,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { CapabilityPoolId, ModelAliasPoolId } from "./modelAliases.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerProviderUsageWindow } from "./providerUsageLimits.ts";
 import { ServerProviderAuthStatus, ServerProviderState } from "./server.ts";
@@ -113,9 +114,11 @@ export const OrchestratorMcpAllowPoolFailover = Schema.Boolean.annotate({
   description: "If named seat fails, allow a pool fallback.",
 });
 
-export const OrchestratorMcpPoolSelector = Schema.optional(ProviderDriverKind).annotate({
+const poolSelectorAnnotations = {
   description: "From capabilities `pools`; auto-select seat.",
-});
+};
+export const OrchestratorMcpPoolSelector =
+  Schema.optional(ProviderDriverKind).annotate(poolSelectorAnnotations);
 
 /** The member a `pool` request landed on. */
 const OrchestratorMcpResolvedInstanceId = Schema.optional(ProviderInstanceId);
@@ -168,6 +171,13 @@ export const OrchestratorMcpTarget = Schema.Struct({
 });
 export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
 
+const OrchestratorMcpDelegateTarget = OrchestratorMcpTarget.mapFields((fields) => ({
+  ...fields,
+  pool: Schema.optional(Schema.Union([ProviderDriverKind, ModelAliasPoolId])).annotate(
+    poolSelectorAnnotations,
+  ),
+}));
+
 export const OrchestratorMcpRuntimeMode = Schema.Union([Schema.Literal("inherit"), RuntimeMode]);
 export type OrchestratorMcpRuntimeMode = typeof OrchestratorMcpRuntimeMode.Type;
 
@@ -212,7 +222,10 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
-    Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
+    Schema.Union([
+      OrchestratorMcpDelegateTarget,
+      Schema.fromJsonString(OrchestratorMcpDelegateTarget),
+    ]),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
@@ -860,8 +873,8 @@ export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
 
 export const OrchestratorMcpProviderPool = Schema.Struct({
   // Older linked environments publish the same identifier as `driver`.
-  pool: Schema.optionalKey(ProviderDriverKind),
-  driver: ProviderDriverKind,
+  pool: Schema.optionalKey(CapabilityPoolId),
+  driver: CapabilityPoolId,
   label: Schema.String,
   memberInstanceIds: Schema.Array(ProviderInstanceId),
   models: Schema.Array(Schema.String),
@@ -1301,6 +1314,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "parent_not_active",
       "provider_unavailable",
       "model_unavailable",
+      "model_alias_unavailable",
       "runtime_mode_escalation_denied",
       "interaction_mode_escalation_denied",
       "task_not_found",

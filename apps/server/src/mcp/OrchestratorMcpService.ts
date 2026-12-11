@@ -5,6 +5,7 @@ import {
   idleCompactionOf,
   isProviderAvailable,
   MessageId,
+  type ModelRouting,
   type ModelSelection,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
@@ -134,6 +135,11 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { poolStartSelection } from "./poolStart.ts";
+import {
+  appendModelAliasPools,
+  makeResolveDelegationAlias,
+  validateDelegationAliasTarget,
+} from "../modelAliases/mcpModelAliases.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -208,6 +214,7 @@ function promptTitle(prompt: string): string {
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
+  readonly modelRouting?: ModelRouting;
 }
 
 type TerminalTaskStatus = Extract<
@@ -2124,6 +2131,20 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const resolveDelegationAlias = makeResolveDelegationAlias({
+    advertisedModel,
+    validateModelOptions,
+    withWorkspaceModels,
+    getSettings: serverSettings.getSettings.pipe(
+      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+    ),
+    orchestrationCapableInstanceIds: loadOrchestrationCapableInstanceIds(),
+    resolvePoolPlacement: (modelSelection, projectId) =>
+      threadManagement
+        .resolveThreadStartInstance({ modelSelection, projectId })
+        .pipe(Effect.mapError(threadManagementFailure)),
+  });
+
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
     clientRequestId === undefined ? random.uuidV4() : Effect.succeed(clientRequestId);
 
@@ -3184,9 +3205,11 @@ const make = Effect.gen(function* () {
         cwd,
       );
       const inherited = parent?.thread.modelSelection;
+      const now = yield* Clock.currentTimeMillis;
+      const projectId = parent?.thread.projectId ?? null;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
-      return {
+      const capabilities = {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
         inheritedModel: inherited?.model ?? null,
@@ -3256,8 +3279,8 @@ const make = Effect.gen(function* () {
         pools: usageLimitPools({
           settings,
           providers,
-          projectId: parent?.thread.projectId ?? null,
-          now: yield* Clock.currentTimeMillis,
+          projectId,
+          now,
           eligible: (provider) =>
             providerConstraints(provider, orchestrationCapableInstanceIds.has(provider.instanceId))
               .length === 0,
@@ -3308,6 +3331,16 @@ const make = Effect.gen(function* () {
           maxBatchThreads: 20,
         },
       };
+      return yield* appendModelAliasPools(capabilities, {
+        advertisedModel,
+        validateModelOptions,
+        settings,
+        providers,
+        orchestrationCapableInstanceIds,
+        parent: parent?.thread,
+        linked: scope.client?.linked === true,
+        now,
+      });
     }),
     usageLimits: Effect.fn("OrchestratorMcpService.usageLimits")(function* (scope) {
       yield* loadCaller(scope, []);
@@ -3430,6 +3463,7 @@ const make = Effect.gen(function* () {
         );
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      const route = yield* validateDelegationAliasTarget(input.target);
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -3488,15 +3522,24 @@ const make = Effect.gen(function* () {
             };
           }
         }
-        const target =
-          existing === null
-            ? yield* resolveTargetRechecking({
-                parent: { thread: { ...parent.thread, projectId } },
-                target: input.target,
-                providers: yield* loadProviders,
-                cwd: project.workspaceRoot,
-              })
-            : { modelSelection: existing.modelSelection, supportedRuntimeModes: undefined };
+        const target: ResolvedTarget =
+          existing !== null
+            ? { modelSelection: existing.modelSelection, supportedRuntimeModes: undefined }
+            : route.kind === "alias"
+              ? yield* resolveDelegationAlias({
+                  alias: route.name,
+                  thread: { ...parent.thread, projectId },
+                  providers: yield* loadProviders,
+                  cwd: project.workspaceRoot,
+                })
+              : yield* resolveTargetRechecking({
+                  parent: { thread: { ...parent.thread, projectId } },
+                  target: route.target,
+                  providers: yield* loadProviders,
+                  cwd: project.workspaceRoot,
+                });
+        const named =
+          route.kind === "concrete" ? namedInstance(route.target) : { allowPoolFailover: false };
         const runtimeMode = yield* resolveRuntimeMode(
           parent.thread.runtimeMode,
           input.runtimeMode,
@@ -3513,9 +3556,8 @@ const make = Effect.gen(function* () {
             projectId,
             title: title ?? parent.thread.title,
             modelSelection: target.modelSelection,
-            ...(existing !== null || namedInstance(input.target) === undefined
-              ? {}
-              : { namedInstance: namedInstance(input.target)! }),
+            ...(target.modelRouting === undefined ? {} : { modelRouting: target.modelRouting }),
+            ...(existing !== null || named === undefined ? {} : { namedInstance: named }),
             runtimeMode,
             interactionMode,
             workspaceStrategy,
@@ -3588,21 +3630,32 @@ const make = Effect.gen(function* () {
               .getThreadShell(IdAllocator.derive.delegatedTaskThread({ commandId }))
               .pipe(Effect.mapError(threadManagementFailure))
           : null;
-      const target = yield* resolveTargetRechecking({
-        parent,
-        target:
-          pooledChild === null
-            ? input.target
-            : {
-                ...Struct.omit(input.target ?? {}, ["pool"]),
-                providerInstanceId: pooledChild.modelSelection.instanceId,
-                model: pooledChild.modelSelection.model,
-              },
-        providers,
-        cwd: yield* parentWorkspaceCwd(parent),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-      });
+      const cwd = yield* parentWorkspaceCwd(parent);
+      const target: ResolvedTarget =
+        route.kind === "alias"
+          ? pooledChild === null
+            ? yield* resolveDelegationAlias({
+                alias: route.name,
+                thread: parent.thread,
+                providers,
+                cwd,
+              })
+            : { modelSelection: pooledChild.modelSelection, supportedRuntimeModes: undefined }
+          : yield* resolveTargetRechecking({
+              parent,
+              target:
+                pooledChild === null
+                  ? route.target
+                  : {
+                      ...Struct.omit(route.target ?? {}, ["pool"]),
+                      providerInstanceId: pooledChild.modelSelection.instanceId,
+                      model: pooledChild.modelSelection.model,
+                    },
+              providers,
+              cwd,
+              skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+              skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+            });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3682,10 +3735,10 @@ const make = Effect.gen(function* () {
           startFromOrigin: false,
         };
       }
-      const named = namedInstance(input.target);
+      const named = route.kind === "concrete" ? namedInstance(route.target) : undefined;
       const placed = named !== undefined || input.target?.pool !== undefined;
       const modelSelection =
-        !placed || isRetryOfAcceptedDelegation
+        !placed || isRetryOfAcceptedDelegation || route.kind === "alias"
           ? target.modelSelection
           : yield* threadManagement
               .resolveThreadStartInstance({
@@ -3715,6 +3768,7 @@ const make = Effect.gen(function* () {
                 task: taskPrompt(input),
                 ...(title === undefined ? {} : { title }),
                 modelSelection,
+                ...(target.modelRouting === undefined ? {} : { modelRouting: target.modelRouting }),
                 runtimeMode,
                 interactionMode,
                 ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),

@@ -1,7 +1,12 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import {
+  OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpProviderPool,
+  ProviderDriverKind,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -10,7 +15,9 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { McpSchema, McpServer } from "effect/ai";
+import * as Schema from "effect/Schema";
+import * as SchemaAST from "effect/SchemaAST";
+import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 
 import { AssetSigner } from "../assets/AssetSigner.ts";
@@ -25,6 +32,7 @@ import { McpSignIn } from "../mcpApps/McpSignIn.ts";
 import { TaskFolders } from "../workspace/TaskFolders.ts";
 import { WorkspaceFolders } from "../workspace/WorkspaceFolders.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
 import {
@@ -210,6 +218,34 @@ it.effect("agent context matches the committed budget", () =>
         ),
       ),
     };
+    const capabilities = agentTools.find(({ tool }) => tool.name === "orchestrator_capabilities");
+    const providerPool = OrchestratorMcpProviderPool.mapFields((fields) => ({
+      ...fields,
+      pool: Schema.optionalKey(ProviderDriverKind),
+      driver: ProviderDriverKind,
+    })).annotate({ description: SchemaAST.resolveDescription(OrchestratorMcpProviderPool.ast) });
+    const withoutAliases = Toolkit.make(
+      Tool.make("capabilities_without_aliases", {
+        success: OrchestratorMcpCapabilitiesResult.mapFields((fields) => ({
+          ...fields,
+          pools: Schema.optional(Schema.Array(providerPool)),
+        })),
+      }),
+    );
+    const baselineLayer = McpHttpServer.toolkitRegistration(
+      withoutAliases,
+      McpToolAccess.toLayer(withoutAliases, {
+        capabilities_without_aliases: McpToolAccess.reads(() => Effect.die("registration only")),
+      }),
+    ).pipe(Layer.provideMerge(McpHttpServer.layerInProcessMcpServer));
+    const baseline = yield* McpServer.McpServer.pipe(
+      Effect.map((server) =>
+        server.tools.find(({ tool }) => tool.name === "capabilities_without_aliases"),
+      ),
+      Effect.provide(baselineLayer),
+    );
+    expect(baseline?.tool.outputSchema).toBeDefined();
+    expect(capabilities?.tool.outputSchema).toEqual(baseline?.tool.outputSchema);
 
     if (
       yield* Config.Boolean("S2CODE_REGENERATE_AGENT_CONTEXT_BUDGET").pipe(

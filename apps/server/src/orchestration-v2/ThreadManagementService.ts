@@ -893,6 +893,10 @@ const make = Effect.gen(function* () {
       if (command.type !== "message.dispatch" && command.type !== "delegated_task.request") {
         return command;
       }
+      // MCP binds a delegated alias after validating its final pool seat.
+      if (command.type === "delegated_task.request" && command.modelRouting?.alias != null) {
+        return command;
+      }
       // Steering or restarting a live run cannot change its instance.
       if (
         command.type === "message.dispatch" &&

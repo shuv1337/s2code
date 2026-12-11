@@ -4631,7 +4631,9 @@ const OrchestrationV2InternalCommand = Schema.Union([
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;
 
-type ModelRoutingCommand = { readonly type: "message.dispatch" | "thread.create" };
+type ModelRoutingCommand = {
+  readonly type: "message.dispatch" | "thread.create" | "delegated_task.request";
+};
 export type OrchestrationV2ServerCommand =
   | Exclude<OrchestrationV2Command, ModelRoutingCommand>
   | (Extract<OrchestrationV2Command, ModelRoutingCommand> & {

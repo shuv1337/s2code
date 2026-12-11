@@ -2,6 +2,7 @@ import {
   CommandId,
   type EnvironmentId,
   latestProviderTurnForAttempt,
+  isProviderDriverKind,
   type ModelSelection,
   type OrchestratorMcpThreadWaitResult,
   NodeId,
@@ -325,6 +326,13 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
+      if (target.pool !== undefined && !isProviderDriverKind(target.pool)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Aliases work on this environment only. For a linked environment, pass a provider and model.",
+        });
+      }
       // A worktree there would branch from a commit this checkout has and the
       // other may not, so a remote task runs in that project's checkout.
       if (input.isolation === "worktree") {

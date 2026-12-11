@@ -11,7 +11,8 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  type OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpDelegateTaskInput,
   type Project,
   OrchestratorMcpTarget,
   type OrchestrationV2ThreadShell,
@@ -97,6 +98,10 @@ import { idleThreadProjection } from "./McpToolAccess.testkit.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
+const decodeDelegation = Schema.decodeUnknownEffect(
+  Schema.toCodecJson(OrchestratorMcpDelegateTaskInput),
+);
+const encodeCapabilities = Schema.encodeEffect(OrchestratorMcpCapabilitiesResult);
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -3744,9 +3749,30 @@ describe("OrchestratorMcpService provider resolution", () => {
           [altInstanceId, 100],
           [bareInstanceId, 10],
         ]);
+        let altEffort = "low";
         const providers = Effect.sync(() =>
           [...usage].map(([instanceId, usedPercent]) => ({
             ...providerSnapshot({ instanceId, driver, model }),
+            models: [
+              {
+                slug: model,
+                name: model,
+                isCustom: false,
+                capabilities: {
+                  optionDescriptors: [
+                    {
+                      id: "reasoningEffort",
+                      label: "Reasoning",
+                      type: "select" as const,
+                      options:
+                        instanceId === altInstanceId
+                          ? [{ id: altEffort, label: altEffort }]
+                          : [{ id: "high", label: "High" }],
+                    },
+                  ],
+                },
+              },
+            ],
             usageLimits: {
               checkedAt: "2026-09-13T00:00:00.000Z",
               windows: [{ id: "five_hour", kind: "session" as const, label: "5h", usedPercent }],
@@ -3976,6 +4002,156 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(bare.code, "provider_unavailable");
           assert.include(bare.message, "No V2 provider adapter is registered.");
           assert.equal(yield* orchestrator.countThreads(), threadsAfterMove);
+
+          yield* settings.updateSettings({
+            projectSettingsOverrides: {
+              [projectId]: {
+                providerInstances: {
+                  [codexInstanceId]: { enabled: true },
+                  [altInstanceId]: { enabled: true },
+                },
+              },
+            },
+          });
+          const aliasRequest = yield* decodeDelegation({
+            task: "Review the migration.",
+            target: { pool: "alias:review" },
+            clientRequestId: "alias-review",
+          });
+          const wireCapabilities = () =>
+            service.capabilities(scope).pipe(Effect.flatMap(encodeCapabilities));
+          const beforeAliases = yield* wireCapabilities();
+          const staleCandidate = {
+            instanceId: codexInstanceId,
+            model,
+            options: [{ id: "reasoningEffort", value: "retired" }],
+          };
+          const reviewCandidates = [
+            staleCandidate,
+            {
+              instanceId: codexInstanceId,
+              model,
+              options: [{ id: "reasoningEffort", value: "high" }],
+            },
+          ];
+          const reviewAlias = {
+            name: "review",
+            description: "Review database migrations.",
+            candidates: [...reviewCandidates, { instanceId: altInstanceId, model }],
+          };
+          yield* settings.updateSettings({
+            modelAliases: [
+              reviewAlias,
+              {
+                name: "stale",
+                description: "",
+                candidates: [staleCandidate],
+              },
+            ],
+          });
+          assert.equal(JSON.stringify(yield* wireCapabilities()), JSON.stringify(beforeAliases));
+          const off = yield* service.delegateTask(scope, aliasRequest).pipe(Effect.flip);
+          assert.equal(off.code, "model_alias_unavailable");
+          assert.include(off.message, "off in Labs");
+
+          yield* settings.updateSettings({ modelAliasesEnabled: true });
+          assert.deepEqual((yield* wireCapabilities()).pools, [
+            ...(beforeAliases.pools ?? []),
+            {
+              pool: "alias:review",
+              driver: "alias:review",
+              label: "review: Review database migrations.",
+              memberInstanceIds: [codexInstanceId, altInstanceId],
+              models: [],
+            },
+            {
+              pool: "alias:stale",
+              driver: "alias:stale",
+              label: "stale (unavailable: no eligible candidate)",
+              memberInstanceIds: [codexInstanceId],
+              models: [],
+            },
+          ]);
+          for (const linked of [false, true]) {
+            const outsideCapabilities = yield* service.capabilities({
+              ...scope,
+              thread: undefined,
+              client: { sessionId: "outside", label: "Outside", access: "full-access", linked },
+            });
+            assert.deepEqual(outsideCapabilities.pools, beforeAliases.pools);
+          }
+          for (const allowPoolFailover of [false, true]) {
+            const error = yield* service
+              .delegateTask(scope, {
+                ...aliasRequest,
+                target: { pool: "alias:review", allowPoolFailover },
+              })
+              .pipe(Effect.flip);
+            assert.equal(error.code, "invalid_request");
+            assert.equal(
+              error.message,
+              "An alias sets the provider, model, and options. Omit model, options, and allowPoolFailover.",
+            );
+          }
+          for (const [pool, reason] of [
+            ["alias:unknown", "No alias with that name"],
+            ["alias:stale", "No candidate can run now"],
+          ] as const) {
+            const error = yield* service
+              .delegateTask(scope, { ...aliasRequest, target: { pool } })
+              .pipe(Effect.flip);
+            assert.equal(error.code, "model_alias_unavailable");
+            assert.include(error.message, reason);
+          }
+          assert.equal(yield* orchestrator.countThreads(), threadsAfterMove);
+          yield* decodeTarget(aliasRequest.target).pipe(Effect.flip);
+
+          usage.set(altInstanceId, 0);
+          const aliased = yield* service.delegateTask(scope, aliasRequest);
+          assert.equal(aliased.resolvedInstanceId, codexInstanceId);
+          const child = yield* orchestrator.getThreadProjection(aliased.childThreadId!);
+          assert.deepEqual(child.thread.modelSelection, {
+            instanceId: codexInstanceId,
+            model,
+            options: [{ id: "reasoningEffort", value: "high" }],
+          });
+          assert.equal(child.thread.modelRouting?.alias, "review");
+          assert.include(
+            child.thread.modelRouting?.rationale,
+            "reasoningEffort must be one of: high",
+          );
+          assert.deepEqual(child.runs[0]?.modelRouting, child.thread.modelRouting);
+
+          altEffort = "high";
+          const eligiblePeer = yield* service.delegateTask(scope, {
+            ...aliasRequest,
+            clientRequestId: "alias-review-compatible-peer",
+          });
+          assert.equal(eligiblePeer.resolvedInstanceId, altInstanceId);
+          yield* settings.updateSettings({
+            modelAliases: [
+              {
+                ...reviewAlias,
+                candidates: [...reviewCandidates, { ...staleCandidate, instanceId: altInstanceId }],
+              },
+            ],
+          });
+          const stalePeer = yield* service.delegateTask(scope, {
+            ...aliasRequest,
+            clientRequestId: "alias-review-stale-peer",
+          });
+          const keptChild = yield* orchestrator.getThreadProjection(stalePeer.childThreadId!);
+          assert.equal(keptChild.thread.modelSelection.instanceId, codexInstanceId);
+          yield* settings.updateSettings({ modelAliasesEnabled: false });
+          const invalidRetry = yield* service
+            .delegateTask(scope, {
+              ...aliasRequest,
+              target: { pool: "alias:review", allowPoolFailover: false },
+            })
+            .pipe(Effect.flip);
+          assert.equal(invalidRetry.code, "invalid_request");
+          assert.equal((yield* service.delegateTask(scope, aliasRequest)).taskId, aliased.taskId);
+          assert.equal(yield* orchestrator.countThreads(), threadsAfterMove + 3);
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),
@@ -4910,6 +5086,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     (attempt) =>
       Effect.gen(function* () {
         const retry = attempt === "retry";
+        const poolPeer = ProviderInstanceId.make("codex-peer");
         const strategy = {
           type: "worktree",
           baseRef: "original-target-head",
@@ -4980,11 +5157,18 @@ describe("OrchestratorMcpService provider resolution", () => {
               Effect.succeed(
                 retry ? (child.thread as unknown as OrchestrationV2ThreadShell) : null,
               ),
+            resolveThreadStartInstance: ({ modelSelection }) =>
+              Effect.succeed({ ...modelSelection, instanceId: poolPeer }),
           }),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             launch: (input) => {
               assert.deepEqual(input.workspaceStrategy, retry ? strategy : { type: "root" });
               assert.equal(input.title, "Review notes");
+              assert.equal(input.modelRouting?.alias, retry ? undefined : "review");
+              if (!retry) {
+                assert.equal(input.modelSelection.instanceId, codexInstanceId);
+                assert.deepEqual(input.namedInstance, { allowPoolFailover: false });
+              }
               const effective = resolveAgentTools(settings, input.projectId, input.toolOverrides);
               assert.deepEqual(
                 effective.servers.map((server) => server.name),
@@ -5013,22 +5197,35 @@ describe("OrchestratorMcpService provider resolution", () => {
             }),
           ]),
           adapterRegistryLayer([codexInstanceId]),
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest({
+            modelAliasesEnabled: !retry,
+            modelAliases: [
+              { name: "review", candidates: [{ instanceId: codexInstanceId, model: "gpt-5.4" }] },
+            ],
+          }),
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         );
-        yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
-          Effect.flatMap((service) =>
-            service.delegateTask(scope, {
-              task: "Retry the worktree launch.",
-              target: { projectId: child.thread.projectId },
-              title: "\n  Review notes \nIgnored subtitle",
-              ...(retry ? { isolation: "worktree" } : {}),
-              clientRequestId: "preparing-retry",
-            }),
-          ),
-          Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))),
-        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const request = {
+            task: "Retry the worktree launch.",
+            target: { projectId: child.thread.projectId, pool: "alias:review" },
+            title: "\n  Review notes \nIgnored subtitle",
+            ...(retry ? { isolation: "worktree" as const } : {}),
+            clientRequestId: "preparing-retry",
+          } as const;
+          if (retry) {
+            const invalid = yield* service
+              .delegateTask(scope, {
+                ...request,
+                target: { ...request.target, allowPoolFailover: false },
+              })
+              .pipe(Effect.flip);
+            assert.equal(invalid.code, "invalid_request");
+          }
+          return yield* service.delegateTask(scope, request);
+        }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
       }),
   );
 
