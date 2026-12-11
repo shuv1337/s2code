@@ -10,7 +10,9 @@ import {
   type PendingTask,
   removeQueuedChat,
   retryQueuedChat,
+  retryQueuedChatWithModel,
 } from "../../state/threadOutbox.ts";
+import { openModelPickerForDraft } from "../modelPicker/ModelPicker.tsx";
 import { environmentProjects } from "../../state/threads.ts";
 import { ContextMenu, type MenuEntry } from "../../ui/ContextMenu.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -54,9 +56,11 @@ async function openTask(task: PendingTask, environmentLabel: string | null) {
         style: "destructive",
       },
       { title: mNow(msg("Retry")) },
+      { title: mNow(msg("Retry with another model")) },
     ]);
     if (index === 1) await confirmDelete(task);
     if (index === 2) await retryQueuedChat(task.messageId);
+    if (index === 3) changeModel(task);
     return;
   }
   const index = await showAlert(
@@ -73,6 +77,24 @@ async function openTask(task: PendingTask, environmentLabel: string | null) {
     ],
   );
   if (index === 1) await confirmDelete(task);
+}
+
+function changeModel(task: PendingTask): void {
+  openModelPickerForDraft({
+    environmentId: task.environmentId,
+    projectId: task.projectId,
+    selection: task.modelSelection,
+    ...(task.modelAlias === undefined ? {} : { modelAlias: task.modelAlias }),
+    runtimeMode: task.runtimeMode,
+    onSelectModel: async (selection) => {
+      if (!(await retryQueuedChatWithModel(task.messageId, selection))) {
+        alert(
+          mNow(msg("Could not start thread")),
+          mNow(msg("The task could not be saved to the outbox.")),
+        );
+      }
+    },
+  });
 }
 
 /** apps/mobile's "Unsent" divider above the first pending task. */
@@ -134,7 +156,16 @@ export function PendingTaskRow(props: {
   );
   const failed = task.failure !== undefined;
   const menu: MenuEntry[] = [
-    ...(failed ? [{ id: "retry", title: m(msg("Retry")), systemImage: "arrow.clockwise" }] : []),
+    ...(failed
+      ? [
+          { id: "retry", title: m(msg("Retry")), systemImage: "arrow.clockwise" },
+          {
+            id: "change-model",
+            title: m(msg("Retry with another model")),
+            systemImage: "arrow.triangle.branch",
+          },
+        ]
+      : []),
     {
       id: "delete",
       title: m(msg({ context: "verb, thread action" })`Delete`),
@@ -261,7 +292,10 @@ export function PendingTaskRow(props: {
           : {})}
         onAction={handleAction}
       >
-        <ContextMenu items={menu} onSelect={(id) => void handleAction(id)}>
+        <ContextMenu
+          items={menu}
+          onSelect={(id) => (id === "change-model" ? changeModel(task) : void handleAction(id))}
+        >
           {row}
         </ContextMenu>
       </SwipeActions>

@@ -9,6 +9,7 @@ import {
   type ServerConfig,
 } from "@t3tools/contracts";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
+import { findModelAlias } from "@t3tools/client-runtime/model-alias-picker";
 
 import type { ModelOption } from "../../lib/modelOptions";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -24,6 +25,14 @@ import {
   canCommitPendingModel,
   pendingModelAfterPress,
 } from "./thread-settings-sheet-state";
+
+it("invalidates a staged alias when it is removed or Labs is disabled", () => {
+  const alias = { name: "fast", candidates: [modelOption("gpt-5").selection] };
+  const settings = { modelAliasesEnabled: true, modelAliases: [alias] };
+  expect(findModelAlias(settings, "fast")).toBe(alias);
+  expect(findModelAlias({ ...settings, modelAliases: [] }, "fast")).toBeUndefined();
+  expect(findModelAlias({ ...settings, modelAliasesEnabled: false }, "fast")).toBeUndefined();
+});
 
 function modelOption(
   model: string,

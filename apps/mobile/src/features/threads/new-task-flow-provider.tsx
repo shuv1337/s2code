@@ -1,6 +1,7 @@
 import { ActiveNewTaskContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { findModelAlias } from "@t3tools/client-runtime/model-alias-picker";
 import { msg, useMessages } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { trimMessageText } from "@t3tools/shared/model";
@@ -500,7 +501,7 @@ export function NewTaskFlowProvider(
     stickySelection: stickyModelSelection,
     modelOptions,
   });
-  const selectedModel = resolveNewThreadModelSelection({
+  const defaultThreadModel = resolveNewThreadModelSelection({
     defaultSelection: selectedDefaultModel,
     explicitSelection:
       draftModelSelection ?? (projectDefaultModelSelection ? null : stickyModelSelection),
@@ -512,6 +513,11 @@ export function NewTaskFlowProvider(
     projectId: selectedProject?.id ?? null,
     now: modelSelectionNow,
   }).selection;
+  const selectedModel =
+    defaultThreadModel ??
+    findModelAlias(selectedEnvironmentServerConfig?.settings, selectedProjectDraft.modelAlias)
+      ?.candidates[0] ??
+    null;
   const selectedModelKey = selectedModel
     ? `${selectedModel.instanceId}:${selectedModel.model}`
     : null;
@@ -542,7 +548,10 @@ export function NewTaskFlowProvider(
       ? { ...option.selection, options }
       : withRememberedModelOptions(option.selection);
     rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
-    updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
+    updateComposerDraftSettings(selectedProjectDraftKey, {
+      modelSelection: selection,
+      modelAlias: undefined,
+    });
     setStickyComposerModelSelection(selection);
   };
   const setSelectedModelOptions = (options: ReadonlyArray<ProviderOptionSelection> | undefined) => {
@@ -865,6 +874,7 @@ export function NewTaskFlowProvider(
       attachments: draft.attachments,
       context: draft.context,
       modelSelection: draftModelSelection,
+      ...(draft.modelAlias === undefined ? {} : { modelAlias: draft.modelAlias }),
       runtimeMode: resolveNewThreadRuntimeMode(
         draft.runtimeMode,
         defaultRuntimeMode,

@@ -50,6 +50,7 @@ import {
   useComposerDraft,
   useComposerDraftResetGeneration,
 } from "../../state/use-composer-drafts";
+import { ModelRoutingBadge } from "./ModelRoutingBadge";
 import { useEnvironmentQuery } from "../../state/query";
 import type { ComposerDocumentAttachment } from "../../lib/composerContext";
 import { useProject, useProjects, useVisibleThreadShells } from "../../state/entities";
@@ -313,6 +314,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     text: draftMessage,
     attachments: draftAttachments,
     context: draftContext,
+    modelAlias,
   } = useComposerDraft(composerDraftKey);
   const queuedEdit = props.queuedEdit ?? null;
   const queuedEditAttachments =
@@ -352,6 +354,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     });
   const currentModelSelection = props.selectedThread.modelSelection;
   const modelUnavailable =
+    (modelAlias === undefined || props.redirectsApproval) &&
     props.connectionState === "connected" &&
     isModelSelectionUnavailable(
       props.serverConfig,
@@ -405,7 +408,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       editingQueuedMessage: queuedEdit !== null,
       running: props.activeThreadBusy && !draftRunsLocally,
       canSteer: props.canSteerActiveTurn,
-      followUpBehavior: props.followUpBehavior,
+      followUpBehavior:
+        modelAlias !== undefined && !props.redirectsApproval ? "queue" : props.followUpBehavior,
       deliveryDeferred:
         !draftRunsLocally &&
         (props.connectionState !== "connected" || props.queueCount > 0 || attachmentsUploading),
@@ -735,10 +739,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
   const modelControl = (
     // Only the expanded label can truncate; shrinking the icon-only control clips the icon.
-    <View className={compactEditor.isExpanded ? "min-w-0 shrink" : "shrink-0"}>
+    <View
+      className={
+        compactEditor.isExpanded || modelAlias !== undefined ? "min-w-0 shrink" : "shrink-0"
+      }
+    >
       <ComposerModelControl
         size={usesLargeControls ? "large" : "regular"}
         modelOption={currentModelOption}
+        modelAlias={modelAlias}
         selection={currentModelSelection}
         provider={selectedProviderStatus?.driver}
         reportedSelection={props.reportedModelSelection}
@@ -836,6 +845,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             {selectedProviderStatus.compatibilityAdvisory.message}
           </Text>
         ) : null}
+        {props.isDraft ? null : (
+          <ModelRoutingBadge
+            environmentId={props.environmentId}
+            threadId={props.selectedThread.id}
+          />
+        )}
         {modelUnavailable ? (
           <Button
             label={gt`Model unavailable. Open model settings.`}

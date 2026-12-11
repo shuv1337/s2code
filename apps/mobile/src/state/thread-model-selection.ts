@@ -38,7 +38,7 @@ export function selectThreadModel(
     getQueuedRunEdit(threadKey),
   );
   if (draftKey !== threadKey && isQueuedRunEditSaving(threadKey)) return;
-  updateComposerDraftSettings(draftKey, { modelSelection });
+  updateComposerDraftSettings(draftKey, { modelSelection, modelAlias: undefined });
   if (draftKey !== threadKey) return;
   const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   // Another instance replaces the live session, which may hold an open question; that pick

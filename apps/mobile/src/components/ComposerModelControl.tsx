@@ -12,6 +12,7 @@ import { ProviderIcon, ProviderInstanceIcon, providerInstanceNameLabel } from ".
 
 export function ComposerModelControl(props: {
   readonly modelOption: ModelOption | null;
+  readonly modelAlias?: string | undefined;
   readonly selection: ModelSelection | null;
   readonly provider: ProviderDriverKind | undefined;
   readonly reportedSelection?: ModelSelection | null | undefined;
@@ -24,6 +25,20 @@ export function ComposerModelControl(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  if (props.modelAlias !== undefined) {
+    return (
+      <ComposerInlineControl
+        accessibilityLabel={[gt`Model and reasoning settings`, props.modelAlias].join(", ")}
+        size={props.size}
+        disabled={props.disabled}
+        emphasized
+        icon="arrow.triangle.branch"
+        label={props.modelAlias}
+        maxWidth={props.iconOnly ? undefined : "100%"}
+        onPress={props.onPress}
+      />
+    );
+  }
   const descriptors = resolveProviderOptionDescriptors({
     capabilities: props.modelOption?.capabilities,
     selections: props.selection?.options,

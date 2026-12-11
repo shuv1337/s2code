@@ -56,6 +56,7 @@ export async function editPendingThreadMessage(message: QueuedThreadMessage): Pr
     }
     updateComposerDraftSettings(draftKey, {
       ...(message.modelSelection ? { modelSelection: message.modelSelection } : {}),
+      modelAlias: message.modelAlias,
       ...(message.runtimeMode ? { runtimeMode: message.runtimeMode } : {}),
       ...(message.interactionMode ? { interactionMode: message.interactionMode } : {}),
       ...(message.freshContext ? { freshContext: true } : {}),

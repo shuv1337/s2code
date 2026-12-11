@@ -6,14 +6,41 @@ import {
 import { AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
-vi.mock("../platform/native.ts", () => ({
-  t3Platform: () => ({ readCacheFile: async () => undefined, writeCacheFile: async () => {} }),
+const storage = vi.hoisted(() => ({
+  readCacheFile: vi.fn(async () =>
+    JSON.stringify({
+      version: 1,
+      drafts: { "env:thread": { text: "", modelAlias: "fast" } },
+    }),
+  ),
+  writeCacheFile: vi.fn(async (_name: string, _value: string) => {}),
 }));
+vi.mock("../platform/native.ts", () => ({ t3Platform: () => storage }));
 vi.mock("./registry.ts", () => ({ appAtomRegistry: AtomRegistry.make() }));
 
-const { addComposerDraftRecord, composerDraftContext } = await import("./composerDrafts.ts");
+const {
+  addComposerDraftRecord,
+  composerDraftContext,
+  readComposerDraft,
+  waitForComposerDraftsLoaded,
+  setComposerDraftModelAlias,
+} = await import("./composerDrafts.ts");
 
 const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+
+it("restores an alias-only draft and durably clears that alias after a concrete pick", async () => {
+  const key = "env:thread";
+  await waitForComposerDraftsLoaded();
+  expect(readComposerDraft(key).modelAlias).toBe("fast");
+  await setComposerDraftModelAlias(key, "deep");
+  expect(JSON.parse(storage.writeCacheFile.mock.lastCall![1]).drafts[key]).toEqual({
+    text: "",
+    modelAlias: "deep",
+  });
+  await setComposerDraftModelAlias(key, undefined);
+  expect(readComposerDraft(key).modelAlias).toBeUndefined();
+  expect(JSON.parse(storage.writeCacheFile.mock.lastCall![1]).drafts[key]).toBeUndefined();
+});
 
 it("sends the renamed thread's record for a chip written before the rename", () => {
   const before = threadContextRecord(ref, "Old title");

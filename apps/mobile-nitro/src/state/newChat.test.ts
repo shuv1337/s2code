@@ -2,10 +2,13 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
-const { enqueueNewChat } = vi.hoisted(() => ({
-  enqueueNewChat: vi.fn(async (_chat: { readonly pullRequestReference?: string }) => ({
-    _tag: "Queued" as const,
-  })),
+const { enqueueNewChat, readModelAlias } = vi.hoisted(() => ({
+  enqueueNewChat: vi.fn(
+    async (_chat: { readonly pullRequestReference?: string; readonly modelAlias?: string }) => ({
+      _tag: "Queued" as const,
+    }),
+  ),
+  readModelAlias: vi.fn<() => string | undefined>(),
 }));
 
 vi.mock("../platform/native.ts", () => ({ randomUUID: () => "thread" }));
@@ -23,9 +26,15 @@ vi.mock("./reviewComments.ts", () => ({
   takeReviewComments: (_key: unknown, text: string) => ({ text, restore: () => {} }),
 }));
 vi.mock("./threadOutbox.ts", () => ({ enqueueNewChat }));
+vi.mock("./composerDrafts.ts", () => ({
+  readComposerDraft: () => ({ modelAlias: readModelAlias() }),
+  waitForComposerDraftsLoaded: async () => {},
+}));
 vi.mock("./threads.ts", () => ({
   composerSettingsAtom: () =>
-    Atom.make({ modelSelection: { instanceId: "codex", model: "gpt-5" } }),
+    Atom.make({
+      modelSelection: { instanceId: "codex", model: "gpt-5" },
+    }),
   environmentProjects: {
     projectAtom: () =>
       Atom.make({ id: "project", title: "Project", workspaceRoot: "/repo", scripts: [] }),
@@ -44,6 +53,7 @@ const pullRequestReference = "https://github.com/acme/repo/pull/123";
 
 beforeEach(() => {
   enqueueNewChat.mockClear();
+  readModelAlias.mockReset();
   beginNewChatFromPullRequest({
     environmentId: EnvironmentId.make("env"),
     projectId: ProjectId.make("project"),
@@ -72,12 +82,14 @@ it("starts a pull request chat switched to the current checkout without the pull
 });
 
 it("keeps the pull request when the draft switches back to a new worktree", async () => {
+  readModelAlias.mockReturnValue("fast");
   updateNewChat({ workspaceMode: "local" });
   updateNewChat({ workspaceMode: "worktree" });
   await send();
   expect(enqueueNewChat.mock.calls[0]?.[0]).toMatchObject({
     workspaceMode: "worktree",
     pullRequestReference,
+    modelAlias: "fast",
   });
 });
 

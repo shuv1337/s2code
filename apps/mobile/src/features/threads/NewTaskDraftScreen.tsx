@@ -29,6 +29,7 @@ import {
   usePreventRemove,
   useRoute,
 } from "@react-navigation/native";
+import { visibleModelAliases } from "@t3tools/client-runtime/model-alias-picker";
 import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -651,6 +652,7 @@ export function NewTaskDraftScreen(props: {
     }
     if (
       environmentConnected &&
+      draft.modelAlias === undefined &&
       isModelSelectionUnavailable(
         selectedEnvironmentServerConfig,
         modelSelection,
@@ -1058,6 +1060,13 @@ export function NewTaskDraftScreen(props: {
               multiline
               style={{ minHeight: 64 }}
             />
+            {visibleModelAliases(selectedEnvironmentServerConfig?.settings).length > 0 ? (
+              <ComposerInlineControl
+                icon="arrow.triangle.branch"
+                label={gt`Model aliases`}
+                onPress={() => navigation.dispatch(StackActions.push("NewTaskThreadSettings"))}
+              />
+            ) : null}
           </View>
         </KeyboardStickyView>
       </ThreadScreenFallback>

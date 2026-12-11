@@ -14,6 +14,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  ModelAliasName,
   ModelSelection,
   OrchestrationMessageContext,
   PastedTextAttachmentSource,
@@ -37,7 +38,7 @@ import { environmentShell } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, sessionHasScope } from "./server.ts";
 import { workspaceConnections } from "./threadList.ts";
-import { environmentThreadShells, threadEnvironment } from "./threads.ts";
+import { clearComposerModelPick, environmentThreadShells, threadEnvironment } from "./threads.ts";
 import { gitEnvironment } from "./vcs.ts";
 
 /**
@@ -70,6 +71,7 @@ const QueuedNewChat = Schema.Struct({
   attachments: Schema.Array(QueuedAttachment),
   title: Schema.String,
   modelSelection: ModelSelection,
+  modelAlias: Schema.optional(ModelAliasName),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   projectId: ProjectId,
@@ -299,6 +301,7 @@ async function deliver(chat: QueuedNewChat) {
             ...(chat.context ? { context: chat.context } : {}),
           },
           modelSelection: chat.modelSelection,
+          ...(chat.modelAlias === undefined ? {} : { modelAlias: chat.modelAlias }),
           titleSeed: chat.title,
           runtimeMode: chat.runtimeMode,
           interactionMode: chat.interactionMode,
@@ -450,6 +453,31 @@ export async function enqueueNewChat(
 export function retryQueuedChat(messageId: MessageId): Promise<void> {
   attempts.delete(messageId);
   return replaceChat(messageId, ({ failure: _failure, ...chat }) => chat);
+}
+
+/** Changes the model of a failed launch without moving its prompt or files. */
+export async function retryQueuedChatWithModel(
+  messageId: MessageId,
+  modelSelection: ModelSelection,
+): Promise<boolean> {
+  const chat = readOutbox().find((entry) => entry.messageId === messageId);
+  if (inFlight.has(messageId) || chat?.failure === undefined) return false;
+  const release = holdQueuedChat(messageId);
+  const { failure: _failure, modelAlias: _alias, ...content } = chat;
+  const corrected = { ...content, modelSelection };
+  try {
+    await replaceChat(messageId, () => corrected);
+    await clearComposerModelPick({ environmentId: chat.environmentId, threadId: chat.threadId });
+    return true;
+  } catch {
+    appAtomRegistry.set(
+      threadOutboxAtom,
+      readOutbox().map((entry) => (entry === corrected ? chat : entry)),
+    );
+    return false;
+  } finally {
+    release();
+  }
 }
 
 /** Keeps an unsent chat from sending, e.g. while its delete is confirmed; returns the release. */

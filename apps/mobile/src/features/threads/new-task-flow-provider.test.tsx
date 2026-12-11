@@ -475,6 +475,8 @@ it("saves the effort chosen in the picker over the previously remembered effort"
   await screen.render(true);
   const options = [{ id: "reasoningEffort", value: "high" }];
   const selection = { instanceId: "codex", model: "test-model" };
+  const draftKey = screen.current.draftKey!;
+  act(() => mocks.writeSettings(draftKey, { modelAlias: "fast", modelSelection: selection }));
   mocks.restoreModelOptions.mockReturnValueOnce({
     ...selection,
     options: [{ id: "reasoningEffort", value: "low" }],
@@ -484,4 +486,5 @@ it("saves the effort chosen in the picker over the previously remembered effort"
     ...selection,
     options,
   });
+  expect(screen.snapshot(draftKey).modelAlias).toBeUndefined();
 });
