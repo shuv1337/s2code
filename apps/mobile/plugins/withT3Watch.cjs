@@ -26,7 +26,6 @@ function resolveOptions(config, options) {
     bundleIdentifier: options.bundleIdentifier ?? `${iosBundleIdentifier}.watchkitapp`,
     companionBundleIdentifier: iosBundleIdentifier,
     deploymentTarget: options.deploymentTarget ?? "26.0",
-    groupIdentifier: options.groupIdentifier ?? null,
     swiftVersion: options.swiftVersion ?? null,
     strictConcurrency: options.strictConcurrency ?? "complete",
     displayName: options.displayName ?? config.name,
@@ -116,9 +115,6 @@ function buildSettings(opts, mainSwiftVersion, { assetCatalogRoot, debug, iconNa
         : {}),
     ...(hasAsset("AccentColor.colorset")
       ? { ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: "AccentColor" }
-      : {}),
-    ...(opts.groupIdentifier
-      ? { CODE_SIGN_ENTITLEMENTS: q(`${opts.targetName}/${opts.targetName}.entitlements`) }
       : {}),
     CODE_SIGN_STYLE: "Automatic",
     CURRENT_PROJECT_VERSION: q(opts.buildNumber),
@@ -678,29 +674,13 @@ function withWatchTargetFiles(config, opts) {
 </plist>
 `,
       );
-      if (opts.groupIdentifier) {
-        fs.writeFileSync(
-          path.join(dir, `${opts.targetName}.entitlements`),
-          `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>com.apple.security.application-groups</key>
-  <array>
-    <string>${opts.groupIdentifier}</string>
-  </array>
-</dict>
-</plist>
-`,
-        );
-      }
       return cfg;
     },
   ]);
 }
 
 // EAS credentials only provision bundle IDs it is told about (same mechanism
-// expo-widgets uses for its extension).
+// expo-widgets uses for its extension). The Watch does not use the phone's App Group.
 function withWatchEasConfig(config, opts) {
   const ios = config.extra?.eas?.build?.experimental?.ios ?? {};
   const appExtensions = (ios.appExtensions ?? []).filter(
@@ -709,9 +689,6 @@ function withWatchEasConfig(config, opts) {
   appExtensions.push({
     targetName: opts.targetName,
     bundleIdentifier: opts.bundleIdentifier,
-    ...(opts.groupIdentifier
-      ? { entitlements: { "com.apple.security.application-groups": [opts.groupIdentifier] } }
-      : {}),
   });
   config.extra = {
     ...config.extra,
