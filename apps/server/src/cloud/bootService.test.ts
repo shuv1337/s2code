@@ -1824,6 +1824,8 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       const path = yield* Path.Path;
       const serviceBaseDir = path.join(home, "service-home");
       const installed = pinnedRuntimePaths(path, serviceBaseDir, "1.2.4", "darwin").versionDir;
+      yield* fs.makeDirectory(serviceBaseDir);
+      yield* fs.writeFileString(path.join(serviceBaseDir, ".product-identity"), "s2code\n");
       // npx runs the default home's pinned runtime, whatever base directory it installs for.
       const updated = yield* makeService(
         "/usr/bin:/bin",

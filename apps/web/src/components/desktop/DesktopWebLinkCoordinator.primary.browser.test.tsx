@@ -8,7 +8,7 @@ const state = vi.hoisted(() => ({
     connection: { phase: string };
     serverConfig: object | null;
   } | null,
-  navigate: vi.fn(async (): Promise<void> => undefined),
+  push: vi.fn(),
   openScratch: vi.fn(async () => ({ environmentId: "local", id: "scratch" })),
   openThread: vi.fn(async () => ({ threadId: "new-thread" })),
   openFile: vi.fn(async () => ({ _tag: "Success" })),
@@ -16,7 +16,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
-  useRouter: (() => ({ navigate: state.navigate, state: { matches: [] } })) as never,
+  useRouter: (() => ({ history: { push: state.push }, state: { matches: [] } })) as never,
 }));
 // A remote-only desktop has no local primary or file-serving base URL.
 vi.mock(import("../../state/environments"), async (original) => ({
@@ -97,7 +97,7 @@ it("navigates an environment-qualified thread with local disabled, while other l
   await act(async () => {
     bridge.deliver?.("shuv2code://threads/remote-env/thread-one");
   });
-  expect(state.navigate).toHaveBeenCalledExactlyOnceWith({ href: "/remote-env/thread-one" });
+  expect(state.push).toHaveBeenCalledExactlyOnceWith("/remote-env/thread-one");
   for (const url of [
     "file:///Users/me/report.html",
     "https://example.test",
@@ -106,7 +106,7 @@ it("navigates an environment-qualified thread with local disabled, while other l
     await act(async () => {
       bridge.deliver?.(url);
     });
-  expect(state.navigate).toHaveBeenCalledTimes(1);
+  expect(state.push).toHaveBeenCalledTimes(1);
 });
 
 it("holds a startup file link until primary readiness and opens it only once", async () => {
@@ -119,7 +119,7 @@ it("holds a startup file link until primary readiness and opens it only once", a
   await act(async () => {
     bridge.deliver?.("shuv2code://threads/remote-env/thread-one");
   });
-  expect(state.navigate).toHaveBeenCalledExactlyOnceWith({ href: "/remote-env/thread-one" });
+  expect(state.push).toHaveBeenCalledExactlyOnceWith("/remote-env/thread-one");
 
   state.primary = { environmentId: "local", connection: { phase: "connected" }, serverConfig: {} };
   await screen.rerender(coordinator());

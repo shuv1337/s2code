@@ -81,10 +81,7 @@ export const findOwnedLauncher = Effect.fn("cli.uninstall.find_launcher")(functi
       contents !== windowsForwarderShim(legacy)
     )
       return undefined;
-    const target = (yield* readLauncherTarget(shimPath, input.version))?.target;
-    return target !== undefined && launcherOwnsVersionsDir(path, input.versionsDir, target)
-      ? shimPath
-      : undefined;
+    return (yield* ownsLauncher(shimPath, input.versionsDir, input.version)) ? shimPath : undefined;
   }
   if (
     !isVersionExecutable(path, input.versionsDir, input.launchedAs) &&
@@ -109,6 +106,7 @@ export const findOwnedLauncher = Effect.fn("cli.uninstall.find_launcher")(functi
 const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
   launcher: string,
   versionsDir: string,
+  version?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -118,7 +116,7 @@ const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
     .pipe(Effect.orElseSucceed(() => versionsDir));
   const scriptTarget =
     platform === "win32"
-      ? (yield* readLauncherTarget(launcher))?.target
+      ? (yield* readLauncherTarget(launcher, version))?.target
       : yield* readPosixLauncherTarget(launcher);
   // The link or script text keeps a pruned (dangling) target; the real path sees through a
   // symlinked or junctioned T3 home.

@@ -90,7 +90,14 @@ it.effect("strips environmentId when the tool rejects it and reports links as of
             getEnvironmentId: Effect.succeed(EnvironmentId.make("hub")),
             getDescriptor: Effect.die("unused"),
           }),
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest(
+            {},
+            {
+              organization: "Test",
+              lockedSettings: [],
+              limits: { linkedEnvironments: false },
+            },
+          ),
           silentAudit,
           Layer.succeed(McpToolCaller.McpToolCaller, {
             call: (input) =>

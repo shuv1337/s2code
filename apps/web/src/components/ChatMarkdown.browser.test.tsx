@@ -513,7 +513,7 @@ it("treats a thread link on the app's own origin as a thread, not a web page", a
     <ChatMarkdown
       cwd={undefined}
       text={[
-        "- [Hosted](https://app.t3.codes/threads/env-1/thread-1)",
+        "- [Upstream](https://app.t3.codes/threads/env-1/thread-1)",
         `- [Short](${origin}/env-1/thread-1)`,
         `- [Canonical](${origin}/threads/env-1/thread-1)`,
         `- [Elsewhere](${otherPort.origin}/threads/env-1/thread-1)`,
@@ -524,7 +524,7 @@ it("treats a thread link on the app's own origin as a thread, not a web page", a
   const webLinks = [...screen.container.querySelectorAll("a[target=_blank]")].map(
     (anchor) => anchor.textContent,
   );
-  expect(webLinks).toEqual(["Elsewhere"]);
+  expect(webLinks).toEqual(["Upstream", "Elsewhere"]);
 });
 
 it("reuses the parse of a remounted message that has stable extensions", async () => {

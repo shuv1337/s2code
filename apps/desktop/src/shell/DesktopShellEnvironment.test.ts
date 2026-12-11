@@ -948,14 +948,18 @@ describe("DesktopShellEnvironment", () => {
   it.effect("uses the default SSH release source when startup discovery times out", () =>
     Effect.gen(function* () {
       const spawned = yield* Effect.forEach([0, 1], () => Deferred.make<void>());
-      const env = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+      const env = { SHELL: "/usr/bin/fish", PATH: "/usr/bin" };
       let attempts = 0;
       yield* runShellEnvironment({
         env,
         platform: "darwin",
+        userShell: env.SHELL,
         handler: () => "",
         processSpawner: ChildProcessSpawner.make((command) => {
-          if (command._tag !== "StandardCommand" || command.command !== env.SHELL) {
+          if (
+            command._tag !== "StandardCommand" ||
+            (command.command !== env.SHELL && command.command !== "/bin/zsh")
+          ) {
             return Effect.succeed(makeProcess(""));
           }
           return Deferred.succeed(spawned[attempts++]!, undefined).pipe(
@@ -970,9 +974,9 @@ describe("DesktopShellEnvironment", () => {
               service.awaitDiscovery,
             ).pipe(Effect.forkChild({ startImmediately: true }));
             yield* Deferred.await(spawned[0]!);
-            yield* TestClock.adjust("5 seconds");
-            yield* Deferred.await(spawned[1]!);
             yield* TestClock.adjust("20 seconds");
+            yield* Deferred.await(spawned[1]!);
+            yield* TestClock.adjust("5 seconds");
             assert.deepEqual(yield* Fiber.join(runner), { archiveVersion: "0.0.22" });
             assert.isFalse(yield* service.awaitDiscovery);
             return true;

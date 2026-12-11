@@ -775,11 +775,12 @@ describe("providerMaintenanceRunner", () => {
       });
 
       yield* updater.updateProvider(CODEX_DRIVER);
-      assert.deepStrictEqual(seen, [{ CODEX_HOME: "/work/codex-home" }]);
+      assert.deepStrictEqual(seen, [{ PATH: "/usr/bin", CODEX_HOME: "/work/codex-home" }]);
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
           layerNonWindowsPlatform,
+          Layer.succeed(HostProcess.Environment, { PATH: "/usr/bin", CODEX_HOME: "/default" }),
           layerLatestVersionHttpClient("1.0.0"),
           layerMockSpawner((_command, _args, options) => {
             seen.push(options.env);
