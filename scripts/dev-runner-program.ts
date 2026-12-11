@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
 import { resolveGitWorktreePath, resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { ensureProductHome } from "@t3tools/shared/productHome";
 import {
   applyDevelopmentProductOverrides,
   DEFAULT_HOME_DIRECTORY,
@@ -123,6 +124,15 @@ export class DevRunnerConfigurationError extends Schema.TaggedError<DevRunnerCon
 ) {
   override get message(): string {
     return `Failed to read dev-runner configuration: ${this.configKeys.join(", ")}.`;
+  }
+}
+
+class DevRunnerProductHomeError extends Schema.TaggedError<DevRunnerProductHomeError>()(
+  "DevRunnerProductHomeError",
+  { homeDir: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Could not prepare product home ${this.homeDir} for the dev runner.`;
   }
 }
 
@@ -900,8 +910,16 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   // Same state directory as the server's deriveServerPaths, so `dev:web` (no server) skips it.
   if (input.mode !== "dev:web") {
     const path = yield* Path.Path;
+    const explicitHome = env.T3CODE_HOME;
+    // A custom home must be claimed while empty, before the lock creates userdata.
+    if (explicitHome !== undefined) {
+      yield* Effect.try({
+        try: () => ensureProductHome(explicitHome),
+        catch: (cause) => new DevRunnerProductHomeError({ homeDir: explicitHome, cause }),
+      });
+    }
     yield* acquireDevRunnerLock(
-      env.T3CODE_HOME ? path.join(env.T3CODE_HOME, "userdata") : path.join(baseDir, "dev"),
+      explicitHome !== undefined ? path.join(explicitHome, "userdata") : path.join(baseDir, "dev"),
       `pid ${String(process.pid)}, ${input.mode}, server port ${String(env.T3CODE_PORT)}, web port ${String(env.PORT)}`,
     );
   }

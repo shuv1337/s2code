@@ -154,7 +154,7 @@ if (process.platform !== "win32") {
         "dev-runner.ts",
         "dev:server",
         "--home-dir",
-        temp.path,
+        NodePath.join(temp.path, "home"),
         "--port",
         "13773",
         "--no-seed",
