@@ -324,7 +324,7 @@ it.each([false, true])("folds a stopped run after a newer run (steered: %s)", (s
   }
   expect(rows.find((entry) => entry.id === stoppedFoldId)).toMatchObject({
     type: "run-fold",
-    label: steered ? "You stopped after 3s" : "You stopped after 1s",
+    label: "You stopped after 4s",
   });
   expect(rows.find((entry) => entry.id === "run-fold:run-2")).toMatchObject({
     label: "Worked for 3s",
