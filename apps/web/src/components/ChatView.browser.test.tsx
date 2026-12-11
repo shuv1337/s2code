@@ -1,8 +1,14 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ORCHESTRATION_V2_WS_METHODS, ThreadId, WS_METHODS } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  ProviderInstanceId,
+  ThreadId,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -108,6 +114,79 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
 }));
+
+it("shows the resolved model and carries the selected alias on both send paths", async () => {
+  const thread = threadWithHistory("model-alias", 1);
+  const rationale = "quick kept the current model";
+  const routed = {
+    ...thread,
+    modelRouting: { alias: "quick", rationale, at: DateTime.makeUnsafe("2026-12-11T19:00:00Z") },
+  };
+  const model = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  using _environment = installFakeEnvironment([routed], {
+    acceptCommands: true,
+    settings: { modelAliasesEnabled: true, modelAliases: [{ name: "quick", candidates: [model] }] },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-model-alias");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("new-model-alias-thread"),
+    });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const badge = page.getByText(/^quick → GPT-5\.4$/i);
+  await expect.element(badge).toBeVisible();
+  await badge.hover();
+  await expect.element(page.getByText(rationale, { exact: true })).toBeVisible();
+
+  const selectAlias = async () => {
+    await page.getByRole("button", { name: "Model aliases", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "quick" }).click();
+    await expect.element(page.getByRole("button", { name: "Model alias: quick" })).toBeVisible();
+  };
+  const send = async () => {
+    await page.getByTestId("composer-editor").click();
+    await insertText("Try this alias");
+    await userEvent.keyboard("{Enter}");
+  };
+  await selectAlias();
+  await send();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: thread.id,
+        modelAlias: "quick",
+      }),
+    ),
+  );
+
+  using launch = holdRpc(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  await router.navigate({ to: "/draft/$draftId", params: { draftId } });
+  await expect.element(badge).not.toBeInTheDocument();
+  await selectAlias();
+  await send();
+  await vi.waitFor(() =>
+    expect(launch.calls).toContainEqual(
+      expect.objectContaining({ initialMessage: expect.objectContaining({ modelAlias: "quick" }) }),
+    ),
+  );
+  launch.release();
+});
 
 it("a new draft does not load its reserved thread before the server lists it", async () => {
   using _environment = installFakeEnvironment([]);

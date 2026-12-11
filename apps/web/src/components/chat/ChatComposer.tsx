@@ -1,4 +1,6 @@
 import { VoiceControls } from "../../voice/VoiceControls";
+import { ModelAliasChip } from "./ModelAliasChip";
+import { composerModelAliasMenu } from "./modelAliasComposer";
 import { copySnapshot } from "./copySnapshot";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -439,6 +441,7 @@ export interface ChatComposerHandle {
     selectedPromptEffort: string | null;
     selectedModelSelection: ModelSelection;
     modelSelectionExplicit: boolean;
+    modelAlias?: string;
     multipleModelSelections: ReadonlyArray<ModelSelection> | null;
     providerAvailable: boolean;
     selectedProvider: ProviderDriverKind;
@@ -812,6 +815,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isEditingQueuedMessage = editingQueuedAttachments !== null;
   const applyThreadModelPick = useApplyThreadModelPick();
   const composerDraft = useComposerThreadDraft(composerDraftTarget);
+  const modelAlias = isEditingQueuedMessage ? undefined : composerDraft.modelAlias;
+  const aliasMenu = composerModelAliasMenu(settings);
   const composerDraftTargetKeyRef = useRef("");
   const committedComposerDraftTargetRef = useRef(composerDraftTarget);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed draft target to refs read by async handlers
@@ -926,6 +931,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const handleMultipleModelSelectionsChangeStable = useStableCallback(
     (next: React.SetStateAction<ReadonlyArray<ModelSelection> | null>) => {
       cancelHeldSend();
+      if (next !== null) useComposerDraftStore.getState().setModelAlias(composerDraftTarget, null);
       setMultipleModelSelections(next);
     },
   );
@@ -1218,7 +1224,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? attachmentBlockReason
       : (attachmentBlockReason ??
         runtimeModeCeilingDenial ??
-        (multipleModelSelections === null ? providerSendBlockReason : null)));
+        (multipleModelSelections === null && modelAlias === undefined
+          ? providerSendBlockReason
+          : null)));
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
@@ -1521,7 +1529,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isSendBusy ||
     composerSendHeld ||
     isSendDisabled ||
-    noProviderAvailable ||
+    (noProviderAvailable && modelAlias === undefined) ||
     projectSelectionRequired ||
     environmentUnavailable !== null ||
     (!hasMessageToSend && !showResumeAction);
@@ -2314,7 +2322,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
   const submissionBlocked = isComposerSubmissionBlocked({
     submissionTarget,
-    noProviderAvailable,
+    noProviderAvailable: noProviderAvailable && modelAlias === undefined,
     sendDisabledReason,
     attachmentBlockReason,
     environmentUnavailable: environmentUnavailable !== null,
@@ -2334,7 +2342,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (speechInput.preparing ? gt`Preparing voice input` : null);
   const primaryActionEnvironmentUnavailable =
     environmentUnavailable !== null ||
-    (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
+    (!activePendingProgress &&
+      ((noProviderAvailable && modelAlias === undefined) || projectSelectionRequired));
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
@@ -3082,6 +3091,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         handleRuntimeModeChange={handleRuntimeModeChange}
         composerControlsCollapsed={composerControlsCollapsed}
         effortDisplay={settings.effortDisplay}
+        modelAliasChip={
+          aliasMenu && !isEditingQueuedMessage ? (
+            <ModelAliasChip
+              aliases={aliasMenu}
+              selected={modelAlias}
+              target={composerDraftTarget}
+              size={composerControlsCollapsed ? "xs" : "sm"}
+              disabled={!canOperateThread || isSendBusy || composerMenusClosed}
+              clearMultipleModels={() => handleMultipleModelSelectionsChangeStable(null)}
+            />
+          ) : null
+        }
         permissionsShownInStrip={props.permissionsShownInStrip}
         composerControlsHidden={composerMenusClosed}
         restingHiddenBlockCount={restingHiddenBlockCount}
@@ -4176,6 +4197,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         selectedPromptEffort,
         selectedModelSelection,
         modelSelectionExplicit,
+        ...(modelAlias === undefined ? {} : { modelAlias }),
         multipleModelSelections:
           routeKind === "draft" && multipleModelSelections !== null
             ? multipleModelSelections.map((selection) =>
@@ -4272,6 +4294,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       setMultipleModelSelections,
       routeKind,
       noProviderAvailable,
+      modelAlias,
       providerSendBlockReason,
       selectedPromptEffort,
       selectedProvider,

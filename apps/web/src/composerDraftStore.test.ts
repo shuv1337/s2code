@@ -197,6 +197,30 @@ function draftByKey(key: string) {
   return useComposerDraftStore.getState().draftsByThreadKey[key] ?? undefined;
 }
 
+it("retains the chosen alias after a draft is sent and promoted to a thread", () => {
+  resetComposerDraftStore();
+  const draftId = DraftId.make("draft-with-alias");
+  const threadId = ThreadId.make("thread-with-alias");
+  const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(
+    scopeProjectRef(TEST_ENVIRONMENT_ID, ProjectId.make("project-with-alias")),
+    draftId,
+    { threadId },
+  );
+  store.setPrompt(draftId, "Send this");
+  store.setModelAlias(draftId, "quick");
+  store.clearComposerContent(draftId);
+  expect(
+    partializeComposerDraftStoreState(useComposerDraftStore.getState()).draftsByThreadKey[draftId],
+  ).toMatchObject({ prompt: "", modelAlias: "quick" });
+  store.markDraftThreadPromoting(draftId, threadRef);
+  store.finalizePromotedDraftThread(draftId);
+  expect(store.getComposerDraft(threadRef)?.modelAlias).toBe("quick");
+  store.setModelAlias(threadRef, null);
+  expect(store.getComposerDraft(threadRef)).toBeNull();
+});
+
 describe("composerDraftStore addImages", () => {
   const threadId = ThreadId.make("thread-dedupe");
   const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);

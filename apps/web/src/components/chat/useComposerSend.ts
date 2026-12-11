@@ -124,6 +124,7 @@ import {
 import { useMultipleModelSend } from "./useMultipleModelSend";
 import type { SideChatMessage } from "./useSideChat";
 import { type ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
+import { composerModelAliasInput } from "./modelAliasComposer";
 import {
   getUploadedAttachments,
   refreshExpiredAttachmentUploads,
@@ -781,7 +782,11 @@ export function useComposerSend(input: ComposerSendInput) {
       onAdvanceActivePendingUserInput();
       return;
     }
-    if (!sendCtx?.providerAvailable) {
+    if (
+      !sendCtx ||
+      (!sendCtx.providerAvailable &&
+        composerModelAliasInput(sendCtx.modelAlias, dispatchMode).modelAlias === undefined)
+    ) {
       notifyDirectAnnotationAttached();
       return;
     }
@@ -1168,13 +1173,18 @@ export function useComposerSend(input: ComposerSendInput) {
     );
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
-    const outgoingMessageText = formatOutgoingPrompt({
-      provider: ctxSelectedProvider,
-      model: ctxSelectedModel,
-      models: ctxSelectedProviderModels,
-      effort: ctxSelectedPromptEffort,
-      text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
-    });
+    const aliasInput = composerModelAliasInput(sendCtx.modelAlias, turnDispatchMode);
+    const promptText = messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT;
+    const outgoingMessageText =
+      aliasInput.modelAlias !== undefined
+        ? promptText
+        : formatOutgoingPrompt({
+            provider: ctxSelectedProvider,
+            model: ctxSelectedModel,
+            models: ctxSelectedProviderModels,
+            effort: ctxSelectedPromptEffort,
+            text: promptText,
+          });
     if (
       isCurrentRouteThread() &&
       composerRef.current?.validateProviderInput(outgoingMessageText) === false
@@ -1352,7 +1362,12 @@ export function useComposerSend(input: ComposerSendInput) {
             sameIds(attachmentIds, attachmentIdsBeforeAnnotation));
         // The reply is not in the prompt, so cancelling or changing it is checked on its own.
         const liveReply = liveDraft?.replyTo ?? null;
-        return !promptUnchanged || !attachmentsUnchanged || liveReply !== replyTo;
+        return (
+          !promptUnchanged ||
+          !attachmentsUnchanged ||
+          liveReply !== replyTo ||
+          liveDraft?.modelAlias !== sendCtx?.modelAlias
+        );
       };
       const draftBeforeDecline = useComposerDraftStore
         .getState()
@@ -1675,6 +1690,7 @@ export function useComposerSend(input: ComposerSendInput) {
           },
           modelSelection: ctxSelectedModelSelection,
           modelSelectionExplicit: ctxModelSelectionExplicit,
+          ...aliasInput,
           titleSeed: title,
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,

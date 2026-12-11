@@ -669,6 +669,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta mcp server gateway sign in oauth token claude codex connector proxy")],
   },
   {
+    id: "model-aliases",
+    title: msg("Model aliases"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("beta model alias fallback candidate provider routing")],
+  },
+  {
     id: "simlock-hosts",
     title: msg("Simlock device hosts (alpha)"),
     to: "/settings/labs",
