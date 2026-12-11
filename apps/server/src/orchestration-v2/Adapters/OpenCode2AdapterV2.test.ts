@@ -1840,7 +1840,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             external: true,
             mcpReachable: false,
             // No registration, so the instructions must not promise T3's tools.
-            instructions: buildRuntimeInstructions({ harness: "OpenCode", model: bigPickle.model }),
+            instructions: buildRuntimeInstructions({
+              harness: "OpenCode",
+              model: bigPickle.model,
+              pullRequestWatchTools: false,
+            }),
           },
         );
         const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
@@ -4873,7 +4877,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           out("session.instructions.entry.put", {
             sessionID: SESSION,
             key: "t3-code",
-            value: buildRuntimeInstructions({ harness: "OpenCode", model: bigPickle.model }),
+            value: buildRuntimeInstructions({
+              harness: "OpenCode",
+              model: bigPickle.model,
+              pullRequestWatchTools: false,
+            }),
           }),
           reply("session.instructions.entry.put", null),
           ...turn,
@@ -4956,6 +4964,44 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
     reply("mcp.add", null),
   ];
+
+  it.effect("restores T3 MCP on a replacement server before the active turn continues", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* sessions.set({
+        environmentId: mcpEnvironmentId,
+        threadId,
+        providerSessionId: "mcp:opencode2-adapter",
+        providerInstanceId: instanceId,
+        endpoint: mcpEndpoint,
+        authorizationHeader: "Bearer thread-credential",
+        browserToolsAvailable: false,
+      });
+      yield* Effect.addFinalizer(() => sessions.clear(threadId));
+      const [exit, subscribe, ...history] = reconnected({ [SESSION]: { type: "running" } });
+      const { runtime, thread } = yield* resumed(
+        [
+          ...addT3Mcp(),
+          out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" }),
+          promptAccepted,
+          exit!,
+          subscribe!,
+          ...addT3Mcp(),
+          ...history,
+          ...openRequests([]),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          removeMcp(threadMcpName),
+          reply("mcp.remove", null),
+        ],
+        { mcpReachable: true },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const started = yield* runtime.startTurn(turnInput(thread)).pipe(Effect.forkScoped);
+      yield* TestClock.adjust("250 millis");
+      yield* Fiber.join(started);
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }).pipe(Effect.scoped),
+  );
   const addUserExecutor = (command: string, directory = WORK) => [
     out("mcp.add", {
       server: userExecutorName,

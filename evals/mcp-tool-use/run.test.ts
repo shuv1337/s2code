@@ -316,6 +316,10 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
     child.t3.map((tool) => tool.name),
     "mcp__t3-code__unwatch_pull_request",
   );
+  assert.match(system[1]!, /Call watch_pull_request.*call unwatch_pull_request/);
+  const childAppend = String(child.system[1]?.text);
+  assert.include(childAppend, "<pull_request_linking>");
+  assert.notMatch(childAppend, /\b(?:un)?watch_pull_request\b/);
   const reminders = buildMessages(makeSample(childCase, base))[0]?.content.map((b) => b.text);
   assert.equal(reminders?.[0], "<system-reminder>\n# currentDate\n</system-reminder>");
   assert.include(reminders?.[1], "Current branch: fix/date-format");
