@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Streams the tarball through zlib, which Effect does not wrap.
+// oxlint-disable effecttsgo/node-builtin-import -- Streams the tarball through zlib, which Effect does not wrap.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";

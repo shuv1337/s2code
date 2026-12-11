@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Guard test inspects tracked repository source/config files directly.
+// oxlint-disable effecttsgo/node-builtin-import -- Guard test inspects tracked repository source/config files directly.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

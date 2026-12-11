@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- The standalone Promise-based voice CLI appends its audit file through Node.
 /**
  * Client-side audit of every tool call the voice model makes.
  * Allowlisted fields only: tool, env, thread, ts, status. Never args/secrets.

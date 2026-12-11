@@ -1,5 +1,5 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Spawn fixtures need host-formatted paths for the child environment.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Spawn fixtures need host-formatted paths for the child environment.
 import * as NodePath from "node:path";
 
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Inspect only staged artifact copies, never installed binaries.
+// oxlint-disable effecttsgo/node-builtin-import -- Inspect only staged artifact copies, never installed binaries.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Config from "effect/Config";

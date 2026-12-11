@@ -29,7 +29,7 @@ it.effect("requires each tool's grants before invoking it and bounds sensitive r
             getEnvironmentId: Effect.succeed(EnvironmentId.make("test")),
             getDescriptor: Effect.die("unused"),
           }),
-          ServerSettings.layerTest({ linkedEnvironmentsEnabled: false }),
+          ServerSettings.layerTest(),
           Layer.succeed(McpToolCaller.McpToolCaller, {
             call: () =>
               Effect.sync(() => {
@@ -90,7 +90,7 @@ it.effect("strips environmentId when the tool rejects it and reports links as of
             getEnvironmentId: Effect.succeed(EnvironmentId.make("hub")),
             getDescriptor: Effect.die("unused"),
           }),
-          ServerSettings.layerTest({ linkedEnvironmentsEnabled: false }),
+          ServerSettings.layerTest(),
           silentAudit,
           Layer.succeed(McpToolCaller.McpToolCaller, {
             call: (input) =>

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Execute checked-in guard/signature steps with offline fixtures, never GitHub or signing services.
+// oxlint-disable effecttsgo/node-builtin-import -- Execute checked-in guard/signature steps with offline fixtures, never GitHub or signing services.
 import { describe, expect, it, vi } from "vite-plus/test";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

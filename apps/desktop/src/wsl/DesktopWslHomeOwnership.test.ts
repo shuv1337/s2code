@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Generated WSL ownership logic runs only in disposable homes.
+// oxlint-disable effecttsgo/node-builtin-import -- Generated WSL ownership logic runs only in disposable homes.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

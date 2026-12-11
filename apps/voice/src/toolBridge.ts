@@ -163,12 +163,14 @@ const UNSETTLED = new Set(["preparing", "queued", "starting", "running", "waitin
 const payloadFrom = toolPayload;
 
 export const createToolBridge = (options: CreateToolBridgeOptions): ToolBridge => {
+  // oxlint-disable-next-line effecttsgo/global-date -- The standalone Promise-based bridge timestamps audit records with wall time.
   const now = options.now ?? (() => new Date());
   const waitToolName = options.waitToolName ?? "t3_thread_wait";
   const confirmTimeoutMs = options.confirmTimeoutMs ?? 20_000;
   const scheduleTimeout =
     options.scheduleTimeout ??
     ((ms, onFire) => {
+      // oxlint-disable-next-line effecttsgo/global-timers -- The standalone Promise-based bridge cancels the pending confirmation on close.
       const timer = setTimeout(onFire, ms);
       return () => clearTimeout(timer);
     });

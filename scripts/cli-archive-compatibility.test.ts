@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Exercises the installed PowerShell archive parser in a disposable tree.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the installed PowerShell archive parser in a disposable tree.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

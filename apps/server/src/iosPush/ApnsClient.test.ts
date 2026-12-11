@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Verify P1363 signatures and HTTP/2 session eviction with node builtins.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Verify P1363 signatures and HTTP/2 session eviction with node builtins.
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import type * as NodeHttp2 from "node:http2";

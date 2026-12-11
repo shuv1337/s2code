@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- A short-lived symlink preserves the caller's temp filesystem for Vite+.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A short-lived symlink preserves the caller's temp filesystem for Vite+.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Vite+ needs the short lexical pathname, not its realpath.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite+ needs the short lexical pathname, not its realpath.
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {

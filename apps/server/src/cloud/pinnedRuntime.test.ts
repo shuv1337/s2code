@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - These fixtures build paths for subprocesses outside Effect.
+// oxlint-disable effecttsgo/node-builtin-import -- These fixtures build paths for subprocesses outside Effect.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";

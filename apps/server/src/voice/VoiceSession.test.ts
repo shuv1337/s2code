@@ -322,7 +322,7 @@ it.effect("keeps the MCP error tag while redacting its message", () =>
               getEnvironmentId: Effect.succeed(EnvironmentId.make("env-1")),
               getDescriptor: Effect.die("unused"),
             }),
-            ServerSettings.layerTest({ linkedEnvironmentsEnabled: false }),
+            ServerSettings.layerTest(),
             Layer.succeed(McpToolCaller.McpToolCaller, {
               call: () =>
                 Effect.fail(

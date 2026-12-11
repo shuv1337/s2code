@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CLI integration exercises the filesystem boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- CLI integration exercises the filesystem boundary.
 import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -16,7 +16,6 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 
 import { cli } from "../binCli.ts";
-import * as ServerConfig from "../config.ts";
 import { descriptorOf, servePeer } from "../peer/PeerLinks.testkit.ts";
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
@@ -44,9 +43,6 @@ it.effect("links a file of environments, reports each line, and fails when one d
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-cli-" });
       yield* fs.writeFileString(NodePath.join(baseDir, PRODUCT_HOME_MARKER), "s2code\n");
-      const { settingsPath } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
-      yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
-      yield* fs.writeFileString(settingsPath, JSON.stringify({ linkedEnvironmentsEnabled: true }));
 
       const one = yield* serveMachine(descriptorOf("environment-vm-1", "VM 1"));
       const two = yield* serveMachine(descriptorOf("environment-vm-2", "VM 2"));

@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- The standalone voice CLI reads synchronous configuration before startup.
 /**
  * Load voice orchestrator config from env and/or an external JSON file.
  * Hostnames, tokens, and API keys must never be committed to the repo.

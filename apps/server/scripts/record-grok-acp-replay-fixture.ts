@@ -487,13 +487,7 @@ const recordScenario = Effect.fn("recordGrokScenario")(function* (fixtureName: s
     Effect.provideService(Clock.Clock, wallClock),
   );
   const result = yield* runOrchestratorV2Scenario(scenario, { afterSteps: waitForGrokIdle }).pipe(
-    Effect.provide(
-      ProviderReplayHarness.layerWithRegistry(
-        scenario,
-        layerRegistry,
-        variant.runContinuationWorker === true ? { runContinuationWorker: true } : {},
-      ),
-    ),
+    Effect.provide(ProviderReplayHarness.layerWithRegistry(scenario, layerRegistry)),
     provideDeterministicTestRuntime,
     Effect.scoped,
   );

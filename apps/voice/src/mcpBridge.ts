@@ -273,6 +273,7 @@ export const createMockMcpBridge = (
   };
 };
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- This is thrown by the standalone Promise-based voice CLI before startup.
 export class MissingMcpUrlError extends Error {
   constructor() {
     super(

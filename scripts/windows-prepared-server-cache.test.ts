@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Tests create real temp directories and symlinks to verify fail-closed filesystem checks.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests create real temp directories and symlinks to verify fail-closed filesystem checks.
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";

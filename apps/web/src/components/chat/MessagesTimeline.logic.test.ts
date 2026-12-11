@@ -2707,129 +2707,156 @@ describe("v2 run and attempt history", () => {
     ).toBe("sleep 90 && echo slept");
   });
 
-  it.each([
-    [false, false],
-    [true, false],
-    [false, true],
-  ])(
-    "folds a stopped turn once a newer turn has run after it (stop requested first: %s, steered: %s)",
-    (requestedFirst, steered) => {
-      const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
-      const work = (id: string, runId: string, second: number) => ({
+  function expectFoldedStoppedTurn(
+    requestedFirst: boolean,
+    steered: boolean,
+    lastWorkStatus: "interrupted" | "completed" | "cancelled",
+    lastWorkEnd: number,
+    expectedLabel: string,
+  ) {
+    const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const work = (id: string, runId: string, second: number, endedSecond?: number) => ({
+      id,
+      kind: "work" as const,
+      createdAt: time(second),
+      entry: {
         id,
-        kind: "work" as const,
         createdAt: time(second),
-        entry: {
-          id,
-          createdAt: time(second),
-          runId: runId as never,
-          label: "Ran command",
-          tone: "tool" as const,
-        },
-      });
-      const message = (
-        id: string,
-        role: "user" | "assistant",
-        runId: string | null,
-        second: number,
-      ) => ({
-        id,
-        kind: "message" as const,
-        createdAt: time(second),
-        message: {
-          id: id as never,
-          role,
-          text: id,
-          runId: runId as never,
-          createdAt: time(second),
-          updatedAt: time(second),
-          streaming: false,
-        },
-      });
-      const interrupt = (
-        type: "run_interrupt_request" | "run_interrupt_result",
-        second: number,
-      ) => ({
-        id: type,
-        kind: "event" as const,
-        createdAt: time(second),
-        projectedItem: {
-          position: 0,
-          visibility: "local" as const,
-          sourceThreadId: "thread-1" as never,
-          sourceItemId: `item-${type}` as never,
-          item: {
-            id: `item-${type}`,
-            threadId: "thread-1",
-            runId: "turn-1",
-            nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 0,
-            status: "completed",
-            title: null,
-            startedAt: null,
-            completedAt: null,
-            updatedAt: {},
-            type,
-            message: "Stopped",
-          },
-        } as never,
-      });
-      const rows = deriveMessagesTimelineRows({
-        timelineEntries: [
-          message("prompt-1", "user", null, 0),
-          ...(requestedFirst ? [interrupt("run_interrupt_request", 1)] : []),
-          ...(steered
-            ? [
-                {
-                  ...message("first-reply", "assistant", "turn-1", 1),
-                  projectedItem: {
-                    item: { type: "assistant_message", status: "completed", phase: "final_answer" },
-                  } as never,
+        runId: runId as never,
+        label: "Ran command",
+        tone: "tool" as const,
+        ...(endedSecond === undefined
+          ? {}
+          : {
+              projectedItem: {
+                item: {
+                  type: "command_execution",
+                  status: lastWorkStatus,
+                  completedAt: DateTime.makeUnsafe(time(endedSecond)),
                 },
-                {
-                  ...message("first-steer", "user", "turn-1", 2),
-                  message: {
-                    ...message("first-steer", "user", "turn-1", 2).message,
-                    inputIntent: "steer" as const,
-                  },
-                },
-              ]
-            : []),
-          work("stopped-work-1", "turn-1", 2),
-          work("stopped-work-2", "turn-1", 4),
-          interrupt("run_interrupt_result", 5),
-          message("prompt-2", "user", null, 10),
-          work("next-work", "turn-2", 12),
-          message("next-reply", "assistant", "turn-2", 14),
-        ],
-        latestRun: {
-          runId: "turn-2" as never,
+              } as never,
+            }),
+      },
+    });
+    const message = (
+      id: string,
+      role: "user" | "assistant",
+      runId: string | null,
+      second: number,
+    ) => ({
+      id,
+      kind: "message" as const,
+      createdAt: time(second),
+      message: {
+        id: id as never,
+        role,
+        text: id,
+        runId: runId as never,
+        createdAt: time(second),
+        updatedAt: time(second),
+        streaming: false,
+      },
+    });
+    const interrupt = (type: "run_interrupt_request" | "run_interrupt_result", second: number) => ({
+      id: type,
+      kind: "event" as const,
+      createdAt: time(second),
+      projectedItem: {
+        position: 0,
+        visibility: "local" as const,
+        sourceThreadId: "thread-1" as never,
+        sourceItemId: `item-${type}` as never,
+        item: {
+          id: `item-${type}`,
+          threadId: "thread-1",
+          runId: "turn-1",
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
           status: "completed",
-          startedAt: time(10),
-          completedAt: time(14),
+          title: null,
+          startedAt: null,
+          completedAt: null,
+          updatedAt: {},
+          type,
+          message: "Stopped",
         },
-        isWorking: false,
-        turnDiffSummaries: [],
-        supportsConversationRollback: false,
-      });
+      } as never,
+    });
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        message("prompt-1", "user", null, 0),
+        ...(requestedFirst ? [interrupt("run_interrupt_request", 1)] : []),
+        ...(steered
+          ? [
+              {
+                ...message("first-reply", "assistant", "turn-1", 1),
+                projectedItem: {
+                  item: { type: "assistant_message", status: "completed", phase: "final_answer" },
+                } as never,
+              },
+              {
+                ...message("first-steer", "user", "turn-1", 2),
+                message: {
+                  ...message("first-steer", "user", "turn-1", 2).message,
+                  inputIntent: "steer" as const,
+                },
+              },
+            ]
+          : []),
+        work("stopped-work-1", "turn-1", 2),
+        work("stopped-work-2", "turn-1", 4, lastWorkEnd),
+        ...(lastWorkStatus === "cancelled" ? [] : [interrupt("run_interrupt_result", 5)]),
+        message("prompt-2", "user", null, 10),
+        work("next-work", "turn-2", 12),
+        message("next-reply", "assistant", "turn-2", 14),
+      ],
+      latestRun: {
+        runId: "turn-2" as never,
+        status: "completed",
+        startedAt: time(10),
+        completedAt: time(14),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
 
-      const foldedRunIds = rows.flatMap((row) => (row.kind === "turn-fold" ? [row.runId] : []));
-      const stoppedFoldId = steered ? "turn-1:steer:first-steer" : "turn-1";
-      expect(foldedRunIds).toContain("turn-2");
-      expect(foldedRunIds).toContain(stoppedFoldId);
-      if (steered) {
-        expect(foldedRunIds).not.toContain("turn-1");
-        expect(rows.some((row) => row.id === "first-reply")).toBe(true);
-      }
-      expect(rows.some((row) => row.id === "stopped-work-1")).toBe(false);
-      expect(rows.find((row) => row.id === `turn-fold:${stoppedFoldId}`)).toMatchObject({
-        label: "You stopped after 4s",
-      });
-    },
+    const foldedRunIds = rows.flatMap((row) => (row.kind === "turn-fold" ? [row.runId] : []));
+    const stoppedFoldId = steered ? "turn-1:steer:first-steer" : "turn-1";
+    expect(foldedRunIds).toContain("turn-2");
+    expect(foldedRunIds).toContain(stoppedFoldId);
+    if (steered) {
+      expect(foldedRunIds).not.toContain("turn-1");
+      expect(rows.some((row) => row.id === "first-reply")).toBe(true);
+    }
+    expect(rows.some((row) => row.id === "stopped-work-1")).toBe(false);
+    expect(rows.find((row) => row.id === `turn-fold:${stoppedFoldId}`)).toMatchObject({
+      label: expectedLabel,
+    });
+  }
+
+  it.each([
+    [false, "interrupted", 5, "You stopped after 5s"],
+    [false, "completed", 9, "You stopped after 5s"],
+    [false, "cancelled", 7, "Worked for 7s"],
+  ] as const)(
+    "folds a stopped turn once a newer turn has run after it (stop requested first: %s, last work %s)",
+    (requestedFirst, lastWorkStatus, lastWorkEnd, expectedLabel) =>
+      expectFoldedStoppedTurn(requestedFirst, false, lastWorkStatus, lastWorkEnd, expectedLabel),
+  );
+
+  it.each([
+    [false, false, "You stopped after 5s"],
+    [true, false, "You stopped after 5s"],
+    [false, true, "You stopped after 5s"],
+  ] as const)(
+    "folds a stopped turn once a newer turn has run after it (stop requested first: %s, steered: %s)",
+    (requestedFirst, steered, expectedLabel) =>
+      expectFoldedStoppedTurn(requestedFirst, steered, "interrupted", 5, expectedLabel),
   );
 });
 

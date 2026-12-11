@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real installers use disposable homes and stubbed release assets.
+// oxlint-disable effecttsgo/node-builtin-import -- Real installers use disposable homes and stubbed release assets.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

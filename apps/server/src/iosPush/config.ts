@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Node imports and validates Apple's PKCS#8 signing key.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Node imports and validates Apple's PKCS#8 signing key.
 import * as NodeCrypto from "node:crypto";
 import { IosPushTopic } from "@t3tools/contracts/iosPush";
 import * as Context from "effect/Context";

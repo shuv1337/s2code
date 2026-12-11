@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Runs the real publisher CLI against isolated command/HTTP fixtures; never reaches real publication tools.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the real publisher CLI against isolated command/HTTP fixtures; never reaches real publication tools.
 import { describe, expect, it } from "vite-plus/test";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

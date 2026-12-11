@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - crypto hashes migration SQL deterministically; net/tls validate IP-literal TLS identity without illegal IP SNI.
+// oxlint-disable effecttsgo/node-builtin-import -- crypto hashes migration SQL deterministically; net/tls validate IP-literal TLS identity without illegal IP SNI.
 import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 import * as NodeTls from "node:tls";

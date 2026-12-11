@@ -1,4 +1,4 @@
-// @effect-diagnostics anyUnknownInErrorContext:off nodeBuiltinImport:off - ScratchStack.deploy is typed with `any` in its error channel by Alchemy; crypto generates a real Ed25519 PEM fixture.
+// oxlint-disable effecttsgo/any-unknown-in-error-context, effecttsgo/node-builtin-import -- ScratchStack.deploy is typed with `any` in its error channel by Alchemy.
 import * as NodeCrypto from "node:crypto";
 import { inMemoryState } from "alchemy/State";
 import * as Test from "@alchemy.run/test/Vitest";

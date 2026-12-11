@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Ownership is checked before either Node or Effect startup opens state.
+// oxlint-disable effecttsgo/node-builtin-import -- Ownership is checked before either Node or Effect startup opens state.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";

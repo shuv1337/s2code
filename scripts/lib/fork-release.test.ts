@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads checked-in release recipes as contract fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads checked-in release recipes as contract fixtures.
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

@@ -35,7 +35,7 @@ const decodeServiceState = Schema.decodeUnknownEffect(
 
 export class LocalServerAttachmentError extends Schema.TaggedError<LocalServerAttachmentError>()(
   "LocalServerAttachmentError",
-  { reason: Schema.String },
+  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message() {
     return this.reason;
@@ -84,9 +84,10 @@ export const discover = Effect.fn("desktop.localServerAttach.discover")(function
   const readRuntime = fs.readFileString(runtimePath).pipe(
     Effect.flatMap(decodeRuntime),
     Effect.mapError(
-      () =>
+      (cause) =>
         new LocalServerAttachmentError({
           reason: "Cannot read the local server runtime record.",
+          cause,
         }),
     ),
   );
@@ -121,6 +122,7 @@ export const discover = Effect.fn("desktop.localServerAttach.discover")(function
     Effect.flatMap(decodeAttachment),
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- Decode errors can contain the attachment's bootstrap credential.
         new LocalServerAttachmentError({
           reason: "Cannot read the local server attachment record.",
         }),
@@ -169,6 +171,7 @@ export const discover = Effect.fn("desktop.localServerAttach.discover")(function
     Effect.timeout("3 seconds"),
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- Authentication failures must not carry the bootstrap credential or response.
         new LocalServerAttachmentError({
           reason:
             "The existing local server is unavailable or rejected desktop authentication. Restart that server, then retry.",

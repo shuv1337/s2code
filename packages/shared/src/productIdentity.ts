@@ -142,7 +142,7 @@ export function applyProductEnvironment(env: Record<string, string | undefined>)
     readEnvironmentValue(env, "T3CODE_HOME")?.trim() &&
     readEnvironmentValue(env, "T3CODE_HOME")?.trim() !== readProductValue(env, "HOME")
   ) {
-    // @effect-diagnostics-next-line globalConsole:off - Runs before the Effect/logger runtime is initialized.
+    // oxlint-disable-next-line effecttsgo/global-console -- Runs before the Effect/logger runtime is initialized.
     console.error("s2code: ignoring T3CODE_HOME; use S2CODE_HOME to configure the fork's home.");
   }
   const resolved = resolveProductEnvironment(env);

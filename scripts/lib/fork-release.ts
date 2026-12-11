@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Validates Ed25519 SPKI PEM in release preflight.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Validates Ed25519 SPKI PEM in release preflight.
 import * as NodeCrypto from "node:crypto";
 import {
   CLI_ARCHIVE_PLATFORM_KEYS,

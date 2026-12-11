@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Offline artifact fixtures validate real manifest and checksum preparation, never publication.
+// oxlint-disable effecttsgo/node-builtin-import -- Offline artifact fixtures validate real manifest and checksum preparation, never publication.
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

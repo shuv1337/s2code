@@ -132,6 +132,12 @@ const policies = (): ReadonlyArray<Policy> => [
     toggle: "WorktreeLayoutCommands",
   },
   {
+    id: "LinkedEnvironments",
+    title: "Allow linked environments",
+    help: "Disabled stops this machine from linking to other environments and from accepting links. Existing links stop working but can still be unlinked.",
+    toggle: "LinkedEnvironments",
+  },
+  {
     id: "Telemetry",
     title: "Allow agent feedback delivery",
     help: "Disabled stops opt-in agent feedback reports from leaving this machine. Background usage data and relay traces are always off.",

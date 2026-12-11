@@ -581,8 +581,10 @@ it.effect(
       const teardown = yield* fixture.controller
         .disableMany([home, work].map((id) => [id, { discardCredentials: true, label: id }]))
         .pipe(Effect.forkChild);
-      yield* Effect.promise(() =>
-        Promise.all([...fixture.firstDelete.values()].map(({ promise }) => promise)),
+      yield* Effect.forEach(
+        fixture.firstDelete.values(),
+        ({ promise }) => Effect.promise(() => promise),
+        { concurrency: 2 },
       );
       yield* TestClock.adjust("9999 millis");
       expect(fixture.preference.get(home)).toMatchObject({ state: "pending-unregister" });

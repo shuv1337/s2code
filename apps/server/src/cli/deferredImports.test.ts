@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runtime paths in fixtures stand in for the CLI process boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Runtime paths in fixtures stand in for the CLI process boundary.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";

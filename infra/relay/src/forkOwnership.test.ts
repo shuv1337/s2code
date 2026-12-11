@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Offline guard checks inspect source and workflows without provisioning providers.
+// oxlint-disable effecttsgo/node-builtin-import -- Offline guard checks inspect source and workflows without provisioning providers.
 import * as NodeFS from "node:fs";
 import { UPSTREAM_HOSTED_DOMAINS } from "@t3tools/shared/hostedConfig";
 import { assert, describe, expect, it } from "@effect/vitest";

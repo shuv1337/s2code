@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Tests exercise real Ed25519 signatures.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Tests exercise real Ed25519 signatures.
 import * as NodeCrypto from "node:crypto";
 import { EnvironmentId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";

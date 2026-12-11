@@ -87,7 +87,7 @@ const makeLayerTest = (options?: Parameters<typeof ProviderReplayHarness.layerWi
 const layerTest = makeLayerTest();
 const pooled = { driver: adapter.driver, disableOnUsageLimit: true };
 const layerSpentProvider = makeLayerTest({
-  settingsOverrides: {
+  settings: {
     providerInstances: {
       [instanceId]: {
         ...pooled,

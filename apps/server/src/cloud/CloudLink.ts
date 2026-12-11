@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no createPublicKey.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no createPublicKey.
 import * as NodeCrypto from "node:crypto";
 import { forkCliCommand } from "../cli/invocation.ts";
 import {
@@ -151,6 +151,7 @@ export class CloudLinkRelayConfigInvalidError extends Schema.TaggedError<CloudLi
       "cloudUserId",
       "cloudMintPublicKey",
     ]),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
@@ -749,6 +750,7 @@ const make = Effect.gen(function* () {
     const activate = activateManagedTunnel(input);
     return retryRuntimeFailures
       ? activate.pipe(
+          // oxlint-disable-next-line t3code/no-unbounded-retry -- startup recovery waits for a cloudflared that is missing or failed to spawn; the while predicate or interruption ends it
           Effect.retry({
             while: (error) =>
               error._tag === "CloudLinkEndpointUnavailableError" &&

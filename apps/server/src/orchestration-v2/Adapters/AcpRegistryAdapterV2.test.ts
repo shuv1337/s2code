@@ -1319,10 +1319,7 @@ describe("AcpRegistryAdapterV2", () => {
         undefined,
         false,
       );
-      assert.isUndefined(
-        fallback.runtime.hasPendingBackgroundWork,
-        "an adapter without a continuation dispatcher must use ordinary prompt completion",
-      );
+      assert.isFalse(yield* fallback.runtime.hasPendingBackgroundWork!);
       yield* fallback.runtime.startTurn(fallback.turnInput(1));
       const completed = yield* fallback.until((event) => event.type === "turn.terminal");
       assert.isTrue(
@@ -1461,12 +1458,15 @@ describe("AcpRegistryAdapterV2", () => {
         };
         return { new: sent("session/new"), load: sent("session/load") };
       });
-      const plainHttp = (authorization: string) => [
+      const proxyHttp = (authorization: string) => [
         {
           type: "http",
           name: "t3-code",
           url: endpoint,
-          headers: [{ name: "Authorization", value: authorization }],
+          headers: [
+            { name: "Authorization", value: authorization },
+            { name: "t3-tool-exposure", value: "deferred-proxy" },
+          ],
         },
       ];
       const http = (authorization: string) => [
@@ -1492,6 +1492,15 @@ describe("AcpRegistryAdapterV2", () => {
           ],
         },
       ];
+      const proxyStdio = (authorization: string) => [
+        {
+          ...stdio(authorization)[0]!,
+          env: [
+            ...stdio(authorization)[0]!.env,
+            { name: "T3_ACP_MCP_TOOL_EXPOSURE", value: "deferred-proxy" },
+          ],
+        },
+      ];
 
       assert.deepEqual(
         yield* sessionMcpServers({ agentId: "github-copilot-cli" }, { T3_ACP_MCP_HTTP: "1" }),
@@ -1510,14 +1519,9 @@ describe("AcpRegistryAdapterV2", () => {
         load: stdio("Bearer rotated-token"),
       });
       assert.deepEqual(yield* sessionMcpServers({ agentId: "gemini" }, { T3_ACP_MCP_HTTP: "1" }), {
-        new: stdio("Bearer opened-token"),
-        load: stdio("Bearer rotated-token"),
+        new: proxyStdio("Bearer opened-token"),
+        load: proxyStdio("Bearer rotated-token"),
       });
-      const proxyStdio = (authorization: string) =>
-        stdio(authorization).map((server) => ({
-          ...server,
-          env: [...server.env, { name: "T3_ACP_MCP_TOOL_EXPOSURE", value: "deferred-proxy" }],
-        }));
       for (const commandPath of ["agy", "antigravity", "/usr/local/bin/agy"]) {
         assert.deepEqual(
           yield* sessionMcpServers({ source: "local", commandPath, commandArgs: ["acp"] }),
@@ -1531,14 +1535,14 @@ describe("AcpRegistryAdapterV2", () => {
         commandPath: "C:\\tools\\cmdc.exe",
         commandArgs: ["acp"],
       };
-      // Command Code is not Copilot: no deferred tool-exposure header.
+      // Non-Claude ACP Registry agents defer optional tools via deferred-proxy.
       assert.deepEqual(yield* sessionMcpServers(commandCode, { T3_ACP_MCP_HTTP: "1" }), {
-        new: plainHttp("Bearer opened-token"),
-        load: plainHttp("Bearer rotated-token"),
+        new: proxyHttp("Bearer opened-token"),
+        load: proxyHttp("Bearer rotated-token"),
       });
       assert.deepEqual(yield* sessionMcpServers(commandCode), {
-        new: stdio("Bearer opened-token"),
-        load: stdio("Bearer rotated-token"),
+        new: proxyStdio("Bearer opened-token"),
+        load: proxyStdio("Bearer rotated-token"),
       });
       // Local agy uses HTTP MCP with compact exposure on t3-code,
       // and falls back to stdio when the agent does not advertise HTTP MCP capabilities.
@@ -1562,13 +1566,13 @@ describe("AcpRegistryAdapterV2", () => {
         new: compactHttp("Bearer opened-token"),
         load: compactHttp("Bearer rotated-token"),
       });
-      // Any other local agent keeps the stdio bridge.
+      // Any other local agent keeps the stdio bridge with deferred-proxy.
       assert.deepEqual(
         yield* sessionMcpServers(
           { source: "local", commandPath: "C:\\tools\\node.exe", commandArgs: ["agent.mjs"] },
           { T3_ACP_MCP_HTTP: "1" },
         ),
-        { new: stdio("Bearer opened-token"), load: stdio("Bearer rotated-token") },
+        { new: proxyStdio("Bearer opened-token"), load: proxyStdio("Bearer rotated-token") },
       );
     }).pipe(Effect.provide(layerTest)),
   );
@@ -2459,7 +2463,7 @@ describe("AcpRegistryAdapterV2", () => {
       const terminal = events.at(-1);
       if (terminal?.type !== "turn.terminal") throw new Error("Missing root terminal");
       const cards = events.flatMap((event) => (event.type === "subagent.updated" ? [event] : []));
-      assert.deepEqual([...new Set(cards.map((event) => event.subagent.id))].length, 1);
+      assert.deepEqual(new Set(cards.map((event) => event.subagent.id)).size, 1);
       assert.equal(cards.at(-1)?.subagent.status, "completed");
       assert.isFalse(yield* session.runtime.hasPendingBackgroundWork!);
     }).pipe(Effect.provide(layerTest)),

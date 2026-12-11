@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the standalone bridge's audit output in a disposable directory.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

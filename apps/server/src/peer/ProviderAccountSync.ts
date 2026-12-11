@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  managedCapabilityDenial,
   PROVIDER_ACCOUNT_SYNC_MAX_RECORDS,
   ProviderAccountSyncResult,
   ProviderAccountUsageLimitRecord,
@@ -406,7 +407,7 @@ const make = Effect.gen(function* () {
 
   const syncNow: ProviderAccountSync["Service"]["syncNow"] = Effect.gen(function* () {
     const current = yield* settings.getSettings;
-    if (!current.linkedEnvironmentsEnabled) return;
+    if (managedCapabilityDenial(settings.managedPolicy, "linkedEnvironments") !== undefined) return;
     // Without a pool or a state to pass on, an exchange could change nothing on either side.
     const pooled = Object.values(current.providerInstances).some(
       (instance) => instance.disableOnUsageLimit === true,

@@ -1287,6 +1287,7 @@ export function extractMcpToolCallIdentity(
     }
   }
   const candidates = [
+    toolCall.data.name,
     meta?.toolName,
     claudeCode?.toolName,
     gooseToolCall?.toolName,

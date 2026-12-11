@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off -- CI Git-tree comparison; no runtime app dependency or release side effect.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- CI Git-tree comparison; no runtime app dependency or release side effect.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";

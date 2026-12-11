@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- APNs requires ES256 signatures in P1363 format.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- APNs requires ES256 signatures in P1363 format.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp2 from "node:http2";
 import type { IosPushRegistration } from "@t3tools/contracts/iosPush";

@@ -158,10 +158,10 @@ export class VoiceController {
     this.#confirmText = "";
     this.#clearLookups();
     this.#resetReport(target, mode);
-    // @effect-diagnostics-next-line globalDate:off - event-log offsets in the imperative media controller
+    // oxlint-disable-next-line effecttsgo/global-date -- event-log offsets in the imperative media controller
     this.#startedAt = Date.now();
     this.#update({ ...initial, phase: "connecting", target, mode });
-    // @effect-diagnostics-next-line globalTimers:off - this imperative media controller also runs outside an Effect runtime
+    // oxlint-disable-next-line effecttsgo/global-timers -- this imperative media controller also runs outside an Effect runtime
     this.#startupTimer = setTimeout(() => {
       if (epoch === this.#epoch)
         void this.#fail("Voice did not become ready. Check your connection and retry.");
@@ -190,7 +190,7 @@ export class VoiceController {
           }
           if (state === "failed" || state === "disconnected" || state === "closed") {
             this.#sawDrop = true;
-            // @effect-diagnostics-next-line globalDate:off - event-log offsets in the imperative media controller
+            // oxlint-disable-next-line effecttsgo/global-date -- event-log offsets in the imperative media controller
             this.#dropAt = Date.now();
             void this.#fail("Voice connection lost. Start a new call to reconnect.");
           }
@@ -256,7 +256,7 @@ export class VoiceController {
     this.#update({ phase: "finishing" });
     this.#transport?.setMuted(true);
     const finalized = await new Promise<boolean>((resolve) => {
-      // @effect-diagnostics-next-line globalTimers:off - bounds the native/browser data-channel final transcript wait
+      // oxlint-disable-next-line effecttsgo/global-timers -- bounds the native/browser data-channel final transcript wait
       const timer = setTimeout(() => resolve(false), 5000);
       this.#dictationDone = () => {
         clearTimeout(timer);
@@ -374,7 +374,7 @@ export class VoiceController {
   }
   #armFlush() {
     if (this.#flushTimer !== undefined) return;
-    // @effect-diagnostics-next-line globalTimers:off - batches voice diagnostics in the imperative media controller
+    // oxlint-disable-next-line effecttsgo/global-timers -- batches voice diagnostics in the imperative media controller
     this.#flushTimer = setTimeout(() => {
       void this.#flush();
     }, REPORT_FLUSH_MS);
@@ -401,7 +401,7 @@ export class VoiceController {
     this.#enqueue({
       type: "connect",
       attempt: Math.min(100, this.#connectAttempt),
-      // @effect-diagnostics-next-line globalDate:off - event-log offsets in the imperative media controller
+      // oxlint-disable-next-line effecttsgo/global-date -- event-log offsets in the imperative media controller
       latencyMs: reportMs(Date.now() - this.#startedAt),
     });
   }
@@ -411,7 +411,7 @@ export class VoiceController {
     this.#enqueue({
       type: "disconnect",
       attempt: Math.min(100, this.#connectAttempt),
-      // @effect-diagnostics-next-line globalDate:off - event-log offsets in the imperative media controller
+      // oxlint-disable-next-line effecttsgo/global-date -- event-log offsets in the imperative media controller
       latencyMs: reportMs(Date.now() - this.#startedAt),
     });
   }
@@ -423,7 +423,7 @@ export class VoiceController {
     this.#enqueue({
       type: "reconnect",
       attempt: Math.min(100, this.#connectAttempt),
-      // @effect-diagnostics-next-line globalDate:off - event-log offsets in the imperative media controller
+      // oxlint-disable-next-line effecttsgo/global-date -- event-log offsets in the imperative media controller
       latencyMs: reportMs(Date.now() - this.#dropAt),
     });
   }
@@ -432,7 +432,7 @@ export class VoiceController {
     if (role === "assistant") this.#endTurn("user");
     if (role === "user") this.#endTurn("assistant");
     const id = `${role === "user" ? "u" : "a"}${++this.#turnCount}`;
-    // @effect-diagnostics-next-line globalDate:off - event-log offsets in the imperative media controller
+    // oxlint-disable-next-line effecttsgo/global-date -- event-log offsets in the imperative media controller
     this.#turns[role] = { id, startedAt: Date.now(), text: "" };
     this.#enqueue({ type: "turn.start", turnId: id, role });
   }
@@ -446,7 +446,7 @@ export class VoiceController {
     const turn = this.#turns[role];
     if (!turn) return;
     delete this.#turns[role];
-    // @effect-diagnostics-next-line globalDate:off - event-log offsets in the imperative media controller
+    // oxlint-disable-next-line effecttsgo/global-date -- event-log offsets in the imperative media controller
     const durationMs = reportMs(Date.now() - turn.startedAt);
     const firstAudioMs =
       role === "assistant" && turn.audioAt !== undefined
@@ -469,7 +469,7 @@ export class VoiceController {
   #markAudio() {
     this.#beginTurn("assistant");
     const turn = this.#turns.assistant;
-    // @effect-diagnostics-next-line globalDate:off - event-log offsets in the imperative media controller
+    // oxlint-disable-next-line effecttsgo/global-date -- event-log offsets in the imperative media controller
     if (turn && turn.audioAt === undefined) turn.audioAt = Date.now();
   }
   #auditEvent(event: Record<string, unknown>) {
@@ -540,7 +540,7 @@ export class VoiceController {
     const detail = lookupFailureMessage(nested ?? event);
     const entry = {
       id: ++this.#eventCount,
-      // @effect-diagnostics-next-line globalDate:off - event-log offsets in the imperative media controller
+      // oxlint-disable-next-line effecttsgo/global-date -- event-log offsets in the imperative media controller
       seconds: Math.round((Date.now() - this.#startedAt) / 100) / 10,
       type: nested ? `response.event/${type}` : type,
       ...(detail ? { detail } : {}),
@@ -590,7 +590,7 @@ export class VoiceController {
     const lookup = this.#lookups.get(id);
     if (!lookup) return;
     clearTimeout(lookup.timer);
-    // @effect-diagnostics-next-line globalTimers:off - lookup watchdog in the imperative media controller
+    // oxlint-disable-next-line effecttsgo/global-timers -- lookup watchdog in the imperative media controller
     lookup.timer = setTimeout(
       () => this.#failLookup(id, "No response from the lookup for 15 seconds."),
       LOOKUP_STALL_MS,
@@ -626,7 +626,7 @@ export class VoiceController {
       this.#confirmText = "";
       this.#update({ confirmation: { callId, prompt: result.output } });
       clearTimeout(this.#confirmationTimer);
-      // @effect-diagnostics-next-line globalTimers:off - spoken confirmation expires in the imperative media controller
+      // oxlint-disable-next-line effecttsgo/global-timers -- spoken confirmation expires in the imperative media controller
       this.#confirmationTimer = setTimeout(() => void this.confirm(false), 20_000);
       this.#transport?.send({
         type: "session.commentary.append",

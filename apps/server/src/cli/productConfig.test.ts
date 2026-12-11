@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real startup resolution uses disposable homes, not a running server.
+// oxlint-disable effecttsgo/node-builtin-import -- Real startup resolution uses disposable homes, not a running server.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";

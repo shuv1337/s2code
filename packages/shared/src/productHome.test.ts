@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Disposable ownership fixtures never use real state.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable ownership fixtures never use real state.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

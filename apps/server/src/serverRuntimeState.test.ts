@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The race fixture synchronously replaces a file from a Node SQLite hook.
+// oxlint-disable effecttsgo/node-builtin-import -- The race fixture synchronously replaces a file from a Node SQLite hook.
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -58,6 +58,7 @@ const settled = (outcome: Outcome): Settled => {
       return onFulfilled ? settled(attempt(() => onFulfilled(outcome.value))) : settled(outcome);
     return onRejected ? settled(attempt(() => onRejected(outcome.error))) : settled(outcome);
   };
+  // oxlint-disable-next-line unicorn/no-thenable -- The fixture deliberately invokes the handler synchronously.
   return { then, catch: (onRejected) => then(undefined, onRejected) };
 };
 

@@ -1,7 +1,7 @@
 import type { ExpoConfig } from "expo/config";
 import { applyDevelopmentProductOverrides } from "@t3tools/shared/productIdentity";
 import { forkHostedOrigin, forkClerkPublishableKey } from "@t3tools/shared/hostedConfig";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Expo config runs before any Effect runtime.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Expo config runs before any Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import { materializeMobileFirebaseConfig } from "../../scripts/lib/mobile-firebase-config.ts";

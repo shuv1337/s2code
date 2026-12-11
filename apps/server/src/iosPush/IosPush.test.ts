@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Generate temporary P-256 PEM files for APNs configuration tests.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Generate temporary P-256 PEM files for APNs configuration tests.
 import * as NodeCrypto from "node:crypto";
 import { expect, it } from "@effect/vitest";
 import {

@@ -45,6 +45,7 @@ export const layer = HttpApiBuilder.group(EnvironmentHttpApi, "iosPush", (handle
               Effect.flatMap(decodeRegistration),
               Effect.mapError(
                 () =>
+                  // oxlint-disable-next-line t3code/require-error-cause -- Parse failures can include the push token.
                   new EnvironmentHttpBadRequestError({
                     message: "Invalid iOS push registration.",
                   }),

@@ -700,6 +700,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     forgetListing(host.id);
     listingOwners.set(host.id, host);
   };
+  let listingStarts = 0;
+  const publishedListingStarts = new WeakMap<DeviceHost.DeviceHost["Service"], number>();
 
   const recordListingFailure = (
     host: DeviceHost.DeviceHost["Service"],
@@ -916,6 +918,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       `${session.hostId}\u0000${session.deviceId}\u0000${session.threadId}\u0000${session.openedAt}`;
     const before = new Set((yield* SynchronizedRef.get(stateRef)).state.sessions.map(sessionKey));
     const startedAt = host ? (listingRevisions.get(host) ?? 0) : 0;
+    const listingStart = ++listingStarts;
     const { devices, detail, androidDiscoveryIncomplete, incompletePlatforms } =
       yield* fetchDevices(ready).pipe(
         Effect.tapError((error) =>
@@ -928,6 +931,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       Effect.gen(function* () {
         if (!(yield* readDeviceSettings).enabled || hosts.get(ready.hostId) !== host)
           return (yield* SynchronizedRef.get(stateRef)).state;
+        if (listingStart < (publishedListingStarts.get(host) ?? 0))
+          return (yield* SynchronizedRef.get(stateRef)).state;
+        publishedListingStarts.set(host, listingStart);
         claimListing(host);
         listingRevisions.set(host, (listingRevisions.get(host) ?? 0) + 1);
         if (incompletePlatforms.length > 0 || androidDiscoveryIncomplete) {

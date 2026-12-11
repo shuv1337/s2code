@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Creates and reads disposable voice audit files.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
