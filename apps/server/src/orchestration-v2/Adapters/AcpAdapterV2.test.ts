@@ -1489,7 +1489,7 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.live.each(["cancelled", "rejected", "tool", "direct", "busy"] as const)(
+  it.live.each(["cancelled", "rejected", "tool", "direct", "busy", "verify"] as const)(
     "pairs concurrent prompt responses in wire order before %s continuation output",
     (continuation) =>
       Effect.gen(function* () {
@@ -1505,6 +1505,7 @@ describe("AcpAdapterV2", () => {
         const firstCallbackFinished = yield* Deferred.make<void>();
         const gate = makeProviderReplayGate(["steer-response"]);
         const firstStop = continuation === "cancelled" ? "cancelled" : "end_turn";
+        let checkedRetiredReply = false;
         const promptError = (message: string) => ({ error: { code: -32603, message } });
         const update = (sessionUpdate: Record<string, unknown>) => ({
           type: "emit_inbound",
@@ -1609,6 +1610,9 @@ describe("AcpAdapterV2", () => {
                 sessionUpdate: "agent_message_chunk",
                 content: { type: "text", text: "after the steer" },
               }),
+              ...(continuation === "verify"
+                ? [update({ sessionUpdate: "usage_update", used: 9000, size: 1048576 })]
+                : []),
               update({ sessionUpdate: "session_info_update", title: "steer output" }),
               {
                 type: "emit_inbound",
@@ -1647,6 +1651,19 @@ describe("AcpAdapterV2", () => {
             driver: ACP_TEST_DRIVER,
             capabilities: AcpProviderCapabilitiesV2,
             steersWithPrompt: () => true,
+            ...(continuation === "verify"
+              ? {
+                  replyEndsWithUsageUpdate: true,
+                  unsettledReplyVerifyGrace: "10 seconds",
+                  watchPromptOutcome: () =>
+                    Effect.succeed((_result, options) =>
+                      Effect.sync(() => {
+                        if (options?.retired) checkedRetiredReply = true;
+                        return undefined;
+                      }),
+                    ),
+                }
+              : {}),
             makeRuntime: (input) =>
               replayRuntime({
                 ...input,
@@ -1738,9 +1755,12 @@ describe("AcpAdapterV2", () => {
             event.type === "provider_thread.updated" &&
             event.providerThread.nativeMetadata?.title === "steer output",
         );
-        if (continuation === "direct") {
+        if (continuation === "direct" || continuation === "verify") {
           yield* Deferred.succeed(releaseFirstResponseLog, undefined);
           yield* Deferred.await(firstCallbackFinished);
+        }
+        if (continuation === "verify") {
+          yield* TestClock.adjust("10 seconds");
         }
         gate.release("steer-response");
         const terminalEvents = yield* until((event) => event.type === "turn.terminal");
@@ -1768,7 +1788,13 @@ describe("AcpAdapterV2", () => {
             : "partial_answer",
         );
         assert.equal(replies.at(-1)?.text, "after the steer");
-      }).pipe(Effect.provide(layerTest), Effect.scoped),
+        if (continuation === "verify") {
+          assert.isTrue(checkedRetiredReply, "the newer prompt's reply verification still runs");
+        }
+      }).pipe(
+        Effect.provide([layerTest, continuation === "verify" ? TestClock.layer() : Layer.empty]),
+        Effect.scoped,
+      ),
   );
 
   it.live.each(["details"] as const)(

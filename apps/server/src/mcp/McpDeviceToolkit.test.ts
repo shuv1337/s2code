@@ -717,6 +717,7 @@ describe("device targeting across hosts", () => {
           isCurrentThread: false,
           ...(kind === "ssh" ? { threadId: holder, threadTitle: "Design review" } : {}),
         };
+        const launcher = "C:\\Users\\O'Neil\\T3 Code\\agent-device.cmd";
         yield* run(
           [],
           ({ opened, call }) =>
@@ -742,7 +743,9 @@ describe("device targeting across hosts", () => {
               });
               const { quickStart } = busy.structuredContent as { quickStart: string };
               expect(quickStart.split("\n")[0]).toMatch(/^DEVICE_IN_USE:/);
-              expect(quickStart.split("\n")[0]).toContain(`close --session=${ownerSession}`);
+              expect(quickStart.split("\n")[0]).toContain(
+                `& 'C:\\Users\\O''Neil\\T3 Code\\agent-device.cmd' close --session=${ownerSession}`,
+              );
               if (kind === "ssh")
                 expect(quickStart.split("\n")[0]).toContain(`"Design review" (${holder})`);
               expect(opened).toEqual([macOpen]);
@@ -757,13 +760,17 @@ describe("device targeting across hosts", () => {
                 agentDevice: { command: expect.any(String) },
               });
             }),
-          { agentSessionOwners: service.agentSessionOwners },
+          {
+            agentSessionOwners: service.agentSessionOwners,
+            agentLauncher: () => Effect.succeedSome(launcher),
+          },
           (id) =>
             id === holder
               ? { ...McpToolAccessTestkit.liveThreadShell(id), title: "Design review" }
               : McpToolAccessTestkit.liveThreadShell(id),
         );
       }).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
         Effect.provide(
           Layer.mergeAll(
             NodeCrypto.layer,

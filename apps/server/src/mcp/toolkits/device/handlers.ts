@@ -40,13 +40,17 @@ const commandWord = (value: string, platform: NodeJS.Platform) =>
     ? "& '" + value.replaceAll("'", "''") + "'"
     : shellWord(value);
 
-function busyAgentDeviceWarning(owner: DeviceAgentSessionOwner, command: string): string {
+function busyAgentDeviceWarning(
+  owner: DeviceAgentSessionOwner,
+  command: string,
+  platform: NodeJS.Platform,
+): string {
   const { session, threadId, threadTitle } = owner;
   const holder = threadTitle ? `${JSON.stringify(threadTitle)} (${threadId})` : threadId;
   const label = `${JSON.stringify(session)}${holder ? ` in thread ${holder}` : ""}`;
   return [
     `DEVICE_IN_USE: agent-device session ${label} holds this device. Do not use the device or close its session unless the user explicitly asks you to take it over. Otherwise, choose an unreserved device from device_list or wait.`,
-    `If authorized, run ${shellWord(command)} close --session=${shellWord(session)} or call device_close in the owning thread, without shutting down the device. Then open the app with your own launcher session.`,
+    `If authorized, run ${commandWord(command, platform)} close --session=${shellWord(session)} or call device_close in the owning thread, without shutting down the device. Then open the app with your own launcher session.`,
   ].join(" ");
 }
 
@@ -432,12 +436,13 @@ const handlers = {
         });
       }
       const command = launcher.value;
+      const platform = yield* HostProcess.Platform;
       return {
         device: agentSessionOwner ? { ...device, agentSessionOwner } : device,
         agentDevice: { command, targetArgs, session: agent.session },
         quickStart: [
           ...(agentSessionOwner && !agentSessionOwner.isCurrentThread
-            ? [busyAgentDeviceWarning(agentSessionOwner, command)]
+            ? [busyAgentDeviceWarning(agentSessionOwner, command, platform)]
             : holders.length > 0
               ? [
                   holders.length === 1
@@ -457,7 +462,7 @@ const handlers = {
               : hostKind === "eas"
                 ? { kind: "eas" }
                 : undefined,
-            yield* HostProcess.Platform,
+            platform,
           ),
         ].join("\n"),
       };

@@ -12112,7 +12112,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     rollbackOfferedAppContext();
                   }
                   if (context.finalized || followsAgentWorkState) return;
-                  yield* cancelUnsettledReplyVerification(context);
                   const stopFailure = stopReasonFailure(result.stopReason, result.error);
                   const cleanStop = result.stopReason !== "cancelled" && stopFailure === undefined;
                   // ACP v2 reports a failed prompt through its idle stop reason, not an RPC error.
@@ -12139,6 +12138,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     }
                     return;
                   }
+                  yield* cancelUnsettledReplyVerification(context);
                   const resumeWith = hiddenFailure?.resumeWith;
                   if (
                     hiddenFailure !== undefined &&
@@ -13311,9 +13311,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 },
               }),
           hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
-          ...(flavor.backgroundTasksEndWithProcess === true
-            ? { backgroundTasksEndWithProcess: true as const }
-            : {}),
           // Root-subscription probe: only T3's own trailing transcript reads. Replacement checks
           // (includeSubagents) keep the session-wide answer they used before this probe existed.
           hasPendingBackgroundWorkForThread: (providerThread, options) =>
