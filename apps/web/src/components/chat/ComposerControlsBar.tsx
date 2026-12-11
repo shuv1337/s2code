@@ -90,6 +90,7 @@ export function ComposerControlsBar(props: {
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
   modelAliasChip?: ReactNode;
+  modelAliasActive?: boolean;
 }) {
   const {
     environmentId,
@@ -223,8 +224,9 @@ export function ComposerControlsBar(props: {
         MODEL_TRIGGER_STATES,
         composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
       )}
-      triggerSuffix={effort.suffix}
-      triggerDetail={effort.detail}
+      {...(props.modelAliasActive
+        ? { triggerLabel: gt`Choose model` }
+        : { triggerSuffix: effort.suffix, triggerDetail: effort.detail })}
       triggerShortcuts={
         pickerOwnsModeShortcut ? "composer.effort composer.mode" : "composer.effort"
       }

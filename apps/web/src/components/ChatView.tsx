@@ -4314,6 +4314,7 @@ export default function ChatView(props: ChatViewProps) {
                                   isResuming
                                 }
                                 canResume={canResume && missingWorkspace === null}
+                                resumeUsesConcreteModel={resumableRunId !== null}
                                 isRevertingCheckpoint={isRevertingCheckpoint}
                                 sendDisabledReason={
                                   !canOperateThread

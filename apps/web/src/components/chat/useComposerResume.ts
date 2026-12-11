@@ -102,6 +102,12 @@ export function useComposerResume(input: ComposerResumeInput) {
       return;
     }
     const threadId = activeThread.id;
+    // The composer ref follows navigation; take the continuation's model before awaiting anything.
+    const sendContext = resumableRunId === null ? undefined : composerRef.current?.getSendContext();
+    if (sendContext?.concreteProviderSendBlockReason) {
+      setThreadError(threadId, sendContext.concreteProviderSendBlockReason);
+      return;
+    }
     sendInFlightRef.current = true;
     setResumingThreadKeys((current) => new Set(current).add(routeThreadKey));
     setThreadError(threadId, null);
@@ -110,9 +116,7 @@ export function useComposerResume(input: ComposerResumeInput) {
       if (resumableRunId === null) {
         return resumeThreadQueue({ environmentId, input: { threadId } });
       }
-      // Read before the first await: the composer follows the route, so after the user switches
-      // threads it holds the other thread's model.
-      const modelSelection = composerRef.current?.getSendContext().selectedModelSelection;
+      const modelSelection = sendContext?.selectedModelSelection;
       const createdAt = new Date().toISOString();
       const settingsResult = await persistThreadSettingsForNextTurn({
         threadId,

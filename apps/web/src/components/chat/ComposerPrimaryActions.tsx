@@ -65,6 +65,7 @@ interface ComposerPrimaryActionsProps {
   isPreparingWorktree: boolean;
   hasSendableContent: boolean;
   canResume?: boolean;
+  resumeUsesConcreteModel?: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
   isEditingQueuedMessage?: boolean;
   onSubmitMessage?: MouseEventHandler<HTMLButtonElement>;
@@ -266,6 +267,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isPreparingWorktree,
   hasSendableContent,
   canResume = false,
+  resumeUsesConcreteModel = false,
   preserveComposerFocusOnPointerDown = false,
   isEditingQueuedMessage = false,
   onSubmitMessage,
@@ -296,10 +298,11 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   });
   const isQueuing = !isEditingQueuedMessage && dispatchMode === "queue";
   const alternateAction = alternateComposerDispatchAction(followUpBehavior);
-  const providerBlock =
-    pendingAction || composerModelAliasForMode(modelAlias, dispatchMode, freshContext)
-      ? null
-      : concreteProviderSendBlockReason;
+  const showResume = canResume && !hasSendableContent && !isEditingQueuedMessage;
+  const canUseAlias =
+    !(showResume && resumeUsesConcreteModel) &&
+    composerModelAliasForMode(modelAlias, dispatchMode, freshContext) !== undefined;
+  const providerBlock = pendingAction || canUseAlias ? null : concreteProviderSendBlockReason;
   const blockedReason = sendDisabledReason ?? providerBlock ?? null;
   const isSendDisabled = !canOperateThread || blockedReason !== null;
   const stageBackdropVariant = useSidebarStageBackdropVariant(environmentIdentificationMode);
@@ -402,8 +405,6 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       </>
     );
   }
-
-  const showResume = canResume && !hasSendableContent && !isEditingQueuedMessage;
 
   const compactTokens =
     compactBeforeSendTokens !== null && !showResume && !isEditingQueuedMessage
