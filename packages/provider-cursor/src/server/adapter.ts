@@ -3018,6 +3018,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           mcpServers: Record<string, McpServerConfig> | undefined,
           hasDeviceTools: boolean,
           hasBrowserTools: boolean,
+          pullRequestWatchTools: boolean,
           delivered: {
             readonly orchestration: boolean;
             readonly device: boolean;
@@ -3093,6 +3094,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             agentFeedback: mcpServers === undefined ? "off" : (turnInput.agentFeedback ?? "off"),
             harness: "Cursor",
             model: turnInput.modelSelection.model,
+            pullRequestWatchTools,
             runtimePolicy: turnInput.runtimePolicy,
           });
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
@@ -3202,6 +3204,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                         mcpServers,
                         hasDeviceTools,
                         hasBrowserTools,
+                        McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession),
                         delivered,
                         dropped?.text,
                       );

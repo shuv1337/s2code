@@ -61,6 +61,8 @@ export interface McpProviderSessionConfig {
   readonly providerInstanceId: ProviderInstanceId;
   readonly endpoint: string;
   readonly authorizationHeader: string;
+  /** Delegated credentials do not list the PR watch tools. */
+  readonly subagent?: boolean;
   /** Omit preview_* instructions when the user withholds agent browser access. */
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;
@@ -75,6 +77,11 @@ export interface McpProviderSessionConfig {
    */
   readonly gatewaySignInRequired?: (server: string) => Effect.Effect<boolean>;
 }
+
+/** Keep the legacy guidance when no T3 credential is configured. */
+export const shouldIncludePullRequestWatchInstructions = (
+  session: McpProviderSessionConfig | undefined,
+): boolean => session?.subagent !== true;
 
 export function withAgentDeviceEnvironment(
   base: NodeJS.ProcessEnv,

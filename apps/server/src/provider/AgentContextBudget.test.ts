@@ -150,7 +150,12 @@ const claudeSystemAppend = () => {
 const codexAdditionalContext = () =>
   Object.values(
     buildCodexAdditionalContext(
-      { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high" },
+      {
+        model: "gpt-6.1-sol",
+        modelName: "GPT-6.1 Sol",
+        reasoningEffort: "high",
+        pullRequestWatchTools: true,
+      },
       { browser: true, device: true },
     ),
   )

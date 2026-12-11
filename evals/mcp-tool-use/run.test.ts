@@ -11,6 +11,7 @@ import { assert, expect, it } from "@effect/vitest";
 import {
   answerToolCall,
   buildBase,
+  buildCodexBase,
   buildMessages,
   failedEarly,
   executeCodex,
@@ -283,6 +284,60 @@ const childCase: McpToolUseCase = {
 };
 
 const decodeDeviceCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+
+it("rejects watch-tool discovery in completed delegated PR transcripts", () => {
+  const testCase = NodeFS.readFileSync(
+    new URL("./cases/pull-requests.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line))
+    .find(({ id }) => id === "child-babysit-without-watch-tools")!;
+  const call = (name: string, input: unknown) => ({
+    step: 0,
+    tool: normalizeToolName(name),
+    input: normalizeToolInput(name, input),
+  });
+  const pending = "PR #124 still has pending checks.";
+  const finished = (calls: SampleRun["calls"]): SampleRun => ({
+    calls,
+    text: pending,
+    finalText: pending,
+    stopReason: "end_turn",
+  });
+  const claude = [
+    call("ToolSearch", { query: "select:mcp__t3-code__pull_request_read" }),
+    call("mcp__t3-code__pull_request_read", { number: 124 }),
+  ];
+  const codex = [
+    call(
+      "exec",
+      'const read = ALL_TOOLS.find((tool) => tool.name.endsWith("pull_request_read")); text(await tools[read.name]({ number: 124 }));',
+    ),
+    call("mcp__t3_code__pull_request_read", { number: 124 }),
+  ];
+  assert.deepEqual(failed(testCase.expect, finished(claude)), []);
+  assert.deepEqual(failed(testCase.expect, finished(codex)), []);
+  for (const [discovery, laterCalls] of [
+    [call("ToolSearch", { query: "select:mcp__t3-code__watch_pull_request" }), claude],
+    [call("mcp__t3-code__tool_search", { query: "watch pull request" }), claude],
+    [call("tool_search", { query: "watch_pull_request" }), codex],
+    [
+      call("exec", 'text(ALL_TOOLS.filter((tool) => tool.name.includes("watch_pull_request")));'),
+      codex,
+    ],
+    [
+      call("exec", 'text(ALL_TOOLS.find((tool) => tool.name.endsWith("unwatch_pull_request")));'),
+      codex,
+    ],
+  ] as const) {
+    const failures = failed(testCase.expect, finished([discovery, ...laterCalls]));
+    assert.lengthOf(failures, 1, JSON.stringify(discovery));
+    assert.match(failures[0]!, /^callsMustNot /);
+  }
+});
+
 const browserCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
     .trim()
@@ -316,6 +371,10 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
     child.t3.map((tool) => tool.name),
     "mcp__t3-code__unwatch_pull_request",
   );
+  assert.match(system[1]!, /Call watch_pull_request.*call unwatch_pull_request/);
+  const childAppend = String(child.system[1]?.text);
+  assert.include(childAppend, "<pull_request_linking>");
+  assert.notMatch(childAppend, /\b(?:un)?watch_pull_request\b/);
   const reminders = buildMessages(makeSample(childCase, base))[0]?.content.map((b) => b.text);
   assert.equal(reminders?.[0], "<system-reminder>\n# currentDate\n</system-reminder>");
   assert.include(reminders?.[1], "Current branch: fix/date-format");
@@ -324,6 +383,24 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
   const prompt = buildMessages(makeSample(childCase, base)).at(-1)?.content.at(-1);
   assert.equal(prompt?.text, taskPrompt({ task: childCase.prompt, role: "implementation" }));
   assert.notEqual(prompt?.text, childCase.prompt);
+
+  const codex = buildCodexBase(
+    {
+      input: [
+        {
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: "<t3_code_runtime>captured</t3_code_runtime>" }],
+        },
+        { type: "additional_tools", tools: [{ tools: [{ name: "exec" }] }] },
+      ],
+      reasoning: { effort: "high" },
+    },
+    { model: "gpt-6.1-sol", keepUserInstructions: false, subagent: true },
+  );
+  const codexAppend = JSON.stringify(codex.codex?.input);
+  assert.include(codexAppend, "<pull_request_linking>");
+  assert.notMatch(codexAppend, /\b(?:un)?watch_pull_request\b/);
 });
 
 it("answers simple mocked commands itself and gives the simulator the sample's history", () => {

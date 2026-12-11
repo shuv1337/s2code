@@ -359,6 +359,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       let nativeSessionId: string | undefined;
       let thread: OrchestrationV2ProviderThread | undefined;
       let hasT3Mcp = false;
+      let pullRequestWatchTools = true;
       let hasBrowserTools = false;
       let active: ActiveTurn | undefined;
       let lastProviderTurn: OrchestrationV2ProviderTurn | undefined;
@@ -2040,6 +2041,8 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                 updatedAt: createdAt,
               };
           hasT3Mcp = mcpSession !== undefined;
+          pullRequestWatchTools =
+            McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession);
           hasBrowserTools = mcpSession?.capabilities?.has("preview") === true;
           session = {
             ...session,
@@ -2223,6 +2226,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                         agentFeedback: hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
                         harness: "Muse Code",
                         model: session.model ?? undefined,
+                        pullRequestWatchTools,
                         reasoningEffort: effort,
                         runtimePolicy: turnInput.runtimePolicy,
                       }) +

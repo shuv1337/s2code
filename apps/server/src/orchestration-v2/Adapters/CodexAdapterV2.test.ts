@@ -287,6 +287,7 @@ describe("CodexAdapterV2 runtime policy", () => {
         runtimePolicy: policy,
         modelSelection,
         hasT3Mcp: true,
+        pullRequestWatchTools: true,
         appContext,
       });
       assert.deepEqual(withT3.additionalContext?.["mcp_app_todos_list_todos_item-1"], {
@@ -3998,6 +3999,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
         modelSelection,
         hasT3Mcp: true,
+        pullRequestWatchTools: true,
         cyberAccess: { defaultProgram: "daybreakBlue" },
       });
       assert.include(
@@ -4149,6 +4151,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         hasT3Mcp: true,
+        pullRequestWatchTools: true,
       });
       const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" }).map(
         (entry) =>
@@ -12287,6 +12290,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
               modelSelection: CODEX_TEST_MODEL_SELECTION,
               hasT3Mcp: true,
+              pullRequestWatchTools: true,
             }),
             (params): CodexReplay.CodexAppServerReplayEntry => ({
               type: "expect_outbound",

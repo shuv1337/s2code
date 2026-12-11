@@ -411,6 +411,8 @@ interface ThreadState {
   /** Prompts other clients queued while no T3 turn ran, shown once delivered; `leads` the next wake if no report preceded it. */
   readonly externalPrompts: Map<string, { readonly text: string; leads: boolean }>;
   mcp: ReadonlyArray<McpRegistration>;
+  /** The registration to restore on reconnect, excluding stale entries kept for removal. */
+  t3Mcp: McpRegistration | undefined;
   /** The user's MCP servers OpenCode may hold for this thread, kept until a removal succeeds. */
   userMcp: Array<{ readonly name: string; readonly directory: string }>;
   /** The servers the last turn gave the thread; rules written between turns keep to them. */
@@ -1231,6 +1233,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       strandedSteers: new Set(),
       externalPrompts: new Map(),
       mcp: [],
+      t3Mcp: undefined,
       userMcp: [],
       userServers: undefined,
       instructions: undefined,
@@ -4238,6 +4241,32 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         ),
       );
     });
+    // Re-adding an unchanged config keeps its existing connection.
+    const addT3Mcp = Effect.fnUntraced(function* (registration: McpRegistration) {
+      return yield* client.mcp
+        .add({
+          server: registration.name,
+          location: { directory: registration.directory },
+          config: new Mcp.RemoteConfig({
+            type: "remote",
+            url: registration.url,
+            headers: { Authorization: registration.credential },
+            oauth: false,
+          }),
+        })
+        .pipe(
+          Effect.timeout(INVENTORY_TIMEOUT),
+          Effect.as(true),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not add an MCP server to OpenCode.", {
+              server: registration.name,
+              errorTag: causeErrorTag(cause),
+              reasonCount: cause.reasons.length,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+    });
+
     const reconnect = Effect.gen(function* () {
       // Release the borrow on every failure, including reconnect interruption, so spawned servers can idle-stop.
       const scope = yield* Scope.make();
@@ -4259,11 +4288,35 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       };
       currentScope = scope;
       yield* Scope.close(previous, Exit.void);
-      // A restarted server forgot T3's MCP servers; the next turn adds them again.
-      // The user's stay tracked for removal: a server that only dropped its stream still holds them.
+      // A restarted server forgets runtime MCP registrations, even if a turn is still open in T3.
+      const registrations = [...threads.values()].flatMap((state) => {
+        const registration = state.t3Mcp;
+        if (registration === undefined) return [];
+        state.mcp = state.mcp.filter(
+          (mcp) => mcp.name !== registration.name || mcp.directory !== registration.directory,
+        );
+        return [{ state, registration }];
+      });
+      if (registrations.length > 0 && (yield* next.mcpReachable)) {
+        let restored = false;
+        yield* Effect.forEach(
+          registrations,
+          ({ state, registration }) =>
+            Effect.gen(function* () {
+              if (threads.get(state.sessionId) !== state) return;
+              if (yield* addT3Mcp(registration)) {
+                state.mcp = [...state.mcp, registration];
+                restored = true;
+              }
+            }),
+          { concurrency: 4, discard: true },
+        ).pipe(Effect.timeout(INVENTORY_TIMEOUT), Effect.ignore);
+        if (restored && compareSemverVersions(next.version, "2.2.6") < 0) {
+          yield* Effect.sleep(MCP_TOOL_RELOAD_SETTLE);
+        }
+      }
       // The gap may have started a pending prompt unseen, so none may set a later wake's boundary.
       for (const state of threads.values()) {
-        state.mcp = [];
         state.goalFresh = false;
         state.goalRefreshing = false;
         state.goalRevision += 1;
@@ -4990,6 +5043,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 credential: mcpSession.authorizationHeader,
               },
             ];
+      state.t3Mcp = wanted[0];
       const kept = state.mcp.filter((current) =>
         wanted.some((registration) => sameRegistration(current, registration)),
       );
@@ -4999,30 +5053,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
       state.mcp = [...kept, ...failedRemovals];
       // Idle Location eviction drops runtime MCP servers without clearing T3's cache.
-      // Re-adding an unchanged config keeps its existing connection.
-      const added = yield* Effect.forEach(wanted, (registration) =>
-        client.mcp
-          .add({
-            server: registration.name,
-            location: { directory },
-            config: new Mcp.RemoteConfig({
-              type: "remote",
-              url: registration.url,
-              headers: { Authorization: registration.credential },
-              oauth: false,
-            }),
-          })
-          .pipe(
-            Effect.timeout(INVENTORY_TIMEOUT),
-            Effect.as(true),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Could not add an MCP server to OpenCode.", cause).pipe(
-                Effect.annotateLogs({ mcpServer: registration.name }),
-                Effect.as(false),
-              ),
-            ),
-          ),
-      );
+      const added = yield* Effect.forEach(wanted, addT3Mcp);
       const fresh = wanted.some(
         (registration, index) =>
           added[index] === true && !kept.some((current) => sameRegistration(current, registration)),
@@ -5052,6 +5083,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
           harness: "OpenCode",
           model: turnInput.modelSelection.model,
+          pullRequestWatchTools:
+            McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession),
           runtimePolicy: turnInput.runtimePolicy,
         }),
         t3OrchestrationSystemPrompt(

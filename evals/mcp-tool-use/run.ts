@@ -52,7 +52,7 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
-import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { buildPullRequestLinkingInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
@@ -198,6 +198,7 @@ const PriorToolCall = Schema.Struct({
 /**
  * One expected call. `args` match partially: `~text` is a case-insensitive substring, `re:` a
  * case-sensitive regex, `"<=N"` / `">=N"` bound a number, `null` matches a missing key, and keys may be dotted paths.
+ * Codex `exec` cells expose their source as `args.code`.
  */
 const McpToolUseCall = Schema.Struct({
   tool: Schema.String,
@@ -610,8 +611,10 @@ const forgeToolNames = new Set(
   ),
 );
 /** T3's text for an arm: `raw` drops the PR linking block that names T3's PR tools. */
-const forArm = (value: string, arm: Arm | undefined) =>
-  arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
+const forArm = (value: string, arm: Arm | undefined, pullRequestWatchTools: boolean) =>
+  arm === "raw"
+    ? value.replace(`\n\n${buildPullRequestLinkingInstructions(pullRequestWatchTools)}`, "")
+    : value;
 const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly links?: boolean;
@@ -628,6 +631,11 @@ const visibleT3Tools = (options: {
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
 
+const hasPullRequestWatchTools = (tools: ReadonlyArray<ApiTool>) =>
+  ["watch_pull_request", "unwatch_pull_request"].every((name) =>
+    tools.some((tool) => tool.name === `${T3_PREFIX}${name}`),
+  );
+
 /**
  * T3's Claude Code options for an eval thread: its system prompt append and its hooks. `device` and
  * `browser` say whether the thread holds the `device` and `preview` capabilities, as agent device
@@ -638,6 +646,7 @@ const claudeQueryOptions = (
   device = true,
   browser = true,
   agentFeedback: Contracts.AgentFeedbackMode = "off",
+  pullRequestWatchTools = true,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
@@ -652,18 +661,26 @@ const claudeQueryOptions = (
     agentFeedback,
     deviceToolsAvailable: device,
     browserToolsAvailable: browser,
+    pullRequestWatchTools,
   };
   return makeClaudeQueryOptions(input);
 };
 
-/** Text T3 appends to Claude Code's system prompt. Delegated children get the same text. */
+/** Text T3 appends to Claude Code's system prompt. */
 export const t3SystemAppend = (
   model: Model,
   device = true,
   browser = true,
   agentFeedback: Contracts.AgentFeedbackMode = "off",
+  pullRequestWatchTools = true,
 ) => {
-  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback);
+  const { systemPrompt } = claudeQueryOptions(
+    model,
+    device,
+    browser,
+    agentFeedback,
+    pullRequestWatchTools,
+  );
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
     return systemPrompt.append;
   }
@@ -709,7 +726,7 @@ const t3ContextReport = (model: Model) => {
   const descriptions = t3Tools.reduce((sum, tool) => sum + valueText(tool.description).length, 0);
   const schemas = JSON.stringify(t3Tools).length;
   return [
-    `- T3 context: system text ${size((isCodex(model) ? JSON.stringify(buildCodexAdditionalContext({ model }, { browser: true, device: true })) : t3SystemAppend(model)).length)}`,
+    `- T3 context: system text ${size((isCodex(model) ? JSON.stringify(buildCodexAdditionalContext({ model, pullRequestWatchTools: true }, { browser: true, device: true })) : t3SystemAppend(model)).length)}`,
     `tool descriptions ${size(descriptions)}`,
     `full tool schemas ${size(schemas)} across ${t3Tools.length} tools.`,
   ].join(", ");
@@ -759,6 +776,7 @@ export const buildBase = (
   },
 ) => {
   const t3 = visibleT3Tools(options);
+  const pullRequestWatchTools = hasPullRequestWatchTools(t3);
   const firstAssistant = template.messages.findIndex((message) => message.role === "assistant");
   const head = template.messages.slice(0, firstAssistant === -1 ? undefined : firstAssistant);
   const systemTexts = [
@@ -782,8 +800,15 @@ export const buildBase = (
   const append = options.nativeSubagent
     ? ""
     : forArm(
-        t3SystemAppend(model, options.deviceAccess, options.browserAccess, options.agentFeedback),
+        t3SystemAppend(
+          model,
+          options.deviceAccess,
+          options.browserAccess,
+          options.agentFeedback,
+          pullRequestWatchTools,
+        ),
         options.arm,
+        pullRequestWatchTools,
       );
   const modelLine = `You are powered by the model named ${MODELS[model]}. The exact model ID is ${model}.`;
   const joined = systemTexts.join("\n");
@@ -841,7 +866,7 @@ type Base = ReturnType<typeof buildBase> & {
 };
 
 /** Keep the captured harness prompt and tools; replace app-owned context and the real user. */
-const buildCodexBase = (
+export const buildCodexBase = (
   template: typeof ResponsesRequest.Type,
   options: {
     readonly model: Model;
@@ -860,6 +885,7 @@ const buildCodexBase = (
   },
 ): Base => {
   const t3 = visibleT3Tools(options);
+  const pullRequestWatchTools = hasPullRequestWatchTools(t3);
   const contentText = (item: Block) =>
     Array.isArray(item.content)
       ? item.content.map((block: Block) => valueText(block.text)).join("\n")
@@ -895,12 +921,13 @@ const buildCodexBase = (
       model: options.model,
       reasoningEffort: effort,
       agentFeedback: options.agentFeedback ?? "off",
+      pullRequestWatchTools,
     },
     { browser: options.browserAccess ?? true, device: options.deviceAccess ?? true },
   );
   input.push(
     ...Object.entries(context).map(([key, entry]) =>
-      message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`),
+      message(`<${key}>${forArm(entry.value, options.arm, pullRequestWatchTools)}</${key}>`),
     ),
   );
   const nativeTools = input
@@ -2734,14 +2761,16 @@ export const gradeSample = (
   const count = (tool: string) =>
     calls.filter((call) => tool.split("|").includes(call.tool)).length;
   const found = ({ tool, args = {}, argsAnyOf, success }: McpToolUseCall, among = calls) =>
-    among.some(
-      (call) =>
+    among.some((call) => {
+      const input =
+        call.tool === "exec" && typeof call.input === "string" ? { code: call.input } : call.input;
+      return (
         tool.split("|").includes(call.tool) &&
         (success === undefined || call.failed === false) &&
-        matches(args, call.input) &&
-        (argsAnyOf === undefined ||
-          argsAnyOf.some((alternative) => matches(alternative, call.input))),
-    );
+        matches(args, input) &&
+        (argsAnyOf === undefined || argsAnyOf.some((alternative) => matches(alternative, input)))
+      );
+    });
   const label = ({ tool, args }: McpToolUseCall) => (args ? `${tool} ${valueText(args)}` : tool);
   for (const call of expect.calls ?? []) add(`calls ${label(call)}`, found(call));
   if (expect.distinctCalls !== undefined) {
