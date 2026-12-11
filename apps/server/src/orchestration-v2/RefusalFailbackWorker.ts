@@ -48,7 +48,7 @@ const RATIONALE_PREFIX = "failback after safety refusal from ";
 const MAX_RATIONALE_LENGTH = 256;
 
 // Allowlist of strictly passive turn items so approvals and any unknown/new item types fail closed.
-const PASSIVE_TURN_ITEM_TYPES = new Set<string>([
+const ALWAYS_PASSIVE_TURN_ITEM_TYPES = new Set<string>([
   "user_message",
   "assistant_message",
   "reasoning",
@@ -57,13 +57,27 @@ const PASSIVE_TURN_ITEM_TYPES = new Set<string>([
   "notification",
   "handoff",
   "compaction",
-  "file_search",
-  "web_search",
   "proposed_plan",
   "todo_list",
 ]);
 
+// OpenCode maps tools by substring so mutating tools (e.g. ast_grep_replace, lsp_rename) can land
+// as file_search/web_search; trust search items as passive only for Claude and Codex.
+const TRUSTED_SEARCH_DRIVERS = new Set<string>(["claudeAgent", "codex"]);
+
 const ACCEPTED_APPROVAL_DECISIONS = new Set<string>(["accept", "acceptForSession", "acceptAlways"]);
+
+const TERMINAL_DISPATCH_REJECTION_TAGS = new Set<string>([
+  "OrchestratorDispatchError",
+  "OrchestratorCommandRejectedError",
+  "OrchestratorThreadAboveModeLimitError",
+  "OrchestratorRuntimeModeAboveCeilingError",
+  "OrchestratorSteerBlockedByQuestionError",
+  "ThreadManagementProviderInstanceDisabledError",
+  "ThreadManagementProviderInstanceUnavailableError",
+  "ThreadManagementThreadNotFoundError",
+  "ThreadManagementThreadArchivedError",
+]);
 
 function oneLine(text: string, maxLength: number): string {
   const line = text.replace(/\s+/gu, " ").trim();
@@ -91,21 +105,38 @@ function driverForInstance(
   );
 }
 
-function isPassiveTurnItem(item: OrchestrationV2TurnItem): boolean {
-  if (PASSIVE_TURN_ITEM_TYPES.has(item.type)) return true;
+function isPassiveTurnItem(
+  item: OrchestrationV2TurnItem,
+  sourceDriver: ProviderDriverKind | null,
+): boolean {
+  if (ALWAYS_PASSIVE_TURN_ITEM_TYPES.has(item.type)) return true;
+  if (item.type === "file_search" || item.type === "web_search") {
+    return sourceDriver !== null && TRUSTED_SEARCH_DRIVERS.has(sourceDriver);
+  }
   if (item.type === "checkpoint") {
     return item.files.length === 0 && (item.filesTotal?.count ?? 0) === 0;
   }
   return false;
 }
 
+function hasSteeredUserMessage(
+  run: Pick<OrchestrationV2Run, "id" | "userMessageId">,
+  turnItems: readonly OrchestrationV2TurnItem[],
+): boolean {
+  return turnItems.some(
+    (item) =>
+      item.runId === run.id && item.type === "user_message" && item.messageId !== run.userMessageId,
+  );
+}
+
 function hasMutatingRunActivity(
   run: Pick<OrchestrationV2Run, "id" | "rootNodeId">,
+  sourceDriver: ProviderDriverKind | null,
   nodes: readonly OrchestrationV2ExecutionNode[],
   turnItems: readonly OrchestrationV2TurnItem[],
   runtimeRequests: readonly OrchestrationV2RuntimeRequest[],
 ): boolean {
-  if (turnItems.some((item) => item.runId === run.id && !isPassiveTurnItem(item))) {
+  if (turnItems.some((item) => item.runId === run.id && !isPassiveTurnItem(item, sourceDriver))) {
     return true;
   }
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
@@ -133,6 +164,7 @@ function isGenuineUserMessage(
     message.role === "user" &&
     message.createdBy === "user" &&
     (message.creationSource === "web" || message.creationSource === "mobile") &&
+    message.context?.guest === undefined &&
     message.scheduledTaskId === undefined &&
     message.senderThreadId === undefined &&
     message.linkedSender === undefined &&
@@ -143,6 +175,29 @@ function isGenuineUserMessage(
     run.outputSchema === undefined &&
     (message.text.trim().length > 0 || message.attachments.length > 0)
   );
+}
+
+function isPendingStartupProbe(
+  config: ServerSettingsValue["providerInstances"][ProviderInstanceId] | undefined,
+  provider: ServerProvider | undefined,
+): boolean {
+  return (
+    config !== undefined &&
+    config.enabled !== false &&
+    (provider === undefined || (provider.auth.status === "unknown" && provider.status !== "error"))
+  );
+}
+
+function isTerminalDispatchRejection(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("_tag" in error)) return false;
+  return typeof error._tag === "string" && TERMINAL_DISPATCH_REJECTION_TAGS.has(error._tag);
+}
+
+function rejectionReasonFromError(error: unknown): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return oneLine(error.message, MAX_RATIONALE_LENGTH);
+  }
+  return oneLine(String(error), MAX_RATIONALE_LENGTH);
 }
 
 export type RefusalFailbackDecision =
@@ -222,7 +277,15 @@ export function refusalFailbackDecision(input: {
     };
   }
 
-  if (hasMutatingRunActivity(run, nodes, turnItems, runtimeRequests)) {
+  if (hasSteeredUserMessage(run, turnItems)) {
+    return {
+      kind: "skip",
+      reason: "Refused run received follow-up steer messages; skipping failback.",
+      recordReceipt: true,
+    };
+  }
+
+  if (hasMutatingRunActivity(run, sourceDriver, nodes, turnItems, runtimeRequests)) {
     return {
       kind: "skip",
       reason:
@@ -250,14 +313,10 @@ export function refusalFailbackDecision(input: {
   const sourceConfig = input.settings.providerInstances[run.providerInstanceId];
   const targetProvider = input.providers.find((entry) => entry.instanceId === target.instanceId);
   const targetConfig = input.settings.providerInstances[target.instanceId];
-  // Startup snapshots cannot verify provider auth or non-custom catalogs until probes finish.
+  // Startup snapshots cannot verify auth or non-custom catalogs until probes finish.
   if (
-    (sourceConfig !== undefined &&
-      sourceConfig.enabled !== false &&
-      (sourceProvider === undefined || sourceProvider.auth.status === "unknown")) ||
-    (targetConfig !== undefined &&
-      targetConfig.enabled !== false &&
-      (targetProvider === undefined || targetProvider.auth.status === "unknown"))
+    isPendingStartupProbe(sourceConfig, sourceProvider) ||
+    isPendingStartupProbe(targetConfig, targetProvider)
   ) {
     return { kind: "defer" };
   }
@@ -267,6 +326,7 @@ export function refusalFailbackDecision(input: {
     sourceDriver,
     run.modelSelection.model,
     sourceProvider,
+    sourceConfig,
   );
   if (sourceVendor === null) {
     return {
@@ -275,7 +335,12 @@ export function refusalFailbackDecision(input: {
       recordReceipt: true,
     };
   }
-  const targetVendor = resolveUpstreamVendor(targetDriver, target.model, targetProvider);
+  const targetVendor = resolveUpstreamVendor(
+    targetDriver,
+    target.model,
+    targetProvider,
+    targetConfig,
+  );
   if (targetVendor === null) {
     return {
       kind: "skip",
@@ -354,134 +419,175 @@ export function refusalFailbackDecision(input: {
       ...(input.userMessage.context === undefined ? {} : { context: input.userMessage.context }),
       attachments: input.userMessage.attachments,
       dispatchMode: { type: "start_immediately" },
-      createdBy: input.userMessage.createdBy,
-      creationSource: input.userMessage.creationSource,
+      createdBy: "user",
+      creationSource: "server",
     },
   };
 }
 
-export const layer = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
-    const eventSink = yield* EventSink.EventSinkV2;
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const threads = yield* ThreadManagement.ThreadManagementService;
-    const settings = yield* ServerSettings.ServerSettingsService;
-    const registry = yield* ProviderRegistry.ProviderRegistry;
+export interface RefusalFailbackWorkerHooks {
+  readonly onRunDeferred?: (runId: RunId) => Effect.Effect<void>;
+  readonly onSweepComplete?: (source: "startup" | "registry" | "retry") => Effect.Effect<void>;
+}
 
-    const failBack = Effect.fn("RefusalFailbackWorker.failBack")(function* (
-      threadId: ThreadId,
-      runId: RunId,
-    ) {
-      const serverSettings = yield* settings.getSettings;
-      if (
-        !serverSettings.refusalFailback.enabled ||
-        serverSettings.refusalFailback.target === null ||
-        serverSettings.refusalFailback.enabledAt === null
+export function makeLayer(hooks?: RefusalFailbackWorkerHooks) {
+  return Layer.effectDiscard(
+    Effect.gen(function* () {
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const registry = yield* ProviderRegistry.ProviderRegistry;
+
+      const recordSkipReceipt = Effect.fn("RefusalFailbackWorker.recordSkipReceipt")(function* (
+        threadId: ThreadId,
+        commandId: CommandId,
+        reason: string,
       ) {
-        return;
-      }
-      const commandId = CommandId.make(`${REFUSAL_FAILBACK_ID_PREFIX}${runId}`);
-      if (Option.isSome(yield* receipts.getByCommandId(commandId))) return;
-
-      const projection = yield* orchestrator.getThreadRecords(
-        threadId,
-        ["runs", "nodes", "turnItems", "runtimeRequests"],
-        { turnItemRunIds: [runId] },
-      );
-      const run = latestExecutedRun(projection.runs);
-      const userMessage =
-        run?.id === runId
-          ? (yield* orchestrator.getMessagesById(threadId, [run.userMessageId])).get(
-              run.userMessageId,
-            )
-          : undefined;
-      const providers = yield* registry.getProviders;
-      const decision = refusalFailbackDecision({
-        projection,
-        runId,
-        userMessage,
-        providers,
-        settings: serverSettings,
-        now: yield* Clock.currentTimeMillis,
+        if (Option.isSome(yield* receipts.getByCommandId(commandId))) return;
+        yield* eventSink.commitRejectedCommand({
+          commandId,
+          threadId,
+          commandType: "message.dispatch",
+          rejectedAt: yield* DateTime.now,
+          error: reason,
+        });
       });
 
-      if (decision.kind === "defer") return;
-      if (decision.kind === "skip") {
-        if (decision.recordReceipt) {
-          yield* Effect.logInfo("orchestration-v2.refusal-failback.skipped", {
-            threadId,
-            runId,
-            reason: decision.reason,
-          });
-          yield* eventSink.commitRejectedCommand({
-            commandId,
-            threadId,
-            commandType: "message.dispatch",
-            rejectedAt: yield* DateTime.now,
-            error: decision.reason,
-          });
-        }
-        return;
-      }
-
-      yield* Effect.logInfo("orchestration-v2.refusal-failback", {
-        threadId,
-        runId,
-        from: projection.thread.providerInstanceId,
-        to: decision.command.modelSelection?.instanceId,
-        rationale: decision.rationale,
-      });
-      yield* threads.dispatch(decision.command);
-    });
-
-    const logFailure = (threadId: ThreadId) => (cause: unknown) =>
-      Effect.logWarning("orchestration-v2.refusal-failback.failed", { threadId, cause });
-
-    // Receipts preserve both dispatched and skipped decisions across sweeps and restarts.
-    const sweep = Effect.fn("RefusalFailbackWorker.sweep")(function* () {
-      const serverSettings = yield* settings.getSettings;
-      if (
-        !serverSettings.refusalFailback.enabled ||
-        serverSettings.refusalFailback.target === null ||
-        serverSettings.refusalFailback.enabledAt === null
+      const failBack = Effect.fn("RefusalFailbackWorker.failBack")(function* (
+        threadId: ThreadId,
+        runId: RunId,
       ) {
-        return;
-      }
-      const { threads: shells } = yield* orchestrator.getShellSnapshot();
-      for (const shell of shells) {
+        const serverSettings = yield* settings.getSettings;
         if (
-          shell.status !== "failed" ||
-          shell.lastErrorClass !== "provider_error" ||
-          shell.latestRunId === null
+          !serverSettings.refusalFailback.enabled ||
+          serverSettings.refusalFailback.target === null ||
+          serverSettings.refusalFailback.enabledAt === null
         ) {
-          continue;
+          return;
         }
-        yield* failBack(shell.id, shell.latestRunId).pipe(Effect.catchCause(logFailure(shell.id)));
-      }
-    });
+        const commandId = CommandId.make(`${REFUSAL_FAILBACK_ID_PREFIX}${runId}`);
+        if (Option.isSome(yield* receipts.getByCommandId(commandId))) return;
 
-    const scope = yield* Scope.Scope;
-    const sweepSafely = sweep().pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("orchestration-v2.refusal-failback.sweep-failed", { cause }),
-      ),
-    );
-    const retryLater = sweepSafely.pipe(Effect.delay(RETRY_SWEEP_DELAY), Effect.forkIn(scope));
+        const projection = yield* orchestrator.getThreadRecords(
+          threadId,
+          ["runs", "nodes", "turnItems", "runtimeRequests"],
+          { turnItemRunIds: [runId] },
+        );
+        const run = latestExecutedRun(projection.runs);
+        const userMessage =
+          run?.id === runId
+            ? (yield* orchestrator.getMessagesById(threadId, [run.userMessageId])).get(
+                run.userMessageId,
+              )
+            : undefined;
+        const providers = yield* registry.getProviders;
+        const decision = refusalFailbackDecision({
+          projection,
+          runId,
+          userMessage,
+          providers,
+          settings: serverSettings,
+          now: yield* Clock.currentTimeMillis,
+        });
 
-    // Run finalization commits `run.updated`, so the failure item is already persisted.
-    yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-        event.type === "run.updated" && event.payload.status === "failed"
-          ? failBack(event.payload.threadId, event.payload.id).pipe(
-              Effect.catchCause((cause) =>
-                logFailure(event.payload.threadId)(cause).pipe(Effect.andThen(retryLater)),
-              ),
-            )
-          : Effect.void,
-      ),
-    );
-    yield* forkParked(Stream.runForEach(registry.streamChanges, () => sweepSafely));
-    yield* forkParked(sweepSafely);
-  }),
-).pipe(Layer.provide(CommandReceiptStore.layer));
+        if (decision.kind === "defer") {
+          if (hooks?.onRunDeferred !== undefined) {
+            yield* hooks.onRunDeferred(runId);
+          }
+          return;
+        }
+        if (decision.kind === "skip") {
+          if (decision.recordReceipt) {
+            yield* Effect.logInfo("orchestration-v2.refusal-failback.skipped", {
+              threadId,
+              runId,
+              reason: decision.reason,
+            });
+            yield* recordSkipReceipt(threadId, commandId, decision.reason);
+          }
+          return;
+        }
+
+        yield* Effect.logInfo("orchestration-v2.refusal-failback", {
+          threadId,
+          runId,
+          from: projection.thread.providerInstanceId,
+          to: decision.command.modelSelection?.instanceId,
+          rationale: decision.rationale,
+        });
+        yield* threads.dispatch(decision.command).pipe(
+          Effect.catchIf(isTerminalDispatchRejection, (error) => {
+            const reason = rejectionReasonFromError(error);
+            return Effect.logInfo("orchestration-v2.refusal-failback.skipped", {
+              threadId,
+              runId,
+              reason,
+            }).pipe(Effect.andThen(recordSkipReceipt(threadId, commandId, reason)));
+          }),
+        );
+      });
+
+      const logFailure = (threadId: ThreadId) => (cause: unknown) =>
+        Effect.logWarning("orchestration-v2.refusal-failback.failed", { threadId, cause });
+
+      // Receipts preserve both dispatched and skipped decisions across sweeps and restarts.
+      const sweep = Effect.fn("RefusalFailbackWorker.sweep")(function* () {
+        const serverSettings = yield* settings.getSettings;
+        if (
+          !serverSettings.refusalFailback.enabled ||
+          serverSettings.refusalFailback.target === null ||
+          serverSettings.refusalFailback.enabledAt === null
+        ) {
+          return;
+        }
+        const { threads: shells } = yield* orchestrator.getShellSnapshot();
+        for (const shell of shells) {
+          if (
+            shell.status !== "failed" ||
+            shell.lastErrorClass !== "provider_error" ||
+            shell.latestRunId === null
+          ) {
+            continue;
+          }
+          yield* failBack(shell.id, shell.latestRunId).pipe(
+            Effect.catchCause(logFailure(shell.id)),
+          );
+        }
+      });
+
+      const scope = yield* Scope.Scope;
+      const sweepSafely = (source: "startup" | "registry" | "retry") =>
+        sweep().pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("orchestration-v2.refusal-failback.sweep-failed", { cause }),
+          ),
+          Effect.andThen(
+            hooks?.onSweepComplete !== undefined ? hooks.onSweepComplete(source) : Effect.void,
+          ),
+        );
+      const retryLater = sweepSafely("retry").pipe(
+        Effect.delay(RETRY_SWEEP_DELAY),
+        Effect.forkIn(scope),
+      );
+
+      // Run finalization commits `run.updated`, so the failure item is already persisted.
+      yield* forkParked(
+        Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
+          event.type === "run.updated" && event.payload.status === "failed"
+            ? failBack(event.payload.threadId, event.payload.id).pipe(
+                Effect.catchCause((cause) =>
+                  logFailure(event.payload.threadId)(cause).pipe(Effect.andThen(retryLater)),
+                ),
+              )
+            : Effect.void,
+        ),
+      );
+      yield* forkParked(Stream.runForEach(registry.streamChanges, () => sweepSafely("registry")));
+      yield* forkParked(sweepSafely("startup"));
+    }),
+  ).pipe(Layer.provide(CommandReceiptStore.layer));
+}
+
+export const layer = makeLayer();

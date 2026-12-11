@@ -18652,7 +18652,7 @@
   "15cf1e5f6faf65ee": "No voice matches.",
   "20fa193a53007665": "Failback target not saved",
   "42aedfdb3216c18a": "Refusal failback",
-  "c09927fa398e2c9e": "After a provider safety refusal on a turn with no file or command changes, resend the unmodified message, its attachments, and prior conversation context once to another provider. The failback model applies its own safety policy.",
+  "e31f938079e3272f": "After a provider safety refusal on a turn with no file or command changes, resend the unmodified message, its attachments, and prior conversation context once to another provider. The thread stays on the failback model afterwards, and that model applies its own safety policy.",
   "c48f0b8288d5c3de": "Failback target",
   "32e3de4ce73b7b8e": "Must use a different provider instance and upstream vendor than the one that refused. Runs at most once per refused turn.",
   "66f04d3f97b16c0a": "Clear failback target",

@@ -18971,7 +18971,7 @@
   "15cf1e5f6faf65ee": "Aucune voix ne correspond.",
   "20fa193a53007665": "Cible de repli non enregistrée",
   "42aedfdb3216c18a": "Repli après refus",
-  "c09927fa398e2c9e": "Après un refus de sécurité d’un fournisseur lors d’un tour sans modification de fichier ni exécution de commande, renvoie une fois le message non modifié, ses pièces jointes et le contexte précédent de la conversation à un autre fournisseur. Le modèle de repli applique sa propre politique de sécurité.",
+  "e31f938079e3272f": "Après un refus de sécurité d’un fournisseur lors d’un tour sans modification de fichier ni exécution de commande, renvoie une fois le message non modifié, ses pièces jointes et le contexte précédent de la conversation à un autre fournisseur. Le fil reste ensuite sur le modèle de repli, qui applique sa propre politique de sécurité.",
   "c48f0b8288d5c3de": "Cible de repli",
   "32e3de4ce73b7b8e": "Doit utiliser une instance de fournisseur et un fournisseur en amont différents de celui qui a refusé. S’exécute au plus une fois par tour refusé.",
   "66f04d3f97b16c0a": "Effacer la cible de repli",

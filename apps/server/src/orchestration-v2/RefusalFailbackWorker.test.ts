@@ -6,6 +6,7 @@ import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   EventId,
+  GuestMessageId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -15,6 +16,7 @@ import {
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
+  ProviderInstanceEnvironmentVariableName,
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
@@ -71,7 +73,10 @@ import {
 } from "./RefusalFailbackWorker.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
-import { refusalFailbackDispatchIssue } from "./refusalFailbackDetector.ts";
+import {
+  REFUSAL_FAILBACK_MAX_AGE_MS,
+  refusalFailbackDispatchIssue,
+} from "./refusalFailbackDetector.ts";
 
 type Projection = ProjectionRecords<"runs" | "nodes" | "turnItems" | "runtimeRequests">;
 
@@ -307,11 +312,17 @@ function decide(overrides?: {
 }
 
 describe("refusalFailbackDecision", () => {
-  it("dispatches one deterministic message.dispatch preserving user text, attachments, and sender provenance", () => {
+  it("dispatches one deterministic message.dispatch preserving user text and attachments with honest server provenance", () => {
     const decision = decide({
       projection: {
         extraTurnItems: [
-          { type: "user_message", id: "item:u1", runId, nodeId: rootNodeId },
+          {
+            type: "user_message",
+            id: "item:u1",
+            runId,
+            nodeId: rootNodeId,
+            messageId: userMessageId,
+          },
           { type: "reasoning", id: "item:r1", runId, nodeId: rootNodeId },
           { type: "file_search", id: "item:fs1", runId, nodeId: rootNodeId },
         ],
@@ -343,11 +354,11 @@ describe("refusalFailbackDecision", () => {
       attachments: baseUserMessage.attachments,
       dispatchMode: { type: "start_immediately" },
       createdBy: "user",
-      creationSource: "web",
+      creationSource: "server",
     });
   });
 
-  it("preserves mobile creationSource on genuine user messages", () => {
+  it("allows genuine mobile user messages and marks the automated resend as server-created", () => {
     const decision = decide({
       hasUserMessageOverride: true,
       userMessage: { ...baseUserMessage, creationSource: "mobile" },
@@ -355,7 +366,7 @@ describe("refusalFailbackDecision", () => {
     expect(decision.kind).toBe("dispatch");
     if (decision.kind === "dispatch") {
       expect(decision.command.createdBy).toBe("user");
-      expect(decision.command.creationSource).toBe("mobile");
+      expect(decision.command.creationSource).toBe("server");
       expect(decision.command.freshContext).toBeUndefined();
     }
   });
@@ -467,6 +478,12 @@ describe("refusalFailbackDecision", () => {
       recordReceipt: true,
     },
     {
+      name: "refused run is stale (older than 10 minutes)",
+      overrides: { now: nowMs + REFUSAL_FAILBACK_MAX_AGE_MS + 1 },
+      expectedReasonPart: "stale",
+      recordReceipt: true,
+    },
+    {
       name: "run already in a failback/failover chain",
       overrides: { projection: { run: { failoverChainId: RunId.make("run:0") } } },
       expectedReasonPart: "already part of a failover or failback chain",
@@ -548,6 +565,46 @@ describe("refusalFailbackDecision", () => {
         },
       },
       expectedReasonPart: "mutating or unverified activity",
+      recordReceipt: true,
+    },
+    {
+      name: "OpenCode run had file_search item (substring classification may include mutating tools)",
+      overrides: {
+        projection: {
+          thread: { providerInstanceId: openCodeInstance },
+          run: {
+            providerInstanceId: openCodeInstance,
+            modelSelection: { instanceId: openCodeInstance, model: "anthropic/claude-sonnet-5-5" },
+          },
+          failure: {
+            failure: {
+              class: "provider_error",
+              code: "APIError",
+              message: "Output blocked by content filtering policy",
+            },
+          },
+          extraTurnItems: [{ type: "file_search", id: "item:oc-fs", runId, nodeId: rootNodeId }],
+        },
+      },
+      expectedReasonPart: "mutating or unverified activity",
+      recordReceipt: true,
+    },
+    {
+      name: "run received a follow-up steer user_message item",
+      overrides: {
+        projection: {
+          extraTurnItems: [
+            {
+              type: "user_message",
+              id: "item:steer",
+              runId,
+              nodeId: rootNodeId,
+              messageId: MessageId.make("message:steer-2"),
+            },
+          ],
+        },
+      },
+      expectedReasonPart: "steer",
       recordReceipt: true,
     },
     {
@@ -732,6 +789,26 @@ describe("refusalFailbackDecision", () => {
       overrides: {
         hasUserMessageOverride: true,
         userMessage: { ...baseUserMessage, senderThreadId: ThreadId.make("thread:peer") },
+      },
+      expectedReasonPart: "Only genuinely user-authored messages",
+      recordReceipt: true,
+    },
+    {
+      name: "guest-authored message (owner-approved guest send)",
+      overrides: {
+        hasUserMessageOverride: true,
+        userMessage: {
+          ...baseUserMessage,
+          context: {
+            version: 1,
+            guest: {
+              guestMessageId: GuestMessageId.make("guest:1"),
+              name: "Guest",
+              text: "Try this",
+            },
+            records: [],
+          },
+        },
       },
       expectedReasonPart: "Only genuinely user-authored messages",
       recordReceipt: true,
@@ -929,6 +1006,66 @@ describe("refusalFailbackDecision", () => {
         ),
       },
       expectedReasonPart: "could not determine verified upstream vendor for refusing provider",
+      recordReceipt: true,
+    },
+    {
+      name: "target provider status is error with unknown auth (stops deferring and records skip)",
+      overrides: {
+        providers: baseProviders.map((provider) =>
+          provider.instanceId === codexInstance
+            ? { ...provider, status: "error", auth: { status: "unknown" } }
+            : provider,
+        ),
+      },
+      expectedReasonPart: "target provider",
+      recordReceipt: true,
+    },
+    {
+      name: "source instance has ANTHROPIC_BASE_URL override (fails closed on vendor)",
+      overrides: {
+        settings: {
+          ...baseSettings,
+          providerInstances: {
+            ...baseSettings.providerInstances,
+            [claudeInstance]: {
+              driver: claudeDriver,
+              enabled: true,
+              environment: [
+                {
+                  name: ProviderInstanceEnvironmentVariableName.make("ANTHROPIC_BASE_URL"),
+                  value: "https://proxy.example.com",
+                  sensitive: false,
+                },
+              ],
+            },
+          },
+        } as typeof DEFAULT_SERVER_SETTINGS,
+      },
+      expectedReasonPart: "could not determine verified upstream vendor for refusing provider",
+      recordReceipt: true,
+    },
+    {
+      name: "target instance has OPENAI_BASE_URL override (fails closed on vendor)",
+      overrides: {
+        settings: {
+          ...baseSettings,
+          providerInstances: {
+            ...baseSettings.providerInstances,
+            [codexInstance]: {
+              driver: codexDriver,
+              enabled: true,
+              environment: [
+                {
+                  name: ProviderInstanceEnvironmentVariableName.make("OPENAI_BASE_URL"),
+                  value: "https://proxy.example.com/v1",
+                  sensitive: false,
+                },
+              ],
+            },
+          },
+        } as typeof DEFAULT_SERVER_SETTINGS,
+      },
+      expectedReasonPart: "could not determine verified upstream vendor for failback target",
       recordReceipt: true,
     },
     {
@@ -1169,6 +1306,10 @@ interface RuntimeBoot {
   readonly failbackWorker?: boolean;
   readonly probesReady?: SubscriptionRef.SubscriptionRef<boolean>;
   readonly onRejectedReceipt?: (commandId: CommandId) => Effect.Effect<void>;
+  readonly workerHooks?: RefusalFailbackWorker.RefusalFailbackWorkerHooks;
+  readonly failbackDispatchOverride?: (
+    command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
+  ) => Effect.Effect<never, Orchestrator.OrchestratorRuntimeModeAboveCeilingError>;
 }
 
 const runFailbackRuntime = <A, E, R>(
@@ -1252,6 +1393,23 @@ const runFailbackRuntime = <A, E, R>(
               });
             }),
           ).pipe(Layer.provide(RuntimeLayer.layerEventSink));
+    const layerWorkerThreads =
+      boot.failbackDispatchOverride === undefined
+        ? RuntimeLayer.layer
+        : Layer.effect(
+            ThreadManagement.ThreadManagementService,
+            Effect.gen(function* () {
+              const realThreads = yield* ThreadManagement.ThreadManagementService;
+              return ThreadManagement.ThreadManagementService.of({
+                ...realThreads,
+                dispatch: (command, resolution) =>
+                  command.type === "message.dispatch" &&
+                  command.refusalFailbackOfRunId !== undefined
+                    ? boot.failbackDispatchOverride!(command)
+                    : realThreads.dispatch(command, resolution),
+              });
+            }),
+          ).pipe(Layer.provide(RuntimeLayer.layer));
     const layerRuntime = Layer.mergeAll(
       RuntimeLayer.layer,
       layerEventSink,
@@ -1259,8 +1417,8 @@ const runFailbackRuntime = <A, E, R>(
       CommandReceiptStore.layer,
       boot.failbackWorker === false
         ? Layer.empty
-        : RefusalFailbackWorker.layer.pipe(
-            Layer.provide(Layer.merge(RuntimeLayer.layer, layerEventSink)),
+        : RefusalFailbackWorker.makeLayer(boot.workerHooks).pipe(
+            Layer.provide(Layer.mergeAll(RuntimeLayer.layer, layerWorkerThreads, layerEventSink)),
           ),
     ).pipe(
       Layer.provide(McpSessionRegistryTestkit.layer),
@@ -1444,12 +1602,33 @@ describe("RefusalFailbackWorker runtime integration", () => {
           expect(firstBoot.receipt.value.status).toBe("accepted");
         }
 
-        // Boot 2: restart against the same SQLite DB, await an observable registry-triggered sweep
-        // and a same-stream event sentinel before asserting persisted run count.
+        // Boot 2: restart against the same SQLite DB, confirm the sentinel run is deferred while
+        // probes are unknown, then await explicit acknowledgement that the registry-change sweep
+        // finished before asserting persisted run count.
         const probesReady = yield* SubscriptionRef.make(false);
+        const sentinelDeferred = yield* Deferred.make<void>();
+        const registrySweepDone = yield* Deferred.make<void>();
         const afterRestart = yield* runFailbackRuntime(
           members,
-          { databasePath, refusalFailback, probesReady },
+          {
+            databasePath,
+            refusalFailback,
+            probesReady,
+            workerHooks: {
+              onRunDeferred: () =>
+                Deferred.succeed(sentinelDeferred, undefined).pipe(Effect.asVoid),
+              onSweepComplete: (source) =>
+                source === "registry"
+                  ? SubscriptionRef.get(probesReady).pipe(
+                      Effect.flatMap((ready) =>
+                        ready
+                          ? Deferred.succeed(registrySweepDone, undefined).pipe(Effect.asVoid)
+                          : Effect.void,
+                      ),
+                    )
+                  : Effect.void,
+            },
+          },
           () =>
             Effect.gen(function* () {
               const sweepSentinel = yield* startUserThread(
@@ -1458,7 +1637,9 @@ describe("RefusalFailbackWorker runtime integration", () => {
                 workspaceRoot,
               );
               yield* awaitThread(sweepSentinel, isSettledRuns(1));
+              yield* Deferred.await(sentinelDeferred);
               yield* SubscriptionRef.set(probesReady, true);
+              yield* Deferred.await(registrySweepDone);
               yield* awaitThread(sweepSentinel, isSettledRuns(2));
 
               const streamSentinel = yield* startUserThread(
@@ -1525,6 +1706,8 @@ describe("RefusalFailbackWorker runtime integration", () => {
         );
         const skippedPreOptIn = yield* Deferred.make<void>();
         const probesReady = yield* SubscriptionRef.make(false);
+        const sentinelDeferred = yield* Deferred.make<void>();
+        const registrySweepDone = yield* Deferred.make<void>();
 
         const afterEnable = yield* runFailbackRuntime(
           members,
@@ -1540,19 +1723,35 @@ describe("RefusalFailbackWorker runtime integration", () => {
               commandId === expectedSkipCommandId
                 ? Deferred.succeed(skippedPreOptIn, undefined).pipe(Effect.asVoid)
                 : Effect.void,
+            workerHooks: {
+              onRunDeferred: () =>
+                Deferred.succeed(sentinelDeferred, undefined).pipe(Effect.asVoid),
+              onSweepComplete: (source) =>
+                source === "registry"
+                  ? SubscriptionRef.get(probesReady).pipe(
+                      Effect.flatMap((ready) =>
+                        ready
+                          ? Deferred.succeed(registrySweepDone, undefined).pipe(Effect.asVoid)
+                          : Effect.void,
+                      ),
+                    )
+                  : Effect.void,
+            },
           },
           () =>
             Effect.gen(function* () {
               yield* Deferred.await(skippedPreOptIn);
-              // Start a post-opt-in thread while target probe is unknown (deferred), then flip
-              // probesReady to trigger the registry sweep and observe its completion.
+              // Confirm a post-opt-in thread is deferred while probe is unknown, then flip
+              // probesReady and await explicit completion of the registry-triggered sweep.
               const sweepSentinel = yield* startUserThread(
                 "optin-sweep-sentinel",
                 sourceSelection,
                 workspaceRoot,
               );
               yield* awaitThread(sweepSentinel, isSettledRuns(1));
+              yield* Deferred.await(sentinelDeferred);
               yield* SubscriptionRef.set(probesReady, true);
+              yield* Deferred.await(registrySweepDone);
               yield* awaitThread(sweepSentinel, isSettledRuns(2));
 
               const projection = yield* Orchestrator.OrchestratorV2.use((o) =>
@@ -1761,6 +1960,75 @@ describe("RefusalFailbackWorker runtime integration", () => {
         if (Option.isSome(result.receipt)) {
           expect(result.receipt.value.status).toBe("rejected");
           expect(result.receipt.value.error).toContain("verified upstream vendor");
+        }
+      }),
+  );
+
+  effectIt.live(
+    "commits a rejected receipt when dispatch fails on an unreceipted mode-ceiling rejection",
+    () =>
+      Effect.gen(function* () {
+        const receiptWritten = yield* Deferred.make<CommandId>();
+        const dispatchCalls = yield* Ref.make(0);
+        const bootEnabledAt = DateTime.formatIso(
+          DateTime.subtract(yield* DateTime.now, { minutes: 1 }),
+        );
+        const result = yield* runFailbackRuntime(
+          {
+            [claudeInstance]: {
+              driver: claudeDriver,
+              models: ["claude-opus-5-5"],
+              failure: claudeSafetyFailure,
+            },
+            [codexInstance]: {
+              driver: codexDriver,
+              models: ["gpt-6-astra"],
+            },
+          },
+          {
+            refusalFailback: {
+              enabled: true,
+              target: targetSelection,
+              enabledAt: bootEnabledAt,
+            },
+            onRejectedReceipt: (commandId) =>
+              Deferred.succeed(receiptWritten, commandId).pipe(Effect.asVoid),
+            failbackDispatchOverride: (command) =>
+              Ref.update(dispatchCalls, (n) => n + 1).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new Orchestrator.OrchestratorRuntimeModeAboveCeilingError({
+                      commandId: command.commandId,
+                      threadId: command.type === "message.dispatch" ? command.threadId : threadId,
+                      refused: "turn",
+                      runtimeMode: "full-access",
+                      maxRuntimeMode: "approval-required",
+                      organization: "TestOrg",
+                    }),
+                  ),
+                ),
+              ),
+          },
+          () =>
+            Effect.gen(function* () {
+              const tid = yield* startUserThread("ceiling-reject", sourceSelection);
+              yield* awaitThread(tid, isSettledRuns(1));
+              const commandId = yield* Deferred.await(receiptWritten);
+              const receipt = yield* CommandReceiptStore.CommandReceiptStoreV2.use((store) =>
+                store.getByCommandId(commandId),
+              );
+              const finalProjection = yield* Orchestrator.OrchestratorV2.use((o) =>
+                o.getThreadProjection(tid),
+              );
+              return { finalProjection, receipt };
+            }),
+        );
+
+        expect(yield* Ref.get(dispatchCalls)).toBe(1);
+        expect(result.finalProjection.runs).toHaveLength(1);
+        expect(Option.isSome(result.receipt)).toBe(true);
+        if (Option.isSome(result.receipt)) {
+          expect(result.receipt.value.status).toBe("rejected");
         }
       }),
   );

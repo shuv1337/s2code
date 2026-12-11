@@ -183,7 +183,7 @@ it("defaults off with the safety-policy disclosure and toggles refusalFailback",
   await expect
     .element(
       page.getByText(
-        /unmodified message, its attachments, and prior conversation context.*The failback model applies its own safety policy\./,
+        /unmodified message, its attachments, and prior conversation context.*stays on the failback model afterwards.*applies its own safety policy\./,
       ),
     )
     .toBeVisible();

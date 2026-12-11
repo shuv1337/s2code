@@ -18758,7 +18758,7 @@
   "15cf1e5f6faf65ee": "Ingen röst matchar.",
   "20fa193a53007665": "Reservmål sparades inte",
   "42aedfdb3216c18a": "Reservväxling vid avslag",
-  "c09927fa398e2c9e": "Efter ett säkerhetsavslag från en leverantör under en tur utan fil- eller kommandoändringar skickas det oförändrade meddelandet, dess bilagor och tidigare konversationskontext en gång till en annan leverantör. Reservmodellen tillämpar sin egen säkerhetspolicy.",
+  "e31f938079e3272f": "Efter ett säkerhetsavslag från en leverantör under en tur utan fil- eller kommandoändringar skickas det oförändrade meddelandet, dess bilagor och tidigare konversationskontext en gång till en annan leverantör. Tråden stannar på reservmodellen efteråt och den modellen tillämpar sin egen säkerhetspolicy.",
   "c48f0b8288d5c3de": "Reservmål",
   "32e3de4ce73b7b8e": "Måste använda en annan leverantörsinstans och uppströmsleverantör än den som avslog. Körs högst en gång per avslagen runda.",
   "66f04d3f97b16c0a": "Rensa reservmål",

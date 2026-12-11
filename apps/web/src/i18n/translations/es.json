@@ -18873,7 +18873,7 @@
   "15cf1e5f6faf65ee": "Ninguna voz coincide.",
   "20fa193a53007665": "No se guardó el destino de respaldo",
   "42aedfdb3216c18a": "Respaldo tras rechazo",
-  "c09927fa398e2c9e": "Tras un rechazo de seguridad de un proveedor en un turno sin cambios de archivos ni comandos, reenvía una vez el mensaje sin modificar, sus adjuntos y el contexto previo de la conversación a otro proveedor. El modelo alternativo aplica su propia política de seguridad.",
+  "e31f938079e3272f": "Tras un rechazo de seguridad de un proveedor en un turno sin cambios de archivos ni comandos, reenvía una vez el mensaje sin modificar, sus adjuntos y el contexto previo de la conversación a otro proveedor. El hilo permanece en el modelo alternativo después y ese modelo aplica su propia política de seguridad.",
   "c48f0b8288d5c3de": "Destino de respaldo",
   "32e3de4ce73b7b8e": "Debe usar una instancia de proveedor y un proveedor subyacente distintos al que rechazó la solicitud. Se ejecuta como máximo una vez por turno rechazado.",
   "66f04d3f97b16c0a": "Borrar destino de respaldo",

@@ -18944,7 +18944,7 @@
   "15cf1e5f6faf65ee": "Keine Stimme passt.",
   "20fa193a53007665": "Failback-Ziel nicht gespeichert",
   "42aedfdb3216c18a": "Failback bei Ablehnung",
-  "c09927fa398e2c9e": "Nach einer Sicherheitsablehnung eines Anbieters in einem Zug ohne Datei- oder Befehlsänderungen werden die unveränderte Nachricht, ihre Anhänge und der vorherige Gesprächskontext einmalig an einen anderen Anbieter gesendet. Das Ausweichmodell wendet seine eigene Sicherheitsrichtlinie an.",
+  "e31f938079e3272f": "Nach einer Sicherheitsablehnung eines Anbieters in einem Zug ohne Datei- oder Befehlsänderungen werden die unveränderte Nachricht, ihre Anhänge und der vorherige Gesprächskontext einmalig an einen anderen Anbieter gesendet. Der Thread bleibt danach beim Ausweichmodell, und dieses Modell wendet seine eigene Sicherheitsrichtlinie an.",
   "c48f0b8288d5c3de": "Failback-Ziel",
   "32e3de4ce73b7b8e": "Muss eine andere Anbieterinstanz und einen anderen vorgelagerten Anbieter als der ablehnende verwenden. Läuft höchstens einmal pro abgelehntem Durchlauf.",
   "66f04d3f97b16c0a": "Failback-Ziel entfernen",

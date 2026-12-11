@@ -3,6 +3,7 @@ import {
   type ModelSelection,
   type OrchestrationV2ProviderFailure,
   type ProviderDriverKind,
+  type ProviderInstanceConfig,
   type RunId,
   type ServerProvider,
   type ServerSettings as ServerSettingsValue,
@@ -14,6 +15,8 @@ import * as DateTime from "effect/DateTime";
 import type { ProjectionRecords } from "./ProjectionStore.ts";
 
 export type VerifiedVendor = "anthropic" | "openai" | "google" | "xai";
+
+export const REFUSAL_FAILBACK_MAX_AGE_MS = 10 * 60 * 1000;
 
 const SINGLE_VENDOR_DRIVERS: Readonly<Record<string, VerifiedVendor>> = {
   claudeAgent: "anthropic",
@@ -41,6 +44,60 @@ const CANONICAL_MODEL_VENDORS: ReadonlyArray<readonly [RegExp, VerifiedVendor]> 
   [/^grok-(?:\d|build\b|code\b|mini\b|fast\b|beta\b)/iu, "xai"],
 ];
 
+const ENDPOINT_ENV_VAR_PATTERN =
+  /(?:^|_)(?:BASE_URL|API_BASE|API_URL|ENDPOINT|GATEWAY(?:_URL)?|PROXY_URL|OLLAMA_HOST)$/iu;
+
+const CLOUD_BACKEND_FLAG_PATTERN = /^CLAUDE_CODE_USE_(?:BEDROCK|VERTEX|FOUNDRY)$/iu;
+
+const ENDPOINT_CONFIG_KEY_PATTERN =
+  /^(?:baseUrl|baseURL|base_url|apiBase|apiBaseUrl|api_base_url|endpoint|apiEndpoint|api_endpoint|gateway|gatewayUrl|gateway_url|proxyUrl|proxy_url|customEndpoint)$/iu;
+
+function hasTruthyConfigEndpoint(value: unknown, depth = 0): boolean {
+  if (depth > 4 || value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    return value.some((item) => hasTruthyConfigEndpoint(item, depth + 1));
+  }
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (ENDPOINT_CONFIG_KEY_PATTERN.test(key)) {
+      if (typeof entry === "string" && entry.trim().length > 0) return true;
+      if (typeof entry === "boolean" && entry) return true;
+      if (entry !== null && typeof entry === "object" && Object.keys(entry).length > 0) {
+        return true;
+      }
+    }
+    if (hasTruthyConfigEndpoint(entry, depth + 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when an instance's environment or provider config overrides the upstream API base
+ * URL, endpoint, cloud backend, or gateway, so vendor identity cannot be assumed from model names.
+ */
+function hasCustomEndpointOverride(
+  instanceConfig: Pick<ProviderInstanceConfig, "environment" | "config"> | undefined,
+): boolean {
+  if (instanceConfig === undefined) return false;
+  if (instanceConfig.environment !== undefined) {
+    for (const variable of instanceConfig.environment) {
+      const name = variable.name.trim();
+      const rawValue = typeof variable.value === "string" ? variable.value.trim() : "<secret>";
+      if (rawValue.length === 0) continue;
+      if (!/^T3_/iu.test(name) && ENDPOINT_ENV_VAR_PATTERN.test(name)) {
+        return true;
+      }
+      if (
+        CLOUD_BACKEND_FLAG_PATTERN.test(name) &&
+        rawValue !== "0" &&
+        rawValue.toLowerCase() !== "false"
+      ) {
+        return true;
+      }
+    }
+  }
+  return hasTruthyConfigEndpoint(instanceConfig.config);
+}
+
 function modelVendorFromCanonicalId(leaf: string): VerifiedVendor | null {
   for (const [pattern, vendor] of CANONICAL_MODEL_VENDORS) {
     if (pattern.test(leaf)) return vendor;
@@ -49,17 +106,18 @@ function modelVendorFromCanonicalId(leaf: string): VerifiedVendor | null {
 }
 
 /**
- * Resolves a `(driver, model, provider)` tuple to a verified upstream vendor (`anthropic`,
- * `openai`, `google`, `xai`) backed by a canonical, non-custom provider catalog model entry.
- * Fails closed (`null`) when catalog evidence is missing, the model is custom or an alias,
- * uses an unknown gateway or custom provider ID, or mismatches the driver/prefix vendor.
+ * Resolves a verified upstream vendor from a canonical, non-custom provider catalog model.
+ * Fails closed (`null`) on missing/custom catalogs, aliases, endpoint/gateway overrides,
+ * unknown gateways, custom provider IDs, or driver/prefix mismatches.
  */
 export function resolveUpstreamVendor(
   driver: ProviderDriverKind | null,
   model: string,
   provider: Pick<ServerProvider, "models"> | undefined,
+  instanceConfig?: Pick<ProviderInstanceConfig, "environment" | "config"> | undefined,
 ): VerifiedVendor | null {
   if (driver === null || provider === undefined) return null;
+  if (hasCustomEndpointOverride(instanceConfig)) return null;
   const trimmed = model.trim();
   if (trimmed.length === 0) return null;
 
@@ -154,10 +212,10 @@ const OPENCODE_SAFETY_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
 ];
 
 /**
- * Conservative, provider-specific classifier over the persisted root provider failure.
- * Only supports drivers whose adapter failure mapping surfaces a verified API safety refusal
- * (`claudeAgent`, `codex`, `opencode`). Generic ACP `stopReason: "refusal"` and Antigravity
- * quota refusals always return `false`.
+ * Provider-specific safety-refusal classifier over the persisted root provider failure.
+ * Requires non-retryable `provider_error` + non-null structured code (`codex` explicit code or
+ * `claudeAgent`/`codex`/`opencode` allowed code + refusal message pattern). Fails closed on null
+ * codes, generic ACP `stopReason: "refusal"`, and Antigravity quota refusals.
  */
 export function isSafetyRefusalFailure(
   driver: ProviderDriverKind | null,
@@ -167,23 +225,24 @@ export function isSafetyRefusalFailure(
   if (failure.class !== "provider_error" || failure.retryable === true) return false;
 
   const code = normalizeErrorCode(failure.code);
+  if (code === null) return false;
   const message = failure.message;
 
   if (driver === "claudeAgent") {
     if (CLAUDE_ROOT_REFUSAL_HINT.test(message)) return false;
-    if (code === null || !CLAUDE_API_SAFETY_CODES.has(code)) return false;
+    if (!CLAUDE_API_SAFETY_CODES.has(code)) return false;
     return CLAUDE_SAFETY_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
   }
 
   if (driver === "codex") {
     if (CODEX_MANAGED_REQUIREMENT_HINT.test(message)) return false;
-    if (code !== null && CODEX_EXPLICIT_REFUSAL_CODES.has(code)) return true;
-    if (code !== null && !CODEX_GENERIC_REQUEST_CODES.has(code)) return false;
+    if (CODEX_EXPLICIT_REFUSAL_CODES.has(code)) return true;
+    if (!CODEX_GENERIC_REQUEST_CODES.has(code)) return false;
     return CODEX_SAFETY_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
   }
 
   if (driver === "opencode") {
-    if (code === null || !OPENCODE_API_SAFETY_CODES.has(code)) return false;
+    if (!OPENCODE_API_SAFETY_CODES.has(code)) return false;
     return OPENCODE_SAFETY_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
   }
 
@@ -192,8 +251,8 @@ export function isSafetyRefusalFailure(
 
 /**
  * Serialized dispatch-time revalidation run inside `Orchestrator`'s per-thread lock so concurrent
- * settings changes or archive/settle/snooze/provider-switch/follow-up commands cannot race a
- * failback dispatch.
+ * settings changes, staleness, or archive/settle/snooze/provider-switch/follow-up commands cannot
+ * race a failback dispatch.
  */
 export function refusalFailbackDispatchIssue(
   projection: Pick<
@@ -257,6 +316,9 @@ export function refusalFailbackDispatchIssue(
   const failedAtMs = source.completedAt ? DateTime.toEpochMillis(source.completedAt) : NaN;
   if (!Number.isFinite(failedAtMs) || failedAtMs < enabledAtMs) {
     return "Refused run completed before refusal failback was enabled for this target.";
+  }
+  if (DateTime.toEpochMillis(now) - failedAtMs > REFUSAL_FAILBACK_MAX_AGE_MS) {
+    return "Refused run is stale; skipping failback.";
   }
   if (thread.providerInstanceId !== source.providerInstanceId) {
     return "Thread has already moved to another provider instance.";

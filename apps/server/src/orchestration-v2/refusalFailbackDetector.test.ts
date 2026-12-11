@@ -1,6 +1,8 @@
 import {
   ProviderDriverKind,
+  ProviderInstanceEnvironmentVariableName,
   type OrchestrationV2ProviderFailure,
+  type ProviderInstanceConfig,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { acpUnfinishedStopMessage } from "@t3tools/provider-acp/server/adapter";
@@ -227,6 +229,16 @@ describe("refusalFailbackDetector: isSafetyRefusalFailure (adapter-produced fixt
       expected: true,
     },
 
+    {
+      name: "Codex false positive: missing code (code: null) with safety-system text",
+      driver: driver("codex"),
+      failure: makeProviderFailure({
+        class: "provider_error",
+        code: null,
+        message: "Your request was rejected as a result of our safety system.",
+      }),
+      expected: false,
+    },
     {
       name: "Codex false positive: Invalid schema unknown property content_policy_violation",
       driver: driver("codex"),
@@ -462,6 +474,7 @@ describe("refusalFailbackDetector: resolveUpstreamVendor", () => {
     readonly driver: ProviderDriverKind | null;
     readonly model: string;
     readonly provider: Pick<ServerProvider, "models"> | undefined;
+    readonly instanceConfig?: Pick<ProviderInstanceConfig, "environment" | "config">;
     readonly expected: string | null;
   }>([
     {
@@ -682,13 +695,91 @@ describe("refusalFailbackDetector: resolveUpstreamVendor", () => {
       expected: null,
     },
     {
+      name: "claudeAgent with ANTHROPIC_BASE_URL override fails closed",
+      driver: driver("claudeAgent"),
+      model: "claude-opus-5-5",
+      provider: catalog("claude-opus-5-5"),
+      instanceConfig: {
+        environment: [
+          {
+            name: ProviderInstanceEnvironmentVariableName.make("ANTHROPIC_BASE_URL"),
+            value: "https://proxy.example.com",
+            sensitive: false,
+          },
+        ],
+      },
+      expected: null,
+    },
+    {
+      name: "codex with OPENAI_BASE_URL override fails closed",
+      driver: driver("codex"),
+      model: "gpt-6-astra",
+      provider: catalog("gpt-6-astra"),
+      instanceConfig: {
+        environment: [
+          {
+            name: ProviderInstanceEnvironmentVariableName.make("OPENAI_BASE_URL"),
+            value: "https://gateway.example.com/v1",
+            sensitive: false,
+          },
+        ],
+      },
+      expected: null,
+    },
+    {
+      name: "claudeAgent with CLAUDE_CODE_USE_BEDROCK=1 fails closed",
+      driver: driver("claudeAgent"),
+      model: "claude-opus-5-5",
+      provider: catalog("claude-opus-5-5"),
+      instanceConfig: {
+        environment: [
+          {
+            name: ProviderInstanceEnvironmentVariableName.make("CLAUDE_CODE_USE_BEDROCK"),
+            value: "1",
+            sensitive: false,
+          },
+        ],
+      },
+      expected: null,
+    },
+    {
+      name: "cursor with config.apiEndpoint override fails closed",
+      driver: driver("cursor"),
+      model: "openai/gpt-5",
+      provider: catalog("openai/gpt-5"),
+      instanceConfig: {
+        config: { apiEndpoint: "https://cursor-proxy.example.com" },
+      },
+      expected: null,
+    },
+    {
+      name: "opencode with config.gateway override fails closed",
+      driver: driver("opencode"),
+      model: "openai/gpt-5",
+      provider: catalog("openai/gpt-5"),
+      instanceConfig: {
+        config: { gateway: "https://ai-gateway.example.com" },
+      },
+      expected: null,
+    },
+    {
+      name: "opencode with benign local config.serverUrl still resolves openai",
+      driver: driver("opencode"),
+      model: "openai/gpt-5",
+      provider: catalog("openai/gpt-5"),
+      instanceConfig: {
+        config: { serverUrl: "http://127.0.0.1:4096" },
+      },
+      expected: "openai",
+    },
+    {
       name: "unknown driver fails closed",
       driver: null,
       model: "openai/gpt-5",
       provider: catalog("openai/gpt-5"),
       expected: null,
     },
-  ])("$name -> $expected", ({ driver: testDriver, model, provider, expected }) => {
-    expect(resolveUpstreamVendor(testDriver, model, provider)).toBe(expected);
+  ])("$name -> $expected", ({ driver: testDriver, model, provider, instanceConfig, expected }) => {
+    expect(resolveUpstreamVendor(testDriver, model, provider, instanceConfig)).toBe(expected);
   });
 });
