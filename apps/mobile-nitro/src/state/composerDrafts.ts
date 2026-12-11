@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   type ComposerContextRecord,
+  ModelAliasName,
   OrchestrationMessageContext,
 } from "@t3tools/contracts";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
@@ -22,6 +23,7 @@ const SAVE_DELAY_MS = 300;
 export interface ComposerDraft {
   readonly text: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
+  readonly modelAlias?: string;
 }
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", records: [] };
@@ -30,7 +32,11 @@ const DraftsDocument = Schema.Struct({
   version: Schema.Literal(1),
   drafts: Schema.Record(
     Schema.String,
-    Schema.Struct({ text: Schema.String, context: Schema.optional(OrchestrationMessageContext) }),
+    Schema.Struct({
+      text: Schema.String,
+      context: Schema.optional(OrchestrationMessageContext),
+      modelAlias: Schema.optional(ModelAliasName),
+    }),
   ),
 });
 const decodeDocument = Schema.decodeUnknownOption(Schema.fromJsonString(DraftsDocument));
@@ -54,55 +60,61 @@ function load() {
       const saved: Record<string, ComposerDraft> = {};
       if (document?._tag === "Some") {
         for (const [key, draft] of Object.entries(document.value.drafts)) {
-          saved[key] = { text: draft.text, records: draft.context?.records ?? [] };
+          const { context, ...content } = draft;
+          saved[key] = { ...content, records: context?.records ?? [] };
         }
       }
       // Edits made before the file was read win over what it holds.
       const current = appAtomRegistry.get(state).drafts;
-      appAtomRegistry.set(state, { drafts: { ...saved, ...current }, ready: true });
+      for (const [key, draft] of Object.entries(current)) {
+        saved[key] = { ...saved[key], ...draft };
+      }
+      appAtomRegistry.set(state, { drafts: saved, ready: true });
     });
   return loading;
 }
 
-function scheduleSave() {
-  clearTimeout(timer);
-  timer = setTimeout(() => {
-    // After the read, so a save never drops drafts the file holds.
-    writes = writes
-      .then(load)
-      .then(() => {
-        const drafts = Object.fromEntries(
-          Object.entries(appAtomRegistry.get(state).drafts).flatMap(([key, draft]) =>
-            draft.text.trim() === "" && draft.records.length === 0
-              ? []
-              : [
-                  [
-                    key,
-                    {
-                      text: draft.text,
-                      ...(draft.records.length > 0
-                        ? { context: { version: 1 as const, records: draft.records } }
-                        : {}),
-                    },
-                  ] as const,
-                ],
-          ),
-        );
-        return t3Platform().writeCacheFile(DRAFTS_FILE, encodeDocument({ version: 1, drafts }));
-      })
-      // A failed write leaves the draft in memory; the next edit writes again.
-      .catch(() => undefined);
-  }, SAVE_DELAY_MS);
+function save() {
+  // After the read, so a save never drops drafts the file holds.
+  writes = writes
+    .then(load)
+    .then(() => {
+      const drafts = Object.fromEntries(
+        Object.entries(appAtomRegistry.get(state).drafts).flatMap(([key, { records, ...draft }]) =>
+          draft.text.trim() === "" && records.length === 0 && draft.modelAlias === undefined
+            ? []
+            : [
+                [
+                  key,
+                  {
+                    ...draft,
+                    ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),
+                  },
+                ] as const,
+              ],
+        ),
+      );
+      return t3Platform().writeCacheFile(DRAFTS_FILE, encodeDocument({ version: 1, drafts }));
+    })
+    // A failed write leaves the draft in memory; the next edit writes again.
+    .catch(() => undefined);
+  return writes;
 }
 
-function update(key: string, transform: (draft: ComposerDraft) => ComposerDraft) {
+function update(
+  key: string,
+  transform: (draft: ComposerDraft) => ComposerDraft,
+  saveImmediately = false,
+) {
   void load();
   const current = appAtomRegistry.get(state);
   appAtomRegistry.set(state, {
     ...current,
     drafts: { ...current.drafts, [key]: transform(current.drafts[key] ?? EMPTY_DRAFT) },
   });
-  scheduleSave();
+  clearTimeout(timer);
+  if (saveImmediately) return save();
+  timer = setTimeout(save, SAVE_DELAY_MS);
 }
 
 export function readComposerDraft(key: string): ComposerDraft {
@@ -118,6 +130,22 @@ export function waitForComposerDraftsLoaded(): Promise<void> {
 export function useComposerDraftsReady(): boolean {
   void load();
   return useAtomValue(state, (value) => value.ready);
+}
+
+export function useComposerDraftModelAlias(key: string | null): string | undefined {
+  void load();
+  return useAtomValue(state, (value) => (key === null ? undefined : value.drafts[key]?.modelAlias));
+}
+
+export async function setComposerDraftModelAlias(key: string, modelAlias: string | undefined) {
+  if (!appAtomRegistry.get(state).ready) await load();
+  if (readComposerDraft(key).modelAlias === modelAlias) return;
+  await update(
+    key,
+    ({ modelAlias: _alias, ...draft }) =>
+      modelAlias === undefined ? draft : { ...draft, modelAlias },
+    true,
+  );
 }
 
 export function setComposerDraftText(key: string, text: string): void {
@@ -156,7 +184,7 @@ export function composerDraftContext(
 export function clearComposerDraft(key: string): void {
   const draft = readComposerDraft(key);
   if (draft.text === "" && draft.records.length === 0) return;
-  update(key, () => EMPTY_DRAFT);
+  update(key, (current) => ({ ...current, ...EMPTY_DRAFT }));
 }
 
 /** Puts a failed send's text and records back, keeping records added since. */
@@ -166,6 +194,7 @@ export function restoreComposerDraft(
   records: ReadonlyArray<ComposerContextRecord>,
 ): void {
   update(key, (draft) => ({
+    ...draft,
     text,
     records: [
       ...records,

@@ -649,6 +649,7 @@
   "05c448e34ad034e3": "Kunde inte ta bort den väntande uppgiften",
   "83a3930d77ed6c30": "Uppgiften skickas.",
   "170a65c89426fe11": "Kunde inte starta tråden",
+  "a5b360c6b92c3a94": "Försök igen med en annan modell",
   "ee0820e62d23424b": "Skickas när miljön ansluter igen.",
   "0664e8245ff87941": ["Skickas när ", ["environment"], " ansluter igen."],
   "70989c70aca57392": "Ej skickade",

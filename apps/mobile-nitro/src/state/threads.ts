@@ -4,6 +4,8 @@ import {
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { useAtomMount } from "@effect/atom-react";
 import { modelAliasForDispatch } from "@t3tools/client-runtime/model-alias-picker";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { setComposerDraftModelAlias } from "./composerDrafts.ts";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
 import {
   createSteadyShellAtoms,
@@ -185,7 +187,6 @@ type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: Thr
 /** The composer's pending picks for a thread, as apps/mobile keeps them in its draft settings. */
 export type ComposerSettings = {
   readonly modelSelection?: ModelSelection;
-  readonly modelAlias?: string;
   readonly runtimeMode?: RuntimeMode;
 };
 
@@ -194,7 +195,7 @@ const composerSettingsFamily = Atom.family((_key: string) =>
 );
 
 export const composerSettingsAtom = (ref: ThreadRef) =>
-  composerSettingsFamily(`${ref.environmentId}:${ref.threadId}`);
+  composerSettingsFamily(scopedThreadKey(ref));
 
 function updateComposerSettings(
   ref: ThreadRef,
@@ -211,10 +212,8 @@ function updateComposerSettings(
  */
 export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection) {
   const pick = { ...modelSelection };
-  updateComposerSettings(ref, ({ modelAlias: _modelAlias, ...current }) => ({
-    ...current,
-    modelSelection: pick,
-  }));
+  void setComposerDraftModelAlias(scopedThreadKey(ref), undefined);
+  updateComposerSettings(ref, (current) => ({ ...current, modelSelection: pick }));
   const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   if (thread?.modelSelection.instanceId !== pick.instanceId) return;
   void runAtomCommand(appAtomRegistry, threadEnvironment.setModelSelection, {
@@ -230,7 +229,7 @@ export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection
 }
 
 export function selectThreadModelAlias(ref: ThreadRef, modelAlias: string) {
-  updateComposerSettings(ref, (current) => ({ ...current, modelAlias }));
+  void setComposerDraftModelAlias(scopedThreadKey(ref), modelAlias);
 }
 
 /** The permissions the next message runs with; the server records them on the turn. */

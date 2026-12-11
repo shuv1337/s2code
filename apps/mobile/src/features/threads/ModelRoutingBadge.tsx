@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { threadModelRoutingLabel } from "@t3tools/client-runtime/model-alias-picker";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { Pressable } from "react-native";
+import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { environmentThreadDetails } from "../../state/threads";
@@ -20,15 +20,17 @@ export function ModelRoutingBadge(props: {
   );
   if (label === null || rationale === undefined) return null;
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityHint={gt`Show model routing details`}
-      className="mx-4 min-h-[32px] max-w-full self-start justify-center rounded-lg bg-subtle px-2 active:opacity-70"
-      onPress={() => Dialog.alert(gt`Model routing`, rationale)}
-    >
-      <Text numberOfLines={1} className="text-xs font-t3-medium text-foreground-muted">
-        {label}
-      </Text>
-    </Pressable>
+    <View className="mb-1.5 px-4">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityHint={gt`Show model routing details`}
+        className="min-h-[32px] max-w-full self-start justify-center rounded-lg bg-subtle px-2 active:opacity-70"
+        onPress={() => Dialog.alert(gt`Model routing`, rationale)}
+      >
+        <Text numberOfLines={1} className="text-xs font-t3-medium text-foreground-muted">
+          {label}
+        </Text>
+      </Pressable>
+    </View>
   );
 }

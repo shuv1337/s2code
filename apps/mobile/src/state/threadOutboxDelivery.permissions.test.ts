@@ -22,6 +22,7 @@ import {
 
 const state = vi.hoisted(() => ({
   draftText: "Keep this draft separate",
+  draftAlias: "deep" as string | undefined,
   cleanups: [] as Array<() => void>,
   delivery: null as {
     readonly drain: () => void;
@@ -180,8 +181,10 @@ vi.mock("./use-composer-drafts", async () => {
     scheduleUnusedComposerAttachmentCleanup: vi.fn(),
     setFreshSessionPending: vi.fn(),
     undoComposerDraftMerge: vi.fn(),
-    updateComposerDraftSettings: vi.fn(),
-    waitForComposerDraftsLoaded: vi.fn(),
+    updateComposerDraftSettings: vi.fn((_key: string, patch: { readonly modelAlias?: string }) => {
+      if ("modelAlias" in patch) state.draftAlias = patch.modelAlias;
+    }),
+    waitForComposerDraftsLoaded: vi.fn(async () => {}),
   };
 });
 
@@ -269,6 +272,7 @@ beforeEach(() => {
   setOperateGrant("primary", true);
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
+  state.draftAlias = "deep";
   state.config.shellThreadFamilies = false;
   state.modelUnavailable.mockReset().mockReturnValue(false);
   state.familyMount.mockReset().mockReturnValue(() => {});
@@ -578,6 +582,20 @@ it("delivers a restored alias follow-up after a socket retry even if the current
   ]);
   expect(remaining()).toEqual([]);
 });
+
+it.each(["fast", undefined])(
+  "restores a rejected follow-up with its queued model alias (%s)",
+  async (modelAlias) => {
+    setOperateGrant("secondary", true);
+    const queued = modelAlias === undefined ? message() : message({ modelAlias });
+    await state.manager.enqueue(queued);
+    state.start.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Rejected"))));
+    await runDrain();
+    expect(state.draftText).toContain(queued.text);
+    expect(state.draftAlias).toBe(modelAlias);
+    expect(remaining()).toEqual([]);
+  },
+);
 
 describe("compaction before a queued send", () => {
   const compactTurn = {

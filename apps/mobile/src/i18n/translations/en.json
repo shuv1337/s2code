@@ -646,6 +646,7 @@
   "05c448e34ad034e3": "Could not delete pending task",
   "83a3930d77ed6c30": "The task is being sent.",
   "170a65c89426fe11": "Could not start thread",
+  "a5b360c6b92c3a94": "Retry with another model",
   "ee0820e62d23424b": "Sends when its environment reconnects.",
   "0664e8245ff87941": ["Sends when ", ["environment"], " reconnects."],
   "70989c70aca57392": "Unsent",

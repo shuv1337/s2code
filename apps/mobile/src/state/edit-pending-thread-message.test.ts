@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
     text: "Existing draft",
     attachments: [] as { id: string }[],
     freshContext: undefined as boolean | undefined,
+    modelAlias: undefined as string | undefined,
   },
   confirm: vi.fn(async () => true),
   remove: vi.fn(async () => true),
@@ -44,7 +45,7 @@ vi.mock("./use-composer-drafts", () => ({
       attachments: [...state.draft.attachments, ...message.attachments],
     };
   },
-  updateComposerDraftSettings: (_key: string, patch: { readonly freshContext?: boolean }) => {
+  updateComposerDraftSettings: (_key: string, patch: Partial<typeof state.draft>) => {
     state.draft = { ...state.draft, ...patch };
   },
   flushComposerDrafts: state.flush,
@@ -77,7 +78,12 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.dispatching = {};
   state.held = {};
-  state.draft = { text: "Existing draft", attachments: [], freshContext: undefined };
+  state.draft = {
+    text: "Existing draft",
+    attachments: [],
+    freshContext: undefined,
+    modelAlias: "deep",
+  };
   state.confirm.mockResolvedValue(true);
   state.remove.mockResolvedValue(true);
   state.flush.mockResolvedValue(undefined);
@@ -93,10 +99,16 @@ describe("editing a pending message", () => {
       expect(state.draft.text).toBe("Existing draft\n\nQueued task");
       expect(state.draft.attachments).toEqual(message.attachments);
       expect(state.draft.freshContext).toBe(true);
+      expect(state.draft.modelAlias).toBeUndefined();
       return true;
     });
     expect(await editPendingThreadMessage(message)).toBe(true);
+    expect(state.draft.modelAlias).toBeUndefined();
     expect(state.held).toEqual({});
+  });
+  it("resumes editing with the queued alias instead of a newer composer pick", async () => {
+    expect(await editPendingThreadMessage({ ...message, modelAlias: "fast" })).toBe(true);
+    expect(state.draft.modelAlias).toBe("fast");
   });
   it("does not reclaim a message already being dispatched", async () => {
     state.dispatching = { [message.messageId]: true };

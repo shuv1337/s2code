@@ -1,4 +1,7 @@
+import { visibleModelAliases } from "@t3tools/client-runtime/model-alias-picker";
+import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
+import type { MessageResolver } from "../../i18n/messages.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -8,6 +11,39 @@ export type ModelAliasRowData = {
   readonly description: string | undefined;
   readonly selected: boolean;
 };
+
+export function buildModelAliasRows(
+  settings: Parameters<typeof visibleModelAliases>[0],
+  query: string,
+  selected: string | undefined,
+  resolve: MessageResolver,
+) {
+  const aliases = visibleModelAliases(settings, query);
+  if (aliases.length === 0) return [];
+  return [
+    {
+      type: "header" as const,
+      key: "model-aliases-heading",
+      data: { title: resolve(msg("Model aliases")), driver: null, icon: null },
+    },
+    ...aliases.map(({ name, description }) => ({
+      type: "alias" as const,
+      key: `alias:${name}`,
+      data: { name, description, selected: name === selected },
+    })),
+  ];
+}
+
+export function equalModelAliasRows(
+  { data: left }: { readonly data: ModelAliasRowData },
+  { data: right }: { readonly data: ModelAliasRowData },
+) {
+  return (
+    left.name === right.name &&
+    left.description === right.description &&
+    left.selected === right.selected
+  );
+}
 
 export function ModelAliasRow(props: ModelAliasRowData & { readonly onPress: () => void }) {
   const theme = useTheme();

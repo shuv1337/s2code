@@ -26,11 +26,14 @@ vi.mock("./reviewComments.ts", () => ({
   takeReviewComments: (_key: unknown, text: string) => ({ text, restore: () => {} }),
 }));
 vi.mock("./threadOutbox.ts", () => ({ enqueueNewChat }));
+vi.mock("./composerDrafts.ts", () => ({
+  readComposerDraft: () => ({ modelAlias: readModelAlias() }),
+  waitForComposerDraftsLoaded: async () => {},
+}));
 vi.mock("./threads.ts", () => ({
   composerSettingsAtom: () =>
     Atom.make({
       modelSelection: { instanceId: "codex", model: "gpt-5" },
-      modelAlias: readModelAlias(),
     }),
   environmentProjects: {
     projectAtom: () =>

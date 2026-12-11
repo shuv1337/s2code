@@ -76,7 +76,6 @@ import {
   withStoredThreadModelOptions,
 } from "../../lib/modelOptions";
 import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
-import { findModelAlias, visibleModelAliases } from "@t3tools/client-runtime/model-alias-picker";
 import { applyProviderOptionSelection } from "../../lib/providerOptions";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import {
@@ -105,7 +104,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useNewTaskFlow } from "./new-task-flow-provider";
-import { ModelAliasSection } from "./ModelAliasSection";
+import { useModelAliasStaging } from "./ModelAliasSection";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import {
   createProviderCatalogRefreshRunner,
@@ -345,7 +344,7 @@ type ThreadSettingsSessionValue = {
   readonly providerExpansionOverrides: ReadonlySet<string>;
   readonly hasLegacyModels: boolean;
   readonly pendingModel: ModelOption | null;
-  readonly pendingAlias: string | null;
+  readonly pendingAlias: string | undefined;
   readonly aliasSection: ReactElement | null;
   readonly favoritesOnly: boolean;
   readonly providerFilter: string | null;
@@ -527,16 +526,23 @@ function ThreadSettingsSessionProvider(
     () => new Set(),
   );
   const [pendingModel, setPendingModel] = useState<ModelOption | null>(null);
-  const [pendingAlias, setPendingAlias] = useState<string | null>(null);
-  const aliases =
-    props.onSelectAlias && !manageHidden ? visibleModelAliases(settings, searchQuery) : [];
-  const displayedAlias = pendingModel ? undefined : (pendingAlias ?? props.modelAlias);
   // A staged prompt rewrites the draft text it was made from; if that text changes while the
   // sheet is open (outbox recovery appends a message), the rewrite is dropped, not saved over it.
   const [stagedPrompt, setStagedPrompt] = useState<{
     readonly source: string;
     readonly prompt: string;
   } | null>(null);
+  const alias = useModelAliasStaging({
+    settings: props.onSelectAlias && !manageHidden ? settings : undefined,
+    appliedAlias: props.modelAlias,
+    concreteModelStaged: pendingModel !== null,
+    searchQuery,
+    onStageAlias: () => {
+      setPendingModel(null);
+      setStagedPrompt(null);
+    },
+    onCommitAlias: props.onSelectAlias,
+  });
   const pendingPrompt =
     stagedPrompt !== null && stagedPrompt.source === props.prompt ? stagedPrompt.prompt : null;
   const displayedPrompt = pendingModel ? (pendingPrompt ?? props.prompt) : props.prompt;
@@ -545,7 +551,7 @@ function ThreadSettingsSessionProvider(
     option.selection.instanceId === props.selectedModel?.instanceId &&
     option.selection.model === props.selectedModel.model;
   const isDisplayed = (option: ModelOption) =>
-    displayedAlias === undefined &&
+    alias.displayedAlias === undefined &&
     (pendingModel ? option.key === pendingModel.key : isApplied(option));
 
   const displayedDescriptors = pendingModel
@@ -553,7 +559,7 @@ function ThreadSettingsSessionProvider(
         capabilities: pendingModel.capabilities,
         selections: pendingModel.selection.options,
       })
-    : displayedAlias === undefined
+    : alias.displayedAlias === undefined
       ? props.optionDescriptors
       : [];
   const promptTraits = getPromptControlledTraits(displayedDescriptors, displayedPrompt);
@@ -601,12 +607,7 @@ function ThreadSettingsSessionProvider(
     group.models.some((model) => model.isLegacy),
   );
   const commitPendingModel = () => {
-    if (pendingAlias !== null) {
-      if (!findModelAlias(settings, pendingAlias)) return false;
-      void Haptics.selectionAsync();
-      props.onSelectAlias?.(pendingAlias);
-      return true;
-    }
+    if (alias.commitAlias()) return true;
     if (pendingModel) {
       if (!canCommitPendingModel(pendingModel, props.providerGroups)) {
         Dialog.alert(
@@ -677,7 +678,7 @@ function ThreadSettingsSessionProvider(
 
   const pressModel = (option: ModelOption) => {
     void Haptics.selectionAsync();
-    setPendingAlias(null);
+    alias.clearPendingAlias();
     if (isApplied(option) || option.key !== pendingModel?.key) {
       setStagedPrompt(null);
     }
@@ -718,20 +719,8 @@ function ThreadSettingsSessionProvider(
     providerExpansionOverrides,
     hasLegacyModels,
     pendingModel,
-    pendingAlias,
-    aliasSection:
-      aliases.length > 0 ? (
-        <ModelAliasSection
-          aliases={aliases}
-          selectedAlias={displayedAlias}
-          onSelectAlias={(name) => {
-            void Haptics.selectionAsync();
-            setPendingModel(null);
-            setStagedPrompt(null);
-            setPendingAlias(name === props.modelAlias ? null : name);
-          }}
-        />
-      ) : null,
+    pendingAlias: alias.activePendingAlias,
+    aliasSection: alias.section,
     favoritesOnly,
     providerFilter,
     searchQuery,
@@ -1556,7 +1545,7 @@ function ThreadSettingsModelsScreen() {
         ]}
         confirm={{
           label:
-            session.pendingModel || session.pendingAlias !== null
+            session.pendingModel || session.pendingAlias !== undefined
               ? gt({ context: "verb, button" })`Save`
               : gt({ context: "button that closes the sheet" })`Done`,
           onPress: commitAndClose,

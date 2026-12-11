@@ -805,27 +805,7 @@ export function useThreadComposerState(input: {
       return null;
     }
 
-    // A redirect must steer the waiting turn. An alias otherwise applies to a new turn.
-    const activeTurnDefault =
-      beforeDispatch !== undefined ? "steer" : draft.modelAlias ? "queue" : followUpBehavior;
-    const followUpAction = resolveComposerDispatchMode({
-      running: activeThreadBusy && canSteerActiveTurn,
-      alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
-      activeTurnDefault,
-    });
-    const setupRunning = [selectedThreadActivityRun?.status, selectedThreadRuntime?.status].some(
-      (status) => status === "preparing" || status === "starting",
-    );
-    const followUpDispatchMode = setupRunning
-      ? "queue"
-      : followUpAction === "auto"
-        ? null
-        : followUpAction;
-    const modelAlias =
-      beforeDispatch === undefined
-        ? modelAliasForDispatch(draft.modelAlias, followUpDispatchMode ?? undefined)
-        : undefined;
-    if (modelUnavailable && modelAlias === undefined) {
+    if (modelUnavailable && (draft.modelAlias === undefined || beforeDispatch !== undefined)) {
       alertModelUnavailable();
       return null;
     }
@@ -903,6 +883,32 @@ export function useThreadComposerState(input: {
         clearComposerDraftContent(threadKey);
         return null;
       }
+    }
+
+    // Resolve at send time because outbox delivery may be delayed.
+    // An approval redirect must steer the waiting turn instead of queueing behind it.
+    const activeTurnDefault =
+      beforeDispatch !== undefined ? "steer" : draft.modelAlias ? "queue" : followUpBehavior;
+    const followUpAction = resolveComposerDispatchMode({
+      running: activeThreadBusy && canSteerActiveTurn,
+      alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
+      activeTurnDefault,
+    });
+    const setupRunning = [selectedThreadActivityRun?.status, selectedThreadRuntime?.status].some(
+      (status) => status === "preparing" || status === "starting",
+    );
+    const followUpDispatchMode = setupRunning
+      ? "queue"
+      : followUpAction === "auto"
+        ? null
+        : followUpAction;
+    const modelAlias =
+      beforeDispatch === undefined
+        ? modelAliasForDispatch(draft.modelAlias, followUpDispatchMode ?? undefined)
+        : undefined;
+    if (modelUnavailable && modelAlias === undefined) {
+      alertModelUnavailable();
+      return null;
     }
 
     // A redirect belongs to the approval it answers; the armed session waits for the next message.

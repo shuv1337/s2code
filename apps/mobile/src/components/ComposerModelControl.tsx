@@ -34,6 +34,7 @@ export function ComposerModelControl(props: {
         emphasized
         icon="arrow.triangle.branch"
         label={props.modelAlias}
+        maxWidth={props.iconOnly ? undefined : "100%"}
         onPress={props.onPress}
       />
     );

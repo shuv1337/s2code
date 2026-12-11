@@ -651,6 +651,7 @@
   "05c448e34ad034e3": "Não foi possível excluir a tarefa pendente",
   "83a3930d77ed6c30": "A tarefa está sendo enviada.",
   "170a65c89426fe11": "Não foi possível iniciar a thread",
+  "a5b360c6b92c3a94": "Tentar novamente com outro modelo",
   "ee0820e62d23424b": "Será enviada quando o ambiente se reconectar.",
   "0664e8245ff87941": ["Será enviada quando ", ["environment"], " se reconectar."],
   "70989c70aca57392": "Não enviadas",
