@@ -210,7 +210,7 @@ export function AddEnvironmentScreen() {
             </View>
             <Text fontSize={14} color={overlay} numberOfLines={0}>
               {m(
-                msg`Scan the code from ${{ command: "s2code pair" }} or desktop Connections settings`,
+                msg`Scan the code from ${{ command: "npx shuv2code pair" }} or desktop Connections settings`,
               )}
             </Text>
           </View>

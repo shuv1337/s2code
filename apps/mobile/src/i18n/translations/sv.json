@@ -2598,7 +2598,7 @@
   "af6b4f3907152a1f": "Håll en dators relaterade trådar samlade i trådlistan, med trådar från andra projekt och datorer. Dess agenter kan läsa och ändra grupper. Slå på det för varje dator. Skapa och redigera grupper på webben eller datorn.",
   "eaa192350a5a77de": "Snabb utcheckning av worktree",
   "58974a0b98fb623c": "På en Mac klonas nya worktrees från en utcheckning som cachas i S2Code-hemmappen i stället för att varje fil skrivs. Använder Gits vanliga utcheckning när det inte går. Om du stänger av det tas cachen bort.",
-  "c6450b69c3519714": "Rapporter skickas till S2Code-teamet. En rapport du ber om visas för dig först i ett kort med en översikt över de senaste omgångarna. Slå på Ta med konversationen där för att lägga till meddelandena från de omgångar rapporten gäller.",
+  "c6450b69c3519714": "Rapporter skickas till S2Code. En rapport du ber om visas för dig först i ett kort med en översikt över de senaste omgångarna. Slå på Ta med konversationen där för att lägga till meddelandena från de omgångar rapporten gäller.",
   "e16a9dad2a2b646f": "Anslut en miljö för att prova dess betafunktioner.",
   "115808deb6cce3ae": "Beta: återkoppling från agenter",
   "0679c5c182b11ff5": ["Beta: återkoppling från agenter · ", ["label"]],
@@ -3660,7 +3660,7 @@
   "60bdf5a1798475b3": "Ange säkert",
   "11635de46626cc0f": "Avböj",
   "fe9dfae86c282546": "Återkoppling till S2Code",
-  "0114bc60b1eec12a": "Skicka den här rapporten till S2Code-teamet?",
+  "0114bc60b1eec12a": "Skicka den här rapporten till S2Code?",
   "b8cf226928423636": "Det här är allt som lämnar din dator. Inget skickas förrän du trycker på Skicka.",
   "840a2c62208b6191": "Ta med konversationen",
   "3edaf4f782a485b3": "Bara den som kan köra agenter på den här datorn kan skicka eller avböja rapporten.",
@@ -11463,10 +11463,10 @@
   "ce40c21be0818962": "Kopierar spårnings-id:t",
   "c084c4ddc415080e": ["Kopiera spårnings-id ", ["traceId"]],
   "5cfe84c84ebab779": ["Anslut till ", ["environment"]],
-  "cb416780c07a4ceb": [
+  "584f7eec78de1b2c": [
     "Skapa en parkopplingskod på ",
     ["environment"],
-    ", i dess Inställningar → Delning och åtkomst eller med `s2code auth pairing create`, och ange den här."
+    ", i dess Inställningar → Delning och åtkomst eller med `npx shuv2code auth pairing create`, och ange den här."
   ],
   "7faad0b047fe4aa9": "Skanna QR-kod",
   "b39cfcc77695cca9": "Eller ange den",

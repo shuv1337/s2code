@@ -2628,7 +2628,7 @@
   "af6b4f3907152a1f": "Mantém threads relacionadas de uma máquina juntas na lista de threads, com threads de outros projetos e máquinas. Os agentes dela podem ler e alterar grupos. Ative em cada máquina. Crie e edite grupos na web ou no desktop.",
   "eaa192350a5a77de": "Checkout rápido de worktree",
   "58974a0b98fb623c": "No Mac, clona novos worktrees a partir de um checkout em cache na pasta S2Code home em vez de gravar cada arquivo. Usa o checkout normal do Git quando não consegue. Desativar exclui o cache.",
-  "c6450b69c3519714": "Os relatórios vão para a equipe do S2Code. Um relatório que você pede é mostrado primeiro para você em um cartão, com um resumo dos turnos recentes. Ative \"Incluir a conversa\" nele para adicionar as mensagens dos turnos de que o relatório trata.",
+  "c6450b69c3519714": "Os relatórios vão para o S2Code. Um relatório que você pede é mostrado primeiro para você em um cartão, com um resumo dos turnos recentes. Ative \"Incluir a conversa\" nele para adicionar as mensagens dos turnos de que o relatório trata.",
   "e16a9dad2a2b646f": "Conecte um ambiente para experimentar os betas dele.",
   "115808deb6cce3ae": "Beta: Feedback dos agentes",
   "0679c5c182b11ff5": ["Beta: Feedback dos agentes · ", ["label"]],
@@ -3692,7 +3692,7 @@
   "60bdf5a1798475b3": "Inserir com segurança",
   "11635de46626cc0f": "Recusar",
   "fe9dfae86c282546": "Feedback para o S2Code",
-  "0114bc60b1eec12a": "Enviar este relatório para a equipe do S2Code?",
+  "0114bc60b1eec12a": "Enviar este relatório para o S2Code?",
   "b8cf226928423636": "Isto é tudo o que sai da sua máquina. Nada é enviado até você tocar em Enviar.",
   "840a2c62208b6191": "Incluir a conversa",
   "3edaf4f782a485b3": "Somente quem pode executar agentes nesta máquina pode enviar ou recusar o relatório.",
@@ -11544,10 +11544,10 @@
   "ce40c21be0818962": "Copia o ID do trace",
   "c084c4ddc415080e": ["Copiar ID do trace ", ["traceId"]],
   "5cfe84c84ebab779": ["Conectar a ", ["environment"]],
-  "cb416780c07a4ceb": [
+  "584f7eec78de1b2c": [
     "Crie um código de pareamento em ",
     ["environment"],
-    ", em Configurações → Compartilhamento e acesso ou com `s2code auth pairing create`, e insira-o aqui."
+    ", em Configurações → Compartilhamento e acesso ou com `npx shuv2code auth pairing create`, e insira-o aqui."
   ],
   "7faad0b047fe4aa9": "Escanear QR code",
   "b39cfcc77695cca9": "Ou digite",

@@ -2761,7 +2761,7 @@
   "af6b4f3907152a1f": "Trzymaj powiązane wątki komputera razem na liście wątków, z wątkami z innych projektów i komputerów. Jego agenci mogą odczytywać i zmieniać grupy. Włącz to dla każdego komputera. Grupy twórz i edytuj w wersji internetowej lub na komputerze.",
   "eaa192350a5a77de": "Szybki checkout worktree",
   "58974a0b98fb623c": "Na Macu klonuj nowe drzewa robocze z kopii w pamięci podręcznej w katalogu S2Code zamiast zapisywać każdy plik. Jeśli klonowanie jest niemożliwe, Git wykonuje zwykły checkout. Wyłączenie tej opcji usuwa pamięć podręczną.",
-  "c6450b69c3519714": "Raporty trafiają do zespołu S2Code. Raport, o który poprosisz, jest najpierw pokazywany Tobie w karcie, wraz ze zarysami ostatnich tur. Włącz tam Dołącz rozmowę, aby dodać wiadomości tur, których dotyczy raport.",
+  "c6450b69c3519714": "Raporty trafiają do S2Code. Gdy poprosisz o raport, najpierw zobaczysz go na karcie z podsumowaniem ostatnich tur. Włącz na niej opcję „Dołącz rozmowę”, aby dodać wiadomości z tur, których dotyczy raport.",
   "e16a9dad2a2b646f": "Connect an environment to try its betas.",
   "115808deb6cce3ae": "Beta: Feedback agentów",
   "0679c5c182b11ff5": ["Beta: Feedback agentów · ", ["label"]],
@@ -3841,7 +3841,7 @@
   "60bdf5a1798475b3": "Enter securely",
   "11635de46626cc0f": "Odrzuć",
   "fe9dfae86c282546": "Opinia dla S2Code",
-  "0114bc60b1eec12a": "Wysłać ten raport do zespołu S2Code?",
+  "0114bc60b1eec12a": "Wysłać ten raport do S2Code?",
   "b8cf226928423636": "To wszystko, co opuszcza Twoją maszynę. Nic nie zostanie wysłane, dopóki nie dotkniesz Wyślij.",
   "840a2c62208b6191": "Dołącz rozmowę",
   "3edaf4f782a485b3": "Tylko ktoś, kto może uruchamiać agentów na tej maszynie, może go wysłać lub odrzucić.",
@@ -12550,10 +12550,10 @@
   "ce40c21be0818962": "Kopiuje identyfikator trace'a",
   "c084c4ddc415080e": ["Skopiuj identyfikator trace'a ", ["traceId"]],
   "5cfe84c84ebab779": ["Połącz z ", ["environment"]],
-  "cb416780c07a4ceb": [
+  "584f7eec78de1b2c": [
     "Utwórz kod parowania na ",
     ["environment"],
-    ", w jego Ustawieniach → Udostępnianie i dostęp albo poleceniem `s2code auth pairing create`, i wpisz go tutaj."
+    ", w jego Ustawieniach → Udostępnianie i dostęp albo poleceniem `npx shuv2code auth pairing create`, i wpisz go tutaj."
   ],
   "7faad0b047fe4aa9": "Zeskanuj kod QR",
   "b39cfcc77695cca9": "Albo wpisz go",
@@ -13799,7 +13799,7 @@
   "c8c52fccfab3ed12": "Dni bezczynności",
   "bd1801b4c1402c9f": "Domyślne automatyczne dokańczanie różni się",
   "a39859173ceced06": "Składaj wątki robocze i monitorujące do Sekcji roboczej. Wracają na górę listy, gdy Cię potrzebują. Gdy to jest włączone, aktywne wątki są uporządkowane według czasu i nie można ich przenosić.",
-  "0a1fb891b7397d83": "Reports go to S2Code. A report you ask for is shown to you first in a card, with an outline of recent turns. Turn on Include the conversation there to add the messages of the turns the report is about.",
+  "0a1fb891b7397d83": "Raporty trafiają do S2Code. Gdy poprosisz o raport, najpierw zobaczysz go na karcie z podsumowaniem ostatnich tur. Włącz na niej opcję „Dołącz rozmowę”, aby dodać wiadomości z tur, których dotyczy raport.",
   "dd96626316161779": ["Pobrać ", ["model"], "?"],
   "99efdf5c165f63db": [
     ["environment"],
@@ -13968,7 +13968,7 @@
   ],
   "cd33167e7c49cac0": "To działanie wymaga zapisanego wątku.",
   "bd011a70a5d3a000": "Nie udało się wykonać pull",
-  "029e0ef5ed340129": "Send this report to S2Code?",
+  "029e0ef5ed340129": "Wysłać ten raport do S2Code?",
   "bddfc683c21e1362": "To wszystko, co opuszcza Twoją maszynę. Nic nie zostanie wysłane, dopóki nie dotkniesz Wyślij.",
   "bf19826f81484328": "Dołącz rozmowę",
   "ddb7e6f8ce99e657": "Tylko ktoś, kto może uruchamiać agentów na tej maszynie, może go wysłać lub odrzucić.",

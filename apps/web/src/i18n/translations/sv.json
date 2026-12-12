@@ -7458,19 +7458,19 @@
   "bc8ab792af1d656f": "Kör på din dator:",
   "0ba14e4e920cfa00": "Eller ladda ned skrivbordsappen",
   "0e79b7a6508a6286": "Sedan",
-  "00effe23e6248977": [
+  "207a29232247f258": [
     "Hoppa över installationen om du redan har ",
     {
       "t": "code",
       "i": 1,
-      "c": "s2code"
+      "c": "s2code-nightly"
     },
     ". Om",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "s2code"
+      "c": "s2code-nightly"
     },
     " inte hittas efter installationen, lägg till mappen som installationsprogrammet anger i din PATH."
   ],
@@ -13662,7 +13662,7 @@
     "i den här terminalen."
   ],
   "9d9b9624c7bd95df": "Andra mappar",
-  "91b7b77931b9c011": [
+  "cb592bc192bb067a": [
     "Tillagd i ",
     {
       "i": 1,
@@ -13673,21 +13673,27 @@
     {
       "t": "code",
       "i": 2,
-      "c": "s2code"
+      "c": {
+        "i": 3,
+        "v": "v"
+      }
     },
     "."
   ],
-  "723231653343f354": [
+  "9d1fd2e9419d2d04": [
     "Använd ",
     {
       "t": "code",
       "i": 1,
-      "c": "s2code"
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
     },
     " från valfri terminal. Lägger till en rad i",
     " ",
     {
-      "i": 2,
+      "i": 3,
       "v": "v"
     },
     "."

@@ -7531,19 +7531,19 @@
   "bc8ab792af1d656f": "Ejecuta en tu equipo:",
   "0ba14e4e920cfa00": "O descarga la app de escritorio",
   "0e79b7a6508a6286": "Después",
-  "00effe23e6248977": [
+  "207a29232247f258": [
     "Omite la instalación si ya tienes ",
     {
       "t": "code",
       "i": 1,
-      "c": "s2code"
+      "c": "s2code-nightly"
     },
     ". Si no se encuentra",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "s2code"
+      "c": "s2code-nightly"
     },
     " después de instalarlo, añade a tu PATH la carpeta que indique el instalador."
   ],
@@ -13738,7 +13738,7 @@
     "en esta terminal."
   ],
   "9d9b9624c7bd95df": "Otras carpetas",
-  "91b7b77931b9c011": [
+  "cb592bc192bb067a": [
     "Añadido a ",
     {
       "i": 1,
@@ -13749,21 +13749,27 @@
     {
       "t": "code",
       "i": 2,
-      "c": "s2code"
+      "c": {
+        "i": 3,
+        "v": "v"
+      }
     },
     "."
   ],
-  "723231653343f354": [
+  "9d1fd2e9419d2d04": [
     "Usa ",
     {
       "t": "code",
       "i": 1,
-      "c": "s2code"
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
     },
     " desde cualquier terminal. Añade una línea a",
     " ",
     {
-      "i": 2,
+      "i": 3,
       "v": "v"
     },
     "."

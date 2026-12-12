@@ -7391,19 +7391,19 @@
   "bc8ab792af1d656f": "Run on your computer:",
   "0ba14e4e920cfa00": "Or download the desktop app",
   "0e79b7a6508a6286": "Then",
-  "00effe23e6248977": [
+  "207a29232247f258": [
     "Skip the install if you already have ",
     {
       "t": "code",
       "i": 1,
-      "c": "s2code"
+      "c": "s2code-nightly"
     },
     ". If",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "s2code"
+      "c": "s2code-nightly"
     },
     " is not found after installing, add the folder the installer names to your PATH."
   ],
@@ -13518,7 +13518,7 @@
     "in this terminal."
   ],
   "9d9b9624c7bd95df": "Other folders",
-  "91b7b77931b9c011": [
+  "cb592bc192bb067a": [
     "Added to ",
     {
       "i": 1,
@@ -13529,21 +13529,28 @@
     {
       "t": "code",
       "i": 2,
-      "c": "s2code"
+      "c": {
+        "i": 3,
+        "v": "v"
+      }
     },
     "."
   ],
-  "723231653343f354": [
-    "Use ",
+  "9d1fd2e9419d2d04": [
+    "Use",
+    " ",
     {
       "t": "code",
       "i": 1,
-      "c": "s2code"
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
     },
-    " from any terminal. Adds one line to",
     " ",
+    "from any terminal. Adds one line to ",
     {
-      "i": 2,
+      "i": 3,
       "v": "v"
     },
     "."

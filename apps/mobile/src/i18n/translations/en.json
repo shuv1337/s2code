@@ -11361,10 +11361,10 @@
   "ce40c21be0818962": "Copies the trace ID",
   "c084c4ddc415080e": ["Copy trace ID ", ["traceId"]],
   "5cfe84c84ebab779": ["Connect to ", ["environment"]],
-  "cb416780c07a4ceb": [
+  "584f7eec78de1b2c": [
     "Create a pairing code on ",
     ["environment"],
-    ", in its Settings → Sharing & access or with `s2code auth pairing create`, and enter it here."
+    ", in its Settings → Sharing & access or with `npx shuv2code auth pairing create`, and enter it here."
   ],
   "7faad0b047fe4aa9": "Scan QR code",
   "b39cfcc77695cca9": "Or enter it",

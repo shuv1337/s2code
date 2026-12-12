@@ -3,10 +3,7 @@ import { cn } from "~/lib/utils";
 
 import { CommandBlock } from "./CommandBlock";
 
-/**
- * Setup steps for another computer: install `t3`, then run `command`. Both installers are shown
- * because the browser showing this is often not the computer being set up.
- */
+/** Show both installers because the browser may be on a different platform from the target computer. */
 export function InstallT3Commands({
   command,
   className,
@@ -26,9 +23,9 @@ export function InstallT3Commands({
       <CommandBlock command={command} />
       <p className="text-xs text-muted-foreground">
         <T>
-          Skip the install if you already have <code className="font-mono">s2code</code>. If{" "}
-          <code className="font-mono">s2code</code> is not found after installing, add the folder
-          the installer names to your PATH.
+          Skip the install if you already have <code className="font-mono">s2code-nightly</code>. If{" "}
+          <code className="font-mono">s2code-nightly</code> is not found after installing, add the
+          folder the installer names to your PATH.
         </T>
       </p>
     </div>
