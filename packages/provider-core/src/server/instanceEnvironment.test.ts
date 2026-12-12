@@ -157,6 +157,48 @@ describe("mergeProviderInstanceEnvironment", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live(
+    "lets a provider opt into stored gh auth even when the spawn extends the server env",
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.acquireRelease(
+          Effect.sync(() => replaceServerEnv({ GH_TOKEN: "host", GITHUB_TOKEN: "ci" })),
+          (previous) => Effect.sync(() => replaceServerEnv(previous)),
+        );
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const launch = (env: NodeJS.ProcessEnv, extendEnv: boolean) =>
+          spawner.string(
+            ChildProcess.make(
+              process.execPath,
+              [
+                "-e",
+                `const { GH_TOKEN, GITHUB_TOKEN } = process.env;
+               process.stdout.write(
+                 GH_TOKEN === "" && GITHUB_TOKEN === "" ? "both blank" :
+                 GH_TOKEN === "instance" ? "instance" :
+                 GH_TOKEN === undefined && GITHUB_TOKEN === "ci" ? "CI only" : "unexpected"
+               );`,
+              ],
+              { env, extendEnv },
+            ),
+          );
+
+        const blank = yield* mergeProviderInstanceEnvironment([
+          { name: "GH_TOKEN", value: "", sensitive: false },
+          { name: "GITHUB_TOKEN", value: "", sensitive: false },
+        ]);
+        expect(yield* launch(blank, false)).toBe("both blank");
+        expect(yield* launch(blank, true)).toBe("both blank");
+        const explicit = yield* mergeProviderInstanceEnvironment([
+          { name: "GH_TOKEN", value: "instance", sensitive: true },
+        ]);
+        expect(yield* launch(explicit, true)).toBe("instance");
+        replaceServerEnv({ GH_TOKEN: undefined });
+        const inherited = yield* mergeProviderInstanceEnvironment(undefined);
+        expect(yield* launch(inherited, true)).toBe("CI only");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("replaces every inherited spelling of a name on Windows, and only there", () =>
     Effect.gen(function* () {
       const merge = (platform: NodeJS.Platform) =>
@@ -164,6 +206,15 @@ describe("mergeProviderInstanceEnvironment", () => {
           [{ name: "Https_Proxy", value: "http://gateway", sensitive: false }],
           { HTTPS_PROXY: "http://mine", PATH: "/bin" },
         ).pipe(Effect.provideService(HostProcess.Platform, platform));
+      expect(
+        yield* mergeProviderInstanceEnvironment(
+          [
+            { name: "Gh_Token", value: "", sensitive: false },
+            { name: "Github_Token", value: "", sensitive: false },
+          ],
+          { gH_TOKEN: "host", GitHub_Token: "ci" },
+        ).pipe(Effect.provideService(HostProcess.Platform, "win32")),
+      ).toEqual({ GH_TOKEN: "", GITHUB_TOKEN: "" });
       // A home variable in another spelling is still expanded.
       expect(
         yield* mergeProviderInstanceEnvironment(
