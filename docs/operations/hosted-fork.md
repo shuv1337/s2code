@@ -66,6 +66,20 @@ is configured.
   the state store Worker while its route finishes propagating. Re-running the
   deploy once resolves it.
 
+### Alert on failed or missed backups
+
+The database operator owns the daily systemd timer and the notification
+destination. Make the backup service exit nonzero if either the dump or the
+upload to private R2 fails. Add `OnFailure=` under `[Unit]` on the **service**
+that the timer starts, pointing to the host's installed notification unit.
+Send the unit name and failure time only. Keep credentials and logs on the host.
+
+Test delivery with a disposable failing service using the same handler. A stopped
+timer or offline host never triggers `OnFailure=`, so also check the age of the
+newest successful upload from outside the host. Alert when it misses the daily
+window plus the operator's grace period. After recovery, verify a fresh remote
+dump restores into an isolated database.
+
 ## External Postgres migrations
 
 In external mode (`RELAY_DB_HOST` set), `deploy-relay.yml` runs
@@ -83,6 +97,16 @@ The same script can also be run directly on the database box:
 RELAY_DATABASE_URL="postgresql://<user>:<password>@127.0.0.1:5432/<db>?sslmode=disable" \
   vp run --filter t3code-relay migrate:postgres
 ```
+
+### Postgres origin TLS
+
+The tunnel encrypts traffic to `cloudflared`. The database operator decides
+whether the final hop to Postgres also needs TLS. `RELAY_DB_MIGRATION_SSLMODE`
+controls the migration client only. Through the Access tunnel, `require`
+checks the certificate against `RELAY_DB_HOST` even though the client connects
+to a loopback listener. The Worker uses [Hyperdrive](../../infra/relay/src/db.ts)
+with a separate origin configuration. If enabling Postgres TLS, configure trust
+for both paths and verify fresh connections from each in `pg_stat_ssl`.
 
 ## GitHub variables and secrets
 
@@ -164,6 +188,44 @@ preflight.
 - `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`
 - `T3CODE_HOSTED_APP_URL` _(optional; omit when no hosted web app is deployed)_
 
+## Optional hosted web app
+
+1. Choose a fork-owned HTTPS origin and configure its DNS and certificate.
+   With a production Clerk key, use the Clerk application's domain or a
+   subdomain on port 443. For example, `clerk.example.com` allows
+   `https://app.example.com`. Private browser origins outside that domain
+   retain direct pairing but cannot sign in to production Clerk.
+2. Set `VITE_HOSTED_APP_URL` to that origin in the static build and supply the
+   [web build inputs](#client-configuration-names) from the same Connect
+   deployment. Leave `VITE_HTTP_URL` and `VITE_WS_URL` unset. Run
+   `vp run --filter @t3tools/web build` and serve `apps/web/dist` with an
+   `index.html` fallback for client routes including `/pair` and `/connect`.
+3. In a local terminal with a signed-out test profile, run
+   `S2CODE_HOSTED_APP_URL=https://app.example.com s2code connect login`
+   using your origin. Confirm the browser returns to the loopback callback.
+   Check that a hosted pairing link keeps `host` in the query and the token
+   in the fragment. Then set the repository variable `T3CODE_HOSTED_APP_URL`
+   for future builds. SSH and `--headless` still need device authorization.
+
+## Moving to a production Clerk instance
+
+Coordinate the change with linked machine owners. Clerk identities are
+instance-specific, so plan to sign in again and relink each machine.
+
+1. Verify the production domain using Clerk's DNS records. Configure GitHub
+   sign-in with a fork-owned GitHub OAuth app and the callback Clerk supplies.
+   Separately, recreate the [public CLI OAuth app](./02_connect-setup.md#cli-oauth-application)
+   with device authorization enabled and the [relay JWT template](./02_connect-setup.md#jwt-template).
+2. Enable Clerk's Native API and allow the fork's redirects for the channels
+   you ship. Nightly desktop uses `shuv2code-nightly://app/` for SSO and
+   `shuv2code-nightly://app` as its allowed origin. Preserve existing entries.
+3. Update `CLERK_PUBLISHABLE_KEY` and the `CLERK_SECRET_KEY` secret in
+   `production`. Match the public key, template and CLI client ID in the
+   repository's `T3CODE_CLERK_*` variables and any separate web or mobile
+   builds. Keep the relay mint key unchanged. Coordinate the relay deployment
+   and client rebuilds, then verify sign-in and a linked environment from
+   another device.
+
 ## Inherited marketing references
 
 The marketing source retains T3 Code's `/legal`, `/privacy-policy`,
@@ -182,12 +244,11 @@ references do not establish fork service ownership or a published S2Code website
 
 ## Client configuration names
 
-These are the internal names the binaries and builds read. Leave hosted settings
-unset for cloudless local builds. Public `S2CODE_*` CLI environment aliases
-(including `S2CODE_CLOUD_MINT_PUBLIC_KEY`, `S2CODE_RELAY_URL`,
-`S2CODE_HOSTED_APP_URL`, `S2CODE_CLERK_*`) are normalized to the corresponding
-`T3CODE_*` inputs at the process boundary; they are not substitutes for Vite or
-Expo build inputs.
+Leave hosted settings unset for cloudless local builds. Use `S2CODE_*` for
+CLI overrides, including `S2CODE_CLOUD_MINT_PUBLIC_KEY`, `S2CODE_RELAY_URL`,
+`S2CODE_HOSTED_APP_URL` and `S2CODE_CLERK_*`. At startup the CLI discards
+direct `T3CODE_*` overrides for those settings and maps the fork's values
+to the internal names below. Vite and Expo use their own build inputs.
 
 - Server runtime and bundled defaults: `T3CODE_RELAY_URL`,
   `T3CODE_CLOUD_MINT_PUBLIC_KEY`, `T3CODE_CLERK_PUBLISHABLE_KEY`,
@@ -200,8 +261,9 @@ Expo build inputs.
   passkeys when `T3CODE_MACOS_PROVISIONING_PROFILE` or
   `T3CODE_CLERK_PASSKEY_RP_DOMAINS` is set.
 - Web build: `VITE_T3CODE_RELAY_URL`, `VITE_CLERK_PUBLISHABLE_KEY`,
-  `VITE_CLERK_JWT_TEMPLATE`, optional `VITE_HOSTED_APP_URL`,
-  `VITE_HOSTED_APP_CHANNEL`.
+  `VITE_CLERK_JWT_TEMPLATE`, and `VITE_CLERK_CLI_OAUTH_CLIENT_ID` for hosted
+  `/connect`. Set `VITE_HOSTED_APP_URL` for hosted builds. Leave
+  `VITE_HOSTED_APP_CHANNEL` unset unless the host supports channel switching.
 - Mobile build: `MOBILE_AUTH_ENABLED=1`, `MOBILE_RELAY_URL`,
   `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` (or `T3CODE_CLERK_PUBLISHABLE_KEY`),
   `EXPO_PUBLIC_CLERK_JWT_TEMPLATE` (or `T3CODE_CLERK_JWT_TEMPLATE`). Add the
