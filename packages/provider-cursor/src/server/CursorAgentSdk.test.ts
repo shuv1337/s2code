@@ -1,4 +1,5 @@
 import type { ListRunsOptions, SDKAgent } from "@cursor/sdk";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import {
@@ -396,7 +397,7 @@ describe("CursorAgentSdkRunner", () => {
       Effect.provide(
         Layer.mergeAll(
           CursorSdk.layer.pipe(Layer.provideMerge(NodeServices.layer)),
-          IdAllocator.layer,
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
           McpProviderSessions.layer,
         ),
       ),

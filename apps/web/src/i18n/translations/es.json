@@ -3812,7 +3812,6 @@
   "2623428ac6566efa": [["count"], " h"],
   "0494da6b334ce1dc": [["count"], " d"],
   "99176868269d7231": "Más",
-  "d45dc451f6f567a2": "Organizar",
   "768276567a03861e": "Resolver",
   "9d8419ae066f8832": "Reordenar",
   "a0e3354bdf2fe7d5": "Fijar",
@@ -17910,7 +17909,6 @@
   "2f50aa20dc2b1bf0": "Grupos de hilos",
   "d15c3375b72fa1de": "Muestra los hilos de las carpetas en dos líneas: el título y, debajo, los elementos que colocas en la tarjeta de hilo de la barra lateral en Apariencia.",
   "6601877529f4e924": "Filas de carpeta en dos líneas",
-  "3c308ae0ad70a2b1": "Haz clic derecho en un hilo para abrirlo en su propia ventana.",
   "d5955ff43dc976f4": "Ventanas emergentes de hilos",
   "515d67e96676d4cc": "Comparte un hilo con un invitado que lo ve en directo en un navegador y envía mensajes que tú apruebas. Inicia sesión en S2 Connect para usar enlaces de invitado.",
   "8d64869059ad6f90": "Enlaces de invitado",
@@ -23443,5 +23441,91 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
+  "7f077a6f7a5a8548": [
+    "Prepara el contexto mientras el agente trabaja con ",
+    ["providers"],
+    ". En pruebas con Codex, las pausas pasaron de 7–8 segundos a unos 20 ms. Codex necesita compactación remota v2 y aplica los cambios en el siguiente turno."
+  ],
+  "7ce4baaec52762dd": "Vuelve a la ventana principal para iniciar un chat lateral.",
+  "75564189a4660dd1": "Buscar en la terminal",
+  "d5fee41d56b41893": "Extracto de archivo",
+  "da60b023e109ece8": ["Imagen adjunta, ", ["name"], ", ", ["size"], ", ", ["status"]],
+  "49e356fb6a8bc6f1": ["Guardar en el editor (", ["shortcut"], ")"],
+  "b667ece21d884a48": ["Guardar y enviar (", ["shortcut"], ")"],
+  "5b77aa0071e5b735": "Enviar",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agente activo"],
+        "other": [["count"], " agentes activos"]
+      }
+    ]
+  ],
+  "0a669d9783403000": "Abrir diff",
+  "e7f7a1847aaf1a15": "Micrófono no encontrado",
+  "1d693f240f41851d": "Citar",
+  "dcb66ca96253d444": "Citar selección en el cuadro de mensaje",
+  "d1e9fedec3944e77": "Comentar la selección",
+  "742ebcf8df19d4d8": "Comentar",
+  "5e8bbccb58ddd7fe": "Chat: citar selección",
+  "bfe8496c33b2169d": "Compactación en segundo plano",
+  "ab8f35e31aabf233": "beta compactar compactación contexto ventana de contexto resumir pausa codex claude pi opencode",
+  "44f4b38d4af447bd": [
+    "Actualizar ",
+    [
+      "providers",
+      "plural",
+      {
+        "one": [["providers"], " proveedor"],
+        "other": [["providers"], " proveedores"]
+      }
+    ],
+    " en ",
+    [
+      "machines",
+      "plural",
+      {
+        "one": [["machines"], " máquina"],
+        "other": [["machines"], " máquinas"]
+      }
+    ]
+  ],
+  "1fc9a5b50f2757e7": "No se pudo abrir la ventana del hilo",
+  "9bcd5d376f71671d": "Esta pestaña del navegador está en la ventana principal",
+  "8d5cae422ef84b98": "Volver a la ventana principal para ver el navegador",
+  "33f48a29f21532b7": "Hilo: abrir en ventana independiente",
+  "4d8fc9313e363b2d": "Abre un hilo en su propia ventana desde el menú de su título o con clic derecho.",
+  "291741e84bb0c0fd": "Redimensionar imágenes adjuntas",
+  "0385e3e3daecde0e": "Escala las imágenes adjuntas a un máximo de 2000px en el lado más largo. Desactívalo para conservar las dimensiones originales hasta 10 MB; algunos proveedores rechazan imágenes muy grandes en hilos largos. Se guarda en este dispositivo.",
+  "1665f300c7036112": "Restablecer el redimensionamiento de imágenes adjuntas al valor predeterminado",
+  "299583213d216715": "redimensionar escalar reducir 2000px original resolución completa foto captura subir editor",
+  "41c31c6ea26aba37": "Organizar",
+  "cdba86ce40c29852": "Transferir",
+  "1957ad8996a70911": [
+    "En cola (#",
+    ["position"],
+    ", ",
+    [
+      "state",
+      "select",
+      {
+        "locked": "bloqueada",
+        "mergeable": "lista para fusionar",
+        "other": "esperando comprobaciones",
+        "queued": "en espera",
+        "unmergeable": "no se puede fusionar"
+      }
+    ],
+    ")"
+  ],
+  "00965e5fc25107db": ["Interrumpir (", ["shortcut"], ")"],
+  "d01cbbcbbb3545c6": "Subir",
+  "020d18c320e5dd3f": "Bajar",
+  "f706aecb14cff5d5": ["Entrada: ", ["tokens"], ", ", ["cached"], " en caché"],
+  "4dfea773d58f15a8": ["Entrada: ", ["tokens"]],
+  "a9de1f058a7e1f55": ["Salida: ", ["tokens"]],
+  "eaf3beb8101eccd9": "Ninguna opción seleccionada"
 }

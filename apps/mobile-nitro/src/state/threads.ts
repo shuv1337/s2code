@@ -92,6 +92,8 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
+  shellStateAtom: environmentShell.stateValueAtom,
+  threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
@@ -206,6 +208,8 @@ export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtom
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: steadyShells.snapshotAtom,
+  shellStateAtom: environmentShell.stateValueAtom,
+  threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 }).navigationThreadShellsAtom;
@@ -276,6 +280,15 @@ export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection
       current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
     );
   });
+}
+
+/** Drops the composer's model pick once the thread saved it, so other clients' later changes show. */
+export function releaseSavedModelPick(ref: ThreadRef, saved: ModelSelection) {
+  updateComposerSettings(ref, ({ modelSelection: current, ...rest }) =>
+    current === undefined || modelSelectionsEqual(current, saved)
+      ? rest
+      : { ...rest, modelSelection: current },
+  );
 }
 
 export function selectThreadModelAlias(ref: ThreadRef, modelAlias: string) {

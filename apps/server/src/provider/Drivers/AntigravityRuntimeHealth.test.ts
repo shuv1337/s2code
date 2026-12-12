@@ -23,7 +23,6 @@ import { AntigravityDriver } from "./AntigravityDriver.ts";
 const dependencies = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-antigravity-runtime-health-",
 }).pipe(
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provideMerge(
     Layer.mock(BackgroundPolicy.BackgroundPolicy)({
@@ -39,6 +38,7 @@ const dependencies = ServerConfig.layerTest(process.cwd(), {
   Layer.provideMerge(ModelManifest.layerTest),
   Layer.provideMerge(IdAllocator.layer),
   Layer.provideMerge(McpProviderSessions.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
 );
 const layerTest = ProviderHostLive.layer.pipe(
   Layer.provideMerge(ServerSecretStore.layer),
@@ -96,6 +96,14 @@ const makeHarness = Effect.fn("AntigravityRuntimeHealthTest.makeHarness")(functi
     releaseAsset: null,
     updateChecksEnabled: Effect.succeed(false),
   });
+  const isolatedPathEntries: string[] = [root];
+  for (const entry of (environment.PATH ?? "").split(":")) {
+    if (entry.length === 0) continue;
+    const hasHostAgy = yield* fs
+      .exists(path.join(entry, "agy"))
+      .pipe(Effect.orElseSucceed(() => false));
+    if (!hasHostAgy) isolatedPathEntries.push(entry);
+  }
   const instance = yield* AntigravityDriver.create({
     instanceId: ProviderInstanceId.make(path.basename(root)),
     displayName: "Antigravity",
@@ -105,10 +113,14 @@ const makeHarness = Effect.fn("AntigravityRuntimeHealthTest.makeHarness")(functi
       ...(source === "override" ? { binaryPath: executable } : {}),
     },
     environment: [
-      { name: "PATH", value: `${root}:${environment.PATH ?? ""}`, sensitive: false },
+      { name: "HOME", value: root, sensitive: false },
+      { name: "PATH", value: isolatedPathEntries.join(":"), sensitive: false },
       { name: "T3_ACP_ANTIGRAVITY", value: "1", sensitive: false },
     ],
-  }).pipe(Effect.provideService(AntigravityInstallation.AntigravityInstallation, installation));
+  }).pipe(
+    Effect.provideService(HostProcess.HomeDirectory, root),
+    Effect.provideService(AntigravityInstallation.AntigravityInstallation, installation),
+  );
   if (!instance.refreshModels) return yield* Effect.die("Antigravity model refresh is missing");
   return {
     fs,

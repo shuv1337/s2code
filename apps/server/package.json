@@ -1,6 +1,6 @@
 {
   "name": "t3",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -76,6 +76,7 @@
     "katex": "^0.18.2",
     "koffi": "3.3.6",
     "node-pty": "^1.2.0-beta.15",
+    "onnxruntime-node": "1.31.1",
     "playwright-core": "1.64.1",
     "proper-lockfile": "4.1.2",
     "saxes": "6.0.0",
@@ -85,7 +86,7 @@
     "stream-chain": "^4.2.5",
     "stream-json": "3.7.0",
     "tldts": "catalog:",
-    "transcribe-cpp": "0.4.1",
+    "transcribe-cpp": "0.6.0",
     "undici": "catalog:",
     "ws": "catalog:",
     "yaml": "catalog:",

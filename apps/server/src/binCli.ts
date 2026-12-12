@@ -48,7 +48,14 @@ import { traceCommand } from "./cli/trace.ts";
 import { triageCommand } from "./cli/triage.ts";
 import { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 
-const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+
+const layerCliRuntime = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  NetService.layer,
+  FetchHttpClient.layer,
+);
 
 const connectPublicConfigMissingMessage =
   "Hosted Connect is not configured in this build. Use `s2code pair` for direct or Tailscale access. Upstream accounts are separate.";

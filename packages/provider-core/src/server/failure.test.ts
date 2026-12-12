@@ -28,6 +28,9 @@ import {
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as Layer from "effect/Layer";
+
 it("redacts credentials and URL secrets from provider failures", () => {
   const failure = makeProviderFailure({
     message:
@@ -282,6 +285,13 @@ it("surfaces Codex managed requirements rejections for simple and compound polic
   );
   assert.notInclude(sandboxFailure.message, "/private/secret");
 
+  // Codex 0.177's permission-profile requirements reject Full access with this wording.
+  const profileFailure = makeProviderFailure({
+    cause: Cause.fail(codexRejection("managed requirements do not allow `:danger-full-access`")),
+  });
+  assert.include(profileFailure.message, "managed requirements");
+  assert.include(profileFailure.message, "Switch the thread to an access mode the policy allows.");
+
   assert.isUndefined(
     knownProviderFailureMessage(codexRejection("unrelated internal codex error with secret=xyz")),
   );
@@ -372,5 +382,5 @@ it.effect("keys terminal failure items by provider turn across retries and fallb
     assert.notEqual(firstAttempt.id, retriedAttempt.id);
     assert.equal(firstAttempt.id, ingestorFallback.id);
     assert.equal(firstAttempt.ordinal, 101);
-  }).pipe(Effect.provide(IdAllocator.layer)),
+  }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
 );
