@@ -1529,6 +1529,8 @@ const make = Effect.gen(function* () {
             action: input.auto === true ? "enable-auto-merge" : "merge",
             expectedHeadSha: input.expectedHeadSha,
             ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+            ...(input.squashSubject === undefined ? {} : { squashSubject: input.squashSubject }),
+            ...(input.squashBody === undefined ? {} : { squashBody: input.squashBody }),
             ...stack,
           })
           .pipe(Effect.mapError(forgeFailure));

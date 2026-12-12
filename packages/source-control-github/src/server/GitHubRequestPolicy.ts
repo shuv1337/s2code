@@ -45,10 +45,15 @@ export class GitHubApiRequestError extends Schema.TaggedError<GitHubApiRequestEr
 
 export class GitHubApiAuthenticationError extends Schema.TaggedError<GitHubApiAuthenticationError>()(
   "GitHubApiAuthenticationError",
-  { host: Schema.String, operation: Schema.String },
+  {
+    host: Schema.String,
+    operation: Schema.String,
+    source: Schema.optionalKey(GitHubCredentials.GitHubCredentialSource),
+    account: Schema.optionalKey(Schema.String),
+  },
 ) {
   override get message(): string {
-    return `GitHub refused the credential for ${this.host}. Run \`gh auth login --hostname ${this.host}\` and retry.`;
+    return GitHubCredentials.credentialRejectionHint(this);
   }
 }
 
@@ -434,7 +439,7 @@ export const make = Effect.gen(function* () {
           // The source may hold a newer token than the one that was refused.
           yield* appSignIn.invalidate(host, Redacted.value(held.token));
           yield* credentials.invalidate(host);
-          return yield* new GitHubApiAuthenticationError(context);
+          return yield* new GitHubApiAuthenticationError({ ...context, ...originOf(held) });
         case "NotFound":
           return yield* new GitHubApiNotFoundError({
             ...context,

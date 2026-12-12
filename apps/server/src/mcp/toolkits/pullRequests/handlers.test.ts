@@ -936,12 +936,25 @@ describe("source control tools", () => {
         auto: true,
       });
       expect(result).toMatchObject({ number: 42, state: "open" });
+      yield* harness.call("pull_request_merge", {
+        expectedHeadSha: "abc123",
+        method: "squash",
+        squashSubject: "Ship it",
+        squashBody: "",
+      });
       expect(actions).toMatchObject([
         {
           number: 42,
           action: "enable-auto-merge",
           expectedHeadSha: "abc123",
           mergeMethod: "squash",
+        },
+        {
+          action: "merge",
+          expectedHeadSha: "abc123",
+          mergeMethod: "squash",
+          squashSubject: "Ship it",
+          squashBody: "",
         },
       ]);
     }),

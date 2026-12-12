@@ -492,6 +492,7 @@ function unavailableRequirement(
   requirementOf: UnavailableRequirementOf,
   error: PullRequestProviderError,
 ): string | undefined {
+  if (error.accessHint !== undefined) return error.accessHint;
   const requirement = requirementOf(error.provider);
   if (requirement === undefined) return undefined;
   return error.reason === "missing-tool" ? requirement.missing : requirement.unauthenticated;
@@ -2482,6 +2483,22 @@ export const make = Effect.gen(function* () {
             }),
           );
         }
+        if (
+          (input.squashSubject !== undefined || input.squashBody !== undefined) &&
+          (project.api.capabilities.squashMessage !== true ||
+            input.action !== "merge" ||
+            input.mergeMethod !== "squash" ||
+            input.stackNumber !== undefined ||
+            input.expectedHeadSha === undefined)
+        ) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "runAction",
+              detail:
+                "Custom messages require a direct squash merge on a supporting host. Set method to squash and supply expectedHeadSha. Omit auto and stack.",
+            }),
+          );
+        }
         const stackAutoMerge =
           input.action === "enable-auto-merge" || input.action === "disable-auto-merge";
         if (
@@ -2602,6 +2619,10 @@ export const make = Effect.gen(function* () {
                       : { expectedStackHeads: input.expectedStackHeads }),
                     ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
                     ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
+                    ...(input.squashSubject === undefined
+                      ? {}
+                      : { squashSubject: input.squashSubject }),
+                    ...(input.squashBody === undefined ? {} : { squashBody: input.squashBody }),
                     ...(input.updateMethod === undefined
                       ? {}
                       : { updateMethod: input.updateMethod }),

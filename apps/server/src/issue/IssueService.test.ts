@@ -325,6 +325,31 @@ describe("IssueService", () => {
     }),
   );
 
+  it.effect("keeps the tracker's credential recovery instructions when linking by URL", () =>
+    Effect.gen(function* () {
+      const detail = "Replace GH_TOKEN for github.com.";
+      const service = yield* makeService({
+        projects: [project({ id: "web", repository: "acme/web" })],
+        trackers: [
+          fakeTracker({
+            getIssueLink: () =>
+              Effect.fail(
+                new IssueTrackerError({
+                  operation: "getIssue",
+                  tracker: GITHUB,
+                  reason: "unauthenticated",
+                  detail,
+                }),
+              ),
+          }),
+        ],
+      });
+      const target = yield* service.resolveUrl("https://github.com/acme/web/issues/5");
+      const refused = yield* Effect.flip(service.linkMetadata(target));
+      expect(refused.message).toBe(detail);
+    }),
+  );
+
   it.effect("reads an unowned repository's issue URL through a same-host project, read-only", () =>
     Effect.gen(function* () {
       // `web` tracks acme/web; `group` is a plain folder with no repository identity of its own.

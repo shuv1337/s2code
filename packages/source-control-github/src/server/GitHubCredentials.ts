@@ -41,7 +41,7 @@ export interface GitHubCredential {
   readonly host: string;
   readonly token: Redacted.Redacted<string>;
   readonly source: GitHubCredentialSource;
-  /** The gh login the token belongs to, when gh named it. */
+  /** The selected or active gh login for display in errors. */
   readonly account?: string;
   readonly fingerprint: string;
 }
@@ -58,15 +58,17 @@ export const ACCESS_HINT_STAKES =
 /** A GitHub login, with the underscore enterprise-managed ones carry. Tokens are longer. */
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
+interface CredentialOrigin {
+  readonly host: string;
+  readonly source?: GitHubCredentialSource | undefined;
+  readonly account?: string | undefined;
+}
+
 /**
  * Which credential a refused request carried and how to change it, for errors an agent or user
  * reads. Built from the source and login only, never from the token.
  */
-export function credentialAccessHint(input: {
-  readonly host: string;
-  readonly source?: GitHubCredentialSource | undefined;
-  readonly account?: string | undefined;
-}): string {
+export function credentialAccessHint(input: CredentialOrigin): string {
   const { host, source, account } = input;
   const as = account === undefined ? "" : ` (account ${account})`;
   switch (source) {
@@ -80,6 +82,26 @@ export function credentialAccessHint(input: {
       return `T3 Code used its ${GitHubClient.APP_SIGN_IN.appName} sign-in for ${host}${as}, which reaches only repositories where the app is installed. Change how T3 Code signs in under ${SETTINGS}.`;
     case undefined:
       return `If another GitHub account can see it, pick that account in ${SETTINGS}.`;
+  }
+}
+
+export function credentialRejectionHint(input: CredentialOrigin): string {
+  const { host, source, account } = input;
+  switch (source) {
+    case "env": {
+      const variables = isGitHubDotCom(host)
+        ? "GH_TOKEN or GITHUB_TOKEN"
+        : "GH_ENTERPRISE_TOKEN or GITHUB_ENTERPRISE_TOKEN";
+      return `GitHub rejected the server environment token for ${host}. ${variables} takes precedence over the gh login selected in Settings. Update or unset the variable where the server starts, then restart the server.`;
+    }
+    case "settings":
+      return `GitHub rejected the saved token for ${host}. Replace or remove it in ${SETTINGS}.`;
+    case "app":
+      return `GitHub rejected the app sign-in for ${host}. Sign in again under ${SETTINGS}.`;
+    case "gh":
+      return `GitHub rejected the gh login${account === undefined ? "" : ` for ${account}`} on ${host}. Run \`gh auth login --hostname ${host}\` on the server or select another account in ${SETTINGS}.`;
+    case undefined:
+      return `Check the GitHub account and host for ${host} in ${SETTINGS}.`;
   }
 }
 
@@ -262,26 +284,12 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => ""),
       );
 
-  const unnamed = (host: string) =>
-    fromGh(host, undefined).pipe(
-      Effect.map((token) => ({ token, account: undefined as string | undefined })),
-    );
-
-  /**
-   * The active login, then that login's token by name, so the name in an error is the token's
-   * own. Nothing that is the token or does not read as a login is kept as a name.
-   */
-  const fromActive = (host: string) =>
-    activeAccount(host).pipe(
-      Effect.flatMap((login) =>
-        LOGIN.test(login)
-          ? fromGh(host, login).pipe(
-              Effect.map((token) => ({ token, account: login === token ? undefined : login })),
-              Effect.catchTags({ GitHubNotSignedInError: () => unnamed(host) }),
-            )
-          : unnamed(host),
-      ),
-    );
+  const fromActive = Effect.fn("GitHubCredentials.fromActive")(function* (host: string) {
+    // gh --user can select a different token even for the active login. Its name is display-only.
+    const token = yield* fromGh(host, undefined);
+    const login = yield* activeAccount(host);
+    return { token, account: LOGIN.test(login) && login !== token ? login : undefined };
+  });
 
   const readSettings = (settings: ServerSettings) =>
     readSourceControlHostSettings(
@@ -313,20 +321,17 @@ export const make = Effect.gen(function* () {
 
   const lookup = Effect.fn("GitHubCredentials.lookup")(function* (key: string) {
     const [host = key, choice] = key.split("\u0000");
-    const fromEnv = environmentToken(host, environment);
     const { token, account } =
-      fromEnv !== null
-        ? { token: fromEnv, account: undefined }
-        : choice === undefined
-          ? yield* fromActive(host)
-          : yield* fromGh(host, choice).pipe(
-              Effect.map((token) => ({ token, account: choice as string | undefined })),
-              Effect.catchTags({ GitHubNotSignedInError: () => fromActive(host) }),
-            );
+      choice === undefined
+        ? yield* fromActive(host)
+        : yield* fromGh(host, choice).pipe(
+            Effect.map((token) => ({ token, account: choice as string | undefined })),
+            Effect.catchTags({ GitHubNotSignedInError: () => fromActive(host) }),
+          );
     return {
       host,
       token: Redacted.make(token),
-      source: fromEnv !== null ? "env" : "gh",
+      source: "gh",
       ...(account === undefined ? {} : { account }),
       fingerprint: yield* fingerprintOf(host, token),
     } satisfies GitHubCredential;
@@ -367,6 +372,15 @@ export const make = Effect.gen(function* () {
       const host = normalizeHost(rawHost);
       const fromSettings = yield* saved(host);
       if (Option.isSome(fromSettings)) return fromSettings.value;
+      const token = environmentToken(host, environment);
+      if (token !== null) {
+        return {
+          host,
+          token: Redacted.make(token),
+          source: "env" as const,
+          fingerprint: yield* fingerprintOf(host, token),
+        };
+      }
       return yield* Cache.get(cache, cacheKey(host, (yield* hostChoice(host))?.account));
     }),
     saved,

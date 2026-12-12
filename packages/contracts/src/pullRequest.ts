@@ -297,6 +297,7 @@ export const PullRequestCapabilities = Schema.Struct({
   comment: Schema.Boolean,
   actions: ForwardCompatibleArray(PullRequestAction),
   mergeMethods: ForwardCompatibleArray(PullRequestMergeMethod),
+  squashMessage: Schema.optional(Schema.Boolean),
   deleteBranch: Schema.optional(Schema.Boolean),
   /**
    * Absent where it cannot at all, which is every host that has not said otherwise — so a
@@ -857,6 +858,8 @@ export const PullRequestActionInput = Schema.Struct({
   ...PullRequestRef.fields,
   action: PullRequestAction,
   mergeMethod: Schema.optional(PullRequestMergeMethod),
+  squashSubject: Schema.optional(TrimmedNonEmptyString.check(Schema.isPattern(/^[^\r\n]+$/))),
+  squashBody: Schema.optional(Schema.String),
   updateMethod: Schema.optional(PullRequestUpdateMethod),
   /** Opt-in, because older clients decode the action's success as void and reject a summary. */
   replyWithSummary: Schema.optional(Schema.Literal(true)),

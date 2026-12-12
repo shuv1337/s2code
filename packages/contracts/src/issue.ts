@@ -507,6 +507,7 @@ export class IssueUnavailableError extends Schema.TaggedError<IssueUnavailableEr
   "IssueUnavailableError",
   {
     reason: IssueUnavailableReason,
+    requirement: Schema.optional(TrimmedNonEmptyString),
     tracker: Schema.optional(IssueTrackerKind),
     cause: Schema.optional(Schema.Defect()),
   },
@@ -521,7 +522,7 @@ export class IssueUnavailableError extends Schema.TaggedError<IssueUnavailableEr
       case "tool-missing":
         return "The tool this tracker is read through is not installed or set up.";
       case "unauthenticated":
-        return "This tracker has no working credentials.";
+        return this.requirement ?? "This tracker has no working credentials.";
       case "tracker-unsupported":
         return "Issues cannot be browsed for this project yet.";
     }
