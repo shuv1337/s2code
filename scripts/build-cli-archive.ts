@@ -24,6 +24,7 @@ import serverPackageJson from "../apps/server/package.json" with { type: "json" 
 import {
   assertStagedFfmpeg,
   createStageWorkspaceConfig,
+  pruneOnnxBindings,
   stageOverrideSpecsFrom,
   stagePatchedDependenciesFrom,
   STAGE_INSTALL_ARGS,
@@ -232,6 +233,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
     label: `The ${input.platform}-${input.arch} CLI archive`,
   });
 
+  yield* pruneOnnxBindings(input.stageDir, input.platform, input.arch);
   const platformKey = cliArchivePlatformKey(input.platform, input.arch);
   const prebuildsDir = path.join(input.stageDir, "node_modules/node-pty/prebuilds");
   const foreignPrebuilds = (yield* fs

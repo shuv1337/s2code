@@ -24,7 +24,6 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
-import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -44,6 +43,7 @@ import {
   environmentThreadShells,
   threadEnvironment,
   undeliveredThreadKeysAtom,
+  releaseSavedModelPick,
 } from "./threads.ts";
 import { gitEnvironment } from "./vcs.ts";
 
@@ -290,6 +290,7 @@ function pruneDelivered() {
 function finish(chat: QueuedNewChat) {
   attempts.delete(chat.messageId);
   discardAttachmentFiles(chat.attachments);
+  releaseSavedModelPick(chat, chat.modelSelection);
   const { environmentId, threadId, messageId, text, createdAt, attachments } = chat;
   appAtomRegistry.set(deliveredChatsAtom, [
     ...appAtomRegistry.get(deliveredChatsAtom),
@@ -316,11 +317,6 @@ function fail(chat: QueuedNewChat, message: string) {
   alert(mNow(msg("Could not start thread")), message);
   return replaceChat(chat.messageId, (current) => ({ ...current, failure: message }));
 }
-
-const randomHex = (byteLength: number) =>
-  Array.from(new Uint8Array(t3Platform().randomBytes(byteLength)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 
 /**
  * One `startTurn` whose bootstrap creates the thread and, for a new worktree, prepares it first,
@@ -382,7 +378,6 @@ async function deliver(chat: QueuedNewChat) {
                   prepareWorktree: {
                     projectCwd: chat.projectCwd,
                     baseBranch: chat.branch ?? "HEAD",
-                    branch: buildTemporaryWorktreeBranchName(randomHex),
                     ...(chat.startFromOrigin ? { startFromOrigin: true } : {}),
                     ...(chat.repositories === undefined
                       ? {}

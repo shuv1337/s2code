@@ -3775,7 +3775,6 @@
   "2623428ac6566efa": [["count"], " h"],
   "0494da6b334ce1dc": [["count"], " d"],
   "99176868269d7231": "Mer",
-  "d45dc451f6f567a2": "Ordna",
   "768276567a03861e": "Markera som klar",
   "9d8419ae066f8832": "Ändra ordning",
   "a0e3354bdf2fe7d5": "Fäst",
@@ -17810,7 +17809,6 @@
   "2f50aa20dc2b1bf0": "Trådgrupper",
   "d15c3375b72fa1de": "Visa trådar i mappar på två rader: rubriken och därunder de objekt du placerar på sidofältets trådkort under Utseende.",
   "6601877529f4e924": "Mapprader på två rader",
-  "3c308ae0ad70a2b1": "Högerklicka på en tråd för att öppna den i ett eget fönster.",
   "d5955ff43dc976f4": "Fristående trådfönster",
   "515d67e96676d4cc": "Dela en tråd med en gäst som följer den live i en webbläsare och skickar meddelanden som du godkänner. Logga in på S2 Connect för att använda gästlänkar.",
   "8d64869059ad6f90": "Gästlänkar",
@@ -23287,5 +23285,91 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
+  "7f077a6f7a5a8548": [
+    "Förbered kontexten medan agenten arbetar med ",
+    ["providers"],
+    ". I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur."
+  ],
+  "7ce4baaec52762dd": "Återgå till huvudfönstret för att starta en sidochatt.",
+  "75564189a4660dd1": "Sök i terminalen",
+  "d5fee41d56b41893": "Filutdrag",
+  "da60b023e109ece8": ["Bildbilaga, ", ["name"], ", ", ["size"], ", ", ["status"]],
+  "49e356fb6a8bc6f1": ["Spara i inmatningsfältet (", ["shortcut"], ")"],
+  "b667ece21d884a48": ["Spara och skicka (", ["shortcut"], ")"],
+  "5b77aa0071e5b735": "Skicka",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aktiv agent"],
+        "other": [["count"], " aktiva agenter"]
+      }
+    ]
+  ],
+  "0a669d9783403000": "Öppna diff",
+  "e7f7a1847aaf1a15": "Ingen mikrofon hittades",
+  "1d693f240f41851d": "Citera",
+  "dcb66ca96253d444": "Citera markering i inmatningsfältet",
+  "d1e9fedec3944e77": "Kommentera markering",
+  "742ebcf8df19d4d8": "Kommentera",
+  "5e8bbccb58ddd7fe": "Chatt: citera markering",
+  "bfe8496c33b2169d": "Komprimering i bakgrunden",
+  "ab8f35e31aabf233": "beta komprimera komprimering kontext kontextfönster sammanfatta paus codex claude pi opencode",
+  "44f4b38d4af447bd": [
+    "Uppdatera ",
+    [
+      "providers",
+      "plural",
+      {
+        "one": [["providers"], " leverantör"],
+        "other": [["providers"], " leverantörer"]
+      }
+    ],
+    " på ",
+    [
+      "machines",
+      "plural",
+      {
+        "one": [["machines"], " dator"],
+        "other": [["machines"], " datorer"]
+      }
+    ]
+  ],
+  "1fc9a5b50f2757e7": "Det gick inte att öppna trådfönstret",
+  "9bcd5d376f71671d": "Den här webbläsarfliken finns i huvudfönstret",
+  "8d5cae422ef84b98": "Återgå till huvudfönstret för att visa webbläsaren",
+  "33f48a29f21532b7": "Tråd: öppna i eget fönster",
+  "4d8fc9313e363b2d": "Öppna en tråd i ett eget fönster från titelmenyn eller högerklicksmenyn.",
+  "291741e84bb0c0fd": "Ändra storlek på bifogade bilder",
+  "0385e3e3daecde0e": "Skala bifogade bilder till högst 2000px på den längsta sidan. Stäng av för att behålla originalmåtten upp till 10 MB; vissa leverantörer avvisar för stora bilder i långa trådar. Sparas på den här enheten.",
+  "1665f300c7036112": "Återställ storleksändring av bifogade bilder till standard",
+  "299583213d216715": "skala förminska 2000px original full upplösning foto skärmdump uppladdning redigerare",
+  "41c31c6ea26aba37": "Organisera",
+  "cdba86ce40c29852": "Lämna över",
+  "1957ad8996a70911": [
+    "I kö (#",
+    ["position"],
+    ", ",
+    [
+      "state",
+      "select",
+      {
+        "locked": "låst",
+        "mergeable": "redo att slås ihop",
+        "other": "väntar på kontroller",
+        "queued": "väntar",
+        "unmergeable": "kan inte slås ihop"
+      }
+    ],
+    ")"
+  ],
+  "00965e5fc25107db": ["Avbryt (", ["shortcut"], ")"],
+  "d01cbbcbbb3545c6": "Flytta upp",
+  "020d18c320e5dd3f": "Flytta ned",
+  "f706aecb14cff5d5": ["Indata: ", ["tokens"], ", ", ["cached"], " cachade"],
+  "4dfea773d58f15a8": ["Indata: ", ["tokens"]],
+  "a9de1f058a7e1f55": ["Utdata: ", ["tokens"]],
+  "eaf3beb8101eccd9": "Inget valt"
 }

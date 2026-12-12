@@ -171,6 +171,8 @@ import { FILE_PATH_LINK_PARAM } from "./lib/appLinking";
 import { ThreadHandoffSheet } from "./features/threads/ThreadHandoffSheet";
 import { SettingsThreadRowsRouteScreen } from "./features/settings/SettingsThreadRowsRouteScreen";
 
+import { WelcomeRouteScreen } from "./features/connection/WelcomeRouteScreen";
+
 const settingsPage = () => pageRoute({ itemStyle: "standard" });
 
 const { title: _compactBrandTitle, ...compactBrandHeaderOptions } = getCompactBrandHeaderOptions();
@@ -889,6 +891,14 @@ const RootStackConfig = createWorkspaceStackNavigator({
       linking: "settings/legal",
       options: modalRoute({ header: "solid" }),
     }),
+    Welcome: createNativeStackScreen({
+      screen: WelcomeRouteScreen,
+      options: {
+        ...immersiveRoute({ fullWidth: true }),
+        animation: "none",
+        statusBarStyle: "light",
+      },
+    }),
     ConnectOnboarding: createNativeStackScreen({
       screen: ConnectOnboardingRouteScreen,
       linking: "connect-onboarding",
@@ -906,7 +916,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ConnectionsNew: createNativeStackScreen({
       screen: ConnectionsNewRouteScreen,
       linking: "connections/new",
-      options: sheetRoute({ detent: 0.55, maxDetent: 0.7 }),
+      options: ({ route }) =>
+        route.params?.mode === "direct"
+          ? sheetRoute({ detent: "full" })
+          : sheetRoute({ detent: 0.55, maxDetent: 0.7 }),
     }),
     NotFound: createNativeStackScreen({
       screen: NotFoundScreen,

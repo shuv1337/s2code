@@ -20,6 +20,10 @@
       "path": "packages/ssh/src/tunnel.test.ts",
       "name": "[\"stale managed pid file\",\"a reconnect names the previous server while it is still shutting down\"]",
       "reason": "Upstream #49678 now SIGKILLs a remote server stuck shutting down and relaunches; its test 'a reconnect replaces a previous server stuck shutting down' covers the scenario."
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
+      "reason": "Upstream #53528 migrated Areas 1-3 to stories and pruned legacy orchestration tests; the fork only updated one ProjectionStore mock stub name in this file."
     }
   ],
   "forkTestRenames": {

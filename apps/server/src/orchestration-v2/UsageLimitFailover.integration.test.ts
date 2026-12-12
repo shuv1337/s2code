@@ -29,6 +29,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
@@ -54,6 +55,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -422,6 +424,7 @@ const runPool = <A, E, R>(
     const layerRuntime = Layer.mergeAll(
       RuntimeLayer.layer,
       RuntimeLayer.layerEventSink,
+      EffectOutbox.layer,
       ProjectStore.layer,
       CommandReceiptStore.layer,
       boot.failoverWorker === false
@@ -456,6 +459,7 @@ const runPool = <A, E, R>(
         }),
       ),
       Layer.provide(layerNoTaskFolders),
+      Layer.provide(FetchHttpClient.layer),
       Layer.provide(layerPlatform),
       Layer.provideMerge(layerProviders.pipe(Layer.provideMerge(layerSettings))),
     );
@@ -1287,6 +1291,11 @@ describe("usage limit failover through the real runtime", () => {
         () =>
           startThreadThenSpendQuota("restart", spent, gate, workspaceRoot).pipe(
             Effect.andThen((id) => awaitThread(id, settled(1))),
+            Effect.andThen((thread) =>
+              EffectOutbox.EffectOutboxV2.use((outbox) =>
+                outbox.awaitSettled(`effect:checkpoint.capture:${thread.runs[0]!.id}`),
+              ),
+            ),
           ),
         { ...boot, failoverWorker: false },
       );
