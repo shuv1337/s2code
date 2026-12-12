@@ -99,6 +99,7 @@ export const make = Effect.gen(function* () {
       Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
         host,
         token: app.value.token,
+        source: "app",
         credentialFingerprint: app.value.fingerprint,
       }),
     );
@@ -194,6 +195,7 @@ export const make = Effect.gen(function* () {
         return yield* new GitHubRequestPolicy.GitHubApiAuthenticationError({
           host,
           operation: "appViewer",
+          source: "app",
         });
       }
       return login.value.login;

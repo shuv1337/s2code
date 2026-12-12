@@ -2111,6 +2111,51 @@ layer("GitHubPullRequestApi.layer", (it) => {
       }),
   );
 
+  it.effect("pins a custom squash message and distinguishes an empty body from the default", () =>
+    Effect.gen(function* () {
+      route(["query PullRequestActionState", actionState()]);
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const input = {
+        ...pullRequestInput,
+        action: "merge",
+        mergeMethod: "squash",
+        expectedHeadSha: "reviewed",
+      } as const;
+      yield* cli.runPullRequestAction({
+        ...input,
+        squashSubject: "Ship it",
+        squashBody: "",
+        removeAgentCreditsOnMerge: true,
+      });
+      yield* cli.runPullRequestAction({ ...input, squashSubject: "Subject only" });
+      yield* cli.runPullRequestAction({ ...input, squashBody: "Details\n\nRelease-note: keep" });
+      const merge = { pullRequestId: "PR_7", mergeMethod: "SQUASH", expectedHeadOid: "reviewed" };
+      expect(variablesOf("mergePullRequest(")).toEqual([
+        { input: { ...merge, commitHeadline: "Ship it", commitBody: "" } },
+        { input: { ...merge, commitHeadline: "Subject only" } },
+        { input: { ...merge, commitBody: "Details\n\nRelease-note: keep" } },
+      ]);
+    }),
+  );
+
+  it.effect("refuses a squash message when a merge queue would ignore it", () =>
+    Effect.gen(function* () {
+      route(["query PullRequestActionState", actionState({ isMergeQueueEnabled: true })]);
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const error = yield* Effect.flip(
+        cli.runPullRequestAction({
+          ...pullRequestInput,
+          action: "merge",
+          mergeMethod: "squash",
+          expectedHeadSha: "abc123",
+          squashBody: "",
+        }),
+      );
+      expect(error.message).toContain("merge queue");
+      expect(variablesOf("enablePullRequestAutoMerge(")).toEqual([]);
+    }),
+  );
+
   it.effect("merges at once when auto-merge is asked of a pull request that is ready now", () =>
     Effect.gen(function* () {
       route(["query PullRequestActionState", actionState({ mergeStateStatus: "CLEAN" })]);

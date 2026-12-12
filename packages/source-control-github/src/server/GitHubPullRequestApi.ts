@@ -286,6 +286,15 @@ export class GitHubWorkflowApprovalHeadChangedError extends Schema.TaggedError<G
   }
 }
 
+class GitHubQueuedMergeMessageError extends Schema.TaggedError<GitHubQueuedMergeMessageError>()(
+  "GitHubQueuedMergeMessageError",
+  { number: Schema.Int },
+) {
+  override get message(): string {
+    return `GitHub's merge queue chooses the commit message for #${this.number}. Omit the custom squash message to queue this PR.`;
+  }
+}
+
 export class GitHubBranchDeletionRefusedError extends Schema.TaggedError<GitHubBranchDeletionRefusedError>()(
   "GitHubBranchDeletionRefusedError",
   {
@@ -316,6 +325,7 @@ export class GitHubBranchDeletionRefusedError extends Schema.TaggedError<GitHubB
 }
 
 export type GitHubPullRequestApiError =
+  | GitHubQueuedMergeMessageError
   | GitHubBranchDeletionRefusedError
   | GitHubStackActionError
   | GitHubRequestPolicy.GitHubApiError
@@ -793,6 +803,8 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly expectedHeadSha?: string;
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
+      readonly squashSubject?: string;
+      readonly squashBody?: string;
       readonly updateMethod?: PullRequestUpdateMethod;
     }) => Effect.Effect<ProviderChangeRequestSummary | void, GitHubPullRequestApiError>;
 
@@ -1117,6 +1129,7 @@ export const make = Effect.gen(function* () {
         token,
         fingerprint: key,
         source,
+        account,
       } = input.repository === undefined
         ? yield* api.credential(host)
         : yield* appAccess.credentialFor(host, input.repository);
@@ -1125,6 +1138,7 @@ export const make = Effect.gen(function* () {
         token,
         credentialFingerprint: key,
         ...(source === undefined ? {} : { source }),
+        ...(account === undefined ? {} : { account }),
       };
       return yield* Effect.acquireUseRelease(
         Effect.sync(() => {
@@ -1398,7 +1412,7 @@ export const make = Effect.gen(function* () {
     input: RestReadInput<A>,
   ) {
     const host = normalizeHost(input.host);
-    const { token, fingerprint } = yield* api.credential(host);
+    const { token, fingerprint, source, account } = yield* api.credential(host);
     const key = `${fingerprint}\0${host}\0${input.path}`;
     const previous = yield* Cache.get(validators, key);
     const response = yield* api
@@ -1413,6 +1427,8 @@ export const make = Effect.gen(function* () {
           host,
           token,
           credentialFingerprint: fingerprint,
+          ...(source === undefined ? {} : { source }),
+          ...(account === undefined ? {} : { account }),
         }),
       );
     if (response.status === 304 && Option.isSome(previous)) {
@@ -2983,9 +2999,17 @@ export const make = Effect.gen(function* () {
               graphql(target),
             );
         }
-        let body: string | undefined;
+        if (
+          state.isMergeQueueEnabled &&
+          (input.squashSubject !== undefined || input.squashBody !== undefined)
+        ) {
+          return yield* new GitHubQueuedMergeMessageError({ number: input.number });
+        }
+        let body = input.squashBody;
         let expectedHead: string | undefined;
-        if (input.removeAgentCreditsOnMerge === true && input.mergeMethod !== "rebase") {
+        if (body !== undefined && input.removeAgentCreditsOnMerge === true) {
+          body = removeAgentCredits(body);
+        } else if (input.removeAgentCreditsOnMerge === true && input.mergeMethod !== "rebase") {
           const message = yield* client
             .PullRequestMergeMessage({
               owner,
@@ -3019,6 +3043,7 @@ export const make = Effect.gen(function* () {
           ...((input.expectedHeadSha ?? expectedHead) === undefined
             ? {}
             : { expectedHeadOid: input.expectedHeadSha ?? expectedHead }),
+          ...(input.squashSubject === undefined ? {} : { commitHeadline: input.squashSubject }),
           ...(body === undefined ? {} : { commitBody: body }),
         };
         return yield* actionSummary(

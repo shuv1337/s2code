@@ -3,6 +3,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PositiveInt,
+  PullRequestActionInput,
   PullRequestCheck,
   PullRequestCommentKind,
   PullRequestChecksState,
@@ -350,8 +351,7 @@ const LinkPullRequestTool = Tool.make("link_pull_request", {
   .annotate(Tool.OpenWorld, false);
 
 const LinkPullRequestsTool = Tool.make("link_pull_requests", {
-  description:
-    "Link several PRs to a thread. Use it instead of one `link_pull_request` per PR. URLs that are not PRs come back in `invalidUrls`.",
+  description: "Link multiple PRs in one call. Non-PR URLs return in invalidUrls.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId.annotate({ description: "Thread. Default: this thread." })),
@@ -809,7 +809,7 @@ export type ReviewLineComment = typeof ReviewLineComment.Type;
 
 const ReviewPullRequestTool = Tool.make("pull_request_review", {
   description:
-    "Submit a review: approve, request changes, or comment, with optional line comments. Approving needs expectedHeadSha (headSha in pull_request_read). Refuses if the head moved from it.",
+    "Review a PR with optional line comments. Approval requires expectedHeadSha from pull_request_read. Refuses a changed head.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     verdict: PullRequestReviewVerdict,
@@ -830,11 +830,13 @@ const ReviewPullRequestTool = Tool.make("pull_request_review", {
 
 const MergePullRequestTool = Tool.make("pull_request_merge", {
   description:
-    "Merge a PR. Refuses if the head moved from expectedHeadSha (headSha in pull_request_read).",
+    'Merge a PR. Refuses if pull_request_read headSha changed. Only direct GitHub squash accepts squashSubject and squashBody ("" clears the body).',
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     expectedHeadSha: TrimmedNonEmptyString,
     method: Schema.optional(PullRequestMergeMethod),
+    squashSubject: PullRequestActionInput.fields.squashSubject,
+    squashBody: PullRequestActionInput.fields.squashBody,
     auto: Schema.optional(
       Schema.Boolean.annotate({
         description: "Merge when required checks pass, including later pushes.",
@@ -842,7 +844,7 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
     ),
     stack: Schema.optional(
       Schema.Boolean.annotate({
-        description: "Merge this PR and every open stack layer below it at once.",
+        description: "Include all open stack layers below this PR.",
       }),
     ),
   }),
@@ -884,13 +886,13 @@ export const RerunChecksResult = Schema.Struct({
 export type RerunChecksResult = typeof RerunChecksResult.Type;
 
 const CheckLogsTool = Tool.make("ci_logs", {
-  description: "Read the tail of a PR's failing check logs, or one named check's.",
+  description: "Tail logs for failing PR checks or one named check.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     check: Schema.optional(TrimmedNonEmptyString),
     tailLines: Schema.optional(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2000 })).annotate({
-        description: "Default: 200.",
+        description: "1–2000 lines. Default 200.",
       }),
     ),
   }),

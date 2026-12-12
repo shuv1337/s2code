@@ -114,6 +114,7 @@ function reasonFor(
       return "missing-tool";
     case "GitHubNotSignedInError":
     case "GitHubHostDisabledError":
+    case "SettingsSecretUnresolvedError":
     case "GitHubApiAuthenticationError":
       return "unauthenticated";
     case "GitHubApiRateLimitError":
@@ -126,9 +127,8 @@ function reasonFor(
   }
 }
 
-const FAILURE_DETAIL: Record<IssueTrackerError["reason"], string> = {
+const FAILURE_DETAIL: Record<Exclude<IssueTrackerError["reason"], "unauthenticated">, string> = {
   "missing-tool": "GitHub CLI is not installed.",
-  unauthenticated: "GitHub authentication is unavailable. Sign in and retry.",
   "rate-limited": "GitHub API rate limit exceeded.",
   "not-found": "GitHub could not find the requested issue.",
   failed: "The GitHub issue request failed.",
@@ -145,17 +145,22 @@ export const make = Effect.gen(function* () {
 
   const fail =
     (operation: string) =>
-    (error: GitHubRequestPolicy.GitHubApiError | GraphQLClientError.GraphQLClientError) =>
-      new IssueTrackerError({
+    (error: GitHubRequestPolicy.GitHubApiError | GraphQLClientError.GraphQLClientError) => {
+      const reason = reasonFor(error);
+      return new IssueTrackerError({
         tracker: KIND,
         operation,
-        reason: reasonFor(error),
-        detail: GraphQLClientError.isGraphQLClientError(error)
-          ? `GitHub returned an unreadable ${operation} response.`
-          : FAILURE_DETAIL[reasonFor(error)],
+        reason,
+        detail:
+          reason === "unauthenticated"
+            ? error.message
+            : GraphQLClientError.isGraphQLClientError(error)
+              ? `GitHub returned an unreadable ${operation} response.`
+              : FAILURE_DETAIL[reason],
         ...("retryAt" in error && error.retryAt !== undefined ? { retryAt: error.retryAt } : {}),
         cause: error,
       });
+    };
 
   const invalid = (operation: string, detail: string, reason: "failed" | "not-found" = "failed") =>
     new IssueTrackerError({ tracker: KIND, operation, reason, detail });

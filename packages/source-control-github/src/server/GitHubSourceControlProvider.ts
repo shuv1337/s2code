@@ -414,13 +414,8 @@ function fromGitHubApiError(
     case "GitHubNotSignedInError":
     case "GitHubHostDisabledError":
     case "SettingsSecretUnresolvedError":
-      return failure(error.message, error, "unauthenticated");
     case "GitHubApiAuthenticationError":
-      return failure(
-        "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry.",
-        error,
-        "unauthenticated",
-      );
+      return failure(error.message, error, "unauthenticated");
     case "GitHubApiRateLimitError":
     case "SourceControlRateLimitPausedError":
       return failure(

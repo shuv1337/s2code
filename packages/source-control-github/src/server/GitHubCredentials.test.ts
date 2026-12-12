@@ -144,6 +144,13 @@ describe("GitHubCredentials", () => {
       expect(Redacted.value(credential.token)).toBe("from-env");
       expect(credential.source).toBe("env");
       expect(calls).toEqual([]);
+
+      vi.stubEnv("GH_TOKEN", "rotated");
+      expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("rotated");
+      vi.stubEnv("GH_TOKEN", "");
+      expect((yield* credentials.get("github.com")).account).toBe("work");
+      vi.stubEnv("GH_TOKEN", "restored");
+      expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("restored");
     }).pipe(Effect.provide(layer));
   });
 

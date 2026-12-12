@@ -22,6 +22,9 @@ import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSour
 import * as GitHubClient from "../shared/definition.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
+import * as GitHubIssueTracker from "./GitHubIssueTracker.ts";
+import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 
 type Reply = { readonly status?: number; readonly body: unknown };
@@ -29,6 +32,7 @@ interface Sent {
   readonly host: string;
   readonly path: string;
   readonly form: URLSearchParams;
+  readonly body: string;
   /** The bearer token, if any. */
   readonly token: string | undefined;
 }
@@ -61,12 +65,13 @@ function harness(options: {
   const requests: Array<Sent> = [];
   const http = HttpClient.make((request) => {
     const url = new URL(request.url);
+    const body =
+      request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
     const sent: Sent = {
       host: url.host,
       path: url.pathname,
-      form: new URLSearchParams(
-        request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "",
-      ),
+      form: new URLSearchParams(body),
+      body,
       token: request.headers["authorization"]?.replace(/^Bearer /, ""),
     };
     return Effect.suspend(() => options.gate?.(sent) ?? Effect.void).pipe(
@@ -124,8 +129,8 @@ function harness(options: {
         ),
       }),
     ),
-    Layer.provide(FileSystem.layerNoop({})),
-    Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+    Layer.provideMerge(FileSystem.layerNoop({})),
+    Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, http)),
   );
   return { layer, requests };
 }
@@ -374,6 +379,55 @@ describe("GitHub requests with the app sign-in", () => {
     });
   });
 
+  it.effect(
+    "reports a rejected server token to PR and issue callers without switching to gh",
+    () => {
+      vi.stubEnv("GH_TOKEN", "stale-server-token");
+      const { layer, requests } = harness({
+        handle: (sent) => {
+          if (sent.body.includes("query PullRequestNodeId")) {
+            return { body: { data: { repository: { pullRequest: { id: "PR_7" } } } } };
+          }
+          return sent.token === "gh-token" ? answerUser(sent) : { status: 401, body: {} };
+        },
+      });
+      return Effect.gen(function* () {
+        const prs = yield* GitHubPullRequestProvider.make;
+        const issues = yield* GitHubIssueTracker.make;
+        const ref = { cwd: "/w", host: "github.com", repository: "acme/web", number: 7 };
+        const reads = yield* Effect.forkChild(
+          Effect.all(
+            [
+              Effect.flip(prs.getChangeRequestSummary!(ref)),
+              Effect.flip(prs.getChangeRequestWatchFingerprint!(ref)),
+            ],
+            { concurrency: 2 },
+          ),
+        );
+        yield* TestClock.adjust("10 millis");
+        const [read, watch] = yield* Fiber.join(reads);
+        expect(watch.accessHint).toBe(read.accessHint);
+        expect(read.reason).toBe("unauthenticated");
+        expect(read.accessHint).toContain("GH_TOKEN");
+        expect(read.accessHint).toContain("github.com");
+        expect(read.accessHint).not.toContain("stale-server-token");
+        const link = yield* Effect.flip(
+          issues.getIssueLink!({ ...ref, scope: ref.repository, key: "7" }),
+        );
+        expect(link.detail).toBe(read.accessHint);
+        const update = yield* Effect.flip(prs.updateChangeRequest!({ ...ref, body: "new body" }));
+        expect(update.accessHint).toBe(read.accessHint);
+        expect(
+          requests.filter((sent) => sent.body.includes("mutation UpdatePullRequest")),
+        ).toHaveLength(1);
+        expect(requests.every((sent) => sent.token === "stale-server-token")).toBe(true);
+
+        vi.stubEnv("GH_TOKEN", "");
+        expect(JSON.parse((yield* readUser).body)).toEqual({ login: "gh-token" });
+      }).pipe(Effect.provide(GitHubPullRequestApi.layer.pipe(Layer.provideMerge(layer))));
+    },
+  );
+
   it.effect("asks again with the user's own credential when the app gets not found", () => {
     const { layer, requests } = harness({
       signIns: { "github.com": session() },
@@ -431,7 +485,9 @@ describe("GitHub requests with the app sign-in", () => {
       },
     });
     return Effect.gen(function* () {
-      expect((yield* Effect.flip(readUser))._tag).toBe("GitHubApiAuthenticationError");
+      const error = yield* Effect.flip(readUser);
+      expect(error._tag).toBe("GitHubApiAuthenticationError");
+      expect(error.message).toContain("app sign-in");
       yield* readUser;
       expect(requests.map((sent) => sent.token ?? sent.path)).toEqual([
         "ghu_current",

@@ -154,6 +154,7 @@ function unusable(provider: SourceControlProviderKind, reason: "missing-tool" | 
     provider,
     operation: "getViewer",
     reason,
+    ...(reason === "unauthenticated" ? { accessHint: "Replace GH_TOKEN for github.com." } : {}),
     detail: `${provider} is not usable.`,
   });
 }
@@ -712,6 +713,7 @@ it.effect("retains an unavailable host's summary when it is the only queried hos
           error._tag === "PullRequestUnavailableError" ? error.reason : null,
           reason === "missing-tool" ? "cli-missing" : "cli-unauthenticated",
         );
+        if (reason === "unauthenticated") assert.include(error.message, "GH_TOKEN");
         assert.isDefined(error.listResult);
         const result = error.listResult!;
         assert.deepStrictEqual(result.entries, []);
@@ -1032,6 +1034,69 @@ it.effect("refuses a merge or review whose head moved past expectedHeadSha and p
     yield* service.runAction({ ...reference, action: "merge", expectedHeadSha: head });
     yield* service.runAction({ ...reference, action: "merge", expectedHeadSha: "0A1B2C3D4" });
     assert.deepStrictEqual(pinned, [head, head]);
+  }),
+);
+
+it.effect("only sends custom squash messages on supported, pinned, direct merges", () =>
+  Effect.gen(function* () {
+    const head = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+    const actions: Array<Parameters<PullRequestProviderApi["runAction"]>[0]> = [];
+    const input = {
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      number: 1,
+      action: "merge",
+      mergeMethod: "squash",
+      expectedHeadSha: head.slice(0, 8),
+      squashSubject: "Ship it",
+      squashBody: "",
+    } as const;
+    for (const supported of [false, true]) {
+      const provider = fakePullRequestProvider("github");
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          {
+            ...provider,
+            capabilities: {
+              ...provider.capabilities,
+              mergeMethods: ["merge", "squash"],
+              squashMessage: supported,
+            },
+            getChangeRequest: () =>
+              Effect.succeed({ ...hostedChangeRequest("Body"), headSha: head }),
+            getChangeRequestSummary: () => Effect.succeed(changeRequest(1, "2026-09-03T00:00:00Z")),
+            runAction: (action) => Effect.sync(() => void actions.push(action)),
+          },
+        ],
+      });
+      if (!supported) {
+        yield* Effect.flip(service.runAction(input));
+        continue;
+      }
+      for (const override of [
+        { action: "enable-auto-merge" },
+        { stackNumber: 2 },
+        { mergeMethod: "merge" },
+        { mergeMethod: undefined },
+        { expectedHeadSha: undefined },
+      ] as const) {
+        const error = yield* Effect.flip(service.runAction({ ...input, ...override }));
+        assert.include(error.message, "squash");
+      }
+      yield* Effect.flip(service.runAction({ ...input, expectedHeadSha: "deadbeef" }));
+      yield* service.runAction(input);
+    }
+    assert.deepStrictEqual(
+      actions.map(({ expectedHeadSha, squashSubject, squashBody }) => [
+        expectedHeadSha,
+        squashSubject,
+        squashBody,
+      ]),
+      [[head, "Ship it", ""]],
+    );
   }),
 );
 
