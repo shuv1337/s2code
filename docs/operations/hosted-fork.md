@@ -222,7 +222,8 @@ instance-specific, so plan to sign in again and relink each machine.
 3. Update `CLERK_PUBLISHABLE_KEY` and the `CLERK_SECRET_KEY` secret in
    `production`. Update the publishable key and JWT template in the repository's
    `T3CODE_CLERK_*` variables and any separate web builds. Set the CLI OAuth
-   client ID only for CLI and hosted web builds. For mobile releases with auth
+   client ID for CLI, desktop and hosted web builds (mobile builds do not
+   use it). For mobile releases with auth
    enabled, update `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` and
    `EXPO_PUBLIC_CLERK_JWT_TEMPLATE`, and set `MOBILE_AUTH_DOMAIN` to the exact
    production Clerk hostname encoded in the publishable key.
