@@ -347,6 +347,7 @@ it.each(["exec"])("reports a failing %s step with its output", (step) => {
     GITHUB_TOKEN: "synthetic-credential",
     GH_ENTERPRISE_TOKEN: "synthetic-credential",
     GITHUB_ENTERPRISE_TOKEN: "synthetic-credential",
+    T3_ACP_MCP_AUTHORIZATION: "synthetic-credential",
     Executor_Session: "synthetic-credential",
     BWS_SERVER_URL: "synthetic-credential",
     SERVICE_PASSWORD: "synthetic-credential",

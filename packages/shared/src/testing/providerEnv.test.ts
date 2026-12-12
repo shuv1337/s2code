@@ -9,6 +9,7 @@ it.each(["0", "1"])(
     const credentials = [
       "Gh_Token",
       "GITHUB_TOKEN",
+      "T3_ACP_MCP_AUTHORIZATION",
       "EXECUTOR_URL",
       "bws_access_token",
       "OTHER_SECRET",

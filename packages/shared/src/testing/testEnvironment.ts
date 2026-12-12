@@ -1,5 +1,6 @@
 const PROVIDER_ENV = /^(?:ANTHROPIC|CLAUDE|CODEX|OPENAI)_/;
-const CREDENTIAL = /(?:^|_)(?:TOKEN|KEY|APIKEY|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?)$/;
+const CREDENTIAL =
+  /(?:^|_)(?:TOKEN|KEY|APIKEY|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|AUTHORIZATION)$/;
 
 const KEPT_ENV = new Set([
   // CI sets these so the transfer budget and wire benchmark tests write reports for the job summary.
