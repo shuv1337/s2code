@@ -5152,6 +5152,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "manual-snooze",
     "auto-settle",
     "auto-settle-disabled",
+    "auto-settle-spent",
   ] as const)("guards a scheduled usage-limit continuation against %s", (scenario) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -5236,12 +5237,33 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           },
         ],
       });
-      const delegated = scenario === "auto-settle" || scenario === "auto-settle-disabled";
+      const delegated = scenario.startsWith("auto-settle");
       if (delegated) {
         const settings = yield* ServerSettings.ServerSettingsService;
-        yield* settings.updateSettings({ autoResumeLimitedThreads: scenario === "auto-settle" });
+        const { autoResumeLimitedThreads, providerInstances } = yield* settings.getSettings;
+        yield* settings.updateSettings({
+          autoResumeLimitedThreads: scenario !== "auto-settle-disabled",
+          ...(scenario === "auto-settle-spent"
+            ? {
+                providerInstances: {
+                  [modelSelection.instanceId]: {
+                    driver,
+                    enabled: false,
+                    disableOnUsageLimit: true,
+                    usageLimitDisabled: {
+                      at: DateTime.formatIso(now),
+                      message: "Plan limit reached.",
+                      resetAt,
+                    },
+                  },
+                },
+              }
+            : {}),
+        });
         yield* Effect.addFinalizer(() =>
-          settings.updateSettings({ autoResumeLimitedThreads: false }).pipe(Effect.ignore),
+          settings
+            .updateSettings({ autoResumeLimitedThreads, providerInstances })
+            .pipe(Effect.ignore),
         );
         const parentThreadId = ThreadId.make(`recovery:parent:${scenario}`);
         yield* orchestrator.dispatch({
@@ -5287,7 +5309,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         assert.equal(result._tag, scenario === "auto-settle" ? "Failure" : "Success");
         const current = (yield* orchestrator.getThreadProjection(threadId)).thread;
         assert.equal(current.settledOverride, scenario === "auto-settle" ? null : "settled");
-        if (scenario === "auto-settle-disabled") return;
+        if (scenario !== "auto-settle") return;
       }
       const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
         (thread) => thread.id === threadId,

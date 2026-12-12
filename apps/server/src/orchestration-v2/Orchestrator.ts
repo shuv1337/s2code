@@ -18363,7 +18363,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               recovery.limitRecovery.resetAt === recovery.usageLimitResetAt;
             if (
               armed ||
-              (arm?.type === "thread.metadata.update" &&
+              (!isSpentInstance(settings, thread.providerInstanceId) &&
+                arm?.type === "thread.metadata.update" &&
                 arm.limitRecovery?.autoResume &&
                 !(yield* stopReachedRun(command, thread.id, arm.limitRecovery.runId)))
             ) {
