@@ -78,8 +78,7 @@ export const ko: Messages = {
   },
   download: {
     title: "macOS, Windows, Linux용 S2Code 다운로드 | S2Code",
-    description:
-      "macOS, Windows, Linux용 공식 S2Code 데스크톱 앱을 다운로드하거나 iOS 및 Android 앱을 받으세요. 공식 다운로드 사이트는 t3.codes뿐입니다.",
+    description: "GitHub 릴리스 페이지에서 macOS, Windows 또는 Linux용 S2Code를 다운로드하세요.",
     breadcrumb: "다운로드",
     heading: "S2Code 다운로드",
     channelLabel: "릴리스 채널",

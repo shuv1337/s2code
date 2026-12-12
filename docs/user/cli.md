@@ -21,8 +21,8 @@ See [Install S2Code](./install.md#command-line) for the fork installer or run `n
 | Command                   | Description                                                                                                                                         |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `s2code service`          | Manage the background service (`install`, `status`, `restart`, `uninstall`, `protect [--undo]`). See [Background service](./background-service.md). |
-| `s2code update [version]` | Update `t3` and the service (`--channel nightly`, `--allow-downgrade`, `--yes`).                                                                    |
-| `s2code install`          | Install this version as the `t3` command. To install the background service, run `s2code service install`.                                          |
+| `s2code update [version]` | Update `s2code` and the service (`--channel nightly`, `--allow-downgrade`, `--yes`).                                                                |
+| `s2code install`          | Install this version as the `s2code` command. To install the background service, run `s2code service install`.                                      |
 | `s2code uninstall`        | Remove the launcher, background service, and downloaded versions (keeps `~/.t3/userdata` and `service.env`).                                        |
 
 ## Threads, projects, and workflows
