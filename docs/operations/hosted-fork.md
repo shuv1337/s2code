@@ -220,9 +220,13 @@ instance-specific, so plan to sign in again and relink each machine.
    you ship. Nightly desktop uses `shuv2code-nightly://app/` for SSO and
    `shuv2code-nightly://app` as its allowed origin. Preserve existing entries.
 3. Update `CLERK_PUBLISHABLE_KEY` and the `CLERK_SECRET_KEY` secret in
-   `production`. Match the public key, template and CLI client ID in the
-   repository's `T3CODE_CLERK_*` variables and any separate web or mobile
-   builds. Keep the relay mint key unchanged. Coordinate the relay deployment
+   `production`. Update the publishable key and JWT template in the repository's
+   `T3CODE_CLERK_*` variables and any separate web builds. Set the CLI OAuth
+   client ID only for CLI and hosted web builds. For mobile releases with auth
+   enabled, update `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` and
+   `EXPO_PUBLIC_CLERK_JWT_TEMPLATE`, and set `MOBILE_AUTH_DOMAIN` to the exact
+   production Clerk hostname encoded in the publishable key.
+   Keep the relay mint key unchanged. Coordinate the relay deployment
    and client rebuilds, then verify sign-in and a linked environment from
    another device.
 
