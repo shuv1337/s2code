@@ -496,6 +496,10 @@
       "types": "./src/testing/longTempDir.ts",
       "import": "./src/testing/longTempDir.ts"
     },
+    "./testing/testEnvironment": {
+      "types": "./src/testing/testEnvironment.ts",
+      "import": "./src/testing/testEnvironment.ts"
+    },
     "./testing/symlinks": {
       "types": "./src/testing/symlinks.ts",
       "import": "./src/testing/symlinks.ts"
