@@ -2159,6 +2159,88 @@ describe("makeRelayDeviceRegistrationRequest", () => {
   });
 
   it.effect(
+    "serializes overlapping same-account preference updates so the latest setting wins at relay",
+    () => {
+      Constants.expoConfig!.extra = {
+        relay: { url: "https://relay.example.test" },
+        widgetPushEnabled: false,
+      };
+      vi.mocked(loadPreferences).mockResolvedValue({
+        liveActivitiesEnabled: false,
+        notificationsOnlyWhenNeeded: false,
+      });
+      const firstPostStarted = Promise.withResolvers<void>();
+      const releaseFirstPost = Promise.withResolvers<void>();
+      const settingsTokenRead = Promise.withResolvers<void>();
+      const appliedNotifyOnCompletion: Array<boolean | undefined> = [];
+      let devicePosts = 0;
+      const fetchRelay: typeof fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url.endsWith("/v1/client/dpop-token")) {
+          return Response.json({
+            access_token: "relay-dpop-token",
+            issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            token_type: "DPoP",
+            expires_in: 300,
+            scope: "mobile:registration",
+          });
+        }
+        if (request.method === "POST" && request.url.endsWith("/v1/mobile/devices")) {
+          const body = (await request.json()) as {
+            readonly preferences?: { readonly notifyOnCompletion?: boolean };
+          };
+          const value = body.preferences?.notifyOnCompletion;
+          if (++devicePosts === 1) {
+            firstPostStarted.resolve();
+            await releaseFirstPost.promise;
+          }
+          appliedNotifyOnCompletion.push(value);
+          return Response.json({ ok: true });
+        }
+        return Response.json({ ok: true });
+      };
+
+      const jwt = () => Promise.resolve("clerk-token-user-a");
+      return Effect.gen(function* () {
+        yield* observeRelayRegistrationAccount({
+          accountId: "user-a",
+          readClerkToken: jwt,
+          relayUrl: "https://relay.example.test",
+        });
+        setAgentAwarenessRelayTokenProvider(jwt, "user-a");
+        const background = yield* Effect.forkChild(runBackgroundOperations());
+        yield* Effect.promise(() => firstPostStarted.promise);
+
+        vi.mocked(loadPreferences).mockResolvedValue({
+          liveActivitiesEnabled: false,
+          notificationsOnlyWhenNeeded: true,
+        });
+        vi.mocked(Notifications.getDevicePushTokenAsync).mockImplementationOnce(async () => {
+          settingsTokenRead.resolve();
+          return { type: "ios", data: "apns-token" };
+        });
+        const settingsUpdate = yield* Effect.forkChild(
+          updateAgentAwarenessRegistrationPreferences({ notificationsOnlyWhenNeeded: true }),
+        );
+        yield* Effect.promise(() => settingsTokenRead.promise);
+        yield* Effect.yieldNow;
+        expect(loadPreferences).toHaveBeenCalledTimes(1);
+        expect(devicePosts).toBe(1);
+
+        releaseFirstPost.resolve();
+        yield* Fiber.join(background);
+        yield* Fiber.join(settingsUpdate);
+
+        expect(loadPreferences).toHaveBeenCalledTimes(2);
+        expect(appliedNotifyOnCompletion).toEqual([true, false]);
+      }).pipe(
+        Effect.provide(layerRelayTest),
+        Effect.provideService(FetchHttpClient.Fetch, fetchRelay),
+      );
+    },
+  );
+
+  it.effect(
     "does not reconfigure or register a detached Android account from an in-flight operation",
     () => {
       vi.spyOn(Platform, "OS", "get").mockReturnValue("android");

@@ -8,6 +8,7 @@ import * as Notifications from "expo-notifications";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import { AppState, Platform } from "react-native";
 import { msg } from "gt-react-native";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -152,6 +153,9 @@ let activeLiveActivityRegistrationRetry: ReturnType<typeof setTimeout> | null = 
 let relayTokenProvider: (() => Promise<string | null>) | null = null;
 let relayTokenProviderIdentity: string | null = null;
 let deviceRegistrationGeneration = 0;
+// Queued, settings and Live Activity registrations each read preferences, then send. Holding one
+// permit from read to send keeps an older read from reaching the relay after a newer one.
+let deviceRegistrationSendLock = Semaphore.makeUnsafe(1);
 let activeDeviceRegistration: {
   readonly input: DeviceRegistrationInput;
   operation: Promise<void>;
@@ -211,6 +215,7 @@ export function setAgentAwarenessRelayTokenProvider(
     }
     androidDeviceReplayedAt = null;
     deviceRegistrationGeneration++;
+    deviceRegistrationSendLock = Semaphore.makeUnsafe(1);
     activeDeviceRegistration = null;
     pendingDeviceRegistration = null;
     registeredActivityPushTokens.clear();
@@ -253,6 +258,7 @@ export function releaseAgentAwarenessRelayTokenProvider(): void {
   relayTokenProvider = null;
   relayTokenProviderIdentity = null;
   deviceRegistrationGeneration++;
+  deviceRegistrationSendLock = Semaphore.makeUnsafe(1);
   activeDeviceRegistration = null;
   pendingDeviceRegistration = null;
   androidDeviceReplayedAt = null;
@@ -722,6 +728,7 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
   }
 
   const storage = yield* MobileStorage.MobileStorage;
+  const preferencesStore = yield* MobilePreferencesStore;
   const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
     Effect.mapError(
       (cause) =>
@@ -731,52 +738,61 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
         }),
     ),
   );
+  if (expectedGeneration !== deviceRegistrationGeneration) return;
   const pushTokenRegistration = yield* nativePushTokenRegistration(input?.observedPushToken);
   const androidBundleId = Constants.expoConfig?.android?.package?.trim();
-  const preferencesStore = yield* MobilePreferencesStore;
-  const storedPreferences = yield* preferencesStore.load.pipe(
-    Effect.mapError(
-      (cause) =>
-        new AgentAwarenessOperationError({
-          operation: "load-device-registration-preferences",
-          cause,
-        }),
-    ),
-  );
-  const preferences = mergeAgentAwarenessRegistrationPreferences(
-    storedPreferences,
-    input.preferencesOverride,
-  );
   if (expectedGeneration !== deviceRegistrationGeneration) return;
-  if (relayTokenProvider && relayTokenProviderIdentity) {
-    configureAndroidAgentNotifications(
-      deviceId,
-      relayTokenProviderIdentity,
-      preferences.liveActivitiesEnabled !== false,
-    );
-  }
-  yield* registerDeviceWithRelay(
-    makeRelayDeviceRegistrationRequest({
-      deviceId,
-      label:
-        Constants.deviceName?.trim() ||
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- device label stored on the relay and shown to every client
-        (Platform.OS === "android" ? "Android device" : "iOS device"),
-      ...(Platform.OS === "android"
-        ? {
-            platform: "android" as const,
-            androidApiLevel: Number(Platform.Version),
-            notificationPermissionGranted: pushTokenRegistration.notificationPermissionGranted,
-            ...(androidBundleId ? { bundleId: androidBundleId } : {}),
-          }
-        : { platform: "ios" as const, iosMajorVersion: iosMajorVersion(), ...pushIdentity }),
-      appVersion: Constants.expoConfig?.version,
-      ...(pushTokenRegistration.pushToken ? { pushToken: pushTokenRegistration.pushToken } : {}),
-      notificationsEnabled: pushTokenRegistration.notificationsEnabled,
-      preferences,
+  const sendLock = deviceRegistrationSendLock;
+  yield* sendLock.withPermit(
+    Effect.gen(function* () {
+      if (expectedGeneration !== deviceRegistrationGeneration) return;
+      const storedPreferences = yield* preferencesStore.load.pipe(
+        Effect.mapError(
+          (cause) =>
+            new AgentAwarenessOperationError({
+              operation: "load-device-registration-preferences",
+              cause,
+            }),
+        ),
+      );
+      const preferences = mergeAgentAwarenessRegistrationPreferences(
+        storedPreferences,
+        input.preferencesOverride,
+      );
+      if (expectedGeneration !== deviceRegistrationGeneration) return;
+      if (relayTokenProvider && relayTokenProviderIdentity) {
+        configureAndroidAgentNotifications(
+          deviceId,
+          relayTokenProviderIdentity,
+          preferences.liveActivitiesEnabled !== false,
+        );
+      }
+      yield* registerDeviceWithRelay(
+        makeRelayDeviceRegistrationRequest({
+          deviceId,
+          label:
+            Constants.deviceName?.trim() ||
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- device label stored on the relay and shown to every client
+            (Platform.OS === "android" ? "Android device" : "iOS device"),
+          ...(Platform.OS === "android"
+            ? {
+                platform: "android" as const,
+                androidApiLevel: Number(Platform.Version),
+                notificationPermissionGranted: pushTokenRegistration.notificationPermissionGranted,
+                ...(androidBundleId ? { bundleId: androidBundleId } : {}),
+              }
+            : { platform: "ios" as const, iosMajorVersion: iosMajorVersion(), ...pushIdentity }),
+          appVersion: Constants.expoConfig?.version,
+          ...(pushTokenRegistration.pushToken
+            ? { pushToken: pushTokenRegistration.pushToken }
+            : {}),
+          notificationsEnabled: pushTokenRegistration.notificationsEnabled,
+          preferences,
+        }),
+        expectedGeneration,
+        input.force === true,
+      );
     }),
-    expectedGeneration,
-    input.force === true,
   );
 });
 
@@ -900,6 +916,7 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
   relayTokenProvider = null;
   relayTokenProviderIdentity = null;
   deviceRegistrationGeneration++;
+  deviceRegistrationSendLock = Semaphore.makeUnsafe(1);
   activeDeviceRegistration = null;
   pendingDeviceRegistration = null;
   registrationStatus = "unknown";
