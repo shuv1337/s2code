@@ -81,8 +81,7 @@ export const de: Messages = {
   },
   download: {
     title: "S2Code für macOS, Windows und Linux herunterladen | S2Code",
-    description:
-      "Lade die offizielle Desktop-App von S2Code für macOS, Windows oder Linux herunter, oder hol dir die Apps für iOS und Android. t3.codes ist die einzige offizielle Download-Seite.",
+    description: "Lade S2Code für macOS, Windows oder Linux von GitHub Releases herunter.",
     breadcrumb: "Download",
     heading: "S2Code herunterladen",
     channelLabel: "Release-Kanal",

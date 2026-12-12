@@ -76,8 +76,7 @@ export const zh: Messages = {
   },
   download: {
     title: "下载 S2Code：macOS、Windows 和 Linux 版 | S2Code",
-    description:
-      "下载 S2Code 官方桌面应用（macOS、Windows 或 Linux），或获取 iOS 和 Android 应用。t3.codes 是唯一的官方下载网站。",
+    description: "从 GitHub 发布页面下载适用于 macOS、Windows 或 Linux 的 S2Code。",
     breadcrumb: "下载",
     heading: "下载 S2Code",
     channelLabel: "发布通道",

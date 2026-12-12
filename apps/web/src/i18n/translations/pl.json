@@ -4232,20 +4232,20 @@
   "bc5b3e98befaf0e5": ["Środowisko ", ["environmentId"], " jest offline."],
   "a73d2c3ed489108b": ["Środowisko ", ["environmentId"], " jest zablokowane."],
   "c1600e511e771dce": ["Środowisko ", ["environmentId"], " nie jest połączone."],
-  "90164b8a5bf68c9f": [
-    "Nie udało się potwierdzić, że serwer wznowił działanie na t3@",
+  "bb55af99a8d1a530": [
+    "Nie udało się potwierdzić, że serwer wznowił działanie na s2code@",
     ["version"],
     ". Połącz się ponownie, aby sprawdzić wynik aktualizacji."
   ],
-  "0c081aa150cccda2": [
-    "Aktualizacja t3@",
+  "b0701ca3f03b305d": [
+    "Aktualizacja s2code@",
     ["version"],
     " zakończyła się, zanim serwer przyjął restart."
   ],
   "a21dc78925a16ea3": "Aplikacja desktopowa wznowiła działanie bez instalowania przygotowanej aktualizacji.",
-  "a39fc2719a7760d6": ["Aktualizacja t3@", ["version"], " została zcommitowana."],
-  "94a4108f41bb9fa7": ["Aktualizacja t3@", ["version"], " została wycofana."],
-  "b0e78051d0f50f7d": ["Aktualizacja t3@", ["version"], " nie powiodła się."],
+  "5fac8a8241e574f4": ["Aktualizacja s2code@", ["version"], " została zcommitowana."],
+  "2b6d6f29aea7b33d": ["Aktualizacja s2code@", ["version"], " została wycofana."],
+  "fee7123c41b3fe82": ["Aktualizacja s2code@", ["version"], " nie powiodła się."],
   "271334d88b8554f9": "Aktualizacja serwera nie powiodła się.",
   "65a0c52354e19a48": [
     "To wydanie (",
@@ -8268,19 +8268,19 @@
   "bc8ab792af1d656f": "Uruchom na swoim komputerze:",
   "0ba14e4e920cfa00": "Albo pobierz aplikację desktopową",
   "0e79b7a6508a6286": "Potem",
-  "363b9991fa23d36b": [
+  "207a29232247f258": [
     "Pomiń instalację, jeśli masz już ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "s2code-nightly"
     },
     ". Jeśli",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "s2code-nightly"
     },
     " nie zostanie znalezione po instalacji, dodaj folder wskazany przez instalator do PATH."
   ],
@@ -14839,7 +14839,7 @@
     "w tym terminalu."
   ],
   "9d9b9624c7bd95df": "Inne foldery",
-  "cf0f6af764c149e2": [
+  "cb592bc192bb067a": [
     "Dodano do ",
     {
       "i": 1,
@@ -14850,21 +14850,27 @@
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": {
+        "i": 3,
+        "v": "v"
+      }
     },
     "."
   ],
-  "aa11fcec9c893353": [
+  "9d1fd2e9419d2d04": [
     "Używaj ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
     },
     " z dowolnego terminala. Dodaje jedną linię do",
     " ",
     {
-      "i": 2,
+      "i": 3,
       "v": "v"
     },
     "."
@@ -17352,7 +17358,7 @@
   "20f3cb39c1f669d7": "Nie udało się wyłączyć dostawcy ACP",
   "47d6ece51d3ebbb2": "Nie udało się wylogować z agenta ACP",
   "d625821545e3ae43": "Sesje natywne",
-  "d92270ccb20ba9fd": "Wznawiaj rozmowy agenta jako wątki T3.",
+  "0cf0791ed0146fbc": "Wznawiaj rozmowy agenta jako wątki S2Code.",
   "e516960215bf709e": "Dodaj projekt przed importowaniem sesji.",
   "8b3cdd5bc557db66": "Wylogowywanie",
   "5271f62a8c9e39ef": "Wyloguj się",

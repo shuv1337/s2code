@@ -57,7 +57,7 @@
   "42dfc4ee94bd3c85": "S2Code använder Windows-backend för den här starten och försöker med WSL igen nästa gång appen startar.",
   "1d2cdba7f33a334f": "WSL-backend kunde inte starta",
   "218848ae9fbe3587": "Faller tillbaka på Windows-backend så att S2Code kan öppnas. Aktivera WSL-backend igen i Inställningar > Delning och åtkomst när WSL-distributionen är åtgärdad.",
-  "b6bbf85fb79a887d": [
+  "6b322139dd587712": [
     "En annan S2Code-server, till exempel bakgrundstjänsten, använder den här datakatalogen, eller så är en äldre bakgrundstjänst konfigurerad för den. Stoppa den servern eller prova `",
     ["cli"],
     " update`. Om den äldre startaren inte kan uppdatera kör du `",
@@ -66,9 +66,9 @@
     ["cli"],
     " service install` från ett aktuellt CLI. Använd `npx shuv2code@latest` om `",
     ["cli"],
-    "` saknas eller är inaktuellt, och skicka med `--base-dir` med tjänstens S2Code-hemkatalog till varje kommando. Öppna sedan S2Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+    "` saknas eller är inaktuellt, och skicka med `--base-dir` med tjänstens S2Code-hemkatalog till varje kommando. Öppna sedan S2Code igen. Du kan också ange en separat S2CODE_HOME och parkoppla med servern som körs."
   ],
-  "be9855857295b94e": [
+  "c9793fb9ba603fc7": [
     "S2Codes bakgrundstjänst använder den här S2Code-hemkatalogen (PID ",
     ["pid"],
     ", port ",
@@ -77,18 +77,18 @@
     ["version"],
     "). Stoppa den med `",
     ["cli"],
-    " service uninstall`, med `--base-dir` satt till den här S2Code-hemkatalogen, och öppna S2Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+    " service uninstall`, med `--base-dir` satt till den här S2Code-hemkatalogen, och öppna S2Code igen. Du kan också ange en separat S2CODE_HOME och parkoppla med servern som körs."
   ],
-  "5554f053b857a281": [
+  "d2d197a94062147c": [
     "S2Codes bakgrundstjänst använder den här S2Code-hemkatalogen (PID ",
     ["pid"],
     ", port ",
     ["port"],
     "). Stoppa den med `",
     ["cli"],
-    " service uninstall`, med `--base-dir` satt till den här S2Code-hemkatalogen, och öppna S2Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+    " service uninstall`, med `--base-dir` satt till den här S2Code-hemkatalogen, och öppna S2Code igen. Du kan också ange en separat S2CODE_HOME och parkoppla med servern som körs."
   ],
-  "b2941fe3a027f629": [
+  "7de03fe62ea32173": [
     "En annan S2Code-server (till exempel `",
     ["cli"],
     " serve` eller en som startats över SSH) använder den här S2Code-hemkatalogen (PID ",
@@ -97,16 +97,16 @@
     ["port"],
     ", version ",
     ["version"],
-    "). Om en S2Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna S2Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+    "). Om en S2Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna S2Code igen. Du kan också ange en separat S2CODE_HOME och parkoppla med servern som körs."
   ],
-  "8408ccc17876b075": [
+  "c032cce0bd694587": [
     "En annan S2Code-server (till exempel `",
     ["cli"],
     " serve` eller en som startats över SSH) använder den här S2Code-hemkatalogen (PID ",
     ["pid"],
     ", port ",
     ["port"],
-    "). Om en S2Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna S2Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+    "). Om en S2Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna S2Code igen. Du kan också ange en separat S2CODE_HOME och parkoppla med servern som körs."
   ],
   "90ccaf218f2b1927": "Konfigurera skärminspelning",
   "bec9cd92b8557fb9": "Konfigurera hjälpmedel",

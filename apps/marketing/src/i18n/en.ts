@@ -78,8 +78,7 @@ export const en = {
   },
   download: {
     title: "Download S2Code for macOS, Windows, and Linux | S2Code",
-    description:
-      "Download the official S2Code desktop app for macOS, Windows, or Linux, or get the iOS and Android apps. Get the latest release on GitHub.",
+    description: "Download S2Code for macOS, Windows, or Linux from GitHub Releases.",
     breadcrumb: "Download",
     heading: "Download S2Code",
     channelLabel: "Release channel",

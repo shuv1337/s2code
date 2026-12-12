@@ -17,7 +17,7 @@ turn any of them back on.
 
 ### Agent feedback
 
-Agent feedback lets agents report S2Code issues: a tool or `t3` command that did not do what they
+Agent feedback lets agents report S2Code issues: a tool or `s2code` command that did not do what they
 expected, a confusing instruction, or a missing capability. Choose a mode in **Agent feedback** in
 **Settings > Labs**:
 
@@ -26,7 +26,7 @@ expected, a confusing instruction, or a missing capability. Choose a mode in **A
 - **When I ask**: agents send a report only when you ask them to, about anything in S2Code.
 - **Automatic**: agents also report S2Code problems they hit on their own, such as a tool that
   failed and made them find another way. These reports carry no outline and no message text, and
-  go out without asking you. `s2code feedback --kind bug --subject "t3 thread send" --expected "…" --actual "…"`
+  go out without asking you. `s2code feedback --kind bug --subject "s2code thread send" --expected "…" --actual "…"`
   sends one the same way, so it works only in this mode.
 
 When you ask your agent for a report, in either mode, S2Code shows it in the thread as a card

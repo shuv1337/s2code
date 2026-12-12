@@ -57,7 +57,7 @@
   "42dfc4ee94bd3c85": "S2Code usará el backend de Windows en este inicio y volverá a intentar WSL la próxima vez que se abra la app.",
   "1d2cdba7f33a334f": "No se pudo iniciar el backend de WSL",
   "218848ae9fbe3587": "Se usa el backend de Windows para que S2Code pueda abrirse. Vuelve a activar el backend de WSL en Ajustes > Compartir y acceso cuando la distro de WSL esté arreglada.",
-  "b6bbf85fb79a887d": [
+  "6b322139dd587712": [
     "Otro servidor de S2Code, como el servicio en segundo plano, está usando este directorio de datos, o hay configurado un servicio en segundo plano antiguo para él. Detén ese servidor o prueba `",
     ["cli"],
     " update`. Si el lanzador antiguo no puede actualizarse, ejecuta `",
@@ -66,9 +66,9 @@
     ["cli"],
     " service install` desde una CLI actual. Usa `npx shuv2code@latest` si falta `",
     ["cli"],
-    "` o está desactualizado, y pasa `--base-dir` con el directorio de S2Code del servicio a cada comando. Después vuelve a abrir S2Code. También puedes definir otro T3CODE_HOME y emparejarte con el servidor en ejecución."
+    "` o está desactualizado, y pasa `--base-dir` con el directorio de S2Code del servicio a cada comando. Después vuelve a abrir S2Code. También puedes definir otro S2CODE_HOME y emparejarte con el servidor en ejecución."
   ],
-  "be9855857295b94e": [
+  "c9793fb9ba603fc7": [
     "El servicio en segundo plano de S2Code está usando este directorio de S2Code (PID ",
     ["pid"],
     ", puerto ",
@@ -77,18 +77,18 @@
     ["version"],
     "). Detenlo con `",
     ["cli"],
-    " service uninstall`, pasando `--base-dir` con este directorio de S2Code, y vuelve a abrir S2Code. También puedes definir otro T3CODE_HOME y emparejarte con el servidor en ejecución."
+    " service uninstall`, pasando `--base-dir` con este directorio de S2Code, y vuelve a abrir S2Code. También puedes definir otro S2CODE_HOME y emparejarte con el servidor en ejecución."
   ],
-  "5554f053b857a281": [
+  "d2d197a94062147c": [
     "El servicio en segundo plano de S2Code está usando este directorio de S2Code (PID ",
     ["pid"],
     ", puerto ",
     ["port"],
     "). Detenlo con `",
     ["cli"],
-    " service uninstall`, pasando `--base-dir` con este directorio de S2Code, y vuelve a abrir S2Code. También puedes definir otro T3CODE_HOME y emparejarte con el servidor en ejecución."
+    " service uninstall`, pasando `--base-dir` con este directorio de S2Code, y vuelve a abrir S2Code. También puedes definir otro S2CODE_HOME y emparejarte con el servidor en ejecución."
   ],
-  "b2941fe3a027f629": [
+  "7de03fe62ea32173": [
     "Otro servidor de S2Code (por ejemplo, `",
     ["cli"],
     " serve` o uno iniciado por SSH) está usando este directorio de S2Code (PID ",
@@ -97,16 +97,16 @@
     ["port"],
     ", versión ",
     ["version"],
-    "). Si lo inició por SSH una app de S2Code en otra máquina, esa app lo reinicia: quita o desconecta allí ese entorno SSH, o cierra esa app. Después detén el servidor y vuelve a abrir S2Code. También puedes definir otro T3CODE_HOME y emparejarte con el servidor en ejecución."
+    "). Si lo inició por SSH una app de S2Code en otra máquina, esa app lo reinicia: quita o desconecta allí ese entorno SSH, o cierra esa app. Después detén el servidor y vuelve a abrir S2Code. También puedes definir otro S2CODE_HOME y emparejarte con el servidor en ejecución."
   ],
-  "8408ccc17876b075": [
+  "c032cce0bd694587": [
     "Otro servidor de S2Code (por ejemplo, `",
     ["cli"],
     " serve` o uno iniciado por SSH) está usando este directorio de S2Code (PID ",
     ["pid"],
     ", puerto ",
     ["port"],
-    "). Si lo inició por SSH una app de S2Code en otra máquina, esa app lo reinicia: quita o desconecta allí ese entorno SSH, o cierra esa app. Después detén el servidor y vuelve a abrir S2Code. También puedes definir otro T3CODE_HOME y emparejarte con el servidor en ejecución."
+    "). Si lo inició por SSH una app de S2Code en otra máquina, esa app lo reinicia: quita o desconecta allí ese entorno SSH, o cierra esa app. Después detén el servidor y vuelve a abrir S2Code. También puedes definir otro S2CODE_HOME y emparejarte con el servidor en ejecución."
   ],
   "90ccaf218f2b1927": "Configurar Grabación de pantalla",
   "bec9cd92b8557fb9": "Configurar Accesibilidad",

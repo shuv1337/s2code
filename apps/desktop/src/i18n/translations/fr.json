@@ -57,7 +57,7 @@
   "42dfc4ee94bd3c85": "S2Code utilisera le backend Windows pour ce lancement et réessaiera WSL au prochain démarrage de l’app.",
   "1d2cdba7f33a334f": "Le backend WSL n’a pas pu démarrer",
   "218848ae9fbe3587": "Retour au backend Windows pour que S2Code puisse s’ouvrir. Réactivez le backend WSL depuis Paramètres > Partage et accès une fois la distribution WSL réparée.",
-  "b6bbf85fb79a887d": [
+  "6b322139dd587712": [
     "Un autre serveur S2Code, comme le service en arrière-plan, utilise ce répertoire de données, ou un ancien service en arrière-plan est configuré pour lui. Arrêtez ce serveur ou essayez `",
     ["cli"],
     " update`. Si l’ancien lanceur ne peut pas se mettre à jour, exécutez `",
@@ -66,9 +66,9 @@
     ["cli"],
     " service install` depuis une CLI à jour. Utilisez `npx shuv2code@latest` si `",
     ["cli"],
-    "` est absent ou obsolète, et passez `--base-dir` avec le home S2Code du service à chaque commande. Rouvrez ensuite S2Code. Vous pouvez aussi définir un T3CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
+    "` est absent ou obsolète, et passez `--base-dir` avec le home S2Code du service à chaque commande. Rouvrez ensuite S2Code. Vous pouvez aussi définir un S2CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
   ],
-  "be9855857295b94e": [
+  "c9793fb9ba603fc7": [
     "Le service en arrière-plan de S2Code utilise ce home S2Code (PID ",
     ["pid"],
     ", port ",
@@ -77,18 +77,18 @@
     ["version"],
     "). Arrêtez-le avec `",
     ["cli"],
-    " service uninstall` en passant `--base-dir` avec ce home S2Code, puis rouvrez S2Code. Vous pouvez aussi définir un T3CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
+    " service uninstall` en passant `--base-dir` avec ce home S2Code, puis rouvrez S2Code. Vous pouvez aussi définir un S2CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
   ],
-  "5554f053b857a281": [
+  "d2d197a94062147c": [
     "Le service en arrière-plan de S2Code utilise ce home S2Code (PID ",
     ["pid"],
     ", port ",
     ["port"],
     "). Arrêtez-le avec `",
     ["cli"],
-    " service uninstall` en passant `--base-dir` avec ce home S2Code, puis rouvrez S2Code. Vous pouvez aussi définir un T3CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
+    " service uninstall` en passant `--base-dir` avec ce home S2Code, puis rouvrez S2Code. Vous pouvez aussi définir un S2CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
   ],
-  "b2941fe3a027f629": [
+  "7de03fe62ea32173": [
     "Un autre serveur S2Code (par exemple `",
     ["cli"],
     " serve`, ou un serveur démarré via SSH) utilise ce home S2Code (PID ",
@@ -97,16 +97,16 @@
     ["port"],
     ", version ",
     ["version"],
-    "). Si une app S2Code sur une autre machine l’a démarré via SSH, cette app le redémarre : supprimez ou déconnectez-y cet environnement SSH, ou quittez cette app. Arrêtez ensuite le serveur et rouvrez S2Code. Vous pouvez aussi définir un T3CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
+    "). Si une app S2Code sur une autre machine l’a démarré via SSH, cette app le redémarre : supprimez ou déconnectez-y cet environnement SSH, ou quittez cette app. Arrêtez ensuite le serveur et rouvrez S2Code. Vous pouvez aussi définir un S2CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
   ],
-  "8408ccc17876b075": [
+  "c032cce0bd694587": [
     "Un autre serveur S2Code (par exemple `",
     ["cli"],
     " serve`, ou un serveur démarré via SSH) utilise ce home S2Code (PID ",
     ["pid"],
     ", port ",
     ["port"],
-    "). Si une app S2Code sur une autre machine l’a démarré via SSH, cette app le redémarre : supprimez ou déconnectez-y cet environnement SSH, ou quittez cette app. Arrêtez ensuite le serveur et rouvrez S2Code. Vous pouvez aussi définir un T3CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
+    "). Si une app S2Code sur une autre machine l’a démarré via SSH, cette app le redémarre : supprimez ou déconnectez-y cet environnement SSH, ou quittez cette app. Arrêtez ensuite le serveur et rouvrez S2Code. Vous pouvez aussi définir un S2CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
   ],
   "90ccaf218f2b1927": "Configurer l’enregistrement de l’écran",
   "bec9cd92b8557fb9": "Configurer l’accessibilité",

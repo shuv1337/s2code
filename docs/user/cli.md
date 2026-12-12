@@ -2,7 +2,7 @@
 
 The `s2code` command runs and manages S2Code servers, background services, remote access, threads, workflows, and diagnostics. Run `s2code --help` or `s2code <command> --help` for full flags.
 
-See [Install S2Code](./install.md#command-line) for the fork installer or run `npx shuv2code` to try the latest nightly.
+Use your channel’s command in place of `s2code` in these examples. The default installer provides `s2code-nightly`. See [Install S2Code](./install.md#command-line) for the fork installer or run `npx shuv2code` to try the latest nightly.
 
 ## Running and connecting
 
@@ -21,9 +21,9 @@ See [Install S2Code](./install.md#command-line) for the fork installer or run `n
 | Command                   | Description                                                                                                                                         |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `s2code service`          | Manage the background service (`install`, `status`, `restart`, `uninstall`, `protect [--undo]`). See [Background service](./background-service.md). |
-| `s2code update [version]` | Update `t3` and the service (`--channel nightly`, `--allow-downgrade`, `--yes`).                                                                    |
-| `s2code install`          | Install this version as the `t3` command. To install the background service, run `s2code service install`.                                          |
-| `s2code uninstall`        | Remove the launcher, background service, and downloaded versions (keeps `~/.t3/userdata` and `service.env`).                                        |
+| `s2code update [version]` | Update the current channel’s CLI and service (`--channel nightly`, `--allow-downgrade`, `--yes`).                                                   |
+| `s2code install`          | Install the current channel’s command (default `s2code-nightly`). For the background service, run `s2code-nightly service install` on nightly.      |
+| `s2code uninstall`        | Remove the launcher, service, and downloads. Keep `service.env` and channel data (default `~/.s2code-v2-nightly/userdata`).                         |
 
 ## Threads, projects, and workflows
 

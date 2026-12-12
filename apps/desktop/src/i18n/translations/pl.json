@@ -53,56 +53,56 @@
   "42dfc4ee94bd3c85": "Przy tym uruchomieniu S2Code użyje backendu Windows i spróbuje ponownie z WSL przy następnym starcie aplikacji.",
   "1d2cdba7f33a334f": "Nie udało się uruchomić backendu WSL",
   "218848ae9fbe3587": "Przechodzimy na backend Windows, aby S2Code mógł się otworzyć. Po naprawieniu dystrybucji WSL włącz ponownie backend WSL w Ustawienia > Udostępnianie i dostęp.",
-  "b6bbf85fb79a887d": [
-    "Another S2Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `",
+  "6b322139dd587712": [
+    "Z tego katalogu danych korzysta inny serwer S2Code, na przykład usługa działająca w tle, lub skonfigurowano dla niego starszą usługę. Zatrzymaj ten serwer lub spróbuj uruchomić `",
     ["cli"],
-    " update`. If the older launcher cannot update, run `",
+    " update`. Jeśli starszy program uruchamiający nie może przeprowadzić aktualizacji, uruchom `",
     ["cli"],
-    " service uninstall` and optionally reinstall with `",
+    " service uninstall`. W razie potrzeby zainstaluj usługę ponownie poleceniem `",
     ["cli"],
-    " service install` from a current CLI. Use `npx shuv2code@latest` if `",
+    " service install` z aktualnej wersji CLI. Użyj `npx shuv2code@latest`, jeśli polecenie `",
     ["cli"],
-    "` is missing or outdated, and pass `--base-dir` with the service's S2Code home to each command. Then reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "` jest niedostępne lub nieaktualne. W każdym poleceniu podaj katalog S2Code używany przez usługę za pomocą opcji `--base-dir`. Następnie ponownie otwórz S2Code. Możesz też ustawić osobny katalog S2CODE_HOME i sparować aplikację z działającym serwerem."
   ],
-  "be9855857295b94e": [
-    "The S2Code background service is using this S2Code home (PID ",
+  "c9793fb9ba603fc7": [
+    "Z tego katalogu S2Code korzysta usługa S2Code działająca w tle (PID ",
     ["pid"],
     ", port ",
     ["port"],
-    ", version ",
+    ", wersja ",
     ["version"],
-    "). Stop it with `",
+    "). Zatrzymaj ją poleceniem `",
     ["cli"],
-    " service uninstall`, passing `--base-dir` with this S2Code home, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    " service uninstall`, podając ten katalog S2Code za pomocą opcji `--base-dir`. Następnie ponownie otwórz S2Code. Możesz też ustawić osobny katalog S2CODE_HOME i sparować aplikację z działającym serwerem."
   ],
-  "5554f053b857a281": [
-    "The S2Code background service is using this S2Code home (PID ",
+  "d2d197a94062147c": [
+    "Z tego katalogu S2Code korzysta usługa S2Code działająca w tle (PID ",
     ["pid"],
     ", port ",
     ["port"],
-    "). Stop it with `",
+    "). Zatrzymaj ją poleceniem `",
     ["cli"],
-    " service uninstall`, passing `--base-dir` with this S2Code home, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    " service uninstall`, podając ten katalog S2Code za pomocą opcji `--base-dir`. Następnie ponownie otwórz S2Code. Możesz też ustawić osobny katalog S2CODE_HOME i sparować aplikację z działającym serwerem."
   ],
-  "b2941fe3a027f629": [
-    "Another S2Code server (for example `",
+  "7de03fe62ea32173": [
+    "Z tego katalogu S2Code korzysta inny serwer S2Code (na przykład `",
     ["cli"],
-    " serve`, or one started over SSH) is using this S2Code home (PID ",
+    " serve` lub serwer uruchomiony przez SSH) (PID ",
     ["pid"],
     ", port ",
     ["port"],
-    ", version ",
+    ", wersja ",
     ["version"],
-    "). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "). Jeśli serwer uruchomiła przez SSH aplikacja S2Code na innym komputerze, będzie go ponownie uruchamiać. Usuń lub rozłącz tam środowisko SSH albo zamknij tamtą aplikację. Potem zatrzymaj serwer. Następnie ponownie otwórz S2Code. Możesz też ustawić osobny katalog S2CODE_HOME i sparować aplikację z działającym serwerem."
   ],
-  "8408ccc17876b075": [
-    "Another S2Code server (for example `",
+  "c032cce0bd694587": [
+    "Z tego katalogu S2Code korzysta inny serwer S2Code (na przykład `",
     ["cli"],
-    " serve`, or one started over SSH) is using this S2Code home (PID ",
+    " serve` lub serwer uruchomiony przez SSH) (PID ",
     ["pid"],
     ", port ",
     ["port"],
-    "). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "). Jeśli serwer uruchomiła przez SSH aplikacja S2Code na innym komputerze, będzie go ponownie uruchamiać. Usuń lub rozłącz tam środowisko SSH albo zamknij tamtą aplikację. Potem zatrzymaj serwer. Następnie ponownie otwórz S2Code. Możesz też ustawić osobny katalog S2CODE_HOME i sparować aplikację z działającym serwerem."
   ],
   "90ccaf218f2b1927": "Skonfiguruj nagrywanie ekranu",
   "bec9cd92b8557fb9": "Skonfiguruj dostępność",

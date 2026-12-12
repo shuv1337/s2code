@@ -53,7 +53,7 @@
   "42dfc4ee94bd3c85": "S2Code will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "1d2cdba7f33a334f": "WSL backend couldn't start",
   "218848ae9fbe3587": "Falling back to the Windows backend so S2Code can open. Re-enable the WSL backend from Settings > Sharing & access once the WSL distro is fixed.",
-  "b6bbf85fb79a887d": [
+  "6b322139dd587712": [
     "Another S2Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `",
     ["cli"],
     " update`. If the older launcher cannot update, run `",
@@ -62,9 +62,9 @@
     ["cli"],
     " service install` from a current CLI. Use `npx shuv2code@latest` if `",
     ["cli"],
-    "` is missing or outdated, and pass `--base-dir` with the service's S2Code home to each command. Then reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "` is missing or outdated, and pass `--base-dir` with the service's S2Code home to each command. Then reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
-  "be9855857295b94e": [
+  "c9793fb9ba603fc7": [
     "The S2Code background service is using this S2Code home (PID ",
     ["pid"],
     ", port ",
@@ -73,18 +73,18 @@
     ["version"],
     "). Stop it with `",
     ["cli"],
-    " service uninstall`, passing `--base-dir` with this S2Code home, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    " service uninstall`, passing `--base-dir` with this S2Code home, and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
-  "5554f053b857a281": [
+  "d2d197a94062147c": [
     "The S2Code background service is using this S2Code home (PID ",
     ["pid"],
     ", port ",
     ["port"],
     "). Stop it with `",
     ["cli"],
-    " service uninstall`, passing `--base-dir` with this S2Code home, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    " service uninstall`, passing `--base-dir` with this S2Code home, and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
-  "b2941fe3a027f629": [
+  "7de03fe62ea32173": [
     "Another S2Code server (for example `",
     ["cli"],
     " serve`, or one started over SSH) is using this S2Code home (PID ",
@@ -93,16 +93,16 @@
     ["port"],
     ", version ",
     ["version"],
-    "). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
-  "8408ccc17876b075": [
+  "c032cce0bd694587": [
     "Another S2Code server (for example `",
     ["cli"],
     " serve`, or one started over SSH) is using this S2Code home (PID ",
     ["pid"],
     ", port ",
     ["port"],
-    "). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
   "90ccaf218f2b1927": "Set up Screen Recording",
   "bec9cd92b8557fb9": "Set up Accessibility",

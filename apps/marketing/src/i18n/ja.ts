@@ -83,7 +83,7 @@ export const ja: Messages = {
   download: {
     title: "S2Code をダウンロード（macOS、Windows、Linux）| S2Code",
     description:
-      "公式の S2Code デスクトップアプリ（macOS、Windows、Linux）や、iOS・Android アプリをダウンロードできます。公式のダウンロードサイトは t3.codes だけです。",
+      "macOS、Windows、Linux 用の S2Code は GitHub のリリースページからダウンロードできます。",
     breadcrumb: "ダウンロード",
     heading: "S2Code をダウンロード",
     channelLabel: "リリースチャンネル",

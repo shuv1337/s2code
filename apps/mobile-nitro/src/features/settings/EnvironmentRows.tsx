@@ -777,7 +777,7 @@ export function CloudEnvironmentRows(props: {
       {showHeader ? (
         <Text fontSize={14} fontWeight="bold" color={theme.secondary} layout={{ paddingLeft: 4 }}>
           {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
-          T3 CONNECT
+          S2 CONNECT
         </Text>
       ) : null}
       {hasRows ? (

@@ -53,7 +53,7 @@
   "42dfc4ee94bd3c85": "O S2Code vai usar o backend do Windows nesta execução e tentar o WSL de novo na próxima vez que o app iniciar.",
   "1d2cdba7f33a334f": "O backend do WSL não pôde iniciar",
   "218848ae9fbe3587": "Usando o backend do Windows para que o S2Code possa abrir. Reative o backend do WSL em Configurações > Compartilhamento e acesso quando a distro do WSL for corrigida.",
-  "b6bbf85fb79a887d": [
+  "6b322139dd587712": [
     "Outro servidor do S2Code, como o serviço em segundo plano, está usando este diretório de dados, ou um serviço em segundo plano mais antigo está configurado para ele. Pare esse servidor ou tente `",
     ["cli"],
     " update`. Se o inicializador mais antigo não conseguir atualizar, execute `",
@@ -62,9 +62,9 @@
     ["cli"],
     " service install` a partir de uma CLI atual. Use `npx shuv2code@latest` se o `",
     ["cli"],
-    "` estiver ausente ou desatualizado e passe `--base-dir` com o S2Code home do serviço em cada comando. Depois, reabra o S2Code. Você também pode definir um T3CODE_HOME separado e parear com o servidor em execução."
+    "` estiver ausente ou desatualizado e passe `--base-dir` com o S2Code home do serviço em cada comando. Depois, reabra o S2Code. Você também pode definir um S2CODE_HOME separado e parear com o servidor em execução."
   ],
-  "be9855857295b94e": [
+  "c9793fb9ba603fc7": [
     "O serviço em segundo plano do S2Code está usando este S2Code home (PID ",
     ["pid"],
     ", porta ",
@@ -73,18 +73,18 @@
     ["version"],
     "). Pare-o com `",
     ["cli"],
-    " service uninstall`, passando `--base-dir` com este S2Code home, e reabra o S2Code. Você também pode definir um T3CODE_HOME separado e parear com o servidor em execução."
+    " service uninstall`, passando `--base-dir` com este S2Code home, e reabra o S2Code. Você também pode definir um S2CODE_HOME separado e parear com o servidor em execução."
   ],
-  "5554f053b857a281": [
+  "d2d197a94062147c": [
     "O serviço em segundo plano do S2Code está usando este S2Code home (PID ",
     ["pid"],
     ", porta ",
     ["port"],
     "). Pare-o com `",
     ["cli"],
-    " service uninstall`, passando `--base-dir` com este S2Code home, e reabra o S2Code. Você também pode definir um T3CODE_HOME separado e parear com o servidor em execução."
+    " service uninstall`, passando `--base-dir` com este S2Code home, e reabra o S2Code. Você também pode definir um S2CODE_HOME separado e parear com o servidor em execução."
   ],
-  "b2941fe3a027f629": [
+  "7de03fe62ea32173": [
     "Outro servidor do S2Code (por exemplo, `",
     ["cli"],
     " serve` ou um iniciado por SSH) está usando este S2Code home (PID ",
@@ -93,16 +93,16 @@
     ["port"],
     ", versão ",
     ["version"],
-    "). Se um app do S2Code em outra máquina o iniciou por SSH, esse app o reinicia: remova ou desconecte esse ambiente SSH lá ou feche esse app. Depois, pare o servidor e reabra o S2Code. Você também pode definir um T3CODE_HOME separado e parear com o servidor em execução."
+    "). Se um app do S2Code em outra máquina o iniciou por SSH, esse app o reinicia: remova ou desconecte esse ambiente SSH lá ou feche esse app. Depois, pare o servidor e reabra o S2Code. Você também pode definir um S2CODE_HOME separado e parear com o servidor em execução."
   ],
-  "8408ccc17876b075": [
+  "c032cce0bd694587": [
     "Outro servidor do S2Code (por exemplo, `",
     ["cli"],
     " serve` ou um iniciado por SSH) está usando este S2Code home (PID ",
     ["pid"],
     ", porta ",
     ["port"],
-    "). Se um app do S2Code em outra máquina o iniciou por SSH, esse app o reinicia: remova ou desconecte esse ambiente SSH lá ou feche esse app. Depois, pare o servidor e reabra o S2Code. Você também pode definir um T3CODE_HOME separado e parear com o servidor em execução."
+    "). Se um app do S2Code em outra máquina o iniciou por SSH, esse app o reinicia: remova ou desconecte esse ambiente SSH lá ou feche esse app. Depois, pare o servidor e reabra o S2Code. Você também pode definir um S2CODE_HOME separado e parear com o servidor em execução."
   ],
   "90ccaf218f2b1927": "Configurar Gravação de Tela",
   "bec9cd92b8557fb9": "Configurar Acessibilidade",
