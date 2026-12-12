@@ -292,6 +292,9 @@ export interface ParsedOpenCodeModelSlug {
 export interface OpenCodeCatalogModel {
   readonly variants: ReadonlySet<string>;
   readonly contextWindow: number | undefined;
+  readonly limit:
+    | { readonly context: number; readonly input?: number; readonly output: number }
+    | undefined;
 }
 
 export type OpenCodeVariantCache = Map<string, OpenCodeCatalogModel | undefined>;
@@ -321,6 +324,7 @@ export const readOpenCodeCatalogModel = Effect.fnUntraced(function* (
   const entry: OpenCodeCatalogModel | undefined = catalogModel && {
     variants: new Set(Object.keys(catalogModel.variants ?? {})),
     contextWindow: catalogModel.limit?.input ?? catalogModel.limit?.context,
+    limit: catalogModel.limit,
   };
   // Keep only what this model needs; provider.list can return several megabytes.
   cache?.set(key, entry);
@@ -952,5 +956,5 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(OpenCodeRuntime, makeOpenCodeRuntime).pipe(
-  Layer.provide(Layer.merge(NetService.layer, SecureRandom.layerWebCrypto)),
+  Layer.provide(NetService.layer),
 );

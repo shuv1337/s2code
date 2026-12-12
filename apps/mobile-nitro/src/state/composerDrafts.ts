@@ -187,7 +187,7 @@ export function clearComposerDraft(key: string): void {
   update(key, (current) => ({ ...current, ...EMPTY_DRAFT }));
 }
 
-/** Puts a failed send's text and records back, keeping records added since. */
+/** Puts a failed send's text and records back ahead of any text and records added since. */
 export function restoreComposerDraft(
   key: string,
   text: string,
@@ -195,7 +195,12 @@ export function restoreComposerDraft(
 ): void {
   update(key, (draft) => ({
     ...draft,
-    text,
+    text:
+      text === "" || draft.text === text
+        ? draft.text
+        : draft.text === ""
+          ? text
+          : `${text}\n\n${draft.text}`,
     records: [
       ...records,
       ...draft.records.filter(

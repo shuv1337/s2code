@@ -463,9 +463,8 @@ const recordScenario = Effect.fn("recordGrokScenario")(function* (fixtureName: s
           Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
         NodeServices.layer,
-        NodeCrypto.layer,
         IdAllocator.layer,
-      ),
+      ).pipe(Layer.provideMerge(NodeCrypto.layer)),
     ),
   );
 

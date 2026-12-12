@@ -48,9 +48,11 @@ On the server machine itself, drive threads directly without OAuth:
 id=$(s2code thread start . "Find why the tests are slow")
 s2code thread send "$id" "Now fix it" --wait
 s2code thread show "$id"
+s2code thread configure "$id" --provider codex --model gpt-5.5
 s2code thread list
 ```
 
 - Pass `--worktree <base-branch>`, `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.
 - `--wait` prints the reply and exits `1` on failure/stop or `2` when waiting for user input. Add `--json` for structured output including the thread ID.
+- `s2code thread configure` prints a thread's provider and model. With `--provider` and `--model` (and `--option`), it saves them right away, as the `t3_thread_configure` tool does. A running turn keeps its model, and the next turn uses the new one. A running turn blocks a provider change.
 - `s2code thread list` shows a thread that asked a question as `needs input`. `s2code thread send` answers that question instead of queuing a new turn.

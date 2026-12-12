@@ -722,27 +722,27 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
   }
 
   const storage = yield* MobileStorage.MobileStorage;
+  const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
+    Effect.mapError(
+      (cause) =>
+        new AgentAwarenessOperationError({
+          operation: "load-device-registration-identifier",
+          cause,
+        }),
+    ),
+  );
+  const pushTokenRegistration = yield* nativePushTokenRegistration(input?.observedPushToken);
+  const androidBundleId = Constants.expoConfig?.android?.package?.trim();
   const preferencesStore = yield* MobilePreferencesStore;
-  const [deviceId, storedPreferences] = yield* Effect.all([
-    storage.loadOrCreateAgentAwarenessDeviceId.pipe(
-      Effect.mapError(
-        (cause) =>
-          new AgentAwarenessOperationError({
-            operation: "load-device-registration-identifier",
-            cause,
-          }),
-      ),
+  const storedPreferences = yield* preferencesStore.load.pipe(
+    Effect.mapError(
+      (cause) =>
+        new AgentAwarenessOperationError({
+          operation: "load-device-registration-preferences",
+          cause,
+        }),
     ),
-    preferencesStore.load.pipe(
-      Effect.mapError(
-        (cause) =>
-          new AgentAwarenessOperationError({
-            operation: "load-device-registration-preferences",
-            cause,
-          }),
-      ),
-    ),
-  ]);
+  );
   const preferences = mergeAgentAwarenessRegistrationPreferences(
     storedPreferences,
     input.preferencesOverride,
@@ -755,8 +755,6 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
       preferences.liveActivitiesEnabled !== false,
     );
   }
-  const pushTokenRegistration = yield* nativePushTokenRegistration(input?.observedPushToken);
-  const androidBundleId = Constants.expoConfig?.android?.package?.trim();
   yield* registerDeviceWithRelay(
     makeRelayDeviceRegistrationRequest({
       deviceId,

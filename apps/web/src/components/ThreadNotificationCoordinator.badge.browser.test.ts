@@ -4,7 +4,7 @@ import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { createEnvironmentThreadShellAtoms } from "@t3tools/client-runtime/state/threads";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
@@ -139,6 +139,8 @@ const testThreadShells = createEnvironmentThreadShellAtoms({
       return value ? Option.getOrNull(value.snapshot) : null;
     }),
   ),
+  shellStateAtom: () => Atom.make({ status: "live" as const, removedAt: new Map() }),
+  threadFamilyAtom: () => Atom.make(AsyncResult.initial()),
   hiddenThreadTagsAtom: () => Atom.make(null),
   threadGroupsEnabledAtom: () => Atom.make(true),
   connectionPhaseAtom: () => Atom.make("connected" as const),

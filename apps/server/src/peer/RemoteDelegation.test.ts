@@ -973,7 +973,7 @@ const makeLaptop = (
       ),
       Layer.provide(layerThreads),
       Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-      Layer.provide(IdAllocator.layer),
+      Layer.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer))),
       Layer.provide(localProjects),
       Layer.provide(localProviders),
       Layer.provide(ServerSettings.layerTest()),
