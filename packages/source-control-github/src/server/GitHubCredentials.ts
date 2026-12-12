@@ -41,7 +41,7 @@ export interface GitHubCredential {
   readonly host: string;
   readonly token: Redacted.Redacted<string>;
   readonly source: GitHubCredentialSource;
-  /** The gh login the token belongs to, when gh named it. */
+  /** The selected or active gh login for display in errors. */
   readonly account?: string;
   readonly fingerprint: string;
 }
@@ -284,26 +284,12 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => ""),
       );
 
-  const unnamed = (host: string) =>
-    fromGh(host, undefined).pipe(
-      Effect.map((token) => ({ token, account: undefined as string | undefined })),
-    );
-
-  /**
-   * The active login, then that login's token by name, so the name in an error is the token's
-   * own. Nothing that is the token or does not read as a login is kept as a name.
-   */
-  const fromActive = (host: string) =>
-    activeAccount(host).pipe(
-      Effect.flatMap((login) =>
-        LOGIN.test(login)
-          ? fromGh(host, login).pipe(
-              Effect.map((token) => ({ token, account: login === token ? undefined : login })),
-              Effect.catchTags({ GitHubNotSignedInError: () => unnamed(host) }),
-            )
-          : unnamed(host),
-      ),
-    );
+  const fromActive = Effect.fn("GitHubCredentials.fromActive")(function* (host: string) {
+    // gh --user can select a different token even for the active login. Its name is display-only.
+    const token = yield* fromGh(host, undefined);
+    const login = yield* activeAccount(host);
+    return { token, account: LOGIN.test(login) && login !== token ? login : undefined };
+  });
 
   const readSettings = (settings: ServerSettings) =>
     readSourceControlHostSettings(
