@@ -19,8 +19,9 @@ import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
-import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
+import { KnownWorkflowRuns } from "./gitHubConditionalChecks.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 
@@ -594,14 +595,18 @@ const workflowApprovalDetail = (headRefOid = "abc123", isCrossRepository = true)
     headRepositoryOwner: { __typename: "User", login: isCrossRepository ? "octocat" : "acme" },
   });
 
-const heads = (numbers: ReadonlyArray<number>, isCrossRepository = true) => ({
+const heads = (
+  numbers: ReadonlyArray<number>,
+  isCrossRepository = true,
+  headRefOid = "abc123",
+) => ({
   data: {
     repository: {
       pullRequests: {
         pageInfo: { hasNextPage: false, endCursor: null },
         nodes: numbers.map((number) => ({
           number,
-          headRefOid: "abc123",
+          headRefOid,
           isCrossRepository,
           headRepositoryOwner: {
             __typename: "User",
@@ -2311,43 +2316,172 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect("keeps dispatched jobs on the PR head through completion and a successful rerun", () =>
+    Effect.gen(function* () {
+      const id = 49012929555;
+      const url = `https://github.com/acme/web/actions/runs/${id}`;
+      const run = {
+        id,
+        name: "CI Full",
+        html_url: url,
+        event: "workflow_dispatch",
+        head_sha: "abc123",
+        head_branch: "feat/page",
+        head_repository: { full_name: "acme/web" },
+        pull_requests: [],
+        run_attempt: 1,
+        status: "completed",
+        conclusion: "failure",
+      };
+      const job = (id: number, name: string, conclusion: string) => ({
+        id,
+        name,
+        html_url: `${url}/job/${id}`,
+        status: "completed",
+        conclusion,
+        steps: [],
+      });
+      const cancelled = job(150756378910, "Mobile Native Static Analysis", "cancelled");
+      const failed = job(150761297790, "Check", "failure");
+      const detail = workflowApprovalDetail("abc123", false);
+      const provider = yield* GitHubPullRequestProvider.make;
+      const read = provider.getChangeRequestChecks!;
+      const routes = (runs: ReadonlyArray<unknown>, jobs: ReadonlyArray<unknown>) =>
+        route(
+          ["PullRequestCore", detail],
+          ["PullRequestHeads", heads([7], false)],
+          ["event=pull_request", workflowRuns([])],
+          ["actions/runs?", { workflow_runs: runs }],
+          [
+            "/jobs?filter=latest&per_page=100&page=1",
+            { total_count: jobs.length, jobs: jobs.slice(0, 1) },
+          ],
+          [
+            "/jobs?filter=latest&per_page=100&page=2",
+            { total_count: jobs.length, jobs: jobs.slice(1) },
+          ],
+        );
+      routes([{ ...run, status: "in_progress", conclusion: null }], []);
+      expect((yield* provider.getChangeRequest(pullRequestInput)).checks).toMatchObject([
+        { name: "CI Full", status: "pending" },
+      ]);
+      routes([run], [cancelled, failed]);
+      const completed = yield* provider.getChangeRequest(pullRequestInput);
+      expect(completed.checks).toMatchObject([
+        { name: cancelled.name, status: "cancelled", url: cancelled.html_url },
+        { name: "Check", status: "failure", url: failed.html_url },
+      ]);
+      expect((yield* read(pullRequestInput)).checks).toEqual(completed.checks);
+      expect(restCallsTo("/jobs?")).toHaveLength(2);
+      mockedCredential.mockImplementation(() =>
+        Effect.succeed({ token: Redacted.make("other"), fingerprint: "other" }),
+      );
+      expect((yield* read(pullRequestInput)).checks).toEqual(completed.checks);
+      expect(restCallsTo("/jobs?")).toHaveLength(4);
+      route(["actions/jobs/150761297790/logs", "test failed"]);
+      const logs = yield* provider.getCheckLogs!({
+        ...pullRequestInput,
+        checks: completed.checks.filter((check) => check.name === "Check"),
+        tailLines: 50,
+      });
+      expect(logs[0]?.log).toContain("test failed");
+      const retry = job(150761297791, "Check", "success");
+      routes(
+        [
+          { ...run, run_attempt: 2, conclusion: "success" },
+          { ...run, id: 2, head_branch: "other" },
+          { ...run, id: 3, head_sha: "def456" },
+          { ...run, id: 4, head_repository: { full_name: "fork/web" } },
+          { ...run, id: 5, pull_requests: [{ number: 8 }] },
+          { ...run, id: 6, event: "push" },
+        ],
+        [
+          { ...failed, run_attempt: 1 },
+          { ...retry, run_attempt: 2 },
+        ],
+      );
+      expect((yield* read(pullRequestInput)).checks).toMatchObject([
+        { name: "Check", status: "success", url: retry.html_url },
+      ]);
+      routes([{ ...run, id: 7, pull_requests: [{ number: 7 }] }], []);
+      expect((yield* read(pullRequestInput)).checks).toMatchObject([
+        { name: "CI Full", status: "failure" },
+        { placeholder: true },
+      ]);
+    }),
+  );
+
   it.effect("revalidates same-repository workflow changes without a new head", () =>
     Effect.gen(function* () {
       const sha = "a".repeat(40);
-      let runsChanged = false;
-      let reads = 0;
+      const provider = yield* GitHubPullRequestProvider.make;
+      const read = provider.getChangeRequestChecks!;
+      const url = "https://github.com/acme/web/actions/runs/49026214497";
+      let attempt = 0;
+      let available = false;
       mockedExecute.mockImplementation((call) => {
-        if (call.kind !== "rest") return Effect.die("Expected REST");
-        const isRuns = call.path.includes("actions/runs?");
-        const changed = isRuns && runsChanged;
-        if (call.ifNoneMatch && !changed) return Effect.succeed(output("", false, false, {}, 304));
+        if (call.kind === "graphql") {
+          return Effect.succeed(
+            output(
+              encodeJson(
+                call.operationName === "PullRequestHeads"
+                  ? heads([7], false, sha)
+                  : workflowApprovalDetail(sha, false),
+              ),
+            ),
+          );
+        }
+        const isRuns = call.path.includes("actions/runs?") && !call.path.includes("event=");
+        const etag = isRuns ? String(attempt) : "unchanged";
+        if (call.ifNoneMatch === etag) return Effect.succeed(output("", false, false, {}, 304));
+        const run = {
+          id: 49026214497,
+          name: "CI Full",
+          html_url: url,
+          event: "workflow_dispatch",
+          head_sha: sha,
+          head_branch: "feat/page",
+          head_repository: { full_name: "acme/web" },
+          pull_requests: [],
+          run_attempt: attempt || 1,
+          status: attempt ? "completed" : "queued",
+          conclusion: attempt === 0 ? null : attempt === 1 ? "failure" : "success",
+        };
+        const jobs = ["Test Web", "Check"].map((name, index) => ({
+          id: attempt * 10 + index,
+          name,
+          html_url: `${url}/job/${attempt * 10 + index}`,
+          conclusion: run.conclusion,
+          status: "completed",
+        }));
         const body = call.path.endsWith("/pulls/7")
           ? { head: { sha, repo: { id: 1 } }, base: { repo: { id: 1 } } }
           : isRuns
-            ? { workflow_runs: changed ? workflowRuns([10]).workflow_runs : [] }
-            : {};
-        return Effect.succeed(
-          output(encodeJson(body), false, false, { etag: changed ? "new" : "old" }),
-        );
+            ? { workflow_runs: [run] }
+            : call.path.includes("/jobs?") && available
+              ? { total_count: jobs.length, jobs }
+              : {};
+        return Effect.succeed(output(encodeJson(body), false, false, { etag }));
       });
-      const revalidate = yield* makeChecksRevalidator;
-      const read = Effect.gen(function* () {
-        reads++;
-        const known = yield* KnownWorkflowRuns;
-        expect(known?.runs.length ?? 0).toBe(runsChanged ? 1 : 0);
-        return {
-          state: "open" as const,
-          checks: [],
-          headSha: sha,
-          workflowApprovalsRequired: known?.runs.length ?? 0,
-        };
-      });
-      yield* revalidate(pullRequestInput, read);
-      yield* revalidate(pullRequestInput, read);
-      expect(reads).toBe(1);
-      runsChanged = true;
-      yield* revalidate(pullRequestInput, read);
-      expect(reads).toBe(2);
+      const checks = read(pullRequestInput);
+      expect((yield* checks).checks).toMatchObject([{ status: "pending" }]);
+      attempt = 1;
+      expect((yield* checks).checks).toMatchObject([{ status: "failure" }, { placeholder: true }]);
+      available = true;
+      const failed = yield* checks;
+      expect(failed.checks).toMatchObject([
+        { name: "Test Web", status: "failure" },
+        { name: "Check", status: "failure" },
+      ]);
+      expect(yield* checks).toEqual(failed);
+      yield* provider.getChangeRequest(pullRequestInput);
+      expect(restCallsTo("/jobs?")).toHaveLength(2);
+      attempt = 2;
+      expect((yield* checks).checks).toMatchObject([
+        { status: "success", url: `${url}/job/20` },
+        { status: "success", url: `${url}/job/21` },
+      ]);
+      expect(restCallsTo("/jobs?")).toHaveLength(3);
     }).pipe(
       Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
         host: "github.com",
@@ -2379,6 +2513,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
             runs: [
               {
                 id: 10,
+                event: "pull_request",
                 status: "completed",
                 conclusion: "action_required",
                 head_branch: "feat/page",
@@ -2386,12 +2521,21 @@ layer("GitHubPullRequestApi.layer", (it) => {
               },
               {
                 id: 12,
+                event: "pull_request",
                 status: "completed",
                 conclusion: "action_required",
                 head_branch: "feat/page",
                 pull_requests: [{ number: 8 }],
               },
               { id: 11, status: "completed", conclusion: "success", head_branch: "feat/page" },
+              {
+                id: 13,
+                event: "workflow_dispatch",
+                status: "completed",
+                conclusion: "action_required",
+                head_branch: "feat/page",
+                pull_requests: [{ number: 7 }],
+              },
             ],
           }),
         );

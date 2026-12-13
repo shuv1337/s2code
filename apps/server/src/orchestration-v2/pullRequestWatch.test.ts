@@ -515,6 +515,36 @@ describe("evaluatePullRequestWatch", () => {
     const first = evaluatePullRequestWatch(watch(), early, noRemarks);
     assert.deepEqual(first.changes, [{ kind: "checks-passed", count: 1, required: true }]);
 
+    const dispatched = run(49026214497);
+    const tracked = evaluatePullRequestWatch(
+      watch(),
+      detail({
+        checks: [required("test", "success"), { ...check("CI Full", "pending"), url: dispatched }],
+      }),
+      noRemarks,
+    );
+    const jobs = (status: "success" | "failure") =>
+      detail({
+        checks: [
+          required("test", "success"),
+          { ...check("Test Web", status), url: `${dispatched}/job/1` },
+          { ...check("Check", status), url: `${dispatched}/job/2` },
+        ],
+      });
+    const failed = evaluatePullRequestWatch(tracked.next, jobs("failure"), noRemarks);
+    assert.deepEqual(failed.changes, [
+      { kind: "checks-failed", failed: jobs("failure").checks.slice(1) },
+    ]);
+    assert.deepEqual(evaluatePullRequestWatch(failed.next, jobs("failure"), noRemarks).changes, []);
+    for (const previous of [tracked.next, failed.next]) {
+      const finished = evaluatePullRequestWatch(previous, jobs("success"), noRemarks);
+      assert.deepEqual(finished.changes, [{ kind: "checks-passed", count: 3, required: false }]);
+      assert.deepEqual(
+        evaluatePullRequestWatch(finished.next, jobs("success"), noRemarks).changes,
+        [],
+      );
+    }
+
     const done = detail({
       checks: [required("test", "success"), check("e2e", "success")],
     });

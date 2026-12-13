@@ -354,7 +354,7 @@ describe("gitHubViewerPermissions", () => {
               comments: [],
               commits: [],
             }),
-          listUnfinishedWorkflowRuns: () => Effect.succeed([]),
+          listWorkflowRuns: () => Effect.succeed({ runs: [], incomplete: false }),
           listWorkflowRunsRequiringApproval: () =>
             Effect.succeed([
               {
@@ -448,21 +448,26 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
         getPullRequestDetail: () =>
           Effect.succeed({ ...openDetail, isCrossRepository: false, checks: sameRepositoryChecks }),
         // Run 201 is represented by its running job; run 202 is queued before any job exists.
-        listUnfinishedWorkflowRuns: () =>
-          Effect.succeed([
-            {
-              pullRequestNumbers: [],
-              id: 201,
-              name: "Lint",
-              url: "https://github.com/acme/web/actions/runs/201",
-            },
-            {
-              pullRequestNumbers: [],
-              id: 202,
-              name: "CI",
-              url: "https://github.com/acme/web/actions/runs/202",
-            },
-          ]),
+        listWorkflowRuns: () =>
+          Effect.succeed({
+            incomplete: false,
+            runs: [
+              {
+                status: "pending",
+                jobs: [],
+                id: 201,
+                name: "Lint",
+                url: "https://github.com/acme/web/actions/runs/201",
+              },
+              {
+                status: "pending",
+                jobs: [],
+                id: 202,
+                name: "CI",
+                url: "https://github.com/acme/web/actions/runs/202",
+              },
+            ],
+          }),
         listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
         getViewerAccess: () =>
           Effect.succeed({
@@ -476,6 +481,68 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
       }),
     ),
   ),
+);
+
+it.effect("merges the latest dispatch by job ID without clearing a separate failure", () =>
+  Effect.gen(function* () {
+    const url = "https://github.com/acme/web/actions/runs/10";
+    const job = (name: string, id: number) => ({
+      name,
+      status: "success" as const,
+      description: null,
+      url: `${url}/job/${id}`,
+    });
+    const independent = {
+      ...job("Check", 1),
+      status: "failure" as const,
+      url: "https://github.com/acme/web/actions/runs/9/job/1",
+    };
+    const provider = yield* make.pipe(
+      Effect.provide(
+        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          getPullRequestDetail: () =>
+            Effect.succeed({
+              ...openDetail,
+              isCrossRepository: false,
+              checks: [
+                independent,
+                { ...job("Check", 2), required: true, status: "failure" },
+                {
+                  ...job("Test Web", 3),
+                  required: false,
+                  url: "https://github.com/acme/web/runs/3",
+                },
+              ],
+            }),
+          listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+          listWorkflowRuns: () =>
+            Effect.succeed({
+              incomplete: false,
+              runs: [
+                {
+                  id: 10,
+                  url,
+                  name: "CI Full",
+                  status: "success",
+                  jobs: [job("Check", 4), job("Test Web", 3)],
+                },
+              ],
+            }),
+        }),
+      ),
+    );
+    const detail = yield* provider.getChangeRequest({
+      cwd: "/w",
+      repository: "acme/web",
+      host: "github.com",
+      number: 7,
+    });
+    expect(detail.checks).toMatchObject([
+      independent,
+      { ...job("Check", 4), required: true },
+      { name: "Test Web", required: false, status: "success" },
+    ]);
+  }),
 );
 
 describe("getViewerPermissions", () => {

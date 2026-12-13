@@ -157,9 +157,12 @@ export function evaluatePullRequestWatch(
     // Only those are owed, so later advisory churn never wakes. One turned required is gate news.
     const owed =
       !gateFailed && told.length > 0
-        ? checks
-            .filter((check) => check.required !== true && owedChecks.includes(check.name))
-            .map((check) => check.name)
+        ? owedChecks.filter((key) =>
+            checks.some(
+              (check) =>
+                check.required !== true && (check.name === key || workflowRunOf(check.url) === key),
+            ),
+          )
         : [];
     const settled =
       failed.length === 0 &&
@@ -176,7 +179,12 @@ export function evaluatePullRequestWatch(
         required.length > 0
           ? checks
               .filter((check) => check.required !== true && check.status === "pending")
-              .map((check) => check.name)
+              // A pending workflow can be replaced by differently named jobs on the same run.
+              .map((check) =>
+                check.url !== null && workflowRunOf(check.url) === check.url
+                  ? check.url
+                  : check.name,
+              )
           : [];
     } else if (settled && owed.length > 0) {
       changes.push({ kind: "checks-passed", count: checks.length, required: false });

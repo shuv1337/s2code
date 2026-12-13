@@ -26,6 +26,7 @@ import {
   PositiveInt,
   TrimmedNonEmptyString,
   type PullRequestAction,
+  type PullRequestCheck,
   type PullRequestStackHead,
   type PullRequestActor,
   type PullRequestReferenceCandidate,
@@ -73,7 +74,11 @@ import {
   decodeCommitFilesJson,
   pullRequestChecksFromContexts,
   decodeWorkflowRunsJson,
-  decodeUnfinishedWorkflowRunsJson,
+  decodeWorkflowRuns,
+  decodeWorkflowJobs,
+  headWorkflowStatus,
+  workflowJobCheck,
+  type GitHubWorkflowRun,
   type GitHubPullRequestCore,
   type GitHubPullRequestFileStat,
   type GitHubPullRequestWatchFingerprint,
@@ -615,13 +620,21 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly isCrossRepository: boolean;
     }) => Effect.Effect<ReadonlyArray<GitHubWorkflowRunApproval>, GitHubPullRequestApiError>;
 
-    /** The head's workflow runs that have not finished, the latest 100. */
-    readonly listUnfinishedWorkflowRuns: (input: {
+    readonly listWorkflowRuns: (input: {
       readonly cwd: string;
       readonly repository: string;
       readonly host: string;
+      readonly number: number;
       readonly headSha: string;
-    }) => Effect.Effect<ReadonlyArray<GitHubWorkflowRunApproval>, GitHubPullRequestApiError>;
+      readonly headBranch: string;
+      readonly headRepository: string | null;
+    }) => Effect.Effect<
+      {
+        readonly runs: ReadonlyArray<GitHubHeadRun>;
+        readonly incomplete: boolean;
+      },
+      GitHubPullRequestApiError
+    >;
 
     readonly getPullRequestStack: (input: {
       readonly cwd: string;
@@ -877,6 +890,16 @@ export class GitHubPullRequestApi extends Context.Service<
   }
 >()("@t3tools/source-control-github/server/GitHubPullRequestApi") {}
 
+export interface GitHubHeadRun {
+  readonly id: number;
+  readonly name: string;
+  readonly url: string | null;
+  readonly status: PullRequestCheck["status"];
+  readonly jobs: ReadonlyArray<PullRequestCheck>;
+}
+
+const DISPATCH_JOB_PAGES = 3;
+const DISPATCH_RUN_LIMIT = 5;
 const CHECK_LOG_MAX_BYTES = 16 * 1024 * 1024;
 const NOT_A_JOB = "This check is not a GitHub Actions job, so GitHub cannot re-run it.";
 const decodeActionsJob = Schema.decodeEffect(
@@ -1408,12 +1431,22 @@ export const make = Effect.gen(function* () {
     lookup: (_key: string) =>
       Effect.succeed(Option.none<{ readonly etag: string; readonly body: string }>()),
   });
+  const restCredential = Effect.fn("GitHubPullRequestApi.restCredential")(function* (host: string) {
+    const { token, fingerprint, source, account } = yield* api.credential(host);
+    return {
+      host,
+      token,
+      credentialFingerprint: fingerprint,
+      ...(source === undefined ? {} : { source }),
+      ...(account === undefined ? {} : { account }),
+    };
+  });
   const revalidatedRestRead = Effect.fn("GitHubPullRequestApi.revalidatedRestRead")(function* <A>(
     input: RestReadInput<A>,
   ) {
     const host = normalizeHost(input.host);
-    const { token, fingerprint, source, account } = yield* api.credential(host);
-    const key = `${fingerprint}\0${host}\0${input.path}`;
+    const credential = yield* restCredential(host);
+    const key = `${credential.credentialFingerprint}\0${host}\0${input.path}`;
     const previous = yield* Cache.get(validators, key);
     const response = yield* api
       .rest({
@@ -1422,15 +1455,7 @@ export const make = Effect.gen(function* () {
         path: input.path,
         ...(Option.isSome(previous) ? { ifNoneMatch: previous.value.etag } : {}),
       })
-      .pipe(
-        Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-          host,
-          token,
-          credentialFingerprint: fingerprint,
-          ...(source === undefined ? {} : { source }),
-          ...(account === undefined ? {} : { account }),
-        }),
-      );
+      .pipe(Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, credential));
     if (response.status === 304 && Option.isSome(previous)) {
       yield* Cache.set(validators, key, previous);
       return yield* decodeWith(input.cwd, input.operation, input.decode, previous.value.body);
@@ -1708,6 +1733,117 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  // A completed attempt is immutable. Keep only its compact checks, never a partial read.
+  const completedJobs = yield* Cache.make({
+    capacity: 128,
+    timeToLive: "1 hour",
+    lookup: (_key: string) => Effect.succeed<ReadonlyArray<PullRequestCheck>>([]),
+  });
+  const readDispatchJobs = Effect.fn("GitHubPullRequestApi.readDispatchJobs")(function* (
+    input: Parameters<GitHubPullRequestApi["Service"]["listWorkflowRuns"]>[0],
+    run: GitHubWorkflowRun,
+  ) {
+    const credential = yield* restCredential(normalizeHost(input.host));
+    const key =
+      run.run_attempt !== undefined
+        ? `${credential.credentialFingerprint}\0${input.host}\0${input.repository}\0${run.id}\0${run.run_attempt}`
+        : null;
+    if (key !== null) {
+      const cached = yield* Cache.getOption(completedJobs, key);
+      if (Option.isSome(cached)) return cached.value;
+    }
+    const jobs = new Map<number, PullRequestCheck>();
+    let read = 0;
+    for (let page = 1; page <= DISPATCH_JOB_PAGES; page++) {
+      const result = yield* restRead({
+        ...input,
+        operation: "readDispatchJobs",
+        path: `repos/${input.repository}/actions/runs/${run.id}/jobs?filter=latest&per_page=100&page=${page}`,
+        decode: decodeWorkflowJobs,
+      }).pipe(Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, credential));
+      for (const job of result.jobs) {
+        if (
+          job.run_attempt !== undefined &&
+          run.run_attempt !== undefined &&
+          job.run_attempt !== run.run_attempt
+        )
+          continue;
+        jobs.set(job.id, workflowJobCheck(job));
+      }
+      read += result.jobs.length;
+      if (read >= result.total_count) {
+        if (jobs.size === 0) return null;
+        const checks = [...jobs.values()];
+        if (key !== null && checks.every((check) => check.status !== "pending")) {
+          yield* Cache.set(completedJobs, key, checks);
+        }
+        return checks;
+      }
+      if (result.jobs.length === 0) break;
+    }
+    return null;
+  });
+
+  const listWorkflowRuns: GitHubPullRequestApi["Service"]["listWorkflowRuns"] = Effect.fn(
+    "GitHubPullRequestApi.listWorkflowRuns",
+  )(function* (input) {
+    const known = yield* KnownWorkflowRuns;
+    const runs = new Map<number, GitHubWorkflowRun>();
+    const include = (run: GitHubWorkflowRun) => {
+      if ((runs.get(run.id)?.run_attempt ?? 0) <= (run.run_attempt ?? 0)) runs.set(run.id, run);
+    };
+    let incomplete = false;
+    if (known !== null && known.headSha === input.headSha) {
+      known.runs.forEach(include);
+      incomplete = known.total !== undefined && runs.size < known.total;
+    } else {
+      const { owner, name } = parseRepositorySelector(input.repository);
+      for (let page = 1; page <= 10; page++) {
+        const result = yield* revalidatedRestRead({
+          ...input,
+          operation: "listWorkflowRuns",
+          path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100&page=${page}`,
+          decode: decodeWorkflowRuns,
+        });
+        result.workflow_runs.forEach(include);
+        incomplete = result.total_count !== undefined && runs.size < result.total_count;
+        if (!incomplete || result.workflow_runs.length === 0) break;
+      }
+    }
+    let remaining = DISPATCH_RUN_LIMIT;
+    const relevant = [...runs.values()].flatMap((run) => {
+      const status = headWorkflowStatus(run, input);
+      if (status === null) return [];
+      const expand = status !== "pending" && remaining-- > 0;
+      return [{ run, status, expand }];
+    });
+    const results = yield* Effect.forEach(
+      relevant,
+      Effect.fn("GitHubPullRequestApi.headRun")(function* ({ run, status, expand }) {
+        const jobs = expand
+          ? yield* readDispatchJobs(input, run).pipe(
+              Effect.catchIf(
+                (error) =>
+                  error._tag !== "GitHubApiRateLimitError" &&
+                  error._tag !== "SourceControlRateLimitPausedError",
+                () => Effect.succeed(null),
+              ),
+            )
+          : null;
+        if (jobs === null && status !== "pending") incomplete = true;
+        return {
+          id: run.id,
+          name: run.name?.trim() || `Workflow run ${run.id}`,
+          url: run.html_url?.trim() || null,
+          status,
+          jobs: jobs ?? [],
+        };
+      }),
+      { concurrency: 2 },
+    );
+    return { runs: results, incomplete };
+  });
+
   const workflowApprovalLimit = 1_000;
   const workflowApprovalReadError = (cwd: string, cause: unknown) =>
     readError(cwd, "listWorkflowRunsRequiringApproval", cause);
@@ -1755,9 +1891,14 @@ export const make = Effect.gen(function* () {
       readonly headBranch: string;
     }) {
       const known = yield* KnownWorkflowRuns;
-      if (known !== null && known.headSha === input.headSha) {
+      if (
+        known !== null &&
+        known.headSha === input.headSha &&
+        (known.total ?? 0) <= known.runs.length
+      ) {
         return known.runs.flatMap((run) =>
           // Maintainer-gated runs can report completed/action_required.
+          run.event === "pull_request" &&
           (run.conclusion === "action_required" || run.status === "action_required") &&
           run.head_branch === input.headBranch
             ? [
@@ -2280,19 +2421,7 @@ export const make = Effect.gen(function* () {
       },
     ),
     listWorkflowRunsRequiringApproval,
-    listUnfinishedWorkflowRuns: Effect.fn("GitHubPullRequestApi.listUnfinishedWorkflowRuns")(
-      function (input) {
-        const { owner, name } = parseRepositorySelector(input.repository);
-        // Read with every pull request detail, so revalidate it.
-        return revalidatedRestRead({
-          cwd: input.cwd,
-          host: input.host,
-          operation: "listUnfinishedWorkflowRuns",
-          path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100`,
-          decode: decodeUnfinishedWorkflowRunsJson,
-        });
-      },
-    ),
+    listWorkflowRuns,
 
     getPullRequestStack: Effect.fn("GitHubPullRequestApi.getPullRequestStack")(function (input) {
       const { owner, name } = parseRepositorySelector(input.repository);

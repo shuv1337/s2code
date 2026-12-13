@@ -18,6 +18,7 @@ import * as SourceControlRateLimit from "@t3tools/source-control-core/server/Sou
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import {
+  gitHubActionsJobId,
   PullRequestProviderError,
   type PullRequestProviderFailure,
   type ProviderChangeRequestActivity,
@@ -205,28 +206,59 @@ function withWorkflowApprovals(
   ];
 }
 
-// GitHub adds a run's check runs only as its jobs start, so a queued run can have none yet.
-function withUnfinishedWorkflowRuns(
+function withWorkflowRuns(
   checks: ReadonlyArray<PullRequestCheck>,
-  runs: ReadonlyArray<GitHubWorkflowRunApproval>,
+  runs: ReadonlyArray<GitHubPullRequestApi.GitHubHeadRun>,
+  incomplete: boolean,
 ): ReadonlyArray<PullRequestCheck> {
-  const runningRunIds = new Set<number>();
-  for (const check of checks) {
-    if (check.status !== "pending" && check.status !== "action-required") continue;
-    const id = workflowRunIdOf(check.url);
-    if (id !== null) runningRunIds.add(Number(id));
-  }
-  return [
-    ...checks,
-    ...runs
-      .filter((run) => !runningRunIds.has(run.id))
-      .map((run): PullRequestCheck => ({
+  // A rerun keeps its run ID but replaces job IDs. Only a complete latest job list
+  // can supersede the rollup for that run. Independent dispatches can share job names.
+  const replaced = new Set(runs.filter((run) => run.jobs.length > 0).map((run) => String(run.id)));
+  const jobs = new Set(runs.flatMap((run) => run.jobs.map((job) => gitHubActionsJobId(job.url))));
+  const rollup = new Map<string, PullRequestCheck>();
+  const running = new Set<string>();
+  const required = new Set<string>();
+  const result = checks.filter((check) => {
+    const run = workflowRunIdOf(check.url);
+    const job = gitHubActionsJobId(check.url);
+    if (job !== null) rollup.set(job, check);
+    if (run !== null && check.required) required.add(`${run}/${check.name}`);
+    if (run !== null && (check.status === "pending" || check.status === "action-required"))
+      running.add(run);
+    return !(run !== null && replaced.has(run)) && !(job !== null && jobs.has(job));
+  });
+  for (const run of runs) {
+    // GitHub adds a run's checks only as its jobs start.
+    if (run.status === "pending" && running.has(String(run.id))) continue;
+    for (const job of run.jobs) {
+      const original = rollup.get(gitHubActionsJobId(job.url) ?? "");
+      if (original) result.push({ ...original, status: job.status });
+      else if (required.has(`${run.id}/${job.name}`)) result.push({ ...job, required: true });
+      else result.push(job);
+    }
+    if (
+      run.jobs.length === 0 ||
+      ((run.status === "failure" || run.status === "cancelled") &&
+        !run.jobs.some((job) => job.status === run.status))
+    ) {
+      result.push({
         name: run.name,
-        status: "pending",
-        description: "This workflow run has not finished.",
+        status: run.status,
+        description: run.status === "pending" ? "This workflow run has not finished." : null,
         url: run.url,
-      })),
-  ];
+      });
+    }
+  }
+  if (incomplete) {
+    result.push({
+      name: "Workflow status",
+      status: "pending",
+      description: "GitHub could not list all workflow runs or jobs.",
+      url: null,
+      placeholder: true,
+    });
+  }
+  return result;
 }
 
 /** App logins have no profile page; guessed avatar URLs 404. */
@@ -372,22 +404,31 @@ export const make = Effect.gen(function* () {
         ).pipe(
           Effect.zip(
             pullRequest.state !== "open" || pullRequest.headSha == null
-              ? Effect.succeed([] as ReadonlyArray<GitHubWorkflowRunApproval>)
-              : cli.listUnfinishedWorkflowRuns({ ...input, headSha: pullRequest.headSha }).pipe(
-                  Effect.catchIf(
-                    (error) =>
-                      error._tag !== "GitHubApiRateLimitError" &&
-                      error._tag !== "SourceControlRateLimitPausedError",
-                    () => Effect.succeed([] as ReadonlyArray<GitHubWorkflowRunApproval>),
+              ? Effect.succeed({ runs: [], incomplete: false })
+              : cli
+                  .listWorkflowRuns({
+                    ...input,
+                    headSha: pullRequest.headSha,
+                    headBranch: pullRequest.headBranch,
+                    headRepository: pullRequest.isCrossRepository
+                      ? (pullRequest.headRepositoryNameWithOwner ?? null)
+                      : input.repository,
+                  })
+                  .pipe(
+                    Effect.catchIf(
+                      (error) =>
+                        error._tag !== "GitHubApiRateLimitError" &&
+                        error._tag !== "SourceControlRateLimitPausedError",
+                      () => Effect.succeed({ runs: [], incomplete: true }),
+                    ),
                   ),
-                ),
             { concurrent: true },
           ),
-          Effect.map(([workflowApprovals, unfinishedRuns]) => ({
+          Effect.map(([workflowApprovals, inventory]) => ({
             ...pullRequest,
             author: withAvatar(pullRequest.author, new Map(), input.host),
             checks: withWorkflowApprovals(
-              withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
+              withWorkflowRuns(pullRequest.checks, inventory.runs, inventory.incomplete),
               workflowApprovals.runs,
               workflowApprovals.unavailable,
             ),
