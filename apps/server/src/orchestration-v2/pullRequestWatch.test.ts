@@ -483,12 +483,26 @@ describe("evaluatePullRequestWatch", () => {
     const tracking = sweep(watch(), { ...check("CI Full", "pending"), url: run(10) });
     const first = sweep(tracking.next, a);
     assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [a] }]);
+    const summary = { ...check("CI Full", "failure"), url: run(10) };
+    const unavailable = { ...check("Workflow status", "pending"), placeholder: true };
+    const unseen = sweep(tracking.next, summary, unavailable);
+    assert.deepEqual(unseen.changes, [{ kind: "checks-failed", failed: [summary] }]);
+    assert.deepEqual(sweep(unseen.next, summary, unavailable).changes, []);
+    for (const required of [true, false]) {
+      const read = (previous: ThreadPullRequestWatch, ...jobs: PullRequestCheck[]) =>
+        evaluatePullRequestWatch(
+          previous,
+          detail({ checks: [{ ...ci, required }, ...jobs] }),
+          noRemarks,
+        );
+      const known = read(watch(), a);
+      const partial = read(known.next, summary, unavailable);
+      assert.deepEqual(partial.changes, []);
+      assert.deepEqual(read(partial.next, a).changes, []);
+    }
     const second = sweep(first.next, b, qualified);
     assert.deepEqual(second.changes, [{ kind: "checks-failed", failed: [b] }]);
-    const missing = sweep(second.next, {
-      ...check("Workflow status", "pending"),
-      placeholder: true,
-    });
+    const missing = sweep(second.next, unavailable);
     assert.deepEqual(missing.changes, []);
     const recovered = sweep(missing.next, qualified, b);
     assert.deepEqual(recovered.changes, []);

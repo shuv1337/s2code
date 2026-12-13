@@ -133,8 +133,14 @@ export function evaluatePullRequestWatch(
       if (!checksBaseline) changes.push({ kind: "checks-awaiting-approval", checks: awaiting });
       approvalAnnounced = true;
     }
-    failedChecks = failed.map(failureKey);
-    if (unread) failedChecks = [...new Set([...failedBefore, ...failedChecks])];
+    const reported = new Set(unread ? failedBefore : []);
+    for (const check of failed) {
+      reported.add(failureKey(check));
+      // GitHub can temporarily return only the failed workflow when its jobs are unavailable.
+      const run = github ? workflowRunOf(check.url) : null;
+      if (run !== null) reported.add(gitHubFailureKey({ ...check, url: run }));
+    }
+    failedChecks = [...reported];
 
     // Approval reads can omit gated runs. Keep each hold until its jobs finish.
     const awaitingNow = [...new Set(awaiting.map(approvalKey))];
