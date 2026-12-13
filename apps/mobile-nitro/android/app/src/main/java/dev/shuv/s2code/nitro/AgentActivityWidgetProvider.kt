@@ -56,6 +56,7 @@ class AgentActivityWidgetProvider : AppWidgetProvider() {
       )
     } else {
       views.setInt(R.id.activity_widget_root, "setBackgroundColor", bgColor)
+      views.setInt(R.id.activity_widget_logo, "setColorFilter", primaryColor)
     }
 
     val textObj = payload?.optJSONObject("text")
