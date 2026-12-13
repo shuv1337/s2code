@@ -1,6 +1,23 @@
 {
   "591a8c13107d03e0": "Nie udało się uruchomić S2Code",
   "f0b976c2079aab5f": "This S2Code home is unavailable",
+  "a296e790f9a214aa": ["Przełączyć na ", ["requestedApp"], "?"],
+  "0ce4afa127b42905": [
+    "Przełączenie zamknie ",
+    ["runningApp"],
+    ". Polecenia w lokalnych terminalach zostaną zatrzymane, a uruchomieni agenci mogą zostać przerwani."
+  ],
+  "ca6445ddae9080f7": ["Przełącz na ", ["requestedApp"]],
+  "744985ab3a0d1e4e": "Anuluj",
+  "a1f25b9eb19f653d": ["Nie można przełączyć na ", ["requestedApp"]],
+  "e596d72661bcd5cc": "Sprawdź, czy aplikacja jest nadal zainstalowana i czy masz uprawnienia do jej otwarcia.",
+  "bc6141a0927f0417": [
+    "Po tym komunikacie nastąpi zamknięcie ",
+    ["runningApp"],
+    ". Aby kontynuować, otwórz ",
+    ["requestedApp"],
+    " samodzielnie."
+  ],
   "f562ba38511bdeda": "Enter the root URL of a running S2Code development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "Podaj pełną ścieżkę do folderu kompilacji z plikiem index.html.",
   "2fcf62b16083c240": "Nie udało się zapisać wyboru interfejsu",
@@ -24,13 +41,7 @@
     ["productName"],
     " restarts when the download is done."
   ],
-  "bf2b26aeee1552f1": [
-    "Wersja ",
-    ["version"],
-    " działała poprawnie na tym komputerze. Pobierz ją i zainstaluj, aby przywrócić starszą wersję."
-  ],
-  "518893f91e445430": ["Pobierz wersję ", ["version"]],
-  "60372d4553a730fd": "Inną wersję znajdziesz na stronie wydań.",
+  "542df728e6d87def": "Sprawdź dostępne aktualizacje na stronie wydań.",
   "c53bda742e62e95f": "Otwórz stronę wydań",
   "d9aa990eed7a164e": [
     "Your organization's managed policy stopped ",
@@ -41,6 +52,7 @@
   "2a1bb6d6e945a5e9": "Skopiuj szczegóły",
   "36376190a4b2e0fa": "Zakończ",
   "8ac85f6f6b935f15": "Serwer nie zwrócił żadnych komunikatów.",
+  "4b99117c06a10209": ["Wersja ", ["version"], ". Dzienniki: ", ["logDir"]],
   "1c5d69b2b4dd8162": [
     "Version ",
     ["version"],
@@ -49,6 +61,7 @@
     " tries again in the background. From a terminal, update it with"
   ],
   "cadc39f6551be2e4": ["Logs: ", ["logDir"]],
+  "5ba38913a5ced4b4": "This version of S2Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "4f12f349194f1c68": "Backend WSL nadal jest niedostępny",
   "42dfc4ee94bd3c85": "Przy tym uruchomieniu S2Code użyje backendu Windows i spróbuje ponownie z WSL przy następnym starcie aplikacji.",
   "1d2cdba7f33a334f": "Nie udało się uruchomić backendu WSL",
@@ -120,7 +133,6 @@
   "a6357493bae7990c": "macOS zablokował S2Code możliwość korzystania z mikrofonu",
   "1a0c9c3696426d8e": "macOS zablokował S2Code możliwość korzystania z kamery",
   "c345d00924a92be1": "Otwórz",
-  "744985ab3a0d1e4e": "Anuluj",
   "7fbe6d61df6b59b8": ["Otworzyć ten link ", ["protocol"], "?"],
   "e2bde7802b0fb8b2": ["Strona w przeglądarce chce otworzyć inną aplikację:\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "Zaufaj i zapamiętaj",

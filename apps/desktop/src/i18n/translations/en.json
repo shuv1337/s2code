@@ -1,6 +1,22 @@
 {
   "591a8c13107d03e0": "S2Code failed to start",
   "f0b976c2079aab5f": "This S2Code home is unavailable",
+  "a296e790f9a214aa": ["Switch to ", ["requestedApp"], "?"],
+  "0ce4afa127b42905": [
+    "Switching will close ",
+    ["runningApp"],
+    ". Commands in local terminals will stop, and running agents may be interrupted."
+  ],
+  "ca6445ddae9080f7": ["Switch to ", ["requestedApp"]],
+  "744985ab3a0d1e4e": "Cancel",
+  "a1f25b9eb19f653d": ["Can't switch to ", ["requestedApp"]],
+  "e596d72661bcd5cc": "Check that the app is still installed and you have permission to open it.",
+  "bc6141a0927f0417": [
+    ["runningApp"],
+    " will close after this message. Open ",
+    ["requestedApp"],
+    " yourself to continue."
+  ],
   "f562ba38511bdeda": "Enter the root URL of a running S2Code development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "Enter the full path to a build folder containing index.html.",
   "2fcf62b16083c240": "Could not save the frontend preference",
@@ -24,13 +40,7 @@
     ["productName"],
     " restarts when the download is done."
   ],
-  "bf2b26aeee1552f1": [
-    "Version ",
-    ["version"],
-    " started correctly on this computer. Download it and install it to go back."
-  ],
-  "518893f91e445430": ["Download ", ["version"]],
-  "60372d4553a730fd": "Get a different version from the releases page.",
+  "542df728e6d87def": "Check the releases page for updates.",
   "c53bda742e62e95f": "Open releases",
   "d9aa990eed7a164e": [
     "Your organization's managed policy stopped ",
@@ -41,6 +51,7 @@
   "2a1bb6d6e945a5e9": "Copy details",
   "36376190a4b2e0fa": "Quit",
   "8ac85f6f6b935f15": "The server wrote no output.",
+  "4b99117c06a10209": ["Version ", ["version"], ". Logs: ", ["logDir"]],
   "1c5d69b2b4dd8162": [
     "Version ",
     ["version"],
@@ -49,6 +60,7 @@
     " tries again in the background. From a terminal, update it with"
   ],
   "cadc39f6551be2e4": ["Logs: ", ["logDir"]],
+  "5ba38913a5ced4b4": "This version of S2Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "4f12f349194f1c68": "WSL backend is still unavailable",
   "42dfc4ee94bd3c85": "S2Code will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "1d2cdba7f33a334f": "WSL backend couldn't start",
@@ -120,7 +132,6 @@
   "a6357493bae7990c": "macOS blocked S2Code from using your microphone",
   "1a0c9c3696426d8e": "macOS blocked S2Code from using your camera",
   "c345d00924a92be1": "Open",
-  "744985ab3a0d1e4e": "Cancel",
   "7fbe6d61df6b59b8": ["Open this ", ["protocol"], " link?"],
   "e2bde7802b0fb8b2": ["A page in the browser wants to open another application:\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "Trust and Remember",

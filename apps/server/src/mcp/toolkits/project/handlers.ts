@@ -4,6 +4,7 @@ import {
   type ModelSelection,
   ThreadId,
   OrchestratorMcpFailure,
+  GitRefName,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
   type TaskFolderError,
@@ -482,16 +483,55 @@ const launchesThread = McpToolAccess.startsThreads(
                 }),
               ),
             );
-      const workspaceStrategy =
-        project !== undefined && input.workspaceStrategy?.type === "existing_worktree"
-          ? {
-              ...input.workspaceStrategy,
-              worktreePath: yield* projectWorktreePath(
-                project.workspaceRoot,
-                input.workspaceStrategy.worktreePath,
-              ),
-            }
-          : input.workspaceStrategy;
+      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+      if (project !== undefined && input.workspaceStrategy?.type === "existing_worktree") {
+        workspaceStrategy = {
+          ...input.workspaceStrategy,
+          worktreePath: yield* projectWorktreePath(
+            project.workspaceRoot,
+            input.workspaceStrategy.worktreePath,
+          ),
+        };
+      } else if (input.workspaceStrategy?.type === "worktree") {
+        if (input.workspaceStrategy.baseRef !== undefined) {
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            baseRef: input.workspaceStrategy.baseRef,
+          };
+        } else if (replaying) {
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            baseRef: GitRefName.make("HEAD"),
+          };
+        } else if (project !== undefined) {
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const remoteDefault = yield* git.resolvePrimaryRemoteName(project.workspaceRoot).pipe(
+            Effect.flatMap((remoteName) =>
+              git
+                .resolveDefaultBranchName(project.workspaceRoot, remoteName)
+                .pipe(
+                  Effect.map((branch) =>
+                    branch === null ? null : GitRefName.make(`${remoteName}/${branch}`),
+                  ),
+                ),
+            ),
+            Effect.orElseSucceed(() => null),
+          );
+          let baseRef: typeof GitRefName.Type;
+          if (remoteDefault !== null) {
+            baseRef = remoteDefault;
+          } else {
+            const fallback = yield* defaultWorktreeStrategy(project.workspaceRoot);
+            baseRef = fallback?.type === "worktree" ? fallback.baseRef : GitRefName.make("HEAD");
+          }
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            baseRef,
+          };
+        }
+      } else {
+        workspaceStrategy = input.workspaceStrategy;
+      }
       // The thread runs in this folder, whose own provider config can add models.
       const cwd =
         workspaceStrategy?.type === "existing_worktree"

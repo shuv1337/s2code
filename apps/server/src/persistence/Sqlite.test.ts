@@ -6,19 +6,24 @@ import type * as NodeWorkerThreads from "node:worker_threads";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
+import { CommandId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
-import { migrationManifest, runMigrations } from "./Migrations.ts";
+import { FORK_MIGRATIONS_TABLE, forkMigrationManifest } from "./ForkMigrations.ts";
+import ReceiptIdentity from "./ForkMigrations/0001_CommandReceiptIdentity.ts";
+import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const workerData = vi.hoisted((): Array<unknown> => []);
@@ -54,6 +59,16 @@ it.effect("upgrades an existing database on a read-write worker connection", () 
       assert.deepStrictEqual(
         rows.map((row) => [row.migration_id, row.name] as const),
         migrationManifest,
+      );
+      assert.deepStrictEqual(
+        yield* sql`
+          SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN (
+            'orchestration_v2_projection_nodes_parent_idx',
+            'orchestration_v2_projection_nodes_provider_turn_idx',
+            'orchestration_v2_projection_turn_items_provider_turn_idx'
+          )
+        `,
+        [],
       );
     }).pipe(
       Effect.provide(
@@ -105,9 +120,72 @@ const latestRecordedMigrationId = Effect.gen(function* () {
 const layerT3Home = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-cli-" });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig", (it) => {
+  it.effect.each(["missing", "outdated"] as const)(
+    "migrates a %s fork ledger on startup, with the upstream schema already current",
+    (ledger) =>
+      Effect.gen(function* () {
+        const { dbPath } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const commandId = CommandId.make("existing-receipt");
+        yield* migrateTo(BUILD_MIGRATION_HEAD);
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`PRAGMA journal_mode = WAL`;
+          yield* sql`
+            INSERT INTO orchestration_command_receipts
+              (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status)
+            VALUES (${commandId}, 'thread', 'existing-thread', 'message.dispatch', '2026-12-13T00:00:00.000Z', 1, 'accepted')
+          `;
+          if (ledger === "outdated") {
+            yield* ReceiptIdentity;
+            yield* sql`CREATE TABLE ${sql(FORK_MIGRATIONS_TABLE)} (
+              migration_id INTEGER PRIMARY KEY NOT NULL,
+              created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              name TEXT NOT NULL
+            )`;
+            yield* sql`INSERT INTO ${sql(FORK_MIGRATIONS_TABLE)} (migration_id, name)
+              VALUES (1, 'CommandReceiptIdentity')`;
+          }
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+        const before = yield* fs.readFile(dbPath);
+        yield* Effect.gen(function* () {
+          yield* ownT3Home();
+          const failure = yield* Effect.void.pipe(
+            Effect.provide(SqlitePersistence.layerCliConfig),
+            Effect.flip,
+          );
+          assert.instanceOf(failure, SqlitePersistence.ServerOwnsDatabaseError);
+        }).pipe(Effect.scoped);
+        assert.deepEqual(yield* fs.readFile(dbPath), before);
+
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+          assert.deepEqual(
+            yield* sql`SELECT migration_id, name FROM ${sql(FORK_MIGRATIONS_TABLE)} ORDER BY migration_id`,
+            forkMigrationManifest.map(([migration_id, name]) => ({ migration_id, name })),
+          );
+          const receipt = yield* receipts.getByCommandId(commandId);
+          assert.isTrue(Option.isSome(receipt));
+          assert.deepInclude(Option.getOrThrow(receipt), {
+            threadId: ThreadId.make("existing-thread"),
+            payloadFingerprint: null,
+            principal: null,
+            admissionAction: null,
+          });
+        }).pipe(
+          Effect.provide(
+            CommandReceiptStore.layer.pipe(
+              Layer.provideMerge(SqlitePersistence.layerFromPath(dbPath)),
+            ),
+          ),
+        );
+      }).pipe(Effect.provide(layerT3Home)),
+  );
+
   it.effect("does not migrate a T3 home a running server owns", () =>
     Effect.gen(function* () {
-      const recorded = Math.max(...migrationManifest.map(([id]) => id)) - 1;
+      const recorded = BUILD_MIGRATION_HEAD - 1;
       yield* migrateTo(recorded);
       yield* ownT3Home();
 
@@ -122,6 +200,59 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
       }
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+
+  it.effect("rejects a newer schema before changing the journal mode or clearing statistics", () =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* migrateTo();
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+          VALUES (${BUILD_MIGRATION_HEAD + 1}, 'IosPush')`;
+        yield* sql`ANALYZE`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+      const before = yield* fs.readFile(dbPath);
+      const failure = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerCliConfig),
+        Effect.flip,
+      );
+      assert.include(failure.message, `${BUILD_MIGRATION_HEAD + 1}_IosPush`);
+      assert.deepEqual(yield* fs.readFile(dbPath), before);
+    }).pipe(Effect.provide(layerT3Home)),
+  );
+
+  it.effect("refuses a migration committed only in the WAL without checkpointing it", () =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* migrateTo();
+      // Save a crash snapshot before closing the last connection checkpoints the WAL.
+      const { main, wal } = yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA journal_mode = WAL`;
+        const main = yield* fs.readFile(dbPath);
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+          VALUES (${BUILD_MIGRATION_HEAD + 1}, 'FutureInWal')`;
+        return { main, wal: yield* fs.readFile(`${dbPath}-wal`) };
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+      yield* fs.writeFile(dbPath, main);
+      yield* fs.writeFile(`${dbPath}-wal`, wal);
+
+      const startedBefore = workerData.length;
+      const failure = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerCliConfig),
+        Effect.flip,
+      );
+      assert.include(failure.message, "FutureInWal");
+      expect(workerData.slice(startedBefore)).not.toContainEqual(
+        expect.objectContaining({ filename: dbPath, readOnly: false }),
+      );
+      assert.deepEqual(yield* fs.readFile(dbPath), main);
+      assert.deepEqual(yield* fs.readFile(`${dbPath}-wal`), wal);
+    }).pipe(Effect.provide(layerT3Home)),
   );
 
   it.effect("opens a current T3 home while a running server owns it", () =>

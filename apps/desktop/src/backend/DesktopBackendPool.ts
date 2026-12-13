@@ -220,7 +220,7 @@ export const layer = Layer.effect(
             _tag: "Failing",
             reason,
             output: "",
-            managedPolicy: false,
+            kind: "generic",
           });
           return false;
         }

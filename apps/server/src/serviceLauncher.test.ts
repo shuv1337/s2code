@@ -111,8 +111,6 @@ const spawnHook = vi.hoisted(() => ({
   current: undefined as ((child: NodeChildProcess.ChildProcess) => void) | undefined,
 }));
 
-const failRm = vi.hoisted(() => ({ path: undefined as string | undefined }));
-
 const slowRm = vi.hoisted(() => ({
   path: undefined as string | undefined,
   started: undefined as (() => void) | undefined,
@@ -126,9 +124,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       slowRm.started?.();
       await slowRm.wait;
     }
-    return path === failRm.path
-      ? Promise.reject(Object.assign(new Error("EACCES"), { code: "EACCES" }))
-      : actual.rm(path, options);
+    return actual.rm(path, options);
   };
   return { ...actual, rm };
 });
@@ -876,18 +872,20 @@ process.exit(0);
   );
 
   it.effect(
-    "keeps a pending update while owned and rolls a failed resumed trial back to the other owner's writes",
+    "keeps a pending update while owned and preserves the owner's writes after interrupted backup cleanup",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-reclaim-update-" });
         const statePath = path.join(root, "runtime", "service-state.json");
+        const backupDir = path.join(root, "runtime", "db-backup", "update-1");
         const ownerPath = path.join(root, "userdata", "server-owner.sqlite");
         const databasePath = path.join(root, "userdata", "state.sqlite");
         const startsPath = path.join(root, "starts.log");
         yield* fs.makeDirectory(path.dirname(ownerPath), { recursive: true });
         yield* fs.writeFileString(databasePath, "before update");
+        yield* fs.writeFileString(`${databasePath}-wal`, "old WAL");
         for (const version of ["1.0.0", "1.1.0"]) {
           yield* writeFakeRuntime(
             fs,
@@ -949,24 +947,42 @@ process.exit(0);
           yield* Effect.promise(() => readServiceState(statePath)),
           { stateDirOwnerPollMs: 10 },
         );
+        // Interrupt recursive cleanup after it has removed only the main database.
+        const rm = NodeFSP.rm;
+        using cleanup = vi.spyOn(NodeFSP, "rm").mockImplementation(async (target, options) => {
+          if (options?.recursive && typeof target === "string" && target.startsWith(backupDir)) {
+            const main = path.join(target, "database");
+            if (NodeFS.existsSync(main)) {
+              await rm(main);
+              throw new Error("Interrupted backup cleanup");
+            }
+          }
+          return rm(target, options);
+        });
         const running = launcher.run();
         yield* Effect.promise(() => refused.promise);
+        cleanup.mockRestore();
         const idle = yield* Effect.promise(() => readServiceState(statePath));
-        assert.strictEqual(idle.activeVersion, "1.0.0");
-        assert.strictEqual(idle.update?.status, "pending");
-        assert.isFalse(yield* fs.exists(path.join(root, "runtime", "db-backup", "update-1")));
+        const backupPublished = yield* fs.exists(backupDir);
+        const stagedWal = yield* fs.exists(path.join(`${backupDir}.staging`, "database-wal"));
 
         yield* fs.writeFileString(databasePath, "written by the other owner");
+        yield* fs.remove(`${databasePath}-wal`);
         otherOwner.close();
         yield* Effect.promise(() => active.promise);
         yield* Effect.promise(() => launcher.stop("SIGTERM"));
         yield* Effect.promise(() => running);
 
         const state = yield* Effect.promise(() => readServiceState(statePath));
+        assert.isFalse(backupPublished);
+        assert.isTrue(stagedWal);
+        assert.strictEqual(idle.activeVersion, "1.0.0");
+        assert.strictEqual(idle.update?.status, "pending");
         assert.strictEqual(state.activeVersion, "1.0.0");
         assert.strictEqual(state.update?.status, "rolled-back");
         assert.strictEqual(yield* fs.readFileString(startsPath), "1.1.0\n1.0.0\n");
         assert.strictEqual(yield* fs.readFileString(databasePath), "written by the other owner");
+        assert.isFalse(yield* fs.exists(`${databasePath}-wal`));
       }),
   );
 
@@ -978,6 +994,7 @@ process.exit(0);
       const statePath = path.join(root, "runtime", "service-state.json");
       const databasePath = path.join(root, "userdata", "state.sqlite");
       const backupPath = path.join(root, "runtime", "db-backup", "update-1");
+      const retiredBackupPath = `${backupPath}.staging`;
       yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
       yield* fs.writeFileString(databasePath, "before trial");
       // The trial gives the launcher 30 seconds to answer "prepared". A backup drop that
@@ -990,7 +1007,7 @@ let answered = false;
 process.on("message", (message) => {
   if (message.type !== "committed" || answered) return;
   answered = true;
-  process.send({ type: "confirms", backupPresent: existsSync(${JSON.stringify(backupPath)}) });
+  process.send({ type: "confirms", backupPresent: existsSync(${JSON.stringify(backupPath)}) || existsSync(${JSON.stringify(retiredBackupPath)}) });
 });
 setTimeout(() => {
   if (!answered) process.send({ type: "confirms", backupPresent: null });
@@ -1026,7 +1043,7 @@ setInterval(() => {}, 1_000);
       const confirmed = Promise.withResolvers<boolean | null>();
       yield* Effect.acquireRelease(
         Effect.sync(() => {
-          slowRm.path = backupPath;
+          slowRm.path = retiredBackupPath;
           slowRm.started = () => discardStarted.resolve();
           slowRm.wait = releaseDiscard.promise;
           spawnHook.current = (child) =>
@@ -1059,6 +1076,7 @@ setInterval(() => {}, 1_000);
       yield* Effect.promise(() => launcher.stop("SIGTERM"));
       yield* Effect.promise(() => running);
       assert.isFalse(yield* fs.exists(backupPath));
+      assert.isFalse(yield* fs.exists(retiredBackupPath));
     }),
   );
 
@@ -1101,15 +1119,15 @@ setInterval(() => {}, 1_000);
         ),
         (spy) => Effect.sync(() => spy.mockRestore()),
       );
-      yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          failRm.path = path.join(root, "runtime", "db-backup", "update-1");
-        }),
-        () =>
-          Effect.sync(() => {
-            failRm.path = undefined;
-          }),
-      );
+      const backupPath = path.join(root, "runtime", "db-backup", "update-1");
+      const rename = NodeFSP.rename;
+      using _retireBackup = vi
+        .spyOn(NodeFSP, "rename")
+        .mockImplementation((from, to) =>
+          from === backupPath
+            ? Promise.reject(Object.assign(new Error("EACCES"), { code: "EACCES" }))
+            : rename(from, to),
+        );
       const launcher = new Launcher(root, yield* Effect.promise(() => readServiceState(statePath)));
       const running = launcher.run();
       yield* Effect.promise(() => refused.promise);

@@ -1,6 +1,23 @@
 {
   "591a8c13107d03e0": "S2Code 启动失败",
   "f0b976c2079aab5f": "此 S2Code 主目录不可用",
+  "a296e790f9a214aa": ["切换到 ", ["requestedApp"], "？"],
+  "0ce4afa127b42905": [
+    "切换将关闭 ",
+    ["runningApp"],
+    "。本地终端中的命令将停止，正在运行的智能体可能会被中断。"
+  ],
+  "ca6445ddae9080f7": ["切换到 ", ["requestedApp"]],
+  "744985ab3a0d1e4e": "取消",
+  "a1f25b9eb19f653d": ["无法切换到 ", ["requestedApp"]],
+  "e596d72661bcd5cc": "请确认该应用仍已安装，并且你有权限打开它。",
+  "bc6141a0927f0417": [
+    "此消息之后，",
+    ["runningApp"],
+    " 将关闭。请手动打开 ",
+    ["requestedApp"],
+    " 以继续。"
+  ],
   "f562ba38511bdeda": "Enter the root URL of a running S2Code development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "请输入包含 index.html 的构建目录的完整路径。",
   "2fcf62b16083c240": "无法保存前端偏好设置",
@@ -18,9 +35,7 @@
     ["productName"],
     " 将重启。"
   ],
-  "bf2b26aeee1552f1": ["版本 ", ["version"], " 曾在此计算机上正常启动。下载并安装它即可回退。"],
-  "518893f91e445430": ["下载 ", ["version"]],
-  "60372d4553a730fd": "从发布页面获取其他版本。",
+  "542df728e6d87def": "请前往发布页面查看更新。",
   "c53bda742e62e95f": "打开发布页面",
   "d9aa990eed7a164e": [
     "你的组织托管策略阻止了 ",
@@ -31,6 +46,7 @@
   "2a1bb6d6e945a5e9": "复制详情",
   "36376190a4b2e0fa": "退出",
   "8ac85f6f6b935f15": "服务器没有输出任何内容。",
+  "4b99117c06a10209": ["版本 ", ["version"], "。日志：", ["logDir"]],
   "1c5d69b2b4dd8162": [
     "版本 ",
     ["version"],
@@ -39,6 +55,7 @@
     " 会在后台重试。要从终端更新，请运行"
   ],
   "cadc39f6551be2e4": ["日志：", ["logDir"]],
+  "5ba38913a5ced4b4": "This version of S2Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "4f12f349194f1c68": "WSL 后端仍不可用",
   "42dfc4ee94bd3c85": "本次启动 S2Code 将使用 Windows 后端，并在下次启动应用时重试 WSL。",
   "1d2cdba7f33a334f": "WSL 后端无法启动",
@@ -110,7 +127,6 @@
   "a6357493bae7990c": "macOS 已阻止 S2Code 使用你的麦克风",
   "1a0c9c3696426d8e": "macOS 已阻止 S2Code 使用你的摄像头",
   "c345d00924a92be1": "打开",
-  "744985ab3a0d1e4e": "取消",
   "7fbe6d61df6b59b8": ["要打开此 ", ["protocol"], " 链接吗？"],
   "e2bde7802b0fb8b2": ["浏览器中的页面想打开另一个应用：\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "信任并记住",
