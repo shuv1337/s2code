@@ -1938,6 +1938,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           docs: { enabled: false },
         },
       });
+
+      const removal = { removeProjectMcpServer: { projectId: project, name: "linear" } };
+      yield* serverSettings.modifyProjectMcpServer(project, "docs", () => Effect.succeed(null));
+      const removed = yield* serverSettings.updateSettings(removal);
+      assert.deepStrictEqual(removed.projectSettingsOverrides[project], {
+        defaultAutoPull: false,
+        mcpServers: {},
+      });
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 

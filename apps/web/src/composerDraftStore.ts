@@ -113,7 +113,7 @@ import {
   clearComposerDraftHistory,
   clearComposerDraftHistoryWhere,
   forgetComposerDraftEditorState,
-} from "./components/chat/composerDraftHistory";
+} from "./components/chat/composerDraftHistoryCache";
 
 const isElementContextDetails = Schema.is(ElementContextDetails);
 import { ReviewCommentContextSchema, type ReviewCommentContext } from "./reviewCommentContext";

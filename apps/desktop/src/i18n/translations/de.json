@@ -1,6 +1,23 @@
 {
   "591a8c13107d03e0": "S2Code konnte nicht gestartet werden",
   "f0b976c2079aab5f": "Dieses S2Code-Home ist nicht verfügbar",
+  "a296e790f9a214aa": ["Zu ", ["requestedApp"], " wechseln?"],
+  "0ce4afa127b42905": [
+    "Beim Wechsel wird ",
+    ["runningApp"],
+    " geschlossen. Befehle in lokalen Terminals werden beendet, und laufende Agenten können unterbrochen werden."
+  ],
+  "ca6445ddae9080f7": ["Zu ", ["requestedApp"], " wechseln"],
+  "744985ab3a0d1e4e": "Abbrechen",
+  "a1f25b9eb19f653d": ["Wechsel zu ", ["requestedApp"], " nicht möglich"],
+  "e596d72661bcd5cc": "Prüfe, ob die App noch installiert ist und du sie öffnen darfst.",
+  "bc6141a0927f0417": [
+    "Nach dieser Meldung wird ",
+    ["runningApp"],
+    " geschlossen. Öffne ",
+    ["requestedApp"],
+    " selbst, um fortzufahren."
+  ],
   "f562ba38511bdeda": "Enter the root URL of a running S2Code development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "Gib den vollständigen Pfad zu einem Build-Ordner mit index.html ein.",
   "2fcf62b16083c240": "Die Frontend-Einstellung konnte nicht gespeichert werden",
@@ -26,13 +43,7 @@
     ["productName"],
     " startet neu, wenn der Download fertig ist."
   ],
-  "bf2b26aeee1552f1": [
-    "Version ",
-    ["version"],
-    " lief auf diesem Computer korrekt. Lade sie herunter und installiere sie, um zurückzuwechseln."
-  ],
-  "518893f91e445430": [["version"], " herunterladen"],
-  "60372d4553a730fd": "Hol dir eine andere Version von der Release-Seite.",
+  "542df728e6d87def": "Auf der Releases-Seite findest du Updates.",
   "c53bda742e62e95f": "Releases öffnen",
   "d9aa990eed7a164e": [
     "Die verwaltete Richtlinie deiner Organisation hat den Start von ",
@@ -43,6 +54,7 @@
   "2a1bb6d6e945a5e9": "Details kopieren",
   "36376190a4b2e0fa": "Beenden",
   "8ac85f6f6b935f15": "Der Server hat keine Ausgabe geschrieben.",
+  "4b99117c06a10209": ["Version ", ["version"], ". Logs: ", ["logDir"]],
   "1c5d69b2b4dd8162": [
     "Version ",
     ["version"],
@@ -51,6 +63,7 @@
     " versucht es im Hintergrund erneut. Aktualisiere die App im Terminal mit"
   ],
   "cadc39f6551be2e4": ["Protokolle: ", ["logDir"]],
+  "5ba38913a5ced4b4": "This version of S2Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "4f12f349194f1c68": "Das WSL-Backend ist weiterhin nicht verfügbar",
   "42dfc4ee94bd3c85": "S2Code verwendet für diesen Start das Windows-Backend und versucht es beim nächsten App-Start erneut mit WSL.",
   "1d2cdba7f33a334f": "Das WSL-Backend konnte nicht starten",
@@ -122,7 +135,6 @@
   "a6357493bae7990c": "macOS hat S2Code den Zugriff auf dein Mikrofon verweigert",
   "1a0c9c3696426d8e": "macOS hat S2Code den Zugriff auf deine Kamera verweigert",
   "c345d00924a92be1": "Öffnen",
-  "744985ab3a0d1e4e": "Abbrechen",
   "7fbe6d61df6b59b8": ["Diesen ", ["protocol"], "-Link öffnen?"],
   "e2bde7802b0fb8b2": ["Eine Seite im Browser möchte eine andere Anwendung öffnen:\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "Vertrauen und merken",

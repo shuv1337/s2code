@@ -477,7 +477,7 @@ describe("DesktopBackendPool", () => {
             _tag: "Failing",
             reason,
             output: "",
-            managedPolicy: false,
+            kind: "generic",
           });
           assert.deepEqual(yield* settings.get, before);
         }),
