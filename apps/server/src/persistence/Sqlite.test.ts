@@ -210,7 +210,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
       yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
-          VALUES (${BUILD_MIGRATION_HEAD + 1}, 'FutureLayout')`;
+          VALUES (${BUILD_MIGRATION_HEAD + 1}, 'IosPush')`;
         yield* sql`ANALYZE`;
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
 
@@ -219,7 +219,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         Effect.provide(SqlitePersistence.layerCliConfig),
         Effect.flip,
       );
-      assert.include(failure.message, "FutureLayout");
+      assert.include(failure.message, `${BUILD_MIGRATION_HEAD + 1}_IosPush`);
       assert.deepEqual(yield* fs.readFile(dbPath), before);
     }).pipe(Effect.provide(layerT3Home)),
   );

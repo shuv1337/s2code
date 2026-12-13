@@ -31,7 +31,8 @@ export function planForkMigrationTrack<Row extends MigrationRow>(
   const seenForkIds = new Set<number>();
   const remaining = recorded.filter((row) => {
     if (row.id < 62 || upstreamNames.get(row.id) === row.name) return true;
-    const forkId = forkIdByName.get(row.name);
+    // A newer upstream migration may reuse a fork name. Keep unknown IDs for compatibility checks.
+    const forkId = upstreamNames.has(row.id) ? forkIdByName.get(row.name) : undefined;
     if (forkId === undefined) {
       unknown.push(`${row.id}:${row.name}`);
       return true;
