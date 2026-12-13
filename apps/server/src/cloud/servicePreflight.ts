@@ -67,7 +67,7 @@ export function runServicePreflight(input: {
     };
   }
   if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
-  const { reason } = checkMigrationHistory(recorded);
+  const { reason } = checkMigrationHistory(recorded.upstream, recorded.fork);
   if (reason) return { status: "blocked", version, reason };
 
   return { status: "ready", version, launcherProtocol };

@@ -11,7 +11,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { migrationManifest, runMigrations } from "./persistence/Migrations.ts";
+import { runMigrations } from "./persistence/Migrations.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -67,10 +67,8 @@ it.live("keeps migration warnings out of JSON thread output", () =>
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
-      const futureId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
       yield* sql`
-        INSERT INTO effect_sql_migrations (migration_id, name)
-        VALUES (${futureId}, 'FutureMigration')
+        UPDATE effect_sql_migrations SET name = 'SiteLocalMigration' WHERE migration_id = 1
       `;
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: `${stateDir}/statev2.sqlite` })));
 
@@ -133,31 +131,37 @@ it.live("keeps migration warnings out of JSON thread output", () =>
     });
 
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const child = yield* spawner.spawn(
-      ChildProcess.make(
-        process.execPath,
-        [
-          NodeURL.fileURLToPath(new URL("./bin.ts", import.meta.url)),
-          "thread",
-          "list",
-          "--project",
-          "project-1",
-          "--json",
-          "--base-dir",
-          root,
-        ],
-        { env: { S2CODE_HOME: root, SHUV2CODE_HOME: root, T3CODE_HOME: undefined } },
-      ),
-    );
-    const { stdout, stderr, exitCode } = yield* Effect.all(
-      {
-        stdout: child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-        stderr: child.stderr.pipe(Stream.decodeText(), Stream.mkString),
-        exitCode: child.exitCode,
-      },
-      { concurrency: "unbounded" },
-    );
-    assert.strictEqual(Number(exitCode), 0, stderr);
-    assert.deepStrictEqual(JSON.parse(stdout), []);
+    for (const json of [false, true]) {
+      const child = yield* spawner.spawn(
+        ChildProcess.make(
+          process.execPath,
+          [
+            NodeURL.fileURLToPath(new URL("./bin.ts", import.meta.url)),
+            "thread",
+            "list",
+            "--project",
+            "project-1",
+            "--base-dir",
+            root,
+            ...(json ? ["--json"] : []),
+          ],
+          { env: { S2CODE_HOME: root, SHUV2CODE_HOME: root, T3CODE_HOME: undefined } },
+        ),
+      );
+      const { stdout, stderr, exitCode } = yield* Effect.all(
+        {
+          stdout: child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+          stderr: child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+          exitCode: child.exitCode,
+        },
+        { concurrency: "unbounded" },
+      );
+      assert.strictEqual(Number(exitCode), 0, stderr);
+      if (json) {
+        assert.deepStrictEqual(JSON.parse(stdout), []);
+      } else {
+        assert.include(stdout + stderr, "Database migration history diverges");
+      }
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
