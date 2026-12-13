@@ -222,6 +222,12 @@ function launcherFixture() {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, 'export declare const generated: number;\\n');
     }
+    if (process.env.CHECK_FIXTURE_ENV && process.env.FAIL_STEP === args[0]) {
+      const leaked = Object.keys(process.env).filter(key => process.env[key] === 'synthetic-credential');
+      console.error('inherited credentials: ' + JSON.stringify(leaked));
+      console.log('check controls: ' + [process.env.GIT_CONFIG_KEY_0, process.env.GITHUB_ACTIONS,
+        process.env.T3CODE_WIRE_BENCHMARK_REPORT_PATH].join(','));
+    }
     if (process.env.NOISY_STEP === args[0]) {
       for (let i = 1; i <= 50; i += 1) console.log('✓ ok line ' + i);
       console.log('FAIL packages/example/foo.test.ts');
@@ -335,7 +341,24 @@ it.each(["exec"])("reports a failing %s step with its output", (step) => {
     "packages/example/package.json",
     JSON.stringify({ name: "example", version: "1.0.1" }),
   );
-  const result = project.run(step);
+  const result = project.run(step, [], {
+    CHECK_FIXTURE_ENV: "1",
+    GH_TOKEN: "synthetic-credential",
+    GITHUB_TOKEN: "synthetic-credential",
+    GH_ENTERPRISE_TOKEN: "synthetic-credential",
+    GITHUB_ENTERPRISE_TOKEN: "synthetic-credential",
+    T3_ACP_MCP_AUTHORIZATION: "synthetic-credential",
+    Executor_Session: "synthetic-credential",
+    BWS_SERVER_URL: "synthetic-credential",
+    SERVICE_PASSWORD: "synthetic-credential",
+    BUILD_KEY: "synthetic-credential",
+    CLIENT_SECRET: "synthetic-credential",
+    CLOUD_CREDENTIALS: "synthetic-credential",
+    GITHUB_ACTIONS: "true",
+    T3CODE_WIRE_BENCHMARK_REPORT_PATH: "report",
+  });
+  expect(result.stdout + result.stderr).toContain("inherited credentials: []");
+  expect(result.stdout).toContain("check controls: core.excludesFile,true,report");
   expect(result.status, result.stdout + result.stderr).toBe(1);
   const install = project.calls().find(({ args }) => args[0] === "install");
   expect(install?.args, result.stdout + result.stderr).toEqual([

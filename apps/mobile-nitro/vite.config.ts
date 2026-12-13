@@ -16,6 +16,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    setupFiles: ["../../packages/shared/src/testing/providerEnv.ts"],
     include: ["src/**/*.test.ts", "scripts/**/*.test.ts"],
   },
 });

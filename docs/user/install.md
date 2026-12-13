@@ -318,6 +318,37 @@ For provider-specific setup and accounts, see [Codex](./providers-codex.md),
 [Pi](./providers-pi.md), [Muse Code](./providers-muse.md), [fx](./providers-fx.md), and
 [ACP Registry agents](./providers-acp.md).
 
+### Use a stored GitHub CLI login in agent shells
+
+If `gh` starts returning `401 Bad credentials` during a long session, it may be
+using an expired environment token. For github.com, `gh` tries `GH_TOKEN`, then
+`GITHUB_TOKEN`, then its stored login. In the existing agent shell, check the
+stored account for one command without changing the shell (macOS or Linux):
+
+```sh
+env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --hostname github.com
+```
+
+Confirm the account is the one you intend to use. If needed, sign in with
+`env -u GH_TOKEN -u GITHUB_TOKEN gh auth login` as the user running the provider.
+Use the same `env -u GH_TOKEN -u GITHUB_TOKEN` prefix on any `gh` command to
+use that login once.
+
+To use the stored login for a locally launched provider:
+
+1. In **Settings → Providers**, choose the environment and open the provider instance.
+2. Under **Environment → Variables**, use **Add variable** for both `GH_TOKEN` and
+   `GITHUB_TOKEN`. Leave both values empty. Keep the two named rows.
+3. Start a fresh provider process and verify the account with `gh auth status`.
+   Existing shells keep their environment. A new thread can reuse a running
+   provider server, so restart that server after active work finishes if needed.
+
+Remove both rows and relaunch to resume inheritance. Leave token-only setups
+such as CI unchanged. For an external OpenCode server, configure the environment
+where that server starts. If a launcher or shell startup file exports the stale
+token, remove or refresh it there and restart affected processes. S2Code does
+not renew tokens supplied by the host.
+
 ### Provider check timeouts
 
 If a provider works in its CLI but S2Code reports a timeout while checking it,

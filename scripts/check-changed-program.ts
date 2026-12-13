@@ -26,6 +26,7 @@ import * as NodeOS from "node:os";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { testEnvKeysToRemove } from "@t3tools/shared/testing/testEnvironment";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
@@ -173,6 +174,12 @@ const encodeCacheEntry = Schema.encodeEffect(CacheEntry);
 const collectBytes = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
   Stream.runCollect(stream).pipe(Effect.map((chunks) => Buffer.concat(chunks)));
 
+const checkEnvironment = Effect.map(HostProcess.Environment, (inherited) => {
+  const env = { ...inherited };
+  for (const key of testEnvKeysToRemove(inherited)) delete env[key];
+  return env;
+});
+
 // Fails on a nonzero exit: an empty file list from a broken index would
 // otherwise pass as "no changes". quotePath=false keeps non-ASCII paths as real
 // paths instead of quoted escapes.
@@ -184,7 +191,11 @@ export const git = Effect.fn("checkChanged.git")(function* (
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const handle = yield* spawner.spawn(
-        ChildProcess.make("git", ["-c", "core.quotePath=false", ...args], { cwd }),
+        ChildProcess.make("git", ["-c", "core.quotePath=false", ...args], {
+          cwd,
+          env: yield* checkEnvironment,
+          extendEnv: false,
+        }),
       );
       const [stdout, stderr, exitCode] = yield* Effect.all(
         [collectBytes(handle.stdout), collectBytes(handle.stderr), handle.exitCode],
@@ -473,7 +484,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   }
 
   // Output is piped, so keep the colors a terminal would get.
-  const hostEnv = yield* HostProcess.Environment;
+  const hostEnv = yield* checkEnvironment;
   const vp = (args: ReadonlyArray<string>, cwd = root) =>
     Effect.scoped(
       Effect.gen(function* () {
