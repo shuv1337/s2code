@@ -1431,8 +1431,26 @@ export const make = Effect.gen(function* () {
     lookup: (_key: string) =>
       Effect.succeed(Option.none<{ readonly etag: string; readonly body: string }>()),
   });
-  const restCredential = Effect.fn("GitHubPullRequestApi.restCredential")(function* (host: string) {
-    const { token, fingerprint, source, account } = yield* api.credential(host);
+  type RestCredential = NonNullable<typeof GitHubRequestPolicy.PinnedGitHubCredential.Service>;
+  const restCredential = Effect.fn("GitHubPullRequestApi.restCredential")(function* (
+    host: string,
+    repository?: string,
+  ) {
+    if (repository !== undefined) {
+      const pinned = yield* GitHubRequestPolicy.PinnedGitHubCredential;
+      if (pinned !== null) {
+        if (pinned.host !== host)
+          return yield* new GitHubRequestPolicy.GitHubApiAuthenticationError({
+            host,
+            operation: "credential",
+          });
+        return pinned;
+      }
+    }
+    const { token, fingerprint, source, account } =
+      repository === undefined
+        ? yield* api.credential(host)
+        : yield* appAccess.credentialFor(host, repository);
     return {
       host,
       token,
@@ -1443,9 +1461,10 @@ export const make = Effect.gen(function* () {
   });
   const revalidatedRestRead = Effect.fn("GitHubPullRequestApi.revalidatedRestRead")(function* <A>(
     input: RestReadInput<A>,
+    pinned?: RestCredential,
   ) {
     const host = normalizeHost(input.host);
-    const credential = yield* restCredential(host);
+    const credential = pinned ?? (yield* restCredential(host));
     const key = `${credential.credentialFingerprint}\0${host}\0${input.path}`;
     const previous = yield* Cache.get(validators, key);
     const response = yield* api
@@ -1742,8 +1761,9 @@ export const make = Effect.gen(function* () {
   const readDispatchJobs = Effect.fn("GitHubPullRequestApi.readDispatchJobs")(function* (
     input: Parameters<GitHubPullRequestApi["Service"]["listWorkflowRuns"]>[0],
     run: GitHubWorkflowRun,
+    credential: RestCredential,
+    runUrl: string,
   ) {
-    const credential = yield* restCredential(normalizeHost(input.host));
     const key =
       run.run_attempt !== undefined
         ? `${credential.credentialFingerprint}\0${input.host}\0${input.repository}\0${run.id}\0${run.run_attempt}`
@@ -1752,34 +1772,43 @@ export const make = Effect.gen(function* () {
       const cached = yield* Cache.getOption(completedJobs, key);
       if (Option.isSome(cached)) return cached.value;
     }
+    const query =
+      run.run_attempt === undefined ? "jobs?filter=latest&" : `attempts/${run.run_attempt}/jobs?`;
     const jobs = new Map<number, PullRequestCheck>();
-    let read = 0;
+    let total: number | undefined;
     for (let page = 1; page <= DISPATCH_JOB_PAGES; page++) {
       const result = yield* restRead({
         ...input,
         operation: "readDispatchJobs",
-        path: `repos/${input.repository}/actions/runs/${run.id}/jobs?filter=latest&per_page=100&page=${page}`,
+        path: `repos/${input.repository}/actions/runs/${run.id}/${query}per_page=100&page=${page}`,
         decode: decodeWorkflowJobs,
       }).pipe(Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, credential));
+      if (total !== undefined && result.total_count !== total) return null;
+      total = result.total_count;
+      // A deliberate summary keeps the terminal conclusion. A partial attempt must be retried.
+      if (total > DISPATCH_JOB_PAGES * 100) return [];
       for (const job of result.jobs) {
         if (
-          job.run_attempt !== undefined &&
-          run.run_attempt !== undefined &&
-          job.run_attempt !== run.run_attempt
+          jobs.has(job.id) ||
+          (job.run_id !== undefined && job.run_id !== run.id) ||
+          (job.run_attempt !== undefined &&
+            run.run_attempt !== undefined &&
+            job.run_attempt !== run.run_attempt)
         )
-          continue;
-        jobs.set(job.id, workflowJobCheck(job));
+          return null;
+        jobs.set(job.id, workflowJobCheck(job, runUrl));
       }
-      read += result.jobs.length;
-      if (read >= result.total_count) {
-        if (jobs.size === 0) return null;
+      if (jobs.size === total) {
         const checks = [...jobs.values()];
-        if (key !== null && checks.every((check) => check.status !== "pending")) {
+        if (
+          key !== null &&
+          checks.every((check) => check.status !== "pending" && check.status !== "action-required")
+        ) {
           yield* Cache.set(completedJobs, key, checks);
         }
         return checks;
       }
-      if (result.jobs.length === 0) break;
+      if (jobs.size > total || result.jobs.length === 0) break;
     }
     return null;
   });
@@ -1787,6 +1816,16 @@ export const make = Effect.gen(function* () {
   const listWorkflowRuns: GitHubPullRequestApi["Service"]["listWorkflowRuns"] = Effect.fn(
     "GitHubPullRequestApi.listWorkflowRuns",
   )(function* (input) {
+    const host = normalizeHost(input.host);
+    const { owner, name } = parseRepositorySelector(input.repository);
+    const repository = `${owner}/${name}`;
+    const credential = yield* restCredential(host, repository);
+    const target = {
+      ...input,
+      host,
+      repository,
+      headRepository: input.headRepository === input.repository ? repository : input.headRepository,
+    };
     const known = yield* KnownWorkflowRuns;
     const runs = new Map<number, GitHubWorkflowRun>();
     const include = (run: GitHubWorkflowRun) => {
@@ -1797,31 +1836,40 @@ export const make = Effect.gen(function* () {
       known.runs.forEach(include);
       incomplete = known.total !== undefined && runs.size < known.total;
     } else {
-      const { owner, name } = parseRepositorySelector(input.repository);
       for (let page = 1; page <= 10; page++) {
-        const result = yield* revalidatedRestRead({
-          ...input,
-          operation: "listWorkflowRuns",
-          path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100&page=${page}`,
-          decode: decodeWorkflowRuns,
-        });
+        const result = yield* revalidatedRestRead(
+          {
+            ...target,
+            operation: "listWorkflowRuns",
+            path: `repos/${repository}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100&page=${page}`,
+            decode: decodeWorkflowRuns,
+          },
+          credential,
+        );
         result.workflow_runs.forEach(include);
         incomplete = result.total_count !== undefined && runs.size < result.total_count;
         if (!incomplete || result.workflow_runs.length === 0) break;
       }
     }
-    let remaining = DISPATCH_RUN_LIMIT;
     const relevant = [...runs.values()].flatMap((run) => {
-      const status = headWorkflowStatus(run, input);
-      if (status === null) return [];
-      const expand = status !== "pending" && remaining-- > 0;
-      return [{ run, status, expand }];
+      const status = headWorkflowStatus(run, target);
+      return status === null ? [] : [{ run, status }];
     });
+    const priority = (status: PullRequestCheck["status"]) =>
+      Number(status === "failure" || status === "cancelled");
+    const expand = new Set(
+      relevant
+        .filter(({ status }) => status !== "pending" && status !== "action-required")
+        .toSorted((a, b) => priority(b.status) - priority(a.status))
+        .slice(0, DISPATCH_RUN_LIMIT),
+    );
     const results = yield* Effect.forEach(
       relevant,
-      Effect.fn("GitHubPullRequestApi.headRun")(function* ({ run, status, expand }) {
-        const jobs = expand
-          ? yield* readDispatchJobs(input, run).pipe(
+      Effect.fn("GitHubPullRequestApi.headRun")(function* (entry) {
+        const { run, status } = entry;
+        const url = run.html_url?.trim() || `https://${host}/${repository}/actions/runs/${run.id}`;
+        const jobs = expand.has(entry)
+          ? yield* readDispatchJobs(target, run, credential, url).pipe(
               Effect.catchIf(
                 (error) =>
                   error._tag !== "GitHubApiRateLimitError" &&
@@ -1829,12 +1877,12 @@ export const make = Effect.gen(function* () {
                 () => Effect.succeed(null),
               ),
             )
-          : null;
-        if (jobs === null && status !== "pending") incomplete = true;
+          : [];
+        if (jobs === null) incomplete = true;
         return {
           id: run.id,
           name: run.name?.trim() || `Workflow run ${run.id}`,
-          url: run.html_url?.trim() || null,
+          url,
           status,
           jobs: jobs ?? [],
         };

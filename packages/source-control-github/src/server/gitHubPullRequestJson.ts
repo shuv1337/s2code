@@ -4,6 +4,7 @@ import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { GraphQL } from "effect/graphql";
+import { PositiveInt } from "@t3tools/contracts";
 import type {
   PullRequestStackMembership,
   PullRequestActor,
@@ -230,12 +231,12 @@ const RawWorkflowRunsSchema = Schema.Struct({
   total_count: Schema.optional(Schema.Int),
   workflow_runs: Schema.Array(
     Schema.Struct({
-      id: Schema.Int,
+      id: PositiveInt,
       event: Schema.optional(Schema.String),
       head_sha: Schema.optional(Schema.String),
       head_branch: Schema.optional(Schema.NullOr(Schema.String)),
       head_repository: Schema.optional(Schema.NullOr(Schema.Struct({ full_name: Schema.String }))),
-      run_attempt: Schema.optional(Schema.Int),
+      run_attempt: Schema.optional(PositiveInt),
       conclusion: Schema.optional(Schema.NullOr(Schema.String)),
       pull_requests: Schema.optional(Schema.Array(Schema.Struct({ number: Schema.Int }))),
       name: Schema.optional(Schema.NullOr(Schema.String)),
@@ -1269,21 +1270,28 @@ export const decodeWorkflowJobs = decodeJsonResult(
     total_count: Schema.Int,
     jobs: Schema.Array(
       Schema.Struct({
-        id: Schema.Int,
+        id: PositiveInt,
         name: Schema.String,
-        html_url: Schema.String,
+        html_url: Schema.NullOr(Schema.String),
         status: Schema.String,
         conclusion: Schema.NullOr(Schema.String),
-        run_attempt: Schema.optional(Schema.Int),
+        run_id: Schema.optional(PositiveInt),
+        run_attempt: Schema.optional(PositiveInt),
       }),
     ),
   }),
 );
 
 export function workflowJobCheck(
-  job: CheckFields & { name: string; html_url: string },
+  job: CheckFields & { id: number; name: string; html_url: string | null },
+  runUrl: string,
 ): PullRequestCheck {
-  return { name: job.name, status: toCheckStatus(job), description: null, url: job.html_url };
+  return {
+    name: trimmed(job.name) ?? `Job ${job.id}`,
+    status: toCheckStatus(job),
+    description: null,
+    url: trimmed(job.html_url) ?? `${runUrl}/job/${job.id}`,
+  };
 }
 
 export function toPullRequestHeads(result: PullRequestHeads.Result): {
