@@ -4,6 +4,7 @@ import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { GraphQL } from "effect/graphql";
+import { PositiveInt } from "@t3tools/contracts";
 import type {
   PullRequestStackMembership,
   PullRequestActor,
@@ -227,9 +228,16 @@ export function toReactions(
 }
 
 const RawWorkflowRunsSchema = Schema.Struct({
+  total_count: Schema.optional(Schema.Int),
   workflow_runs: Schema.Array(
     Schema.Struct({
-      id: Schema.Int,
+      id: PositiveInt,
+      event: Schema.optional(Schema.String),
+      head_sha: Schema.optional(Schema.String),
+      head_branch: Schema.optional(Schema.NullOr(Schema.String)),
+      head_repository: Schema.optional(Schema.NullOr(Schema.Struct({ full_name: Schema.String }))),
+      run_attempt: Schema.optional(PositiveInt),
+      conclusion: Schema.optional(Schema.NullOr(Schema.String)),
       pull_requests: Schema.optional(Schema.Array(Schema.Struct({ number: Schema.Int }))),
       name: Schema.optional(Schema.NullOr(Schema.String)),
       html_url: Schema.optional(Schema.NullOr(Schema.String)),
@@ -879,7 +887,8 @@ function toDetail(raw: DetailFields): GitHubPullRequestDetail {
 }
 
 const decodeUnknownList = decodeJsonResult(Schema.Array(Schema.Unknown));
-const decodeWorkflowRuns = decodeJsonResult(RawWorkflowRunsSchema);
+export const decodeWorkflowRuns = decodeJsonResult(RawWorkflowRunsSchema);
+export type GitHubWorkflowRun = (typeof RawWorkflowRunsSchema.Type)["workflow_runs"][number];
 const decodeFileEntry = Schema.decodeUnknownExit(RawPullRequestFileSchema);
 const decodeRow = Schema.decodeUnknownExit(PullRequestRow);
 const decodeRowStack = Schema.decodeUnknownExit(PullRequestRowStack);
@@ -1235,22 +1244,54 @@ const UNFINISHED_WORKFLOW_RUN_STATUSES = new Set([
   "in_progress",
 ]);
 
-/** Workflow runs GitHub has not finished, which may have no check runs on the head yet. */
-export function decodeUnfinishedWorkflowRunsJson(
-  raw: string,
-): Result.Result<ReadonlyArray<GitHubWorkflowRunApproval>, DecodeFailure> {
-  const decoded = decodeWorkflowRuns(raw);
-  if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
-  return Result.succeed(
-    decoded.success.workflow_runs
-      .filter((run) => UNFINISHED_WORKFLOW_RUN_STATUSES.has(run.status ?? ""))
-      .map((run) => ({
-        pullRequestNumbers: run.pull_requests?.map((pr) => pr.number) ?? [],
-        id: run.id,
-        name: trimmed(run.name) ?? `Workflow run ${run.id}`,
-        url: trimmed(run.html_url),
-      })),
-  );
+export function headWorkflowStatus(
+  run: GitHubWorkflowRun,
+  input: { number: number; headSha: string; headBranch: string; headRepository: string | null },
+): PullRequestCheckStatus | null {
+  const pending = UNFINISHED_WORKFLOW_RUN_STATUSES.has(run.status ?? "");
+  if (run.event !== "workflow_dispatch") return pending ? "pending" : null;
+  // Dispatches commonly have no PR association. A SHA alone also matches forks and other refs.
+  if (
+    run.head_sha !== input.headSha ||
+    run.head_branch !== input.headBranch ||
+    input.headRepository === null ||
+    run.head_repository?.full_name.toLowerCase() !== input.headRepository.toLowerCase() ||
+    (run.pull_requests?.length && !run.pull_requests.some((pr) => pr.number === input.number))
+  ) {
+    return null;
+  }
+  if (pending) return "pending";
+  if (run.status !== "completed") return null;
+  return toCheckStatus(run);
+}
+
+export const decodeWorkflowJobs = decodeJsonResult(
+  Schema.Struct({
+    total_count: Schema.Int,
+    jobs: Schema.Array(
+      Schema.Struct({
+        id: PositiveInt,
+        name: Schema.String,
+        html_url: Schema.NullOr(Schema.String),
+        status: Schema.String,
+        conclusion: Schema.NullOr(Schema.String),
+        run_id: Schema.optional(PositiveInt),
+        run_attempt: Schema.optional(PositiveInt),
+      }),
+    ),
+  }),
+);
+
+export function workflowJobCheck(
+  job: CheckFields & { id: number; name: string; html_url: string | null },
+  runUrl: string,
+): PullRequestCheck {
+  return {
+    name: trimmed(job.name) ?? `Job ${job.id}`,
+    status: toCheckStatus(job),
+    description: null,
+    url: trimmed(job.html_url) ?? `${runUrl}/job/${job.id}`,
+  };
 }
 
 export function toPullRequestHeads(result: PullRequestHeads.Result): {
