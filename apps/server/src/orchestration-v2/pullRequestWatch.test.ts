@@ -473,6 +473,33 @@ describe("evaluatePullRequestWatch", () => {
     ]);
   });
 
+  it("reports each dispatched job once across name collisions and incomplete reads", () => {
+    const ci = { ...check("CI", "success"), required: true };
+    const a = { ...check("Check", "failure"), url: `${run(10)}/job/1` };
+    const qualified = { ...a, name: "Check (job 1)" };
+    const b = { ...check("Check (job 2)", "failure"), url: `${run(11)}/job/2` };
+    const sweep = (previous: ThreadPullRequestWatch, ...jobs: PullRequestCheck[]) =>
+      evaluatePullRequestWatch(previous, detail({ checks: [ci, ...jobs] }), noRemarks);
+    const tracking = sweep(watch(), { ...check("CI Full", "pending"), url: run(10) });
+    const first = sweep(tracking.next, a);
+    assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [a] }]);
+    const second = sweep(first.next, b, qualified);
+    assert.deepEqual(second.changes, [{ kind: "checks-failed", failed: [b] }]);
+    const missing = sweep(second.next, {
+      ...check("Workflow status", "pending"),
+      placeholder: true,
+    });
+    assert.deepEqual(missing.changes, []);
+    const recovered = sweep(missing.next, qualified, b);
+    assert.deepEqual(recovered.changes, []);
+    const retry = { ...a, url: `${run(10)}/job/3`, status: "success" as const };
+    const green = sweep(recovered.next, retry);
+    assert.deepEqual(green.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.deepEqual(sweep(green.next, retry).changes, []);
+    // A persisted watch from before job IDs were recorded.
+    assert.deepEqual(sweep({ ...first.next, failedChecks: ["Check"] }, a).changes, []);
+  });
+
   it("reports passed once the required checks pass, whatever the others do", () => {
     const required = (name: string, status: PullRequestCheck["status"]) => ({
       ...check(name, status),

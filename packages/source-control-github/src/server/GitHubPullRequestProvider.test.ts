@@ -493,7 +493,8 @@ it.effect("merges the latest dispatch by job ID without clearing a separate fail
       url: `${url}/job/${id}`,
     });
     const independent = {
-      ...job("Check", 1),
+      ...job("CHECK", 1),
+      required: false,
       status: "failure" as const,
       url: "https://github.com/acme/web/actions/runs/9/job/1",
     };
@@ -506,7 +507,7 @@ it.effect("merges the latest dispatch by job ID without clearing a separate fail
               isCrossRepository: false,
               checks: [
                 independent,
-                { ...job("Check", 2), required: true, status: "failure" },
+                { ...job("CI Full / Check", 2), required: true, status: "failure" },
                 {
                   ...job("Test Web", 3),
                   required: false,
@@ -526,6 +527,13 @@ it.effect("merges the latest dispatch by job ID without clearing a separate fail
                   status: "success",
                   jobs: [job("Check", 4), job("Test Web", 3)],
                 },
+                {
+                  id: 9,
+                  url: "https://github.com/acme/web/actions/runs/9",
+                  name: "CI",
+                  status: "failure",
+                  jobs: [independent],
+                },
               ],
             }),
         }),
@@ -538,9 +546,9 @@ it.effect("merges the latest dispatch by job ID without clearing a separate fail
       number: 7,
     });
     expect(detail.checks).toMatchObject([
-      independent,
-      { ...job("Check", 4), required: true },
+      { ...job("Check", 4), name: "Check (job 4)", required: true },
       { name: "Test Web", required: false, status: "success" },
+      { ...independent, name: "CHECK (job 1)" },
     ]);
   }),
 );

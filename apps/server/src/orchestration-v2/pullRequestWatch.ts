@@ -5,6 +5,7 @@ import type {
   PullRequestDetail,
   ThreadPullRequestWatch,
 } from "@t3tools/contracts";
+import { gitHubActionsCheckIdentity } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as DateTime from "effect/DateTime";
 
 /** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
@@ -42,6 +43,20 @@ const isFailedCheck = (check: PullRequestCheck) =>
 const workflowRunOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d+/)?.[0] ?? null;
 const approvalKey = (check: PullRequestCheck) => workflowRunOf(check.url) ?? check.name;
 
+// Qualifying duplicate job names must not change the gate or invalidate a name-only watch.
+function gitHubCheckName(check: PullRequestCheck) {
+  const identity = gitHubActionsCheckIdentity(check.url);
+  const suffix = ` (${identity})`;
+  return identity !== null && check.name.endsWith(suffix)
+    ? check.name.slice(0, -suffix.length)
+    : check.name;
+}
+
+const gitHubFailureKey = (check: PullRequestCheck) => {
+  const identity = gitHubActionsCheckIdentity(check.url);
+  return identity === null ? check.name : `github:${identity}`;
+};
+
 function isReviewAcknowledgement(remark: PullRequestComment): boolean {
   return (
     remark.author?.login.toLowerCase().replace(/\[bot\]$/, "") === "coderabbitai" &&
@@ -63,7 +78,8 @@ export function evaluatePullRequestWatch(
     | "author"
     | "rebaseRequired"
     | "mergeQueueRemoval"
-  >,
+  > &
+    Partial<Pick<PullRequestDetail, "provider">>,
   remarks: ReadonlyArray<PullRequestComment> | null,
   now: number,
 ): PullRequestWatchReport {
@@ -89,8 +105,17 @@ export function evaluatePullRequestWatch(
   const checks = detail.checks.filter((check) => check.placeholder !== true);
   const failed = checks.filter(isFailedCheck);
   const awaiting = checks.filter((check) => check.status === "action-required");
-  const failedBefore = failedChecks;
-  const newlyFailed = failed.filter((check) => !failedBefore.includes(check.name));
+  const github = detail.provider === undefined || detail.provider === "github";
+  const nameOf = (check: PullRequestCheck) => check.name;
+  const failureKey = github ? gitHubFailureKey : nameOf;
+  const checkName = github ? gitHubCheckName : nameOf;
+  const failedBefore = new Set(failedChecks);
+  // Upgrade each name from a persisted watch to one matching job without announcing it again.
+  for (const check of failed) {
+    const key = failureKey(check);
+    if (key !== check.name && failedBefore.delete(checkName(check))) failedBefore.add(key);
+  }
+  const newlyFailed = failed.filter((check) => !failedBefore.has(failureKey(check)));
   let toldFailed = false;
   if (checks.length > 0) {
     // A run awaiting approval waits on a person, like a review, so only running checks count.
@@ -108,7 +133,8 @@ export function evaluatePullRequestWatch(
       if (!checksBaseline) changes.push({ kind: "checks-awaiting-approval", checks: awaiting });
       approvalAnnounced = true;
     }
-    failedChecks = failed.map((check) => check.name);
+    failedChecks = failed.map(failureKey);
+    if (unread) failedChecks = [...new Set([...failedBefore, ...failedChecks])];
 
     // Approval reads can omit gated runs. Keep each hold until its jobs finish.
     const awaitingNow = [...new Set(awaiting.map(approvalKey))];
@@ -147,7 +173,7 @@ export function evaluatePullRequestWatch(
     awaitingApproval.length === 0 &&
     gate.every((check) => check.status !== "pending" && !isFailedCheck(check));
   if (checks.length > 0 && !(unread && passedNow)) {
-    const gateNames = gate.map((check) => check.name);
+    const gateNames = gate.map(checkName);
     // A pass told on this head stays told through reruns until a gate check fails.
     const told = passed && passedChecks.length === 0 ? gateNames : passedChecks;
     const gateFailed = gate.some(isFailedCheck);
@@ -160,7 +186,8 @@ export function evaluatePullRequestWatch(
         ? owedChecks.filter((key) =>
             checks.some(
               (check) =>
-                check.required !== true && (check.name === key || workflowRunOf(check.url) === key),
+                check.required !== true &&
+                (checkName(check) === key || workflowRunOf(check.url) === key),
             ),
           )
         : [];
@@ -183,7 +210,7 @@ export function evaluatePullRequestWatch(
               .map((check) =>
                 check.url !== null && workflowRunOf(check.url) === check.url
                   ? check.url
-                  : check.name,
+                  : checkName(check),
               )
           : [];
     } else if (settled && owed.length > 0) {
@@ -194,7 +221,7 @@ export function evaluatePullRequestWatch(
       // rerun, owes one wake once all have finished; one first told after the others finished gets
       // it now. When every check failed, the failed wake lists all of CI. Only emptiness of the
       // owed list matters, and the failed checks are never empty.
-      const rerun = failedBefore.some((name) => !failedChecks.includes(name));
+      const rerun = [...failedBefore].some((key) => !failedChecks.includes(key));
       const running =
         unread ||
         awaitingApproval.length > 0 ||

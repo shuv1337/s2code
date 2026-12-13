@@ -4699,6 +4699,17 @@ export const make = Effect.gen(function* () {
         detail: `No check is named ${input.check}. Checks: ${checks.map((check) => check.name).join(", ") || "none"}.`,
       });
     }
+    if (
+      named !== undefined &&
+      matches.length > 1 &&
+      operation === "rerunChecks" &&
+      project.api.kind === "github"
+    ) {
+      return yield* new PullRequestOperationError({
+        operation,
+        detail: `The name ${input.check} matches more than one GitHub check. Choose a unique check name to rerun.`,
+      });
+    }
     return matches.map(({ name, url, nativeId }) => ({
       name,
       url,

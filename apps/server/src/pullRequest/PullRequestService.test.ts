@@ -956,6 +956,43 @@ it.effect(
     }),
 );
 
+it.effect("a named GitHub rerun cannot restart two same-name dispatches", () =>
+  Effect.gen(function* () {
+    const asked: string[][] = [];
+    let qualified = false;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestChecks: () =>
+            Effect.succeed({
+              state: "open",
+              checks: [1, 2].map((id) => ({
+                name: qualified ? `Check (job ${id})` : id === 1 ? "Check" : "CHECK",
+                url: `https://github.com/acme/web/actions/runs/${id}/job/${id}`,
+                status: id === 1 ? ("failure" as const) : ("success" as const),
+                description: null,
+              })),
+            }),
+          rerunChecks: ({ checks }) =>
+            Effect.sync(() => {
+              asked.push(checks.map((entry) => entry.name));
+              return checks.map((entry) => ({ ...entry, rerun: true, detail: null }));
+            }),
+        }),
+      ],
+    });
+    const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const ambiguous = yield* Effect.flip(service.rerunChecks({ ...ref, check: "Check" }));
+    assert.include(ambiguous.message, "more than one");
+    assert.deepEqual(asked, []);
+    qualified = true;
+    yield* service.rerunChecks({ ...ref, check: "check (job 2)" });
+    yield* service.rerunChecks(ref);
+    assert.deepEqual(asked, [["Check (job 2)"], ["Check (job 1)"]]);
+  }),
+);
+
 it.effect.each([false])(
   "re-reads checks after a rerun instead of serving the failed ones (rerun fails: %s)",
   (failAfterRerun) =>

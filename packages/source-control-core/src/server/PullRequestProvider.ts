@@ -244,6 +244,14 @@ export function gitHubActionsJobId(url: string | null): string | null {
   );
 }
 
+/** Job links can use either /runs/<job> or /actions/runs/<run>/job/<job>. */
+export function gitHubActionsCheckIdentity(url: string | null): string | null {
+  const job = gitHubActionsJobId(url);
+  if (job !== null) return `job ${job}`;
+  const run = url?.match(/\/actions\/runs\/(\d+)(?:[/?#]|$)/)?.[1];
+  return run === undefined ? null : `run ${run}`;
+}
+
 /** Keeps one minified or progress-bar line from filling the agent's context. */
 const LOG_TAIL_MAX_CHARS = 32_000;
 

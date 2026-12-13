@@ -18,6 +18,7 @@ import * as SourceControlRateLimit from "@t3tools/source-control-core/server/Sou
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import {
+  gitHubActionsCheckIdentity,
   gitHubActionsJobId,
   PullRequestProviderError,
   type PullRequestProviderFailure,
@@ -206,6 +207,22 @@ function withWorkflowApprovals(
   ];
 }
 
+// Named log and rerun requests match case-insensitively, including across independent runs.
+function qualifyCollidingChecks(checks: ReadonlyArray<PullRequestCheck>) {
+  const counts = new Map<string, number>();
+  for (const check of checks) {
+    const key = check.name.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  if (counts.size === checks.length) return checks;
+  return checks.map((check) => {
+    if (counts.get(check.name.toLowerCase()) === 1) return check;
+    const identity = gitHubActionsCheckIdentity(check.url);
+    if (identity === null) return check;
+    return { ...check, name: `${check.name} (${identity})` };
+  });
+}
+
 function withWorkflowRuns(
   checks: ReadonlyArray<PullRequestCheck>,
   runs: ReadonlyArray<GitHubPullRequestApi.GitHubHeadRun>,
@@ -217,12 +234,13 @@ function withWorkflowRuns(
   const jobs = new Set(runs.flatMap((run) => run.jobs.map((job) => gitHubActionsJobId(job.url))));
   const rollup = new Map<string, PullRequestCheck>();
   const running = new Set<string>();
-  const required = new Set<string>();
+  const required = new Map<string, boolean>();
   const result = checks.filter((check) => {
     const run = workflowRunIdOf(check.url);
     const job = gitHubActionsJobId(check.url);
     if (job !== null) rollup.set(job, check);
-    if (run !== null && check.required) required.add(`${run}/${check.name}`);
+    if (run !== null && check.required !== undefined)
+      required.set(`${run}/${check.name}`, check.required);
     if (run !== null && (check.status === "pending" || check.status === "action-required"))
       running.add(run);
     return !(run !== null && replaced.has(run)) && !(job !== null && jobs.has(job));
@@ -232,9 +250,12 @@ function withWorkflowRuns(
     if (run.status === "pending" && running.has(String(run.id))) continue;
     for (const job of run.jobs) {
       const original = rollup.get(gitHubActionsJobId(job.url) ?? "");
+      // The rollup qualifies duplicate names by workflow. REST returns the bare job name.
+      const flag =
+        required.get(`${run.id}/${job.name}`) ??
+        required.get(`${run.id}/${run.name} / ${job.name}`);
       if (original) result.push({ ...original, status: job.status });
-      else if (required.has(`${run.id}/${job.name}`)) result.push({ ...job, required: true });
-      else result.push(job);
+      else result.push(flag === undefined ? job : { ...job, required: flag });
     }
     if (
       run.jobs.length === 0 ||
@@ -427,10 +448,12 @@ export const make = Effect.gen(function* () {
           Effect.map(([workflowApprovals, inventory]) => ({
             ...pullRequest,
             author: withAvatar(pullRequest.author, new Map(), input.host),
-            checks: withWorkflowApprovals(
-              withWorkflowRuns(pullRequest.checks, inventory.runs, inventory.incomplete),
-              workflowApprovals.runs,
-              workflowApprovals.unavailable,
+            checks: qualifyCollidingChecks(
+              withWorkflowApprovals(
+                withWorkflowRuns(pullRequest.checks, inventory.runs, inventory.incomplete),
+                workflowApprovals.runs,
+                workflowApprovals.unavailable,
+              ),
             ),
             ...(workflowApprovals.unavailable
               ? {}
