@@ -4,7 +4,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { findModelAlias } from "@t3tools/client-runtime/model-alias-picker";
 import { msg, useMessages } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
-import { trimMessageText } from "@t3tools/shared/model";
+import { normalizeSelectionOptions, trimMessageText } from "@t3tools/shared/model";
 import { subscribeAppActive } from "../../lib/appState";
 import { useNowMinuteMs } from "../../lib/clock";
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -544,9 +544,11 @@ export function NewTaskFlowProvider(
     if (!option) {
       return;
     }
-    const selection = options
-      ? { ...option.selection, options }
-      : withRememberedModelOptions(option.selection);
+    const selection = normalizeSelectionOptions(
+      options ? { ...option.selection, options } : withRememberedModelOptions(option.selection),
+      option.providerDriver,
+      option.capabilities,
+    );
     rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
     updateComposerDraftSettings(selectedProjectDraftKey, {
       modelSelection: selection,

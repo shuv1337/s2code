@@ -30,6 +30,8 @@ import { derive } from "./IdAllocator.ts";
 import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3tools/contracts";
 import { PROVIDER_EVENT_STREAM_CLOSED_CODE } from "./failure.ts";
 
+import * as Struct from "effect/Struct";
+
 const titleGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function trimmed(value: string | null | undefined): string | undefined {
@@ -562,6 +564,18 @@ export const endOrphanedNativeSubagent = Effect.fn("subagentProjection.endOrphan
       occurredAt: now,
     };
     const events: Array<OrchestrationV2DomainEvent> = [];
+    // An idle worker is already settled. Only the live session could still attest it was waiting.
+    if (subagent.parked === true && subagent.status === "idle") {
+      if (writtenIds(input.emitted, "subagent.updated").has(subagentId)) return events;
+      events.push({
+        ...scope,
+        id: yield* input.allocateEventId(),
+        type: "subagent.updated",
+        driver: subagent.driver,
+        payload: { ...Struct.omit(subagent, ["parked"]), updatedAt: now },
+      });
+      return events;
+    }
     if (
       isOrchestrationV2WorkActive(subagent.status) &&
       !writtenIds(input.emitted, "subagent.updated").has(subagentId)

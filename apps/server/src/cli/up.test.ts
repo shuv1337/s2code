@@ -214,6 +214,16 @@ it.layer(
       envAfter: "S2CODE_LAN=false\n",
     },
     {
+      label: "preserves multiline values under keys with punctuation",
+      installed: false,
+      env: 'build.profile="local\nT3CODE_LAN=false\n"\napp:mode="dev\nT3CODE_LAN=false\n"\n',
+      args: ["--lan"],
+      installs: 1,
+      restarts: 0,
+      envAfter:
+        'build.profile="local\nT3CODE_LAN=false\n"\napp:mode="dev\nT3CODE_LAN=false\n"\nT3CODE_LAN=true\n',
+    },
+    {
       label: "a failed update keeps service.env matching the old service",
       // The old service still runs, so no foreground server is offered.
       prints: [" up --base-dir <baseDir>` again."],

@@ -1,20 +1,42 @@
 {
   "591a8c13107d03e0": "S2Code failed to start",
   "f0b976c2079aab5f": "This S2Code home is unavailable",
-  "a296e790f9a214aa": ["Switch to ", ["requestedApp"], "?"],
+  "a296e790f9a214aa": [
+    "Switch to ",
+    [
+      "requestedApp"
+    ],
+    "?"
+  ],
   "0ce4afa127b42905": [
     "Switching will close ",
-    ["runningApp"],
+    [
+      "runningApp"
+    ],
     ". Commands in local terminals will stop, and running agents may be interrupted."
   ],
-  "ca6445ddae9080f7": ["Switch to ", ["requestedApp"]],
+  "ca6445ddae9080f7": [
+    "Switch to ",
+    [
+      "requestedApp"
+    ]
+  ],
   "744985ab3a0d1e4e": "Cancel",
-  "a1f25b9eb19f653d": ["Can't switch to ", ["requestedApp"]],
+  "a1f25b9eb19f653d": [
+    "Can't switch to ",
+    [
+      "requestedApp"
+    ]
+  ],
   "e596d72661bcd5cc": "Check that the app is still installed and you have permission to open it.",
   "bc6141a0927f0417": [
-    ["runningApp"],
+    [
+      "runningApp"
+    ],
     " will close after this message. Open ",
-    ["requestedApp"],
+    [
+      "requestedApp"
+    ],
     " yourself to continue."
   ],
   "f562ba38511bdeda": "Enter the root URL of a running S2Code development server on this device, your LAN or your tailnet.",
@@ -22,44 +44,90 @@
   "2fcf62b16083c240": "Could not save the frontend preference",
   "e65bbe9fcd576a10": "OK",
   "0d4569fb5cff90e0": "Checking for a newer version…",
-  "be924a534cb8ecc5": ["Version ", ["version"], " is available. It can contain a fix."],
-  "72dea87608e4858d": ["Update to ", ["version"]],
+  "be924a534cb8ecc5": [
+    "Version ",
+    [
+      "version"
+    ],
+    " is available. It can contain a fix."
+  ],
+  "72dea87608e4858d": [
+    "Update to ",
+    [
+      "version"
+    ]
+  ],
   "0357c9ab56defb21": [
     "Downloading ",
-    ["version"],
+    [
+      "version"
+    ],
     ". ",
-    ["productName"],
+    [
+      "productName"
+    ],
     " restarts when the download is done."
   ],
   "4205c1cb57cbe702": [
     "Downloading ",
-    ["version"],
+    [
+      "version"
+    ],
     " (",
-    ["percent"],
+    [
+      "percent"
+    ],
     "%). ",
-    ["productName"],
+    [
+      "productName"
+    ],
     " restarts when the download is done."
   ],
   "542df728e6d87def": "Check the releases page for updates.",
   "c53bda742e62e95f": "Open releases",
   "d9aa990eed7a164e": [
     "Your organization's managed policy stopped ",
-    ["productName"],
+    [
+      "productName"
+    ],
     " from starting. Send the details below to your IT administrator."
   ],
-  "d2f518d343873ae1": [["productName"], " could not start"],
+  "d2f518d343873ae1": [
+    [
+      "productName"
+    ],
+    " could not start"
+  ],
   "2a1bb6d6e945a5e9": "Copy details",
   "36376190a4b2e0fa": "Quit",
   "8ac85f6f6b935f15": "The server wrote no output.",
-  "4b99117c06a10209": ["Version ", ["version"], ". Logs: ", ["logDir"]],
+  "4b99117c06a10209": [
+    "Version ",
+    [
+      "version"
+    ],
+    ". Logs: ",
+    [
+      "logDir"
+    ]
+  ],
   "1c5d69b2b4dd8162": [
     "Version ",
-    ["version"],
+    [
+      "version"
+    ],
     ". ",
-    ["productName"],
+    [
+      "productName"
+    ],
     " tries again in the background. From a terminal, update it with"
   ],
-  "cadc39f6551be2e4": ["Logs: ", ["logDir"]],
+  "cadc39f6551be2e4": [
+    "Logs: ",
+    [
+      "logDir"
+    ]
+  ],
   "5ba38913a5ced4b4": "This version of S2Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "4f12f349194f1c68": "WSL backend is still unavailable",
   "42dfc4ee94bd3c85": "S2Code will use the Windows backend for this launch and retry WSL the next time the app starts.",
@@ -67,53 +135,89 @@
   "218848ae9fbe3587": "Falling back to the Windows backend so S2Code can open. Re-enable the WSL backend from Settings > Sharing & access once the WSL distro is fixed.",
   "6b322139dd587712": [
     "Another S2Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `",
-    ["cli"],
+    [
+      "cli"
+    ],
     " update`. If the older launcher cannot update, run `",
-    ["cli"],
+    [
+      "cli"
+    ],
     " service uninstall` and optionally reinstall with `",
-    ["cli"],
+    [
+      "cli"
+    ],
     " service install` from a current CLI. Use `npx shuv2code@latest` if `",
-    ["cli"],
+    [
+      "cli"
+    ],
     "` is missing or outdated, and pass `--base-dir` with the service's S2Code home to each command. Then reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
   "c9793fb9ba603fc7": [
     "The S2Code background service is using this S2Code home (PID ",
-    ["pid"],
+    [
+      "pid"
+    ],
     ", port ",
-    ["port"],
+    [
+      "port"
+    ],
     ", version ",
-    ["version"],
+    [
+      "version"
+    ],
     "). Stop it with `",
-    ["cli"],
+    [
+      "cli"
+    ],
     " service uninstall`, passing `--base-dir` with this S2Code home, and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
   "d2d197a94062147c": [
     "The S2Code background service is using this S2Code home (PID ",
-    ["pid"],
+    [
+      "pid"
+    ],
     ", port ",
-    ["port"],
+    [
+      "port"
+    ],
     "). Stop it with `",
-    ["cli"],
+    [
+      "cli"
+    ],
     " service uninstall`, passing `--base-dir` with this S2Code home, and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
   "7de03fe62ea32173": [
     "Another S2Code server (for example `",
-    ["cli"],
+    [
+      "cli"
+    ],
     " serve`, or one started over SSH) is using this S2Code home (PID ",
-    ["pid"],
+    [
+      "pid"
+    ],
     ", port ",
-    ["port"],
+    [
+      "port"
+    ],
     ", version ",
-    ["version"],
+    [
+      "version"
+    ],
     "). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
   "c032cce0bd694587": [
     "Another S2Code server (for example `",
-    ["cli"],
+    [
+      "cli"
+    ],
     " serve`, or one started over SSH) is using this S2Code home (PID ",
-    ["pid"],
+    [
+      "pid"
+    ],
     ", port ",
-    ["port"],
+    [
+      "port"
+    ],
     "). If an S2Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
   "90ccaf218f2b1927": "Set up Screen Recording",
@@ -125,60 +229,200 @@
   "8930286b4c6e67d8": "No trusted authority issued this certificate.",
   "fafa28a9a0c86ad8": "This certificate is not for this address.",
   "534feb3050ddeb82": "This certificate has expired or is not valid yet.",
-  "b5c3a0e2519a5be0": [["origin"], " wants to use your camera and microphone"],
-  "b1ae3d5ae4066f18": [["origin"], " wants to use your microphone"],
-  "fae6dfa023d0a4a4": [["origin"], " wants to use your camera"],
+  "b5c3a0e2519a5be0": [
+    [
+      "origin"
+    ],
+    " wants to use your camera and microphone"
+  ],
+  "b1ae3d5ae4066f18": [
+    [
+      "origin"
+    ],
+    " wants to use your microphone"
+  ],
+  "fae6dfa023d0a4a4": [
+    [
+      "origin"
+    ],
+    " wants to use your camera"
+  ],
   "6890edb9ed7b6c0c": "macOS blocked S2Code from using your camera and microphone",
   "a6357493bae7990c": "macOS blocked S2Code from using your microphone",
   "1a0c9c3696426d8e": "macOS blocked S2Code from using your camera",
   "c345d00924a92be1": "Open",
-  "7fbe6d61df6b59b8": ["Open this ", ["protocol"], " link?"],
-  "e2bde7802b0fb8b2": ["A page in the browser wants to open another application:\n\n", ["url"]],
+  "7fbe6d61df6b59b8": [
+    "Open this ",
+    [
+      "protocol"
+    ],
+    " link?"
+  ],
+  "e2bde7802b0fb8b2": [
+    "A page in the browser wants to open another application:\n\n",
+    [
+      "url"
+    ]
+  ],
   "c4e4ae0b8fe1b147": "Trust and Remember",
-  "1c99bdb4ea717497": [["host"], " has an untrusted certificate"],
-  "cf80c5ce72c27154": ["Issued to: ", ["name"]],
-  "b6276c40af82225c": ["Issued by: ", ["name"]],
-  "d6aea91e5a2a33c0": ["Valid: ", ["start"], " – ", ["end"]],
-  "b6885e2f5a4dda1a": ["Fingerprint: ", ["fingerprint"]],
+  "1c99bdb4ea717497": [
+    [
+      "host"
+    ],
+    " has an untrusted certificate"
+  ],
+  "cf80c5ce72c27154": [
+    "Issued to: ",
+    [
+      "name"
+    ]
+  ],
+  "b6276c40af82225c": [
+    "Issued by: ",
+    [
+      "name"
+    ]
+  ],
+  "d6aea91e5a2a33c0": [
+    "Valid: ",
+    [
+      "start"
+    ],
+    " – ",
+    [
+      "end"
+    ]
+  ],
+  "b6885e2f5a4dda1a": [
+    "Fingerprint: ",
+    [
+      "fingerprint"
+    ]
+  ],
   "adb80c5e0028772a": "Trust it only if you know this certificate belongs to the site. Clearing this browser profile's cookies forgets it.",
-  "08b5d738539b7463": ["Could not trust the certificate for ", ["host"]],
+  "08b5d738539b7463": [
+    "Could not trust the certificate for ",
+    [
+      "host"
+    ]
+  ],
   "5d112e98903d5689": "S2Code could not save this approval, so the page stays blocked. Check that the disk is not full and its data folder is writable, then try again.",
   "68efd8afc5acda41": "Allow",
   "b99b41c2bbd45a69": "Block",
-  "50f30c68d9047924": [["origin"], " wants to know your location"],
-  "d2531b5fc19c58b3": [["origin"], " wants to see text and images copied to the clipboard"],
+  "50f30c68d9047924": [
+    [
+      "origin"
+    ],
+    " wants to know your location"
+  ],
+  "d2531b5fc19c58b3": [
+    [
+      "origin"
+    ],
+    " wants to see text and images copied to the clipboard"
+  ],
   "ea7654e50b26336a": "Allow S2Code in System Settings › Privacy & Security, then restart S2Code.",
   "3dc72d36f773ee32": "Leave",
   "21da1557b49dac2b": "Stay",
   "91e43e48467582a4": "Leave this page?",
   "024cc23f99870bbd": "Changes you made may not be saved.",
-  "2605288cfd106cc8": ["Preview · ", ["title"]],
+  "2605288cfd106cc8": [
+    "Preview · ",
+    [
+      "title"
+    ]
+  ],
   "5fc83e63e028cfed": "Browser preview",
   "9a977b37cce7d9ea": "Unnamed passkey",
   "8cfcc2b2943aae3e": "Choose a passkey",
+  "1cf3eda3c00343a1": "If you extracted an AppImage, point your shortcut to the original AppImage or install the .deb on Ubuntu or Debian. If you used a package manager, update through it.",
   "936b24e87270b744": "Nightly",
   "e0b83984bb26f730": "Stable",
   "401d077e95c45668": "You're up to date!",
   "39dc8d1a18f29248": [
-    ["productName"],
+    [
+      "productName"
+    ],
     " ",
-    ["version"],
+    [
+      "version"
+    ],
     " is currently the newest version available."
   ],
-  "bc180ba81f137d59": "Update available",
-  "fb0ef825cfde6d5d": ["A new version of ", ["productName"], " is available."],
-  "412c86e8c5688837": [["productName"], " ", ["version"], " is available."],
-  "5708c5883d53dc12": ["You're running ", ["productName"], " ", ["version"], "."],
-  "716c7a6c7bba40ad": "Download",
+  "c38ec1ad5100c82e": "Manual update required",
+  "412c86e8c5688837": [
+    [
+      "productName"
+    ],
+    " ",
+    [
+      "version"
+    ],
+    " is available."
+  ],
+  "50423d47fe8e463f": "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
+  "9836bb67559ddebc": "Open downloads",
   "e821adbeb7085e2f": "Later",
+  "bc180ba81f137d59": "Update available",
+  "fb0ef825cfde6d5d": [
+    "A new version of ",
+    [
+      "productName"
+    ],
+    " is available."
+  ],
+  "5708c5883d53dc12": [
+    "You're running ",
+    [
+      "productName"
+    ],
+    " ",
+    [
+      "version"
+    ],
+    "."
+  ],
+  "716c7a6c7bba40ad": "Download",
   "6b1b0f96f8c91702": "Update downloading",
-  "4c507fe90d8dc845": ["A new version of ", ["productName"], " is already downloading."],
-  "5ddf67f30f377694": [["productName"], " ", ["version"], " is already downloading."],
+  "4c507fe90d8dc845": [
+    "A new version of ",
+    [
+      "productName"
+    ],
+    " is already downloading."
+  ],
+  "5ddf67f30f377694": [
+    [
+      "productName"
+    ],
+    " ",
+    [
+      "version"
+    ],
+    " is already downloading."
+  ],
   "e53efea34895f488": "Update ready",
-  "391714f9e56d6175": ["A new version of ", ["productName"], " is ready to install."],
-  "39ebd2022896285f": [["productName"], " ", ["version"], " is ready to install."],
+  "391714f9e56d6175": [
+    "A new version of ",
+    [
+      "productName"
+    ],
+    " is ready to install."
+  ],
+  "39ebd2022896285f": [
+    [
+      "productName"
+    ],
+    " ",
+    [
+      "version"
+    ],
+    " is ready to install."
+  ],
   "b9e93c6fda645da6": [
-    ["productName"],
+    [
+      "productName"
+    ],
     " will restart to install it. Any running tasks will be interrupted."
   ],
   "2a756fa33474e953": "Restart",
@@ -186,26 +430,49 @@
   "fd5639b545281ae6": "Could not check for updates.",
   "e370358afa225f8f": [
     "This ",
-    ["build"],
+    [
+      "build"
+    ],
     " build can't update from the ",
-    ["saved"],
+    [
+      "saved"
+    ],
     " track on its own. Switch the update track back to ",
-    ["build"],
+    [
+      "build"
+    ],
     ", or use Review beside Update track to retry the switch to ",
-    ["saved"],
+    [
+      "saved"
+    ],
     "."
   ],
   "1f5f812f6dfbddce": "An unknown error occurred. Please try again later.",
   "21f3082feec7a4a3": "Updates unavailable",
   "f50c240922fc42a6": "Automatic updates are not available right now.",
-  "461d2709ee66419a": ["About ", ["appName"]],
+  "461d2709ee66419a": [
+    "About ",
+    [
+      "appName"
+    ]
+  ],
   "7899be6b2ab267c9": "Check for Updates...",
   "87111169e6f002e4": "Settings...",
   "4a68edd86ac8138e": "Services",
-  "ea5807311cde5ccb": ["Hide ", ["appName"]],
+  "ea5807311cde5ccb": [
+    "Hide ",
+    [
+      "appName"
+    ]
+  ],
   "ed6261c81e85b1be": "Hide Others",
   "683ee862a8f20cb3": "Show All",
-  "3b81d07d6c446645": ["Quit ", ["appName"]],
+  "3b81d07d6c446645": [
+    "Quit ",
+    [
+      "appName"
+    ]
+  ],
   "0d91c5bf1f88e860": "File",
   "3d4f5cfdfbc1ee83": "Close Developer Tools",
   "2fc9e196cf9b50a6": "Close Window",

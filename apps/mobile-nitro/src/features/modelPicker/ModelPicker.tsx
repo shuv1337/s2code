@@ -1,5 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { rankModelPickerSearch } from "@t3tools/client-runtime/model-search";
+import { isReasoningSelect } from "@t3tools/client-runtime/model-traits";
 import { findModelAlias } from "@t3tools/client-runtime/model-alias-picker";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -14,7 +15,10 @@ import {
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
-import { getProviderOptionCurrentValue } from "@t3tools/shared/model";
+import {
+  getProviderOptionCurrentLabel,
+  getProviderOptionCurrentValue,
+} from "@t3tools/shared/model";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import {
   modelFavoriteChanges,
@@ -28,7 +32,6 @@ import {
   createContext,
   Fragment,
   type ReactNode,
-  type RefObject,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -66,7 +69,6 @@ import {
   setComposerRuntimeMode,
 } from "../../state/threads.ts";
 import { useQueuedRunEdit } from "../../state/threadRun.ts";
-import { readIOSChromePosture } from "../../ui/chromePosture.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -124,22 +126,6 @@ const queryAtom = Atom.make("").pipe(Atom.keepAlive);
 /** The providers whose older models "Show more" has revealed, until the sheet opens again. */
 const expandedLegacyAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(Atom.keepAlive);
 const railAtom = Atom.make<Rail | null>(null).pipe(Atom.keepAlive);
-/**
- * A model picked in the sheet but not yet applied, with any options changed on it: the checkmark
- * applies it and closing discards it, as in apps/mobile. Runtime and the applied model's own
- * options still apply at once.
- */
-const pendingAtom = Atom.make<{
-  readonly selection: ModelSelection;
-  /** The applied model's key when it was picked; another client changing it voids the pick. */
-  readonly over: string | null;
-} | null>(null).pipe(Atom.keepAlive);
-const pendingAliasAtom = Atom.make<string | undefined>(undefined).pipe(Atom.keepAlive);
-/**
- * The folded iPhone Duo's sheet has its search field in the bar, under the title. The sheet keeps
- * the bar it opened with, so this is read as it opens, not followed through a fold.
- */
-const searchInBarAtom = Atom.make(false).pipe(Atom.keepAlive);
 
 /** The thread's model and permissions as the next message uses them: the composer's picks first. */
 export function useThreadPicks(ref: ThreadRef | null) {
@@ -186,26 +172,18 @@ const NO_SHELL = Atom.make(null);
 const NO_PROJECT = Atom.make(null);
 const NO_SETTINGS = Atom.make<ComposerSettings>({});
 
-function descriptor(descriptors: ReadonlyArray<ProviderOptionDescriptor>, id: string) {
-  return descriptors.find((candidate) => candidate.id === id);
-}
-
 /** What the composer chip shows: the model's short name and its reasoning effort. */
 export function useModelSummary(ref: ThreadRef, showAlias: boolean) {
   const m = useMessages();
   const picks = useThreadPicks(ref);
   const { current, selection } = picks;
   const modelAlias = showAlias ? picks.modelAlias : undefined;
-  const effort = descriptor(optionDescriptors(current, selection), "effort");
-  const effortValue = getProviderOptionCurrentValue(effort, selection);
-  const effortLabel =
-    effort?.type === "select"
-      ? effort.options.find((option) => option.id === effortValue)?.label
-      : undefined;
+  const effort = optionDescriptors(current, selection).find(isReasoningSelect);
   return {
     driver: modelAlias === undefined ? (current?.driver ?? null) : null,
     label: modelAlias ?? current?.shortName ?? selection?.model ?? m(msg("Model")),
-    effortLabel: modelAlias === undefined ? effortLabel : undefined,
+    effortLabel:
+      modelAlias === undefined ? getProviderOptionCurrentLabel(effort, selection) : undefined,
     isAlias: modelAlias !== undefined,
   };
 }
@@ -245,18 +223,13 @@ type MainRowMap = {
 
 type PickerActions = {
   readonly selectRail: (id: Rail) => void;
-  readonly selectModel: (option: ModelOption) => void;
+  readonly selectModel: (key: string) => void;
   readonly selectAlias: (name: string) => void;
-  /** Applies the picked model, if it is still one the sheet offers. */
-  readonly confirm: () => void;
   readonly toggleLegacy: (providerKey: string) => void;
   readonly toggleFavorite: (option: ModelOption) => void;
   readonly setOption: (id: string, value: string | boolean) => void;
   readonly setRuntimeMode: (mode: RuntimeMode) => void;
 };
-
-/** The mounted sheet's actions, for its native checkmark. */
-let sheetActions: RefObject<PickerActions> | undefined;
 
 type OptionsState = {
   readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
@@ -271,7 +244,7 @@ const ActionsContext = createContext<React.RefObject<PickerActions> | null>(null
 const OptionsContext = createContext<OptionsState | null>(null);
 /** How far the model list fades out above the pinned options. */
 const OPTIONS_FADE = 20;
-/** How far the lists fade out under a search field in the bar. */
+/** How far the lists fade under the grabber or search field. */
 const SEARCH_FADE = 12;
 /** Below this much room (a phone in landscape) the options scroll at the end of the models. */
 const PINNED_OPTIONS_MIN_HEIGHT = 400;
@@ -343,68 +316,73 @@ function ModelRowView(props: MainRowMap["model"]) {
   const actions = useContext(ActionsContext);
   return (
     <View layout={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 2 }}>
-      <Pressable
-        onPress={() => actions?.current.selectModel(props.option)}
-        layout={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 8,
-          paddingLeft: 12,
-          paddingRight: 4,
-          minHeight: 48,
-        }}
+      <View
+        layout={{ flexDirection: "row", alignItems: "center", paddingRight: 4 }}
         style={{
           background: props.selected ? theme.groupedCard : theme.screenClear,
           cornerRadius: 12,
           cornerCurve: "continuous",
         }}
       >
-        {props.showProvider ? <ProviderIcon driver={props.option.driver} size={20} /> : null}
-        <Text
-          fontSize={16}
-          fontWeight={props.selected ? "semibold" : "medium"}
-          color={theme.foreground}
-          numberOfLines={1}
-          iosRenderer="label"
-          ellipsizeMode="tail"
-          layout={{ flexShrink: 1 }}
+        <Pressable
+          onPress={() => actions?.current.selectModel(props.option.key)}
+          layout={{
+            flex: 1,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingLeft: 12,
+            paddingRight: 8,
+            minHeight: 48,
+          }}
         >
-          {props.option.label}
-        </Text>
-        {props.option.isDefault ? (
-          <View
-            layout={{ paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2 }}
-            style={{
-              background: themeColorWithAlpha(
-                theme.foreground,
-                theme.appearance === "dark" ? 0.09 : 0.07,
-              ),
-              cornerRadius: 6,
-            }}
+          {props.showProvider ? <ProviderIcon driver={props.option.driver} size={20} /> : null}
+          <Text
+            fontSize={16}
+            fontWeight={props.selected ? "semibold" : "medium"}
+            color={theme.foreground}
+            numberOfLines={1}
+            iosRenderer="label"
+            ellipsizeMode="tail"
+            layout={{ flexShrink: 1 }}
           >
-            <Text fontSize={11} fontWeight="semibold" color={theme.muted}>
-              {m(msg({ context: "badge on the default model" })`Default`)}
-            </Text>
-          </View>
-        ) : null}
-        {props.option.isLegacy ? (
-          <View
-            layout={{ paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2 }}
-            style={{
-              background: themeColorWithAlpha(
-                theme.foreground,
-                theme.appearance === "dark" ? 0.08 : 0.05,
-              ),
-              cornerRadius: 6,
-            }}
-          >
-            <Text fontSize={11} fontWeight="medium" color={theme.muted}>
-              {m(msg({ context: "badge on an older model" })`Legacy`)}
-            </Text>
-          </View>
-        ) : null}
-        <View layout={{ flexGrow: 1 }} />
-        {props.selected ? <Icon name="checkmark" size={17} color={theme.icon} /> : null}
+            {props.option.label}
+          </Text>
+          {props.option.isDefault ? (
+            <View
+              layout={{ paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2 }}
+              style={{
+                background: themeColorWithAlpha(
+                  theme.foreground,
+                  theme.appearance === "dark" ? 0.09 : 0.07,
+                ),
+                cornerRadius: 6,
+              }}
+            >
+              <Text fontSize={11} fontWeight="semibold" color={theme.muted}>
+                {m(msg({ context: "badge on the default model" })`Default`)}
+              </Text>
+            </View>
+          ) : null}
+          {props.option.isLegacy ? (
+            <View
+              layout={{ paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2 }}
+              style={{
+                background: themeColorWithAlpha(
+                  theme.foreground,
+                  theme.appearance === "dark" ? 0.08 : 0.05,
+                ),
+                cornerRadius: 6,
+              }}
+            >
+              <Text fontSize={11} fontWeight="medium" color={theme.muted}>
+                {m(msg({ context: "badge on an older model" })`Legacy`)}
+              </Text>
+            </View>
+          ) : null}
+          <View layout={{ flexGrow: 1 }} />
+          {props.selected ? <Icon name="checkmark" size={17} color={theme.icon} /> : null}
+        </Pressable>
         <Pressable
           onPress={() => actions?.current.toggleFavorite(props.option)}
           layout={{ width: 44, height: 44, justifyContent: "center", alignItems: "center" }}
@@ -415,7 +393,7 @@ function ModelRowView(props: MainRowMap["model"]) {
             color={props.favorite ? theme.icon : theme.iconSubtle}
           />
         </Pressable>
-      </Pressable>
+      </View>
     </View>
   );
 }
@@ -675,7 +653,6 @@ function ModelPickerContent() {
   const m = useMessages();
   const insets = useSafeArea("top", "bottom", "left", "right");
   const sheetSize = useViewControllerSize(useRootContext());
-  const searchInBar = useAtomValue(searchInBarAtom);
   const target = useAtomValue(targetAtom);
   const query = useAtomValue(queryAtom);
   const expandedLegacy = useAtomValue(expandedLegacyAtom);
@@ -695,25 +672,13 @@ function ModelPickerContent() {
     : null;
   const config = draftTarget ? draftConfig : threadPicks.config;
   const options = draftTarget ? draftOptions : threadPicks.options;
-  const appliedSelection = draftTarget ? draftTarget.selection : threadPicks.selection;
-  const applied = draftTarget ? draftCurrent : threadPicks.current;
-  const aliasSettings = threadTarget && queuedEdit === null ? config?.settings : undefined;
-  const appliedAlias =
-    draftTarget?.modelAlias ?? (queuedEdit === null ? threadPicks.modelAlias : undefined);
-  const pendingAlias = useAtomValue(pendingAliasAtom);
-  const activePendingAlias = findModelAlias(aliasSettings, pendingAlias)?.name;
-  const staged = useAtomValue(pendingAtom);
-  const picked =
-    staged !== null && staged.over === (applied?.key ?? null)
-      ? findModelOption(config, options, staged.selection)
-      : null;
-  const pending =
-    picked && (picked.key !== applied?.key || appliedAlias !== undefined) ? picked : null;
-  const displayedAlias = pending ? undefined : (activePendingAlias ?? appliedAlias);
-  // The sheet shows the picked model and its options until they are applied or discarded.
-  const selection = pending && staged ? staged.selection : appliedSelection;
-  const current = pending ?? applied;
+  const selection = draftTarget ? draftTarget.selection : threadPicks.selection;
+  const current = draftTarget ? draftCurrent : threadPicks.current;
   const runtimeMode = draftTarget ? draftTarget.runtimeMode : threadPicks.runtimeMode;
+  const aliasSettings = threadTarget && queuedEdit === null ? config?.settings : undefined;
+  // An applied alias picks the model per turn, so no concrete model or its options read as chosen.
+  const displayedAlias =
+    draftTarget?.modelAlias ?? (queuedEdit === null ? threadPicks.modelAlias : undefined);
 
   const favorites = resolveModelPreferences(config?.settings ?? DEFAULT_SERVER_SETTINGS).favorites;
   const providers = config?.providers ?? [];
@@ -763,17 +728,13 @@ function ModelPickerContent() {
     : filtered;
 
   const descriptors = displayedAlias === undefined ? optionDescriptors(current, selection) : [];
-  // Runtime applies at once, to the applied model, so a pick narrows the choices rather than
-  // offering a mode the applied model lacks.
-  const supportsRuntimeMode = (option: ModelOption | null, mode: RuntimeMode) =>
-    option?.supportedRuntimeModes === undefined || option.supportedRuntimeModes.includes(mode);
   const runtimeModes =
     draftTarget && !draftTarget.onUpdateRuntimeMode
       ? []
       : RUNTIME_MODE_CHOICES.filter(
           (choice) =>
-            supportsRuntimeMode(current, choice.mode) &&
-            supportsRuntimeMode(applied, choice.mode) &&
+            (current?.supportedRuntimeModes === undefined ||
+              current.supportedRuntimeModes.includes(choice.mode)) &&
             (managedRuntimeModeDenial(config?.managedPolicy, choice.mode) === undefined ||
               choice.mode === runtimeMode),
         );
@@ -782,45 +743,35 @@ function ModelPickerContent() {
     selectRail: () => {},
     selectModel: () => {},
     selectAlias: () => {},
-    confirm: () => {},
     toggleLegacy: () => {},
     toggleFavorite: () => {},
     setOption: () => {},
     setRuntimeMode: () => {},
   });
   useLayoutEffect(() => {
-    sheetActions = actionsRef;
+    const applySelection = (next: ModelSelection) => {
+      if (target === null) return;
+      if (isDraftTarget(target)) {
+        const { modelAlias: _modelAlias, ...draft } = target;
+        appAtomRegistry.set(targetAtom, { ...draft, selection: next });
+        target.onSelectModel(next);
+      } else {
+        selectThreadModel(target, next);
+      }
+    };
     actionsRef.current = {
       selectRail: (id) => appAtomRegistry.set(railAtom, id),
-      selectModel: (option) => {
-        if (target === null || (option.key === current?.key && displayedAlias === undefined))
-          return;
-        appAtomRegistry.set(pendingAliasAtom, undefined);
-        // Back to the applied model drops the pick; another model starts from its own defaults.
-        appAtomRegistry.set(
-          pendingAtom,
-          option.key === applied?.key && appliedAlias === undefined
-            ? null
-            : { selection: option.selection, over: applied?.key ?? null },
-        );
+      selectModel: (key) => {
+        const option = options.find((candidate) => candidate.key === key);
+        if (!option || target === null) return;
+        if (key !== current?.key || displayedAlias !== undefined) {
+          applySelection(option.selection);
+        }
+        uikit().dismissSheet();
       },
       selectAlias: (name) => {
-        appAtomRegistry.set(pendingAtom, null);
-        appAtomRegistry.set(pendingAliasAtom, name === appliedAlias ? undefined : name);
-      },
-      confirm: () => {
-        if (threadTarget && activePendingAlias !== undefined) {
-          selectThreadModelAlias(threadTarget, activePendingAlias);
-          return;
-        }
-        if (target === null || pending === null || selection === null) return;
-        if (isDraftTarget(target)) {
-          const { modelAlias: _modelAlias, ...draft } = target;
-          appAtomRegistry.set(targetAtom, { ...draft, selection });
-          target.onSelectModel(selection);
-          return;
-        }
-        selectThreadModel(target, selection);
+        if (threadTarget && name !== displayedAlias) selectThreadModelAlias(threadTarget, name);
+        uikit().dismissSheet();
       },
       toggleLegacy: (providerKey) => {
         const next = new Set(appAtomRegistry.get(expandedLegacyAtom));
@@ -847,21 +798,7 @@ function ModelPickerContent() {
         });
       },
       setOption: (id, value) => {
-        if (target === null || !selection) return;
-        const nextSelection = withOption(selection, id, value);
-        if (pending) {
-          appAtomRegistry.set(pendingAtom, {
-            selection: nextSelection,
-            over: applied?.key ?? null,
-          });
-          return;
-        }
-        if (isDraftTarget(target)) {
-          appAtomRegistry.set(targetAtom, { ...target, selection: nextSelection });
-          target.onSelectModel(nextSelection);
-          return;
-        }
-        selectThreadModel(target, nextSelection);
+        if (selection) applySelection(withOption(selection, id, value));
       },
       setRuntimeMode: (mode) => {
         if (target === null) return;
@@ -1125,8 +1062,7 @@ function ModelPickerContent() {
                 background: {
                   type: "linear-gradient",
                   colors: [theme.screen, theme.screenClear],
-                  // Rows fade out behind a title, but would show through a search field.
-                  locations: [searchInBar ? 1 - SEARCH_FADE / insets.top : 0.4, 1],
+                  locations: [Math.max(0, 1 - SEARCH_FADE / insets.top), 1],
                   ...fadeIn,
                 },
               }}
@@ -1156,16 +1092,11 @@ let native: T3UIKit | undefined;
 const uikit = () => (native ??= new T3UIKit());
 let sheet: ViewController | undefined;
 
-const confirmModelSheet = () => sheetActions?.current.confirm();
-
 function presentModelSheet(target: PickerTarget): void {
   appAtomRegistry.set(targetAtom, target);
   appAtomRegistry.set(queryAtom, "");
   appAtomRegistry.set(railAtom, null);
   appAtomRegistry.set(expandedLegacyAtom, new Set<string>());
-  appAtomRegistry.set(pendingAtom, null);
-  appAtomRegistry.set(pendingAliasAtom, undefined);
-  appAtomRegistry.set(searchInBarAtom, readIOSChromePosture() === "duo-folded");
   if (sheet === undefined) {
     sheet = new ViewController();
     renderRoot(
@@ -1177,11 +1108,10 @@ function presentModelSheet(target: PickerTarget): void {
   }
   uikit().presentSheet(
     sheet,
-    mNow(msg("Model")),
+    "",
     mNow(msg("Find a model")),
     (text) => appAtomRegistry.set(queryAtom, text),
     () => appAtomRegistry.set(queryAtom, ""),
-    confirmModelSheet,
   );
 }
 

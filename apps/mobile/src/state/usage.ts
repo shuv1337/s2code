@@ -6,11 +6,13 @@ import {
   type UsageAccessRequest,
   type UsageSummary,
   type UsageSummaryInput,
+  type UsageProviderKind,
 } from "@t3tools/contracts";
 import {
   needsCursorKeychainAccess,
   refreshUsage,
   usageSummaryInput,
+  withoutUsageProviders,
 } from "@t3tools/client-runtime/state/usage";
 import {
   resolveUsageAccess,
@@ -134,7 +136,8 @@ export interface UsageView {
 
 export function useUsage(
   input: UsageSummaryInput,
-  selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null = null,
+  selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null,
+  hiddenProviders: ReadonlySet<UsageProviderKind>,
   /** Off, it lists the environments without loading their usage. */
   load = true,
 ): UsageView {
@@ -175,10 +178,13 @@ export function useUsage(
   );
   const selectedEnvironments = useMemo(
     () =>
-      selectedEnvironmentIds === null
-        ? environments
-        : environments.filter(({ environmentId }) => selectedEnvironmentIds.has(environmentId)),
-    [environments, selectedEnvironmentIds],
+      withoutUsageProviders(
+        selectedEnvironmentIds === null
+          ? environments
+          : environments.filter(({ environmentId }) => selectedEnvironmentIds.has(environmentId)),
+        hiddenProviders,
+      ),
+    [environments, selectedEnvironmentIds, hiddenProviders],
   );
 
   const refresh = useCallback(
