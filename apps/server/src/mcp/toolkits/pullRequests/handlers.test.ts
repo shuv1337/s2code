@@ -61,20 +61,19 @@ const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 
 const invocation = (
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
-  linkedClient = false,
+  client?: McpInvocationContext.McpClientCaller,
 ): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("environment-1"),
   requestNamespace: "provider-session-1",
-  thread: linkedClient
-    ? undefined
-    : {
-        threadId: THREAD_ID,
-        providerSessionId: "provider-session-1",
-        providerInstanceId: ProviderInstanceId.make("codex"),
-      },
-  client: linkedClient
-    ? { sessionId: "link-session", label: "Laptop", access: "full-access", linked: true }
-    : undefined,
+  thread:
+    client !== undefined
+      ? undefined
+      : {
+          threadId: THREAD_ID,
+          providerSessionId: "provider-session-1",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+  client,
   capabilities: new Set(capabilities),
   issuedAt: 1,
 });
@@ -171,8 +170,8 @@ interface HarnessOptions {
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
-  /** Called as another environment's link, which has no thread here. */
-  readonly linkedClient?: boolean;
+  /** Called as a client outside any thread here, such as another environment's link. */
+  readonly client?: McpInvocationContext.McpClientCaller;
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -271,7 +270,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       ),
       Effect.provideService(
         McpInvocationContext.McpInvocationContext,
-        invocation(capabilities, options.linkedClient),
+        invocation(capabilities, options.client),
       ),
       Effect.provide(layerDependencies),
     );
@@ -993,30 +992,74 @@ describe("source control tools", () => {
     }),
   );
 
-  it.effect("reads a PR by repository and number for a linked environment with no thread", () =>
-    Effect.gen(function* () {
-      const asked: Array<PullRequestRef> = [];
-      const harness = yield* makeHarness({
-        linkedClient: true,
-        pullRequests: {
-          detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
-          activity: () => Effect.succeed(activity),
-        },
-      });
-      const result = yield* harness.call("pull_request_read", {
-        repository: "T3Tools/T3Code",
-        number: 42,
-      });
-      expect(result).toMatchObject({ host: "github.com", number: 42 });
-      expect(asked).toMatchObject([{ projectId: PROJECT_ID, host: "github.com", number: 42 }]);
-      const missing = yield* harness.call("pull_request_read", { number: 42 }).pipe(Effect.flip);
-      expect(missing.message).toBe("Outside a T3 thread, pass repository and number.");
-      const elsewhere = yield* harness
-        .call("pull_request_read", { repository: "other/repo", number: 42 })
-        .pipe(Effect.flip);
-      expect(elsewhere._tag).toBe("PullRequestProjectNotFoundError");
-    }),
-  );
+  describe("outside a thread", () => {
+    const fullAccessLink = {
+      sessionId: "link-session",
+      label: "Laptop",
+      access: "full-access",
+      linked: true,
+    } as const;
+
+    it.effect("reads a PR by repository and number, resolving a cold project's identity", () =>
+      Effect.gen(function* () {
+        const asked: Array<PullRequestRef> = [];
+        const harness = yield* makeHarness({
+          client: fullAccessLink,
+          // The list has not read the checkout's remote yet; addressedProject does.
+          projects: [{ ...makeProject(), repositoryIdentity: null }],
+          pullRequests: {
+            detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
+            activity: () => Effect.succeed(activity),
+            checkLogs: () => Effect.succeed([]),
+          },
+        });
+        const result = yield* harness.call("pull_request_read", {
+          repository: "T3Tools/T3Code",
+          number: 42,
+        });
+        expect(result).toMatchObject({ host: "github.com", number: 42 });
+        expect(asked).toMatchObject([{ projectId: PROJECT_ID, host: "github.com", number: 42 }]);
+        expect(
+          yield* harness.call("ci_logs", { repository: "T3Tools/T3Code", number: 42 }),
+        ).toMatchObject({ number: 42, checks: [] });
+        const missing = yield* harness.call("pull_request_read", { number: 42 }).pipe(Effect.flip);
+        expect(missing.message).toBe("Outside a T3 thread, pass repository and number.");
+        const elsewhere = yield* harness
+          .call("pull_request_read", { repository: "other/repo", number: 42 })
+          .pipe(Effect.flip);
+        expect(elsewhere._tag).toBe("PullRequestProjectNotFoundError");
+      }),
+    );
+
+    it.effect.each([
+      ["a full-access link", fullAccessLink, "PullRequestThreadRequiredError"],
+      ["a link below full access", { ...fullAccessLink, access: "auto" }, "OrchestratorMcpFailure"],
+      [
+        "a client that is no link",
+        { sessionId: "client", label: "CLI", access: "full-access" },
+        "PullRequestThreadRequiredError",
+      ],
+    ] as const)("refuses PR writes from %s", ([, client, refusal]) =>
+      Effect.gen(function* () {
+        const writes: Array<string> = [];
+        const harness = yield* makeHarness({
+          client,
+          pullRequests: {
+            runAction: (input) => Effect.sync(() => void writes.push(input.action)),
+            summary: () => Effect.succeed({ state: "merged" } as never),
+            rerunChecks: () => Effect.sync(() => (writes.push("rerun"), [])),
+          },
+        });
+        const target = { repository: "T3Tools/T3Code", number: 42 };
+        const merge = yield* harness
+          .call("pull_request_merge", { ...target, expectedHeadSha: "abc123" })
+          .pipe(Effect.flip);
+        const rerun = yield* harness.call("ci_rerun", target).pipe(Effect.flip);
+        expect([merge._tag, rerun._tag]).toEqual([refusal, refusal]);
+        expect(writes).toEqual([]);
+      }),
+    );
+  });
 
   it.effect("reads the PR this thread opened before status sync reports it", () =>
     Effect.gen(function* () {
