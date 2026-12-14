@@ -60,8 +60,10 @@ const suggestedThreadId = (threadId: ThreadId) => {
 };
 
 // No thread id has an unexpanded variable or placeholder, whitespace, an empty segment, or a cut launch hash.
+// Imported ids end in the provider's session id, which can be a transcript filename, so they are opaque.
 const malformedThreadId = (threadId: ThreadId) =>
   !hasThreadLinks(threadId) &&
+  !threadId.replace(/^thread_/, "").startsWith("import:") &&
   (/[\s${}<>]|::|^:|:$|^(?:undefined|null)$/.test(threadId) ||
     (threadId.startsWith("mcp:launch:") && !/^mcp:launch:[0-9a-f]{64}(?::|$)/.test(threadId)));
 
