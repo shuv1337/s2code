@@ -34,6 +34,14 @@ const RESERVED_MCP_SERVER_NAMES: ReadonlySet<string> = new Set([
 
 export const McpServerName = TrimmedNonEmptyString.check(
   Schema.isMaxLength(MCP_SERVER_NAME_MAX_CHARS),
+  // States the rule with a fix; isPattern after it still feeds JSON Schema and arbitraries.
+  Schema.makeFilter(
+    (name: string) =>
+      MCP_SERVER_NAME_PATTERN.test(name) ||
+      `Use lowercase letters, digits, "-" and "_", starting with a letter, e.g. "${suggestMcpServerName(name, new Set())}".`,
+    undefined,
+    true,
+  ),
   Schema.isPattern(MCP_SERVER_NAME_PATTERN),
   Schema.makeFilter((name: string) =>
     RESERVED_MCP_SERVER_NAMES.has(name) ? `"${name}" is reserved for S2Code.` : true,

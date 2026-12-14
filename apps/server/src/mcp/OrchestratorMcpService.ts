@@ -86,7 +86,11 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
-import { collectProviderUsageLimits, usageLimitPools } from "@t3tools/shared/usageLimits";
+import {
+  collectProviderUsageLimits,
+  exhaustedUsageWindow,
+  usageLimitPools,
+} from "@t3tools/shared/usageLimits";
 import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
@@ -3392,6 +3396,7 @@ const make = Effect.gen(function* () {
             },
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
+              const spent = exhaustedUsageWindow(provider, now, model.slug);
               return {
                 id: model.slug,
                 ...(model.name.toLowerCase() === model.slug.toLowerCase()
@@ -3399,6 +3404,11 @@ const make = Effect.gen(function* () {
                   : { label: model.name }),
                 ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
                 ...(isFavorite(model) ? { favorite: true as const } : {}),
+                ...(spent === undefined
+                  ? {}
+                  : {
+                      outOfQuota: spent.resetsAt === undefined ? {} : { resetsAt: spent.resetsAt },
+                    }),
               };
             }),
             ...(omitted === 0 ? {} : { omittedModels: omitted }),

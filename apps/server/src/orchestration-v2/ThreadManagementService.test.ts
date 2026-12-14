@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as ServerSettings from "../serverSettings.ts";
@@ -964,5 +965,56 @@ it.effect("a later turn naming another pool member stays on the thread's pool se
       `message.dispatch:${stale}`,
     ]);
     expect(yield* run("explicit", { explicit: true })).toEqual([`message.dispatch:${stale}`]);
+  });
+});
+
+it.effect("a wait on a shell that finished before it registered returns it unmatched", () => {
+  const threadId = ThreadId.make("thread:thread-management:late-wait");
+  const providerThreadId = ProviderThreadId.make("provider-thread:late-wait");
+  const wait = (unmatchedKind: "finished" | "never_listed") =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      return yield* threads
+        .awaitBackgroundTasks({ threadId, taskIds: ["sh_done"], awaited: true })
+        .pipe(Effect.result);
+    }).pipe(
+      Effect.provide(
+        ThreadManagementService.layer.pipe(
+          Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+          Layer.provide(
+            Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+              get: () =>
+                Effect.succeedSome({
+                  awaitBackgroundTasks: () => Effect.succeed({ matched: [], unmatchedKind }),
+                } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              getThreadRecords: () =>
+                Effect.succeed({
+                  thread: {
+                    id: threadId,
+                    deletedAt: null,
+                    activeProviderThreadId: providerThreadId,
+                  },
+                  providerThreads: [
+                    { id: providerThreadId, appThreadId: threadId, providerSessionId: "session" },
+                  ],
+                } as unknown as OrchestrationV2ThreadProjection),
+            }),
+          ),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provideMerge(layerReceiptsTest),
+        ),
+      ),
+    );
+
+  return Effect.gen(function* () {
+    expect(yield* wait("finished")).toEqual(
+      Result.succeed({ matched: [], unmatched: ["sh_done"] }),
+    );
+    const typo = yield* wait("never_listed");
+    expect(Result.isFailure(typo) && typo.failure.reason).toBe("unmatched");
   });
 });

@@ -2211,7 +2211,8 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-    if (input.awaited && matched.length === 0) {
+    // A task that just finished still delivers its completion, so it is unmatched, not an error.
+    if (input.awaited && matched.length === 0 && unmatchedKind !== "finished") {
       return yield* new ThreadManagementBackgroundWaitError({
         threadId: input.threadId,
         reason: "unmatched",

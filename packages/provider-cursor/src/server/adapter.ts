@@ -1193,6 +1193,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             needsUserAction: boolean;
           }
         >();
+        // Ended shells by id and pid, so a wait that races a shell's end is not a wrong id.
+        const endedShells = new Map<string, OrchestrationV2ProviderThread["id"]>();
         // Runs a Stop ended; a shell they started that is reported only afterwards is stopped too.
         const stoppedRuns = new Set<ProviderAdapter.ProviderAdapterV2TurnInput["runId"]>();
         let latestRunId: ProviderAdapter.ProviderAdapterV2TurnInput["runId"] | undefined;
@@ -1303,6 +1305,10 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           const started = backgroundShells.get(shell.id);
           if (started === undefined) return;
           backgroundShells.delete(shell.id);
+          endedShells.set(shell.id, started.providerThreadId);
+          if (started.pid !== undefined)
+            endedShells.set(String(started.pid), started.providerThreadId);
+          while (endedShells.size > 128) endedShells.delete(endedShells.keys().next().value!);
           yield* publishBackgroundShells(providerThreadId);
           // Nobody waits to hear about a shell the agent or a Stop killed.
           if (shell.stopped) return;
@@ -3740,6 +3746,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               return true;
             });
             if (matched.length > 0) yield* publishBackgroundShells(providerThread.id);
+            else if (taskIds.some((taskId) => endedShells.get(taskId) === providerThread.id)) {
+              return { matched, unmatchedKind: "finished" as const };
+            }
             return { matched };
           }),
           stopTask: ({ providerThread, taskId }) =>

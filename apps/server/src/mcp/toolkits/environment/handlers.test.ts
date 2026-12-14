@@ -510,6 +510,31 @@ it.effect("t3_mcp_server_update rejects repeated HTTP header names regardless of
   }),
 );
 
+it.effect("t3_mcp_server_update names the allowed characters and a fixed name", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", { name: "My-Server", server: { command: "x" } })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(result.at(-1)).toMatchObject({
+      isFailure: true,
+      result: {
+        message: expect.stringContaining(
+          'Use lowercase letters, digits, "-" and "_", starting with a letter, e.g. "my-server".',
+        ),
+      },
+    });
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({ getThreadShell: () => Effect.succeed(liveThreadShell(threadId)) }),
+        ),
+      ),
+    ),
+  ),
+);
+
 it.effect.each([
   { url: storedLinear.transport.url, headers: { Authorization: null } },
   { command: "db-mcp", env: { TOKEN: null } },
