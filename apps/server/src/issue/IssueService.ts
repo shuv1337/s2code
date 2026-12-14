@@ -168,9 +168,7 @@ function toIssueError(operation: string): (error: IssueTrackerError) => IssueErr
       ? new IssueUnavailableError({
           reason: error.reason === "missing-tool" ? "tool-missing" : "unauthenticated",
           tracker: error.tracker,
-          ...(error.reason === "unauthenticated" && error.detail.trim()
-            ? { requirement: error.detail }
-            : {}),
+          ...(error.detail.trim() ? { requirement: error.detail } : {}),
           cause: error,
         })
       : new IssueOperationError({

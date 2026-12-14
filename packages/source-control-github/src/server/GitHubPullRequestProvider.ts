@@ -87,7 +87,7 @@ const CAPABILITIES: PullRequestCapabilities = {
 
 const UNAVAILABLE_REQUIREMENT = {
   missing:
-    "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.",
+    "The server could not find the GitHub CLI. Connect an account in Settings → Source control & issues or install gh on the server and run `gh auth login`. Git remote access can use different credentials from the GitHub API.",
   unauthenticated:
     "GitHub has no working credential for this host. Run `gh auth login`, or check the account and hosts in Settings → Source control & issues.",
 };

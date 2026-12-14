@@ -131,7 +131,7 @@ export class GitHubHostDisabledError extends Schema.TaggedError<GitHubHostDisabl
   { host: Schema.String },
 ) {
   override get message(): string {
-    return `GitHub host ${this.host} is turned off in ${SETTINGS}. ${GIT_ACCESS}`;
+    return `GitHub host ${this.host} is turned off in ${SETTINGS}.`;
   }
 }
 
@@ -149,7 +149,7 @@ export class GitHubCliTimeoutError extends Schema.TaggedError<GitHubCliTimeoutEr
   { host: Schema.String, timeoutMs: Schema.Number, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return `The GitHub CLI did not hand over a credential for ${this.host} within ${this.timeoutMs / 1000} seconds. Retry or connect an account in ${SETTINGS}. ${GIT_ACCESS}`;
+    return `The GitHub CLI did not hand over a credential for ${this.host} within ${this.timeoutMs / 1000} seconds. Retry or connect an account in ${SETTINGS}.`;
   }
 }
 

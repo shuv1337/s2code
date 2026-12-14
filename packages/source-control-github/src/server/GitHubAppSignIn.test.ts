@@ -6,12 +6,18 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 
-import { DEFAULT_SERVER_SETTINGS, ServerSettingsError } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ServerSettingsError,
+  VcsProcessSpawnError,
+  VcsProcessTimeoutError,
+} from "@t3tools/contracts";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { readSourceControlHostSettings } from "@t3tools/source-control-core/shared/definition";
@@ -53,8 +59,7 @@ function harness(options: {
   readonly handle: (sent: Sent) => Reply;
   readonly signIns?: Record<string, string>;
   readonly tokens?: Record<string, string>;
-  /** Without one, the server has no `gh` login to fall back to. */
-  readonly ghSignedIn?: boolean;
+  readonly ghFailure?: "signed-out" | "missing" | "timeout";
   /** Makes every settings write fail, as a full disk would. */
   readonly settingsWritesFail?: boolean;
   /** Holds a request open until it completes, to interleave other work with it. */
@@ -88,14 +93,38 @@ function harness(options: {
       }),
     );
   });
-  const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = () =>
-    Effect.succeed({
+  const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = ({
+    operation,
+    command,
+    cwd,
+  }) => {
+    if (options.ghFailure === "missing") {
+      return Effect.fail(
+        new VcsProcessSpawnError({
+          operation,
+          command,
+          cwd,
+          cause: PlatformError.systemError({
+            _tag: "NotFound",
+            module: "ChildProcess",
+            method: "spawn",
+          }),
+        }),
+      );
+    }
+    if (options.ghFailure === "timeout") {
+      return Effect.fail(
+        new VcsProcessTimeoutError({ operation, command, cwd, timeoutMs: 10_000 }),
+      );
+    }
+    return Effect.succeed({
       exitCode: ChildProcessSpawner.ExitCode(0),
-      stdout: options.ghSignedIn === false ? "" : "gh-token\n",
+      stdout: options.ghFailure === "signed-out" ? "" : "gh-token\n",
       stderr: "",
       stdoutTruncated: false,
       stderrTruncated: false,
     });
+  };
   const host = TestSourceControlHost.layer({
     settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       sourceControlHosts: {
@@ -379,8 +408,17 @@ describe("GitHub requests with the app sign-in", () => {
     });
   });
 
-  it.effect("explains missing server gh credentials to both listing tools", () => {
-    const { layer, requests } = harness({ ghSignedIn: false, handle: answerUser });
+  it.effect.each([
+    {
+      ghFailure: "signed-out",
+      reason: "unauthenticated",
+      hint: "gh auth login --hostname github.com",
+    },
+    { ghFailure: "missing", reason: "missing-tool", hint: "could not find the GitHub CLI" },
+    { ghFailure: "timeout", reason: "failed", hint: "within 10 seconds" },
+  ] as const)("PR viewer and issue list preserve gh $ghFailure errors", (scenario) => {
+    const { ghFailure, reason, hint } = scenario;
+    const { layer, requests } = harness({ ghFailure, handle: answerUser });
     return Effect.gen(function* () {
       const prs = yield* GitHubPullRequestProvider.make;
       const issues = yield* GitHubIssueTracker.make;
@@ -396,10 +434,10 @@ describe("GitHub requests with the app sign-in", () => {
           limit: 10,
         }),
       );
-      expect(viewer.reason).toBe("unauthenticated");
-      expect(listing.detail).toBe(viewer.accessHint);
-      expect(listing.detail).toContain("Git remote access");
-      expect(listing.detail).toContain("gh auth login --hostname github.com");
+      expect(viewer).toMatchObject({ reason, accessHint: viewer.detail });
+      expect(listing).toMatchObject({ reason, detail: viewer.detail });
+      expect(listing.detail).toContain(hint);
+      expect(listing.detail.includes("Git remote access")).toBe(ghFailure !== "timeout");
       expect(listing.detail).toContain("Settings → Source control & issues");
       expect(requests).toHaveLength(0);
     }).pipe(Effect.provide(GitHubPullRequestApi.layer.pipe(Layer.provideMerge(layer))));
