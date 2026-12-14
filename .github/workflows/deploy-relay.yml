@@ -60,7 +60,6 @@ jobs:
       RELAY_OTLP_TRACES_URL: ${{ vars.RELAY_OTLP_TRACES_URL }}
       RELAY_TUNNEL_CLEANUP_MODE: ${{ vars.RELAY_TUNNEL_CLEANUP_MODE }}
       RELAY_LEGACY_TUNNEL_CLEANUP_MODE: ${{ vars.RELAY_LEGACY_TUNNEL_CLEANUP_MODE }}
-      RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ secrets.RELAY_UNLIMITED_TUNNEL_USER_IDS }}
       CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
       CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}
       APNS_ENABLED: ${{ vars.APNS_ENABLED || 'false' }}
@@ -87,6 +86,7 @@ jobs:
 
       - name: Verify fork relay ownership configuration
         env:
+          RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ secrets.RELAY_UNLIMITED_TUNNEL_USER_IDS }}
           RELAY_DB_PASSWORD: ${{ secrets.RELAY_DB_PASSWORD }}
           RELAY_DB_ACCESS_CLIENT_ID: ${{ secrets.RELAY_DB_ACCESS_CLIENT_ID }}
           RELAY_DB_ACCESS_CLIENT_SECRET: ${{ secrets.RELAY_DB_ACCESS_CLIENT_SECRET }}
@@ -145,6 +145,7 @@ jobs:
       - name: Deploy production relay stage
         run: vp run --filter t3code-relay deploy --stage prod --yes --no-input ${{ inputs.force && '--force' || '' }}
         env:
+          RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ secrets.RELAY_UNLIMITED_TUNNEL_USER_IDS }}
           # The PublishClientConfig action writes the client env here instead
           # of the repo-root .env; nothing on the runner reads it.
           T3CODE_RELAY_CLIENT_CONFIG_ENV: ${{ runner.temp }}/relay-client-config.env

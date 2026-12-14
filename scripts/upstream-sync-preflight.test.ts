@@ -91,11 +91,23 @@ const failoverStep =
 const ciSource = `${minimalWorkflow}    steps:\n${retryStep}${identityStep}${failoverStep}`;
 const legacyTunnelCleanupDeployBinding =
   "      RELAY_LEGACY_TUNNEL_CLEANUP_MODE: ${{ vars.RELAY_LEGACY_TUNNEL_CLEANUP_MODE }}\n";
-const unlimitedTunnelUsersDeployBinding =
+const unlimitedTunnelUsersJobBinding =
   "      RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ secrets.RELAY_UNLIMITED_TUNNEL_USER_IDS }}\n";
-const anchoredUnlimitedTunnelUsersDeployBinding =
-  legacyTunnelCleanupDeployBinding + unlimitedTunnelUsersDeployBinding;
-const deploySource = `name: Deploy relay\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    env:\n${anchoredUnlimitedTunnelUsersDeployBinding}`;
+const unlimitedTunnelUsersStepBinding =
+  "          RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ secrets.RELAY_UNLIMITED_TUNNEL_USER_IDS }}\n";
+const preflightStepWithoutUnlimitedUsers =
+  "      - name: Verify fork relay ownership configuration\n        env:\n          RELAY_DB_PASSWORD: ${{ secrets.RELAY_DB_PASSWORD }}\n";
+const preflightStepWithUnlimitedUsers = preflightStepWithoutUnlimitedUsers.replace(
+  "        env:\n",
+  `        env:\n${unlimitedTunnelUsersStepBinding}`,
+);
+const deployStepWithoutUnlimitedUsers =
+  "      - name: Deploy production relay stage\n        run: vp run --filter t3code-relay deploy --stage prod --yes --no-input ${{ inputs.force && '--force' || '' }}\n        env:\n          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n";
+const deployStepWithUnlimitedUsers = deployStepWithoutUnlimitedUsers.replace(
+  "        env:\n",
+  `        env:\n${unlimitedTunnelUsersStepBinding}`,
+);
+const deploySource = `name: Deploy relay\njobs:\n  deploy_relay:\n    runs-on: ubuntu-latest\n    env:\n${legacyTunnelCleanupDeployBinding}    steps:\n${preflightStepWithUnlimitedUsers}${deployStepWithUnlimitedUsers}`;
 const fixtureWorkflows = [
   ".github/workflows/ci-full.yml",
   ".github/workflows/encrypted-windows-build.yml",
@@ -360,19 +372,31 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
           "Workflows",
           deploy,
           deploySource,
-          deploySource.replace(
-            anchoredUnlimitedTunnelUsersDeployBinding,
-            legacyTunnelCleanupDeployBinding,
-          ),
+          deploySource.replace(preflightStepWithUnlimitedUsers, preflightStepWithoutUnlimitedUsers),
         ],
         [
           "Workflows",
           deploy,
           deploySource,
-          deploySource.replace(
-            anchoredUnlimitedTunnelUsersDeployBinding,
-            unlimitedTunnelUsersDeployBinding + legacyTunnelCleanupDeployBinding,
-          ),
+          deploySource
+            .replace(preflightStepWithUnlimitedUsers, preflightStepWithoutUnlimitedUsers)
+            .replace(deployStepWithUnlimitedUsers, deployStepWithoutUnlimitedUsers)
+            .replace(
+              legacyTunnelCleanupDeployBinding,
+              legacyTunnelCleanupDeployBinding + unlimitedTunnelUsersJobBinding,
+            ),
+        ],
+        [
+          "Workflows",
+          deploy,
+          deploySource,
+          `${deploySource}      - name: Unrelated step\n        env:\n${unlimitedTunnelUsersStepBinding}        run: true\n`,
+        ],
+        [
+          "Workflows",
+          ".github/workflows/incoming-owner-secret.yml",
+          null,
+          `jobs:\n  incoming:\n    runs-on: ubuntu-latest\n    env:\n${unlimitedTunnelUsersJobBinding}`,
         ],
         ["Workflows", deploy, deploySource, `name: Changed deploy\n${ciSource}`],
         [
