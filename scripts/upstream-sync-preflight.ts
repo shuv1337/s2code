@@ -376,12 +376,15 @@ function callPath(callee: ts.Expression, aliases: ReadonlyMap<string, string[]>)
   return receiver.length === 0 ? [] : [...receiver, callee.name.text];
 }
 
-/** `emptySuites` collects named `describe` blocks that register no test, which Vitest fails. */
+/**
+ * `emptySuites` collects named `describe` blocks whose callback makes no call at all, which
+ * Vitest fails. Any call counts, so registrations this extractor cannot see never look empty.
+ */
 function scriptTestEntries(file: string, source: string, emptySuites?: string[]) {
   const entries: Array<string | undefined> = [];
   const aliases = new Map<string, string[]>();
   function visit(node: ts.Node, scopes: readonly string[]) {
-    let suite: string | undefined;
+    let emptySuite: string | undefined;
     if (
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
@@ -420,19 +423,27 @@ function scriptTestEntries(file: string, source: string, emptySuites?: string[])
       if ((factory !== undefined || aliasedTest) === usesFactory && !modifiers.includes("layer")) {
         if (name === "describe" && literal !== undefined) {
           scopes = [...scopes, literal];
-          suite = JSON.stringify(scopes);
+          const callback = node.arguments.at(-1);
+          if (callback && ts.isFunctionLike(callback) && !containsCall(callback)) {
+            emptySuite = JSON.stringify(scopes);
+          }
         }
         if (name === "it" || name === "test") {
           entries.push(literal === undefined ? undefined : JSON.stringify([...scopes, literal]));
         }
       }
     }
-    const before = entries.length;
+    if (emptySuite !== undefined) emptySuites?.push(emptySuite);
     ts.forEachChild(node, (child) => visit(child, scopes));
-    if (suite !== undefined && entries.length === before) emptySuites?.push(suite);
   }
   visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true), []);
   return entries;
+}
+
+function containsCall(node: ts.Node): boolean {
+  return (
+    ts.forEachChild(node, (child) => ts.isCallExpression(child) || containsCall(child)) === true
+  );
 }
 
 function emptySuiteCounts(file: string, source: string) {
@@ -663,8 +674,10 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   const candidates = baseline.filter((file) => changed.has(file) || incoming.has(file));
   const violations: string[] = [];
   const baselineFiles = new Set(baseline);
-  const moveTargets = Object.values(moves);
-  for (const [file, target] of Object.entries(moves)) {
+  // A completed move's source has left the baseline and its target joined it; only check active ones.
+  const activeMoves = Object.entries(moves).filter(([file]) => baselineFiles.has(file));
+  const moveTargets = activeMoves.map(([, target]) => target);
+  for (const [file, target] of activeMoves) {
     if (!testFile.test(target))
       violations.push(`${file}: move target ${target} is not a test file`);
     else if (baselineFiles.has(target)) {

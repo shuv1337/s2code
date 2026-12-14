@@ -433,6 +433,28 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
         `it("first", () => {});\nit.effect("second", () => {});\n${suite("grok")}`,
       );
       expect(yield* check(forkTest)).toEqual(["Fork tests"]);
+      // Once merged, the move is complete: its target is a baseline file and its source is gone.
+      yield* write(moved, suite("grok"));
+      yield* git(["add", "-A"]);
+      yield* git(["commit", "--quiet", "-m", "Merged move"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      expect(yield* check()).toEqual([]);
+    }),
+  );
+
+  it.effect("reports a suite emptied of cases the extractor cannot see", () =>
+    Effect.gen(function* () {
+      const { root, git, write } = yield* fixture();
+      const live = (title: string) => `  effectIt.live("${title}", () => Effect.void);\n`;
+      const worker = (cases: string) => `describe("worker runtime", () => {\n${cases}});\n`;
+      yield* write(forkTest, worker(live("restarts")));
+      yield* git(["add", "."]);
+      yield* git(["commit", "--quiet", "-m", "Fork live suite"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      yield* write(forkTest, worker(live("restarts") + live("refreshes")));
+      expect(yield* gate(root, "fork-main", "upstream")).toEqual([]);
+      yield* write(forkTest, worker(""));
+      expect(yield* gate(root, "fork-main", "upstream")).toEqual(["Fork tests"]);
     }),
   );
 
