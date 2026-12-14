@@ -119,7 +119,7 @@ query PullRequestList(
       after: $after
       states: $states
       headRefName: $head
-      orderBy: { field: CREATED_AT, direction: DESC }
+      orderBy: { field: UPDATED_AT, direction: DESC }
     ) {
       pageInfo {
         hasNextPage

@@ -1881,11 +1881,13 @@ layer("GitHubPullRequestApi.layer", (it) => {
           const repository = `${call.variables?.["owner"]}/${call.variables?.["name"]}`;
           listed.push(repository);
           const at = () => ({ repository: { nameWithOwner: repository }, mergeable: "MERGEABLE" });
-          // The exact branch: a PR search has not indexed yet, and an older one it has.
+          // The exact branch: a PR search has not indexed yet, and an older one updated since.
           const nodes = [
-            ...rows(1, 12, () => ({ ...at(), updatedAt: "2026-07-03T00:00:00Z" })),
-            ...rows(1, 7, at),
+            ...rows(1, 12, () => ({ ...at(), createdAt: "2026-07-03T00:00:00Z" })),
+            ...rows(1, 7, () => ({ ...at(), updatedAt: "2026-07-03T00:00:00Z" })),
           ];
+          // GitHub orders the listing by the field the query names.
+          if (call.query.includes("field:UPDATED_AT")) nodes.reverse();
           return Effect.succeed(
             output(
               encodeJson({ data: { repository: { pullRequests: { pageInfo: lastPage, nodes } } } }),
@@ -1914,17 +1916,24 @@ layer("GitHubPullRequestApi.layer", (it) => {
       } as const;
 
       const single = yield* provider.listChangeRequests({ ...base, repository: "acme/web" });
-      expect(single.items.map((item) => item.number)).toEqual([12, 7]);
+      expect(single.items.map((item) => item.number)).toEqual([7, 12]);
       expect(single.continues).toBe(false);
       const across = yield* provider.listChangeRequestsAcross!({
         ...base,
         repositories: ["acme/web"],
       });
       expect(across.items.map((item) => [item.repository, item.number])).toEqual([
-        ["acme/web", 12],
         ["acme/web", 7],
+        ["acme/web", 12],
       ]);
       expect(across).toMatchObject({ truncated: false, continues: false, unresolved: [] });
+      const newest = yield* provider.listChangeRequestsAcross!({
+        ...base,
+        repositories: ["acme/web"],
+        limit: 1,
+      });
+      expect(newest.items.map((item) => item.number)).toEqual([7]);
+      expect(newest.truncated).toBe(true);
 
       listed.length = 0;
       const repositories = Array.from({ length: 10 }, (_, index) => `acme/r${index}`);
@@ -1936,9 +1945,21 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect(listed.toSorted()).toEqual(repositories.slice(0, 8));
       expect(capped.items).toHaveLength(16);
       expect(capped).toMatchObject({ truncated: true, continues: false });
+
+      // The service batches 100 repositories per call; the cap spans the batches.
+      listed.length = 0;
+      const many = Array.from({ length: 101 }, (_, index) => `acme/r${index}`);
+      yield* provider.listChangeRequestsAcross!({ ...base, repositories: many.slice(0, 100) });
+      const rest = yield* provider.listChangeRequestsAcross!({
+        ...base,
+        repositories: many.slice(100),
+        repositoryOffset: 100,
+      });
+      expect(listed).toHaveLength(8);
+      expect(rest).toMatchObject({ items: [], truncated: true });
       expect(variablesOf("PullRequestSearch")).toEqual([]);
-      expect(variablesOf("PullRequestList").map((variables) => variables["head"])).toEqual(
-        Array.from({ length: 10 }, () => "feat/page"),
+      expect(new Set(variablesOf("PullRequestList").map((variables) => variables["head"]))).toEqual(
+        new Set(["feat/page"]),
       );
     }),
   );

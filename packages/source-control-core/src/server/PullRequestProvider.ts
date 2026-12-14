@@ -434,6 +434,8 @@ export interface PullRequestProviderApi {
     readonly cwd: string;
     readonly host: string;
     readonly repositories: ReadonlyArray<string>;
+    /** How many of the request's repositories on this host earlier batches already asked about. */
+    readonly repositoryOffset?: number;
     readonly state: PullRequestListState;
     readonly involvement: PullRequestInvolvement;
     readonly viewer: string;

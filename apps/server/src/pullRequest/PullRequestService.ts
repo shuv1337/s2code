@@ -1872,6 +1872,7 @@ export const make = Effect.gen(function* () {
 
     const readTogether = (
       chunk: ReadonlyArray<SupportedProject>,
+      repositoryOffset: number,
     ): Effect.Effect<ReadonlyArray<RepositoryBatch>> => {
       const first = chunk[0]!;
       const readAcross = first.api.listChangeRequestsAcross;
@@ -1884,6 +1885,7 @@ export const make = Effect.gen(function* () {
         cwd: first.project.workspaceRoot,
         host: first.host,
         repositories: chunk.map((project) => project.repository),
+        ...(repositoryOffset === 0 ? {} : { repositoryOffset }),
         state: input.state,
         involvement,
         viewer,
@@ -1974,7 +1976,7 @@ export const make = Effect.gen(function* () {
     );
     for (const group of together.values()) {
       for (let start = 0; start < group.length; start += REPOSITORY_SEARCH_CHUNK) {
-        reads.push(readTogether(group.slice(start, start + REPOSITORY_SEARCH_CHUNK)));
+        reads.push(readTogether(group.slice(start, start + REPOSITORY_SEARCH_CHUNK), start));
       }
     }
     const batches = (yield* Effect.all(reads, { concurrency: REPOSITORY_CONCURRENCY })).flat();

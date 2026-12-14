@@ -504,9 +504,10 @@ export const make = Effect.gen(function* () {
   // repository's exact listing in one page, for a bounded number of repositories.
   const listAcrossByHead = (
     input: Parameters<NonNullable<PullRequestProviderApi["listChangeRequestsAcross"]>>[0],
-  ) =>
-    Effect.forEach(
-      input.cursor === undefined ? input.repositories.slice(0, HEAD_LISTING_REPOSITORIES) : [],
+  ) => {
+    const cap = Math.max(0, HEAD_LISTING_REPOSITORIES - (input.repositoryOffset ?? 0));
+    return Effect.forEach(
+      input.cursor === undefined ? input.repositories.slice(0, cap) : [],
       (repository) =>
         provider.listChangeRequests({ ...input, repository, cursor: undefined }).pipe(
           Effect.map((page) => ({ repository, page })),
@@ -524,7 +525,7 @@ export const make = Effect.gen(function* () {
           items: items.slice(0, input.limit),
           truncated:
             items.length > input.limit ||
-            input.repositories.length > HEAD_LISTING_REPOSITORIES ||
+            input.repositories.length > cap ||
             reads.some(({ page }) => page?.truncated === true),
           continues: false,
           // A repository that failed is read on its own, so its error reaches the reader.
@@ -532,6 +533,7 @@ export const make = Effect.gen(function* () {
         };
       }),
     );
+  };
 
   const provider: PullRequestProviderApi = {
     kind: SourceControlProviderKind.make("github"),
