@@ -888,6 +888,10 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),
+      /** Set only while the model's known quota is spent, so new work on it fails until then. */
+      outOfQuota: Schema.optional(
+        Schema.Struct({ resetsAt: ServerProviderUsageWindow.fields.resetsAt }),
+      ),
     }),
   ),
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */

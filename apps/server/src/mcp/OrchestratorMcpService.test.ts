@@ -3796,6 +3796,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           [bareInstanceId, 10],
         ]);
         let altEffort = "low";
+        const spentUntil = "2999-01-01T00:00:00.000Z";
         const providers = Effect.sync(() =>
           [...usage].map(([instanceId, usedPercent]) => ({
             ...providerSnapshot({ instanceId, driver, model }),
@@ -3821,7 +3822,15 @@ describe("OrchestratorMcpService provider resolution", () => {
             ],
             usageLimits: {
               checkedAt: "2026-09-13T00:00:00.000Z",
-              windows: [{ id: "five_hour", kind: "session" as const, label: "5h", usedPercent }],
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session" as const,
+                  label: "5h",
+                  usedPercent,
+                  ...(usedPercent < 100 ? {} : { resetsAt: spentUntil }),
+                },
+              ],
             },
           })),
         );
@@ -3903,7 +3912,12 @@ describe("OrchestratorMcpService provider resolution", () => {
             attachments: [],
             dispatchMode: { type: "start_immediately" },
           });
-          const { pools } = yield* service.capabilities(scope);
+          const { providers: listed, pools } = yield* service.capabilities(scope);
+          // Only the spent model is marked, before an agent picks it.
+          assert.deepEqual(
+            listed.map((provider) => provider.models.map((entry) => entry.outOfQuota)),
+            [[undefined], [{ resetsAt: spentUntil }], [undefined]],
+          );
           assert.deepEqual(pools, [
             {
               driver,
@@ -3996,7 +4010,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(named.code, "invalid_request");
           assert.equal(
             named.message,
-            'Requested provider instance "codex-alt" is out of quota for gpt-5.4; pass allowPoolFailover: true to use another pool instance.',
+            `Requested provider instance "codex-alt" is out of quota for gpt-5.4 until ${spentUntil}; pass allowPoolFailover: true to use another pool instance.`,
           );
 
           const moved = yield* create("named-failover", {

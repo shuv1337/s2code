@@ -1401,6 +1401,15 @@ describe("CursorAdapterV2", () => {
           tasks: ["7 awaited"],
           sessionScoped: true,
         });
+        // A wait that arrives after the shell ended but before its wake ran names a real task.
+        assert.deepStrictEqual(
+          yield* harness.session.awaitBackgroundTasks!({
+            providerThread,
+            taskIds: ["80"],
+            awaited: true,
+          }),
+          { matched: [], unmatchedKind: "finished" },
+        );
 
         // Rolling back stops what discarded runs left running and drops queued wakes.
         yield* thread.rollback(undefined, []);

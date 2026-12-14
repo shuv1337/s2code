@@ -1096,7 +1096,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             taskIds: [shellID],
             awaited: true,
           }),
-          { matched: [] },
+          { matched: [], unmatchedKind: "finished" },
         );
         const commandItems = commandItemsOf();
         const finalCommand = commandItems.at(-1);
@@ -5216,7 +5216,12 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               taskIds: [shellID],
               awaited: true,
             }),
-            { matched: shell === "running" ? [shellID] : [] },
+            shell === "running"
+              ? { matched: [shellID] }
+              : // An ended background shell is no wrong id: its held report still arrives below.
+                shell === "sync"
+                ? { matched: [] }
+                : { matched: [], unmatchedKind: "finished" },
           );
           if (shell === "sync") return;
           yield* runtime.startTurn(continuationTurn(thread, offers[0]!));
