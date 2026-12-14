@@ -10,7 +10,7 @@ import {
   OrchestratorMcpFailure,
   orchestratorMcpReadOnlySubagentSend,
   type ProjectId,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   type ProviderInteractionMode,
   type RuntimeMode,
   ThreadId,
@@ -26,6 +26,7 @@ import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2Pen
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -60,10 +61,16 @@ const suggestedThreadId = (threadId: ThreadId) => {
 };
 
 // No thread id has an unexpanded variable or placeholder, whitespace, an empty segment, or a cut launch hash.
-// Imported ids end in the provider's session id, which can be a transcript filename, so they are opaque.
+// Imported ids end in the provider's session id, which can be a transcript filename, so it is opaque.
+const isProviderInstanceId = Schema.is(ProviderInstanceId);
+const importedThreadId = (threadId: ThreadId) => {
+  const match = /^(?:thread_)?import:([^:]*):(.+)$/s.exec(threadId);
+  return match !== null && isProviderInstanceId(match[1]);
+};
+
 const malformedThreadId = (threadId: ThreadId) =>
   !hasThreadLinks(threadId) &&
-  !threadId.replace(/^thread_/, "").startsWith("import:") &&
+  !importedThreadId(threadId) &&
   (/[\s${}<>]|::|^:|:$|^(?:undefined|null)$/.test(threadId) ||
     (threadId.startsWith("mcp:launch:") && !/^mcp:launch:[0-9a-f]{64}(?::|$)/.test(threadId)));
 

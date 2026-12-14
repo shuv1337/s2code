@@ -76,6 +76,9 @@ it.effect("calls a malformed id malformed instead of pointing at linked environm
       "mcp:launch:undefined",
       "undefined",
       "${T3_THREAD_ID}",
+      "import:pi:",
+      "import::session",
+      "thread_import:pi:",
     ]) {
       const error = yield* readBare([], client, ThreadId.make(threadId));
 
