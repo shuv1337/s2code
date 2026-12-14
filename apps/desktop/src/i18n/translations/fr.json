@@ -1,43 +1,21 @@
 {
   "591a8c13107d03e0": "Échec du démarrage de S2Code",
   "f0b976c2079aab5f": "Ce home S2Code n’est pas disponible",
-  "a296e790f9a214aa": [
-    "Passer à ",
-    [
-      "requestedApp"
-    ],
-    " ?"
-  ],
+  "a296e790f9a214aa": ["Passer à ", ["requestedApp"], " ?"],
   "0ce4afa127b42905": [
     "Le changement fermera ",
-    [
-      "runningApp"
-    ],
+    ["runningApp"],
     ". Les commandes des terminaux locaux s’arrêteront et les agents en cours d’exécution pourraient être interrompus."
   ],
-  "ca6445ddae9080f7": [
-    "Passer à ",
-    [
-      "requestedApp"
-    ]
-  ],
+  "ca6445ddae9080f7": ["Passer à ", ["requestedApp"]],
   "744985ab3a0d1e4e": "Annuler",
-  "a1f25b9eb19f653d": [
-    "Impossible de passer à ",
-    [
-      "requestedApp"
-    ]
-  ],
+  "a1f25b9eb19f653d": ["Impossible de passer à ", ["requestedApp"]],
   "e596d72661bcd5cc": "Vérifiez que l’application est toujours installée et que vous avez l’autorisation de l’ouvrir.",
   "bc6141a0927f0417": [
     "Après ce message, ",
-    [
-      "runningApp"
-    ],
+    ["runningApp"],
     " se fermera. Ouvrez ",
-    [
-      "requestedApp"
-    ],
+    ["requestedApp"],
     " vous-même pour continuer."
   ],
   "f562ba38511bdeda": "Enter the root URL of a running S2Code development server on this device, your LAN or your tailnet.",
@@ -47,88 +25,46 @@
   "0d4569fb5cff90e0": "Recherche d’une version plus récente…",
   "be924a534cb8ecc5": [
     "La version ",
-    [
-      "version"
-    ],
+    ["version"],
     " est disponible. Elle peut contenir un correctif."
   ],
-  "72dea87608e4858d": [
-    "Mettre à jour vers ",
-    [
-      "version"
-    ]
-  ],
+  "72dea87608e4858d": ["Mettre à jour vers ", ["version"]],
   "0357c9ab56defb21": [
     "Téléchargement de ",
-    [
-      "version"
-    ],
+    ["version"],
     ". ",
-    [
-      "productName"
-    ],
+    ["productName"],
     " redémarrera une fois le téléchargement terminé."
   ],
   "4205c1cb57cbe702": [
     "Téléchargement de ",
-    [
-      "version"
-    ],
+    ["version"],
     " (",
-    [
-      "percent"
-    ],
+    ["percent"],
     " %). ",
-    [
-      "productName"
-    ],
+    ["productName"],
     " redémarrera une fois le téléchargement terminé."
   ],
   "542df728e6d87def": "Consultez la page des versions pour trouver une mise à jour.",
   "c53bda742e62e95f": "Ouvrir les versions",
   "d9aa990eed7a164e": [
     "La politique gérée de votre organisation a empêché ",
-    [
-      "productName"
-    ],
+    ["productName"],
     " de démarrer. Envoyez les détails ci-dessous à votre administrateur informatique."
   ],
-  "d2f518d343873ae1": [
-    [
-      "productName"
-    ],
-    " n’a pas pu démarrer"
-  ],
+  "d2f518d343873ae1": [["productName"], " n’a pas pu démarrer"],
   "2a1bb6d6e945a5e9": "Copier les détails",
   "36376190a4b2e0fa": "Quitter",
   "8ac85f6f6b935f15": "Le serveur n’a écrit aucune sortie.",
-  "4b99117c06a10209": [
-    "Version ",
-    [
-      "version"
-    ],
-    ". Journaux : ",
-    [
-      "logDir"
-    ]
-  ],
+  "4b99117c06a10209": ["Version ", ["version"], ". Journaux : ", ["logDir"]],
   "1c5d69b2b4dd8162": [
     "Version ",
-    [
-      "version"
-    ],
+    ["version"],
     ". ",
-    [
-      "productName"
-    ],
+    ["productName"],
     " réessaie en arrière-plan. Pour le mettre à jour depuis un terminal, exécutez"
   ],
-  "cadc39f6551be2e4": [
-    "Journaux : ",
-    [
-      "logDir"
-    ]
-  ],
+  "cadc39f6551be2e4": ["Journaux : ", ["logDir"]],
   "5ba38913a5ced4b4": "This version of S2Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "4f12f349194f1c68": "Le backend WSL est toujours indisponible",
   "42dfc4ee94bd3c85": "S2Code utilisera le backend Windows pour ce lancement et réessaiera WSL au prochain démarrage de l’app.",
@@ -136,89 +72,53 @@
   "218848ae9fbe3587": "Retour au backend Windows pour que S2Code puisse s’ouvrir. Réactivez le backend WSL depuis Paramètres > Partage et accès une fois la distribution WSL réparée.",
   "6b322139dd587712": [
     "Un autre serveur S2Code, comme le service en arrière-plan, utilise ce répertoire de données, ou un ancien service en arrière-plan est configuré pour lui. Arrêtez ce serveur ou essayez `",
-    [
-      "cli"
-    ],
+    ["cli"],
     " update`. Si l’ancien lanceur ne peut pas se mettre à jour, exécutez `",
-    [
-      "cli"
-    ],
+    ["cli"],
     " service uninstall` puis, si besoin, réinstallez avec `",
-    [
-      "cli"
-    ],
+    ["cli"],
     " service install` depuis une CLI à jour. Utilisez `npx shuv2code@latest` si `",
-    [
-      "cli"
-    ],
+    ["cli"],
     "` est absent ou obsolète, et passez `--base-dir` avec le home S2Code du service à chaque commande. Rouvrez ensuite S2Code. Vous pouvez aussi définir un S2CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
   ],
   "c9793fb9ba603fc7": [
     "Le service en arrière-plan de S2Code utilise ce home S2Code (PID ",
-    [
-      "pid"
-    ],
+    ["pid"],
     ", port ",
-    [
-      "port"
-    ],
+    ["port"],
     ", version ",
-    [
-      "version"
-    ],
+    ["version"],
     "). Arrêtez-le avec `",
-    [
-      "cli"
-    ],
+    ["cli"],
     " service uninstall` en passant `--base-dir` avec ce home S2Code, puis rouvrez S2Code. Vous pouvez aussi définir un S2CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
   ],
   "d2d197a94062147c": [
     "Le service en arrière-plan de S2Code utilise ce home S2Code (PID ",
-    [
-      "pid"
-    ],
+    ["pid"],
     ", port ",
-    [
-      "port"
-    ],
+    ["port"],
     "). Arrêtez-le avec `",
-    [
-      "cli"
-    ],
+    ["cli"],
     " service uninstall` en passant `--base-dir` avec ce home S2Code, puis rouvrez S2Code. Vous pouvez aussi définir un S2CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
   ],
   "7de03fe62ea32173": [
     "Un autre serveur S2Code (par exemple `",
-    [
-      "cli"
-    ],
+    ["cli"],
     " serve`, ou un serveur démarré via SSH) utilise ce home S2Code (PID ",
-    [
-      "pid"
-    ],
+    ["pid"],
     ", port ",
-    [
-      "port"
-    ],
+    ["port"],
     ", version ",
-    [
-      "version"
-    ],
+    ["version"],
     "). Si une app S2Code sur une autre machine l’a démarré via SSH, cette app le redémarre : supprimez ou déconnectez-y cet environnement SSH, ou quittez cette app. Arrêtez ensuite le serveur et rouvrez S2Code. Vous pouvez aussi définir un S2CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
   ],
   "c032cce0bd694587": [
     "Un autre serveur S2Code (par exemple `",
-    [
-      "cli"
-    ],
+    ["cli"],
     " serve`, ou un serveur démarré via SSH) utilise ce home S2Code (PID ",
-    [
-      "pid"
-    ],
+    ["pid"],
     ", port ",
-    [
-      "port"
-    ],
+    ["port"],
     "). Si une app S2Code sur une autre machine l’a démarré via SSH, cette app le redémarre : supprimez ou déconnectez-y cet environnement SSH, ou quittez cette app. Arrêtez ensuite le serveur et rouvrez S2Code. Vous pouvez aussi définir un S2CODE_HOME distinct et vous appairer avec le serveur en cours d’exécution."
   ],
   "90ccaf218f2b1927": "Configurer l’enregistrement de l’écran",
@@ -230,96 +130,29 @@
   "8930286b4c6e67d8": "Aucune autorité de confiance n’a émis ce certificat.",
   "fafa28a9a0c86ad8": "Ce certificat ne correspond pas à cette adresse.",
   "534feb3050ddeb82": "Ce certificat a expiré ou n’est pas encore valide.",
-  "b5c3a0e2519a5be0": [
-    [
-      "origin"
-    ],
-    " veut utiliser votre caméra et votre micro"
-  ],
-  "b1ae3d5ae4066f18": [
-    [
-      "origin"
-    ],
-    " veut utiliser votre micro"
-  ],
-  "fae6dfa023d0a4a4": [
-    [
-      "origin"
-    ],
-    " veut utiliser votre caméra"
-  ],
+  "b5c3a0e2519a5be0": [["origin"], " veut utiliser votre caméra et votre micro"],
+  "b1ae3d5ae4066f18": [["origin"], " veut utiliser votre micro"],
+  "fae6dfa023d0a4a4": [["origin"], " veut utiliser votre caméra"],
   "6890edb9ed7b6c0c": "macOS a empêché S2Code d’utiliser votre caméra et votre micro",
   "a6357493bae7990c": "macOS a empêché S2Code d’utiliser votre micro",
   "1a0c9c3696426d8e": "macOS a empêché S2Code d’utiliser votre caméra",
   "c345d00924a92be1": "Ouvrir",
-  "7fbe6d61df6b59b8": [
-    "Ouvrir ce lien ",
-    [
-      "protocol"
-    ],
-    " ?"
-  ],
-  "e2bde7802b0fb8b2": [
-    "Une page du navigateur veut ouvrir une autre application :\n\n",
-    [
-      "url"
-    ]
-  ],
+  "7fbe6d61df6b59b8": ["Ouvrir ce lien ", ["protocol"], " ?"],
+  "e2bde7802b0fb8b2": ["Une page du navigateur veut ouvrir une autre application :\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "Faire confiance et mémoriser",
-  "1c99bdb4ea717497": [
-    [
-      "host"
-    ],
-    " a un certificat non fiable"
-  ],
-  "cf80c5ce72c27154": [
-    "Délivré à : ",
-    [
-      "name"
-    ]
-  ],
-  "b6276c40af82225c": [
-    "Délivré par : ",
-    [
-      "name"
-    ]
-  ],
-  "d6aea91e5a2a33c0": [
-    "Valide : ",
-    [
-      "start"
-    ],
-    " – ",
-    [
-      "end"
-    ]
-  ],
-  "b6885e2f5a4dda1a": [
-    "Empreinte : ",
-    [
-      "fingerprint"
-    ]
-  ],
+  "1c99bdb4ea717497": [["host"], " a un certificat non fiable"],
+  "cf80c5ce72c27154": ["Délivré à : ", ["name"]],
+  "b6276c40af82225c": ["Délivré par : ", ["name"]],
+  "d6aea91e5a2a33c0": ["Valide : ", ["start"], " – ", ["end"]],
+  "b6885e2f5a4dda1a": ["Empreinte : ", ["fingerprint"]],
   "adb80c5e0028772a": "Faites-lui confiance uniquement si vous savez que ce certificat appartient au site. Effacer les cookies de ce profil de navigateur l’oublie.",
-  "08b5d738539b7463": [
-    "Impossible de faire confiance au certificat de ",
-    [
-      "host"
-    ]
-  ],
+  "08b5d738539b7463": ["Impossible de faire confiance au certificat de ", ["host"]],
   "5d112e98903d5689": "S2Code n’a pas pu enregistrer cette approbation, la page reste donc bloquée. Vérifiez que le disque n’est pas plein et que son dossier de données est accessible en écriture, puis réessayez.",
   "68efd8afc5acda41": "Autoriser",
   "b99b41c2bbd45a69": "Bloquer",
-  "50f30c68d9047924": [
-    [
-      "origin"
-    ],
-    " souhaite connaître votre position"
-  ],
+  "50f30c68d9047924": [["origin"], " souhaite connaître votre position"],
   "d2531b5fc19c58b3": [
-    [
-      "origin"
-    ],
+    ["origin"],
     " veut voir le texte et les images copiés dans le presse-papiers"
   ],
   "ea7654e50b26336a": "Autorisez S2Code dans Réglages Système › Confidentialité et sécurité, puis redémarrez S2Code.",
@@ -327,12 +160,7 @@
   "21da1557b49dac2b": "Rester",
   "91e43e48467582a4": "Quitter cette page ?",
   "024cc23f99870bbd": "Les modifications apportées ne seront peut-être pas enregistrées.",
-  "2605288cfd106cc8": [
-    "Aperçu · ",
-    [
-      "title"
-    ]
-  ],
+  "2605288cfd106cc8": ["Aperçu · ", ["title"]],
   "5fc83e63e028cfed": "Aperçu du navigateur",
   "9a977b37cce7d9ea": "Clé d’accès sans nom",
   "8cfcc2b2943aae3e": "Choisir une clé d’accès",
@@ -341,89 +169,32 @@
   "e0b83984bb26f730": "Stable",
   "401d077e95c45668": "Vous êtes à jour !",
   "39dc8d1a18f29248": [
-    [
-      "productName"
-    ],
+    ["productName"],
     " ",
-    [
-      "version"
-    ],
+    ["version"],
     " est actuellement la version la plus récente."
   ],
   "c38ec1ad5100c82e": "Mise à jour manuelle requise",
-  "412c86e8c5688837": [
-    [
-      "productName"
-    ],
-    " ",
-    [
-      "version"
-    ],
-    " est disponible."
-  ],
+  "412c86e8c5688837": [["productName"], " ", ["version"], " est disponible."],
   "50423d47fe8e463f": "Cette copie ne peut pas installer les mises à jour. Lancez directement l’AppImage ou installez le paquet .deb sous Ubuntu ou Debian.",
   "9836bb67559ddebc": "Voir les téléchargements",
   "e821adbeb7085e2f": "Plus tard",
   "bc180ba81f137d59": "Mise à jour disponible",
-  "fb0ef825cfde6d5d": [
-    "Une nouvelle version de ",
-    [
-      "productName"
-    ],
-    " est disponible."
-  ],
-  "5708c5883d53dc12": [
-    "Vous utilisez ",
-    [
-      "productName"
-    ],
-    " ",
-    [
-      "version"
-    ],
-    "."
-  ],
+  "fb0ef825cfde6d5d": ["Une nouvelle version de ", ["productName"], " est disponible."],
+  "5708c5883d53dc12": ["Vous utilisez ", ["productName"], " ", ["version"], "."],
   "716c7a6c7bba40ad": "Télécharger",
   "6b1b0f96f8c91702": "Téléchargement de la mise à jour",
   "4c507fe90d8dc845": [
     "Une nouvelle version de ",
-    [
-      "productName"
-    ],
+    ["productName"],
     " est déjà en cours de téléchargement."
   ],
-  "5ddf67f30f377694": [
-    [
-      "productName"
-    ],
-    " ",
-    [
-      "version"
-    ],
-    " est déjà en cours de téléchargement."
-  ],
+  "5ddf67f30f377694": [["productName"], " ", ["version"], " est déjà en cours de téléchargement."],
   "e53efea34895f488": "Mise à jour prête",
-  "391714f9e56d6175": [
-    "Une nouvelle version de ",
-    [
-      "productName"
-    ],
-    " est prête à être installée."
-  ],
-  "39ebd2022896285f": [
-    [
-      "productName"
-    ],
-    " ",
-    [
-      "version"
-    ],
-    " est prêt à être installé."
-  ],
+  "391714f9e56d6175": ["Une nouvelle version de ", ["productName"], " est prête à être installée."],
+  "39ebd2022896285f": [["productName"], " ", ["version"], " est prêt à être installé."],
   "b9e93c6fda645da6": [
-    [
-      "productName"
-    ],
+    ["productName"],
     " va redémarrer pour l’installer. Les tâches en cours seront interrompues."
   ],
   "2a756fa33474e953": "Redémarrer",
@@ -431,49 +202,26 @@
   "fd5639b545281ae6": "Impossible de rechercher des mises à jour.",
   "e370358afa225f8f": [
     "Cette version ",
-    [
-      "build"
-    ],
+    ["build"],
     " ne peut pas se mettre à jour seule depuis le canal ",
-    [
-      "saved"
-    ],
+    ["saved"],
     ". Remettez le canal de mise à jour sur ",
-    [
-      "build"
-    ],
+    ["build"],
     ", ou utilisez Consulter à côté de Canal de mise à jour pour relancer le passage à ",
-    [
-      "saved"
-    ],
+    ["saved"],
     "."
   ],
   "1f5f812f6dfbddce": "Une erreur inconnue s’est produite. Veuillez réessayer plus tard.",
   "21f3082feec7a4a3": "Mises à jour indisponibles",
   "f50c240922fc42a6": "Les mises à jour automatiques ne sont pas disponibles pour le moment.",
-  "461d2709ee66419a": [
-    "À propos de ",
-    [
-      "appName"
-    ]
-  ],
+  "461d2709ee66419a": ["À propos de ", ["appName"]],
   "7899be6b2ab267c9": "Rechercher des mises à jour...",
   "87111169e6f002e4": "Paramètres...",
   "4a68edd86ac8138e": "Services",
-  "ea5807311cde5ccb": [
-    "Masquer ",
-    [
-      "appName"
-    ]
-  ],
+  "ea5807311cde5ccb": ["Masquer ", ["appName"]],
   "ed6261c81e85b1be": "Masquer les autres",
   "683ee862a8f20cb3": "Tout afficher",
-  "3b81d07d6c446645": [
-    "Quitter ",
-    [
-      "appName"
-    ]
-  ],
+  "3b81d07d6c446645": ["Quitter ", ["appName"]],
   "0d91c5bf1f88e860": "Fichier",
   "3d4f5cfdfbc1ee83": "Fermer les outils de développement",
   "2fc9e196cf9b50a6": "Fermer la fenêtre",
