@@ -135,7 +135,11 @@ function gitHubProviderFailure(
 ): PullRequestProviderFailure {
   switch (error._tag) {
     case "GitHubCliMissingError":
-      return { reason: "missing-tool" };
+      return { reason: "missing-tool", accessHint: error.message };
+    case "GitHubCliFailedError":
+    case "GitHubCliTimeoutError":
+    case "GitHubAppSessionError":
+      return { reason: "failed", accessHint: error.message };
     case "GitHubNotSignedInError":
     case "GitHubHostDisabledError":
     case "SettingsSecretUnresolvedError":

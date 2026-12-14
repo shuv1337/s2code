@@ -379,6 +379,32 @@ describe("GitHub requests with the app sign-in", () => {
     });
   });
 
+  it.effect("explains missing server gh credentials to both listing tools", () => {
+    const { layer, requests } = harness({ ghSignedIn: false, handle: answerUser });
+    return Effect.gen(function* () {
+      const prs = yield* GitHubPullRequestProvider.make;
+      const issues = yield* GitHubIssueTracker.make;
+      const target = { cwd: "/w", host: "github.com" };
+      const viewer = yield* Effect.flip(prs.getViewer(target));
+      const listing = yield* Effect.flip(
+        issues.listIssues({
+          ...target,
+          scope: "acme/web",
+          state: "open",
+          involvement: "all",
+          sort: "updated",
+          limit: 10,
+        }),
+      );
+      expect(viewer.reason).toBe("unauthenticated");
+      expect(listing.detail).toBe(viewer.accessHint);
+      expect(listing.detail).toContain("Git remote access");
+      expect(listing.detail).toContain("gh auth login --hostname github.com");
+      expect(listing.detail).toContain("Settings → Source control & issues");
+      expect(requests).toHaveLength(0);
+    }).pipe(Effect.provide(GitHubPullRequestApi.layer.pipe(Layer.provideMerge(layer))));
+  });
+
   it.effect(
     "reports a rejected server token to PR and issue callers without switching to gh",
     () => {
@@ -409,6 +435,7 @@ describe("GitHub requests with the app sign-in", () => {
         expect(watch.accessHint).toBe(read.accessHint);
         expect(read.reason).toBe("unauthenticated");
         expect(read.accessHint).toContain("GH_TOKEN");
+        expect(read.accessHint).toContain("Git remote access");
         expect(read.accessHint).toContain("github.com");
         expect(read.accessHint).not.toContain("stale-server-token");
         const link = yield* Effect.flip(
