@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { GraphQLClient, GraphQLClientError, GraphQLGroup } from "effect/graphql";
+import { GraphQLClient, type GraphQLClientError, GraphQLGroup } from "effect/graphql";
 import {
   IssueTrackerKind,
   type IssueCapabilities,
@@ -106,33 +106,33 @@ function searchQuery(
   ].join(" ");
 }
 
-function reasonFor(
+function issueFailure(
+  operation: string,
   error: GitHubRequestPolicy.GitHubApiError | GraphQLClientError.GraphQLClientError,
-): IssueTrackerError["reason"] {
+): Pick<IssueTrackerError, "reason" | "detail"> {
   switch (error._tag) {
     case "GitHubCliMissingError":
-      return "missing-tool";
+      return { reason: "missing-tool", detail: error.message };
+    case "GitHubCliFailedError":
+    case "GitHubCliTimeoutError":
+    case "GitHubAppSessionError":
+      return { reason: "failed", detail: error.message };
     case "GitHubNotSignedInError":
     case "GitHubHostDisabledError":
     case "SettingsSecretUnresolvedError":
     case "GitHubApiAuthenticationError":
-      return "unauthenticated";
+      return { reason: "unauthenticated", detail: error.message };
     case "GitHubApiRateLimitError":
     case "SourceControlRateLimitPausedError":
-      return "rate-limited";
+      return { reason: "rate-limited", detail: "GitHub API rate limit exceeded." };
     case "GitHubApiNotFoundError":
-      return "not-found";
+      return { reason: "not-found", detail: "GitHub could not find the requested issue." };
+    case "GraphQLClientError":
+      return { reason: "failed", detail: `GitHub returned an unreadable ${operation} response.` };
     default:
-      return "failed";
+      return { reason: "failed", detail: "The GitHub issue request failed." };
   }
 }
-
-const FAILURE_DETAIL: Record<Exclude<IssueTrackerError["reason"], "unauthenticated">, string> = {
-  "missing-tool": "GitHub CLI is not installed.",
-  "rate-limited": "GitHub API rate limit exceeded.",
-  "not-found": "GitHub could not find the requested issue.",
-  failed: "The GitHub issue request failed.",
-};
 
 const group = GraphQLGroup.merge(
   IssuesGraphQLGroup,
@@ -145,22 +145,14 @@ export const make = Effect.gen(function* () {
 
   const fail =
     (operation: string) =>
-    (error: GitHubRequestPolicy.GitHubApiError | GraphQLClientError.GraphQLClientError) => {
-      const reason = reasonFor(error);
-      return new IssueTrackerError({
+    (error: GitHubRequestPolicy.GitHubApiError | GraphQLClientError.GraphQLClientError) =>
+      new IssueTrackerError({
         tracker: KIND,
         operation,
-        reason,
-        detail:
-          reason === "unauthenticated"
-            ? error.message
-            : GraphQLClientError.isGraphQLClientError(error)
-              ? `GitHub returned an unreadable ${operation} response.`
-              : FAILURE_DETAIL[reason],
+        ...issueFailure(operation, error),
         ...("retryAt" in error && error.retryAt !== undefined ? { retryAt: error.retryAt } : {}),
         cause: error,
       });
-    };
 
   const invalid = (operation: string, detail: string, reason: "failed" | "not-found" = "failed") =>
     new IssueTrackerError({ tracker: KIND, operation, reason, detail });

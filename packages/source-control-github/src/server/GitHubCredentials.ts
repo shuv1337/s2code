@@ -47,6 +47,7 @@ export interface GitHubCredential {
 }
 
 const SETTINGS = "Settings → Source control & issues";
+const GIT_ACCESS = "Git remote access can use different credentials from the GitHub API.";
 
 /**
  * Follows the access hint in errors an agent reads. Without it an agent that gets the work done
@@ -92,16 +93,16 @@ export function credentialRejectionHint(input: CredentialOrigin): string {
       const variables = isGitHubDotCom(host)
         ? "GH_TOKEN or GITHUB_TOKEN"
         : "GH_ENTERPRISE_TOKEN or GITHUB_ENTERPRISE_TOKEN";
-      return `GitHub rejected the server environment token for ${host}. ${variables} takes precedence over the gh login selected in Settings. Update or unset the variable where the server starts, then restart the server.`;
+      return `GitHub rejected the server environment token for ${host}. ${variables} overrides the gh login. Update or unset it where the server starts and restart the server, or save a token in ${SETTINGS}. ${GIT_ACCESS}`;
     }
     case "settings":
-      return `GitHub rejected the saved token for ${host}. Replace or remove it in ${SETTINGS}.`;
+      return `GitHub rejected the saved token for ${host}. Replace or remove it in ${SETTINGS}. ${GIT_ACCESS}`;
     case "app":
-      return `GitHub rejected the app sign-in for ${host}. Sign in again under ${SETTINGS}.`;
+      return `GitHub rejected the app sign-in for ${host}. Sign in again under ${SETTINGS}. ${GIT_ACCESS}`;
     case "gh":
-      return `GitHub rejected the gh login${account === undefined ? "" : ` for ${account}`} on ${host}. Run \`gh auth login --hostname ${host}\` on the server or select another account in ${SETTINGS}.`;
+      return `GitHub rejected the gh login${account === undefined ? "" : ` for ${account}`} on ${host}. Run \`gh auth login --hostname ${host}\` as the server user or select another account in ${SETTINGS}. ${GIT_ACCESS}`;
     case undefined:
-      return `Check the GitHub account and host for ${host} in ${SETTINGS}.`;
+      return `Check the GitHub account and host for ${host} in ${SETTINGS}. ${GIT_ACCESS}`;
   }
 }
 
@@ -110,7 +111,7 @@ export class GitHubCliMissingError extends Schema.TaggedError<GitHubCliMissingEr
   { host: Schema.String },
 ) {
   override get message(): string {
-    return `No GitHub credential for ${this.host}: set GH_TOKEN, or install the GitHub CLI and run \`gh auth login\`.`;
+    return `The server could not find the GitHub CLI for ${this.host}. Connect an account in ${SETTINGS} or install gh on the server and run \`gh auth login --hostname ${this.host}\`. ${GIT_ACCESS}`;
   }
 }
 
@@ -119,9 +120,9 @@ export class GitHubNotSignedInError extends Schema.TaggedError<GitHubNotSignedIn
   { host: Schema.String, account: Schema.optional(Schema.String) },
 ) {
   override get message(): string {
-    return this.account === undefined
-      ? `No GitHub credential for ${this.host}: run \`gh auth login --hostname ${this.host}\`.`
-      : `No GitHub credential for ${this.account} on ${this.host}: run \`gh auth login --hostname ${this.host}\` for that account or pick another in Settings → Source control & issues.`;
+    if (!isGitHubHost(this.host)) return `Check the GitHub host in ${SETTINGS}.`;
+    const account = this.account === undefined ? "" : ` (account ${this.account})`;
+    return `The server's GitHub CLI returned no credential for ${this.host}${account}. Run \`gh auth login --hostname ${this.host}\` as the server user or connect an account in ${SETTINGS}. ${GIT_ACCESS}`;
   }
 }
 
@@ -130,7 +131,7 @@ export class GitHubHostDisabledError extends Schema.TaggedError<GitHubHostDisabl
   { host: Schema.String },
 ) {
   override get message(): string {
-    return `GitHub host ${this.host} is turned off in Settings → Source control & issues.`;
+    return `GitHub host ${this.host} is turned off in ${SETTINGS}.`;
   }
 }
 
@@ -139,7 +140,7 @@ export class GitHubCliFailedError extends Schema.TaggedError<GitHubCliFailedErro
   { host: Schema.String, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return `The GitHub CLI could not hand over a credential for ${this.host}. Check \`gh auth status\` on the server.`;
+    return `The GitHub CLI could not hand over a credential for ${this.host}. Check \`gh auth status\` as the server user or connect an account in ${SETTINGS}. ${GIT_ACCESS}`;
   }
 }
 
@@ -148,7 +149,7 @@ export class GitHubCliTimeoutError extends Schema.TaggedError<GitHubCliTimeoutEr
   { host: Schema.String, timeoutMs: Schema.Number, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return `The GitHub CLI did not hand over a credential for ${this.host} within ${this.timeoutMs / 1000} seconds. The server may be overloaded; try again.`;
+    return `The GitHub CLI did not hand over a credential for ${this.host} within ${this.timeoutMs / 1000} seconds. Retry or connect an account in ${SETTINGS}.`;
   }
 }
 

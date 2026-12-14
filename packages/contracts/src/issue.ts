@@ -531,7 +531,9 @@ export class IssueUnavailableError extends Schema.TaggedError<IssueUnavailableEr
   override get message(): string {
     switch (this.reason) {
       case "tool-missing":
-        return "The tool this tracker is read through is not installed or set up.";
+        return (
+          this.requirement ?? "The tool this tracker is read through is not installed or set up."
+        );
       case "unauthenticated":
         return this.requirement ?? "This tracker has no working credentials.";
       case "tracker-unsupported":

@@ -325,9 +325,11 @@ describe("IssueService", () => {
     }),
   );
 
-  it.effect("keeps the tracker's credential recovery instructions when linking by URL", () =>
+  it.effect.each([
+    { reason: "unauthenticated", detail: "Replace GH_TOKEN for github.com." },
+    { reason: "missing-tool", detail: "Install gh on the server." },
+  ] as const)("keeps $reason advice when linking by URL", ({ reason, detail }) =>
     Effect.gen(function* () {
-      const detail = "Replace GH_TOKEN for github.com.";
       const service = yield* makeService({
         projects: [project({ id: "web", repository: "acme/web" })],
         trackers: [
@@ -337,7 +339,7 @@ describe("IssueService", () => {
                 new IssueTrackerError({
                   operation: "getIssue",
                   tracker: GITHUB,
-                  reason: "unauthenticated",
+                  reason,
                   detail,
                 }),
               ),
