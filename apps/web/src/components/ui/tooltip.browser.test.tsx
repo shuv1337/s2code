@@ -117,6 +117,7 @@ it("keeps a held side popup in place when its trigger moves as the pointer enter
   await using screen = await render(
     <SharedTooltipProvider>
       <div className="group flex w-80 justify-end p-2">
+        <span className="me-auto">Thread title</span>
         {/* Like a sidebar row whose hover actions push its badge aside, then hide when the row loses hover. */}
         <SharedTooltipTrigger
           label="Linked pull request"
@@ -133,6 +134,12 @@ it("keeps a held side popup in place when its trigger moves as the pointer enter
   );
 
   const trigger = screen.getByRole("button", { name: "Badge" });
+  const restingLeft = trigger.element().getBoundingClientRect().left;
+  // Hovering the badge at rest would move it out from under the pointer, so reach it through the row.
+  await userEvent.hover(screen.getByText("Thread title"));
+  await vi.waitFor(() =>
+    expect(trigger.element().getBoundingClientRect().left).toBeLessThan(restingLeft),
+  );
   await userEvent.hover(trigger);
   const label = page.getByText("Linked pull request");
   await expect.element(label).toBeVisible();
