@@ -495,7 +495,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const maxAudioBytes =
     props.serverConfig?.environment.capabilities.fileAttachments?.maxUploadBytes;
+  // An alias picks the model at dispatch, so raw audio could reach a model that cannot read it.
   const acceptsAudio =
+    modelAlias === undefined &&
     hasEnvironmentVoiceCapture &&
     maxAudioBytes !== undefined &&
     findSelectedModel(selectedProviderStatus ?? undefined, currentModelSelection.model)

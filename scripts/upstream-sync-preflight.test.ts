@@ -404,18 +404,32 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
     }),
   );
 
-  it.effect("checks a fork test file that followed an upstream move at its destination", () =>
+  it.effect("checks a fork replay suite that followed an upstream move at its destination", () =>
     Effect.gen(function* () {
-      const { root, write, remove } = yield* fixture();
-      const moved = "apps/server/replays/fork.test.ts";
-      const check = () =>
-        gate(root, "fork-main", "upstream", undefined, undefined, { [forkTest]: moved });
-      yield* remove(forkTest);
+      const { root, git, write, remove } = yield* fixture();
+      const replay = "apps/server/src/orchestration-v2/testkit/Grok.integration.test.ts";
+      const moved = "apps/server/replays/Grok.replay.test.ts";
+      const suite = (driver: string) =>
+        `describe("Grok replay fixtures", () => {\n  itRunsReplayFixtures("${driver}", run);\n});\n`;
+      yield* write(replay, suite("grok"));
+      yield* git(["add", "."]);
+      yield* git(["commit", "--quiet", "-m", "Fork replay suite"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      const check = (target = moved) =>
+        gate(root, "fork-main", "upstream", undefined, undefined, { [replay]: target });
+      yield* remove(replay);
       expect(yield* check()).toEqual(["Fork tests"]);
-      yield* write(moved, 'it("first", () => {});\nit.effect("second", () => {});\n');
+      yield* write(moved, suite("grok"));
       expect(yield* check()).toEqual([]);
-      yield* write(moved, 'it("first", () => {});\n');
+      yield* write(moved, 'describe("Grok replay fixtures", () => {});\n');
       expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(moved, suite("pi"));
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(
+        forkTest,
+        `it("first", () => {});\nit.effect("second", () => {});\n${suite("grok")}`,
+      );
+      expect(yield* check(forkTest)).toEqual(["Fork tests"]);
     }),
   );
 

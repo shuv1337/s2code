@@ -465,7 +465,7 @@ function UsageScreen(props: {
                         ) : (
                           <ChartCard {...chart} height={CHART_HEIGHT} />
                         )}
-                        {cursorAccessEnvironments.length > 0 ? (
+                        {cursorAccessEnvironments.length > 0 && !hiddenProviders.has("cursor") ? (
                           <SettingsSection title={gt`Providers`}>
                             {cursorAccessEnvironments.map((environment, index) => (
                               <CursorEnableRow

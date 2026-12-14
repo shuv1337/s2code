@@ -242,6 +242,7 @@ export function UsagePage() {
   const cursorAccessEnvironments = hiddenProviders.has("cursor")
     ? []
     : cursorKeychainAccessEnvironments(selectedEnvironments);
+  const limitsCursorAccessEnvironments = cursorKeychainAccessEnvironments(environments);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
@@ -527,9 +528,10 @@ export function UsagePage() {
                 now={limitsNow}
                 accessPrompts={accessPrompts}
                 cursorPrompt={
-                  cursorAccessEnvironments.length > 0 ? (
+                  // Limits ignores the usage filters, so its prompt covers every environment.
+                  limitsCursorAccessEnvironments.length > 0 ? (
                     <CursorEnableLimits
-                      environments={cursorAccessEnvironments}
+                      environments={limitsCursorAccessEnvironments}
                       onEnabled={() => {
                         void refresh();
                         void refreshLimits(false, true);

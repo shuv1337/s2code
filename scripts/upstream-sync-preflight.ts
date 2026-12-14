@@ -408,6 +408,10 @@ function scriptTestEntries(file: string, source: string) {
       const [name, ...modifiers] = callPath(factory ?? callee, aliases);
       const title = node.arguments[0];
       const literal = title && ts.isStringLiteralLike(title) ? title.text : undefined;
+      // A driver's replay suite registers all its fixture cases in one call.
+      if (name === "itRunsReplayFixtures" && modifiers.length === 0 && literal !== undefined) {
+        entries.push(JSON.stringify([...scopes, `itRunsReplayFixtures(${literal})`]));
+      }
       const modifier = modifiers.at(-1) ?? "";
       const usesFactory =
         modifier === "each" || modifier === "for" || conditionalTestFactories.has(modifier);
@@ -645,6 +649,17 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   const incoming = new Set(mergingTarget ? yield* changeNames(root, forkPoint, upstream) : []);
   const candidates = baseline.filter((file) => changed.has(file) || incoming.has(file));
   const violations: string[] = [];
+  const baselineFiles = new Set(baseline);
+  const moveTargets = Object.values(moves);
+  for (const [file, target] of Object.entries(moves)) {
+    if (!testFile.test(target))
+      violations.push(`${file}: move target ${target} is not a test file`);
+    else if (baselineFiles.has(target)) {
+      violations.push(`${file}: move target ${target} is already a baseline test file`);
+    } else if (moveTargets.filter((other) => other === target).length > 1) {
+      violations.push(`${file}: move target ${target} is the target of more than one move`);
+    }
+  }
   for (const file of candidates) {
     const fileRenames = Object.hasOwn(renames, file) ? renames[file] : undefined;
     const target = Object.hasOwn(moves, file) ? moves[file]! : file;

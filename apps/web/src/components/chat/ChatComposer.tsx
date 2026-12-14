@@ -2320,7 +2320,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             }),
         })
       : undefined;
+  // An alias picks the model at dispatch, so raw audio could reach a model that cannot read it.
   const acceptsAudio =
+    modelAlias === undefined &&
     !activePendingProgress &&
     fileStagingLimit !== null &&
     multipleModelSelections === null &&

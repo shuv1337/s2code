@@ -790,8 +790,12 @@ export function Composer(props: {
           queuedEdit.modelSelection,
         )
       : picks.current;
+  // An alias picks the model at dispatch, so raw audio could reach a model that cannot read it.
   const acceptsAudio =
-    dictationEnabled && maxAudioBytes !== undefined && audioModel?.supportsAudioInput === true;
+    modelAlias === undefined &&
+    dictationEnabled &&
+    maxAudioBytes !== undefined &&
+    audioModel?.supportsAudioInput === true;
   const editable = !uploading && !savingEdit && !handingOff;
   const dictation = useDictation({
     disabled: !editable,
