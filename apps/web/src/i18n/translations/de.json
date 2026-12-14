@@ -12556,6 +12556,16 @@
     "."
   ],
   "7fec460e56c58317": ["Upgrade auf T3 Chat Premier für bis zu ", ["premier"], " Tunnel."],
+  "b12d77d7bf015fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["used"], " tunnel in use · Unlimited"],
+        "other": [["used"], " tunnels in use · Unlimited"]
+      }
+    ]
+  ],
   "72ed38b42795f9db": [["used"], " von ", ["limit"], " Tunneln in Gebrauch"],
   "ae9db03c7a5a5562": "S2-Connect-Tunnel in Gebrauch",
   "be7772d0ebb06b2d": "Wechsle zu Tailscale oder hol dir mehr Tunnel, indem du dein T3-Chat-Abo verknüpfst (sorry!)",

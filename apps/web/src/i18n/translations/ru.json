@@ -13453,6 +13453,16 @@
     ["premier"],
     " туннелей."
   ],
+  "b12d77d7bf015fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["used"], " tunnel in use · Unlimited"],
+        "other": [["used"], " tunnels in use · Unlimited"]
+      }
+    ]
+  ],
   "72ed38b42795f9db": ["Используется ", ["used"], " из ", ["limit"], " туннелей"],
   "ae9db03c7a5a5562": "Используемые туннели S2 Connect",
   "be7772d0ebb06b2d": "Переключитесь на Tailscale или получите больше туннелей, привязав подписку T3 Chat (простите!)",

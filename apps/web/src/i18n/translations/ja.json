@@ -11879,6 +11879,16 @@
     ["premier"],
     " 個のトンネルを使えます。"
   ],
+  "b12d77d7bf015fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["used"], " tunnel in use · Unlimited"],
+        "other": [["used"], " tunnels in use · Unlimited"]
+      }
+    ]
+  ],
   "72ed38b42795f9db": [["limit"], " 個中 ", ["used"], " 個のトンネルを使用中"],
   "ae9db03c7a5a5562": "使用中の S2 Connect トンネル",
   "be7772d0ebb06b2d": "Tailscale に切り替えるか、T3 Chat のサブスクリプションをリンクしてトンネルを増やしてください (ごめんなさい!)",

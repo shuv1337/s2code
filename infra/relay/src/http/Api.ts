@@ -1228,9 +1228,11 @@ export const layerClientApi = HttpApiBuilder.group(
           const maxTunnelsOverride = yield* tunnelLimits
             .getOverride({ userId })
             .pipe(Effect.catch(() => relayInternalErrorResponse("internal_error")));
+          const unlimitedTunnels = tunnelLimits.isUnlimited({ userId });
           return {
             available: t3Chat.available,
             link,
+            ...(unlimitedTunnels ? { unlimitedTunnels: true } : {}),
             ...(maxTunnelsOverride === null ? {} : { maxTunnelsOverride }),
           };
         }, mapRelayCommonApiErrors("not_authorized")),

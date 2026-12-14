@@ -89,7 +89,9 @@ const identityStep =
 const failoverStep =
   "      - run: vp test run --reporter=verbose --silent=passed-only apps/server/src/orchestration-v2/UsageLimitFailover.integration.test.ts\n";
 const ciSource = `${minimalWorkflow}    steps:\n${retryStep}${identityStep}${failoverStep}`;
-const deploySource = `name: Deploy relay\n${minimalWorkflow}`;
+const unlimitedTunnelUsersDeployBinding =
+  "      RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ vars.RELAY_UNLIMITED_TUNNEL_USER_IDS }}\n";
+const deploySource = `name: Deploy relay\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    env:\n${unlimitedTunnelUsersDeployBinding}`;
 const fixtureWorkflows = [
   ".github/workflows/ci-full.yml",
   ".github/workflows/encrypted-windows-build.yml",
@@ -349,6 +351,12 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
           ".github/workflows/incoming.yml",
           null,
           "jobs:\n  upstream:\n    if: >-\n      ${{ secrets\n        ['UPSTREAM_TOKEN'] }}\n",
+        ],
+        [
+          "Workflows",
+          deploy,
+          deploySource,
+          deploySource.replace(unlimitedTunnelUsersDeployBinding, ""),
         ],
         ["Workflows", deploy, deploySource, `name: Changed deploy\n${ciSource}`],
         [

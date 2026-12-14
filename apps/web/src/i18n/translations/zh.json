@@ -11502,6 +11502,16 @@
     " 条。"
   ],
   "7fec460e56c58317": ["升级到 T3 Chat Premier 最多可用 ", ["premier"], " 条隧道。"],
+  "b12d77d7bf015fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["used"], " tunnel in use · Unlimited"],
+        "other": [["used"], " tunnels in use · Unlimited"]
+      }
+    ]
+  ],
   "72ed38b42795f9db": ["已使用 ", ["used"], "/", ["limit"], " 条隧道"],
   "ae9db03c7a5a5562": "已使用的 S2 Connect 隧道",
   "be7772d0ebb06b2d": "可以改用 Tailscale，或关联你的 T3 Chat 订阅来获取更多隧道（抱歉！）",

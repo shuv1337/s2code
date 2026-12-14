@@ -627,6 +627,7 @@ function T3ConnectTunnelUsage({ tunnelLimit }: { readonly tunnelLimit: number | 
     setUsedAtRefusal(usage.used);
   }
   const showLimitAlert =
+    !usage.unlimited &&
     tunnelLimit !== null &&
     !(usedAtRefusal !== null && usage.used !== null && usage.used < usedAtRefusal) &&
     !(usage.limit !== null && usage.limit > tunnelLimit);
@@ -635,9 +636,10 @@ function T3ConnectTunnelUsage({ tunnelLimit }: { readonly tunnelLimit: number | 
       <TunnelUsageMeter
         used={usage.used}
         limit={usage.limit}
+        unlimited={usage.unlimited}
         action={
           // At the cap the alert below carries the same actions.
-          !openAccountPage || showLimitAlert ? null : usage.upgrade ? (
+          !openAccountPage || showLimitAlert || usage.unlimited ? null : usage.upgrade ? (
             <InlineButton onClick={() => openAccountPage("t3-chat")}>
               <T>Get more tunnels</T>
             </InlineButton>

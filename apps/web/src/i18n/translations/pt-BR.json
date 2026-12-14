@@ -12485,6 +12485,16 @@
     ["premier"],
     " túneis."
   ],
+  "b12d77d7bf015fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["used"], " tunnel in use · Unlimited"],
+        "other": [["used"], " tunnels in use · Unlimited"]
+      }
+    ]
+  ],
   "72ed38b42795f9db": [["used"], " de ", ["limit"], " túneis em uso"],
   "ae9db03c7a5a5562": "Túneis do S2 Connect em uso",
   "be7772d0ebb06b2d": "Mude para o Tailscale ou ganhe mais túneis vinculando sua assinatura do T3 Chat (desculpe!)",

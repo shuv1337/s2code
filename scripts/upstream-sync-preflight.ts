@@ -330,6 +330,10 @@ const analyticsDoc = "docs/internals/08_product-analytics.md";
 const workflowDir = ".github/workflows";
 const ciPath = `${workflowDir}/ci.yml`;
 const deployPath = `${workflowDir}/deploy-relay.yml`;
+const unlimitedTunnelUsersDeployBinding =
+  "      RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ vars.RELAY_UNLIMITED_TUNNEL_USER_IDS }}\n";
+const withoutUnlimitedTunnelUsersBinding = (source: string) =>
+  source.replace(unlimitedTunnelUsersDeployBinding, "");
 const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
 const testFile =
@@ -892,11 +896,18 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
               violations.push(`${ciPath}: ${job} is missing: ${command}`);
           }
         }
-        if (
-          workflows.has("deploy-relay.yml") &&
-          (yield* git(root, ["show", `${base}:${deployPath}`])) !== (yield* read(deployPath))
-        ) {
-          violations.push(`${deployPath}: differs from ${baseRef}`);
+        if (workflows.has("deploy-relay.yml")) {
+          const currentDeploy = yield* read(deployPath);
+          if (!currentDeploy.includes(unlimitedTunnelUsersDeployBinding)) {
+            violations.push(`${deployPath}: missing unlimited tunnel user variable binding`);
+          }
+          const baseDeploy = yield* git(root, ["show", `${base}:${deployPath}`]);
+          if (
+            withoutUnlimitedTunnelUsersBinding(baseDeploy) !==
+            withoutUnlimitedTunnelUsersBinding(currentDeploy)
+          ) {
+            violations.push(`${deployPath}: differs from ${baseRef}`);
+          }
         }
         const changedWorkflows = new Set(added.map(({ file }) => file).filter(isWorkflow));
         const renamedFrom = changedWorkflows.size

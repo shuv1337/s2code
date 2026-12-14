@@ -110,10 +110,14 @@ export class ManagedTunnelLimits extends Context.Service<
     readonly getOverride: (input: {
       readonly userId: string;
     }) => Effect.Effect<number | null, ManagedTunnelLimitPersistenceError>;
+    /** Whether the authenticated Clerk user has no managed tunnel cap. */
+    readonly isUnlimited: (input: { readonly userId: string }) => boolean;
   }
 >()("t3code-relay/environments/ManagedTunnelLimits") {}
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("relay.managed_tunnel_limits.make")(function* (
+  unlimitedUserIds: ReadonlySet<string>,
+) {
   const db = yield* RelayDb.RelayDb;
   const t3Chat = yield* T3ChatAccounts.T3ChatAccounts;
 
@@ -148,6 +152,7 @@ const make = Effect.gen(function* () {
     getOverride: Effect.fn("relay.managed_tunnel_limits.get_override")(function* (input) {
       return yield* loadOverride(input.userId);
     }),
+    isUnlimited: (input) => unlimitedUserIds.has(input.userId),
     withCapacity: Effect.fn("relay.managed_tunnel_limits.with_capacity")(function* <A, E, R>(
       input: { readonly userId: string; readonly environmentId: string },
       reserve: Effect.Effect<A, E, R>,
@@ -168,6 +173,10 @@ const make = Effect.gen(function* () {
                 }),
             ),
           );
+
+        // Allowlisted authenticated users still take the per-user lock and reserve an allocation.
+        // The allowlist wins over a manual database cap.
+        if (unlimitedUserIds.has(input.userId)) return yield* reserve;
 
         const override = yield* loadOverride(input.userId);
         const baseMaxTunnels = override ?? DEFAULT_MANAGED_TUNNEL_LIMIT;
@@ -233,4 +242,7 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ManagedTunnelLimits, make);
+export const layerWithUnlimitedUsers = (userIds: ReadonlySet<string>) =>
+  Layer.effect(ManagedTunnelLimits, make(userIds));
+
+export const layer = layerWithUnlimitedUsers(new Set());

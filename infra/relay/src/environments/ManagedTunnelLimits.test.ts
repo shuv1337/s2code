@@ -15,6 +15,7 @@ import { DEFAULT_MANAGED_TUNNEL_LIMIT, type RelayT3ChatPlan } from "@t3tools/con
 import * as RelayDb from "../db.ts";
 import { relayManagedEndpointAllocations } from "../persistence/schema.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
+import { parseUnlimitedTunnelUserIds } from "../Config.ts";
 import * as ManagedTunnelLimits from "./ManagedTunnelLimits.ts";
 
 const BACKFILL_MIGRATION = "20261028062605_backfill_withdrawn_tunnel_allocations";
@@ -103,6 +104,7 @@ const reserve = (
     readonly activeTunnels: number;
     readonly plan: RelayT3ChatPlan | "lookup-fails";
     readonly lookups?: Array<string>;
+    readonly unlimitedUserIds?: ReadonlySet<string>;
   },
 ) =>
   Effect.gen(function* () {
@@ -110,7 +112,7 @@ const reserve = (
     return yield* limits.withCapacity({ userId: "user-1", environmentId: "env-new" }, Effect.void);
   }).pipe(
     Effect.provide(
-      ManagedTunnelLimits.layer.pipe(
+      ManagedTunnelLimits.layerWithUnlimitedUsers(input.unlimitedUserIds ?? new Set()).pipe(
         Layer.provide(
           Layer.succeed(
             RelayDb.RelayDb,
@@ -144,6 +146,53 @@ const getOverride = (override?: number) =>
   );
 
 describe("ManagedTunnelLimits", () => {
+  it.effect("uses five tunnels as the default cap", () =>
+    Effect.gen(function* () {
+      expect(DEFAULT_MANAGED_TUNNEL_LIMIT).toBe(5);
+
+      const error = yield* Effect.flip(
+        reserve({ activeTunnels: 5, plan: "free", unlimitedUserIds: new Set() }),
+      );
+      expect(error).toMatchObject({
+        _tag: "ManagedTunnelLimitExceeded",
+        activeTunnels: 5,
+        maxTunnels: 5,
+      });
+    }),
+  );
+
+  it.effect("lets an allowlisted Clerk user exceed the cap", () =>
+    reserve({
+      activeTunnels: 5,
+      plan: "free",
+      unlimitedUserIds: new Set(["user-1"]),
+    }),
+  );
+
+  it("fails closed for empty, wildcard, or malformed allowlists", () => {
+    expect(parseUnlimitedTunnelUserIds("").userIds).toEqual(new Set());
+    expect(parseUnlimitedTunnelUserIds(" ,  , ").userIds).toEqual(new Set());
+    expect(parseUnlimitedTunnelUserIds("*")).toMatchObject({
+      userIds: new Set(),
+      malformed: true,
+    });
+    expect(parseUnlimitedTunnelUserIds("user_owner, *")).toMatchObject({
+      userIds: new Set(),
+      malformed: true,
+    });
+    expect(parseUnlimitedTunnelUserIds("owner@example.com")).toMatchObject({
+      userIds: new Set(),
+      malformed: true,
+    });
+  });
+
+  it("trims valid Clerk user ids and ignores blank entries", () => {
+    expect(parseUnlimitedTunnelUserIds(" user_owner, ,user_backup, ")).toEqual({
+      userIds: new Set(["user_owner", "user_backup"]),
+      malformed: false,
+    });
+  });
+
   it.effect("rejects concurrent reservations past the limit", () => {
     const reserved: Array<string> = [];
     const attempts = DEFAULT_MANAGED_TUNNEL_LIMIT + 2;

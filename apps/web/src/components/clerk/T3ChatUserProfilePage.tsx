@@ -132,7 +132,7 @@ export function T3ChatUserProfilePage() {
           </ClerkUserProfileRow>
           {usage.used !== null && usage.limit !== null ? (
             <li className="border-t py-4">
-              <TunnelUsageMeter used={usage.used} limit={usage.limit} />
+              <TunnelUsageMeter used={usage.used} limit={usage.limit} unlimited={usage.unlimited} />
             </li>
           ) : null}
         </ul>
