@@ -59,6 +59,12 @@ const suggestedThreadId = (threadId: ThreadId) => {
   return encodedDelegatedTaskId(threadId);
 };
 
+// No thread id has an unexpanded variable or placeholder, whitespace, an empty segment, or a cut launch hash.
+const malformedThreadId = (threadId: ThreadId) =>
+  !hasThreadLinks(threadId) &&
+  (/[\s${}<>]|::|^:|:$|^(?:undefined|null)$/.test(threadId) ||
+    (threadId.startsWith("mcp:launch:") && !/^mcp:launch:[0-9a-f]{64}(?::|$)/.test(threadId)));
+
 // Attached-thread context ids are the thread id behind a `thread_` kind prefix.
 const attachedThreadContextPrefix = "thread_";
 
@@ -115,6 +121,12 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
         message: `\`${threadId}\` is a linked environment's id, not a thread id. Pass it as \`environmentId\`, and pass the final segment of \`t3-thread://v2/<environmentId>/<threadId>\` as \`threadId\`.`,
       });
     }
+  }
+  if (malformedThreadId(threadId)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "thread_not_found",
+      message: `${message} \`${threadId}\` is not a well-formed thread id; an unset variable or a shortened id makes one. Pass the full id, like \`mcp:launch:<64 hex>\` or \`mcp:<uuid>\`, from a completion notice or the thread's \`link\`.`,
+    });
   }
   let suggested: ThreadId | null = null;
   for (const candidate of candidateThreadIds(threadId, scope.environmentId)) {

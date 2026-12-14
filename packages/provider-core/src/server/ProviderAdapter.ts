@@ -965,7 +965,10 @@ export interface ProviderAdapterV2SessionRuntime {
   }) => Effect.Effect<
     {
       readonly matched: ReadonlyArray<string>;
-      /** For analytics when nothing matched: whether this session ever listed one of the ids. */
+      /**
+       * Set when nothing matched. `finished`: an id already ended and its completion still
+       * arrives, so the wait is not an error. `never_listed`: this session never listed one.
+       */
       readonly unmatchedKind?: "finished" | "never_listed";
     },
     ProviderAdapterV2Error

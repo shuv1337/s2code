@@ -68,6 +68,18 @@ it.effect("points an attached thread's thread_ context id at the thread it names
   }),
 );
 
+it.effect("calls a malformed id malformed instead of pointing at linked environments", () =>
+  Effect.gen(function* () {
+    for (const threadId of ["mcp:launch:", "mcp:launch:$T3_THREAD_ID", "mcp:launch:undefined"]) {
+      const error = yield* readBare([], client, ThreadId.make(threadId));
+
+      expect(error.code).toBe("thread_not_found");
+      expect(error.message).toContain("not a well-formed thread id");
+      expect(error.message).not.toContain("t3_environment_links");
+    }
+  }),
+);
+
 it.effect("identifies the target and effective caller ceiling when a thread write is refused", () =>
   Effect.gen(function* () {
     for (const [runtimeMode, interactionMode, code] of [
