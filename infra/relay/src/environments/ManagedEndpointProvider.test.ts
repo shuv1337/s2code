@@ -389,6 +389,7 @@ function makeTunnelLimits(
         return yield* reserve;
       }),
     getOverride: () => Effect.die("unused"),
+    isUnlimited: () => false,
   });
 }
 

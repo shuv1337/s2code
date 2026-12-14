@@ -143,7 +143,7 @@ function T3ConnectTunnelUsage() {
   if (usage.used === null || usage.limit === null) return null;
   return (
     <div className="border-t py-4">
-      <TunnelUsageMeter used={usage.used} limit={usage.limit} />
+      <TunnelUsageMeter used={usage.used} limit={usage.limit} unlimited={usage.unlimited} />
       {usage.upgrade ? (
         <p className="mt-2 text-xs leading-4.5 text-muted-foreground">
           {usage.upgrade === "link" && t3Chat.linkUrl ? (

@@ -330,6 +330,20 @@ const analyticsDoc = "docs/internals/08_product-analytics.md";
 const workflowDir = ".github/workflows";
 const ciPath = `${workflowDir}/ci.yml`;
 const deployPath = `${workflowDir}/deploy-relay.yml`;
+const unlimitedTunnelUsersSecret = "RELAY_UNLIMITED_TUNNEL_USER_IDS";
+const unlimitedTunnelUsersStepBinding = `          ${unlimitedTunnelUsersSecret}: \${{ secrets.${unlimitedTunnelUsersSecret} }}\n`;
+const preflightStepWithoutUnlimitedUsers =
+  "      - name: Verify fork relay ownership configuration\n        env:\n";
+const preflightStepWithUnlimitedUsers =
+  preflightStepWithoutUnlimitedUsers + unlimitedTunnelUsersStepBinding;
+const deployStepWithoutUnlimitedUsers =
+  "      - name: Deploy production relay stage\n        run: vp run --filter t3code-relay deploy --stage prod --yes --no-input ${{ inputs.force && '--force' || '' }}\n        env:\n";
+const deployStepWithUnlimitedUsers =
+  deployStepWithoutUnlimitedUsers + unlimitedTunnelUsersStepBinding;
+const withoutUnlimitedTunnelUsersBinding = (source: string) =>
+  source
+    .replace(preflightStepWithUnlimitedUsers, preflightStepWithoutUnlimitedUsers)
+    .replace(deployStepWithUnlimitedUsers, deployStepWithoutUnlimitedUsers);
 const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
 const testFile =
@@ -892,11 +906,21 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
               violations.push(`${ciPath}: ${job} is missing: ${command}`);
           }
         }
-        if (
-          workflows.has("deploy-relay.yml") &&
-          (yield* git(root, ["show", `${base}:${deployPath}`])) !== (yield* read(deployPath))
-        ) {
-          violations.push(`${deployPath}: differs from ${baseRef}`);
+        if (workflows.has("deploy-relay.yml")) {
+          const currentDeploy = yield* read(deployPath);
+          if (
+            !currentDeploy.includes(preflightStepWithUnlimitedUsers) ||
+            !currentDeploy.includes(deployStepWithUnlimitedUsers)
+          ) {
+            violations.push(`${deployPath}: missing step-scoped unlimited tunnel user bindings`);
+          }
+          const baseDeploy = yield* git(root, ["show", `${base}:${deployPath}`]);
+          if (
+            withoutUnlimitedTunnelUsersBinding(baseDeploy) !==
+            withoutUnlimitedTunnelUsersBinding(currentDeploy)
+          ) {
+            violations.push(`${deployPath}: differs from ${baseRef}`);
+          }
         }
         const changedWorkflows = new Set(added.map(({ file }) => file).filter(isWorkflow));
         const renamedFrom = changedWorkflows.size
@@ -908,9 +932,15 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
             before === undefined ? { jobs: undefined } : yield* decodeWorkflow(before);
           const { jobs, ...fields } =
             file === ciPath ? ci : yield* decodeWorkflow(yield* read(file));
-          const checkSecrets = (location: string, value: Schema.Json, oldValue: Schema.Json) => {
+          const checkSecrets = (
+            location: string,
+            value: Schema.Json,
+            oldValue: Schema.Json,
+            extraAllowed: ReadonlyArray<string> = [],
+          ) => {
             const allowed = new Set([
               ...invariants.workflowSecretAllowlist,
+              ...extraAllowed,
               ...secretReferences(oldValue),
             ]);
             for (const secret of secretReferences(value)) {
@@ -921,7 +951,12 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
           checkSecrets("workflow", fields, oldFields);
           for (const [jobName, job] of Object.entries(jobs)) {
             const oldJob = oldJobs?.[jobName];
-            checkSecrets(jobName, job, oldJob ?? null);
+            checkSecrets(
+              jobName,
+              job,
+              oldJob ?? null,
+              file === deployPath && jobName === "deploy_relay" ? [unlimitedTunnelUsersSecret] : [],
+            );
             if (job.secrets === "inherit" && oldJob?.secrets !== "inherit") {
               violations.push(`${file}: ${jobName} adds secrets: inherit`);
             }

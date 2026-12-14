@@ -13519,6 +13519,16 @@
     "."
   ],
   "7fec460e56c58317": ["Ulepsz do T3 Chat Premier, aby mieć do ", ["premier"], " tuneli."],
+  "b12d77d7bf015fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["used"], " tunnel in use · Unlimited"],
+        "other": [["used"], " tunnels in use · Unlimited"]
+      }
+    ]
+  ],
   "72ed38b42795f9db": [["used"], " z ", ["limit"], " tuneli w użyciu"],
   "ae9db03c7a5a5562": "Tunele S2 Connect w użyciu",
   "be7772d0ebb06b2d": "Przejdź na Tailscale albo zdobądź więcej tuneli, powiązując swoją subskrypcję T3 Chat (przepraszamy!)",

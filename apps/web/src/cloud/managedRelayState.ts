@@ -185,20 +185,26 @@ export type ManagedTunnelUpgrade = "link" | "pro" | "premier" | null;
 function managedTunnelCap(t3Chat: RelayT3ChatLinkResponse): {
   readonly limit: number;
   readonly upgrade: ManagedTunnelUpgrade;
+  readonly unlimited: boolean;
 } {
-  if (t3Chat.maxTunnelsOverride !== undefined) {
-    return { limit: t3Chat.maxTunnelsOverride, upgrade: null };
+  if (t3Chat.unlimitedTunnels === true) {
+    return { limit: DEFAULT_MANAGED_TUNNEL_LIMIT, upgrade: null, unlimited: true };
   }
-  if (!t3Chat.available) return { limit: DEFAULT_MANAGED_TUNNEL_LIMIT, upgrade: null };
+  if (t3Chat.maxTunnelsOverride !== undefined) {
+    return { limit: t3Chat.maxTunnelsOverride, upgrade: null, unlimited: false };
+  }
+  if (!t3Chat.available) {
+    return { limit: DEFAULT_MANAGED_TUNNEL_LIMIT, upgrade: null, unlimited: false };
+  }
   switch (t3Chat.link?.plan) {
     case "premier":
-      return { limit: T3CHAT_PLAN_TUNNEL_LIMITS.premier, upgrade: null };
+      return { limit: T3CHAT_PLAN_TUNNEL_LIMITS.premier, upgrade: null, unlimited: false };
     case "pro":
-      return { limit: T3CHAT_PLAN_TUNNEL_LIMITS.pro, upgrade: "premier" };
+      return { limit: T3CHAT_PLAN_TUNNEL_LIMITS.pro, upgrade: "premier", unlimited: false };
     case "free":
-      return { limit: DEFAULT_MANAGED_TUNNEL_LIMIT, upgrade: "pro" };
+      return { limit: DEFAULT_MANAGED_TUNNEL_LIMIT, upgrade: "pro", unlimited: false };
     case undefined:
-      return { limit: DEFAULT_MANAGED_TUNNEL_LIMIT, upgrade: "link" };
+      return { limit: DEFAULT_MANAGED_TUNNEL_LIMIT, upgrade: "link", unlimited: false };
   }
 }
 
@@ -227,6 +233,7 @@ export function useManagedTunnelUsage() {
     used,
     limit: cap?.limit ?? null,
     upgrade: cap?.upgrade ?? null,
+    unlimited: cap?.unlimited ?? false,
     loading: firstLoad(environments) || firstLoad(t3Chat),
     refresh: refreshManagedTunnelUsage,
   };

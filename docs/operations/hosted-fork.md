@@ -136,6 +136,44 @@ Required core variables in `production`:
 - `RELAY_TUNNEL_CLEANUP_MODE` _(optional; start `off`, verify `dry-run`, then `enabled`)_
 - `RELAY_LEGACY_TUNNEL_CLEANUP_MODE` _(optional; default `off`)_
 
+### Unlimited managed tunnel accounts
+
+The default managed tunnel cap is five. `RELAY_UNLIMITED_TUNNEL_USER_IDS` lets
+the relay operator exempt specific authenticated Clerk accounts without a
+database migration. The allowlist is checked only against the user ID in the
+verified relay principal. Blank entries are ignored; an unset or empty value
+exempts nobody. A wildcard or any value that is not a Clerk `user_...` ID makes
+the whole setting invalid, logs a warning without the configured IDs, and
+exempts nobody. An allowlist match takes precedence over the per-user cap in
+`relay_managed_tunnel_limits`; removing the match restores that manual cap (or
+the normal plan/default cap) for new tunnels.
+
+Find the account's ID in Clerk Dashboard under **Users**, then open the user and
+copy **User ID** from the profile. Do not use an email address. Store the
+comma-separated value as the optional `RELAY_UNLIMITED_TUNNEL_USER_IDS` secret
+on the protected `production` GitHub environment. Run this command and enter
+the value through its stdin prompt; do not pass the IDs in `--body` or any other
+command argument:
+
+```sh
+gh secret set RELAY_UNLIMITED_TUNNEL_USER_IDS \
+  --repo shuv1337/s2code --env production
+```
+
+The deploy preflight rejects a malformed nonblank value before Alchemy accesses
+remote state. Runtime parsing remains fail-closed if a malformed value reaches
+the Worker by another route.
+
+After this change is on `main`, redeploy the relay without forcing unrelated
+resources:
+
+```sh
+gh workflow run deploy-relay.yml \
+  --repo shuv1337/s2code --ref main -f force=false
+```
+
+No relay database migration is required.
+
 Self-hosted Postgres mode (recommended for this fork; selected whenever `RELAY_DB_HOST` is set):
 
 - Variables: `RELAY_DB_HOST` (tunnel/Access hostname), `RELAY_DB_NAME`,

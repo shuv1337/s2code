@@ -14,6 +14,34 @@ const decodeManagedEndpointCleanupMode = Schema.decodeUnknownEffect(ManagedEndpo
 
 const RELAY_TUNNEL_CLEANUP_MODE = "RELAY_TUNNEL_CLEANUP_MODE";
 const RELAY_LEGACY_TUNNEL_CLEANUP_MODE = "RELAY_LEGACY_TUNNEL_CLEANUP_MODE";
+const RELAY_UNLIMITED_TUNNEL_USER_IDS = "RELAY_UNLIMITED_TUNNEL_USER_IDS";
+const CLERK_USER_ID_PATTERN = /^user_[A-Za-z0-9]+$/;
+
+export function parseUnlimitedTunnelUserIds(value: string): {
+  readonly userIds: ReadonlySet<string>;
+  readonly malformed: boolean;
+} {
+  const userIds = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (userIds.some((userId) => !CLERK_USER_ID_PATTERN.test(userId))) {
+    return { userIds: new Set(), malformed: true };
+  }
+  return { userIds: new Set(userIds), malformed: false };
+}
+
+export const unlimitedTunnelUserIdsConfig = Config.String(RELAY_UNLIMITED_TUNNEL_USER_IDS).pipe(
+  Config.withDefault(""),
+  Config.mapEffect((value) => {
+    const parsed = parseUnlimitedTunnelUserIds(value);
+    return parsed.malformed
+      ? Effect.logWarning("Ignoring malformed unlimited tunnel user allowlist").pipe(
+          Effect.as(parsed.userIds),
+        )
+      : Effect.succeed(parsed.userIds);
+  }),
+);
 
 const cleanupModeConfig = (name: string) =>
   Config.String(name).pipe(

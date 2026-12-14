@@ -1,6 +1,6 @@
 import { T3CHAT_PLAN_TUNNEL_LIMITS } from "@t3tools/contracts/relay";
 import { TriangleAlertIcon } from "lucide-react";
-import { msg, T, useGT } from "gt-react";
+import { msg, part, plural, T, useGT } from "gt-react";
 import type { ReactNode } from "react";
 
 import type { ManagedTunnelUpgrade } from "../../cloud/managedRelayState";
@@ -47,19 +47,39 @@ export function TunnelUsageMeterSkeleton() {
   );
 }
 
-/** "2 of 3 tunnels in use" with one bar slot per tunnel. */
+/** "2 of 5 tunnels in use" with one bar slot per tunnel. */
 export function TunnelUsageMeter({
   used,
   limit,
+  unlimited = false,
   action,
   className,
 }: {
   readonly used: number;
   readonly limit: number;
+  readonly unlimited?: boolean;
   readonly action?: ReactNode;
   readonly className?: string;
 }) {
   const gt = useGT();
+  if (unlimited) {
+    return (
+      <div className={cn("flex max-w-sm flex-col gap-1.5", className)}>
+        <div className="flex items-baseline justify-between gap-3 text-xs">
+          <span className="tabular-nums text-foreground">
+            {gt`${plural(
+              { count: used },
+              {
+                one: part`${{ used }} tunnel in use · Unlimited`,
+                other: part`${{ used }} tunnels in use · Unlimited`,
+              },
+            )}`}
+          </span>
+          {action}
+        </div>
+      </div>
+    );
+  }
   const full = used >= limit;
   const fill = full ? "bg-warning" : "bg-foreground/72";
   return (

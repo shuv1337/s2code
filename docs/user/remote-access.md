@@ -670,7 +670,9 @@ capabilities.
 To remove an environment from S2 Connect, open your account menu's **S2 Connect**
 page, or **Settings → S2 Connect** on mobile, and choose **Deregister**. This
 revokes its cloud access and frees its host space even when the environment is
-offline or has been wiped. When S2 Connect rejects a host's link, the host
+offline or has been wiped. Hosted relays allow five managed tunnels per account
+by default; the account page shows current usage and any operator-configured
+limit. When S2 Connect rejects a host's link, the host
 shows that it was removed from S2 Connect. To link it again, turn on
 **S2 Connect** in **Settings → Sharing & access** on web or desktop, or turn on
 **Live Activity Updates** in **Settings → Notifications** on mobile; if it is

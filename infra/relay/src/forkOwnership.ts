@@ -8,6 +8,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 
+import { parseUnlimitedTunnelUserIds } from "./Config.ts";
+
 const CLOUDFLARE_ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/iu;
 const PLACEHOLDER_DOMAINS = ["example.com", "example.net", "example.org"] as const;
 const PLACEHOLDER_TLDS = [".example", ".invalid", ".test"] as const;
@@ -174,6 +176,12 @@ export function assertForkRelayDeploymentEnv(
     : undefined;
   const clerkPublishableKey = assertForkRelayClerkPublishableKey(env.CLERK_PUBLISHABLE_KEY);
   const databaseBackend = assertForkRelayDatabaseEnv(env);
+  const unlimitedTunnelUserIds = env.RELAY_UNLIMITED_TUNNEL_USER_IDS?.trim() ?? "";
+  if (unlimitedTunnelUserIds && parseUnlimitedTunnelUserIds(unlimitedTunnelUserIds).malformed) {
+    throw new Error(
+      "RELAY_UNLIMITED_TUNNEL_USER_IDS must contain only comma-separated Clerk user IDs.",
+    );
+  }
   const rawOtlpTracesUrl = env.RELAY_OTLP_TRACES_URL?.trim();
   if (rawOtlpTracesUrl) {
     assertForkOtlpTracesUrl(rawOtlpTracesUrl);
@@ -229,6 +237,7 @@ export const forkRelayDeploymentConfig: Config.Config<ForkRelayDeploymentEnv> = 
   RELAY_DB_PASSWORD: optionalConfigString("RELAY_DB_PASSWORD"),
   RELAY_DB_ACCESS_CLIENT_ID: optionalConfigString("RELAY_DB_ACCESS_CLIENT_ID"),
   RELAY_DB_ACCESS_CLIENT_SECRET: optionalConfigString("RELAY_DB_ACCESS_CLIENT_SECRET"),
+  RELAY_UNLIMITED_TUNNEL_USER_IDS: optionalConfigString("RELAY_UNLIMITED_TUNNEL_USER_IDS"),
   PLANETSCALE_ORGANIZATION: optionalConfigString("PLANETSCALE_ORGANIZATION"),
   RELAY_OTLP_TRACES_URL: optionalConfigString("RELAY_OTLP_TRACES_URL"),
   FEEDBACK_GITHUB_REPO: optionalConfigString("FEEDBACK_GITHUB_REPO"),
