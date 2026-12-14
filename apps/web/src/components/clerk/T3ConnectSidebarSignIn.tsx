@@ -5,7 +5,7 @@ import { LogInIcon, RotateCwIcon } from "lucide-react";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { retryClerkLoad, useClerkLoadFailed } from "./clerkLoadFailure";
-import { T3_CONNECT_ACCOUNT_PAGES } from "./T3ConnectAccountPages";
+import { useT3ConnectAccountPages } from "./T3ConnectAccountPages";
 import { useT3ConnectAuthPrompt } from "./useT3ConnectAuthPrompt";
 
 export function T3ConnectSidebarSignIn() {
@@ -23,6 +23,7 @@ export function T3ConnectSidebarAvatar() {
 function ConfiguredT3ConnectSidebarAvatar() {
   const { isLoaded, isSignedIn } = useAuth();
   const m = useMessages();
+  const pages = useT3ConnectAccountPages();
 
   if (!isLoaded || !isSignedIn) return null;
 
@@ -36,7 +37,7 @@ function ConfiguredT3ConnectSidebarAvatar() {
         },
       }}
     >
-      {T3_CONNECT_ACCOUNT_PAGES.map((page) => (
+      {pages.map((page) => (
         <UserButton.UserProfilePage
           key={page.url}
           label={m(page.label)}

@@ -17,7 +17,7 @@
   <text x="30" y="102.5" class="note">macOS, Windows, Linux</text>
   <rect x="16.5" y="140.5" width="184" height="64" rx="10" class="card"/>
   <text x="30" y="166.5" class="label">Web</text>
-  <text x="30" y="186.5" class="note">app.t3.codes or local</text>
+  <text x="30" y="186.5" class="note">Local or self-hosted</text>
   <rect x="16.5" y="224.5" width="184" height="64" rx="10" class="card"/>
   <text x="30" y="250.5" class="label">Phone</text>
   <text x="30" y="270.5" class="note">iOS and Android</text>
