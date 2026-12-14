@@ -1793,6 +1793,25 @@ layer("GitHubPullRequestApi.layer", (it) => {
 
       assert.strictEqual(batch.items.length, 0);
       assert.strictEqual(mockedExecute.mock.calls.length, 1);
+
+      // Only a lone `head:<branch>` leaves search; anything else stays one quoted phrase.
+      for (const query of ["head:feat repo:evil/repo", "head:owner:branch"]) {
+        mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
+        yield* cli.listPullRequests({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          state: "open",
+          involvement: "all",
+          viewer: "bilal",
+          limit: 10,
+          query,
+        });
+        expect(variablesOf("PullRequestSearch").at(-1)?.["q"]).toBe(
+          `is:pr is:open "${query}" sort:updated-desc repo:acme/web`,
+        );
+      }
+      expect(variablesOf("PullRequestList")).toEqual([]);
     }),
   );
 
@@ -1851,6 +1870,97 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect(batch.items.map((item) => item.number)).toEqual([1, 2]);
       expect(searchOfCall(1)).toBeUndefined();
       assert.isFalse(batch.continues);
+    }),
+  );
+
+  it.effect("reads a lone head branch from each repository's exact listing, never search", () =>
+    Effect.gen(function* () {
+      const listed: Array<string> = [];
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind === "graphql" && matches(call, "PullRequestList")) {
+          const repository = `${call.variables?.["owner"]}/${call.variables?.["name"]}`;
+          listed.push(repository);
+          const at = () => ({ repository: { nameWithOwner: repository }, mergeable: "MERGEABLE" });
+          // The exact branch: a PR search has not indexed yet, and an older one updated since.
+          const nodes = [
+            ...rows(1, 12, () => ({ ...at(), createdAt: "2026-07-03T00:00:00Z" })),
+            ...rows(1, 7, () => ({ ...at(), updatedAt: "2026-07-03T00:00:00Z" })),
+          ];
+          // GitHub orders the listing by the field the query names.
+          if (call.query.includes("field:UPDATED_AT")) nodes.reverse();
+          return Effect.succeed(
+            output(
+              encodeJson({ data: { repository: { pullRequests: { pageInfo: lastPage, nodes } } } }),
+            ),
+          );
+        }
+        // Search matches `head:` as a branch prefix.
+        return Effect.succeed(
+          output(
+            pullRequests(2, 7, (number) => ({
+              headRefName: `feat/page-${number}`,
+              mergeable: "MERGEABLE",
+            })),
+          ),
+        );
+      });
+      const provider = yield* GitHubPullRequestProvider.make;
+      const base = {
+        cwd: "/w",
+        host: "github.com",
+        state: "open",
+        involvement: "all",
+        viewer: "bilal",
+        limit: 10,
+        query: "head:feat/page",
+      } as const;
+
+      const single = yield* provider.listChangeRequests({ ...base, repository: "acme/web" });
+      expect(single.items.map((item) => item.number)).toEqual([7, 12]);
+      expect(single.continues).toBe(false);
+      const across = yield* provider.listChangeRequestsAcross!({
+        ...base,
+        repositories: ["acme/web"],
+      });
+      expect(across.items.map((item) => [item.repository, item.number])).toEqual([
+        ["acme/web", 7],
+        ["acme/web", 12],
+      ]);
+      expect(across).toMatchObject({ truncated: false, continues: false, unresolved: [] });
+      const newest = yield* provider.listChangeRequestsAcross!({
+        ...base,
+        repositories: ["acme/web"],
+        limit: 1,
+      });
+      expect(newest.items.map((item) => item.number)).toEqual([7]);
+      expect(newest.truncated).toBe(true);
+
+      listed.length = 0;
+      const repositories = Array.from({ length: 10 }, (_, index) => `acme/r${index}`);
+      const capped = yield* provider.listChangeRequestsAcross!({
+        ...base,
+        repositories,
+        limit: 100,
+      });
+      expect(listed.toSorted()).toEqual(repositories.slice(0, 8));
+      expect(capped.items).toHaveLength(16);
+      expect(capped).toMatchObject({ truncated: true, continues: false });
+
+      // The service batches 100 repositories per call; the cap spans the batches.
+      listed.length = 0;
+      const many = Array.from({ length: 101 }, (_, index) => `acme/r${index}`);
+      yield* provider.listChangeRequestsAcross!({ ...base, repositories: many.slice(0, 100) });
+      const rest = yield* provider.listChangeRequestsAcross!({
+        ...base,
+        repositories: many.slice(100),
+        repositoryOffset: 100,
+      });
+      expect(listed).toHaveLength(8);
+      expect(rest).toMatchObject({ items: [], truncated: true });
+      expect(variablesOf("PullRequestSearch")).toEqual([]);
+      expect(new Set(variablesOf("PullRequestList").map((variables) => variables["head"]))).toEqual(
+        new Set(["feat/page"]),
+      );
     }),
   );
 
@@ -2730,11 +2840,13 @@ layer("GitHubPullRequestApi.layer", (it) => {
         }));
         const body = call.path.endsWith("/pulls/7")
           ? { head: { sha, repo: { id: 1 } }, base: { repo: { id: 1 } } }
-          : isRuns
-            ? { workflow_runs: [run] }
-            : call.path.includes("/jobs?") && available
-              ? { total_count: jobs.length, jobs }
-              : {};
+          : /actions\/jobs\/\d+$/.test(call.path)
+            ? { run_id: 49026214497 }
+            : isRuns
+              ? { workflow_runs: [run] }
+              : call.path.includes("/jobs?") && available
+                ? { total_count: jobs.length, jobs }
+                : {};
         return Effect.succeed(output(encodeJson(body), false, false, { etag }));
       });
       const checks = read(pullRequestInput);
@@ -2748,6 +2860,13 @@ layer("GitHubPullRequestApi.layer", (it) => {
         { name: "Check", status: "failure" },
       ]);
       expect(yield* checks).toEqual(failed);
+      const testWeb = failed.checks.filter((check) => check.name === "Test Web");
+      expect(yield* provider.rerunChecks!({ ...pullRequestInput, checks: testWeb })).toMatchObject([
+        { name: "Test Web", rerun: true },
+      ]);
+      expect(restCallsTo("/rerun").map((call) => call.path)).toEqual([
+        "repos/acme/web/actions/jobs/10/rerun",
+      ]);
       yield* provider.getChangeRequest(pullRequestInput);
       expect(restCallsTo("/jobs?")).toHaveLength(2);
       attempt = 2;

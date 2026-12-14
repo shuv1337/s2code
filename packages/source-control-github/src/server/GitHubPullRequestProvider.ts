@@ -296,6 +296,7 @@ function loginAvatarUrl(login: string, host: string): string | null {
 const SEARCH_COVERAGE_TTL = Duration.hours(1);
 const SEARCH_COVERAGE_CAPACITY = 4096;
 const SEARCH_COVERAGE_CONCURRENCY = 4;
+const HEAD_LISTING_REPOSITORIES = 8;
 
 /**
  * Whether GitHub search covers a repository. `cwd` only says where to ask, so equality ignores
@@ -499,6 +500,41 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  // Search matches `head:` as a prefix and indexes new PRs late, so a branch reads each
+  // repository's exact listing in one page, for a bounded number of repositories.
+  const listAcrossByHead = (
+    input: Parameters<NonNullable<PullRequestProviderApi["listChangeRequestsAcross"]>>[0],
+  ) => {
+    const cap = Math.max(0, HEAD_LISTING_REPOSITORIES - (input.repositoryOffset ?? 0));
+    return Effect.forEach(
+      input.cursor === undefined ? input.repositories.slice(0, cap) : [],
+      (repository) =>
+        provider.listChangeRequests({ ...input, repository, cursor: undefined }).pipe(
+          Effect.map((page) => ({ repository, page })),
+          Effect.orElseSucceed(() => ({ repository, page: null })),
+        ),
+      { concurrency: "unbounded" },
+    ).pipe(
+      Effect.map((reads) => {
+        const items = reads
+          .flatMap(({ repository, page }) =>
+            (page?.items ?? []).map((item) => ({ ...item, repository })),
+          )
+          .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+        return {
+          items: items.slice(0, input.limit),
+          truncated:
+            items.length > input.limit ||
+            input.repositories.length > cap ||
+            reads.some(({ page }) => page?.truncated === true),
+          continues: false,
+          // A repository that failed is read on its own, so its error reaches the reader.
+          unresolved: reads.flatMap(({ repository, page }) => (page === null ? [repository] : [])),
+        };
+      }),
+    );
+  };
+
   const provider: PullRequestProviderApi = {
     kind: SourceControlProviderKind.make("github"),
     capabilities: CAPABILITIES,
@@ -548,37 +584,39 @@ export const make = Effect.gen(function* () {
         ),
 
     listChangeRequestsAcross: (input) =>
-      cli
-        .searchPullRequests({
-          cwd: input.cwd,
-          host: input.host,
-          repositories: input.repositories,
-          state: input.state,
-          involvement: input.involvement,
-          viewer: input.viewer,
-          limit: input.limit,
-          query: input.query,
-          cursor: input.cursor,
-          filters: input.filters,
-        })
-        .pipe(
-          Effect.mapError(fail("listChangeRequestsAcross")),
-          Effect.flatMap((batch) =>
-            Effect.all(
-              [unresolvedBySearch(input, batch), resolveMergeability(input, batch.items)],
-              { concurrency: 2 },
-            ).pipe(
-              Effect.map(([unresolved, items]) => ({
-                truncated: batch.truncated,
-                items: items.map((item) => ({
-                  ...withViewerRequested(item, input),
-                  author: withAvatar(item.author, new Map<string, string>(), input.host),
-                })),
-                unresolved,
-              })),
+      GitHubPullRequestApi.headBranchOfQuery(input.query) !== undefined
+        ? listAcrossByHead(input)
+        : cli
+            .searchPullRequests({
+              cwd: input.cwd,
+              host: input.host,
+              repositories: input.repositories,
+              state: input.state,
+              involvement: input.involvement,
+              viewer: input.viewer,
+              limit: input.limit,
+              query: input.query,
+              cursor: input.cursor,
+              filters: input.filters,
+            })
+            .pipe(
+              Effect.mapError(fail("listChangeRequestsAcross")),
+              Effect.flatMap((batch) =>
+                Effect.all(
+                  [unresolvedBySearch(input, batch), resolveMergeability(input, batch.items)],
+                  { concurrency: 2 },
+                ).pipe(
+                  Effect.map(([unresolved, items]) => ({
+                    truncated: batch.truncated,
+                    items: items.map((item) => ({
+                      ...withViewerRequested(item, input),
+                      author: withAvatar(item.author, new Map<string, string>(), input.host),
+                    })),
+                    unresolved,
+                  })),
+                ),
+              ),
             ),
-          ),
-        ),
 
     listChangeRequestStats: (input) =>
       cli

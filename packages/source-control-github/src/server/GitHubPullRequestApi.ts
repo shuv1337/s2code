@@ -1119,6 +1119,9 @@ function matchesUnsortedListing(
 }
 
 const SEARCH_REPOSITORY = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+/** A lone `head:<branch>` query, read from the exact listing; anything else is a quoted phrase. */
+export const headBranchOfQuery = (query: string | undefined) =>
+  /^head:([^\s"\\:]+)$/.exec(query?.trim() ?? "")?.[1];
 
 /** Unquoted repo: values must not inject qualifiers. */
 function searchQuery(input: {
@@ -2367,6 +2370,7 @@ export const make = Effect.gen(function* () {
         );
       }
       const target = { cwd: input.cwd, host: input.host, operation: "listPullRequests" };
+      const head = headBranchOfQuery(input.query);
       const toPage = (
         page: ReturnType<typeof toPullRequestRows>,
       ): GitHubPullRequestListPage & { readonly pageInfo: GraphQLClient.PageInfo } => ({
@@ -2403,6 +2407,7 @@ export const make = Effect.gen(function* () {
                   states: LIST_STATES[input.state],
                   first: pageRows(rows),
                   after,
+                  ...(head === undefined ? {} : { head }),
                   stats: true,
                 })
                 .pipe(
@@ -2440,13 +2445,20 @@ export const make = Effect.gen(function* () {
       // Unindexed repositories silently return no search rows, and search can fail while the
       // listing answers. The listing cannot apply a text query or an `updated:<=` cursor.
       const listingServes = input.cursor === undefined && (input.query?.trim().length ?? 0) === 0;
-      const listed = read(true).pipe(
-        Effect.matchEffect({
-          onSuccess: (batch) =>
-            batch.items.length > 0 || !listingServes ? Effect.succeed(batch) : read(false),
-          onFailure: (error) =>
-            listingServes && isGitHubServerError(error) ? read(false) : Effect.fail(error),
-        }),
+      // Search matches `head:` as a prefix and indexes new PRs late, so a branch reads the exact
+      // listing in one page.
+      const listed = (
+        head !== undefined
+          ? read(false)
+          : read(true).pipe(
+              Effect.matchEffect({
+                onSuccess: (batch) =>
+                  batch.items.length > 0 || !listingServes ? Effect.succeed(batch) : read(false),
+                onFailure: (error) =>
+                  listingServes && isGitHubServerError(error) ? read(false) : Effect.fail(error),
+              }),
+            )
+      ).pipe(
         Effect.filterOrElse(
           (batch) => !stacks || batch.items.length === 0,
           (batch) =>

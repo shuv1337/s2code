@@ -110,6 +110,7 @@ query PullRequestList(
   $states: [PullRequestState!]
   $first: Int!
   $after: String
+  $head: String
   $stats: Boolean!
 ) {
   repository(owner: $owner, name: $name) {
@@ -117,7 +118,8 @@ query PullRequestList(
       first: $first
       after: $after
       states: $states
-      orderBy: { field: CREATED_AT, direction: DESC }
+      headRefName: $head
+      orderBy: { field: UPDATED_AT, direction: DESC }
     ) {
       pageInfo {
         hasNextPage

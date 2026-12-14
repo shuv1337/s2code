@@ -2001,6 +2001,7 @@ it.effect("reads a host's repositories in one search, and files the rows back un
 );
 it.effect("carries every repository of a slice on from the oldest row in it", () =>
   Effect.gen(function* () {
+    let continues: boolean | undefined;
     const service = yield* makeService({
       projects: [
         project({ id: "p1", title: "t3code", workspaceRoot: "/a", repository: "pingdotgg/t3code" }),
@@ -2018,6 +2019,7 @@ it.effect("carries every repository of a slice on from the oldest row in it", ()
               ],
               truncated: true,
               unresolved: ["acme/docs"],
+              ...(continues === undefined ? {} : { continues }),
             }),
         }),
       ],
@@ -2030,6 +2032,41 @@ it.effect("carries every repository of a slice on from the oldest row in it", ()
       "github.com pingdotgg/t3code": "2026-07-02T00:00:00Z|1|2",
       "github.com acme/web": "2026-07-02T00:00:00Z|2|3",
     });
+    // A truncated page with nothing after it says so without a cursor to a page that is not there.
+    continues = false;
+    const final = yield* service.list({ state: "open", query: "head:feat/page" });
+    assert.isTrue(final.truncated);
+    assert.deepStrictEqual(final.nextCursors, {});
+  }),
+);
+it.effect("tells each search batch how many of the host's repositories came before it", () =>
+  Effect.gen(function* () {
+    const asked: Array<[number, number | undefined]> = [];
+    const service = yield* makeService({
+      projects: Array.from({ length: 101 }, (_, index) =>
+        project({
+          id: `p${index}`,
+          title: `r${index}`,
+          workspaceRoot: `/r${index}`,
+          repository: `acme/r${index}`,
+        }),
+      ),
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequestsAcross: (input) => {
+            asked.push([input.repositories.length, input.repositoryOffset]);
+            return Effect.succeed({ items: [], truncated: false });
+          },
+        }),
+      ],
+    });
+
+    yield* service.list({ state: "open", query: "head:feat/page" });
+
+    expect(asked.toSorted(([left], [right]) => right - left)).toEqual([
+      [100, undefined],
+      [1, 100],
+    ]);
   }),
 );
 it.effect("carries a slice on without sending the rows it already sent", () =>
