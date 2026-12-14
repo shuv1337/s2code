@@ -4,11 +4,12 @@ import { msg, useMessages } from "gt-react";
 import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { useManagedRelayT3ChatLink } from "../../cloud/managedRelayState";
 import { MobileClientsUserProfilePage } from "./MobileClientsUserProfilePage";
 import { T3ChatUserProfilePage } from "./T3ChatUserProfilePage";
 import { T3ConnectUserProfilePage } from "./T3ConnectUserProfilePage";
 
-export const T3_CONNECT_ACCOUNT_PAGES = [
+const T3_CONNECT_ACCOUNT_PAGES = [
   {
     label: msg("Mobile clients"),
     url: "mobile-clients",
@@ -31,6 +32,14 @@ export const T3_CONNECT_ACCOUNT_PAGES = [
 
 export type T3ConnectAccountPageUrl = (typeof T3_CONNECT_ACCOUNT_PAGES)[number]["url"];
 
+/** Hides the T3 Chat page unless the relay can link T3 Chat accounts. */
+export function useT3ConnectAccountPages() {
+  const t3ChatAvailable = useManagedRelayT3ChatLink().data?.available === true;
+  return t3ChatAvailable
+    ? T3_CONNECT_ACCOUNT_PAGES
+    : T3_CONNECT_ACCOUNT_PAGES.filter((page) => page.url !== "t3-chat");
+}
+
 type PortalTargets = Readonly<Record<string, HTMLDivElement | undefined>>;
 
 /** Keep portals rendered while the modal can open; Clerk owns the custom-page DOM nodes. */
@@ -41,6 +50,7 @@ export function useT3ConnectAccountPage(): {
   const clerk = useClerk();
   const { isSignedIn } = useAuth();
   const m = useMessages();
+  const pages = useT3ConnectAccountPages();
   const [targets, setTargets] = useState<PortalTargets>({});
 
   const open = (page: T3ConnectAccountPageUrl = "t3-connect") => {
@@ -48,7 +58,7 @@ export function useT3ConnectAccountPage(): {
       setTargets((current) => ({ ...current, [key]: element }));
     clerk.openUserProfile({
       __experimental_startPath: `/${page}`,
-      customPages: T3_CONNECT_ACCOUNT_PAGES.map((page) => ({
+      customPages: pages.map((page) => ({
         label: m(page.label),
         url: page.url,
         mount: (element: HTMLDivElement) => setTarget(`content:${page.url}`, element),
@@ -59,7 +69,7 @@ export function useT3ConnectAccountPage(): {
     });
   };
 
-  const portals = T3_CONNECT_ACCOUNT_PAGES.flatMap((page) => {
+  const portals = pages.flatMap((page) => {
     const content = targets[`content:${page.url}`];
     const icon = targets[`icon:${page.url}`];
     return [
