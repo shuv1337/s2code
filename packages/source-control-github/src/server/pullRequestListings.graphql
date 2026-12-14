@@ -110,6 +110,7 @@ query PullRequestList(
   $states: [PullRequestState!]
   $first: Int!
   $after: String
+  $head: String
   $stats: Boolean!
 ) {
   repository(owner: $owner, name: $name) {
@@ -117,6 +118,7 @@ query PullRequestList(
       first: $first
       after: $after
       states: $states
+      headRefName: $head
       orderBy: { field: CREATED_AT, direction: DESC }
     ) {
       pageInfo {

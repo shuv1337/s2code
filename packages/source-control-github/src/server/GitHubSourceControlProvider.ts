@@ -406,11 +406,7 @@ function fromGitHubApiError(
 ): GitHubFailure {
   switch (error._tag) {
     case "GitHubCliMissingError":
-      return failure(
-        "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI and run `gh auth login`.",
-        error,
-        "missing-tool",
-      );
+      return failure(error.message, error, "missing-tool");
     case "GitHubNotSignedInError":
     case "GitHubHostDisabledError":
     case "SettingsSecretUnresolvedError":

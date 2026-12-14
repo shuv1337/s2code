@@ -1119,6 +1119,9 @@ function matchesUnsortedListing(
 }
 
 const SEARCH_REPOSITORY = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+/** A lone `head:<branch>` query; anything else stays a quoted text phrase. */
+export const headBranchOfQuery = (query: string | undefined) =>
+  /^head:([^\s"\\:]+)$/.exec(query?.trim() ?? "")?.[1];
 
 /** Unquoted repo: values must not inject qualifiers. */
 function searchQuery(input: {
@@ -1134,6 +1137,7 @@ function searchQuery(input: {
   const repositories = input.repositories.map((repository) => repository.trim());
   if (!repositories.every((repository) => SEARCH_REPOSITORY.test(repository))) return null;
   const query = input.query?.trim() ?? "";
+  const head = headBranchOfQuery(query);
   return [
     "is:pr",
     ...(input.state === "open" ? ["is:open"] : []),
@@ -1141,7 +1145,7 @@ function searchQuery(input: {
     ...(input.state === "merged" ? ["is:merged"] : []),
     ...(input.involvement === "authored" ? [`author:${input.viewer}`] : []),
     ...(input.involvement === "reviewing" ? [`review-requested:${input.viewer}`] : []),
-    ...(query.length === 0 ? [] : [searchPhrase(query)]),
+    ...(query.length === 0 ? [] : [head === undefined ? searchPhrase(query) : `head:${head}`]),
     ...(input.cursor === undefined ? [] : [`updated:<=${input.cursor.updatedBefore}`]),
     ...filterQualifiers(input.filters, input.viewer),
     "sort:updated-desc",
@@ -2367,6 +2371,7 @@ export const make = Effect.gen(function* () {
         );
       }
       const target = { cwd: input.cwd, host: input.host, operation: "listPullRequests" };
+      const head = headBranchOfQuery(input.query);
       const toPage = (
         page: ReturnType<typeof toPullRequestRows>,
       ): GitHubPullRequestListPage & { readonly pageInfo: GraphQLClient.PageInfo } => ({
@@ -2403,6 +2408,7 @@ export const make = Effect.gen(function* () {
                   states: LIST_STATES[input.state],
                   first: pageRows(rows),
                   after,
+                  ...(head === undefined ? {} : { head }),
                   stats: true,
                 })
                 .pipe(
@@ -2440,13 +2446,19 @@ export const make = Effect.gen(function* () {
       // Unindexed repositories silently return no search rows, and search can fail while the
       // listing answers. The listing cannot apply a text query or an `updated:<=` cursor.
       const listingServes = input.cursor === undefined && (input.query?.trim().length ?? 0) === 0;
-      const listed = read(true).pipe(
-        Effect.matchEffect({
-          onSuccess: (batch) =>
-            batch.items.length > 0 || !listingServes ? Effect.succeed(batch) : read(false),
-          onFailure: (error) =>
-            listingServes && isGitHubServerError(error) ? read(false) : Effect.fail(error),
-        }),
+      // Search indexes a new PR late, so a first page by head branch reads the listing directly.
+      const listed = (
+        head !== undefined && input.cursor === undefined
+          ? read(false)
+          : read(true).pipe(
+              Effect.matchEffect({
+                onSuccess: (batch) =>
+                  batch.items.length > 0 || !listingServes ? Effect.succeed(batch) : read(false),
+                onFailure: (error) =>
+                  listingServes && isGitHubServerError(error) ? read(false) : Effect.fail(error),
+              }),
+            )
+      ).pipe(
         Effect.filterOrElse(
           (batch) => !stacks || batch.items.length === 0,
           (batch) =>

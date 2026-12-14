@@ -402,8 +402,14 @@ export const make = Effect.gen(function* () {
     );
     // A truncated first slice can be silent about a covered repository whose rows are just
     // older than the cut, so it vouches for none. Past the first slice silence from a covered
-    // repository means its rows are older rather than absent.
-    if (input.cursor === undefined && batch.truncated) return silent;
+    // repository means its rows are older rather than absent. Search indexes a new PR late, so
+    // silence about a head branch is not proof either.
+    if (
+      input.cursor === undefined &&
+      (batch.truncated || GitHubPullRequestApi.headBranchOfQuery(input.query) !== undefined)
+    ) {
+      return silent;
+    }
     return yield* Effect.filter(
       silent,
       (repository) =>

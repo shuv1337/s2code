@@ -1793,6 +1793,30 @@ layer("GitHubPullRequestApi.layer", (it) => {
 
       assert.strictEqual(batch.items.length, 0);
       assert.strictEqual(mockedExecute.mock.calls.length, 1);
+
+      // Search indexes a new PR late, so a head branch reads the listing first.
+      mockedExecute.mockReturnValueOnce(Effect.succeed(output(listedPullRequests(1, 7))));
+      const byHead = {
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        state: "open",
+        involvement: "all",
+        viewer: "bilal",
+        limit: 10,
+        query: "head:feat/page",
+      } as const;
+      const headed = yield* cli.listPullRequests(byHead);
+      expect(headed.items.map((item) => item.number)).toEqual([7]);
+      expect(variablesOf("PullRequestList")).toMatchObject([{ head: "feat/page" }]);
+      mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
+      yield* cli.listPullRequests({
+        ...byHead,
+        cursor: { updatedBefore: "2026-07-02T00:00:00Z", delivered: 10 },
+      });
+      expect(variablesOf("PullRequestSearch").at(-1)?.["q"]).toBe(
+        "is:pr is:open head:feat/page updated:<=2026-07-02T00:00:00Z sort:updated-desc repo:acme/web",
+      );
     }),
   );
 
@@ -2730,11 +2754,13 @@ layer("GitHubPullRequestApi.layer", (it) => {
         }));
         const body = call.path.endsWith("/pulls/7")
           ? { head: { sha, repo: { id: 1 } }, base: { repo: { id: 1 } } }
-          : isRuns
-            ? { workflow_runs: [run] }
-            : call.path.includes("/jobs?") && available
-              ? { total_count: jobs.length, jobs }
-              : {};
+          : /actions\/jobs\/\d+$/.test(call.path)
+            ? { run_id: 49026214497 }
+            : isRuns
+              ? { workflow_runs: [run] }
+              : call.path.includes("/jobs?") && available
+                ? { total_count: jobs.length, jobs }
+                : {};
         return Effect.succeed(output(encodeJson(body), false, false, { etag }));
       });
       const checks = read(pullRequestInput);
@@ -2748,6 +2774,13 @@ layer("GitHubPullRequestApi.layer", (it) => {
         { name: "Check", status: "failure" },
       ]);
       expect(yield* checks).toEqual(failed);
+      const testWeb = failed.checks.filter((check) => check.name === "Test Web");
+      expect(yield* provider.rerunChecks!({ ...pullRequestInput, checks: testWeb })).toMatchObject([
+        { name: "Test Web", rerun: true },
+      ]);
+      expect(restCallsTo("/rerun").map((call) => call.path)).toEqual([
+        "repos/acme/web/actions/jobs/10/rerun",
+      ]);
       yield* provider.getChangeRequest(pullRequestInput);
       expect(restCallsTo("/jobs?")).toHaveLength(2);
       attempt = 2;

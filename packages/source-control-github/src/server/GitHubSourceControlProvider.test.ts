@@ -463,7 +463,7 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
       const missing = yield* read("missing");
       yield* TestClock.adjust("500 millis");
       const noCredential = yield* Fiber.join(missing);
-      assert.include(noCredential.detail, "No GitHub credential on the server");
+      assert.include(noCredential.detail, "could not find the GitHub CLI");
       assert.strictEqual(noCredential.reason, "missing-tool");
       signedIn = true;
       const limited = yield* read("limited");
