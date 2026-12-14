@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { flushSync } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
@@ -9,14 +10,15 @@ import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from 
 
 // Like a sidebar row whose hover actions push its badge aside, then hide when the row loses hover.
 // Pointer events rather than group-hover: in full CI runs the row's :hover styles sometimes never
-// applied while the pointer events that open the tooltip still fired.
+// applied while the pointer events that open the tooltip still fired. flushSync moves the badge
+// within the pointer event, as a :hover style would, so the positioner sees the move before the check.
 function RowWithBadge() {
   const [rowHovered, setRowHovered] = useState(false);
   return (
     <div
       className="flex w-80 justify-end p-2"
-      onPointerEnter={() => setRowHovered(true)}
-      onPointerLeave={() => setRowHovered(false)}
+      onPointerEnter={() => flushSync(() => setRowHovered(true))}
+      onPointerLeave={() => flushSync(() => setRowHovered(false))}
     >
       <span className="me-auto">Thread title</span>
       <SharedTooltipTrigger
