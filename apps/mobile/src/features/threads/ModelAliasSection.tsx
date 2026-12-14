@@ -11,7 +11,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 
 /** Aliases pick the next turn's model on the server; choosing one applies it right away. */
-export function useModelAliasSection(input: {
+export function modelAliasSection(input: {
   readonly settings: Parameters<typeof findModelAlias>[0];
   readonly appliedAlias: string | undefined;
   readonly searchQuery: string;

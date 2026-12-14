@@ -50,7 +50,6 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
-import { MessageId } from "@t3tools/contracts";
 import { type OrchestrationV2TurnItem } from "@t3tools/contracts";
 import * as Layer from "effect/Layer";
 

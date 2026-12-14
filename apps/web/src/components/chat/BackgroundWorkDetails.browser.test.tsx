@@ -69,37 +69,39 @@ it("opens full command details for short labels and keeps pending tasks current"
     <ThreadNow
       attention={null}
       goal={null}
-      work={backgroundWorkNowItem({
-        environmentId: EnvironmentId.make("test"),
-        threadId: ThreadId.make("thread"),
-        tasks: [
-          {
-            taskId: "native-task",
-            itemId: explicitItem ? TurnItemId.make("bash-1") : undefined,
-            kind: "command",
-            description,
-            command,
-            awaited: true,
-          },
-        ],
-        turnItems: [
-          commandItem(status),
-          {
-            ...commandItem("running"),
-            id: TurnItemId.make("native-match"),
-            nativeItemRef: {
-              driver: ProviderDriverKind.make("codex"),
-              nativeId: "native-task",
-              strength: "strong",
+      work={
+        backgroundWorkNowItems({
+          environmentId: EnvironmentId.make("test"),
+          threadId: ThreadId.make("thread"),
+          tasks: [
+            {
+              taskId: "native-task",
+              itemId: explicitItem ? TurnItemId.make("bash-1") : undefined,
+              kind: "command",
+              description,
+              command,
+              awaited: true,
             },
-            ordinal: 2,
-          },
-        ],
-        stopDisabled: false,
-        stopping: false,
-        onStop: async () => undefined,
-        onOpenThread: () => undefined,
-      })}
+          ],
+          turnItems: [
+            commandItem(status),
+            {
+              ...commandItem("running"),
+              id: TurnItemId.make("native-match"),
+              nativeItemRef: {
+                driver: ProviderDriverKind.make("codex"),
+                nativeId: "native-task",
+                strength: "strong",
+              },
+              ordinal: 2,
+            },
+          ],
+          stopDisabled: false,
+          stopping: false,
+          onStop: async () => undefined,
+          onOpenThread: () => undefined,
+        }).background
+      }
     />
   );
   await using screen = await render(view("Audit"));
@@ -129,41 +131,43 @@ it("counts child threads in the banner and groups their follow-ups in the dialog
     <ThreadNow
       attention={null}
       goal={null}
-      work={backgroundWorkNowItem({
-        environmentId: EnvironmentId.make("test"),
-        threadId: ThreadId.make("thread"),
-        tasks: [
-          {
-            taskId: "subagent-task",
-            kind: "subagent",
-            description: "Review refactor diffs",
-            childThreadId: child,
-          },
-          {
-            taskId: "follow-up-1",
-            kind: "subagent",
-            description: "Check tests",
-            childThreadId: child,
-          },
-          {
-            taskId: "other-subagent",
-            kind: "subagent",
-            description: "Review documentation",
-            childThreadId: ThreadId.make("other-child"),
-          },
-          {
-            taskId: "follow-up-2",
-            kind: "subagent",
-            description: "Check formatting",
-            childThreadId: child,
-          },
-        ],
-        turnItems: [],
-        stopDisabled: false,
-        stopping: false,
-        onStop: async () => undefined,
-        onOpenThread: () => undefined,
-      })}
+      work={
+        backgroundWorkNowItems({
+          environmentId: EnvironmentId.make("test"),
+          threadId: ThreadId.make("thread"),
+          tasks: [
+            {
+              taskId: "subagent-task",
+              kind: "subagent",
+              description: "Review refactor diffs",
+              childThreadId: child,
+            },
+            {
+              taskId: "follow-up-1",
+              kind: "subagent",
+              description: "Check tests",
+              childThreadId: child,
+            },
+            {
+              taskId: "other-subagent",
+              kind: "subagent",
+              description: "Review documentation",
+              childThreadId: ThreadId.make("other-child"),
+            },
+            {
+              taskId: "follow-up-2",
+              kind: "subagent",
+              description: "Check formatting",
+              childThreadId: child,
+            },
+          ],
+          turnItems: [],
+          stopDisabled: false,
+          stopping: false,
+          onStop: async () => undefined,
+          onOpenThread: () => undefined,
+        }).background
+      }
     />,
   );
   await expect.element(page.getByText("Waiting on 2 subagents", { exact: false })).toBeVisible();

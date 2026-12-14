@@ -216,7 +216,10 @@ describe("isAutoSettlementCandidate", () => {
 
 describe("resolveAutoSettlementAt", () => {
   it("keeps a planning thread active when the agent merges a PR from another checkout", () => {
-    const link = { ...persistedLinkWithReplay("merged", at(-5 * 60_000)), source: "agent" as const };
+    const link = {
+      ...persistedLinkWithReplay("merged", at(-5 * 60_000)),
+      source: "agent" as const,
+    };
     const thread = shell({
       branch: "planning",
       latestUserMessageAt: at(-6 * 60_000),
@@ -279,7 +282,10 @@ describe("resolveAutoSettlementAt", () => {
       thread: shellWithReplay({
         latestUserMessageAt: atWithReplay(-4 * DAY_MSWithReplay),
         pullRequests: [
-          { ...persistedLinkWithReplay("open", atWithReplay(-5 * DAY_MSWithReplay)), source: "agent" },
+          {
+            ...persistedLinkWithReplay("open", atWithReplay(-5 * DAY_MSWithReplay)),
+            source: "agent",
+          },
         ],
       }),
       pullRequest: null,

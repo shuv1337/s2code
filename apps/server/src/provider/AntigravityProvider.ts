@@ -705,7 +705,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                     cwd,
                     checkedAt: updatedAt,
                     slashCommands: commands,
-                    skills: skills ? offeredSkills(skills, commands) : (workspace?.skills ?? userSkills),
+                    skills: skills
+                      ? offeredSkills(skills, commands)
+                      : (workspace?.skills ?? userSkills),
                     ...(skills ? {} : { slashCommandsPending: true }),
                   },
                 ].slice(-MAX_WORKSPACE_SNAPSHOTS),

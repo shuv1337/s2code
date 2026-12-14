@@ -8763,7 +8763,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !unattendedSteerAllowed(
         projection,
         dispatchMode.targetRunId,
-        modelSelection,
+        requestedSelection,
         command.attachments.length > 0,
       )
     ) {

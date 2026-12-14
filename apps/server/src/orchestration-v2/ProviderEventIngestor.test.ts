@@ -2564,6 +2564,7 @@ describe("ProviderEventIngestor plan updates", () => {
           IdAllocator.layer,
           ThreadCommandExecutor.layer,
           ProviderInstanceRegistry.layerEmpty,
+          ServerSettings.layerTest(),
         ).pipe(Layer.provideMerge(git)),
       ),
     );

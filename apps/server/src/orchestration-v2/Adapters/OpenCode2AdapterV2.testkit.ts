@@ -3,6 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ProviderInstanceId,
   ProviderReplayEntry,
+  ProviderSessionId,
+  ThreadId,
   type ProviderReplayTranscript,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -414,6 +416,27 @@ export const openCode2ReplayAdapter = (
         IdAllocator.layer,
       ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),
+  );
+
+/** Opens the one session the fork's runtime-level tests drive. */
+export const openCode2ReplayRuntime = (
+  entries: ReadonlyArray<ProviderReplayEntry>,
+  options?: Parameters<typeof openCode2ReplayAdapter>[1],
+) =>
+  Effect.flatMap(openCode2ReplayAdapter(entries, options), (adapter) =>
+    adapter.openSession({
+      threadId: ThreadId.make("thread:opencode2-adapter"),
+      providerSessionId: ProviderSessionId.make("provider-session:opencode2-adapter"),
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("opencode"),
+        model: "opencode/big-pickle",
+      },
+      runtimePolicy: {
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: "/work/opencode2",
+      },
+    }),
   );
 
 export const OpenCode2OrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness<

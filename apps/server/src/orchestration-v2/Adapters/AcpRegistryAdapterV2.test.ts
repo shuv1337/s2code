@@ -1079,7 +1079,11 @@ describe("AcpRegistryAdapterV2", () => {
       assert.deepEqual(agy.initial.mcpServers, stdio("Bearer opened-token", true));
       // Local agy also gets compact tool exposure over t3-code HTTP MCP.
       for (const commandPath of ["agy", "antigravity", "/usr/local/bin/agy"]) {
-        const local = yield* inspectTransport({ source: "local", commandPath, commandArgs: ["acp"] });
+        const local = yield* inspectTransport({
+          source: "local",
+          commandPath,
+          commandArgs: ["acp"],
+        });
         assert.deepEqual(local.initial.httpMcpServers, http("Bearer opened-token", "compact"));
         assert.deepEqual(local.initial.mcpServers, stdio("Bearer opened-token", true));
       }

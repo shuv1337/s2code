@@ -102,7 +102,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useNewTaskFlow } from "./new-task-flow-provider";
-import { useModelAliasSection } from "./ModelAliasSection";
+import { modelAliasSection } from "./ModelAliasSection";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import {
   createProviderCatalogRefreshRunner,
@@ -586,7 +586,7 @@ function ThreadSettingsSessionProvider(
     props.onClose();
   };
 
-  const aliasSection = useModelAliasSection({
+  const aliasSection = modelAliasSection({
     settings: props.onSelectAlias ? settings : undefined,
     appliedAlias: props.modelAlias,
     searchQuery,

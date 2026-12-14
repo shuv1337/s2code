@@ -24,6 +24,17 @@ import * as Duration from "effect/Duration";
 
 const encodeUpdateState = Schema.encodeEffect(DesktopUpdateStateSchema);
 
+// Subscribes before emitting, so the state the emit publishes is the one awaited, not a scheduler yield.
+const nextPublishedState = (emit: () => void) =>
+  Effect.gen(function* () {
+    const updates = yield* DesktopUpdates.DesktopUpdates;
+    const { changes } = yield* updates.subscribe;
+    const published = yield* Stream.runHead(changes).pipe(Effect.forkChild);
+    emit();
+    yield* Fiber.join(published);
+    return yield* updates.getState;
+  });
+
 describe("DesktopUpdates", () => {
   it.effect.each(["1.2.3", "1.2.3-nightly.20261014.1"])(
     "never offers or installs another channel through the %s feed",
