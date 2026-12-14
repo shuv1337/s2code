@@ -620,6 +620,8 @@ const changeNames = (root: string, ...revisions: string[]) =>
 /** Without `name`, upstream's deletion of the whole file; with it, one case whose behavior upstream replaced. */
 type TestDeletion = { readonly path: string; readonly name?: string; readonly reason: string };
 type TestRenames = Readonly<Record<string, Readonly<Record<string, string>>>>;
+/** A test file that followed an upstream directory move; its cases are checked at the destination. */
+type TestMoves = Readonly<Record<string, string>>;
 
 const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   root: string,
@@ -628,6 +630,7 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   forkPoint: string,
   deletions: ReadonlyArray<TestDeletion>,
   renames: TestRenames,
+  moves: TestMoves,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -644,12 +647,13 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   const violations: string[] = [];
   for (const file of candidates) {
     const fileRenames = Object.hasOwn(renames, file) ? renames[file] : undefined;
+    const target = Object.hasOwn(moves, file) ? moves[file]! : file;
     const upstreamSource =
-      mergingTarget || fileRenames ? yield* readGitFile(root, upstream, file) : undefined;
+      mergingTarget || fileRenames ? yield* readGitFile(root, upstream, target) : undefined;
     const original = yield* git(root, ["show", `${base}:${file}`]);
     const ancestor = incoming.has(file) ? yield* readGitFile(root, forkPoint, file) : undefined;
     const upstreamDeleted = incoming.has(file) && upstreamSource === undefined;
-    const fullPath = path.join(root, file);
+    const fullPath = path.join(root, target);
     if (!(yield* fs.exists(fullPath))) {
       if (upstreamDeleted) {
         if (original === ancestor) continue;
@@ -745,6 +749,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
   targetRef: string,
   deletions: ReadonlyArray<TestDeletion> = invariants.forkTestDeletions,
   renames: TestRenames = invariants.forkTestRenames,
+  moves: TestMoves = invariants.forkTestMoves,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -805,7 +810,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
         return violations;
       }),
     ],
-    ["Fork tests", checkForkTests(root, base, upstream, forkPoint, deletions, renames)],
+    ["Fork tests", checkForkTests(root, base, upstream, forkPoint, deletions, renames, moves)],
     [
       "Workflows",
       Effect.gen(function* () {

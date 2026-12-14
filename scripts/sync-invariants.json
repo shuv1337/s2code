@@ -31,6 +31,11 @@
       "[\"refName operations\",\"refuses exhausted automatic suffixes without changing existing branches\"]": "[\"refName operations\",\"continues past 100 occupied automatic suffixes without changing existing branches\"]"
     }
   },
+  "forkTestMoves": {
+    "apps/server/integration/wireTransferBenchmark.integration.test.ts": "apps/server/benchmarks/wireTransferBenchmark.integration.test.ts",
+    "apps/server/src/orchestration-v2/testkit/GrokReplayFixtures.integration.test.ts": "apps/server/replays/Grok.replay.test.ts",
+    "apps/server/src/orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts": "apps/server/replays/Recovery.replay.test.ts"
+  },
   "allowedCiJobs": ["ci"],
   "requiredCiSteps": {
     "ci": [

@@ -33,7 +33,8 @@ From the fork checkout with the `upstream` remote, weave merge driver, and works
    `forkTestRenames`, as `{ "<file>": { "<old identity>": "<new identity>" } }`. Use the identities
    printed by the gate (JS/TS identities are JSON arrays of enclosing `describe` titles and the test
    title). The replacement must be a declaration added beyond what the fork already had, and its
-   identity must be absent upstream.
+   identity must be absent upstream. When a fork test file follows an upstream directory move,
+   map its old path to the new one under `forkTestMoves`; the gate then checks its cases there.
    The relay check allows the two exact links from the historical fork and rejoin; new snapshots must
    point to the preceding snapshot. Run `vp run i18n:check` and the normal changed-file checks
    before pushing.

@@ -404,6 +404,21 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
     }),
   );
 
+  it.effect("checks a fork test file that followed an upstream move at its destination", () =>
+    Effect.gen(function* () {
+      const { root, write, remove } = yield* fixture();
+      const moved = "apps/server/replays/fork.test.ts";
+      const check = () =>
+        gate(root, "fork-main", "upstream", undefined, undefined, { [forkTest]: moved });
+      yield* remove(forkTest);
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(moved, 'it("first", () => {});\nit.effect("second", () => {});\n');
+      expect(yield* check()).toEqual([]);
+      yield* write(moved, 'it("first", () => {});\n');
+      expect(yield* check()).toEqual(["Fork tests"]);
+    }),
+  );
+
   it.effect("only credits a fork-test rename for one surplus destination declaration", () =>
     Effect.gen(function* () {
       const { root, write } = yield* fixture();
