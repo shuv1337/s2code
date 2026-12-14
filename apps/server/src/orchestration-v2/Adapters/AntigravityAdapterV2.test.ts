@@ -3250,31 +3250,11 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
 
 // Fork-only cases, kept on the harness they were written against.
 {
-  describe("AntigravityAdapterV2 flavor", () => {});
-
   const layerSession = Layer.mergeAll(
     IdAllocator.layer,
     McpProviderSessions.layer,
     TestProviderHost.layer(),
   ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
-
-  describe("AntigravityAdapterV2 compaction", () => {});
-
-  describe("AntigravityAdapterV2 profile MCP wait", () => {});
-
-  describe("AntigravityAdapterV2 profile MCP servers", () => {});
-
-  describe("AntigravityAdapterV2 plugin MCP wait", () => {});
-
-  describe("AntigravityAdapterV2 session open", () => {});
-
-  describe("AntigravityAdapterV2 client file system", () => {});
-
-  describe("AntigravityAdapterV2 workspace changes", () => {});
-
-  describe("AntigravityAdapterV2 silent prompts", () => {});
-
-  describe("AntigravityAdapterV2 html_render pages", () => {});
 
   /**
    * A session whose prompt reports one running command and returns end_turn, as agy 1.5.11 does
@@ -3985,21 +3965,7 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         assert.deepInclude(run.at(-1), { type: "turn.terminal", status: "completed" });
       }).pipe(Effect.provide(layerSession)),
     );
-
-    describe("deferred mid-turn prompt steers", () => {});
   });
-
-  describe("AntigravityAdapterV2 executed model", () => {});
-
-  describe("AntigravityAdapterV2 runtime mode ceiling", () => {});
-
-  // regression: #39917 a runtime that replaced a dead agent loaded the session, lost the model list,
-  // and every later send failed on the rejected model.
-  describe("AntigravityAdapterV2 runtime restart", () => {});
-
-  describe("AntigravityAdapterV2 session system prompt", () => {});
-
-  describe("AntigravityAdapterV2 update_steps checklist", () => {});
 
   describe("AntigravityAdapterV2 HTTP MCP exposure", () => {
     it.effect("sends compact tool exposure on t3-code HTTP MCP only", () =>
@@ -4143,8 +4109,4 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
       }).pipe(Effect.provide(layerSession)),
     );
   });
-
-  describe("AntigravityAdapterV2 command exits", () => {});
-
-  describe("AntigravityAdapterV2 mid-turn restart recovery", () => {});
 }

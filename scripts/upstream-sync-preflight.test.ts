@@ -425,6 +425,9 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
       expect(yield* check()).toEqual(["Fork tests"]);
       yield* write(moved, suite("pi"));
       expect(yield* check()).toEqual(["Fork tests"]);
+      // Vitest fails a file with a suite that registers nothing, even when every case is there.
+      yield* write(moved, `${suite("grok")}describe("Grok leftovers", () => {});\n`);
+      expect(yield* check()).toEqual(["Fork tests"]);
       yield* write(
         forkTest,
         `it("first", () => {});\nit.effect("second", () => {});\n${suite("grok")}`,

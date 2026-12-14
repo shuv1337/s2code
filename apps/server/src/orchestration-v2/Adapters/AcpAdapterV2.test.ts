@@ -5126,10 +5126,6 @@ describe("AcpAdapterV2", () => {
   const ACP_TEST_DRIVER = ProviderDriverKind.make("acp-test");
   const decodeUnknownJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
-  describe("acpPerTurnPromptUsage", () => {});
-
-  describe("acpToolCallDiffPatch", () => {});
-
   function makeMockRuntime(input: {
     readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
     readonly mockAgentPath: string;

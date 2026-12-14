@@ -376,10 +376,12 @@ function callPath(callee: ts.Expression, aliases: ReadonlyMap<string, string[]>)
   return receiver.length === 0 ? [] : [...receiver, callee.name.text];
 }
 
-function scriptTestEntries(file: string, source: string) {
+/** `emptySuites` collects named `describe` blocks that register no test, which Vitest fails. */
+function scriptTestEntries(file: string, source: string, emptySuites?: string[]) {
   const entries: Array<string | undefined> = [];
   const aliases = new Map<string, string[]>();
   function visit(node: ts.Node, scopes: readonly string[]) {
+    let suite: string | undefined;
     if (
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
@@ -416,16 +418,27 @@ function scriptTestEntries(file: string, source: string) {
       const usesFactory =
         modifier === "each" || modifier === "for" || conditionalTestFactories.has(modifier);
       if ((factory !== undefined || aliasedTest) === usesFactory && !modifiers.includes("layer")) {
-        if (name === "describe" && literal !== undefined) scopes = [...scopes, literal];
+        if (name === "describe" && literal !== undefined) {
+          scopes = [...scopes, literal];
+          suite = JSON.stringify(scopes);
+        }
         if (name === "it" || name === "test") {
           entries.push(literal === undefined ? undefined : JSON.stringify([...scopes, literal]));
         }
       }
     }
+    const before = entries.length;
     ts.forEachChild(node, (child) => visit(child, scopes));
+    if (suite !== undefined && entries.length === before) emptySuites?.push(suite);
   }
   visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true), []);
   return entries;
+}
+
+function emptySuiteCounts(file: string, source: string) {
+  const emptySuites: string[] = [];
+  if (/\.[cm]?[jt]sx?$/u.test(file)) scriptTestEntries(file, source, emptySuites);
+  return Map.groupBy(emptySuites, (suite) => suite);
 }
 
 function testEntries(file: string, source: string) {
@@ -681,10 +694,18 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
       violations.push(`${file}: deleted`);
       continue;
     }
-    const candidate = Map.groupBy(
-      testEntries(file, yield* fs.readFileString(fullPath)),
-      (name) => name,
-    );
+    const candidateSource = yield* fs.readFileString(fullPath);
+    const candidate = Map.groupBy(testEntries(file, candidateSource), (name) => name);
+    // A suite left with no test fails the whole file in Vitest, which counting tests cannot see.
+    const knownEmpty = [
+      emptySuiteCounts(file, original),
+      emptySuiteCounts(target, upstreamSource ?? ""),
+    ];
+    for (const [suite, copies] of emptySuiteCounts(target, candidateSource)) {
+      if (copies.length > Math.max(...knownEmpty.map((counts) => counts.get(suite)?.length ?? 0))) {
+        violations.push(`${target}: ${suite} registers no tests`);
+      }
+    }
     // Upstream deleting a fork-modified file retires none of its cases, as deleting it would not.
     const required =
       upstreamDeleted && original !== ancestor
