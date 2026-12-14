@@ -38,7 +38,6 @@ import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -62,6 +61,8 @@ import {
   layerTaskFoldersWithGit,
   type TaskFoldersTestState,
 } from "../workspace/TaskFolders.testkit.ts";
+
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 const projectIdWithReplay = ProjectId.make("project:launch-test");
 const modelSelectionWithReplay = {
@@ -394,6 +395,46 @@ it.live("bounds concurrent first launches to one thread per command and replays 
       }).pipe(Effect.provide(fixture.layer));
     }),
   ),
+);
+
+it.live(
+  "a client without a base can launch in a plain folder but must choose a branch in a Git repository",
+  () =>
+    withGitRepo("launch-check-project-", ({ tmp, repo }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const plain = (yield* Path.Path).join(tmp, "plain");
+        yield* fs.makeDirectory(plain);
+        const request = { projectId, workspaceStrategy: { type: "worktree" } } as const;
+        const resolve = Effect.flatMap(ThreadLaunch.ThreadLaunchService, (launches) =>
+          launches.resolveClientWorkspaceStrategy(request),
+        );
+        assert.deepEqual(
+          yield* resolve.pipe(Effect.provide(makeLaunchFixture({ workspaceRoot: plain }).layer)),
+          { type: "root" },
+        );
+        const error = yield* resolve.pipe(
+          Effect.provide(makeLaunchFixture({ workspaceRoot: repo }).layer),
+          Effect.flip,
+        );
+        assert.instanceOf(error, ThreadLaunch.ThreadLaunchBaseRefRequiredError);
+        const selected = yield* Effect.flatMap(ThreadLaunch.ThreadLaunchService, (launches) =>
+          launches.resolveClientWorkspaceStrategy({
+            projectId,
+            workspaceStrategy: {
+              type: "worktree",
+              plainProjectBaseRef: "release",
+              repositories: [{ path: repo }],
+            },
+          }),
+        ).pipe(Effect.provide(makeLaunchFixture({ workspaceRoot: tmp }).layer));
+        assert.deepEqual(selected, {
+          type: "worktree",
+          baseRef: "release",
+          repositories: [{ path: repo }],
+        });
+      }),
+    ),
 );
 
 it.live("an agent's launch never starts work above the modes it asks for", () =>

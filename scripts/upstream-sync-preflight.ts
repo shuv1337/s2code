@@ -376,10 +376,15 @@ function callPath(callee: ts.Expression, aliases: ReadonlyMap<string, string[]>)
   return receiver.length === 0 ? [] : [...receiver, callee.name.text];
 }
 
-function scriptTestEntries(file: string, source: string) {
+/**
+ * `emptySuites` collects named `describe` blocks whose callback makes no call at all, which
+ * Vitest fails. Any call counts, so registrations this extractor cannot see never look empty.
+ */
+function scriptTestEntries(file: string, source: string, emptySuites?: string[]) {
   const entries: Array<string | undefined> = [];
   const aliases = new Map<string, string[]>();
   function visit(node: ts.Node, scopes: readonly string[]) {
+    let emptySuite: string | undefined;
     if (
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
@@ -408,20 +413,43 @@ function scriptTestEntries(file: string, source: string) {
       const [name, ...modifiers] = callPath(factory ?? callee, aliases);
       const title = node.arguments[0];
       const literal = title && ts.isStringLiteralLike(title) ? title.text : undefined;
+      // A driver's replay suite registers all its fixture cases in one call.
+      if (name === "itRunsReplayFixtures" && modifiers.length === 0 && literal !== undefined) {
+        entries.push(JSON.stringify([...scopes, `itRunsReplayFixtures(${literal})`]));
+      }
       const modifier = modifiers.at(-1) ?? "";
       const usesFactory =
         modifier === "each" || modifier === "for" || conditionalTestFactories.has(modifier);
       if ((factory !== undefined || aliasedTest) === usesFactory && !modifiers.includes("layer")) {
-        if (name === "describe" && literal !== undefined) scopes = [...scopes, literal];
+        if (name === "describe" && literal !== undefined) {
+          scopes = [...scopes, literal];
+          const callback = node.arguments.at(-1);
+          if (callback && ts.isFunctionLike(callback) && !containsCall(callback)) {
+            emptySuite = JSON.stringify(scopes);
+          }
+        }
         if (name === "it" || name === "test") {
           entries.push(literal === undefined ? undefined : JSON.stringify([...scopes, literal]));
         }
       }
     }
+    if (emptySuite !== undefined) emptySuites?.push(emptySuite);
     ts.forEachChild(node, (child) => visit(child, scopes));
   }
   visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true), []);
   return entries;
+}
+
+function containsCall(node: ts.Node): boolean {
+  return (
+    ts.forEachChild(node, (child) => ts.isCallExpression(child) || containsCall(child)) === true
+  );
+}
+
+function emptySuiteCounts(file: string, source: string) {
+  const emptySuites: string[] = [];
+  if (/\.[cm]?[jt]sx?$/u.test(file)) scriptTestEntries(file, source, emptySuites);
+  return Map.groupBy(emptySuites, (suite) => suite);
 }
 
 function testEntries(file: string, source: string) {
@@ -620,6 +648,8 @@ const changeNames = (root: string, ...revisions: string[]) =>
 /** Without `name`, upstream's deletion of the whole file; with it, one case whose behavior upstream replaced. */
 type TestDeletion = { readonly path: string; readonly name?: string; readonly reason: string };
 type TestRenames = Readonly<Record<string, Readonly<Record<string, string>>>>;
+/** A test file that followed an upstream directory move; its cases are checked at the destination. */
+type TestMoves = Readonly<Record<string, string>>;
 
 const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   root: string,
@@ -628,6 +658,7 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   forkPoint: string,
   deletions: ReadonlyArray<TestDeletion>,
   renames: TestRenames,
+  moves: TestMoves,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -642,14 +673,28 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
   const incoming = new Set(mergingTarget ? yield* changeNames(root, forkPoint, upstream) : []);
   const candidates = baseline.filter((file) => changed.has(file) || incoming.has(file));
   const violations: string[] = [];
+  const baselineFiles = new Set(baseline);
+  // A completed move's source has left the baseline and its target joined it; only check active ones.
+  const activeMoves = Object.entries(moves).filter(([file]) => baselineFiles.has(file));
+  const moveTargets = activeMoves.map(([, target]) => target);
+  for (const [file, target] of activeMoves) {
+    if (!testFile.test(target))
+      violations.push(`${file}: move target ${target} is not a test file`);
+    else if (baselineFiles.has(target)) {
+      violations.push(`${file}: move target ${target} is already a baseline test file`);
+    } else if (moveTargets.filter((other) => other === target).length > 1) {
+      violations.push(`${file}: move target ${target} is the target of more than one move`);
+    }
+  }
   for (const file of candidates) {
     const fileRenames = Object.hasOwn(renames, file) ? renames[file] : undefined;
+    const target = Object.hasOwn(moves, file) ? moves[file]! : file;
     const upstreamSource =
-      mergingTarget || fileRenames ? yield* readGitFile(root, upstream, file) : undefined;
+      mergingTarget || fileRenames ? yield* readGitFile(root, upstream, target) : undefined;
     const original = yield* git(root, ["show", `${base}:${file}`]);
     const ancestor = incoming.has(file) ? yield* readGitFile(root, forkPoint, file) : undefined;
     const upstreamDeleted = incoming.has(file) && upstreamSource === undefined;
-    const fullPath = path.join(root, file);
+    const fullPath = path.join(root, target);
     if (!(yield* fs.exists(fullPath))) {
       if (upstreamDeleted) {
         if (original === ancestor) continue;
@@ -662,10 +707,18 @@ const checkForkTests = Effect.fn("upstreamSync.checkForkTests")(function* (
       violations.push(`${file}: deleted`);
       continue;
     }
-    const candidate = Map.groupBy(
-      testEntries(file, yield* fs.readFileString(fullPath)),
-      (name) => name,
-    );
+    const candidateSource = yield* fs.readFileString(fullPath);
+    const candidate = Map.groupBy(testEntries(file, candidateSource), (name) => name);
+    // A suite left with no test fails the whole file in Vitest, which counting tests cannot see.
+    const knownEmpty = [
+      emptySuiteCounts(file, original),
+      emptySuiteCounts(target, upstreamSource ?? ""),
+    ];
+    for (const [suite, copies] of emptySuiteCounts(target, candidateSource)) {
+      if (copies.length > Math.max(...knownEmpty.map((counts) => counts.get(suite)?.length ?? 0))) {
+        violations.push(`${target}: ${suite} registers no tests`);
+      }
+    }
     // Upstream deleting a fork-modified file retires none of its cases, as deleting it would not.
     const required =
       upstreamDeleted && original !== ancestor
@@ -745,6 +798,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
   targetRef: string,
   deletions: ReadonlyArray<TestDeletion> = invariants.forkTestDeletions,
   renames: TestRenames = invariants.forkTestRenames,
+  moves: TestMoves = invariants.forkTestMoves,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -805,7 +859,7 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
         return violations;
       }),
     ],
-    ["Fork tests", checkForkTests(root, base, upstream, forkPoint, deletions, renames)],
+    ["Fork tests", checkForkTests(root, base, upstream, forkPoint, deletions, renames, moves)],
     [
       "Workflows",
       Effect.gen(function* () {

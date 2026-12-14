@@ -115,7 +115,7 @@ function shellWithReplay(
 }
 
 function persistedLinkWithReplay(
-  state: "open" | null,
+  state: "open" | "merged" | null,
   linkedAt: DateTime.Utc,
 ): NonNullable<SettlementShellWithReplay["pullRequests"]>[number] {
   return {
@@ -136,6 +136,7 @@ function persistedLinkWithReplay(
             isDraft: false,
             updatedAt: DateTime.formatIso(linkedAt),
             syncedAt: DateTime.formatIso(linkedAt),
+            ...(state === "merged" && { mergedAt: DateTime.formatIso(at(-1_000)) }),
           },
     stack: null,
   };
@@ -214,6 +215,36 @@ describe("isAutoSettlementCandidate", () => {
 });
 
 describe("resolveAutoSettlementAt", () => {
+  it("keeps a planning thread active when the agent merges a PR from another checkout", () => {
+    const link = {
+      ...persistedLinkWithReplay("merged", at(-5 * 60_000)),
+      source: "agent" as const,
+    };
+    const thread = shell({
+      branch: "planning",
+      latestUserMessageAt: at(-6 * 60_000),
+      latestRunCompletedAt: at(-100),
+      pullRequests: [link],
+    });
+    const input = {
+      thread,
+      pullRequest: null,
+      nowMs: NOW_MS,
+      autoSettleAfterDays: 7,
+      autoSettleOnMerge: true,
+    };
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toBeNull();
+
+    // A checked-out fork can have a different local branch name.
+    const branchPullRequest = { ...link, projectId: thread.projectId };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: { ...thread, branchPullRequest },
+      }),
+    ).toEqual(thread.latestRunCompletedAt);
+  });
+
   it("keeps threads with a PR from inactivity settlement only when asked", () => {
     const input = {
       thread: shellWithReplay({
@@ -250,7 +281,12 @@ describe("resolveAutoSettlementAt", () => {
     const input = {
       thread: shellWithReplay({
         latestUserMessageAt: atWithReplay(-4 * DAY_MSWithReplay),
-        pullRequests: [persistedLinkWithReplay("open", atWithReplay(-5 * DAY_MSWithReplay))],
+        pullRequests: [
+          {
+            ...persistedLinkWithReplay("open", atWithReplay(-5 * DAY_MSWithReplay)),
+            source: "agent",
+          },
+        ],
       }),
       pullRequest: null,
       nowMs: NOW_MSWithReplay,
@@ -267,7 +303,7 @@ describe("resolveAutoSettlementAt", () => {
         autoSettleKeepPullRequests: true,
       }),
     ).toBeNull();
-    // The open link outranks a merged lookup, so only inactivity can settle it.
+    // Even a PR from another checkout keeps the thread's own merge from settling it.
     expect(
       ThreadSettlementService.resolveAutoSettlementAt({
         ...input,

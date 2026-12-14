@@ -5,48 +5,29 @@ import {
 } from "@t3tools/client-runtime/model-alias-picker";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { ChoiceRow } from "./ThreadSettingsRows";
+import { cn } from "../../lib/cn";
 
-export function useModelAliasStaging(input: {
+/** Aliases pick the next turn's model on the server; choosing one applies it right away. */
+export function modelAliasSection(input: {
   readonly settings: Parameters<typeof findModelAlias>[0];
   readonly appliedAlias: string | undefined;
-  readonly concreteModelStaged: boolean;
   readonly searchQuery: string;
-  readonly onStageAlias: () => void;
-  readonly onCommitAlias: ((name: string) => void) | undefined;
+  readonly onSelectAlias: (name: string) => void;
 }) {
-  const [pendingAlias, setPendingAlias] = useState<string>();
-  const activePendingAlias = findModelAlias(input.settings, pendingAlias)?.name;
-  const displayedAlias = input.concreteModelStaged
-    ? undefined
-    : (activePendingAlias ?? input.appliedAlias);
   const aliases = visibleModelAliases(input.settings, input.searchQuery);
-  return {
-    activePendingAlias,
-    displayedAlias,
-    clearPendingAlias: () => setPendingAlias(undefined),
-    commitAlias: () => {
-      if (activePendingAlias === undefined) return false;
-      void Haptics.selectionAsync();
-      input.onCommitAlias?.(activePendingAlias);
-      return true;
-    },
-    section:
-      aliases.length > 0 ? (
-        <ModelAliasSection
-          aliases={aliases}
-          selectedAlias={displayedAlias}
-          onSelectAlias={(name) => {
-            void Haptics.selectionAsync();
-            input.onStageAlias();
-            setPendingAlias(name === input.appliedAlias ? undefined : name);
-          }}
-        />
-      ) : null,
-  };
+  return aliases.length > 0 ? (
+    <ModelAliasSection
+      aliases={aliases}
+      selectedAlias={findModelAlias(input.settings, input.appliedAlias)?.name}
+      onSelectAlias={(name) => {
+        void Haptics.selectionAsync();
+        input.onSelectAlias(name);
+      }}
+    />
+  ) : null;
 }
 
 function ModelAliasSection(props: {
@@ -56,25 +37,49 @@ function ModelAliasSection(props: {
 }) {
   const gt = useGT();
   return (
-    <View className="mx-4 mb-3">
-      <Text
-        accessibilityRole="header"
-        className="px-4 pb-2 pt-2 text-sm font-t3-medium text-foreground-muted"
-      >
-        {gt`Model aliases`}
-      </Text>
-      <View className="overflow-hidden rounded-2xl">
-        {props.aliases.map(({ name, description }, index) => (
-          <ChoiceRow
-            key={name}
-            label={name}
-            {...(description === undefined ? {} : { description })}
-            selected={props.selectedAlias === name}
-            onPress={() => props.onSelectAlias(name)}
-            isLast={index === props.aliases.length - 1}
-          />
-        ))}
+    <View className="mb-2">
+      <View accessibilityRole="header" className="px-[14px] pt-[5px] pb-[6px]">
+        <Text className="text-xs font-t3-semibold text-foreground-muted">{gt`Model aliases`}</Text>
       </View>
+      {props.aliases.map(({ name, description }) => {
+        const selected = props.selectedAlias === name;
+        return (
+          <Pressable
+            key={name}
+            accessibilityLabel={description ? `${name}. ${description}` : name}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: selected }}
+            onPress={() => props.onSelectAlias(name)}
+            className={cn(
+              "mx-[8px] mb-[2px] min-h-[48px] flex-row items-center gap-[8px] rounded-xl pl-[12px] pr-[12px] active:opacity-70",
+              selected && "bg-grouped-card",
+            )}
+          >
+            <View className="min-w-0 flex-1 py-1.5">
+              <Text
+                className={cn(
+                  "text-base text-foreground",
+                  selected ? "font-t3-semibold" : "font-t3-medium",
+                )}
+              >
+                {name}
+              </Text>
+              {description ? (
+                <Text className="text-xs text-foreground-muted">{description}</Text>
+              ) : null}
+            </View>
+            {selected ? (
+              <SymbolView
+                name="checkmark"
+                size={17}
+                tintColorClassName="accent-icon"
+                type="monochrome"
+                weight="semibold"
+              />
+            ) : null}
+          </Pressable>
+        );
+      })}
     </View>
   );
 }

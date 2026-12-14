@@ -9,6 +9,7 @@ export const pl: Messages = {
       "S2Code: open source'owa płaszczyzna sterowania dla agentów kodujących, z Claude Code, Codex, OpenCode, Grok Build, Muse Code i Antigravity.",
     homeLabel: "Strona główna S2Code",
     docs: "Dokumentacja",
+    webApp: "Wersja webowa",
     download: "Pobierz",
     starsLabel: "Oznacz S2Code gwiazdką na GitHubie, {stars} gwiazdek",
     githubStars: "{stars} gwiazdek na GitHubie",
@@ -90,7 +91,8 @@ export const pl: Messages = {
     nightly: "Nightly",
     intelNote: "Masz Maca z Intelem? {link}.",
     intelLink: "Pobierz wersję x64",
-    armNote: "Masz ARM? Pobierz arm64: {deb} lub {appimage}.",
+    linuxNote:
+      "Aby korzystać z aktualizacji w aplikacji, zainstaluj pakiet .deb lub uruchom plik AppImage bezpośrednio. Rozpakowane kopie nie mogą się same aktualizować.",
     mobile: "Mobile",
     iphoneIpad: "iPhone i iPad",
     terminal: "Terminal",

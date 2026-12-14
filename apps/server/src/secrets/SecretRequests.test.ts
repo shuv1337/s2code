@@ -72,7 +72,11 @@ const withService = <A, E>(
   options: {
     readonly threadId?: ThreadId;
     readonly delivery?: "file";
-    readonly fields?: ReadonlyArray<{ readonly name: string; readonly label: string }>;
+    readonly fields?: ReadonlyArray<{
+      readonly name: string;
+      readonly label: string;
+      readonly optional?: boolean;
+    }>;
     readonly directory?: string;
     readonly runStatus?: string;
     /** The provider instance the thread runs on now; the card's run asked on `codex`. */
@@ -632,6 +636,8 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
     const fields = [
       { name: "email", label: "Email" },
       { name: "password", label: "Password" },
+      // Left empty: no value is stored and `files` leaves it out.
+      { name: "host", label: "Host", optional: true },
     ];
     const interrupted = yield* withService(
       ({ service, stored }) =>
@@ -671,6 +677,7 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
           assert.deepEqual((dispatched[0] as { fields?: unknown }).fields, [
             { name: "email", label: "Email" },
             { name: "password", label: "Password" },
+            { name: "host", label: "Host", optional: true },
           ]);
           assert.notInclude(JSON.stringify(dispatched), "hunter2");
           const saved = yield* service.saveToFile({ threadId, turnItemId });

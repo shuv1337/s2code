@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
+import * as P from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
@@ -96,9 +97,29 @@ const generatePassword = Effect.gen(function* () {
 export const serverEnvironment = (
   environment: NodeJS.ProcessEnv,
   password: Redacted.Redacted,
+  disableBackgroundCompaction: boolean,
 ): NodeJS.ProcessEnv => {
   const { OPENCODE_SERVER_PASSWORD: _inherited, ...rest } = environment;
-  return { ...rest, OPENCODE_PASSWORD: Redacted.value(password) };
+  const env: NodeJS.ProcessEnv = { ...rest, OPENCODE_PASSWORD: Redacted.value(password) };
+  // OpenCode 2.3.1+ precomputes by default. When enabled, leave its own config
+  // (including explicit opt-outs) alone. Never replace unrecognized inline config.
+  if (disableBackgroundCompaction) {
+    try {
+      const config: unknown = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}");
+      if (
+        P.isReadonlyObject(config) &&
+        (config.compaction === undefined || P.isReadonlyObject(config.compaction))
+      ) {
+        env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+          ...config,
+          compaction: { ...config.compaction, background: false },
+        });
+      }
+    } catch {
+      // OpenCode also accepts JSONC and substitutions. Let it parse those.
+    }
+  }
+  return env;
 };
 
 // Empty 401s still reject passwords; undecodable 2xx may be 1.x HTML, not OpenCode 2.
@@ -153,6 +174,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   readonly serverPassword: string;
   readonly directory: string;
   readonly environment: NodeJS.ProcessEnv;
+  readonly disableBackgroundCompaction?: Effect.Effect<boolean>;
 }) {
   const opencode = yield* OpenCode2Client.OpenCode2Client;
   const readAddresses = yield* HostProcess.Addresses;
@@ -219,12 +241,16 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   }
 
   const password = yield* generatePassword;
-  const environment = serverEnvironment(input.environment, password);
-  const launchEnvironment = executorLaunchEnvironment(environment);
+  // Only the launcher's PATH, home and session addresses matter here, not the compaction config.
+  const launchEnvironment = executorLaunchEnvironment(
+    serverEnvironment(input.environment, password, false),
+  );
   const owner = yield* OpenCodeServerOwner.make({
     binaryPath: input.binaryPath,
     directory: input.directory,
-    environment,
+    environment: Effect.map(input.disableBackgroundCompaction ?? Effect.succeed(false), (disable) =>
+      serverEnvironment(input.environment, password, disable),
+    ),
     verify: (url) => connectTo(url, password, launchEnvironment).pipe(Effect.flatMap(remember)),
   });
   return OpenCode2Server.of({

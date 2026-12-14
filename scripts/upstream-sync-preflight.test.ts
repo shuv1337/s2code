@@ -404,6 +404,60 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
     }),
   );
 
+  it.effect("checks a fork replay suite that followed an upstream move at its destination", () =>
+    Effect.gen(function* () {
+      const { root, git, write, remove } = yield* fixture();
+      const replay = "apps/server/src/orchestration-v2/testkit/Grok.integration.test.ts";
+      const moved = "apps/server/replays/Grok.replay.test.ts";
+      const suite = (driver: string) =>
+        `describe("Grok replay fixtures", () => {\n  itRunsReplayFixtures("${driver}", run);\n});\n`;
+      yield* write(replay, suite("grok"));
+      yield* git(["add", "."]);
+      yield* git(["commit", "--quiet", "-m", "Fork replay suite"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      const check = (target = moved) =>
+        gate(root, "fork-main", "upstream", undefined, undefined, { [replay]: target });
+      yield* remove(replay);
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(moved, suite("grok"));
+      expect(yield* check()).toEqual([]);
+      yield* write(moved, 'describe("Grok replay fixtures", () => {});\n');
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(moved, suite("pi"));
+      expect(yield* check()).toEqual(["Fork tests"]);
+      // Vitest fails a file with a suite that registers nothing, even when every case is there.
+      yield* write(moved, `${suite("grok")}describe("Grok leftovers", () => {});\n`);
+      expect(yield* check()).toEqual(["Fork tests"]);
+      yield* write(
+        forkTest,
+        `it("first", () => {});\nit.effect("second", () => {});\n${suite("grok")}`,
+      );
+      expect(yield* check(forkTest)).toEqual(["Fork tests"]);
+      // Once merged, the move is complete: its target is a baseline file and its source is gone.
+      yield* write(moved, suite("grok"));
+      yield* git(["add", "-A"]);
+      yield* git(["commit", "--quiet", "-m", "Merged move"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      expect(yield* check()).toEqual([]);
+    }),
+  );
+
+  it.effect("reports a suite emptied of cases the extractor cannot see", () =>
+    Effect.gen(function* () {
+      const { root, git, write } = yield* fixture();
+      const live = (title: string) => `  effectIt.live("${title}", () => Effect.void);\n`;
+      const worker = (cases: string) => `describe("worker runtime", () => {\n${cases}});\n`;
+      yield* write(forkTest, worker(live("restarts")));
+      yield* git(["add", "."]);
+      yield* git(["commit", "--quiet", "-m", "Fork live suite"]);
+      yield* git(["branch", "-f", "fork-main"]);
+      yield* write(forkTest, worker(live("restarts") + live("refreshes")));
+      expect(yield* gate(root, "fork-main", "upstream")).toEqual([]);
+      yield* write(forkTest, worker(""));
+      expect(yield* gate(root, "fork-main", "upstream")).toEqual(["Fork tests"]);
+    }),
+  );
+
   it.effect("only credits a fork-test rename for one surplus destination declaration", () =>
     Effect.gen(function* () {
       const { root, write } = yield* fixture();

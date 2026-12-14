@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -9,20 +9,25 @@ import {
   GitCommandError,
   type ModelSelection,
   NodeId,
+  PlanId,
+  ProjectId,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2PlanArtifact,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
+  ThreadId,
   type ServerProvider,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -2524,3 +2529,108 @@ it.effect.each([
     assert.deepEqual(persisted, route === "write" ? [providerTurnId] : []);
   }).pipe(Effect.provide(layerFailingWrites([lockTimeout, lockTimeout]))),
 );
+
+describe("ProviderEventIngestor plan updates", () => {
+  const threadId = ThreadId.make("thread:ingest-plan");
+  const instanceId = ProviderInstanceId.make("acp");
+  const originRunId = RunId.make("run:ingest-plan:origin");
+  const laterRunId = RunId.make("run:ingest-plan:later");
+
+  const plan: OrchestrationV2PlanArtifact = {
+    id: PlanId.make("plan:ingest-plan"),
+    threadId,
+    runId: originRunId,
+    nodeId: NodeId.make("node:ingest-plan"),
+    status: "active",
+    kind: "todo_list",
+    steps: [{ id: "1", text: "Count to three", status: "running" }],
+  };
+
+  const planLayer = (() => {
+    const database = SqlitePersistence.layerMemory;
+    const stores = Layer.merge(
+      EventStore.layer,
+      ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer)),
+    ).pipe(Layer.provide(database));
+    const git = GitVcsDriver.layer.pipe(
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "ingest-plan-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return ProviderEventIngestor.layer.pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          stores,
+          EventSink.layer.pipe(Layer.provide(Layer.mergeAll(stores, database))),
+          IdAllocator.layer,
+          ThreadCommandExecutor.layer,
+          ProviderInstanceRegistry.layerEmpty,
+          ServerSettings.layerTest(),
+        ).pipe(Layer.provideMerge(git)),
+      ),
+    );
+  })();
+
+  const reportedBy = (runId: RunId) =>
+    Effect.gen(function* () {
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const [event] = yield* ingestor.normalize({
+        providerSessionId: ProviderSessionId.make("provider-session:ingest-plan"),
+        providerInstanceId: instanceId,
+        threadId,
+        runId,
+        event: { type: "plan.updated", driver: ProviderDriverKind.make("acp"), plan },
+      });
+      assert(event?.type === "plan.updated" && event.payload.kind === "todo_list");
+      assert.equal(event.payload.runId, originRunId);
+      return event.payload.reportedByRunId;
+    });
+
+  const createThread = Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    yield* eventSink.write({
+      events: [
+        {
+          id: yield* idAllocator.allocate.event({ threadId }),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project:ingest-plan"),
+            title: "Plan",
+            providerInstanceId: instanceId,
+            modelSelection: { instanceId, model: "test" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            branchPullRequest: null,
+            activeOrderKey: null,
+            activeProviderThreadId: null,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        },
+      ],
+    });
+  });
+
+  it.effect("records the run that reported each todo list update", () =>
+    Effect.gen(function* () {
+      yield* createThread;
+      assert.equal(yield* reportedBy(laterRunId), laterRunId);
+      assert.equal(yield* reportedBy(originRunId), originRunId);
+    }).pipe(Effect.provide(planLayer)),
+  );
+});

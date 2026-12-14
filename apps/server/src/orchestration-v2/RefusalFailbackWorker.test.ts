@@ -65,7 +65,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type { ProjectionRecords } from "./ProjectionStore.ts";
-import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RefusalFailbackWorker from "./RefusalFailbackWorker.ts";
 import {
   REFUSAL_FAILBACK_ID_PREFIX,
