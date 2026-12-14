@@ -1018,6 +1018,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                   out("shell.remove", { id: shellID, "location[directory]": WORK }),
                   ev("shell.exited", { id: shellID, exit: 143, status: "exited" }),
                   reply("shell.remove", null),
+                  ...(stop === "thread" ? interruptSeq(SESSION, false) : []),
                 ]
               : []),
           ],
@@ -1393,7 +1394,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           yield* mcp.recordToolResult(threadId, "send_to_user", childResult, {
             sentMessage: childResult.message,
           });
-        yield* turn.interrupt(userStop ? { requestRuntimeRestart: true } : {});
+        yield* turn.interrupt(
+          userStop ? { requestRuntimeRestart: true } : { preserveBackgroundWork: true },
+        );
         assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
         assert.equal(yield* session.hasPendingBackgroundWork!, !userStop);
         if (!userStop)
@@ -1562,6 +1565,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           state: "cancelled",
         }),
         execStart(MIDDLE),
+        ...interruptSeq(SESSION, false),
         ...interruptSeq(MIDDLE),
         execInt(MIDDLE),
         execStart(),
@@ -1713,7 +1717,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       assert.equal(ended.status, "failed");
       assert.equal(
         ended.failure?.message,
-        "OpenCode is waiting on a request T3 Code couldn't answer.",
+        "OpenCode is waiting on a request S2Code couldn't answer.",
       );
       assert.equal(response._tag, s.outcome);
     }),
@@ -3068,8 +3072,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       yield* Deferred.succeed(release, undefined);
       for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
       gate.release("removing");
-      // Stop interrupts without the lock, before the steer gets it.
-      yield* turn.interrupt({ providerTurnId: started.id });
+      // Stop interrupts without the lock, before the steer gets it. The shell is already being
+      // stopped, so this Stop leaves background work to that stop.
+      yield* turn.interrupt({ providerTurnId: started.id, preserveBackgroundWork: true });
       yield* Fiber.join(stopping);
       const res = yield* Fiber.join(steer);
       assert.isTrue(Exit.isFailure(res));

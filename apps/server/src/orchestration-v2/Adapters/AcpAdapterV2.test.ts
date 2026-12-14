@@ -2393,7 +2393,7 @@ describe("AcpAdapterV2", () => {
             ),
           Array.from({ length: noticed }, () => ({
             message:
-              "MCP servers skipped: linear, sentry\n\nThis agent does not accept MCP servers that connect over HTTP, so T3 Code left them out of this session. Local command servers and signed-in servers routed through the Labs MCP gateway still work.",
+              "MCP servers skipped: linear, sentry\n\nThis agent does not accept MCP servers that connect over HTTP, so S2Code left them out of this session. Local command servers and signed-in servers routed through the Labs MCP gateway still work.",
             level: "warning" as const,
           })),
         );

@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { DESKTOP_UPDATE_RESTART_MARKER_FILE, DesktopUpdateStateSchema } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -163,16 +164,8 @@ describe("DesktopUpdates", () => {
         assert.equal(withdrawn.status, "up-to-date");
         assert.isNull(withdrawn.availableVersion);
 
-        // A manual install only saves the track. There is no guarded reinstall or release floor.
-        yield* updates.setChannel("nightly");
-        const nightly = yield* nextPublishedState(() =>
-          harness.emit("update-available", { version: "1.2.4-nightly.20261213.1" }),
-        );
-        assert.equal(nightly.status, "manual");
-        assert.equal(nightly.channel, "nightly");
-        assert.isFalse(harness.checkAllowedDowngrade.at(-1));
-        const none = yield* nextPublishedState(() => harness.emit("update-not-available", {}));
-        assert.equal(none.status, "up-to-date");
+        // Release channels are separate installs in S2Code, so a manual install keeps its track.
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(updates.setChannel("nightly"))));
       }),
     ).pipe(Effect.provide(harness.layer));
   });

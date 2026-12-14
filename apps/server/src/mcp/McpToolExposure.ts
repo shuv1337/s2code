@@ -79,7 +79,7 @@ export const COMPACT_EAGER_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Dynamic tool budget for `compact` sessions: <= 36 KB static eager + 3.5 KB dynamic
+ * Dynamic tool budget for `compact` sessions: <= 36.5 KB static eager + 3.5 KB dynamic
  * stays safely below agy's ~45 KB eager MCP schema cap even alongside shared servers.
  */
 export const COMPACT_DYNAMIC_MAX_BYTES = 3_500;

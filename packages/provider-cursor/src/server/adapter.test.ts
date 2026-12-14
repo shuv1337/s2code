@@ -2153,18 +2153,6 @@ function protoPath(message: Buffer, fieldNumbers: ReadonlyArray<number>): Buffer
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
-  // The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs.
-  const cursorBackendUrl = await vi.hoisted(async () => {
-    const NodeNet = await import("node:net");
-    const probe = NodeNet.createServer();
-    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-    const address = probe.address();
-    await new Promise((resolve) => probe.close(resolve));
-    const url = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`;
-    process.env.CURSOR_BACKEND_URL = url;
-    return url;
-  });
-
   const { Agent, ConfigurationError } = loadCursorSdk();
 
   describe("CursorAdapterV2", () => {

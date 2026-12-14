@@ -1296,7 +1296,8 @@ describe("AntigravityAdapterV2 html_render pages", () => {
             "name" in e &&
             e.name === "t3-tool-exposure" &&
             "value" in e &&
-            e.value === "deferred-proxy",
+            // The fork gives Antigravity's HTTP MCP the curated compact set.
+            e.value === "compact",
         ),
       );
     }).pipe(Effect.provide(layerSession)),

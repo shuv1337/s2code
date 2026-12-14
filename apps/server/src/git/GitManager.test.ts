@@ -1216,9 +1216,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(local.sourceControlProvider).toBeUndefined();
       expect(remote?.pr ?? null).toBeNull();
       // Once git reports no remotes, remote URLs, branch remotes and remote refs cannot exist.
+      // The one upstream read also names origin/HEAD, in the same local spawn.
       expect(
-        gitCommands.filter((args) =>
-          /remote get-url|remote\.[^ ]+\.url|branch\.[^ ]+\.remote|refs\/remotes/.test(args),
+        gitCommands.filter(
+          (args) =>
+            /remote get-url|remote\.[^ ]+\.url|branch\.[^ ]+\.remote|refs\/remotes/.test(args) &&
+            !args.startsWith("rev-parse --symbolic-full-name "),
         ),
       ).toEqual([]);
 
@@ -2323,7 +2326,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(
           countMatching((cmd) => cmd === "config --get branch.feature/no-upstream.remote"),
         ).toBe(1);
-        expect(countMatching((cmd) => cmd === "config --get-all remote.origin.url")).toBe(1);
+        expect(countMatching((cmd) => cmd === "config -z --get-all remote.origin.url")).toBe(1);
         expect(gitCommands.length).toBeLessThanOrEqual(9);
 
         // Unpublished refresh lookup does not query the provider, so it keeps the 9-git budget.
@@ -2338,7 +2341,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(
           countMatching((cmd) => cmd === "config --get branch.feature/no-upstream.remote"),
         ).toBe(1);
-        expect(countMatching((cmd) => cmd === "config --get-all remote.origin.url")).toBe(1);
+        expect(countMatching((cmd) => cmd === "config -z --get-all remote.origin.url")).toBe(1);
         expect(gitCommands.length).toBeLessThanOrEqual(9);
 
         // External remote added while remembered remotes TTL (<5m) is still warm must still be seen
@@ -2368,9 +2371,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(
           countMatching((cmd) => cmd === "config --get branch.feature/fork-no-upstream.remote"),
         ).toBe(1);
-        expect(countMatching((cmd) => cmd === "config --get-all remote.origin.url")).toBe(1);
+        expect(countMatching((cmd) => cmd === "config -z --get-all remote.origin.url")).toBe(1);
         // Fork URL is cold in the TTL map, so post-provider identity re-reads it to catch repoints.
-        expect(countMatching((cmd) => cmd === "config --get-all remote.fork.url")).toBe(2);
+        expect(countMatching((cmd) => cmd === "config -z --get-all remote.fork.url")).toBe(2);
 
         // Published refresh lookup re-reads remote URLs after querying the provider so external
         // remote repoints during the network call are still caught.
@@ -2388,8 +2391,8 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(
           countMatching((cmd) => cmd === "config --get branch.feature/no-upstream.remote"),
         ).toBe(1);
-        expect(countMatching((cmd) => cmd === "config --get-all remote.origin.url")).toBe(2);
-        expect(countMatching((cmd) => cmd === "config --get-all remote.fork.url")).toBe(2);
+        expect(countMatching((cmd) => cmd === "config -z --get-all remote.origin.url")).toBe(2);
+        expect(countMatching((cmd) => cmd === "config -z --get-all remote.fork.url")).toBe(2);
       }),
   );
 
@@ -2465,7 +2468,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const raced = yield* Fiber.join(inFlight);
         expect(raced?.number).toBe(512);
         expect(raced?.repositoryKey).toBe("github.com/new-owner/new-repository");
-        expect(gitCommands).toContain("config --get-all remote.origin.url");
+        expect(gitCommands).toContain("config -z --get-all remote.origin.url");
       }),
   );
 

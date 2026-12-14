@@ -319,7 +319,7 @@ it.effect("compact eager MCP toolset stays valid and within the agy schema budge
       }));
     expect(compactTools).toHaveLength(53);
     const compactBytes = utf8Bytes(JSON.stringify(compactTools));
-    expect(compactBytes).toBeLessThanOrEqual(36_000);
+    expect(compactBytes).toBeLessThanOrEqual(36_500);
   }).pipe(Effect.provide(layerAdvertisedToolsWithSearch)),
 );
 
@@ -338,7 +338,7 @@ it.effect("compact dynamic tool_search stays bounded and skips already-eager too
         }) ?? true,
     );
     const sessionId = "compact-budget-session";
-    const maxListedBytes = 36_000 + McpToolExposure.COMPACT_DYNAMIC_MAX_BYTES;
+    const maxListedBytes = 36_500 + McpToolExposure.COMPACT_DYNAMIC_MAX_BYTES;
     const listedBytes = () =>
       utf8Bytes(
         JSON.stringify(

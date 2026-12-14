@@ -1234,6 +1234,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.deepStrictEqual(STAGE_INSTALL_ARGS, ["install", "--prod"]);
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "mac", arch: "x64" }), {
       sideEffectsCache: false,
+      enableGlobalVirtualStore: false,
       supportedArchitectures: {
         os: ["darwin"],
         cpu: ["x64"],
@@ -1242,6 +1243,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "linux", arch: "x64" }), {
       sideEffectsCache: false,
+      enableGlobalVirtualStore: false,
       supportedArchitectures: {
         os: ["linux"],
         cpu: ["x64"],
@@ -1251,6 +1253,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "win", arch: "x64" }), {
       sideEffectsCache: false,
+      enableGlobalVirtualStore: false,
       supportedArchitectures: {
         os: ["win32"],
         cpu: ["x64"],
@@ -1259,6 +1262,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "win", arch: "arm64" }), {
       sideEffectsCache: false,
+      enableGlobalVirtualStore: false,
       supportedArchitectures: {
         os: ["win32"],
         cpu: ["arm64"],
@@ -1267,6 +1271,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "mac", arch: "universal" }), {
       sideEffectsCache: false,
+      enableGlobalVirtualStore: false,
       supportedArchitectures: {
         os: ["darwin"],
         cpu: ["arm64", "x64"],
@@ -1313,6 +1318,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
       {
         sideEffectsCache: false,
+        enableGlobalVirtualStore: false,
         supportedArchitectures: {
           os: ["linux"],
           cpu: ["x64"],
@@ -1343,6 +1349,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
       {
         sideEffectsCache: false,
+        enableGlobalVirtualStore: false,
         supportedArchitectures: {
           os: ["darwin"],
           cpu: ["arm64"],
