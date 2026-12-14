@@ -758,6 +758,60 @@ const make = Effect.gen(function* () {
     return undefined;
   };
 
+  /**
+   * A PR named by repository and number for a reader with no thread, such as another
+   * environment's agent over a link: read through a project here that checks it out.
+   */
+  const locateOutsideThread = Effect.fn("PullRequestsToolkit.locateOutsideThread")(function* (
+    input: ThreadPullRequestInput,
+  ) {
+    if (input.repository === undefined || input.number === undefined) {
+      return yield* new PullRequestForgeError({
+        detail: "Outside a T3 thread, pass repository and number.",
+      });
+    }
+    const repository = input.repository;
+    const unreadable = (cause: unknown) =>
+      new PullRequestForgeError({
+        local: "project-unreadable",
+        detail: "Could not read this environment's projects.",
+        cause,
+      });
+    const known = yield* projects.listShells().pipe(Effect.mapError(unreadable));
+    const checksOut = (candidate: OrchestrationProjectShell | undefined) => {
+      const identity = candidate?.repositoryIdentity;
+      const host =
+        identity == null
+          ? null
+          : sourceControlDefinitions.changeRequestHost(identity, identity.provider);
+      return (
+        candidate !== undefined &&
+        host != null &&
+        projectForPullRequest([candidate], { host, repository }, undefined) !== undefined
+      );
+    };
+    // A cold list carries no identity until it is read, so only those are resolved.
+    const match =
+      known.find(checksOut) ??
+      (yield* Effect.forEach(
+        known.filter((candidate) => candidate.repositoryIdentity == null),
+        (candidate) =>
+          pullRequests.addressedProject(candidate.id).pipe(Effect.mapError(unreadable)),
+        { concurrency: 4 },
+      )).find(checksOut);
+    if (match === undefined) return yield* new PullRequestProjectNotFoundError({ repository });
+    const project =
+      (yield* pullRequests.addressedProject(match.id).pipe(Effect.mapError(unreadable))) ?? match;
+    const target = yield* resolveTarget({ repository, number: input.number }, project);
+    const ref: PullRequestRef = {
+      projectId: project.id,
+      host: target.host,
+      repository: target.repository,
+      number: target.number,
+    };
+    return { thread: undefined, project, target, ref };
+  });
+
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (
     input: ThreadPullRequestInput,
@@ -844,6 +898,16 @@ const make = Effect.gen(function* () {
       if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
     }
     return { thread, project, target, ref };
+  });
+
+  /** Reads need no thread when the PR is named; writes still act as the calling thread. */
+  const locateForRead = Effect.fn("PullRequestsToolkit.locateForRead")(function* (
+    input: ThreadPullRequestInput,
+  ) {
+    const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
+    return scope.thread === undefined
+      ? yield* locateOutsideThread(input)
+      : yield* locate(input, "read");
   });
 
   const identityOf = (target: ResolvedTarget) => ({
@@ -1280,7 +1344,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const cursor =
           input.cursor === undefined ? undefined : yield* readCursors.decode(input.cursor);
-        const { thread, project, target, ref } = yield* locate(input, "read");
+        const { thread, project, target, ref } = yield* locateForRead(input);
         // A cursor continues the one section it came from, with that read's options.
         const sections: ReadonlyArray<PullRequestReadSection> =
           cursor === undefined
@@ -1299,7 +1363,7 @@ const make = Effect.gen(function* () {
           ...identityOf(target),
           ...(yield* readSections(
             ref,
-            thread.worktreePath ?? project.workspaceRoot,
+            thread?.worktreePath ?? project.workspaceRoot,
             sections,
             includeResolved,
             cursor,
@@ -1634,7 +1698,7 @@ const make = Effect.gen(function* () {
     ),
     ci_logs: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const { target, ref } = yield* locate(input, "read");
+        const { target, ref } = yield* locateForRead(input);
         const checks = yield* pullRequests
           .checkLogs({
             ...ref,
