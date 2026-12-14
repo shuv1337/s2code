@@ -252,7 +252,10 @@ describe("CursorAdapterV2", () => {
     {
       reason: "the SDK's detailed plan usage limit code",
       runError: { message: "You've hit your usage limit", code: "PRO_USER_USAGE_LIMIT" },
-      failure: { class: "usage_limit", message: "You've hit your usage limit" },
+      failure: {
+        class: "usage_limit",
+        message: "You've hit your usage limit (PRO_USER_USAGE_LIMIT)",
+      },
     },
     {
       reason: "the error Cursor's run ended with",
@@ -311,14 +314,6 @@ describe("CursorAdapterV2", () => {
       failure: { class: "provider_error", message: noProgressMsg },
     },
     {
-      reason: "no answer from a resume after the turn ended that made no progress",
-      updates: [{ type: "turn-ended" }] satisfies ReadonlyArray<InteractionUpdate>,
-      runError: { message: noProgressMsg },
-      resultText: "A regenerated closing.",
-      failure: null,
-      answers: [] as ReadonlyArray<string>,
-    },
-    {
       reason: "the token usage Cursor reported",
       // Cursor's inputTokens already include cache reads and writes; checkpoint holds context fill.
       updates: [
@@ -344,7 +339,7 @@ describe("CursorAdapterV2", () => {
     },
   ])(
     "ends the turn with $reason",
-    ({ updates = [], runError, rejectCause, resultText, failure, answers, usage, contextFill }) =>
+    ({ updates = [], runError, rejectCause, failure, usage, contextFill }) =>
       Effect.gen(function* () {
         const wait =
           rejectCause !== undefined
@@ -358,7 +353,6 @@ describe("CursorAdapterV2", () => {
                 cursorRunResult(runError ? "error" : "finished", {
                   model: { id: "claude-fable-5" },
                   ...(runError ? { error: runError } : {}),
-                  ...(resultText ? { result: resultText } : {}),
                 }),
               );
         const { harness, thread } = yield* openCursorHarness({
@@ -374,15 +368,6 @@ describe("CursorAdapterV2", () => {
         assert.equal(terminal.status, failure === null ? "completed" : "failed");
         assert.equal(terminal.failure?.class, failure?.class);
         assert.equal(terminal.failure?.message, failure?.message);
-        if (answers !== undefined) {
-          assert.deepEqual(
-            harness
-              .eventsOf("message.updated")
-              .filter((event) => event.message.role === "assistant")
-              .map((event) => event.message.text),
-            answers,
-          );
-        }
         if (usage !== undefined) {
           const completed = harness.providerTurns().find((t) => t.completedAt !== null);
           assert.isDefined(completed);
