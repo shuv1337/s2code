@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { flushSync } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
@@ -5,6 +7,33 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { SharedTooltipProvider, SharedTooltipTrigger } from "./shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "./tooltip";
+
+// Like a sidebar row whose hover actions push its badge aside, then hide when the row loses hover.
+// Pointer events rather than group-hover: in full CI runs the row's :hover styles sometimes never
+// applied while the pointer events that open the tooltip still fired. flushSync moves the badge
+// within the pointer event, as a :hover style would, so the positioner sees the move before the check.
+function RowWithBadge() {
+  const [rowHovered, setRowHovered] = useState(false);
+  return (
+    <div
+      className="flex w-80 justify-end p-2"
+      onPointerEnter={() => flushSync(() => setRowHovered(true))}
+      onPointerLeave={() => flushSync(() => setRowHovered(false))}
+    >
+      <span className="me-auto">Thread title</span>
+      <SharedTooltipTrigger
+        label="Linked pull request"
+        side="right"
+        align="start"
+        sideOffset={0}
+        holdPositionOnExit
+        render={<button type="button" style={{ marginRight: rowHovered ? 96 : 0 }} />}
+      >
+        Badge
+      </SharedTooltipTrigger>
+    </div>
+  );
+}
 
 function TimelineAction({ shared }: { shared: boolean }) {
   if (shared) {
@@ -116,23 +145,17 @@ it("closes a nested tooltip when exiting both nested and enclosing triggers dire
 it("keeps a held side popup in place when its trigger moves as the pointer enters the popup", async () => {
   await using screen = await render(
     <SharedTooltipProvider>
-      <div className="group flex w-80 justify-end p-2">
-        {/* Like a sidebar row whose hover actions push its badge aside, then hide when the row loses hover. */}
-        <SharedTooltipTrigger
-          label="Linked pull request"
-          side="right"
-          align="start"
-          sideOffset={0}
-          holdPositionOnExit
-          render={<button type="button" className="group-hover:mr-24" />}
-        >
-          Badge
-        </SharedTooltipTrigger>
-      </div>
+      <RowWithBadge />
     </SharedTooltipProvider>,
   );
 
   const trigger = screen.getByRole("button", { name: "Badge" });
+  const restingLeft = trigger.element().getBoundingClientRect().left;
+  // Hovering the badge at rest would move it out from under the pointer, so reach it through the row.
+  await userEvent.hover(screen.getByText("Thread title"));
+  await vi.waitFor(() =>
+    expect(trigger.element().getBoundingClientRect().left).toBeLessThan(restingLeft),
+  );
   await userEvent.hover(trigger);
   const label = page.getByText("Linked pull request");
   await expect.element(label).toBeVisible();
