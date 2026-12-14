@@ -10,7 +10,7 @@ import {
   OrchestratorMcpFailure,
   orchestratorMcpReadOnlySubagentSend,
   type ProjectId,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   type ProviderInteractionMode,
   type RuntimeMode,
   ThreadId,
@@ -26,6 +26,7 @@ import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2Pen
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -58,6 +59,20 @@ const suggestedThreadId = (threadId: ThreadId) => {
   if (!threadId.startsWith(delegatedTaskPrefix)) return ThreadId.make(`mcp:${threadId}`);
   return encodedDelegatedTaskId(threadId);
 };
+
+// No thread id has an unexpanded variable or placeholder, whitespace, an empty segment, or a cut launch hash.
+// Imported ids end in the provider's session id, which can be a transcript filename, so it is opaque.
+const isProviderInstanceId = Schema.is(ProviderInstanceId);
+const importedThreadId = (threadId: ThreadId) => {
+  const match = /^(?:thread_)?import:([^:]*):(.+)$/s.exec(threadId);
+  return match !== null && isProviderInstanceId(match[1]);
+};
+
+const malformedThreadId = (threadId: ThreadId) =>
+  !hasThreadLinks(threadId) &&
+  !importedThreadId(threadId) &&
+  (/[\s${}<>]|::|^:|:$|^(?:undefined|null)$/.test(threadId) ||
+    (threadId.startsWith("mcp:launch:") && !/^mcp:launch:[0-9a-f]{64}(?::|$)/.test(threadId)));
 
 // Attached-thread context ids are the thread id behind a `thread_` kind prefix.
 const attachedThreadContextPrefix = "thread_";
@@ -115,6 +130,12 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
         message: `\`${threadId}\` is a linked environment's id, not a thread id. Pass it as \`environmentId\`, and pass the final segment of \`t3-thread://v2/<environmentId>/<threadId>\` as \`threadId\`.`,
       });
     }
+  }
+  if (malformedThreadId(threadId)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "thread_not_found",
+      message: `${message} \`${threadId}\` is not a well-formed thread id; an unset variable or a shortened id makes one. Pass the full id, like \`mcp:launch:<64 hex>\` or \`mcp:<uuid>\`, from a completion notice or the thread's \`link\`.`,
+    });
   }
   let suggested: ThreadId | null = null;
   for (const candidate of candidateThreadIds(threadId, scope.environmentId)) {

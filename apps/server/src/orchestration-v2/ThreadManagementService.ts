@@ -426,7 +426,7 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
       "failed",
       "unmatched",
     ]),
-    unmatchedKind: Schema.optional(Schema.Literals(["finished", "never_listed"])),
+    unmatchedKind: Schema.optional(Schema.Literal("never_listed")),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {

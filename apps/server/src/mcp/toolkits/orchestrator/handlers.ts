@@ -22,7 +22,6 @@ const groupsHidden = Effect.map(
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
 
 const UNMATCHED_WAIT_CODES = {
-  finished: "task_not_found_finished",
   never_listed: "task_not_found_never_listed",
 } as const;
 

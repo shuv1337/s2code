@@ -917,12 +917,12 @@ it.effect(
       );
       expect(declaredFailure(missing)).toMatchObject({ code: "task_not_found" });
       expect(analytics.code).toBe("task_not_found");
-      const finished = yield* callWait(["finished"]).pipe(
+      const neverListed = yield* callWait(["never-listed"]).pipe(
         Effect.provideService(ToolFailures.ToolCallFailure, analytics),
       );
       // The agent reads the same failure either way; only analytics tells the two apart.
-      expect(declaredFailure(finished)).toEqual(declaredFailure(missing));
-      expect(analytics.code).toBe("task_not_found_finished");
+      expect(declaredFailure(neverListed)).toEqual(declaredFailure(missing));
+      expect(analytics.code).toBe("task_not_found_never_listed");
     }).pipe(
       Effect.provide(
         layerOrchestratorToolkit.pipe(
@@ -939,8 +939,8 @@ it.effect(
                       new ThreadManagement.ThreadManagementBackgroundWaitError({
                         threadId,
                         reason: "unmatched",
-                        ...(taskIds.includes("finished")
-                          ? { unmatchedKind: "finished" as const }
+                        ...(taskIds.includes("never-listed")
+                          ? { unmatchedKind: "never_listed" as const }
                           : {}),
                       }),
                     ),

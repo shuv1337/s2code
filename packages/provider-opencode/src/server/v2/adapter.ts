@@ -1419,8 +1419,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         outputPublished?: boolean;
       }
     >();
-    // Ended shells, so a wait that races a shell's end report is not taken for a wrong id.
-    const endedShells = new Map<string, ThreadState>();
+    // Ended shell ids to their session ids, so a wait that races a shell's end report is not taken
+    // for a wrong id. Session ids, not states, so this does not pin unloaded threads.
+    const endedShells = new Map<string, string>();
 
     // A held wake routes its shell launches only when T3 starts its run, so marks wait on the wake.
     const heldLaunch = (state: ThreadState, taskId: string) =>
@@ -2416,7 +2417,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const shell = shells.get(id);
       if (shell === undefined) return;
       if (status !== "running") {
-        endedShells.set(id, shell.state);
+        endedShells.set(id, shell.state.sessionId);
         if (endedShells.size > 128) endedShells.delete(endedShells.keys().next().value!);
       }
       // Live output streams via command_output.delta. A running row stores output once so the wire
@@ -6379,7 +6380,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             const ended = taskIds.some((taskId) => {
               const owner = endedShells.get(taskId);
               return (
-                (owner !== undefined && sessions.includes(owner)) ||
+                (owner !== undefined && sessions.some((session) => session.sessionId === owner)) ||
                 heldLaunch(state, taskId) !== undefined
               );
             });

@@ -68,6 +68,46 @@ it.effect("points an attached thread's thread_ context id at the thread it names
   }),
 );
 
+it.effect("calls a malformed id malformed instead of pointing at linked environments", () =>
+  Effect.gen(function* () {
+    for (const threadId of [
+      "mcp:launch:",
+      "mcp:launch:$T3_THREAD_ID",
+      "mcp:launch:undefined",
+      "undefined",
+      "${T3_THREAD_ID}",
+      "import:pi:",
+      "import::session",
+      "thread_import:pi:",
+    ]) {
+      const error = yield* readBare([], client, ThreadId.make(threadId));
+
+      expect(error.code).toBe("thread_not_found");
+      expect(error.message).toContain("not a well-formed thread id");
+      expect(error.message).not.toContain("t3_environment_links");
+    }
+    const unknownLaunch = yield* readBare(
+      [],
+      client,
+      ThreadId.make(`mcp:launch:${"a".repeat(64)}`),
+    );
+    expect(unknownLaunch.message).toBe(`The thread was not found. ${linksHint}`);
+  }),
+);
+
+it.effect("keeps the hint and suggestion for an imported id named from a transcript file", () =>
+  Effect.gen(function* () {
+    const imported = ThreadId.make("import:pi:Sprint review");
+
+    const missing = yield* readBare([], client, imported);
+    expect(missing.message).toBe(`The thread was not found. ${linksHint}`);
+    const attached = yield* readBare([imported], client, ThreadId.make(`thread_${imported}`));
+    expect(attached.message).toBe(
+      `The thread was not found. Did you mean \`${imported}\`? ${linksHint}`,
+    );
+  }),
+);
+
 it.effect("identifies the target and effective caller ceiling when a thread write is refused", () =>
   Effect.gen(function* () {
     for (const [runtimeMode, interactionMode, code] of [
