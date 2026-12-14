@@ -1794,29 +1794,24 @@ layer("GitHubPullRequestApi.layer", (it) => {
       assert.strictEqual(batch.items.length, 0);
       assert.strictEqual(mockedExecute.mock.calls.length, 1);
 
-      // Search indexes a new PR late, so a head branch reads the listing first.
-      mockedExecute.mockReturnValueOnce(Effect.succeed(output(listedPullRequests(1, 7))));
-      const byHead = {
-        cwd: "/w",
-        repository: "acme/web",
-        host: "github.com",
-        state: "open",
-        involvement: "all",
-        viewer: "bilal",
-        limit: 10,
-        query: "head:feat/page",
-      } as const;
-      const headed = yield* cli.listPullRequests(byHead);
-      expect(headed.items.map((item) => item.number)).toEqual([7]);
-      expect(variablesOf("PullRequestList")).toMatchObject([{ head: "feat/page" }]);
-      mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
-      yield* cli.listPullRequests({
-        ...byHead,
-        cursor: { updatedBefore: "2026-07-02T00:00:00Z", delivered: 10 },
-      });
-      expect(variablesOf("PullRequestSearch").at(-1)?.["q"]).toBe(
-        "is:pr is:open head:feat/page updated:<=2026-07-02T00:00:00Z sort:updated-desc repo:acme/web",
-      );
+      // Only a lone `head:<branch>` leaves search; anything else stays one quoted phrase.
+      for (const query of ["head:feat repo:evil/repo", "head:owner:branch"]) {
+        mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
+        yield* cli.listPullRequests({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          state: "open",
+          involvement: "all",
+          viewer: "bilal",
+          limit: 10,
+          query,
+        });
+        expect(variablesOf("PullRequestSearch").at(-1)?.["q"]).toBe(
+          `is:pr is:open "${query}" sort:updated-desc repo:acme/web`,
+        );
+      }
+      expect(variablesOf("PullRequestList")).toEqual([]);
     }),
   );
 
@@ -1875,6 +1870,76 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect(batch.items.map((item) => item.number)).toEqual([1, 2]);
       expect(searchOfCall(1)).toBeUndefined();
       assert.isFalse(batch.continues);
+    }),
+  );
+
+  it.effect("reads a lone head branch from each repository's exact listing, never search", () =>
+    Effect.gen(function* () {
+      const listed: Array<string> = [];
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind === "graphql" && matches(call, "PullRequestList")) {
+          const repository = `${call.variables?.["owner"]}/${call.variables?.["name"]}`;
+          listed.push(repository);
+          const at = () => ({ repository: { nameWithOwner: repository }, mergeable: "MERGEABLE" });
+          // The exact branch: a PR search has not indexed yet, and an older one it has.
+          const nodes = [
+            ...rows(1, 12, () => ({ ...at(), updatedAt: "2026-07-03T00:00:00Z" })),
+            ...rows(1, 7, at),
+          ];
+          return Effect.succeed(
+            output(
+              encodeJson({ data: { repository: { pullRequests: { pageInfo: lastPage, nodes } } } }),
+            ),
+          );
+        }
+        // Search matches `head:` as a branch prefix.
+        return Effect.succeed(
+          output(
+            pullRequests(2, 7, (number) => ({
+              headRefName: `feat/page-${number}`,
+              mergeable: "MERGEABLE",
+            })),
+          ),
+        );
+      });
+      const provider = yield* GitHubPullRequestProvider.make;
+      const base = {
+        cwd: "/w",
+        host: "github.com",
+        state: "open",
+        involvement: "all",
+        viewer: "bilal",
+        limit: 10,
+        query: "head:feat/page",
+      } as const;
+
+      const single = yield* provider.listChangeRequests({ ...base, repository: "acme/web" });
+      expect(single.items.map((item) => item.number)).toEqual([12, 7]);
+      expect(single.continues).toBe(false);
+      const across = yield* provider.listChangeRequestsAcross!({
+        ...base,
+        repositories: ["acme/web"],
+      });
+      expect(across.items.map((item) => [item.repository, item.number])).toEqual([
+        ["acme/web", 12],
+        ["acme/web", 7],
+      ]);
+      expect(across).toMatchObject({ truncated: false, continues: false, unresolved: [] });
+
+      listed.length = 0;
+      const repositories = Array.from({ length: 10 }, (_, index) => `acme/r${index}`);
+      const capped = yield* provider.listChangeRequestsAcross!({
+        ...base,
+        repositories,
+        limit: 100,
+      });
+      expect(listed.toSorted()).toEqual(repositories.slice(0, 8));
+      expect(capped.items).toHaveLength(16);
+      expect(capped).toMatchObject({ truncated: true, continues: false });
+      expect(variablesOf("PullRequestSearch")).toEqual([]);
+      expect(variablesOf("PullRequestList").map((variables) => variables["head"])).toEqual(
+        Array.from({ length: 10 }, () => "feat/page"),
+      );
     }),
   );
 

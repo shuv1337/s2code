@@ -1013,20 +1013,13 @@ describe("listChangeRequestsAcross", () => {
     }),
   );
 
-  it.effect("vouches for no silent repository in a truncated first slice or a head search", () =>
+  it.effect("vouches for no silent repository in a truncated first slice", () =>
     Effect.gen(function* () {
       const read = yield* providerAnswering({
-        pages: [
-          { items: [searched("acme/web")], truncated: true },
-          { items: [searched("acme/web")], truncated: false },
-        ],
+        pages: [{ items: [searched("acme/web")], truncated: true }],
         covered: () => true,
       });
       expect((yield* read(across)).unresolved).toEqual(["acme/docs"]);
-      // Search indexes a new PR late, so the listing answers for the silent repository.
-      expect((yield* read({ ...across, query: "head:feat/page" })).unresolved).toEqual([
-        "acme/docs",
-      ]);
     }),
   );
 });

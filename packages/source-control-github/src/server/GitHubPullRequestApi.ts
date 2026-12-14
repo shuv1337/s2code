@@ -1119,7 +1119,7 @@ function matchesUnsortedListing(
 }
 
 const SEARCH_REPOSITORY = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
-/** A lone `head:<branch>` query; anything else stays a quoted text phrase. */
+/** A lone `head:<branch>` query, read from the exact listing; anything else is a quoted phrase. */
 export const headBranchOfQuery = (query: string | undefined) =>
   /^head:([^\s"\\:]+)$/.exec(query?.trim() ?? "")?.[1];
 
@@ -1137,7 +1137,6 @@ function searchQuery(input: {
   const repositories = input.repositories.map((repository) => repository.trim());
   if (!repositories.every((repository) => SEARCH_REPOSITORY.test(repository))) return null;
   const query = input.query?.trim() ?? "";
-  const head = headBranchOfQuery(query);
   return [
     "is:pr",
     ...(input.state === "open" ? ["is:open"] : []),
@@ -1145,7 +1144,7 @@ function searchQuery(input: {
     ...(input.state === "merged" ? ["is:merged"] : []),
     ...(input.involvement === "authored" ? [`author:${input.viewer}`] : []),
     ...(input.involvement === "reviewing" ? [`review-requested:${input.viewer}`] : []),
-    ...(query.length === 0 ? [] : [head === undefined ? searchPhrase(query) : `head:${head}`]),
+    ...(query.length === 0 ? [] : [searchPhrase(query)]),
     ...(input.cursor === undefined ? [] : [`updated:<=${input.cursor.updatedBefore}`]),
     ...filterQualifiers(input.filters, input.viewer),
     "sort:updated-desc",
@@ -2446,9 +2445,10 @@ export const make = Effect.gen(function* () {
       // Unindexed repositories silently return no search rows, and search can fail while the
       // listing answers. The listing cannot apply a text query or an `updated:<=` cursor.
       const listingServes = input.cursor === undefined && (input.query?.trim().length ?? 0) === 0;
-      // Search indexes a new PR late, so a first page by head branch reads the listing directly.
+      // Search matches `head:` as a prefix and indexes new PRs late, so a branch reads the exact
+      // listing in one page.
       const listed = (
-        head !== undefined && input.cursor === undefined
+        head !== undefined
           ? read(false)
           : read(true).pipe(
               Effect.matchEffect({

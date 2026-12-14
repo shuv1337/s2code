@@ -1945,7 +1945,7 @@ export const make = Effect.gen(function* () {
                 errors: [],
                 truncated: page.truncated,
                 nextCursor:
-                  page.truncated && boundary !== null
+                  page.truncated && page.continues !== false && boundary !== null
                     ? listCursorAt(cursorHere, boundary, fetched, items.length)
                     : null,
               });

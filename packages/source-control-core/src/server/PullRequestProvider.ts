@@ -206,6 +206,8 @@ export interface ProviderBatchedChangeRequestPage {
    * omission rather than an empty answer, so the caller reads each on its own.
    */
   readonly unresolved?: ReadonlyArray<string>;
+  /** False when a truncated page has no later page to read. */
+  readonly continues?: boolean;
 }
 
 /** A check as the change request's checks name it, with its host-specific identity when available. */
