@@ -330,10 +330,14 @@ const analyticsDoc = "docs/internals/08_product-analytics.md";
 const workflowDir = ".github/workflows";
 const ciPath = `${workflowDir}/ci.yml`;
 const deployPath = `${workflowDir}/deploy-relay.yml`;
+const legacyTunnelCleanupDeployBinding =
+  "      RELAY_LEGACY_TUNNEL_CLEANUP_MODE: ${{ vars.RELAY_LEGACY_TUNNEL_CLEANUP_MODE }}\n";
 const unlimitedTunnelUsersDeployBinding =
-  "      RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ vars.RELAY_UNLIMITED_TUNNEL_USER_IDS }}\n";
+  "      RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ secrets.RELAY_UNLIMITED_TUNNEL_USER_IDS }}\n";
+const anchoredUnlimitedTunnelUsersDeployBinding =
+  legacyTunnelCleanupDeployBinding + unlimitedTunnelUsersDeployBinding;
 const withoutUnlimitedTunnelUsersBinding = (source: string) =>
-  source.replace(unlimitedTunnelUsersDeployBinding, "");
+  source.replace(anchoredUnlimitedTunnelUsersDeployBinding, legacyTunnelCleanupDeployBinding);
 const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
 const testFile =
@@ -898,8 +902,8 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
         }
         if (workflows.has("deploy-relay.yml")) {
           const currentDeploy = yield* read(deployPath);
-          if (!currentDeploy.includes(unlimitedTunnelUsersDeployBinding)) {
-            violations.push(`${deployPath}: missing unlimited tunnel user variable binding`);
+          if (!currentDeploy.includes(anchoredUnlimitedTunnelUsersDeployBinding)) {
+            violations.push(`${deployPath}: missing anchored unlimited tunnel user secret binding`);
           }
           const baseDeploy = yield* git(root, ["show", `${base}:${deployPath}`]);
           if (

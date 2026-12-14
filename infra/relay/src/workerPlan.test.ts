@@ -25,6 +25,7 @@ import { OptionalRelayObservability } from "./observability.ts";
 import * as RelayWorker from "./worker.ts";
 
 const VALID_CLERK_KEY = `pk_live_${btoa("clerk.s2code.dev$")}`;
+const OWNER_USER_ID = "user_2OwnerABC123";
 
 const basePlanEnv: Record<string, string> = {
   ALCHEMY_PHASE: "plan",
@@ -46,6 +47,7 @@ const externalDbEnv: Record<string, string> = {
   RELAY_DB_ACCESS_CLIENT_ID: "cf-access-client-id",
   RELAY_DB_ACCESS_CLIENT_SECRET: "cf-access-client-secret",
   RELAY_DB_CONNECTION_LIMIT: "15",
+  RELAY_UNLIMITED_TUNNEL_USER_IDS: OWNER_USER_ID,
 };
 
 const DEPLOY_ONLY_FORBIDDEN_KEYS = [
@@ -135,6 +137,7 @@ describe("RelayWorker plan and runtime isolation", () => {
           assert.notInclude(envKeys, forbidden);
         }
         assert.notInclude(envKeys, "ALCHEMY_OTEL_EXPORTERS");
+        assert.include(envKeys, "RELAY_UNLIMITED_TUNNEL_USER_IDS");
         assert.include(resourceIds, "RelayHyperdrive");
         assert.notInclude(resourceIds, "MobileSourceMapsBucket");
         assert.isFalse(resourceTypes.some((type) => type.startsWith("Axiom.")));
@@ -244,6 +247,7 @@ describe("RelayWorker plan and runtime isolation", () => {
           CLERK_SECRET_KEY: packEnvValue(Redacted.make("sk_live_test_secret")),
           CLERK_JWT_AUDIENCE: packEnvValue(Redacted.make("t3-code-relay")),
           APNS_ENABLED: packEnvValue(Redacted.make("false")),
+          RELAY_UNLIMITED_TUNNEL_USER_IDS: packEnvValue(Redacted.make(OWNER_USER_ID)),
           ApnsDeliveryJobSigningSecret_text: packEnvValue(
             Redacted.make("test-apns-signing-secret"),
           ),

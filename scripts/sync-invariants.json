@@ -14,7 +14,7 @@
       "pattern": "(?:^\\s*const \\{[^}]+\\} = T3;|`T3`(?=, `Effect`))"
     }
   ],
-  "workflowSecretAllowlist": ["GITHUB_TOKEN"],
+  "workflowSecretAllowlist": ["GITHUB_TOKEN", "RELAY_UNLIMITED_TUNNEL_USER_IDS"],
   "forkTestDeletions": [
     {
       "path": "packages/ssh/src/tunnel.test.ts",

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Context from "effect/Context";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 import { PGlite } from "@electric-sql/pglite";
@@ -15,10 +17,12 @@ import { DEFAULT_MANAGED_TUNNEL_LIMIT, type RelayT3ChatPlan } from "@t3tools/con
 import * as RelayDb from "../db.ts";
 import { relayManagedEndpointAllocations } from "../persistence/schema.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
-import { parseUnlimitedTunnelUserIds } from "../Config.ts";
+import { parseUnlimitedTunnelUserIds, unlimitedTunnelUserIdsConfig } from "../Config.ts";
 import * as ManagedTunnelLimits from "./ManagedTunnelLimits.ts";
 
 const BACKFILL_MIGRATION = "20261028062605_backfill_withdrawn_tunnel_allocations";
+const OWNER_USER_ID = "user_2OwnerABC123";
+const FRIEND_USER_ID = "user_2FriendXYZ789";
 
 class FakeTransaction extends Context.Service<FakeTransaction, { holdsLock: boolean }>()(
   "t3code-relay/environments/ManagedTunnelLimits.test/FakeTransaction",
@@ -28,6 +32,7 @@ interface FakeDbInput {
   readonly otherSlots: () => number;
   readonly ownSlot?: boolean;
   readonly override?: number;
+  readonly onLock?: () => void;
 }
 
 // Models Postgres just enough: the advisory lock only works inside a transaction and is held until it ends.
@@ -54,6 +59,7 @@ function makeFakeDb(input: FakeDbInput) {
         }
         yield* userLock.take(1);
         transaction.value.holdsLock = true;
+        input.onLock?.();
         return [];
       }),
     select: () => ({
@@ -105,11 +111,16 @@ const reserve = (
     readonly plan: RelayT3ChatPlan | "lookup-fails";
     readonly lookups?: Array<string>;
     readonly unlimitedUserIds?: ReadonlySet<string>;
+    readonly userId?: string;
+    readonly onReserve?: () => void;
   },
 ) =>
   Effect.gen(function* () {
     const limits = yield* ManagedTunnelLimits.ManagedTunnelLimits;
-    return yield* limits.withCapacity({ userId: "user-1", environmentId: "env-new" }, Effect.void);
+    return yield* limits.withCapacity(
+      { userId: input.userId ?? OWNER_USER_ID, environmentId: "env-new" },
+      Effect.sync(() => input.onReserve?.()),
+    );
   }).pipe(
     Effect.provide(
       ManagedTunnelLimits.layerWithUnlimitedUsers(input.unlimitedUserIds ?? new Set()).pipe(
@@ -127,7 +138,7 @@ const reserve = (
 const getOverride = (override?: number) =>
   Effect.gen(function* () {
     const limits = yield* ManagedTunnelLimits.ManagedTunnelLimits;
-    return yield* limits.getOverride({ userId: "user-1" });
+    return yield* limits.getOverride({ userId: OWNER_USER_ID });
   }).pipe(
     Effect.provide(
       ManagedTunnelLimits.layer.pipe(
@@ -146,6 +157,38 @@ const getOverride = (override?: number) =>
   );
 
 describe("ManagedTunnelLimits", () => {
+  it.effect(
+    "loads the unlimited allowlist through ConfigProvider and redacts malformed values",
+    () =>
+      Effect.gen(function* () {
+        const warnings: Array<Logger.Options<unknown>> = [];
+        const logger = Logger.layer([Logger.make((entry) => warnings.push(entry))], {
+          mergeWithExisting: false,
+        });
+        const load = (env: Readonly<Record<string, string>>) =>
+          unlimitedTunnelUserIdsConfig.pipe(
+            Effect.provide(
+              Layer.merge(ConfigProvider.layer(ConfigProvider.fromEnv({ env })), logger),
+            ),
+          );
+
+        expect(yield* load({})).toEqual(new Set());
+        expect(warnings).toEqual([]);
+
+        const malformed = "not-an-id";
+        expect(
+          yield* load({
+            RELAY_UNLIMITED_TUNNEL_USER_IDS: `${OWNER_USER_ID},${malformed}`,
+          }),
+        ).toEqual(new Set());
+        expect(warnings).toHaveLength(1);
+        const warning = Logger.formatLogFmt.log(warnings[0]!);
+        expect(warning).toContain("Ignoring malformed unlimited tunnel user allowlist");
+        expect(warning).not.toContain(OWNER_USER_ID);
+        expect(warning).not.toContain(malformed);
+      }),
+  );
+
   it.effect("uses five tunnels as the default cap", () =>
     Effect.gen(function* () {
       expect(DEFAULT_MANAGED_TUNNEL_LIMIT).toBe(5);
@@ -165,7 +208,44 @@ describe("ManagedTunnelLimits", () => {
     reserve({
       activeTunnels: 5,
       plan: "free",
-      unlimitedUserIds: new Set(["user-1"]),
+      unlimitedUserIds: new Set([OWNER_USER_ID]),
+    }),
+  );
+
+  it.effect("lets the allowlist beat a database override", () =>
+    reserve({
+      override: 1,
+      activeTunnels: 1,
+      plan: "free",
+      unlimitedUserIds: new Set([OWNER_USER_ID]),
+    }),
+  );
+
+  it.effect("still locks and reserves for an allowlisted user", () => {
+    const calls: Array<string> = [];
+    return reserve({
+      activeTunnels: 5,
+      plan: "free",
+      unlimitedUserIds: new Set([OWNER_USER_ID]),
+      onLock: () => calls.push("lock"),
+      onReserve: () => calls.push("reserve"),
+    }).pipe(Effect.tap(() => Effect.sync(() => expect(calls).toEqual(["lock", "reserve"]))));
+  });
+
+  it.effect("refuses non-allowlisted and case-mismatched users at five", () =>
+    Effect.gen(function* () {
+      const unlimitedUserIds = new Set([OWNER_USER_ID]);
+      for (const userId of [FRIEND_USER_ID, OWNER_USER_ID.toLowerCase()]) {
+        const error = yield* Effect.flip(
+          reserve({ activeTunnels: 5, plan: "free", unlimitedUserIds, userId }),
+        );
+        expect(error).toMatchObject({
+          _tag: "ManagedTunnelLimitExceeded",
+          userId,
+          activeTunnels: 5,
+          maxTunnels: 5,
+        });
+      }
     }),
   );
 
@@ -176,7 +256,7 @@ describe("ManagedTunnelLimits", () => {
       userIds: new Set(),
       malformed: true,
     });
-    expect(parseUnlimitedTunnelUserIds("user_owner, *")).toMatchObject({
+    expect(parseUnlimitedTunnelUserIds(`${OWNER_USER_ID}, *`)).toMatchObject({
       userIds: new Set(),
       malformed: true,
     });
@@ -187,8 +267,8 @@ describe("ManagedTunnelLimits", () => {
   });
 
   it("trims valid Clerk user ids and ignores blank entries", () => {
-    expect(parseUnlimitedTunnelUserIds(" user_owner, ,user_backup, ")).toEqual({
-      userIds: new Set(["user_owner", "user_backup"]),
+    expect(parseUnlimitedTunnelUserIds(` ${OWNER_USER_ID}, ,${FRIEND_USER_ID}, `)).toEqual({
+      userIds: new Set([OWNER_USER_ID, FRIEND_USER_ID]),
       malformed: false,
     });
   });

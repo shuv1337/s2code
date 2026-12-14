@@ -135,8 +135,6 @@ Required core variables in `production`:
 - `APNS_ENABLED` _(optional; defaults to `false`)_
 - `RELAY_TUNNEL_CLEANUP_MODE` _(optional; start `off`, verify `dry-run`, then `enabled`)_
 - `RELAY_LEGACY_TUNNEL_CLEANUP_MODE` _(optional; default `off`)_
-- `RELAY_UNLIMITED_TUNNEL_USER_IDS` _(optional comma-separated Clerk user IDs;
-  invalid nonblank entries make the entire allowlist fail closed)_
 
 ### Unlimited managed tunnel accounts
 
@@ -151,14 +149,20 @@ exempts nobody. An allowlist match takes precedence over the per-user cap in
 the normal plan/default cap) for new tunnels.
 
 Find the account's ID in Clerk Dashboard under **Users**, then open the user and
-copy **User ID** from the profile. Do not use an email address. Set the
-comma-separated value as a non-secret variable on the protected `production`
-GitHub environment:
+copy **User ID** from the profile. Do not use an email address. Store the
+comma-separated value as the optional `RELAY_UNLIMITED_TUNNEL_USER_IDS` secret
+on the protected `production` GitHub environment. Run this command and enter
+the value through its stdin prompt; do not pass the IDs in `--body` or any other
+command argument:
 
 ```sh
-gh variable set RELAY_UNLIMITED_TUNNEL_USER_IDS \
-  --repo shuv1337/s2code --env production --body 'user_123'
+gh secret set RELAY_UNLIMITED_TUNNEL_USER_IDS \
+  --repo shuv1337/s2code --env production
 ```
+
+The deploy preflight rejects a malformed nonblank value before Alchemy accesses
+remote state. Runtime parsing remains fail-closed if a malformed value reaches
+the Worker by another route.
 
 After this change is on `main`, redeploy the relay without forcing unrelated
 resources:

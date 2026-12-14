@@ -71,6 +71,23 @@ describe("assertForkRelayDeploymentEnv", () => {
     });
   });
 
+  it("rejects malformed nonblank unlimited tunnel allowlists before deployment", () => {
+    expect(() =>
+      assertForkRelayDeploymentEnv(
+        validExternalEnv({
+          RELAY_UNLIMITED_TUNNEL_USER_IDS: "user_2OwnerABC123,user_2BackupXYZ789",
+        }),
+      ),
+    ).not.toThrow();
+    for (const malformed of ["*", "owner@example.com", "user_2OwnerABC123,not-an-id"]) {
+      expect(() =>
+        assertForkRelayDeploymentEnv(
+          validExternalEnv({ RELAY_UNLIMITED_TUNNEL_USER_IDS: malformed }),
+        ),
+      ).toThrow("RELAY_UNLIMITED_TUNNEL_USER_IDS");
+    }
+  });
+
   it("fails closed when neither external Postgres nor PlanetScale is configured", () => {
     expect(() =>
       assertForkRelayDeploymentEnv(validPlanetscaleEnv({ PLANETSCALE_ORGANIZATION: undefined })),
@@ -268,6 +285,12 @@ describe("hosted workflow guards", () => {
     expect(deploy).toContain("FEEDBACK_GITHUB_REPO: ${{ vars.FEEDBACK_GITHUB_REPO }}");
     expect(deploy).toContain(
       "FEEDBACK_GITHUB_AUTO_ISSUES: ${{ vars.FEEDBACK_GITHUB_AUTO_ISSUES || 'false' }}",
+    );
+    expect(deploy).toContain(
+      "RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ secrets.RELAY_UNLIMITED_TUNNEL_USER_IDS }}",
+    );
+    expect(deploy).not.toContain(
+      "RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ vars.RELAY_UNLIMITED_TUNNEL_USER_IDS }}",
     );
   });
 
