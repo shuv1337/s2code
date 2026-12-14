@@ -61,15 +61,20 @@ const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 
 const invocation = (
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
+  linkedClient = false,
 ): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("environment-1"),
   requestNamespace: "provider-session-1",
-  thread: {
-    threadId: THREAD_ID,
-    providerSessionId: "provider-session-1",
-    providerInstanceId: ProviderInstanceId.make("codex"),
-  },
-  client: undefined,
+  thread: linkedClient
+    ? undefined
+    : {
+        threadId: THREAD_ID,
+        providerSessionId: "provider-session-1",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+  client: linkedClient
+    ? { sessionId: "link-session", label: "Laptop", access: "full-access", linked: true }
+    : undefined,
   capabilities: new Set(capabilities),
   issuedAt: 1,
 });
@@ -166,6 +171,8 @@ interface HarnessOptions {
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+  /** Called as another environment's link, which has no thread here. */
+  readonly linkedClient?: boolean;
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -262,7 +269,10 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.map(
         (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof PullRequestsToolkit.tools)[Name]>,
       ),
-      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provideService(
+        McpInvocationContext.McpInvocationContext,
+        invocation(capabilities, options.linkedClient),
+      ),
       Effect.provide(layerDependencies),
     );
   return { commands, guideRequests, call };
@@ -980,6 +990,31 @@ describe("source control tools", () => {
         .call("pull_request_read", { cursor: "not-a-cursor" })
         .pipe(Effect.flip);
       expect(invalid._tag).toBe("PullRequestCursorInvalidError");
+    }),
+  );
+
+  it.effect("reads a PR by repository and number for a linked environment with no thread", () =>
+    Effect.gen(function* () {
+      const asked: Array<PullRequestRef> = [];
+      const harness = yield* makeHarness({
+        linkedClient: true,
+        pullRequests: {
+          detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
+          activity: () => Effect.succeed(activity),
+        },
+      });
+      const result = yield* harness.call("pull_request_read", {
+        repository: "T3Tools/T3Code",
+        number: 42,
+      });
+      expect(result).toMatchObject({ host: "github.com", number: 42 });
+      expect(asked).toMatchObject([{ projectId: PROJECT_ID, host: "github.com", number: 42 }]);
+      const missing = yield* harness.call("pull_request_read", { number: 42 }).pipe(Effect.flip);
+      expect(missing.message).toBe("Outside a T3 thread, pass repository and number.");
+      const elsewhere = yield* harness
+        .call("pull_request_read", { repository: "other/repo", number: 42 })
+        .pipe(Effect.flip);
+      expect(elsewhere._tag).toBe("PullRequestProjectNotFoundError");
     }),
   );
 

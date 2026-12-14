@@ -758,11 +758,55 @@ const make = Effect.gen(function* () {
     return undefined;
   };
 
+  /**
+   * A PR named by repository and number for a caller with no thread, such as another
+   * environment's agent over a link: read through a project here that checks it out.
+   */
+  const locateOutsideThread = Effect.fn("PullRequestsToolkit.locateOutsideThread")(function* (
+    input: ThreadPullRequestInput,
+  ) {
+    if (input.repository === undefined || input.number === undefined) {
+      return yield* new PullRequestForgeError({
+        detail: "Outside a T3 thread, pass repository and number.",
+      });
+    }
+    const repository = input.repository;
+    const known = yield* projects
+      .listShells()
+      .pipe(
+        Effect.mapError(
+          (cause) => new PullRequestForgeError({ local: "project-unreadable", cause }),
+        ),
+      );
+    const project = known.find((candidate) => {
+      const identity = candidate.repositoryIdentity;
+      const host =
+        identity == null
+          ? null
+          : sourceControlDefinitions.changeRequestHost(identity, identity.provider);
+      return (
+        host != null &&
+        projectForPullRequest([candidate], { host, repository }, undefined) !== undefined
+      );
+    });
+    if (project === undefined) return yield* new PullRequestProjectNotFoundError({ repository });
+    const target = yield* resolveTarget({ repository, number: input.number }, project);
+    const ref: PullRequestRef = {
+      projectId: project.id,
+      host: target.host,
+      repository: target.repository,
+      number: target.number,
+    };
+    return { thread: undefined, project, target, ref };
+  });
+
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (
     input: ThreadPullRequestInput,
     mode: "read" | "write",
   ) {
+    const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
+    if (scope.thread === undefined) return yield* locateOutsideThread(input);
     const thread = yield* requireThread(PullRequestForgeError, undefined);
     const project = yield* projectOf(thread, PullRequestForgeError);
     if (project === undefined) {
@@ -1299,7 +1343,7 @@ const make = Effect.gen(function* () {
           ...identityOf(target),
           ...(yield* readSections(
             ref,
-            thread.worktreePath ?? project.workspaceRoot,
+            thread?.worktreePath ?? project.workspaceRoot,
             sections,
             includeResolved,
             cursor,
@@ -1654,6 +1698,7 @@ const make = Effect.gen(function* () {
         // Like a push, a rerun makes a watch's finished checks stale, so the thread keeps working
         // until a read sees them run. The rerun already happened, so a failed reopen only logs.
         if (
+          thread !== undefined &&
           checks.some((check) => check.rerun) &&
           threadPullRequestsOf(thread).some((link) => link.watch?.checksPending !== undefined)
         ) {
