@@ -6,7 +6,6 @@ import {
 } from "@t3tools/contracts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -134,6 +133,8 @@ export const writeAgentHomesManifest = Effect.fn("AgentHomesManifest.write")(fun
   readonly contents: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const posix = (yield* HostProcess.Platform) !== "win32";
   const next = new TextEncoder().encode(input.contents);
   const current = yield* fs.readFile(input.filePath).pipe(Effect.option);
   if (
@@ -143,10 +144,47 @@ export const writeAgentHomesManifest = Effect.fn("AgentHomesManifest.write")(fun
   ) {
     return false;
   }
-  yield* writeFileStringAtomically({
-    filePath: input.filePath,
-    contents: input.contents,
-    mode: OWNER_ONLY_FILE,
-  }).pipe(Effect.mapError((cause) => new AgentHomesManifestWriteError({ cause })));
+  // Owner-only from creation, then renamed into place, as thread exports are.
+  const directory = path.dirname(input.filePath);
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      yield* fs.makeDirectory(directory, { recursive: true });
+      const tempDirectory = yield* Effect.acquireRelease(
+        fs.makeTempDirectory({ directory, prefix: ".agent-homes-" }),
+        (temp) =>
+          fs
+            .remove(temp, { recursive: true })
+            .pipe(
+              Effect.catch((error) =>
+                Effect.logWarning(
+                  "Could not remove the agent homes manifest's temporary folder.",
+                ).pipe(Effect.annotateLogs({ reason: error.reason._tag })),
+              ),
+            ),
+      );
+      const tempPath = path.join(tempDirectory, path.basename(input.filePath));
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const file = yield* fs.open(tempPath, { flag: "wx", mode: OWNER_ONLY_FILE });
+          if (posix) yield* fs.chmod(tempPath, OWNER_ONLY_FILE);
+          yield* file.writeAll(next);
+          yield* file.sync;
+        }),
+      );
+      yield* fs.rename(tempPath, input.filePath);
+    }),
+  ).pipe(Effect.mapError((cause) => new AgentHomesManifestWriteError({ cause })));
+  // Persists the rename; the manifest is already in place, so a failure here is not a failed write.
+  if (posix) {
+    yield* fs.open(directory, { flag: "r" }).pipe(
+      Effect.flatMap((handle) => handle.sync),
+      Effect.scoped,
+      Effect.catch((error) =>
+        Effect.logWarning("Could not sync the agent homes manifest's folder.").pipe(
+          Effect.annotateLogs({ reason: error.reason._tag }),
+        ),
+      ),
+    );
+  }
   return true;
 });

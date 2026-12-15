@@ -13,6 +13,8 @@ const REVISION_SLOT = `"exportRevision":"`;
 const FILE_NAME_PREFIX_BYTES = 64;
 const FILE_NAME_HASH_CHARS = 32;
 // Stored instants are already in this form; anything looser would be date guessing.
+// What `threadExportFileName` can produce, and so the only names the writer accepts.
+const FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}__([0-9a-f]{32})\.jsonl\.zst$/;
 const RFC_3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 const ThreadExportRecordType = Schema.Literals(["header", "run", "message", "turn_item"]);
@@ -155,6 +157,10 @@ export const threadExportFileName = Effect.fn("ThreadExportFormat.fileName")(fun
   return fileNameOf(bytes, hash);
 });
 
+/** The thread ID hash a valid export file name carries, or undefined for any other name. */
+export const threadIdHashOfExportFileName = (fileName: string): string | undefined =>
+  FILE_NAME.exec(fileName)?.[1];
+
 /**
  * Whether a snapshot may replace the thread's export. A stubbed row holds a preview, not the
  * body, and a purged tombstone holds nothing: either would overwrite the only full copy.
@@ -198,6 +204,7 @@ function writeCanonical(value: unknown, out: Array<string>, state: CanonicalStat
     for (const [index, entry] of value.entries()) {
       if (index > 0) out.push(",");
       writeCanonical(entry, out, state);
+      if (state.category !== undefined) return;
     }
     out.push("]");
   } else if (isRecord(value)) {
@@ -214,6 +221,7 @@ function writeCanonical(value: unknown, out: Array<string>, state: CanonicalStat
       if (index > 0) out.push(",");
       out.push(JSON.stringify(written), ":");
       writeCanonical(value[key], out, state);
+      if (state.category !== undefined) return;
     }
     out.push("}");
   } else {

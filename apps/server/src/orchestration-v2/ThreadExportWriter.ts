@@ -8,6 +8,8 @@ import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import { threadIdHashOfExportFileName } from "./ThreadExportFormat.ts";
+
 // The frame is part of the cross-repo contract: one frame, level 3, checksum on, one thread, no
 // dictionary, and fixed input chunks so equal input gives equal blocks.
 const ZSTD_LEVEL = 3;
@@ -16,17 +18,27 @@ const OWNER_ONLY_DIRECTORY = 0o700;
 const OWNER_ONLY_FILE = 0o600;
 const TEMP_DIRECTORY = ".tmp";
 
+/**
+ * Holds no cause: a platform error carries the path, and an export's file name starts with the
+ * readable thread ID. `reason` is the error's category, never its text.
+ */
 export class ThreadExportWriteError extends Schema.TaggedError<ThreadExportWriteError>()(
   "ThreadExportWriteError",
   {
-    operation: Schema.Literals(["compress", "prepare", "write", "publish", "clean"]),
-    cause: Schema.Defect(),
+    operation: Schema.Literals(["validate", "compress", "prepare", "write", "publish", "clean"]),
+    reason: Schema.String,
+    threadIdHash: Schema.optionalKey(Schema.String),
   },
 ) {
   override get message(): string {
-    return `Could not ${this.operation} a thread export.`;
+    return `Could not ${this.operation} a thread export: ${this.reason}.`;
   }
 }
+
+const platformReason = (error: PlatformError.PlatformError) => error.reason._tag;
+
+const logSanitized = (message: string, error: PlatformError.PlatformError) =>
+  Effect.logWarning(message).pipe(Effect.annotateLogs({ reason: platformReason(error) }));
 
 export interface WrittenThreadExport {
   /** SHA-256 of the published file, which is what a reader fingerprints. */
@@ -47,8 +59,12 @@ export const compressThreadExport = Effect.fn("ThreadExportWriter.compress")(fun
     });
     const frame: Array<Uint8Array> = [];
     stream.on("data", (chunk: Uint8Array) => frame.push(chunk));
-    stream.once("error", (cause) =>
-      resume(Effect.fail(new ThreadExportWriteError({ operation: "compress", cause }))),
+    stream.once("error", (error: NodeJS.ErrnoException) =>
+      resume(
+        Effect.fail(
+          new ThreadExportWriteError({ operation: "compress", reason: error.code ?? "zstd" }),
+        ),
+      ),
     );
     stream.once("end", () => resume(Effect.succeed(Buffer.concat(frame))));
     for (let offset = 0; offset < bytes.length; offset += INPUT_CHUNK_BYTES) {
@@ -72,6 +88,14 @@ export const writeThreadExport = Effect.fn("ThreadExportWriter.write")(function*
   /** The uncompressed canonical stream. */
   readonly bytes: Uint8Array;
 }) {
+  // Before anything touches the disk: any other name could leave `transcripts/`.
+  const threadIdHash = threadIdHashOfExportFileName(input.fileName);
+  if (threadIdHash === undefined) {
+    return yield* new ThreadExportWriteError({
+      operation: "validate",
+      reason: "invalid_file_name",
+    });
+  }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
@@ -79,9 +103,22 @@ export const writeThreadExport = Effect.fn("ThreadExportWriter.write")(function*
   const failed =
     (operation: ThreadExportWriteError["operation"]) =>
     <A, R>(effect: Effect.Effect<A, PlatformError.PlatformError, R>) =>
-      Effect.mapError(effect, (cause) => new ThreadExportWriteError({ operation, cause }));
+      Effect.mapError(
+        effect,
+        (error) =>
+          new ThreadExportWriteError({ operation, reason: platformReason(error), threadIdHash }),
+      );
 
-  const compressed = yield* compressThreadExport(input.bytes);
+  const compressed = yield* compressThreadExport(input.bytes).pipe(
+    Effect.mapError(
+      (error) =>
+        new ThreadExportWriteError({
+          operation: error.operation,
+          reason: error.reason,
+          threadIdHash,
+        }),
+    ),
+  );
   const exportSha256 = yield* digest.digestHex(Digest.sha256, compressed);
   const tempRoot = tempRootOf(path, input.transcriptsDir);
   // chmod, since the umask narrows a creation mode and an earlier run may have left a wider one.
@@ -99,7 +136,14 @@ export const writeThreadExport = Effect.fn("ThreadExportWriter.write")(function*
       // Its own folder, so two writers of one thread never share a partial file.
       const tempDirectory = yield* Effect.acquireRelease(
         fs.makeTempDirectory({ directory: tempRoot, prefix: "export-" }),
-        (directory) => fs.remove(directory, { recursive: true }).pipe(Effect.ignore({ log: true })),
+        (directory) =>
+          fs
+            .remove(directory, { recursive: true })
+            .pipe(
+              Effect.catch((error) =>
+                logSanitized("Could not remove a thread export's temporary folder.", error),
+              ),
+            ),
       ).pipe(failed("prepare"));
       const tempPath = path.join(tempDirectory, input.fileName);
       yield* Effect.scoped(
@@ -121,7 +165,7 @@ export const writeThreadExport = Effect.fn("ThreadExportWriter.write")(function*
     yield* fs.open(input.transcriptsDir, { flag: "r" }).pipe(
       Effect.flatMap((directory) => directory.sync),
       Effect.scoped,
-      Effect.catch((error) => Effect.logWarning(error)),
+      Effect.catch((error) => logSanitized("Could not sync the transcripts folder.", error)),
     );
   }
   return { exportSha256, compressedBytes: compressed.length } satisfies WrittenThreadExport;
@@ -141,7 +185,10 @@ export const removeStaleThreadExportTemp = Effect.fn("ThreadExportWriter.removeS
         (error) => error.reason._tag === "NotFound",
         () => Effect.succeed<ReadonlyArray<string>>([]),
       ),
-      Effect.mapError((cause) => new ThreadExportWriteError({ operation: "clean", cause })),
+      Effect.mapError(
+        (error) =>
+          new ThreadExportWriteError({ operation: "clean", reason: platformReason(error) }),
+      ),
     );
     yield* Effect.forEach(
       entries,
@@ -149,7 +196,10 @@ export const removeStaleThreadExportTemp = Effect.fn("ThreadExportWriter.removeS
         fs
           .remove(path.join(tempRoot, entry), { recursive: true, force: true })
           .pipe(
-            Effect.mapError((cause) => new ThreadExportWriteError({ operation: "clean", cause })),
+            Effect.mapError(
+              (error) =>
+                new ThreadExportWriteError({ operation: "clean", reason: platformReason(error) }),
+            ),
           ),
       { discard: true },
     );

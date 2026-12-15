@@ -127,7 +127,21 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest))("AgentHomes
         { instanceId: "codex", driver: "codex", roots: ["/fixture/codex"] },
       ]);
 
-      assert.isTrue(yield* writeAgentHomesManifest({ filePath, contents }));
+      // The mode is set where the file is created, not only by a chmod after it holds the roots.
+      const opened: Array<{ readonly flag: unknown; readonly mode: unknown }> = [];
+      const recording: FileSystem.FileSystem = {
+        ...fs,
+        open: (openPath, options) => {
+          if (openPath !== stateDir) opened.push({ flag: options?.flag, mode: options?.mode });
+          return fs.open(openPath, options);
+        },
+      };
+      assert.isTrue(
+        yield* writeAgentHomesManifest({ filePath, contents }).pipe(
+          Effect.provideService(FileSystem.FileSystem, recording),
+        ),
+      );
+      assert.deepStrictEqual(opened, [{ flag: "wx", mode: 0o600 }]);
       const written = yield* fs.stat(filePath);
       assert.strictEqual(written.mode & 0o777, 0o600);
       assert.strictEqual(yield* fs.readFileString(filePath), contents);

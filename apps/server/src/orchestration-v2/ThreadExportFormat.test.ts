@@ -141,6 +141,12 @@ it.layer(NodeCrypto.layerDigest)("ThreadExportFormat", (it) => {
         assert.isFalse(/\\ud[89a-f]/i.test(lines.join("\n")));
         // The envelope is sorted the same way, so the header leads with `archivedAt`.
         assert.isTrue((lines[0] ?? "").startsWith('{"archivedAt":null,"createdAt":'));
+
+        // UTF-16 order puts an astral character (a surrogate pair) before U+FFFD; code point
+        // order would not.
+        const astral = yield* serialized(withItemPayload(child, 0, { "\uFFFD": 2, "😀": 1 }));
+        const astralLine = astral.lines.find((entry) => entry.includes("😀")) ?? "";
+        assert.include(astralLine, '"payload":{"😀":1,"\uFFFD":2}');
       }),
     );
 
@@ -156,6 +162,27 @@ it.layer(NodeCrypto.layerDigest)("ThreadExportFormat", (it) => {
         assert.match(error.threadIdHash, /^[0-9a-f]{32}$/);
         assert.isFalse(error.message.includes(topLevel.thread.threadId));
         assert.isFalse(error.message.includes(topLevel.thread.title));
+      }),
+    );
+
+    it.effect("fails the thread on keys that collide once made well-formed", () =>
+      Effect.gen(function* () {
+        const error = yield* serializeThreadExport(
+          withItemPayload(child, 1, { nested: { "\uD800": 1, "\uDC00": 2 } }),
+        ).pipe(Effect.flip);
+        assert.deepStrictEqual([error.recordType, error.category], ["turn_item", "colliding_keys"]);
+      }),
+    );
+
+    it.effect("fails the thread on a message without text", () =>
+      Effect.gen(function* () {
+        const [message] = child.messages;
+        if (message === undefined) return assert.fail("fixture has no messages");
+        const error = yield* serializeThreadExport({
+          ...child,
+          messages: [{ ...message, payload: { ...(message.payload as object), text: 42 } }],
+        }).pipe(Effect.flip);
+        assert.deepStrictEqual([error.recordType, error.category], ["message", "invalid_field"]);
       }),
     );
 
@@ -363,6 +390,17 @@ it.layer(NodeCrypto.layerDigest)("ThreadExportFormat", (it) => {
           _tag: "Skipped",
           reason: "evicted_stub",
         });
+
+        const [message] = topLevel.messages;
+        if (message === undefined) return assert.fail("fixture has no messages");
+        const stubbedMessage: ThreadExportSnapshot = {
+          ...topLevel,
+          messages: [
+            { ...message, payload: { ...(message.payload as object), text: "", evicted: true } },
+            ...topLevel.messages.slice(1),
+          ],
+        };
+        assert.strictEqual(threadExportEligibility(stubbedMessage), "evicted_stub");
       }),
     );
 
