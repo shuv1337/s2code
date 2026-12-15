@@ -4921,6 +4921,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           options: [
             { id: "reasoningEffort", value: "high" },
             { id: "serviceTier", value: "priority" },
+            { id: "cyberAccessProgram", value: "daybreakBlue" },
           ],
         } as const;
         const override = [{ id: "reasoningEffort", value: "max" }] as const;
@@ -4928,7 +4929,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           {
             name: "partial override",
             target: { options: override },
-            expected: { ...inherited, options: [...override, inherited.options[1]] },
+            expected: { ...inherited, options: [...override, ...inherited.options.slice(1)] },
           },
           {
             name: "clear with array",
@@ -4955,6 +4956,15 @@ describe("OrchestratorMcpService provider resolution", () => {
             name: "change model",
             target: { model: "other-model" },
             expected: { instanceId: codexInstanceId, model: "other-model" },
+          },
+          {
+            name: "change to a model offering the inherited cyber access program",
+            target: { model: "gpt-5.6-sol" },
+            expected: {
+              instanceId: codexInstanceId,
+              model: "gpt-5.6-sol",
+              options: [inherited.options[2]],
+            },
           },
           {
             name: "change provider with override",
@@ -5117,6 +5127,24 @@ describe("OrchestratorMcpService provider resolution", () => {
                     capabilities: null,
                     ...(model === inherited.model ? { aliases: ["gpt"] } : {}),
                   })),
+                  {
+                    slug: "gpt-5.6-sol",
+                    name: "gpt-5.6-sol",
+                    isCustom: false,
+                    capabilities: {
+                      optionDescriptors: [
+                        {
+                          id: "cyberAccessProgram",
+                          label: "Cyber Access",
+                          type: "select",
+                          options: [
+                            { id: "standard", label: "Standard", isDefault: true },
+                            { id: "daybreakBlue", label: "Daybreak Blue" },
+                          ],
+                        },
+                      ],
+                    },
+                  },
                   {
                     slug: "ultracode-model",
                     name: "ultracode-model",

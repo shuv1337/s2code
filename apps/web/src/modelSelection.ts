@@ -12,6 +12,7 @@ import {
 import {
   type CustomModelDefinition,
   createModelSelection,
+  isRetiredCodexModel,
   normalizeCustomModelSlug,
   readCustomModelEntries,
   resolveSelectableModel,
@@ -266,6 +267,11 @@ export function resolveAppModelSelection(
   );
 }
 
+const isRetiredModel = (
+  driverKind: ProviderDriverKind | undefined,
+  model: string | null | undefined,
+) => driverKind === "codex" && isRetiredCodexModel(model);
+
 export function resolveAppModelSelectionForInstance(
   instanceId: ProviderInstanceId,
   settings: UnifiedSettings,
@@ -274,12 +280,23 @@ export function resolveAppModelSelectionForInstance(
   resolutionOptions?: {
     readonly preserveUnavailableSelection?: boolean;
     readonly preserveHiddenSelection?: boolean;
+    /** Only a started thread keeps a retired model, so its header still names it. */
+    readonly preserveRetiredSelection?: boolean;
   },
 ): string | null {
   const entry = deriveProviderInstanceEntries(providers).find(
     (candidate) => candidate.instanceId === instanceId,
   );
   if (!entry) return null;
+  if (
+    resolutionOptions?.preserveRetiredSelection !== true &&
+    isRetiredModel(entry.driverKind, selectedModel)
+  ) {
+    const fallbacks = getAppModelOptionsForInstance(settings, entry, null).filter(
+      (option) => !isRetiredModel(entry.driverKind, option.slug),
+    );
+    return fallbacks.find((option) => option.isDefault)?.slug ?? fallbacks[0]?.slug ?? null;
+  }
   const options = getAppModelOptionsForInstance(
     settings,
     entry,

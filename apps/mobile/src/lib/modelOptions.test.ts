@@ -291,8 +291,14 @@ describe("mobile model options", () => {
     const current = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" };
     const legacy = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 
+    const retired = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-daybreak-blue-latest",
+    };
+
     expect(resolveDefaultableModelSelection(config, current, null)).toBe(current);
     expect(resolveDefaultableModelSelection(config, legacy, null)).toBeNull();
+    expect(resolveDefaultableModelSelection(config, retired, null)).toBeNull();
     expect(resolveDefaultableModelSelection(null, legacy, null)).toBe(legacy);
   });
 

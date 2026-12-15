@@ -1391,6 +1391,7 @@ export function deriveEffectiveComposerModelState(input: {
           {
             preserveUnavailableSelection: preserveThreadModel,
             preserveHiddenSelection: preserveThreadModel && input.threadStarted,
+            preserveRetiredSelection: preserveThreadModel && input.threadStarted,
           },
         )
       : null) ??

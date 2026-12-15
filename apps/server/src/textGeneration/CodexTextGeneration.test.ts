@@ -484,7 +484,7 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
     {
       selected: "gpt-daybreak-blue-latest",
       program: "daybreakBlue",
-      model: "gpt-6.3-astra",
+      model: "gpt-6-sol",
       daybreak: false,
     },
   ])("runs $selected with $program as $model, daybreak=$daybreak", (row) =>
@@ -492,7 +492,7 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
       {
         output: JSON.stringify({ title: "Cyber title" }),
         models: ["gpt-6.3-astra", "gpt-6-sol"],
-        defaultModel: "gpt-6.3-astra",
+        defaultModel: "gpt-6-sol",
         daybreakModels: ["gpt-6-sol"],
         requireArg: [`--model ${row.model}`, `--config daybreak=${row.daybreak}`],
       },

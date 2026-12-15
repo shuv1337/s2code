@@ -33,7 +33,11 @@ import type {
 } from "@t3tools/contracts";
 import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
 
-import { codexModelFamily, createModelCapabilities } from "@t3tools/shared/model";
+import {
+  codexModelFamily,
+  createModelCapabilities,
+  isRetiredCodexModel,
+} from "@t3tools/shared/model";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   codexAppServerArgs,
@@ -346,15 +350,12 @@ export function mapCodexModelCapabilities(
   });
 }
 
-// OpenAI retired these aliases on 2026-12-18; eligible models carry Daybreak as a Cyber Access
-// option. Stale `models_cache.json` files and older CLIs can still list them.
-const RETIRED_CODEX_MODELS = new Set(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest"]);
-
+// Stale `models_cache.json` files and older CLIs can still list retired aliases.
 export function parseCodexModelListResponse(
   response: CodexSchema.V2ModelListResponse,
 ): ReadonlyArray<ServerProviderModel> {
   return response.data
-    .filter((model) => !RETIRED_CODEX_MODELS.has(model.model))
+    .filter((model) => !isRetiredCodexModel(model.model))
     .map((model) => ({
       slug: model.model,
       name: model.displayName,
@@ -485,7 +486,9 @@ function appendCustomCodexModels(
   customModels: ReadonlyArray<CustomModelSetting>,
 ): ReadonlyArray<ServerProviderModel> {
   const fallbackCapabilities = models.find((model) => model.capabilities)?.capabilities ?? null;
-  return providerModelsFromSettings(models, customModels, fallbackCapabilities);
+  return providerModelsFromSettings(models, customModels, fallbackCapabilities).filter(
+    (model) => !isRetiredCodexModel(model.slug),
+  );
 }
 
 function parseCodexSkillsListResponse(

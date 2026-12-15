@@ -186,6 +186,28 @@ describe("instance-scoped model selection", () => {
     });
   });
 
+  it("keeps a retired Codex model only on a started thread", () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const retired = "gpt-daybreak-blue-latest";
+    // An older server can still list it; the client must not resolve to it either way.
+    const providers = [provider({ instanceId: "codex", models: [retired, "gpt-6.3-astra"] })];
+    const settings = settingsWithProviderInstances();
+
+    expect(
+      resolveEffectiveDefaultModelSelection(
+        settings,
+        providers,
+        createModelSelection(instanceId, retired),
+      ).model,
+    ).toBe("gpt-6.3-astra");
+    expect(
+      resolveAppModelSelectionForInstance(instanceId, settings, providers, retired, {
+        preserveUnavailableSelection: true,
+        preserveRetiredSelection: true,
+      }),
+    ).toBe(retired);
+  });
+
   it("falls back from an explicit draft with a missing model on a static catalog", () => {
     const instanceId = ProviderInstanceId.make("claudeAgent");
     const driver = ProviderDriverKind.make("claudeAgent");

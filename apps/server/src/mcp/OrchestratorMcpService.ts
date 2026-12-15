@@ -2196,12 +2196,28 @@ const make = Effect.gen(function* () {
       instanceId === inheritedSelection.instanceId &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
+    // Cyber access belongs to the login, so it follows a swap to a model offering that program.
+    const inheritedCyberAccess =
+      instanceId === inheritedSelection.instanceId
+        ? inheritedSelection.options?.filter(
+            (selection) =>
+              selection.id === "cyberAccessProgram" &&
+              descriptors?.some(
+                (descriptor) =>
+                  descriptor.id === selection.id &&
+                  descriptor.type === "select" &&
+                  descriptor.options.some((choice) => choice.id === selection.value),
+              ) === true,
+          )
+        : undefined;
     let options = inheritsOptions
       ? knownOptions(
           withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
           descriptors,
         )
-      : undefined;
+      : inheritedCyberAccess?.length
+        ? inheritedCyberAccess
+        : undefined;
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
       const selections = new Map(
         (requestedOptions?.length === 0 ? [] : (options ?? [])).map((selection) => [
