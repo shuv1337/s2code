@@ -8486,6 +8486,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.idleCompaction === "beforeCacheExpires" &&
       (projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
+        projection.thread.settledAt !== null ||
+        projection.thread.settledOverride === "settled" ||
+        (projection.thread.snoozedUntil != null &&
+          DateTime.toEpochMillis(projection.thread.snoozedUntil) >
+            DateTime.toEpochMillis(yield* DateTime.now)) ||
+        projection.runtimeRequests.some((request) => request.status === "pending") ||
         projection.runs.some(
           (run) =>
             run.status === "queued" ||

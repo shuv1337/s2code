@@ -8,6 +8,10 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  IDLE_COMPACTION_MIN_PROACTIVE_TTL_MS,
+  supportsProactiveIdleCompaction,
+} from "@t3tools/shared/idleCompactionPolicy";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -22,9 +26,9 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 /**
- * Sends `/compact` to an idle Claude thread shortly before its prompt cache expires, or right
- * away when its scheduled task fires again after expiry (Codex's cache never expires). Timers
- * live in memory, so a restart skips compactions still waiting.
+ * Sends `/compact` to an idle thread whose driver supports it shortly before its prompt cache
+ * expires, or right away when its scheduled task fires again after expiry. Timers live in memory,
+ * so a restart skips compactions still waiting.
  */
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -64,12 +68,14 @@ export const make = Effect.gen(function* () {
       while (true) {
         const current = yield* settings.getSettings;
         const thread = yield* projections.getThread(threadId);
-        const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
-          ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
-          : thread.providerInstanceId === "claudeAgent";
+        const proactiveInstance = supportsProactiveIdleCompaction(
+          Object.hasOwn(current.providerInstances, thread.providerInstanceId)
+            ? current.providerInstances[thread.providerInstanceId]?.driver
+            : thread.providerInstanceId,
+        );
         const mode = resolveIdleCompaction(current, thread.providerInstanceId);
         if (
-          !claudeInstance ||
+          !proactiveInstance ||
           mode === "off" ||
           !resolveProjectProviderInstanceEnabled(
             current,
@@ -96,6 +102,7 @@ export const make = Effect.gen(function* () {
           {
             messageRunIds: [run.id],
             turnItemStatuses: ["pending", "running", "waiting"],
+            includeCompletedCompactionItems: true,
             // The latest run, active runs that hold background work, and rolled-back runs whose
             // items it ignores.
             runStatuses: ["preparing", "starting", "running", "rolled_back"],
@@ -135,19 +142,24 @@ export const make = Effect.gen(function* () {
         if (window?.runId !== run.id) return;
         // The next scheduled run would miss the cache, so compact while it is warm.
         const compactNow = nextRunMs !== null && nextRunMs > window.endMs;
-        if (!compactNow && recordsMode !== "beforeCacheExpires") return;
-        // Dispatch treats the run as busy until its turn-end capture commits, and that commit
-        // reports the run again, with its checkpoint, before the capture effect settles.
+        // A short (API key) cache would compact an interactive thread mid-thought.
         if (
-          compactNow &&
-          !latestRun?.checkpointId &&
-          (yield* orchestrator.hasUnsettledCheckpointCapture(threadId))
+          !compactNow &&
+          (recordsMode !== "beforeCacheExpires" ||
+            (window.ttlMs ?? 0) < IDLE_COMPACTION_MIN_PROACTIVE_TTL_MS)
         )
           return;
         if (!compactNow && nowMs < window.startMs) {
           yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
           continue;
         }
+        // Dispatch treats the run as busy until its turn-end capture commits, and that commit
+        // reports the run again, with its checkpoint, before the capture effect settles.
+        if (
+          !latestRun?.checkpointId &&
+          (yield* orchestrator.hasUnsettledCheckpointCapture(threadId))
+        )
+          return;
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           // One compaction per completed run, even across duplicate events.

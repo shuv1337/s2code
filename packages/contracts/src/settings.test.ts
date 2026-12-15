@@ -149,9 +149,17 @@ describe("resolveIdleCompaction", () => {
       providerInstances: {
         claude_work: { driver: "claudeAgent", config: { idleCompaction: "onReturn" } },
         claude_personal: { driver: "claudeAgent" },
+        opencode_work: {
+          driver: "opencode",
+          // ClaudeSettings rejects this autoCompactWindow, so only a driver-agnostic read sees the mode.
+          config: { autoCompactWindow: "50", idleCompaction: "onReturn" },
+        },
       },
     });
     expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claude_work"))).toBe(
+      "onReturn",
+    );
+    expect(resolveIdleCompaction(settings, ProviderInstanceId.make("opencode_work"))).toBe(
       "onReturn",
     );
     expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claude_personal"))).toBe("off");

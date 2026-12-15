@@ -13,17 +13,18 @@ import {
   COMPACTION_SUGGESTION_MIN_TOKENS,
   isClaudeResumeCompactionQuestion,
 } from "@t3tools/shared/claudeCompaction";
+import {
+  COMPACT_COMMAND_PATTERN,
+  driverIdleCompactionSupport,
+} from "@t3tools/shared/idleCompactionPolicy";
 import * as DateTime from "effect/DateTime";
 
 import { resolvePendingHandoff } from "../handoff.ts";
 import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
 
-// Fallback TTL: Claude's 1h cache plus slack.
-const CLAUDE_RESUME_COMPACTION_FALLBACK_MS = 70 * 60_000;
-
 // A typed `/compact`, with or without instructions, is already the compaction. Queueing a
 // bare one ahead of it would run an uninstructed compaction first and charge for two.
-export const COMPACT_COMMAND_PATTERN = /^\/compact(?:\s|$)/i;
+export { COMPACT_COMMAND_PATTERN };
 
 function asFiniteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -276,13 +277,17 @@ export function hasDismissedResumeCompaction(
 
 export function shouldOfferResumeCompaction(input: {
   readonly provider: string | null | undefined;
+  readonly model?: string | null | undefined;
   readonly usedTokens: number | null | undefined;
   readonly updatedAt: string | null | undefined;
   readonly promptCacheTtlMs?: number | undefined;
   readonly now: string;
 }): boolean {
+  const support = driverIdleCompactionSupport(input.provider);
+  const fallbackTtlMs = support.onReturnFallbackTtlMs(input.model);
   if (
-    input.provider !== "claudeAgent" ||
+    !support.onReturn ||
+    fallbackTtlMs === null ||
     (input.usedTokens ?? 0) < COMPACTION_SUGGESTION_MIN_TOKENS
   ) {
     return false;
@@ -293,7 +298,7 @@ export function shouldOfferResumeCompaction(input: {
   return (
     Number.isFinite(updatedAt) &&
     Number.isFinite(now) &&
-    now - updatedAt >= (input.promptCacheTtlMs ?? CLAUDE_RESUME_COMPACTION_FALLBACK_MS)
+    now - updatedAt >= (input.promptCacheTtlMs ?? fallbackTtlMs)
   );
 }
 
@@ -377,6 +382,7 @@ export function compactBeforeSendTokens(input: {
   return contextWindow !== null &&
     shouldOfferResumeCompaction({
       provider: provider.driver,
+      model: input.selection.model,
       usedTokens: contextWindow.usedTokens,
       updatedAt: contextWindow.updatedAt,
       promptCacheTtlMs: liveUsage?.promptCacheTtlMs,
