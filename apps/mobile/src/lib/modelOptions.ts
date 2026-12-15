@@ -25,7 +25,7 @@ import {
   usageLimitPoolDriver,
   usageLimitPoolLabel,
 } from "@t3tools/shared/usageLimits";
-import { normalizeSelectionOptions } from "@t3tools/shared/model";
+import { isRetiredCodexModel, normalizeSelectionOptions } from "@t3tools/shared/model";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 
@@ -332,6 +332,7 @@ export function resolveSelectableModelSelection(
   if (driver === "antigravity") {
     return isProjectDisabledOverride(config, selection.instanceId, projectId) ? null : selection;
   }
+  if (driver === "codex" && isRetiredCodexModel(selection.model)) return null;
   return provider &&
     isProviderEnabledForProject(config, provider, projectId) &&
     provider.installed &&
@@ -547,8 +548,11 @@ function computeModelOptions(
     const preferences = config?.settings?.providerModelPreferences?.[provider.instanceId];
     const hiddenModels = new Set(preferences?.hiddenModels ?? []);
     const order = new Map((preferences?.modelOrder ?? []).map((slug, index) => [slug, index]));
+    // An older server can still list a retired model; only the current selection re-adds it below.
     const models = provider.models.filter(
-      (model) => includeHidden || model.isCustom || !hiddenModels.has(model.slug),
+      (model) =>
+        !(provider.driver === "codex" && isRetiredCodexModel(model.slug)) &&
+        (includeHidden || model.isCustom || !hiddenModels.has(model.slug)),
     );
     if (order.size > 0)
       models.sort((a, b) => (order.get(a.slug) ?? Infinity) - (order.get(b.slug) ?? Infinity));

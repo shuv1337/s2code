@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-12T06:30:43Z",
+  "updatedAt": "2026-12-15T10:07:24Z",
   "compatibility": [
     {
       "driver": "codex",
@@ -132,14 +132,7 @@
     }
   ],
   "currentModels": {
-    "codex": [
-      "gpt-6.3-astra",
-      "gpt-6-astra",
-      "gpt-6.1-sol",
-      "gpt-6-luna",
-      "gpt-daybreak-blue-latest",
-      "gpt-daybreak-red-latest"
-    ],
+    "codex": ["gpt-6.3-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"],
     "claudeAgent": ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
     "antigravity": [
       "gemini-4-carbon",

@@ -168,6 +168,10 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       }
     }
     // The picker lists an unavailable or hidden model only as the active selection, so re-picking keeps it.
+    const repicksStartedThreadModel =
+      threadHasStarted(activeThread) &&
+      activeThread.modelSelection.instanceId === instanceId &&
+      activeThread.modelSelection.model === model;
     const resolvedModel = resolveAppModelSelectionForInstance(
       instanceId,
       settings,
@@ -175,10 +179,8 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       model,
       {
         preserveUnavailableSelection: true,
-        preserveHiddenSelection:
-          threadHasStarted(activeThread) &&
-          activeThread.modelSelection.instanceId === instanceId &&
-          activeThread.modelSelection.model === model,
+        preserveHiddenSelection: repicksStartedThreadModel,
+        preserveRetiredSelection: repicksStartedThreadModel,
       },
     );
     const storedDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);

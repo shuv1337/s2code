@@ -33,7 +33,11 @@ import type {
 } from "@t3tools/contracts";
 import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
 
-import { codexModelFamily, createModelCapabilities } from "@t3tools/shared/model";
+import {
+  codexModelFamily,
+  createModelCapabilities,
+  isRetiredCodexModel,
+} from "@t3tools/shared/model";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   codexAppServerArgs,
@@ -346,17 +350,20 @@ export function mapCodexModelCapabilities(
   });
 }
 
-function parseCodexModelListResponse(
+// Stale `models_cache.json` files and older CLIs can still list retired aliases.
+export function parseCodexModelListResponse(
   response: CodexSchema.V2ModelListResponse,
 ): ReadonlyArray<ServerProviderModel> {
-  return response.data.map((model) => ({
-    slug: model.model,
-    name: model.displayName,
-    isCustom: false,
-    ...(model.isDefault ? { isDefault: true } : {}),
-    ...(model.inputModalities?.includes("audio") ? { supportsAudioInput: true } : {}),
-    capabilities: mapCodexModelCapabilities(model),
-  }));
+  return response.data
+    .filter((model) => !isRetiredCodexModel(model.model))
+    .map((model) => ({
+      slug: model.model,
+      name: model.displayName,
+      isCustom: false,
+      ...(model.isDefault ? { isDefault: true } : {}),
+      ...(model.inputModalities?.includes("audio") ? { supportsAudioInput: true } : {}),
+      capabilities: mapCodexModelCapabilities(model),
+    }));
 }
 
 export function applyPreferredCodexDefaultModel(
@@ -479,7 +486,9 @@ function appendCustomCodexModels(
   customModels: ReadonlyArray<CustomModelSetting>,
 ): ReadonlyArray<ServerProviderModel> {
   const fallbackCapabilities = models.find((model) => model.capabilities)?.capabilities ?? null;
-  return providerModelsFromSettings(models, customModels, fallbackCapabilities);
+  return providerModelsFromSettings(models, customModels, fallbackCapabilities).filter(
+    (model) => !isRetiredCodexModel(model.slug),
+  );
 }
 
 function parseCodexSkillsListResponse(

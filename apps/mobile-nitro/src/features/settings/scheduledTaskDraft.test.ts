@@ -145,6 +145,38 @@ describe("scheduledTaskDraft", () => {
     expect(scheduledTaskDefaultModel(config, null)).toEqual(saved);
   });
 
+  it("replaces a saved default on a retired Codex model with the provider default", () => {
+    const codex = ProviderInstanceId.make("codex");
+    const config = {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        defaultModelSelection: { instanceId: codex, model: "gpt-daybreak-blue-latest" },
+        providerInstances: { [codex]: { driver: "codex", enabled: true } },
+      },
+      providers: [
+        {
+          instanceId: codex,
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          // An older server still lists the alias as its default.
+          models: [
+            {
+              slug: "gpt-daybreak-blue-latest",
+              name: "Daybreak",
+              isCustom: false,
+              isDefault: true,
+              capabilities: null,
+            },
+            { slug: "gpt-6.3-astra", name: "GPT-6.3 Astra", isCustom: false, capabilities: null },
+          ],
+        },
+      ],
+    } as unknown as ServerConfig;
+    expect(scheduledTaskDefaultModel(config, null)?.model).toBe("gpt-6.3-astra");
+  });
+
   it("detects draft changes accurately", () => {
     const initial = createDraft(projectA, selection);
     expect(hasScheduledTaskDraftChanges(initial, { ...initial })).toBe(false);

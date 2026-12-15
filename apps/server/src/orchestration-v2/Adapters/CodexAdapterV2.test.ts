@@ -2571,6 +2571,110 @@ describe("CodexAdapterV2 compaction, hooks, audio, effort & thread resume", () =
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "keeps a chosen Daybreak program across eligible models and never sends a retired alias",
+    () =>
+      Effect.gen(function* () {
+        const cyberAccess = {
+          optionDescriptors: [
+            {
+              id: "cyberAccessProgram",
+              label: "Cyber Access",
+              type: "select" as const,
+              options: [
+                { id: "standard", label: "Standard", isDefault: true },
+                { id: "daybreakBlue", label: "Daybreak Blue" },
+              ],
+              currentValue: "standard",
+            },
+          ],
+        };
+        const { thread, controller } = yield* openCodexHarness({
+          scenario: "codex-cyber-access-swap",
+          models: Effect.succeed<ReadonlyArray<ServerProviderModel>>([
+            { slug: "gpt-6-sol", name: "GPT-6 Sol", isCustom: false, capabilities: cyberAccess },
+            {
+              slug: "gpt-5.6-sol",
+              name: "GPT-5.6 Sol",
+              isCustom: false,
+              capabilities: cyberAccess,
+            },
+            {
+              slug: "gpt-6.3-astra",
+              name: "GPT-6.3 Astra",
+              isCustom: false,
+              isDefault: true,
+              capabilities: null,
+            },
+          ]),
+        });
+        // A retired alias from a saved default or an old thread runs as the default model instead.
+        for (const model of [
+          "gpt-6-sol",
+          "gpt-5.6-sol",
+          "gpt-6.3-astra",
+          "gpt-daybreak-blue-latest",
+        ]) {
+          yield* thread.turn("work", {
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model,
+              options: [{ id: "cyberAccessProgram", value: "daybreakBlue" }],
+            },
+          });
+        }
+        assert.deepEqual(
+          controller
+            .requests()
+            .filter((request) => request.method === "turn/start")
+            .map((request) => {
+              const params = request.params as {
+                readonly model?: string;
+                readonly cyberAccessProgram?: string;
+              };
+              return [params.model, params.cyberAccessProgram];
+            }),
+          [
+            ["gpt-6-sol", "daybreakBlue"],
+            ["gpt-5.6-sol", "daybreakBlue"],
+            ["gpt-6.3-astra", undefined],
+            ["gpt-6.3-astra", undefined],
+          ],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("resumes a thread on a retired alias with the default model", () =>
+    Effect.gen(function* () {
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario: "codex-resume-retired-alias",
+        models: Effect.succeed<ReadonlyArray<ServerProviderModel>>([
+          {
+            slug: "gpt-daybreak-blue-latest",
+            name: "Daybreak",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+          { slug: "gpt-6.3-astra", name: "GPT-6.3 Astra", isCustom: false, capabilities: null },
+        ]),
+      });
+      yield* harness.session.resumeThread({
+        providerThread: thread.currentProviderThread(),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-daybreak-blue-latest",
+        },
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      const resume = controller.requests().findLast((r) => r.method === "thread/resume");
+      assert.equal(
+        (resume?.params as { readonly model?: string } | undefined)?.model,
+        "gpt-6.3-astra",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("resumes a provider thread without requesting history and reports startup phases", () =>
     Effect.gen(function* () {
       const { harness, thread, controller, nativeThreadId } = yield* openCodexHarness({

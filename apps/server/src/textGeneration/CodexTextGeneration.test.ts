@@ -53,7 +53,7 @@ interface FakeCodexInput {
   requireServiceTier?: string;
   requireReasoningEffort?: string;
   forbidReasoningEffort?: boolean;
-  requireArg?: string;
+  requireArg?: string | ReadonlyArray<string>;
   forbidArg?: string;
   stdinMustContain?: string;
   stdinMustNotContain?: string;
@@ -183,8 +183,8 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         '  fail("output path is not canonical: " + outputPath, 16);',
         "}",
         'if (check.requireInstructions !== null && !instructions.includes(check.requireInstructions)) fail("missing writer task", 11);',
-        "if (check.requireArg !== null && !originalArgs.includes(` ${check.requireArg} `)) {",
-        '  fail("missing arg: " + check.requireArg, 8);',
+        "for (const arg of [check.requireArg ?? []].flat()) {",
+        '  if (!originalArgs.includes(` ${arg} `)) fail("missing arg: " + arg, 8);',
         "}",
         "if (check.forbidArg !== null && originalArgs.includes(` ${check.forbidArg} `)) {",
         '  fail("forbidden arg: " + check.forbidArg, 9);',
@@ -235,6 +235,7 @@ function withFakeCodexEnv<A, E, R>(
     environment?: NodeJS.ProcessEnv;
     models?: ReadonlyArray<string>;
     defaultModel?: string;
+    daybreakModels?: ReadonlyArray<string>;
     customModels?: ReadonlyArray<string>;
     managedRuntime?: boolean;
     cliVersion?: string | null;
@@ -260,7 +261,22 @@ function withFakeCodexEnv<A, E, R>(
           name: slug,
           isCustom: false,
           ...(slug === input.defaultModel ? { isDefault: true } : {}),
-          capabilities: null,
+          capabilities: input.daybreakModels?.includes(slug)
+            ? {
+                optionDescriptors: [
+                  {
+                    id: "cyberAccessProgram",
+                    label: "Cyber Access",
+                    type: "select" as const,
+                    options: [
+                      { id: "standard", label: "Standard", isDefault: true },
+                      { id: "daybreakBlue", label: "Daybreak Blue" },
+                    ],
+                    currentValue: "standard",
+                  },
+                ],
+              }
+            : null,
         })),
       }),
       input.managedRuntime
@@ -456,6 +472,40 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
             modelSelection: DEFAULT_TEST_MODEL_SELECTION,
           });
           expect(result.title).toBe("Background title");
+        }),
+    ),
+  );
+
+  it.effect.each([
+    { selected: "gpt-6-sol", program: "daybreakBlue", model: "gpt-6-sol", daybreak: true },
+    { selected: "gpt-6-sol", program: "standard", model: "gpt-6-sol", daybreak: false },
+    { selected: "gpt-6.3-astra", program: "daybreakBlue", model: "gpt-6.3-astra", daybreak: false },
+    // A saved retired alias falls back to the default model without its options.
+    {
+      selected: "gpt-daybreak-blue-latest",
+      program: "daybreakBlue",
+      model: "gpt-6-sol",
+      daybreak: false,
+    },
+  ])("runs $selected with $program as $model, daybreak=$daybreak", (row) =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ title: "Cyber title" }),
+        models: ["gpt-6.3-astra", "gpt-6-sol"],
+        defaultModel: "gpt-6-sol",
+        daybreakModels: ["gpt-6-sol"],
+        requireArg: [`--model ${row.model}`, `--config daybreak=${row.daybreak}`],
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Describe this change",
+            modelSelection: createModelSelection(ProviderInstanceId.make("codex"), row.selected, [
+              { id: "cyberAccessProgram", value: row.program },
+            ]),
+          });
+          expect(result.title).toBe("Cyber title");
         }),
     ),
   );

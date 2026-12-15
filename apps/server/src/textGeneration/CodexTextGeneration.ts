@@ -33,6 +33,7 @@ import {
 import {
   codexModelFamily,
   getModelSelectionStringOptionValue,
+  isRetiredCodexModel,
   readCustomModelEntries,
 } from "@t3tools/shared/model";
 import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
@@ -303,7 +304,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         models.find((candidate) => candidate.slug === requestedModel)?.slug ??
         // Managed snapshots omit configured custom models; send those as requested.
         readCustomModelEntries(codexConfig.customModels).find(
-          (entry) => entry.slug === requestedModel,
+          (entry) => entry.slug === requestedModel && !isRetiredCodexModel(entry.slug),
         )?.slug ??
         listed.find((candidate) => codexModelFamily(candidate.slug) === requestedFamily)?.slug;
       const model =
@@ -322,6 +323,20 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
       const serviceTier =
         resolved || fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
+      const cyberAccessProgram = fellBack
+        ? undefined
+        : getModelSelectionStringOptionValue(modelSelection, "cyberAccessProgram");
+      // Exec takes no program, only `daybreak`, which picks Daybreak Blue before Red.
+      const daybreak =
+        (cyberAccessProgram === "daybreakBlue" || cyberAccessProgram === "daybreakRed") &&
+        models
+          .find((candidate) => candidate.slug === model)
+          ?.capabilities?.optionDescriptors?.some(
+            (descriptor) =>
+              descriptor.id === "cyberAccessProgram" &&
+              descriptor.type === "select" &&
+              descriptor.options.some((option) => option.id === cyberAccessProgram),
+          ) === true;
       const binary = effectiveConfig.binaryPath || "codex";
       const env = {
         ...codexAppServerEnvironment(effectiveEnvironment),
@@ -343,14 +358,14 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       });
       const mcpServersOff = codexMcpServersOff(enabledMcpServers);
       const execLaunchArgs = codexExecLaunchArgs(launchArgs);
-      // A user's daybreak=true fails models without Daybreak. Strict config rejects the key
-      // before Codex 0.161. Probe the executable because discovery may predate a CLI replacement.
-      // Unknown versions leave the key unset.
+      // A user's daybreak=true fails models without Daybreak, so only an explicit pick turns it on.
+      // Strict config rejects the key before Codex 0.161. Probe the executable because discovery
+      // may predate a CLI replacement. Unknown versions leave the key unset.
       const strictConfig = execLaunchArgs.includes("--strict-config");
       const strictConfigVersion = strictConfig
         ? yield* probeCodexCliVersion({ binaryPath: binary, cwd, environment: env })
         : null;
-      const disableDaybreak =
+      const daybreakConfigAccepted =
         !strictConfig ||
         (strictConfigVersion != null &&
           parseSemver(strictConfigVersion) !== null &&
@@ -383,7 +398,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "features.codex_hooks=false",
           "--config",
           "features.hooks=false",
-          ...(disableDaybreak ? ["--config", "daybreak=false"] : []),
+          ...(daybreakConfigAccepted ? ["--config", `daybreak=${daybreak}`] : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
           "--output-schema",
           schemaPath,

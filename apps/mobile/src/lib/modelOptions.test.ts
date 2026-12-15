@@ -277,6 +277,12 @@ describe("mobile model options", () => {
           models: [
             { slug: "gpt-5.6-sol", name: "GPT-5.6 Sol", isCustom: false, capabilities: null },
             {
+              slug: "gpt-daybreak-blue-latest",
+              name: "Daybreak",
+              isCustom: false,
+              capabilities: null,
+            },
+            {
               slug: "gpt-5.4",
               name: "GPT-5.4",
               isCustom: false,
@@ -291,8 +297,18 @@ describe("mobile model options", () => {
     const current = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" };
     const legacy = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 
+    const retired = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-daybreak-blue-latest",
+    };
+
     expect(resolveDefaultableModelSelection(config, current, null)).toBe(current);
     expect(resolveDefaultableModelSelection(config, legacy, null)).toBeNull();
+    expect(resolveDefaultableModelSelection(config, retired, null)).toBeNull();
+    expect(buildModelOptions(config, null, undefined, null).map((option) => option.slug)).toEqual([
+      "gpt-5.6-sol",
+      "gpt-5.4",
+    ]);
     expect(resolveDefaultableModelSelection(null, legacy, null)).toBe(legacy);
   });
 

@@ -21,6 +21,7 @@ import {
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
+  parseCodexModelListResponse,
 } from "./CodexProvider.ts";
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
@@ -330,6 +331,29 @@ it("uses standard routing when the catalog has no default service tier", () => {
       currentValue: "default",
     },
   ]);
+});
+
+it("drops the retired Daybreak aliases from the Codex model list", () => {
+  const model = (slug: string) => ({
+    displayName: slug,
+    hidden: false,
+    id: slug,
+    isDefault: false,
+    model: slug,
+    description: "",
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: [],
+    availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] as const },
+  });
+  const models = parseCodexModelListResponse({
+    data: [model("gpt-6-sol"), model("gpt-daybreak-blue-latest"), model("gpt-daybreak-red-latest")],
+    nextCursor: null,
+  });
+
+  assert.deepStrictEqual(
+    models.map((entry) => entry.slug),
+    ["gpt-6-sol"],
+  );
 });
 
 it("marks the most preferred available model as default", () => {

@@ -14,7 +14,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { webhookFilterDraftsChanged } from "@t3tools/client-runtime/scheduled-task-webhook";
-import { withImplicitFastModeDefault } from "@t3tools/shared/model";
+import { isRetiredCodexModel, withImplicitFastModeDefault } from "@t3tools/shared/model";
 import {
   resolveProjectSettings,
   type LegacyProjectSettingsFields,
@@ -103,7 +103,13 @@ function defaultableSelection(
   projectId: ProjectId | null,
 ): ModelSelection | null {
   if (!selection) return null;
-  return isModelSelectionUnavailable(config, selection, projectId) ? null : selection;
+  const driver = config?.providers.find(
+    (provider) => provider.instanceId === selection.instanceId,
+  )?.driver;
+  return isModelSelectionUnavailable(config, selection, projectId) ||
+    (driver === "codex" && isRetiredCodexModel(selection.model))
+    ? null
+    : selection;
 }
 
 export function scheduledTaskDefaultModel(

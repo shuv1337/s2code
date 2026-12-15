@@ -384,6 +384,16 @@ export function codexModelFamily(slug: string): string {
   return slug.startsWith("openai.gpt-") ? slug.slice("openai.".length) : slug;
 }
 
+// OpenAI retired these aliases on 2026-12-18; eligible models carry Daybreak as a Cyber Access option.
+const RETIRED_CODEX_MODELS: ReadonlySet<string> = new Set([
+  "gpt-daybreak-blue-latest",
+  "gpt-daybreak-red-latest",
+]);
+
+export function isRetiredCodexModel(slug: string | null | undefined): boolean {
+  return typeof slug === "string" && RETIRED_CODEX_MODELS.has(codexModelFamily(slug.trim()));
+}
+
 export function formatModelSlugName(slug: string): string {
   const separator = slug.lastIndexOf("/") + 1;
   const prefix = slug.slice(0, separator);
