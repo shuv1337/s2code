@@ -380,6 +380,8 @@ export default defineConfig({
       "apps/mobile-nitro/Modules/T3Highlights/lexer/Vendor/**",
       "apps/mobile-nitro/Modules/T3Highlights/lexer/generated/**",
       "*.icon/**",
+      // Committed as the server writes it: compact, and compared byte for byte.
+      "apps/server/src/orchestration-v2/__fixtures__/thread-export-v1/agent-homes.json",
     ],
     sortPackageJson: {},
     overrides: [
