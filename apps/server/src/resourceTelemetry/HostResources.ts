@@ -28,6 +28,8 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -35,6 +37,8 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Config from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
@@ -675,6 +679,9 @@ const make = Effect.fn("makeHostResources")(function* () {
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const probes = yield* HostSystemProbes;
   const config = yield* Config.ServerConfig;
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const pathService = yield* Effect.serviceOption(Path.Path);
+  const homeDirectory = yield* Effect.serviceOption(HostProcess.HomeDirectory);
   const scope = yield* Scope.Scope;
   const levels = yield* Ref.make(CALM);
   const severeSince = yield* Ref.make<HostPressureSevereSince>({});
@@ -841,12 +848,31 @@ const make = Effect.fn("makeHostResources")(function* () {
     );
   };
 
-  const t3DiskDirs = [...new Set([config.baseDir, config.worktreesDir])];
+  const readT3DiskDirs = Effect.gen(function* () {
+    const dirs = new Set([config.baseDir, config.worktreesDir]);
+    if (
+      Option.isSome(serverSettings) &&
+      Option.isSome(pathService) &&
+      Option.isSome(homeDirectory)
+    ) {
+      const settings = yield* serverSettings.value.getSettings.pipe(
+        Effect.orElseSucceed(() => ({ worktreesDirectory: "" })),
+      );
+      const configured = resolveWorktreesDirectory(
+        settings.worktreesDirectory,
+        config.worktreesDir,
+        pathService.value,
+        homeDirectory.value,
+      );
+      if (configured !== null) dirs.add(configured);
+    }
+    return [...dirs];
+  });
 
   // The volume under the most pressure decides, so a severe small volume is not hidden by a larger one.
   const diskSpace = Effect.gen(function* () {
     const previous = (yield* Ref.get(levels)).disk;
-    const volumes = yield* Effect.forEach(t3DiskDirs, (dir) => readDiskSpace(dir), {
+    const volumes = yield* Effect.forEach(yield* readT3DiskDirs, (dir) => readDiskSpace(dir), {
       concurrency: MAX_IN_FLIGHT_PRIMARY_PROBES,
     });
     return pickWorstDiskSpace(previous, volumes);
@@ -885,7 +911,9 @@ const make = Effect.fn("makeHostResources")(function* () {
     );
 
   const discoverSubprocessMounts = Effect.fn("HostResources.discoverMounts")(function* () {
-    const resolvedDirs = yield* Effect.forEach(t3DiskDirs, resolveStorageDir, { concurrency: 1 });
+    const resolvedDirs = yield* Effect.forEach(yield* readT3DiskDirs, resolveStorageDir, {
+      concurrency: 1,
+    });
     if (platform === "darwin") {
       const output = yield* spawner
         .string(ChildProcess.make("/sbin/mount", [], { stdin: "ignore", stderr: "ignore" }))
@@ -938,7 +966,9 @@ const make = Effect.fn("makeHostResources")(function* () {
   const discoverMounts = Effect.gen(function* () {
     if (platform === "linux") {
       // Read Linux mountinfo fresh so unmounted drives disappear immediately instead of probing their parent.
-      const resolvedDirs = yield* Effect.forEach(t3DiskDirs, resolveStorageDir, { concurrency: 1 });
+      const resolvedDirs = yield* Effect.forEach(yield* readT3DiskDirs, resolveStorageDir, {
+        concurrency: 1,
+      });
       return parseLinuxMounts(yield* readFile("/proc/self/mountinfo"), resolvedDirs);
     }
     // Await from a scope-owned fiber: the sample deadline would otherwise interrupt the lookup, so a
@@ -949,6 +979,7 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   const sampleDisks = Effect.gen(function* () {
     const previous = (yield* Ref.get(levels)).disk;
+    const t3DiskDirs = yield* readT3DiskDirs;
     const primaryStats = yield* Effect.forEach(t3DiskDirs, (dir) => readDiskSpace(dir), {
       concurrency: MAX_IN_FLIGHT_PRIMARY_PROBES,
     });
