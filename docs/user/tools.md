@@ -85,9 +85,11 @@ These servers come on top of the ones each agent loads from its own config, whic
 edits. Claude, Codex, Cursor, OpenCode, and ACP agents (such as Grok Build, Kiro, and Antigravity) get
 them. An ACP agent that doesn't support URL servers gets the command ones, the servers S2Code
 signed in to through the MCP gateway, and URL servers whose only header is `Authorization`.
-On OpenCode 2, a server is skipped where OpenCode already runs the same one from its own config:
-the same command, arguments and variables, or the same URL and headers. A command entry there
-that sets a working folder is never skipped, nor a URL entry unless it sets `"oauth": false`.
+On OpenCode 2, a command server is skipped where OpenCode already runs one written exactly the
+same in its own config: the same command text, arguments and variables, and no working folder
+set there. One written differently in the two places, such as `/usr/bin/crypt` and `crypt`, is
+added twice; adding a server from **Found in your agents** copies its command and arguments as
+written. URL servers are always added.
 OpenCode 1.x gets
 them only when S2Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
 supported yet.

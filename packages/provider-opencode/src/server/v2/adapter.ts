@@ -815,40 +815,20 @@ const LOST_BACKGROUND =
   "S2Code lost its connection to OpenCode while this subagent ran, so its result is not shown.";
 const INVENTORY_TIMEOUT = "5 seconds";
 
-interface McpServerIdentity {
-  /**
-   * A stdio server's executable, compared once resolved, and the variables it starts with: its
-   * own PATH decides what a bare command runs.
-   */
-  readonly stdio?: { readonly command: string; readonly env: Readonly<Record<string, string>> };
-  readonly identity: string;
-}
-const byName = ([left]: readonly [string, string], [right]: readonly [string, string]) =>
-  left < right ? -1 : left > right ? 1 : 0;
-/** What OpenCode would start beside the executable: the arguments and the variables it sets. */
-const stdioIdentity = (
+/**
+ * What the daemon starts a command server from: the command, its arguments in order and the
+ * variables it sets, exactly as written.
+ */
+const stdioLaunchText = (
   command: string,
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string>>,
-): McpServerIdentity => ({
-  stdio: { command, env },
-  identity: JSON.stringify(["stdio", args, Object.entries(env).toSorted(byName)]),
-});
-/**
- * The address OpenCode would call and the headers it would send. Parsing lowercases the scheme and
- * host and drops a default port, and the fragment is left out. The path, its trailing slash
- * included, the query and each header's value count as written.
- */
-const httpIdentity = (
-  address: string,
-  headers: Readonly<Record<string, string>>,
-): McpServerIdentity | undefined => {
-  const url = URL.parse(address.trim());
-  if (url === null) return undefined;
-  url.hash = "";
-  const sent = Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value] as const);
-  return { identity: JSON.stringify(["http", url.href, sent.toSorted(byName)]) };
-};
+) =>
+  JSON.stringify([
+    command,
+    args,
+    Object.entries(env).toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+  ]);
 // A directory OpenCode has not opened lists no MCP status for about half a second while it boots.
 const COLD_MCP_STATUS_SPACING = "100 millis";
 const COLD_MCP_STATUS_RETRIES = 19;
@@ -1120,66 +1100,46 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       // An external daemon's PATH is unknown, so a bare command there names no known executable.
       const knownHere = (command: string) =>
         !activeConnection.external || paths.isAbsolute(command);
-      // A relative path would resolve against S2Code's folder, not the one the server starts in.
-      const locatable = (command: string) =>
-        knownHere(command) && (paths.isAbsolute(command) || !/[\\/]/.test(command));
       const executorCliHere = (server: ResolvedMcpServer) => {
         const executorCli = sameExecutorAccount ? executorCliOf(server) : undefined;
         return executorCli !== undefined && knownHere(executorCli.command)
           ? executorCli
           : undefined;
       };
-      // Any other server is the native one when OpenCode would start or call the same thing with
-      // the same values. One signed in through S2Code, or with its own client, may be another account.
-      const identityHere = (server: ResolvedMcpServer) => {
+      // Any other command server is the native one only when both are written the same: the daemon
+      // starts each from its text, in its own environment, so nothing is resolved here. A relative
+      // path is left out, and so is every URL server: nothing shows two of those share an account.
+      const comparable = (command: string) => paths.isAbsolute(command) || !/[\\/]/.test(command);
+      const launchTextHere = (server: ResolvedMcpServer) => {
         const { transport } = server;
-        if (server.viaLocalGateway === true || executorCliOf(server) !== undefined)
-          return undefined;
-        if (transport.type === "http") {
-          return transport.oauth === undefined
-            ? httpIdentity(transport.url, mcpServerVariableRecord(transport.headers))
-            : undefined;
-        }
-        return locatable(transport.command)
-          ? stdioIdentity(transport.command, transport.args, mcpServerVariableRecord(transport.env))
+        return transport.type === "stdio" &&
+          executorCliOf(server) === undefined &&
+          comparable(transport.command)
+          ? stdioLaunchText(
+              transport.command,
+              transport.args,
+              mcpServerVariableRecord(transport.env),
+            )
           : undefined;
       };
       const candidates = servers.flatMap((server) => executorCliHere(server) ?? []);
-      const identityOf = new Map(
-        servers.flatMap((server) => {
-          const identity = identityHere(server);
-          return identity === undefined ? [] : [[server, identity] as const];
-        }),
-      );
-      const others = [...identityOf.values()];
-      if (
-        (candidates.length === 0 && others.length === 0) ||
-        !(yield* activeConnection.mcpReachable)
-      )
+      const texts = new Set(servers.flatMap((server) => launchTextHere(server) ?? []));
+      if ((candidates.length === 0 && texts.size === 0) || !(yield* activeConnection.mcpReachable))
         return servers;
       const probes = mcpStatusProbes;
       let snapshot = yield* activeConnection.nativeMcpSnapshot(directory);
       if (snapshot === undefined) return servers;
 
       const origins = new Set(candidates.map(({ origin }) => origin));
-      const identities = new Set(others.map(({ identity }) => identity));
       const configured = ({ servers: native }: OpenCode2Client.NativeMcpSnapshot) =>
         [...native].flatMap(
           ([name, server]): ReadonlyArray<{
             readonly name: string;
             readonly target?: ExecutorCliStdioTarget;
-            readonly same?: McpServerIdentity;
+            readonly text?: string;
           }> => {
             if (server === undefined || server.disabled === true || isOwnMcpServer(name)) return [];
-            if (server.type === "remote") {
-              // Shuvcode keeps a sign-in under the server's name unless the entry rules OAuth out,
-              // and S2Code's copy would not share it.
-              if (server.oauth !== false) return [];
-              const same = httpIdentity(server.url, server.headers ?? {});
-              return same !== undefined && identities.has(same.identity) ? [{ name, same }] : [];
-            }
             const [command, ...args] = server.command;
-            if (!knownHere(command)) return [];
             const target = parseExecutorCliStdioTarget({
               command,
               args,
@@ -1187,12 +1147,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               ...(server.cwd === undefined ? {} : { cwd: server.cwd }),
               ...(server.environment === undefined ? {} : { env: server.environment }),
             });
-            if (target !== null) return origins.has(target.origin) ? [{ name, target }] : [];
+            if (target !== null) {
+              return knownHere(command) && origins.has(target.origin) ? [{ name, target }] : [];
+            }
             // A working folder can decide which data or account a server uses, and S2Code's copy
-            // has no place to keep one.
-            if (!locatable(command) || (server.cwd ?? "") !== "") return [];
-            const same = stdioIdentity(command, args, server.environment ?? {});
-            return identities.has(same.identity) ? [{ name, same }] : [];
+            // has no place to keep one, so an entry that names one, even an empty one, is its own.
+            if (server.cwd !== undefined || !comparable(command)) return [];
+            const text = stdioLaunchText(command, args, server.environment ?? {});
+            return texts.has(text) ? [{ name, text }] : [];
           },
         );
       if (hasNativeStatus(snapshot)) {
@@ -1209,58 +1171,25 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       });
       if (native.length === 0) return servers;
 
-      const launchPathEnv = launchEnvironment?.pathEnv ?? {};
+      const targets = native.flatMap(({ target }) => target ?? []);
+      const running = new Set(native.flatMap(({ text }) => text ?? []));
       const sharedPaths = yield* resolveExecutables(candidates, hostExecutorEnvironment.pathEnv);
-      const nativePaths = yield* resolveExecutables(
-        native.flatMap(({ target }) => target ?? []),
-        launchPathEnv,
-      );
-      // An entry's own PATH replaces its side's when it sets one.
-      const located = (identities: ReadonlyArray<McpServerIdentity>, side: NodeJS.ProcessEnv) =>
-        Effect.forEach(
-          identities.flatMap((identity) => (identity.stdio === undefined ? [] : [identity.stdio])),
-          (stdio) => {
-            const { PATH, PATHEXT } = OpenCode2Server.executorLaunchEnvironment(stdio.env).pathEnv;
-            return resolveExecutable(stdio.command, {
-              ...side,
-              ...(PATH === undefined ? {} : { PATH }),
-              ...(PATHEXT === undefined ? {} : { PATHEXT }),
-            }).pipe(Effect.map((path) => [stdio, path] as const));
-          },
-        ).pipe(Effect.map((entries) => new Map(entries)));
-      const sharedLocated = yield* located(others, hostExecutorEnvironment.pathEnv);
-      const nativeLocated = yield* located(
-        native.flatMap(({ same }) => same ?? []),
-        launchPathEnv,
-      );
-      const sameExecutable = (shared: McpServerIdentity, nativeSame: McpServerIdentity) => {
-        if (shared.stdio === undefined || nativeSame.stdio === undefined) {
-          return shared.stdio === nativeSame.stdio;
-        }
-        const sharedPath = sharedLocated.get(shared.stdio) ?? null;
-        const nativePath = nativeLocated.get(nativeSame.stdio) ?? null;
-        if (sharedPath === null || nativePath === null) return false;
-        return platform === "win32"
-          ? sharedPath.toLowerCase() === nativePath.toLowerCase()
-          : sharedPath === nativePath;
-      };
+      const nativePaths = yield* resolveExecutables(targets, launchEnvironment?.pathEnv ?? {});
       return servers.filter((server) => {
+        const text = launchTextHere(server);
+        if (text !== undefined) return !running.has(text);
         const executorCli = executorCliHere(server);
-        const identity = identityOf.get(server);
-        return !native.some(({ target, same }) =>
-          target !== undefined
-            ? executorCli !== undefined &&
-              matchesExecutorCliStdioTarget(
-                executorCli,
-                target,
-                (command, side) =>
-                  (side === "shared" ? sharedPaths : nativePaths).get(command) ?? null,
-                platform,
-              )
-            : identity !== undefined &&
-              same !== undefined &&
-              identity.identity === same.identity &&
-              sameExecutable(identity, same),
+        return (
+          executorCli === undefined ||
+          !targets.some((target) =>
+            matchesExecutorCliStdioTarget(
+              executorCli,
+              target,
+              (command, side) =>
+                (side === "shared" ? sharedPaths : nativePaths).get(command) ?? null,
+              platform,
+            ),
+          )
         );
       });
     });
