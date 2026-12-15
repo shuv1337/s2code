@@ -285,6 +285,16 @@ const stepEnded = (tokens: Record<string, unknown>, finish = "stop", msg = ASSIS
     cost: 0,
     tokens,
   });
+const CACHED_STEP_STARTED = 1_790_656_601_500;
+const CACHED_STEP_EXPIRY = DateTime.formatIso(DateTime.makeUnsafe(CACHED_STEP_STARTED + 3_600_000));
+const cachedStepStarted = (model: unknown = { providerID: "anthropic", id: "claude-opus-5-5" }) =>
+  ev("session.step.started", {
+    sessionID: SESSION,
+    assistantMessageID: ASSISTANT,
+    agent: "build",
+    model,
+    started: CACHED_STEP_STARTED,
+  });
 const retryEv = (attempt: number, delayMs: number, error: Record<string, unknown>) =>
   ev("session.retry.scheduled", {
     sessionID: SESSION,
@@ -3128,6 +3138,100 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         harness.providerTurns().findLast((t) => t.completedAt !== null)?.turnTokenUsage,
         { inputTokens: 4000, cachedInputTokens: 300, cacheCreationTokens: 2500, outputTokens: 40 },
       );
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "a 1h Anthropic route",
+      ttl: "1h",
+      model: "anthropic/claude-opus-5-5",
+      cache: 300,
+      expires: true,
+    },
+    {
+      name: "Auto without a reported TTL",
+      ttl: "auto",
+      model: "anthropic/claude-opus-5-5",
+      cache: 300,
+    },
+    {
+      name: "a step that skipped the cache",
+      ttl: "1h",
+      model: "anthropic/claude-opus-5-5",
+      cache: 0,
+    },
+    { name: "DeepSeek", ttl: "1h", model: "deepseek/deepseek-chat", cache: 300 },
+    { name: "OpenAI", ttl: "1h", model: "openai/gpt-5", cache: 300 },
+    { name: "Gemini", ttl: "1h", model: "google/gemini-2.5-pro", cache: 300 },
+  ] as const)("reports a prompt cache expiry only for $name", (c) =>
+    Effect.gen(function* () {
+      const [providerID, id] = c.model.split("/");
+      const { harness, thread } = yield* openResumed(
+        [
+          ...promptSeq(),
+          cachedStepStarted({ providerID, id }),
+          stepEnded({
+            input: 1200,
+            output: 40,
+            reasoning: 0,
+            cache: { read: c.cache, write: c.cache * 2 },
+          }),
+          execOk(),
+        ],
+        { anthropicPromptCacheTtl: c.ttl },
+      );
+      yield* thread.turn("hi");
+      const usages = harness
+        .eventsOf("provider_turn.updated")
+        .flatMap((e) => (e.providerTurn.tokenUsage === undefined ? [] : [e.providerTurn]));
+      // The step's own report, then the turn's end, which must keep the step's expiry.
+      assert.deepEqual(
+        usages.map((t) => [
+          t.completedAt === null,
+          t.tokenUsage?.promptCacheTtlMs,
+          t.tokenUsage?.promptCacheExpiresAt,
+        ]),
+        [true, false].map((open) =>
+          "expires" in c ? [open, 3_600_000, CACHED_STEP_EXPIRY] : [open, undefined, undefined],
+        ),
+      );
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "a later step fails without usage",
+      tail: [
+        cachedStepStarted(),
+        ev("session.step.failed", {
+          sessionID: SESSION,
+          assistantMessageID: ASSISTANT,
+          error: { type: "provider.rate-limit", message: "Rate limit exceeded.", status: 429 },
+        }),
+        execOk(),
+      ],
+    },
+    { name: "a reconnect missed events", tail: reconnected({}, "succeeded") },
+  ])("ends the turn without the cached step's expiry when $name", ({ tail }) =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...promptSeq(),
+          cachedStepStarted(),
+          stepEnded({ input: 1200, output: 40, reasoning: 0, cache: { read: 300, write: 0 } }),
+          ...tail,
+        ],
+        { anthropicPromptCacheTtl: "1h" },
+      );
+      yield* thread.turn("hi");
+      const usages = harness
+        .eventsOf("provider_turn.updated")
+        .flatMap((e) => (e.providerTurn.tokenUsage === undefined ? [] : [e.providerTurn]));
+      assert.equal(usages[0]?.tokenUsage?.promptCacheExpiresAt, CACHED_STEP_EXPIRY);
+      assert.isTrue(usages.at(-1)?.completedAt !== null);
+      assert.isUndefined(usages.at(-1)?.tokenUsage?.promptCacheExpiresAt);
+      assert.isUndefined(usages.at(-1)?.tokenUsage?.promptCacheTtlMs);
     }),
   );
 

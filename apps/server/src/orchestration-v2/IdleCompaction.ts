@@ -4,6 +4,7 @@ import {
   COMPACT_COMMAND_PATTERN,
   IDLE_COMPACTION_LEAD_MS,
   IDLE_COMPACTION_WARM_MARGIN_MS,
+  keepsIdleCompactionModel,
   supportsProactiveIdleCompaction,
 } from "@t3tools/shared/idleCompactionPolicy";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -97,7 +98,12 @@ export function idleCompactionWindow(
     providerThread === undefined ||
     providerThread.id !== latestRun.providerThreadId ||
     providerThread.providerInstanceId !== thread.providerInstanceId ||
-    latestRun.providerInstanceId !== thread.providerInstanceId
+    latestRun.providerInstanceId !== thread.providerInstanceId ||
+    !keepsIdleCompactionModel(
+      providerThread.driver,
+      thread.modelSelection.model,
+      latestRun.modelSelection.model,
+    )
   )
     return null;
   const usages = providerTurns

@@ -162,9 +162,16 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
     ),
   ],
   [
-    "When to compact an idle thread on a Claude model over 200,000 tokens: after you return, or never. Overrides the default in Providers > Advanced.",
+    "When to compact an idle thread on a Claude model over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
     msg(
-      "When to compact an idle thread on a Claude model over 200,000 tokens: after you return, or never. Overrides the default in Providers > Advanced.",
+      "When to compact an idle thread on a Claude model over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
+    ),
+  ],
+  ["Claude prompt cache lifetime", msg("Claude prompt cache lifetime")],
+  [
+    "Lets idle threads compact just before the cache expires. Choose 1 hour only if your OpenCode server uses 1-hour Anthropic prompt caching; otherwise leave Auto.",
+    msg(
+      "Lets idle threads compact just before the cache expires. Choose 1 hour only if your OpenCode server uses 1-hour Anthropic prompt caching; otherwise leave Auto.",
     ),
   ],
   [
@@ -256,6 +263,9 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Before the cache expires (beta)", msg("Before the cache expires (beta)")],
   ["Never", msg({ context: "option, never compact idle threads" })`Never`],
   ["Use default", msg("Use default")],
+  ["Auto (protocol only)", msg("Auto (protocol only)")],
+  ["5 minutes", msg("5 minutes")],
+  ["1 hour", msg("1 hour")],
   ["Google account", msg("Google account")],
   ["Gemini API key", msg("Gemini API key")],
   ["Local command", msg("Local command")],

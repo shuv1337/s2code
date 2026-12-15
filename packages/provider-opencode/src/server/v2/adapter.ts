@@ -70,6 +70,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as ServerReachability from "../serverReachability.ts";
+import type { OpenCodeSettings } from "../../settings.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
@@ -84,6 +85,7 @@ import {
   SEND_TO_USER_TOOL_NAME,
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
+import { isAnthropicOpenCodeModel } from "@t3tools/shared/idleCompactionPolicy";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { modelSelectionsEqual, trimMessageText } from "@t3tools/shared/model";
@@ -242,6 +244,7 @@ const OpenCode2ProviderCapabilities = {
 
 type EventOf<T extends OpenCodeEvent["type"]> = Extract<OpenCodeEvent, { readonly type: T }>;
 type Tokens = EventOf<"session.step.ended">["data"]["tokens"];
+type StepModel = EventOf<"session.step.started">["data"]["model"];
 
 interface TurnOwner {
   readonly appThread: OrchestrationV2AppThread;
@@ -280,6 +283,10 @@ interface ActiveTurn {
   steps: number;
   readonly models: Set<string>;
   lastStep: Tokens | undefined;
+  /** The open step's request start and model, which anchor its prompt cache lifetime. */
+  lastStepStartedAtMs: number | undefined;
+  lastStepModel: StepModel | undefined;
+  lastStepPromptCache: PromptCache | undefined;
   before: string | null | undefined;
   compaction: { readonly nativeId: string; readonly startedAt: DateTime.Utc } | undefined;
   compactions: number;
@@ -942,17 +949,83 @@ const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["s
       };
 };
 
-const stepTokenUsage = (step: Tokens, maxTokens: number | undefined, updatedAt: DateTime.Utc) => ({
+// A new or retried request, a compaction or missed events leave the last expiry unproven.
+const clearStepCache = (turn: ActiveTurn) => {
+  turn.lastStepStartedAtMs = undefined;
+  turn.lastStepModel = undefined;
+  turn.lastStepPromptCache = undefined;
+};
+
+interface PromptCache {
+  readonly promptCacheTtlMs: number;
+  readonly promptCacheExpiresAt: string;
+}
+
+const stepTokenUsage = (
+  step: Tokens,
+  maxTokens: number | undefined,
+  updatedAt: DateTime.Utc,
+  promptCache?: PromptCache,
+) => ({
   usedTokens: step.input + step.cache.read + step.cache.write + step.output,
   maxTokens: maxTokens ?? null,
   inputTokens: step.input + step.cache.read + step.cache.write,
   cachedInputTokens: step.cache.read,
   outputTokens: step.output,
   reasoningOutputTokens: step.reasoning,
+  ...promptCache,
   updatedAt: DateTime.formatIso(updatedAt),
 });
 
-export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: ProviderInstanceId) {
+const PROMPT_CACHE_TTL_MS = { "5m": 5 * 60_000, "1h": 60 * 60_000 } as const;
+const isPositiveInt = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+// OpenCode reports no cache lifetime yet; one its provider state ever carries wins over the setting.
+const protocolPromptCacheTtlMs = (state: { readonly [key: string]: unknown } | undefined) => {
+  const ttlMs = state?.promptCacheTtlMs;
+  if (isPositiveInt(ttlMs)) return ttlMs;
+  const creation = state?.cache_creation;
+  if (!P.isObject(creation)) return undefined;
+  // A 5m suffix after a 1h prefix expires first, and the compaction must land before it does.
+  if (isPositiveInt(creation.ephemeral_5m_input_tokens)) return PROMPT_CACHE_TTL_MS["5m"];
+  if (isPositiveInt(creation.ephemeral_1h_input_tokens)) return PROMPT_CACHE_TTL_MS["1h"];
+  return undefined;
+};
+
+/** Only an Anthropic step that used the cache gets a lifetime, which starts with its request. */
+const stepPromptCache = (
+  setting: OpenCodeSettings["anthropicPromptCacheTtl"],
+  model: string | StepModel | undefined,
+  startedAtMs: number | undefined,
+  tokens: Tokens,
+  providerState: { readonly [key: string]: unknown } | undefined,
+): PromptCache | undefined => {
+  if (
+    startedAtMs === undefined ||
+    !isAnthropicOpenCodeModel(model) ||
+    (tokens.cache.read <= 0 && tokens.cache.write <= 0)
+  ) {
+    return undefined;
+  }
+  const ttlMs =
+    protocolPromptCacheTtlMs(providerState) ??
+    (setting === "auto" ? undefined : PROMPT_CACHE_TTL_MS[setting]);
+  if (ttlMs === undefined) return undefined;
+  return Option.match(DateTime.make(startedAtMs + ttlMs), {
+    onNone: () => undefined,
+    onSome: (expiresAt) => ({
+      promptCacheTtlMs: ttlMs,
+      promptCacheExpiresAt: DateTime.formatIso(expiresAt),
+    }),
+  });
+};
+
+export const make = Effect.fn("OpenCode2Adapter.make")(function* (
+  instanceId: ProviderInstanceId,
+  options?: Pick<OpenCodeSettings, "anthropicPromptCacheTtl">,
+) {
+  const promptCacheTtl = options?.anthropicPromptCacheTtl ?? "auto";
   const server = yield* OpenCode2Server.OpenCode2Server;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
@@ -2078,6 +2151,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       });
       // The pre-compaction step would otherwise settle the turn as its newest usage.
       if (status === "completed") turn.lastStep = undefined;
+      clearStepCache(turn);
       if (status === "completed" && state.providerThread.contextUsage !== null) {
         state.providerThread = {
           ...state.providerThread,
@@ -2123,6 +2197,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       { attempt, error }: Pick<EventOf<"session.retry.scheduled">["data"], "attempt" | "error">,
       delayMs: number,
     ) {
+      clearStepCache(turn);
       turn.retry = {
         retry: {
           // OpenCode counts the first request as attempt 1, so its first retry is attempt 2.
@@ -2179,6 +2254,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       steps: 0,
       models: new Set(),
       lastStep: undefined,
+      lastStepStartedAtMs: undefined,
+      lastStepModel: undefined,
+      lastStepPromptCache: undefined,
       before: undefined,
       compaction: undefined,
       compactions: 0,
@@ -3010,7 +3088,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         turnTokenUsage: turnTokenUsage(turn, terminal.status),
         ...(lastStep === undefined
           ? {}
-          : { tokenUsage: stepTokenUsage(lastStep, window, completedAt) }),
+          : {
+              tokenUsage: stepTokenUsage(
+                lastStep,
+                window,
+                completedAt,
+                turn.missedEvents ? undefined : turn.lastStepPromptCache,
+              ),
+            }),
       });
       // Subagent turns are runless; their calls own settlement.
       if (state.subagent !== undefined) {
@@ -3582,13 +3667,33 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         case "session.step.started":
           turn.startedSteps += 1;
           turn.models.add(`${event.data.model.providerID}/${event.data.model.id}`);
+          clearStepCache(turn);
+          // Epoch milliseconds; a value in seconds would date the request to 1970.
+          turn.lastStepStartedAtMs =
+            Number.isSafeInteger(event.data.started) && event.data.started >= 1_000_000_000_000
+              ? event.data.started
+              : undefined;
+          turn.lastStepModel = event.data.model;
           return;
         case "session.step.ended":
         case "session.step.failed": {
           const tokens = event.data.tokens;
+          const startedAtMs = turn.lastStepStartedAtMs;
+          const model = turn.lastStepModel ?? turn.input.modelSelection.model;
+          clearStepCache(turn);
           if (tokens === undefined) return;
           turn.steps += 1;
           turn.lastStep = tokens;
+          turn.lastStepPromptCache =
+            event.type === "session.step.ended"
+              ? stepPromptCache(
+                  promptCacheTtl,
+                  model,
+                  startedAtMs,
+                  tokens,
+                  event.data.providerState,
+                )
+              : undefined;
           turn.usage.input += tokens.input + tokens.cache.read + tokens.cache.write;
           turn.usage.cached += tokens.cache.read;
           turn.usage.cacheWrite += tokens.cache.write;
@@ -3604,7 +3709,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           // A long turn, like a subagent's only one, would otherwise show no context usage until it ends.
           return yield* emitProviderTurn(turn, {
             ...turn.providerTurn,
-            tokenUsage: stepTokenUsage(tokens, stepWindow, yield* DateTime.now),
+            tokenUsage: stepTokenUsage(
+              tokens,
+              stepWindow,
+              yield* DateTime.now,
+              turn.lastStepPromptCache,
+            ),
           });
         }
         case "session.retry.scheduled":
@@ -4413,6 +4523,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const turn = state.active;
         if (turn === undefined) continue;
         turn.missedEvents = true;
+        clearStepCache(turn);
         const ended = yield* backfill(sessionId, state);
         if (ended?.outcome === "missing") {
           delete active[Session.ID.make(sessionId)];

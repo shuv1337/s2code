@@ -101,6 +101,7 @@ import {
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { keepsIdleCompactionModel } from "@t3tools/shared/idleCompactionPolicy";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
@@ -8492,6 +8493,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           DateTime.toEpochMillis(projection.thread.snoozedUntil) >
             DateTime.toEpochMillis(yield* DateTime.now)) ||
         projection.runtimeRequests.some((request) => request.status === "pending") ||
+        !keepsIdleCompactionModel(
+          projection.providerThreads.find(
+            (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+          )?.driver,
+          projection.thread.modelSelection.model,
+          projection.runs
+            .filter((run) => run.status === "completed")
+            .toSorted((left, right) => right.ordinal - left.ordinal)[0]?.modelSelection.model,
+        ) ||
         projection.runs.some(
           (run) =>
             run.status === "queued" ||

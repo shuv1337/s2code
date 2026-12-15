@@ -321,13 +321,14 @@ const makeReplayAdapter = (
     readonly launchEnvironment?: NodeJS.ProcessEnv;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
+    readonly anthropicPromptCacheTtl?: "auto" | "5m" | "1h";
   },
 ) =>
   Effect.gen(function* () {
     const server = yield* replayServer(transcript, options);
-    return yield* OpenCode2Adapter.make(ProviderInstanceId.make("opencode")).pipe(
-      Effect.provideService(OpenCode2Server.OpenCode2Server, server),
-    );
+    return yield* OpenCode2Adapter.make(ProviderInstanceId.make("opencode"), {
+      anthropicPromptCacheTtl: options?.anthropicPromptCacheTtl ?? "auto",
+    }).pipe(Effect.provideService(OpenCode2Server.OpenCode2Server, server));
   });
 
 const layerReplayHost = TestProviderHost.layer().pipe(
@@ -387,6 +388,7 @@ export const openCode2ReplayAdapter = (
     readonly attachmentsDir?: string;
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
     readonly fileSystem?: FileSystem.FileSystem;
+    readonly anthropicPromptCacheTtl?: "auto" | "5m" | "1h";
   },
 ) =>
   Effect.gen(function* () {

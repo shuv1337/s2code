@@ -29,13 +29,21 @@ const UNSUPPORTED: IdleCompactionSupport = {
   onReturnFallbackTtlMs: () => null,
 };
 
+/** Whether an OpenCode model, as `provider/model` or OpenCode's model ref, is an Anthropic route. */
+export function isAnthropicOpenCodeModel(
+  model: string | { readonly providerID: string; readonly id: string } | null | undefined,
+): boolean {
+  if (model == null) return false;
+  const ref = typeof model === "string" ? model : `${model.providerID}/${model.id}`;
+  return (
+    ANTHROPIC_PROVIDER_PATTERN.test(ref) ||
+    CLAUDE_MODEL_PATTERN.test(ref.slice(ref.lastIndexOf("/") + 1))
+  );
+}
+
 /** Only Anthropic routes have a known cache lifetime; other OpenCode routes stay unsupported. */
 const openCodeOnReturnFallbackTtlMs = (model: string | null | undefined): number | null =>
-  model != null &&
-  (ANTHROPIC_PROVIDER_PATTERN.test(model) ||
-    CLAUDE_MODEL_PATTERN.test(model.slice(model.lastIndexOf("/") + 1)))
-    ? CLAUDE_ON_RETURN_FALLBACK_TTL_MS
-    : null;
+  isAnthropicOpenCodeModel(model) ? CLAUDE_ON_RETURN_FALLBACK_TTL_MS : null;
 
 export function driverIdleCompactionSupport(
   driver: string | null | undefined,
@@ -49,7 +57,8 @@ export function driverIdleCompactionSupport(
       };
     case "opencode":
       return {
-        proactive: false,
+        // Only fires when the adapter reports a cache expiry, which it limits to Anthropic routes.
+        proactive: true,
         onReturn: true,
         onReturnFallbackTtlMs: openCodeOnReturnFallbackTtlMs,
       };
@@ -57,6 +66,14 @@ export function driverIdleCompactionSupport(
       return UNSUPPORTED;
   }
 }
+
+/** OpenCode compacts with the thread's current model, so it must still be the cached Claude route. */
+export const keepsIdleCompactionModel = (
+  driver: string | null | undefined,
+  currentModel: string,
+  cachedModel: string | undefined,
+): boolean =>
+  driver !== "opencode" || (currentModel === cachedModel && isAnthropicOpenCodeModel(currentModel));
 
 export const supportsProactiveIdleCompaction = (driver: string | null | undefined): boolean =>
   driverIdleCompactionSupport(driver).proactive;
