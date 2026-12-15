@@ -20,6 +20,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpTraceContext from "effect/http/HttpTraceContext";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApiError from "effect/http-api/HttpApiError";
+import { CONNECT_OAUTH_SCOPES } from "@t3tools/shared/connectAuth";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 
@@ -35,6 +36,7 @@ import {
   RelayEnvironmentConnectScope,
   RelayEnvironmentStatusScope,
   RelayMobileRegistrationScope,
+  RelayWebClientId,
   RelayAuthInvalidError,
   type RelayAuthInvalidReason,
   type RelayDpopFailureReason,
@@ -1289,10 +1291,10 @@ export const layerTokenApi = HttpApiBuilder.group(
           return yield* new HttpApiError.Unauthorized({});
         }
 
-        const verified = yield* verifyClerkBearerToken(config, args.payload.subject_token).pipe(
+        const verified = yield* verifyRelayClerkToken(config, args.payload.subject_token).pipe(
           Effect.catch(() => relayAuthInvalidError("invalid_bearer")),
         );
-        if (!verified.sub || !hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)) {
+        if (verified.mode === "clerk_oauth_bearer" && args.payload.client_id !== RelayWebClientId) {
           return yield* relayAuthInvalidError("invalid_bearer");
         }
         const proofKeyThumbprint = yield* requireDpopProof().pipe(
@@ -1978,16 +1980,22 @@ function verifyClerkOAuthBearerToken(
         { acceptsToken: "oauth_token" },
       );
       const auth = state.toAuth();
-      if (!state.isAuthenticated || !auth.userId) {
+      if (
+        !state.isAuthenticated ||
+        !auth.userId ||
+        !config.clerkCliOAuthClientId ||
+        auth.clientId !== config.clerkCliOAuthClientId ||
+        !CONNECT_OAUTH_SCOPES.every((scope) => auth.scopes.includes(scope))
+      ) {
         throw new Error("Clerk OAuth token is not authenticated.");
       }
-      return { sub: auth.userId };
+      return { sub: auth.userId, clientId: auth.clientId, scopes: auth.scopes };
     },
     catch: (cause) => new ClerkTokenVerificationFailed({ cause }),
   });
 }
 
-export function verifyRelayClientBearerToken(
+function verifyRelayClerkToken(
   config: RelayConfiguration.RelayConfiguration["Service"],
   token: string,
 ) {
@@ -2003,6 +2011,13 @@ export function verifyRelayClientBearerToken(
       ),
     ),
   );
+}
+
+export function verifyRelayClientBearerToken(
+  config: RelayConfiguration.RelayConfiguration["Service"],
+  token: string,
+) {
+  return verifyRelayClerkToken(config, token).pipe(Effect.map(({ sub, mode }) => ({ sub, mode })));
 }
 
 const requireDpopPrincipalScope = Effect.fn("relay.api.require_dpop_principal_scope")(function* (

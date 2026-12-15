@@ -226,6 +226,10 @@ preflight.
 - `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`
 - `T3CODE_HOSTED_APP_URL` _(optional; omit when no hosted web app is deployed)_
 
+Relay deployments inherit `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` from the matching
+repository or `production` environment Actions variable so token verification
+uses the same public OAuth client ID as release builds.
+
 ## Optional hosted web app
 
 1. Choose a fork-owned HTTPS origin and configure its DNS and certificate.

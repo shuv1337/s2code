@@ -28,7 +28,12 @@ import {
   RelayEnvironmentAuth,
   RelayEnvironmentPrincipal,
   RelayApi,
+  type RelayDpopAccessTokenScope,
+  RelayEnvironmentConnectScope,
+  RelayEnvironmentStatusScope,
+  RelayMobileRegistrationScope,
 } from "@t3tools/contracts/relay";
+import { CONNECT_OAUTH_SCOPES } from "@t3tools/shared/connectAuth";
 import {
   RELAY_ACTIVITY_PUBLISH_TYP,
   RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
@@ -87,6 +92,7 @@ const relaySettings: RelayConfiguration.RelayConfiguration["Service"] = {
   clerkSecretKey: Redacted.make("clerk-secret-key"),
   clerkPublishableKey: "pk_test_test",
   clerkJwtAudience: "t3-code-relay",
+  clerkCliOAuthClientId: "oauth_client_test",
   apnsDeliveryJobSigningSecret: Redacted.make("apns-delivery-secret"),
   cloudMintPrivateKey: Redacted.make("cloud-mint-private-key"),
   cloudMintPublicKey: "cloud-mint-public-key",
@@ -402,7 +408,11 @@ describe("relay client authentication", () => {
       vi.mocked(createClerkClient).mockReturnValue({
         authenticateRequest: vi.fn().mockResolvedValue({
           isAuthenticated: true,
-          toAuth: () => ({ userId: "user_oauth" }),
+          toAuth: () => ({
+            userId: "user_oauth",
+            clientId: "oauth_client_test",
+            scopes: [...CONNECT_OAUTH_SCOPES],
+          }),
         }),
       } as never);
 
@@ -422,6 +432,264 @@ describe("relay client authentication", () => {
         }),
       ),
     ),
+  );
+});
+
+describe("relay DPoP token exchange", () => {
+  const clerkOAuthClientId = "oauth_client_test";
+  const requestedScope = `${RelayEnvironmentConnectScope} ${RelayEnvironmentStatusScope}`;
+
+  const exchange = (input?: {
+    readonly subjectToken?: string;
+    readonly resource?: string;
+    readonly scope?: string;
+    readonly clientId?: "t3-mobile" | "t3-web";
+    readonly proof?: string;
+    readonly settings?: RelayConfiguration.RelayConfiguration["Service"];
+  }) => {
+    const issued: Array<Parameters<RelayTokens.RelayTokens["Service"]["issueDpopAccessToken"]>[0]> =
+      [];
+    const replay = Layer.mock(DpopProofs.DpopProofReplay, {
+      verifyAndConsume: ({ proof }) => {
+        if (proof === "bad-proof") {
+          return Effect.fail(new DpopProofs.DpopProofRejected({ code: "invalid_proof" }));
+        }
+        if (proof === "replayed-proof") {
+          return Effect.fail(new DpopProofs.DpopProofRejected({ code: "replayed" }));
+        }
+        return Effect.succeed("proof-key-thumbprint");
+      },
+    });
+    const tokens = Layer.mock(RelayTokens.RelayTokens, {
+      resolveDpopAccessTokenScopes: ({ clientId, scope }) => {
+        const scopes = scope.split(" ");
+        const allowedScopes =
+          clientId === "t3-mobile"
+            ? new Set<RelayDpopAccessTokenScope>([
+                RelayEnvironmentConnectScope,
+                RelayEnvironmentStatusScope,
+                RelayMobileRegistrationScope,
+              ])
+            : clientId === "t3-web"
+              ? new Set<RelayDpopAccessTokenScope>([
+                  RelayEnvironmentConnectScope,
+                  RelayEnvironmentStatusScope,
+                ])
+              : null;
+        if (
+          allowedScopes === null ||
+          scopes.some((entry) => !allowedScopes.has(entry as RelayDpopAccessTokenScope))
+        ) {
+          return null;
+        }
+        return scopes as ReadonlyArray<RelayDpopAccessTokenScope>;
+      },
+      issueDpopAccessToken: (request) =>
+        Effect.sync(() => {
+          issued.push(request);
+          return "issued-dpop-token";
+        }),
+    });
+
+    return Effect.gen(function* () {
+      const app = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.token)).pipe(
+              Layer.provide(RelayHttpApi.layerTokenApi),
+              Layer.provide([
+                RelayConfiguration.layer(input?.settings ?? relaySettings),
+                replay,
+                tokens,
+                NodeCryptoLayer.layer,
+              ]),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        ),
+        (app) => Effect.promise(() => app.dispose()),
+      );
+      const response = yield* Effect.promise(() =>
+        app.handler(
+          new Request(`${relaySettings.relayIssuer}/v1/client/dpop-token`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/x-www-form-urlencoded",
+              dpop: input?.proof ?? "valid-proof",
+            },
+            body: new URLSearchParams({
+              grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+              subject_token: input?.subjectToken ?? "subject-token",
+              subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+              requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              resource: input?.resource ?? relaySettings.relayIssuer,
+              scope: input?.scope ?? requestedScope,
+              client_id: input?.clientId ?? "t3-web",
+            }),
+          }),
+        ),
+      );
+      return { response, issued };
+    }).pipe(Effect.scoped);
+  };
+
+  const authenticateOAuthToken = (input?: {
+    readonly clientId?: string;
+    readonly scopes?: ReadonlyArray<string>;
+    readonly userId?: string | null;
+    readonly authenticated?: boolean;
+  }) => {
+    vi.mocked(verifyToken).mockRejectedValue(new Error("not a session JWT"));
+    const authenticateRequest = vi.fn().mockResolvedValue({
+      isAuthenticated: input?.authenticated ?? true,
+      toAuth: () => ({
+        userId: input?.userId === undefined ? "user_oauth" : input.userId,
+        clientId: input?.clientId ?? clerkOAuthClientId,
+        scopes: input?.scopes ?? [...CONNECT_OAUTH_SCOPES],
+      }),
+    });
+    vi.mocked(createClerkClient).mockReturnValue({
+      authenticateRequest,
+    } as never);
+    return authenticateRequest;
+  };
+
+  const resetClerkMocks = Effect.sync(() => {
+    vi.mocked(verifyToken).mockReset();
+    vi.mocked(createClerkClient).mockReset();
+  });
+
+  it.effect("accepts a Clerk session JWT and binds the issued token to its DPoP key", () =>
+    Effect.gen(function* () {
+      vi.mocked(verifyToken).mockResolvedValue({
+        sub: "user_session",
+        aud: relaySettings.clerkJwtAudience,
+      } as never);
+
+      const { response, issued } = yield* exchange();
+      expect(response.status).toBe(200);
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+        access_token: "issued-dpop-token",
+        token_type: "DPoP",
+        scope: requestedScope,
+      });
+      expect(issued).toHaveLength(1);
+      expect(issued[0]).toMatchObject({
+        userId: "user_session",
+        proofKeyThumbprint: "proof-key-thumbprint",
+        clientId: "t3-web",
+        scopes: [RelayEnvironmentConnectScope, RelayEnvironmentStatusScope],
+      });
+    }).pipe(Effect.ensuring(resetClerkMocks)),
+  );
+
+  it.effect("rejects a Clerk session JWT without the relay audience", () =>
+    Effect.gen(function* () {
+      vi.mocked(verifyToken).mockResolvedValue({
+        sub: "user_session",
+        aud: "another-audience",
+      } as never);
+      vi.mocked(createClerkClient).mockReturnValue({
+        authenticateRequest: vi.fn().mockResolvedValue({
+          isAuthenticated: false,
+          toAuth: () => ({ userId: null }),
+        }),
+      } as never);
+
+      const { response, issued } = yield* exchange();
+      expect(response.status).toBe(401);
+      expect(issued).toHaveLength(0);
+    }).pipe(Effect.ensuring(resetClerkMocks)),
+  );
+
+  it.effect("accepts the configured Clerk OAuth client and preserves its verified user", () =>
+    Effect.gen(function* () {
+      const authenticateRequest = authenticateOAuthToken();
+
+      const { response, issued } = yield* exchange({ subjectToken: "oauth-token" });
+      expect(response.status).toBe(200);
+      expect(authenticateRequest).toHaveBeenCalledWith(expect.any(Request), {
+        acceptsToken: "oauth_token",
+      });
+      expect(issued).toHaveLength(1);
+      expect(issued[0]).toMatchObject({
+        userId: "user_oauth",
+        proofKeyThumbprint: "proof-key-thumbprint",
+        clientId: "t3-web",
+        scopes: [RelayEnvironmentConnectScope, RelayEnvironmentStatusScope],
+      });
+    }).pipe(Effect.ensuring(resetClerkMocks)),
+  );
+
+  it.effect("rejects Clerk OAuth exchange when the configured OAuth client is missing", () =>
+    Effect.gen(function* () {
+      const { clerkCliOAuthClientId: _, ...settingsWithoutOAuthClientId } = relaySettings;
+      for (const clerkCliOAuthClientId of [undefined, ""]) {
+        authenticateOAuthToken();
+        const { response, issued } = yield* exchange({
+          subjectToken: "oauth-token",
+          settings:
+            clerkCliOAuthClientId === undefined
+              ? settingsWithoutOAuthClientId
+              : { ...relaySettings, clerkCliOAuthClientId },
+        });
+        expect(response.status).toBe(401);
+        expect(issued).toHaveLength(0);
+        vi.mocked(verifyToken).mockReset();
+        vi.mocked(createClerkClient).mockReset();
+      }
+    }).pipe(Effect.ensuring(resetClerkMocks)),
+  );
+
+  it.effect("does not let Clerk OAuth tokens select mobile client scopes", () =>
+    Effect.gen(function* () {
+      authenticateOAuthToken();
+      const { response, issued } = yield* exchange({
+        subjectToken: "oauth-token",
+        clientId: "t3-mobile",
+        scope: RelayMobileRegistrationScope,
+      });
+      expect(response.status).toBe(401);
+      expect(issued).toHaveLength(0);
+    }).pipe(Effect.ensuring(resetClerkMocks)),
+  );
+
+  it.effect("rejects invalid, wrong-client, and under-scoped OAuth tokens", () =>
+    Effect.gen(function* () {
+      for (const rejected of [
+        { authenticated: false, userId: null },
+        { clientId: "oauth_client_unrelated" },
+        { scopes: CONNECT_OAUTH_SCOPES.filter((scope) => scope !== "email") },
+      ]) {
+        authenticateOAuthToken(rejected);
+        const { response, issued } = yield* exchange();
+        expect(response.status).toBe(401);
+        expect(issued).toHaveLength(0);
+        vi.mocked(verifyToken).mockReset();
+        vi.mocked(createClerkClient).mockReset();
+      }
+    }).pipe(Effect.ensuring(resetClerkMocks)),
+  );
+
+  it.effect("rejects a mismatched resource, disallowed scope, and bad or replayed DPoP proof", () =>
+    Effect.gen(function* () {
+      for (const rejected of [
+        { resource: "https://other.example.test" },
+        { scope: "mobile:registration" },
+        { proof: "bad-proof" },
+        { proof: "replayed-proof" },
+      ]) {
+        vi.mocked(verifyToken).mockResolvedValue({
+          sub: "user_session",
+          aud: relaySettings.clerkJwtAudience,
+        } as never);
+        const { response, issued } = yield* exchange(rejected);
+        expect(response.status).toBe(401);
+        expect(issued).toHaveLength(0);
+        vi.mocked(verifyToken).mockReset();
+      }
+    }).pipe(Effect.ensuring(resetClerkMocks)),
   );
 });
 

@@ -95,6 +95,9 @@ const unlimitedTunnelUsersJobBinding =
   "      RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ secrets.RELAY_UNLIMITED_TUNNEL_USER_IDS }}\n";
 const unlimitedTunnelUsersStepBinding =
   "          RELAY_UNLIMITED_TUNNEL_USER_IDS: ${{ secrets.RELAY_UNLIMITED_TUNNEL_USER_IDS }}\n";
+const clerkJwtAudienceBinding = "      CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}\n";
+const clerkCliOAuthClientIdBinding =
+  "      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID }}\n";
 const preflightStepWithoutUnlimitedUsers =
   "      - name: Verify fork relay ownership configuration\n        env:\n          RELAY_DB_PASSWORD: ${{ secrets.RELAY_DB_PASSWORD }}\n";
 const preflightStepWithUnlimitedUsers = preflightStepWithoutUnlimitedUsers.replace(
@@ -107,7 +110,7 @@ const deployStepWithUnlimitedUsers = deployStepWithoutUnlimitedUsers.replace(
   "        env:\n",
   `        env:\n${unlimitedTunnelUsersStepBinding}`,
 );
-const deploySource = `name: Deploy relay\njobs:\n  deploy_relay:\n    runs-on: ubuntu-latest\n    env:\n${legacyTunnelCleanupDeployBinding}    steps:\n${preflightStepWithUnlimitedUsers}${deployStepWithUnlimitedUsers}`;
+const deploySource = `name: Deploy relay\njobs:\n  deploy_relay:\n    runs-on: ubuntu-latest\n    env:\n${legacyTunnelCleanupDeployBinding}${clerkJwtAudienceBinding}${clerkCliOAuthClientIdBinding}    steps:\n${preflightStepWithUnlimitedUsers}${deployStepWithUnlimitedUsers}`;
 const fixtureWorkflows = [
   ".github/workflows/ci-full.yml",
   ".github/workflows/encrypted-windows-build.yml",
@@ -374,6 +377,7 @@ it.layer(NodeServices.layer)("fork-invariant gate", (it) => {
           deploySource,
           deploySource.replace(preflightStepWithUnlimitedUsers, preflightStepWithoutUnlimitedUsers),
         ],
+        ["Workflows", deploy, deploySource, deploySource.replace(clerkCliOAuthClientIdBinding, "")],
         [
           "Workflows",
           deploy,
