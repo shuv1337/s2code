@@ -348,7 +348,7 @@ const withoutAllowedForkDeployBindings = (source: string) =>
   source
     .replace(preflightStepWithUnlimitedUsers, preflightStepWithoutUnlimitedUsers)
     .replace(deployStepWithUnlimitedUsers, deployStepWithoutUnlimitedUsers)
-    .replace(clerkCliOAuthClientIdBinding, "");
+    .replace(clerkOAuthDeployBindings, clerkJwtAudienceBinding);
 const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
 const testFile =

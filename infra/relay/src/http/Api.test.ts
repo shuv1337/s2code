@@ -28,8 +28,10 @@ import {
   RelayEnvironmentAuth,
   RelayEnvironmentPrincipal,
   RelayApi,
+  type RelayDpopAccessTokenScope,
   RelayEnvironmentConnectScope,
   RelayEnvironmentStatusScope,
+  RelayMobileRegistrationScope,
 } from "@t3tools/contracts/relay";
 import { CONNECT_OAUTH_SCOPES } from "@t3tools/shared/connectAuth";
 import {
@@ -443,6 +445,7 @@ describe("relay DPoP token exchange", () => {
     readonly scope?: string;
     readonly clientId?: "t3-mobile" | "t3-web";
     readonly proof?: string;
+    readonly settings?: RelayConfiguration.RelayConfiguration["Service"];
   }) => {
     const issued: Array<Parameters<RelayTokens.RelayTokens["Service"]["issueDpopAccessToken"]>[0]> =
       [];
@@ -460,18 +463,26 @@ describe("relay DPoP token exchange", () => {
     const tokens = Layer.mock(RelayTokens.RelayTokens, {
       resolveDpopAccessTokenScopes: ({ clientId, scope }) => {
         const scopes = scope.split(" ");
+        const allowedScopes =
+          clientId === "t3-mobile"
+            ? new Set<RelayDpopAccessTokenScope>([
+                RelayEnvironmentConnectScope,
+                RelayEnvironmentStatusScope,
+                RelayMobileRegistrationScope,
+              ])
+            : clientId === "t3-web"
+              ? new Set<RelayDpopAccessTokenScope>([
+                  RelayEnvironmentConnectScope,
+                  RelayEnvironmentStatusScope,
+                ])
+              : null;
         if (
-          scopes.some(
-            (entry) =>
-              entry !== RelayEnvironmentConnectScope && entry !== RelayEnvironmentStatusScope,
-          ) ||
-          (clientId !== "t3-web" && clientId !== "t3-mobile")
+          allowedScopes === null ||
+          scopes.some((entry) => !allowedScopes.has(entry as RelayDpopAccessTokenScope))
         ) {
           return null;
         }
-        return scopes as ReadonlyArray<
-          typeof RelayEnvironmentConnectScope | typeof RelayEnvironmentStatusScope
-        >;
+        return scopes as ReadonlyArray<RelayDpopAccessTokenScope>;
       },
       issueDpopAccessToken: (request) =>
         Effect.sync(() => {
@@ -487,7 +498,7 @@ describe("relay DPoP token exchange", () => {
             HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.token)).pipe(
               Layer.provide(RelayHttpApi.layerTokenApi),
               Layer.provide([
-                RelayConfiguration.layer(relaySettings),
+                RelayConfiguration.layer(input?.settings ?? relaySettings),
                 replay,
                 tokens,
                 NodeCryptoLayer.layer,
@@ -530,16 +541,18 @@ describe("relay DPoP token exchange", () => {
     readonly authenticated?: boolean;
   }) => {
     vi.mocked(verifyToken).mockRejectedValue(new Error("not a session JWT"));
-    vi.mocked(createClerkClient).mockReturnValue({
-      authenticateRequest: vi.fn().mockResolvedValue({
-        isAuthenticated: input?.authenticated ?? true,
-        toAuth: () => ({
-          userId: input?.userId === undefined ? "user_oauth" : input.userId,
-          clientId: input?.clientId ?? clerkOAuthClientId,
-          scopes: input?.scopes ?? [...CONNECT_OAUTH_SCOPES],
-        }),
+    const authenticateRequest = vi.fn().mockResolvedValue({
+      isAuthenticated: input?.authenticated ?? true,
+      toAuth: () => ({
+        userId: input?.userId === undefined ? "user_oauth" : input.userId,
+        clientId: input?.clientId ?? clerkOAuthClientId,
+        scopes: input?.scopes ?? [...CONNECT_OAUTH_SCOPES],
       }),
+    });
+    vi.mocked(createClerkClient).mockReturnValue({
+      authenticateRequest,
     } as never);
+    return authenticateRequest;
   };
 
   const resetClerkMocks = Effect.sync(() => {
@@ -592,10 +605,13 @@ describe("relay DPoP token exchange", () => {
 
   it.effect("accepts the configured Clerk OAuth client and preserves its verified user", () =>
     Effect.gen(function* () {
-      authenticateOAuthToken();
+      const authenticateRequest = authenticateOAuthToken();
 
       const { response, issued } = yield* exchange({ subjectToken: "oauth-token" });
       expect(response.status).toBe(200);
+      expect(authenticateRequest).toHaveBeenCalledWith(expect.any(Request), {
+        acceptsToken: "oauth_token",
+      });
       expect(issued).toHaveLength(1);
       expect(issued[0]).toMatchObject({
         userId: "user_oauth",
@@ -606,26 +622,54 @@ describe("relay DPoP token exchange", () => {
     }).pipe(Effect.ensuring(resetClerkMocks)),
   );
 
-  it.effect(
-    "rejects invalid, wrong-client, under-scoped, and wrong relay-client OAuth tokens",
-    () =>
-      Effect.gen(function* () {
-        for (const rejected of [
-          { authenticated: false, userId: null },
-          { clientId: "oauth_client_unrelated" },
-          { scopes: CONNECT_OAUTH_SCOPES.filter((scope) => scope !== "email") },
-          { relayClientId: "t3-mobile" as const },
-        ]) {
-          authenticateOAuthToken(rejected);
-          const { response, issued } = yield* exchange(
-            rejected.relayClientId ? { clientId: rejected.relayClientId } : undefined,
-          );
-          expect(response.status).toBe(401);
-          expect(issued).toHaveLength(0);
-          vi.mocked(verifyToken).mockReset();
-          vi.mocked(createClerkClient).mockReset();
-        }
-      }).pipe(Effect.ensuring(resetClerkMocks)),
+  it.effect("rejects Clerk OAuth exchange when the configured OAuth client is missing", () =>
+    Effect.gen(function* () {
+      const { clerkCliOAuthClientId: _, ...settingsWithoutOAuthClientId } = relaySettings;
+      for (const clerkCliOAuthClientId of [undefined, ""]) {
+        authenticateOAuthToken();
+        const { response, issued } = yield* exchange({
+          subjectToken: "oauth-token",
+          settings:
+            clerkCliOAuthClientId === undefined
+              ? settingsWithoutOAuthClientId
+              : { ...relaySettings, clerkCliOAuthClientId },
+        });
+        expect(response.status).toBe(401);
+        expect(issued).toHaveLength(0);
+        vi.mocked(verifyToken).mockReset();
+        vi.mocked(createClerkClient).mockReset();
+      }
+    }).pipe(Effect.ensuring(resetClerkMocks)),
+  );
+
+  it.effect("does not let Clerk OAuth tokens select mobile client scopes", () =>
+    Effect.gen(function* () {
+      authenticateOAuthToken();
+      const { response, issued } = yield* exchange({
+        subjectToken: "oauth-token",
+        clientId: "t3-mobile",
+        scope: RelayMobileRegistrationScope,
+      });
+      expect(response.status).toBe(401);
+      expect(issued).toHaveLength(0);
+    }).pipe(Effect.ensuring(resetClerkMocks)),
+  );
+
+  it.effect("rejects invalid, wrong-client, and under-scoped OAuth tokens", () =>
+    Effect.gen(function* () {
+      for (const rejected of [
+        { authenticated: false, userId: null },
+        { clientId: "oauth_client_unrelated" },
+        { scopes: CONNECT_OAUTH_SCOPES.filter((scope) => scope !== "email") },
+      ]) {
+        authenticateOAuthToken(rejected);
+        const { response, issued } = yield* exchange();
+        expect(response.status).toBe(401);
+        expect(issued).toHaveLength(0);
+        vi.mocked(verifyToken).mockReset();
+        vi.mocked(createClerkClient).mockReset();
+      }
+    }).pipe(Effect.ensuring(resetClerkMocks)),
   );
 
   it.effect("rejects a mismatched resource, disallowed scope, and bad or replayed DPoP proof", () =>

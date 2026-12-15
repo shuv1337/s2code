@@ -129,6 +129,20 @@ const planWorker = (env: Readonly<Record<string, string>>) => {
 };
 
 describe("RelayWorker plan and runtime isolation", () => {
+  test.provider("rejects a whitespace-only Clerk CLI OAuth client ID", () =>
+    RelayWorker.clerkCliOAuthClientIdConfig.pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: { T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "   " },
+          }),
+        ),
+      ),
+      Effect.exit,
+      Effect.map((exit) => assert.equal(exit._tag, "Failure")),
+    ),
+  );
+
   test.provider(
     "plan phase with external Postgres and no Axiom captures zero deploy-only credentials and registers no Axiom/R2/PlanetScale resources",
     () =>
