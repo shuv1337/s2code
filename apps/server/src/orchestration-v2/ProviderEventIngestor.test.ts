@@ -1902,7 +1902,7 @@ layer("ProviderEventIngestorV2", (it) => {
     }),
   );
 
-  it.effect("caps a command's stored output only while the storage cap is set", () =>
+  it.effect("caps a settled command's stored output only while the storage cap is set", () =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
       const eventSink = yield* EventSink.EventSinkV2;
@@ -1967,25 +1967,24 @@ layer("ProviderEventIngestorV2", (it) => {
 
       yield* settings.updateSettings({ toolOutputStorageCapBytes: 8_192 });
       const full = lines(4_000);
-      for (const [status, output] of [
-        ["running", lines(1_000)],
-        ["running", lines(3_000)],
-        ["completed", full],
-      ] as const) {
-        yield* ingest(command("turn-item:capped-output", 2, status, output));
+      const snapshots = [lines(1_000), lines(3_000)];
+      for (const output of snapshots) {
+        yield* ingest(command("turn-item:capped-output", 2, "running", output));
       }
-      const outputs = yield* storedOutputs("turn-item:capped-output");
-      const capped = outputs.at(-1) ?? "";
+      const running = yield* storedOutputs("turn-item:capped-output");
+      // The item settles twice: adapters may repeat a finished item.
+      yield* ingest(command("turn-item:capped-output", 2, "completed", full));
+      yield* ingest(command("turn-item:capped-output", 2, "completed", full));
+      const [capped = "", ...settled] = (yield* storedOutputs("turn-item:capped-output")).slice(2);
       const projected = yield* projectionStore.getTurnItem({
         threadId: threadEvent.threadId,
         itemId: TurnItemId.make("turn-item:capped-output"),
       });
 
-      assert.equal(outputs.length, 4);
-      for (const output of outputs) {
-        assert.isAtMost(Buffer.byteLength(JSON.stringify(output)), 8_192);
-        assert.equal(output.split("of output not stored; storage cap 8 KB").length, 2);
-      }
+      assert.deepEqual(running, [...snapshots, snapshots[1]]);
+      assert.deepEqual(settled, [capped, capped]);
+      assert.isAtMost(Buffer.byteLength(JSON.stringify(capped)), 8_192);
+      assert.equal(capped.split("of output not stored; storage cap 8 KB").length, 2);
       assert.isTrue(capped.startsWith(line(0)));
       assert.isTrue(capped.endsWith(line(3_999)));
       if (projected?.type !== "command_execution") return yield* Effect.die("not a command");

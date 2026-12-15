@@ -47,7 +47,7 @@ interface WireProjectionOptions {
   readonly compactItemBodies?: boolean;
 }
 
-function isSettledTurnItemStatus(status: OrchestrationV2TurnItemStatus): boolean {
+export function isSettledTurnItemStatus(status: OrchestrationV2TurnItemStatus): boolean {
   return (
     status === "completed" ||
     status === "failed" ||
