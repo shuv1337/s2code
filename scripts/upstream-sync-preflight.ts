@@ -331,6 +331,10 @@ const workflowDir = ".github/workflows";
 const ciPath = `${workflowDir}/ci.yml`;
 const deployPath = `${workflowDir}/deploy-relay.yml`;
 const unlimitedTunnelUsersSecret = "RELAY_UNLIMITED_TUNNEL_USER_IDS";
+const clerkJwtAudienceBinding = "      CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}\n";
+const clerkCliOAuthClientIdBinding =
+  "      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID }}\n";
+const clerkOAuthDeployBindings = clerkJwtAudienceBinding + clerkCliOAuthClientIdBinding;
 const unlimitedTunnelUsersStepBinding = `          ${unlimitedTunnelUsersSecret}: \${{ secrets.${unlimitedTunnelUsersSecret} }}\n`;
 const preflightStepWithoutUnlimitedUsers =
   "      - name: Verify fork relay ownership configuration\n        env:\n";
@@ -340,10 +344,11 @@ const deployStepWithoutUnlimitedUsers =
   "      - name: Deploy production relay stage\n        run: vp run --filter t3code-relay deploy --stage prod --yes --no-input ${{ inputs.force && '--force' || '' }}\n        env:\n";
 const deployStepWithUnlimitedUsers =
   deployStepWithoutUnlimitedUsers + unlimitedTunnelUsersStepBinding;
-const withoutUnlimitedTunnelUsersBinding = (source: string) =>
+const withoutAllowedForkDeployBindings = (source: string) =>
   source
     .replace(preflightStepWithUnlimitedUsers, preflightStepWithoutUnlimitedUsers)
-    .replace(deployStepWithUnlimitedUsers, deployStepWithoutUnlimitedUsers);
+    .replace(deployStepWithUnlimitedUsers, deployStepWithoutUnlimitedUsers)
+    .replace(clerkCliOAuthClientIdBinding, "");
 const migrationsDir = "apps/server/src/persistence/Migrations";
 const relayMigrationsDir = "infra/relay/migrations/postgres";
 const testFile =
@@ -914,10 +919,13 @@ export const gate = Effect.fn("upstreamSync.gate")(function* (
           ) {
             violations.push(`${deployPath}: missing step-scoped unlimited tunnel user bindings`);
           }
+          if (!currentDeploy.includes(clerkOAuthDeployBindings)) {
+            violations.push(`${deployPath}: missing Clerk CLI OAuth client ID binding`);
+          }
           const baseDeploy = yield* git(root, ["show", `${base}:${deployPath}`]);
           if (
-            withoutUnlimitedTunnelUsersBinding(baseDeploy) !==
-            withoutUnlimitedTunnelUsersBinding(currentDeploy)
+            withoutAllowedForkDeployBindings(baseDeploy) !==
+            withoutAllowedForkDeployBindings(currentDeploy)
           ) {
             violations.push(`${deployPath}: differs from ${baseRef}`);
           }

@@ -147,6 +147,7 @@ The `production` GitHub environment must define these Actions variables:
 - `RELAY_OTLP_TRACES_URL`, optional fork-owned HTTPS OTLP/HTTP endpoint for Worker spans
 - `CLERK_PUBLISHABLE_KEY`
 - `CLERK_JWT_AUDIENCE`
+- `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`
 - `CLERK_JWT_TEMPLATE`
 - `APNS_ENVIRONMENT` (only when `APNS_ENABLED=true`)
 - `APNS_TEAM_ID` (only when `APNS_ENABLED=true`)

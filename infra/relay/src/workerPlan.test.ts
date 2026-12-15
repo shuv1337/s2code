@@ -34,6 +34,7 @@ const basePlanEnv: Record<string, string> = {
   CLERK_PUBLISHABLE_KEY: VALID_CLERK_KEY,
   CLERK_SECRET_KEY: "sk_live_test_secret",
   CLERK_JWT_AUDIENCE: "t3-code-relay",
+  T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "oauth_client_test",
   APNS_ENABLED: "false",
 };
 
@@ -246,6 +247,7 @@ describe("RelayWorker plan and runtime isolation", () => {
           CLERK_PUBLISHABLE_KEY: packEnvValue(Redacted.make(VALID_CLERK_KEY)),
           CLERK_SECRET_KEY: packEnvValue(Redacted.make("sk_live_test_secret")),
           CLERK_JWT_AUDIENCE: packEnvValue(Redacted.make("t3-code-relay")),
+          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: packEnvValue("oauth_client_test"),
           APNS_ENABLED: packEnvValue(Redacted.make("false")),
           RELAY_UNLIMITED_TUNNEL_USER_IDS: packEnvValue(Redacted.make(OWNER_USER_ID)),
           ApnsDeliveryJobSigningSecret_text: packEnvValue(
