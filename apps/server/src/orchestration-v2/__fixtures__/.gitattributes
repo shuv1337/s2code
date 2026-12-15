@@ -1,0 +1,2 @@
+# Thread exports are zstd frames; never normalize their line endings.
+*.zst binary

@@ -1,0 +1,152 @@
+import {
+  ClaudeSettings,
+  CodexSettings,
+  type ProviderInstanceConfig,
+  type ProviderInstanceId,
+} from "@t3tools/contracts";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+
+import { resolveAntigravityInstanceDirectories } from "../provider/antigravityAuthSupport.ts";
+import { resolveManagedCodexHomeLayout } from "../provider/CodexManagedHome.ts";
+import { resolveClaudeHomePath } from "../provider/Drivers/ClaudeHome.ts";
+import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
+
+const AGENT_HOMES_SCHEMA = "s2code-agent-homes.v1";
+const OWNER_ONLY_FILE = 0o600;
+
+export class AgentHomesManifestWriteError extends Schema.TaggedError<AgentHomesManifestWriteError>()(
+  "AgentHomesManifestWriteError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Could not write the agent homes manifest.";
+  }
+}
+
+/** One provider instance and the folders its own transcripts live in. */
+export interface AgentHomesInstance {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly roots: ReadonlyArray<string>;
+}
+
+const manifestLine = (instances: ReadonlyArray<AgentHomesInstance>): string =>
+  `${JSON.stringify({ schema: AGENT_HOMES_SCHEMA, instances })}\n`;
+
+const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
+const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
+
+/**
+ * Where a session indexer finds one instance's provider transcripts, resolved the way the
+ * instance's driver resolves its home. Drivers whose transcripts sit in a fixed place the indexer
+ * already knows (Cursor, OpenCode, Grok) have no roots.
+ */
+export const resolveAgentHomeRoots = Effect.fn("AgentHomesManifest.resolveRoots")(
+  function* (input: {
+    readonly stateDir: string;
+    readonly instanceId: ProviderInstanceId;
+    readonly instance: ProviderInstanceConfig;
+  }) {
+    const path = yield* Path.Path;
+    const { driver } = input.instance;
+    const environment = yield* mergeProviderInstanceEnvironment(
+      input.instance.environment,
+      yield* HostProcess.Environment,
+    );
+
+    if (driver === "claudeAgent") {
+      const config = decodeClaudeSettings(input.instance.config ?? {});
+      if (Option.isNone(config)) return [];
+      return [path.join(yield* resolveClaudeHomePath(config.value, environment), "projects")];
+    }
+    if (driver === "codex") {
+      const config = decodeCodexSettings(input.instance.config ?? {});
+      if (Option.isNone(config)) return [];
+      const inherited = environment.CODEX_HOME?.trim();
+      const layout =
+        config.value.setupMode === "managed"
+          ? yield* resolveManagedCodexHomeLayout(input.stateDir, input.instanceId, config.value)
+          : yield* resolveCodexHomeLayout(
+              !config.value.homePath.trim() && inherited
+                ? { ...config.value, homePath: inherited }
+                : config.value,
+            );
+      // The indexer expands each home into its session folders itself.
+      return layout.effectiveHomePath === undefined ||
+        layout.effectiveHomePath === layout.sharedHomePath
+        ? [layout.sharedHomePath]
+        : [layout.sharedHomePath, layout.effectiveHomePath];
+    }
+    if (driver === "antigravity") {
+      const directories = yield* resolveAntigravityInstanceDirectories(
+        input.stateDir,
+        input.instanceId,
+      );
+      return [path.join(path.resolve(directories.profile), "antigravity-acp")];
+    }
+    if (driver === "pi") {
+      const home = piHome(
+        environment,
+        yield* HostProcess.HomeDirectory,
+        yield* HostProcess.Platform,
+      );
+      return [yield* resolvePiSessionsDir(environment, home)];
+    }
+    return [];
+  },
+);
+
+/**
+ * The manifest's exact bytes: instances by ID, each with sorted, distinct, absolute roots. It
+ * holds nothing from settings, the environment or auth beyond those folders.
+ */
+export const encodeAgentHomesManifest = Effect.fn("AgentHomesManifest.encode")(function* (
+  instances: ReadonlyArray<AgentHomesInstance>,
+) {
+  const path = yield* Path.Path;
+  return manifestLine(
+    instances
+      .toSorted((left, right) =>
+        left.instanceId < right.instanceId ? -1 : left.instanceId > right.instanceId ? 1 : 0,
+      )
+      .map(({ instanceId, driver, roots }) => ({
+        instanceId,
+        driver,
+        roots: [...new Set(roots.filter((root) => path.isAbsolute(root)))].toSorted(),
+      })),
+  );
+});
+
+/**
+ * Replaces the manifest only when its bytes differ, so an indexer watching the file sees a change
+ * only when the roots changed. Returns whether it wrote.
+ */
+export const writeAgentHomesManifest = Effect.fn("AgentHomesManifest.write")(function* (input: {
+  readonly filePath: string;
+  readonly contents: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const next = new TextEncoder().encode(input.contents);
+  const current = yield* fs.readFile(input.filePath).pipe(Effect.option);
+  if (
+    Option.isSome(current) &&
+    current.value.length === next.length &&
+    current.value.every((byte, index) => byte === next[index])
+  ) {
+    return false;
+  }
+  yield* writeFileStringAtomically({
+    filePath: input.filePath,
+    contents: input.contents,
+    mode: OWNER_ONLY_FILE,
+  }).pipe(Effect.mapError((cause) => new AgentHomesManifestWriteError({ cause })));
+  return true;
+});
