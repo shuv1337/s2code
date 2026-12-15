@@ -16,7 +16,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { usageLimitBlockedRun } from "@t3tools/shared/orchestrationV2ThreadError";
-import { mFallback, type M, type Msg } from "gt-i18n";
+import { mSource, type M, type Msg } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
@@ -507,7 +507,7 @@ describe("presentProviderGoal", () => {
 const MINUTES_AND_SECONDS = JSON.stringify([["minutes"], "m ", ["seconds"], "s"]);
 const japaneseUnits = ((message: string | Msg, values?: Parameters<M>[1]) => {
   if (typeof message === "string" || JSON.stringify(message.tree) !== MINUTES_AND_SECONDS) {
-    return mFallback(message, values);
+    return mSource(message, values);
   }
   const { minutes, seconds } = { ...message.values, ...values };
   return `${String(minutes)}分${String(seconds)}秒`;

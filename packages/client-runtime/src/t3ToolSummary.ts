@@ -1,4 +1,4 @@
-import { mFallback, msg, plural, part, type M } from "gt-i18n";
+import { msg, plural, part, mSource, type M } from "gt-i18n";
 import type { T3McpToolSummaryAction } from "@t3tools/shared/t3McpToolPresentation";
 
 export interface T3ToolSummaryCall {
@@ -73,7 +73,7 @@ export function t3ToolResultIndicatesFailure(output: unknown): boolean {
 export function t3ToolOutcomeLabel(
   action: T3McpToolSummaryAction,
   call: T3ToolSummaryCall,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string | undefined {
   if (
     action !== "create-pr" &&
@@ -129,7 +129,7 @@ function pullRequestCount(
 export function summarizeT3ToolCalls(
   action: T3McpToolSummaryAction,
   calls: ReadonlyArray<T3ToolSummaryCall>,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): { label: string; failedCount: number } {
   const results = calls.map((call) => {
     const result = readResult(call.output);
@@ -1153,6 +1153,53 @@ export function summarizeT3ToolCalls(
               {
                 one: part`Tried to send ${{ count }} message`,
                 other: part`Tried to send ${{ count }} messages`,
+              },
+            )}`,
+          );
+      break;
+    }
+    // In on-request mode the user still decides whether to send, so this says "wrote", not "sent".
+    case "feedback": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Wrote ${{ count }} T3 feedback report`,
+                other: part`Wrote ${{ count }} T3 feedback reports`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to write ${{ count }} T3 feedback report`,
+                other: part`Tried to write ${{ count }} T3 feedback reports`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "tool-search": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Searched T3 tools ${{ count }} time`,
+                other: part`Searched T3 tools ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to search T3 tools ${{ count }} time`,
+                other: part`Tried to search T3 tools ${{ count }} times`,
               },
             )}`,
           );

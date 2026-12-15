@@ -54,7 +54,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -65,7 +65,7 @@ import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
-import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -892,10 +892,10 @@ const boxClaude: ServerProvider = {
 const adapter = {
   instanceId,
   driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 
 /**
  * The laptop: a real orchestrator (in-memory SQLite) whose parent thread has
@@ -984,7 +984,8 @@ const makeLaptop = (
       Layer.provide(Layer.mock(TerminalManager.TerminalManager)({ close: () => Effect.void })),
       Layer.provide(
         Layer.mock(GitWorkflow.GitWorkflowService)({
-          hasCommit: ({ refName }) => Effect.succeed(refName === "target-head"),
+          hasCommit: ({ refName }) =>
+            Effect.succeed(refName === "HEAD" || refName === "target-head"),
           currentBranch: () => Effect.succeed(null),
           createWorktree: (input) =>
             Effect.sync(() => {
@@ -1017,7 +1018,7 @@ const makeLaptop = (
           folderForThread: () => Effect.succeedNone,
         }),
       ),
-      Layer.provide(layerNoTaskFolders),
+      Layer.provide(Layer.mock(TaskFolders.TaskFolders)({ plan: () => Effect.succeed(null) })),
     );
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -1347,7 +1348,7 @@ it.effect.each(["shared", "worktree"] as const)(
         expect(first.isError, JSON.stringify(first.content)).toBe(false);
         const result = first.structuredContent as { taskId: NodeId; childThreadId: ThreadId };
         if (isolation === "worktree") {
-          yield* a.orchestrator
+          const prepared = yield* a.orchestrator
             .streamStoredEventsFrom({
               threadId: result.childThreadId,
               afterSequence: 0,
@@ -1361,6 +1362,12 @@ it.effect.each(["shared", "worktree"] as const)(
               ),
               Stream.runHead,
             );
+          expect(
+            Option.isSome(prepared) && prepared.value.event.type === "run.updated"
+              ? prepared.value.event.payload.status
+              : null,
+            JSON.stringify(prepared),
+          ).not.toBe("failed");
           expect(a.worktrees).toMatchObject([{ cwd: "/srv/app", refName: "target-head" }]);
         }
         const child = yield* a.orchestrator.getThreadProjection(result.childThreadId);
@@ -3884,6 +3891,112 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
       // The result here is still the cancel's.
       expect(yield* taskResult(after, delegated.taskId)).toMatchObject({ status: "cancelled" });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const setupDelegation = Effect.gen(function* () {
+  const thread = yield* makeBoxThread;
+  const b = yield* serveBox(thread);
+  const offers = yield* SubscriptionRef.make<
+    ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+  >([]);
+  const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+  const a = yield* makeLaptop(database, offers);
+  yield* linkTo(a.links, b, "full-access");
+  yield* seedParent(a);
+  return { thread, offers, a };
+});
+
+it.effect("preserves remote observation guards with no active parent run", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, offers, a } = yield* setupDelegation;
+      const delegated = yield* delegateToBox(a);
+
+      yield* Ref.set(thread.reply, "Remote result remains available.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      yield* taskResult(a, delegated.taskId);
+      yield* SubscriptionRef.changes(offers).pipe(
+        Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
+        Stream.runHead,
+      );
+
+      const parent = yield* a.projections.getThreadRecords(parentThreadId, ["runs", "subagents"], {
+        subagentIds: [delegated.taskId],
+      });
+      expect(parent.subagents[0]?.completionDelivery?.state).not.toBe("acknowledged");
+      const parentRun = parent.runs.find((run) => run.id === parentRunId);
+      if (parentRun === undefined) return yield* Effect.die("The parent run was not seeded.");
+      const now = yield* DateTime.now;
+      const completedParentRun: OrchestrationV2Run = {
+        ...parentRun,
+        status: "completed",
+        completedAt: now,
+      };
+      yield* a.sink.write({
+        commandId: CommandId.make("command:change-remote-result-observer"),
+        events: [
+          {
+            id: EventId.make("event:change-remote-result-observer"),
+            type: "run.updated",
+            threadId: parentThreadId,
+            runId: completedParentRun.id,
+            providerInstanceId: completedParentRun.providerInstanceId,
+            occurredAt: now,
+            payload: completedParentRun,
+          },
+        ],
+      });
+
+      const status = yield* a.call("task_status", { taskId: delegated.taskId });
+      expect(status.isError).toBe(true);
+      expect(status.content).toEqual([
+        {
+          type: "text",
+          text: JSON.stringify({
+            _tag: "OrchestratorMcpFailure",
+            code: "parent_not_active",
+            message: "The calling provider no longer owns an active thread run.",
+          }),
+        },
+      ]);
+      const unacknowledged = yield* a.projections.getThreadRecords(parentThreadId, ["subagents"], {
+        subagentIds: [delegated.taskId],
+      });
+      expect(unacknowledged.subagents[0]?.result).toBe("Remote result remains available.");
+      expect(unacknowledged.subagents[0]?.completionDelivery?.state).not.toBe("acknowledged");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("reports the failed remote run's error instead of its earlier reply", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, offers, a } = yield* setupDelegation;
+      const delegated = yield* delegateToBox(a);
+      yield* Ref.set(thread.reply, "Working before the provider failed.");
+      const error = "Provider failed: authentication expired on the destination.";
+      yield* Ref.set(thread.error, error);
+      yield* Ref.set(thread.status, "failed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+        status: "failed",
+        result: error,
+      });
+      const status = yield* a.call("task_status", { taskId: delegated.taskId });
+      expect(status.structuredContent).toMatchObject({
+        status: "failed",
+        summary: error,
+        latestTerminalStatus: "failed",
+        latestTerminalSummary: null,
+      });
+      const offered = yield* SubscriptionRef.changes(offers).pipe(
+        Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
+        Stream.runHead,
+      );
+      expect(Option.isSome(offered)).toBe(true);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

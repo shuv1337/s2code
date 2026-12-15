@@ -14,7 +14,14 @@ import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
+import * as Context from "effect/Context";
+
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
+
+export const SqliteClientLayer = Context.Reference<typeof NodeSqliteClient.layer>(
+  "t3/persistence/Sqlite/SqliteClientLayer",
+  { defaultValue: () => NodeSqliteClient.layer },
+);
 
 export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDatabaseError>()(
   "ServerOwnsDatabaseError",
@@ -104,6 +111,7 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const sqliteClientLayer = yield* SqliteClientLayer;
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
 
     const openError = <A>(error: A) =>
@@ -120,15 +128,17 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
       const error = missingDatabaseError(dbPath);
       if (error) return yield* error;
     } else if (yield* fs.exists(`${resolved}-wal`)) {
-      yield* checkDatabaseFile(dbPath).pipe(
+      yield* checkDatabaseFile(dbPath, { sqliteClientLayer }).pipe(
         // On contention the worker waits up to five seconds without blocking the event loop.
-        Effect.catchIf(isDatabaseBusy, () => checkDatabaseFile(dbPath, { writerWorker: true })),
+        Effect.catchIf(isDatabaseBusy, () =>
+          checkDatabaseFile(dbPath, { writerWorker: true, sqliteClientLayer }),
+        ),
         Effect.mapError(openError),
       );
     }
     return Layer.provideMerge(
       makeSetup(dbPath),
-      NodeSqliteClient.layer({
+      sqliteClientLayer({
         filename: dbPath,
         readerWorker: true,
         // A slow disk then delays writes instead of freezing every client.

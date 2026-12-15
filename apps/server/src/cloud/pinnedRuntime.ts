@@ -49,9 +49,12 @@ import {
   parseServiceState,
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_STATE_FILE,
+  compareExactServiceVersions,
 } from "./serviceProtocol.ts";
 
 import * as HttpObservability from "@t3tools/shared/httpObservability";
+
+import * as DateTime from "effect/DateTime";
 
 const PINNED_RUNTIME_DIR = "runtime";
 const PINNED_RUNTIME_INSTALL_TIMEOUT = Duration.minutes(10);
@@ -678,6 +681,16 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
     }
     input.onProgress?.({ stage: "cached" });
     yield* input.validate(paths);
+    // A cached runtime can be older than the prune grace period. Renew it under the install
+    // lock so a queued prune cannot remove it before the launcher records the handoff.
+    const now = DateTime.toDateUtc(yield* DateTime.now);
+    yield* fs
+      .utimes(paths.sentinelPath, now, now)
+      .pipe(
+        Effect.mapError(
+          (cause) => new PinnedRuntimeInstallError({ step: "reserving the cached runtime", cause }),
+        ),
+      );
     return paths;
   }
   const versionsDir = input.path.dirname(paths.versionDir);
@@ -1632,6 +1645,7 @@ const runningExecutables = Effect.fn("cloud.pinned_runtime.running_executables")
 const selectUnusedRuntimes = Effect.fn("cloud.pinned_runtime.select_unused")(function* (input: {
   readonly baseDir: string;
   readonly keep: ReadonlyArray<string>;
+  readonly preserveUpdateFor?: string;
   readonly references: ReadonlyArray<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;
@@ -1648,6 +1662,8 @@ const selectUnusedRuntimes = Effect.fn("cloud.pinned_runtime.select_unused")(fun
   const settledBefore =
     (yield* Clock.currentTimeMillis) - Duration.toMillis(PINNED_RUNTIME_PRUNE_GRACE);
   const completed: Array<string> = [];
+  // A staged update has no launcher record until the user requests installation.
+  let newest = input.preserveUpdateFor;
   for (const version of entries) {
     if (version.startsWith(PINNED_RUNTIME_STAGING_PREFIX)) {
       // A crashed or interrupted install leaves its staging directory behind.
@@ -1672,15 +1688,22 @@ const selectUnusedRuntimes = Effect.fn("cloud.pinned_runtime.select_unused")(fun
       !isLink &&
       Option.isSome(sentinel) &&
       sentinel.value.trim() === version &&
-      completedAt !== undefined &&
-      completedAt < settledBefore
+      completedAt !== undefined
     ) {
-      completed.push(version);
+      if (completedAt < settledBefore) completed.push(version);
+      if (
+        newest !== undefined &&
+        cliReleaseChannelOf(version) === cliReleaseChannelOf(newest) &&
+        compareExactServiceVersions(version, newest) > 0
+      ) {
+        newest = version;
+      }
     }
   }
   if (completed.length === 0) return pruned;
 
   const keep = new Set(input.keep);
+  if (newest !== undefined) keep.add(newest);
   const stateText = yield* fs
     .readFileString(path.join(input.baseDir, PINNED_RUNTIME_DIR, SERVICE_STATE_FILE))
     .pipe(
@@ -1750,6 +1773,7 @@ const selectUnusedRuntimes = Effect.fn("cloud.pinned_runtime.select_unused")(fun
 export const prunePinnedRuntimes = Effect.fn("cloud.pinned_runtime.prune")(function* (input: {
   readonly baseDir: string;
   readonly keep: ReadonlyArray<string>;
+  readonly preserveUpdateFor?: string;
   readonly references?: ReadonlyArray<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;

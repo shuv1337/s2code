@@ -49,6 +49,8 @@ import {
   HttpServerResponse,
   HttpServerRequest,
   HttpServerRespondable,
+  HttpBody,
+  HttpPlatform,
 } from "effect/http";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
@@ -88,6 +90,8 @@ import { getPublicRequestUrl, requestUrl } from "./requestUrl.ts";
 import * as Digest from "effect/crypto/Digest";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
+
+import * as NodeZlib from "node:zlib";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -466,12 +470,80 @@ export const layerApiBodyLimit = HttpRouter.middleware(
   Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(API_MAX_BODY_BYTES)),
 ).layer;
 
+// Node's async zlib runs on the libuv threadpool, which a pending macOS privacy prompt can
+// wedge with blocked fs calls. Small in-memory bodies (the environment descriptor's 1 s
+// fallback, API JSON) compress synchronously so they still answer; larger ones stay async.
+const SYNC_COMPRESSION_MAX_BYTES = 64 * 1024;
+
+const compressSync = (
+  data: Uint8Array,
+  algorithm: HttpPlatform.CompressionAlgorithm,
+  level: number | undefined,
+): Uint8Array => {
+  switch (algorithm) {
+    case "gzip":
+      return NodeZlib.gzipSync(data, { level });
+    case "deflate":
+      return NodeZlib.deflateSync(data, { level });
+    case "br":
+      return NodeZlib.brotliCompressSync(data, {
+        params: {
+          ...(level === undefined ? {} : { [NodeZlib.constants.BROTLI_PARAM_QUALITY]: level }),
+          [NodeZlib.constants.BROTLI_PARAM_SIZE_HINT]: data.byteLength,
+        },
+      });
+    case "zstd":
+      return NodeZlib.zstdCompressSync(
+        data,
+        level === undefined
+          ? undefined
+          : { params: { [NodeZlib.constants.ZSTD_c_compressionLevel]: level } },
+      );
+  }
+};
+
+const withSyncCompression = (compression: HttpPlatform.Compression): HttpPlatform.Compression => ({
+  algorithms: compression.algorithms,
+  compressResponse(response, algorithm, options) {
+    const body = response.body;
+    if (body._tag !== "Uint8Array" || body.body.byteLength > SYNC_COMPRESSION_MAX_BYTES) {
+      return compression.compressResponse(response, algorithm, options);
+    }
+    const compressed = compressSync(body.body, algorithm, options?.level);
+    const vary = response.headers.vary;
+    const varyHasEncoding = vary?.toLowerCase().includes("accept-encoding") === true;
+    const etag = response.headers.etag;
+    return Effect.succeed(
+      HttpServerResponse.setHeaders(
+        HttpServerResponse.setBody(
+          response,
+          HttpBody.uint8Array(compressed, response.headers["content-type"] ?? body.contentType),
+        ),
+        {
+          "content-length": String(compressed.byteLength),
+          "content-encoding": algorithm,
+          vary: varyHasEncoding ? vary : vary ? `${vary}, Accept-Encoding` : "Accept-Encoding",
+          ...(etag !== undefined && !etag.startsWith("W/") ? { etag: `W/${etag}` } : {}),
+        },
+      ),
+    );
+  },
+});
+
+const compressionMiddleware = HttpMiddleware.compression({
+  algorithms: ["zstd", "br", "gzip", "deflate"],
+  levels: { zstd: 5, br: 5, gzip: 6 },
+  minSize: 512,
+});
+
 export const layerHttpCompression = HttpRouter.middleware(
-  HttpMiddleware.compression({
-    algorithms: ["zstd", "br", "gzip", "deflate"],
-    levels: { zstd: 5, br: 5, gzip: 6 },
-    minSize: 512,
-  }),
+  (httpApp) =>
+    compressionMiddleware(httpApp).pipe(
+      Effect.updateService(HttpPlatform.HttpPlatform, (platform) => ({
+        ...platform,
+        compression: withSyncCompression(platform.compression),
+      })),
+    ),
   { global: true },
 );
 

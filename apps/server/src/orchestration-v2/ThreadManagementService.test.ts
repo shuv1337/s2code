@@ -43,11 +43,12 @@ import {
   ThreadWorktreeRestore,
   WorktreeRecreateError,
 } from "../workspace/restoreMissingWorktree.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const codexInstanceId = ProviderInstanceId.make("codex");
@@ -55,17 +56,17 @@ const modelSelection = { instanceId: codexInstanceId, model: "gpt-5.4" };
 
 const makeStubAdapter = (
   instanceId: ProviderInstanceId,
-): ProviderAdapter.ProviderAdapterV2["Service"] => ({
+): ProviderAdapter.ProviderAdapter["Service"] => ({
   instanceId,
   driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
   openSession: () => Effect.die("ThreadManagementService test does not execute provider turns"),
 });
 
 const makeLayer = (options?: {
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
-  readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>;
+  readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>;
   readonly worktreeRestore?: Layer.Layer<ThreadWorktreeRestore>;
   readonly agentScope?: Layer.Layer<never>;
   readonly runEffectWorker?: boolean;
@@ -986,7 +987,7 @@ it.effect("a wait on a shell that finished before it registered returns it unmat
               get: () =>
                 Effect.succeedSome({
                   awaitBackgroundTasks: () => Effect.succeed({ matched: [], unmatchedKind }),
-                } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+                } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
             }),
           ),
           Layer.provide(

@@ -1,4 +1,4 @@
-import { msg, useMessages } from "gt-react";
+import { getMessages, msg, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
 
@@ -100,9 +100,11 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
     restarts,
     run: async ({
       downloadLocal,
+      resolveInstallVersion,
       installLocal,
     }: {
       downloadLocal?: (reportError: ReportLocalUpdateError) => Promise<string | null>;
+      resolveInstallVersion?: (reportError: ReportLocalUpdateError) => Promise<string | null>;
       installLocal?: (reportError: ReportLocalUpdateError, version: string) => Promise<boolean>;
     }) => {
       const localFailures: Array<string> = [];
@@ -158,7 +160,7 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
           updateProviders: async () => {
             const runs = await providers.updateAll({ quiet: true });
             const outcomes = runs.map((run) => {
-              const runOutcome = getProviderUpdateRunOutcome(run);
+              const runOutcome = getProviderUpdateRunOutcome(run, resolve);
               if (runOutcome.status !== "updated") {
                 providerFailures.set(
                   run.environmentId,
@@ -237,19 +239,27 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
           },
         });
         const result = (finished: ReadonlyArray<{ label: string; outcome: ServerUpdateOutcome }>) =>
-          collectUpdateEverythingResult({
-            localVersion: null,
-            localFailures,
-            servers: finished,
-            providers: outcome.providers,
-          });
-        if (localVersion !== null && installLocal) {
-          if (await waitForUpdateRestart(UPDATE_RESTART_DELAY_MS)) {
-            setUpdateEverythingRun(
-              (run) => run && { ...run, phase: "installing", restartAt: null },
-            );
-            saveUpdateEverythingResult({ ...result(finishedServers), localVersion });
-            if (await installLocal(reportLocalError, localVersion)) return;
+          collectUpdateEverythingResult(
+            {
+              localVersion: null,
+              localFailures,
+              servers: finished,
+              providers: outcome.providers,
+            },
+            resolve,
+          );
+        if (
+          localVersion !== null &&
+          installLocal &&
+          (await waitForUpdateRestart(UPDATE_RESTART_DELAY_MS))
+        ) {
+          setUpdateEverythingRun((run) => run && { ...run, phase: "installing", restartAt: null });
+          const version = resolveInstallVersion
+            ? await resolveInstallVersion(reportLocalError)
+            : localVersion;
+          if (version !== null) {
+            saveUpdateEverythingResult({ ...result(finishedServers), localVersion: version });
+            if (await installLocal(reportLocalError, version)) return;
             clearSavedUpdateEverythingResult();
           }
         }
@@ -263,7 +273,7 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
               localVersion: null,
             }),
         );
-        showUpdateEverythingResult(result(await Promise.all(outcome.servers)));
+        showUpdateEverythingResult(result(await Promise.all(outcome.servers)), await getMessages());
       } catch (error) {
         setUpdateEverythingRun(() => null);
         throw error;

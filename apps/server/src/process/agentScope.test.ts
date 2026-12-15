@@ -1,25 +1,39 @@
 // oxlint-disable effecttsgo/node-builtin-import -- fake systemd binaries live in a temp dir.
+import * as Logger from "effect/Logger";
 import * as NodeFS from "node:fs";
+
 import * as NodeOS from "node:os";
+
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+
 import { assert, describe, expect, it } from "@effect/vitest";
+
 import { AgentScope } from "@t3tools/shared/AgentScope";
+
 import * as HostProcess from "@t3tools/shared/HostProcess";
+
 import * as Deferred from "effect/Deferred";
+
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+
 import * as Effect from "effect/Effect";
+
 import * as FileSystem from "effect/FileSystem";
+
 import * as Layer from "effect/Layer";
-import * as Logger from "effect/Logger";
+
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
-import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+
+import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapter.ts";
+
 import * as ProcessRunner from "../processRunner.ts";
+
 import * as ProviderProcesses from "./providerProcesses.ts";
+
 import {
   classifyScope,
   leftoverAgentSlices,
@@ -29,11 +43,6 @@ import {
 } from "./agentScope.ts";
 
 const GiB = 1024 ** 3;
-const memory = vi.hoisted(() => ({ total: 16 * 1024 ** 3, swapKb: 2 * 1024 ** 2 }));
-vi.mock("node:os", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:os")>()),
-  totalmem: () => memory.total,
-}));
 
 const running: ScopeState = {
   loadState: "loaded",
@@ -72,6 +81,7 @@ const withFakeSystemd = <A, E>(
     readonly stateDir: string;
     readonly cgroupRoot: string;
     readonly cleanupSlices: ReadonlyArray<string>;
+    readonly memory: { total: number; swapKb: number };
   }) => Effect.Effect<A, E>,
   // A user manager older than systemd 253 rejects OOMPolicy on scopes.
   {
@@ -94,6 +104,7 @@ const withFakeSystemd = <A, E>(
   } = {},
 ) =>
   Effect.gen(function* () {
+    const memory = { total: 16 * GiB, swapKb: 2 * 1024 ** 2 };
     const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-agent-scope-"));
     for (const name of ["systemd-run", "systemctl", "agent", "sh"]) {
       NodeFS.writeFileSync(NodePath.join(bin, name), "", { mode: 0o755 });
@@ -162,6 +173,7 @@ const withFakeSystemd = <A, E>(
       Effect.provideService(ProviderProcesses.ProviderProcesses, { hasOtherLiveOwner: liveOwner }),
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
       Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.TotalMemoryBytes, () => memory.total),
       Effect.provideService(
         HostProcess.Environment,
         noScopes ? { PATH: searchPath } : { PATH: searchPath, XDG_RUNTIME_DIR: "/run/user/1" },
@@ -189,6 +201,7 @@ const withFakeSystemd = <A, E>(
       stateDir,
       cgroupRoot,
       cleanupSlices: leftoverAgentSlices(stateDir),
+      memory,
     }).pipe(
       Effect.ensuring(Effect.sync(() => NodeFS.rmSync(bin, { recursive: true, force: true }))),
     );
@@ -243,6 +256,7 @@ const exitedAgent = (
 
 const stopsOf = (calls: ReadonlyArray<ReadonlyArray<string>>) =>
   calls.filter(([, verb]) => verb === "stop");
+
 const launchCodex = (
   scope: Effect.Success<typeof make>,
   threadId: string,
@@ -583,9 +597,7 @@ describe("AgentScope service", () => {
   );
 
   it.effect("follows a live memory or swap change at the next launch", () => {
-    memory.total = 16 * GiB;
-    memory.swapKb = 2 * 1024 ** 2;
-    return withFakeSystemd(({ scope, calls, failingVerbs }) =>
+    return withFakeSystemd(({ scope, calls, failingVerbs, memory }) =>
       Effect.gen(function* () {
         const launch = scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
         const memoryLimits = () =>

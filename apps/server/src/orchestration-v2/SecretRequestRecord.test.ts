@@ -29,7 +29,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -46,7 +46,7 @@ const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: (input) =>
     Effect.succeed({
@@ -60,14 +60,14 @@ const adapter = {
         status: "ready",
         cwd: input.runtimePolicy.cwd,
         model: modelSelection.model,
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: now,
         updatedAt: now,
         lastError: null,
       },
       events: Stream.never,
-    } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+    } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
+} as ProviderAdapter.ProviderAdapter["Service"];
 const layerDatabase = SqlitePersistence.layerMemory;
 const makeLayerTest = (options?: Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]) =>
   Layer.mergeAll(
@@ -192,7 +192,7 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
       status: "ready",
       cwd: "/repo",
       model: modelSelection.model,
-      capabilities: CodexProviderCapabilitiesV2,
+      capabilities: CodexProviderCapabilities,
       createdAt: now,
       updatedAt: now,
       lastError: null,

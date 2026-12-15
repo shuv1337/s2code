@@ -91,6 +91,8 @@ import {
 } from "./providerStatus";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 function ProviderStatusDiagnostic({
@@ -956,7 +958,7 @@ export function ProviderInstanceCard({
         stackedThreadToast({
           type: "error",
           title: gt`Could not copy ${{ provider: providerName }} update command`,
-          description: error.message,
+          description: thrownErrorMessage(error, m) ?? error.message,
         }),
       );
     },

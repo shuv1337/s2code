@@ -47,7 +47,7 @@ import * as Stream from "effect/Stream";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import { makeCursorAdapterV2, nestedToolCallFromEnvelope } from "./adapter.ts";
+import { makeCursorAdapter, nestedToolCallFromEnvelope } from "./adapter.ts";
 import { loadCursorSdk } from "./sdk.ts";
 
 // The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs.
@@ -145,7 +145,7 @@ const seedMcpSession = Effect.fn("CursorTest.seedMcpSession")(function* (
   return mcpSessions;
 });
 
-describe("CursorAdapterV2", () => {
+describe("CursorAdapter", () => {
   it.effect.each([
     { status: "finished", model: undefined },
     { status: "cancelled", model: "claude-opus-4-6" },
@@ -1355,10 +1355,7 @@ describe("CursorAdapterV2", () => {
         );
 
         const formatUpdate = (
-          event: Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
-            { type: "provider_thread.updated" }
-          >,
+          event: Extract<ProviderAdapter.ProviderAdapterEvent, { type: "provider_thread.updated" }>,
         ) => ({
           tasks: (event.providerThread.pendingBackgroundTasks ?? []).map(
             ({ taskId, awaited }) => `${taskId}${awaited === true ? " awaited" : ""}`,
@@ -1758,7 +1755,7 @@ describe("CursorAdapterV2", () => {
           }),
         );
         const sendTurn = (
-          runtimeMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
+          runtimeMode?: ProviderAdapter.ProviderAdapterRuntimePolicy["runtimeMode"],
         ) =>
           withHomeEnv(
             Effect.exit(
@@ -2149,7 +2146,7 @@ function protoPath(message: Buffer, fieldNumbers: ReadonlyArray<number>): Buffer
 
   const { Agent, ConfigurationError } = loadCursorSdk();
 
-  describe("CursorAdapterV2", () => {
+  describe("CursorAdapter", () => {
     it.effect("projects subagent directory trees Cursor serialized without empty lists", () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -2160,7 +2157,7 @@ function protoPath(message: Buffer, fieldNumbers: ReadonlyArray<number>): Buffer
         const instanceId = ProviderInstanceId.make("cursor");
         const threadId = ThreadId.make("cursor-task-ls-thread");
         const modelSelection = { instanceId, model: "composer-2.5" };
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: workspace,
@@ -2216,7 +2213,7 @@ function protoPath(message: Buffer, fieldNumbers: ReadonlyArray<number>): Buffer
             },
           },
         ];
-        const adapter = yield* makeCursorAdapterV2({
+        const adapter = yield* makeCursorAdapter({
           instanceId,
           environment: { HOME: workspace },
         }).pipe(
@@ -2376,7 +2373,7 @@ function protoPath(message: Buffer, fieldNumbers: ReadonlyArray<number>): Buffer
         const threadId = ThreadId.make("cursor-custom-model-thread");
         const catalogModel = { instanceId, model: "composer-2.5" };
         const customModel = { instanceId, model: "deepseek/deepseek-v4.1-flash" };
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: workspace,
@@ -2394,7 +2391,7 @@ function protoPath(message: Buffer, fieldNumbers: ReadonlyArray<number>): Buffer
                   ),
                 }),
               );
-        const adapter = yield* makeCursorAdapterV2({
+        const adapter = yield* makeCursorAdapter({
           instanceId,
           environment: { HOME: workspace },
         }).pipe(

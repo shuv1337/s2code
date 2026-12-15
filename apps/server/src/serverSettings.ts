@@ -456,8 +456,25 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       : {}),
   });
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
+  const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const writeSemaphore = yield* Semaphore.make(1);
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
+
+  const storeTestSettings = Effect.fnUntraced(function* (
+    current: ServerSettings,
+    updated: ServerSettings,
+  ) {
+    const normalized = yield* normalizeServerSettings(updated);
+    const nextSettings = stampRefusalFailbackEnabledAt(
+      current,
+      normalized,
+      DateTime.formatIso(yield* DateTime.now),
+    );
+    yield* Ref.set(currentSettingsRef, nextSettings);
+    const resolved = resolveTextGenerationProvider(nextSettings);
+    yield* PubSub.publish(changesPubSub, resolved);
+    return resolved;
+  });
 
   const updateTestSettings = <E, R>(
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, E, R>,
@@ -466,14 +483,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       Effect.gen(function* () {
         const current = yield* Ref.get(currentSettingsRef);
         const updated = yield* update(current);
-        const normalized = yield* normalizeServerSettings(updated);
-        const nextSettings = stampRefusalFailbackEnabledAt(
-          current,
-          normalized,
-          DateTime.formatIso(yield* DateTime.now),
-        );
-        yield* Ref.set(currentSettingsRef, nextSettings);
-        return resolveTextGenerationProvider(nextSettings);
+        return yield* storeTestSettings(current, updated);
       }),
     );
 
@@ -502,10 +512,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           if (instance === undefined) return false;
           const mutation = { operation: "upsert", instanceId, instance } as const;
           yield* ensureProviderInstanceMutationAllowed(current, mutation, "test settings");
-          yield* Ref.set(
-            currentSettingsRef,
-            yield* normalizeServerSettings(applyProviderInstanceMutation(current, mutation)),
-          );
+          yield* storeTestSettings(current, applyProviderInstanceMutation(current, mutation));
           return true;
         }),
       ),
@@ -514,9 +521,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         Effect.gen(function* () {
           const current = yield* Ref.get(currentSettingsRef);
           const patch = yield* build(resolveTextGenerationProvider(current));
-          const next = yield* normalizeServerSettings(applyServerSettingsPatch(current, patch));
-          yield* Ref.set(currentSettingsRef, next);
-          return resolveTextGenerationProvider(next);
+          return yield* storeTestSettings(current, applyServerSettingsPatch(current, patch));
         }),
       ),
     modifyProjectMcpServer: (projectId, name, build) =>
@@ -528,8 +533,14 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
-    streamChanges: Stream.empty,
-    subscribeChanges: Effect.succeed(Stream.empty),
+    get streamChanges() {
+      return Stream.fromPubSub(changesPubSub);
+    },
+    get subscribeChanges() {
+      return PubSub.subscribe(changesPubSub).pipe(
+        Effect.map((subscription) => Stream.fromSubscription(subscription)),
+      );
+    },
   } satisfies ServerSettingsService["Service"];
 });
 

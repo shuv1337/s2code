@@ -29,12 +29,22 @@ import { resolveHostCliHint } from "./invocation.ts";
 import type { PinnedRuntimeProgress } from "../cloud/pinnedRuntime.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
 
+import * as Option from "effect/Option";
+
 export const layer = (config: ServerConfig.ServerConfig["Service"]) =>
-  BootService.layer({
-    baseDir: config.baseDir,
-    logsDir: config.logsDir,
-    cliVersion: packageJson.version,
-  }).pipe(Layer.provide(ProcessRunner.layer));
+  Layer.unwrap(
+    Effect.map(Effect.serviceOption(BootService.BootService), (existing) =>
+      Option.match(existing, {
+        onSome: (service) => Layer.succeed(BootService.BootService, service),
+        onNone: () =>
+          BootService.layer({
+            baseDir: config.baseDir,
+            logsDir: config.logsDir,
+            cliVersion: packageJson.version,
+          }).pipe(Layer.provide(ProcessRunner.layer)),
+      }),
+    ),
+  );
 
 export type ServiceReconcileResult =
   | {

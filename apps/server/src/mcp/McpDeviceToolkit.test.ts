@@ -986,4 +986,22 @@ describe("device targeting across hosts", () => {
       }),
     ),
   );
+
+  it.effect("lists open devices for the current thread", () =>
+    run(
+      [
+        openSession,
+        session(macIphone.hostId, macIphone.id, macIphone.platform),
+        {
+          ...session(macPixel.hostId, macPixel.id, macPixel.platform),
+          threadId: ThreadId.make("other-thread"),
+        },
+      ],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_list", {});
+          expect(result.structuredContent).toHaveProperty("open", [localOpen, macOpen]);
+        }),
+    ),
+  );
 });

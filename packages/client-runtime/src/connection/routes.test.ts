@@ -25,7 +25,7 @@ import {
   connectionRouteLabelText,
 } from "./routes.ts";
 
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
@@ -126,7 +126,7 @@ describe("connection routes", () => {
 
   it("translates the Tailscale HTTPS label", () => {
     const resolve: M = (encodedMsg, options) => {
-      const english = mFallback(encodedMsg, options);
+      const english = mSource(encodedMsg, options);
       return `[${english}]` as typeof english;
     };
     expect(connectionRouteLabelText(TAILNET, resolve)).toBe("[Tailscale HTTPS]");

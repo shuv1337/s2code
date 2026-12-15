@@ -331,6 +331,18 @@ describe("ProjectSetupScriptRunner", () => {
         expect(listeners.size).toBe(0);
       }),
   );
+
+  it.effect("does not type into a shell that exits during startup", () =>
+    Effect.gen(function* () {
+      const { result, completion, writes, emit, listeners } = yield* setup();
+      yield* emit({ ...event, type: "exited", exitCode: 1, exitSignal: null });
+      expect(yield* completion).toMatchObject({ exitCode: null });
+      expect(result.status === "started" && (yield* result.commandWritten!)).toBe(false);
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Queue.size(writes)).toBe(0);
+      expect(listeners.size).toBe(0);
+    }),
+  );
 });
 
 const runObservedSetup = Effect.fnUntraced(function* (
@@ -420,6 +432,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("POSIX setup co
         const result = yield* runObservedSetup(command);
         assert.equal(result.exitCode, exitCode);
       }),
+  );
+
+  it.live("reports a nonzero completion for an explicit exit", () =>
+    Effect.gen(function* () {
+      const result = yield* runObservedSetup("exit 7");
+      assert.equal(result.exitCode, 7);
+    }),
   );
 });
 

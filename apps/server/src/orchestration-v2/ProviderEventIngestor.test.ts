@@ -70,7 +70,7 @@ import {
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as Schema from "effect/Schema";
 
-const isProviderEvent = Schema.is(ProviderAdapter.ProviderAdapterV2Event);
+const isProviderEvent = Schema.is(ProviderAdapter.ProviderAdapterEvent);
 
 const layerTestDatabase = SqlitePersistence.layerMemory;
 const layerTestStores = Layer.merge(
@@ -250,9 +250,9 @@ it.effect.each(["readable", "unreadable"] as const)(
       Effect.gen(function* () {
         const refreshed = yield* Deferred.make<void>();
         const disabled = yield* Deferred.make<void>();
-        const adapter = yield* ProviderAdapter.ProviderAdapterV2.pipe(
+        const adapter = yield* ProviderAdapter.ProviderAdapter.pipe(
           Effect.provide(
-            Layer.mock(ProviderAdapter.ProviderAdapterV2)({
+            Layer.mock(ProviderAdapter.ProviderAdapter)({
               instanceId: ProviderInstanceId.make("cursor-work"),
               driver: ProviderDriverKind.make("cursor"),
             }),
@@ -403,9 +403,9 @@ it.effect.each(["readable", "unreadable"] as const)(
 it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the snapshot", () =>
   Effect.gen(function* () {
     const refreshed = yield* Deferred.make<void>();
-    const adapter = yield* ProviderAdapter.ProviderAdapterV2.pipe(
+    const adapter = yield* ProviderAdapter.ProviderAdapter.pipe(
       Effect.provide(
-        Layer.mock(ProviderAdapter.ProviderAdapterV2)({
+        Layer.mock(ProviderAdapter.ProviderAdapter)({
           instanceId: ProviderInstanceId.make("cursor-work"),
           driver: ProviderDriverKind.make("cursor"),
         }),
@@ -656,7 +656,7 @@ it.effect(
         type: "turn_item.updated",
         driver: ProviderDriverKind.make("pi"),
         turnItem: item,
-      } satisfies ProviderAdapter.ProviderAdapterV2Event;
+      } satisfies ProviderAdapter.ProviderAdapterEvent;
       const input = { providerSessionId, providerInstanceId, threadId, event };
 
       assert.isFalse(isProviderEvent(event));
@@ -1762,7 +1762,7 @@ layer("ProviderEventIngestorV2", (it) => {
         attachments: [],
       };
       yield* eventSink.write({ events: [threadEvent] });
-      const ingest = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+      const ingest = (event: ProviderAdapter.ProviderAdapterEvent) =>
         ingestor.ingestNormalized({
           providerSessionId,
           providerInstanceId: modelSelection.instanceId,

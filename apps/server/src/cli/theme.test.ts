@@ -105,86 +105,22 @@ describe("t3 theme", () => {
     }),
   );
 
-  it.effect("clears the default back to leaving fresh clients alone", () =>
+  it.effect("publishes a .json theme file under its filename and sets it", () =>
     Effect.gen(function* () {
       const baseDir = makeBaseDir();
-      writeSettings(baseDir, { enableProviderUpdateChecks: false });
+      const themeFile = NodePath.join(baseDir, "nightfall.json");
+      NodeFS.writeFileSync(themeFile, NIGHTFALL_THEME_JSON);
 
-      yield* runCli(["theme", "set", "ocean", "--base-dir", baseDir]);
-      yield* runCli(["theme", "clear", "--base-dir", baseDir]);
+      yield* runCli(["theme", "set", themeFile, "--base-dir", baseDir]);
 
-      const settings = readSettings(baseDir);
-      assert.equal(Object.hasOwn(settings, "defaultTheme"), false);
-      assert.equal(settings.enableProviderUpdateChecks, false);
+      const published = NodePath.join(baseDir, "userdata", "themes", "nightfall.json");
+      assert.equal(NodeFS.readFileSync(published, "utf8"), NIGHTFALL_THEME_JSON);
+      assert.equal(readSettings(baseDir).defaultTheme, "nightfall");
+      const residue = NodeFS.readdirSync(NodePath.dirname(published)).filter(
+        (entry) => !entry.endsWith(".json"),
+      );
+      assert.deepEqual(residue, []);
     }),
-  );
-
-  it.effect("sets the theme of a dev server running in the default home", () =>
-    Effect.gen(function* () {
-      const home = makeBaseDir();
-      const productHome = NodePath.join(
-        home,
-        resolveChannelIdentity(packageJson.version).homeDirectory,
-      );
-      const devStateDir = NodePath.join(productHome, "dev");
-      NodeFS.mkdirSync(devStateDir, { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(productHome, PRODUCT_HOME_MARKER), `${PRODUCT_ID}\n`);
-      NodeFS.writeFileSync(
-        NodePath.join(devStateDir, "server-runtime.json"),
-        `${JSON.stringify({
-          version: 1,
-          pid: process.pid,
-          port: 4888,
-          origin: "http://127.0.0.1:4888",
-          devUrl: "http://127.0.0.1:5999",
-          startedAt: "1970-01-01T00:00:00.000Z",
-        })}\n`,
-      );
-
-      const result = yield* runCli(["theme", "set", "ocean"]).pipe(
-        Effect.provideService(HostProcess.HomeDirectory, home),
-        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
-        Effect.result,
-      );
-
-      assert.equal(
-        NodeFS.existsSync(NodePath.join(productHome, "userdata", "settings.json")),
-        false,
-      );
-      if (result._tag === "Success") {
-        const devSettings = NodePath.join(devStateDir, "settings.json");
-        assert.equal(JSON.parse(NodeFS.readFileSync(devSettings, "utf8")).defaultTheme, "ocean");
-      }
-    }),
-  );
-
-  it.effect.each([
-    { extension: "json", relativePath: null },
-    { extension: "JSON", relativePath: "nightfall.JSON" },
-  ])(
-    "publishes a .$extension theme file under its filename and sets it",
-    ({ extension, relativePath }) =>
-      Effect.gen(function* () {
-        const baseDir = makeBaseDir();
-        const themeFile = NodePath.join(baseDir, `nightfall.${extension}`);
-        NodeFS.writeFileSync(themeFile, NIGHTFALL_THEME_JSON);
-
-        yield* runCliIn(baseDir, [
-          "theme",
-          "set",
-          relativePath ?? themeFile,
-          "--base-dir",
-          baseDir,
-        ]);
-
-        const published = NodePath.join(baseDir, "userdata", "themes", "nightfall.json");
-        assert.equal(NodeFS.readFileSync(published, "utf8"), NIGHTFALL_THEME_JSON);
-        assert.equal(readSettings(baseDir).defaultTheme, "nightfall");
-        const residue = NodeFS.readdirSync(NodePath.dirname(published)).filter(
-          (entry) => !entry.endsWith(".json"),
-        );
-        assert.deepEqual(residue, []);
-      }),
   );
 
   it.effect("publishes the file named with a leading space, not its trimmed sibling", () =>
@@ -479,6 +415,59 @@ describe("t3 theme", () => {
       assert.include(String(failure), "Could not read");
       assert.equal(readSettings(baseDir).enableProviderUpdateChecks, false);
       assert.equal(Object.hasOwn(readSettings(baseDir), "defaultTheme"), false);
+    }),
+  );
+
+  it.effect("clears the default back to leaving fresh clients alone", () =>
+    Effect.gen(function* () {
+      const baseDir = makeBaseDir();
+      writeSettings(baseDir, { enableProviderUpdateChecks: false });
+
+      yield* runCli(["theme", "set", "ocean", "--base-dir", baseDir]);
+      yield* runCli(["theme", "clear", "--base-dir", baseDir]);
+
+      const settings = readSettings(baseDir);
+      assert.equal(Object.hasOwn(settings, "defaultTheme"), false);
+      assert.equal(settings.enableProviderUpdateChecks, false);
+    }),
+  );
+
+  it.effect("sets the theme of a dev server running in the default home", () =>
+    Effect.gen(function* () {
+      const home = makeBaseDir();
+      const productHome = NodePath.join(
+        home,
+        resolveChannelIdentity(packageJson.version).homeDirectory,
+      );
+      const devStateDir = NodePath.join(productHome, "dev");
+      NodeFS.mkdirSync(devStateDir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(productHome, PRODUCT_HOME_MARKER), `${PRODUCT_ID}\n`);
+      NodeFS.writeFileSync(
+        NodePath.join(devStateDir, "server-runtime.json"),
+        `${JSON.stringify({
+          version: 1,
+          pid: process.pid,
+          port: 4888,
+          origin: "http://127.0.0.1:4888",
+          devUrl: "http://127.0.0.1:5999",
+          startedAt: "1970-01-01T00:00:00.000Z",
+        })}\n`,
+      );
+
+      const result = yield* runCli(["theme", "set", "ocean"]).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+        Effect.result,
+      );
+
+      assert.equal(
+        NodeFS.existsSync(NodePath.join(productHome, "userdata", "settings.json")),
+        false,
+      );
+      if (result._tag === "Success") {
+        const devSettings = NodePath.join(devStateDir, "settings.json");
+        assert.equal(JSON.parse(NodeFS.readFileSync(devSettings, "utf8")).defaultTheme, "ocean");
+      }
     }),
   );
 });

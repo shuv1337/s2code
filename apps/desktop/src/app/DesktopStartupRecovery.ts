@@ -102,11 +102,9 @@ function describeOffer(
       return {
         text:
           offer.percent === null
-            ? m(
-                msg`Downloading ${{ version: offer.version }}. ${{ productName }} restarts when the download is done.`,
-              )
+            ? m(msg`Downloading ${{ version: offer.version }}.`)
             : m(
-                msg`Downloading ${{ version: offer.version }} (${{ percent: String(Math.floor(offer.percent / 10) * 10) }}%). ${{ productName }} restarts when the download is done.`,
+                msg`Downloading ${{ version: offer.version }} (${{ percent: String(Math.floor(offer.percent / 10) * 10) }}%).`,
               ),
         action: "",
       };

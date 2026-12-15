@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Path from "effect/Path";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -20,6 +21,7 @@ import { afterEach, expect, vi } from "vite-plus/test";
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import { posixLauncherScript } from "../cloud/pinnedRuntime.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import {
   findOwnedLauncher,
   findRecordedLaunchers,
@@ -652,4 +654,77 @@ it.live.runIf(HostProcess.Platform.defaultValue() === "win32")(
       assert.isFalse(yield* fs.exists(runtimeDir));
       assert.isFalse(yield* fs.exists(marker));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const systemdProcessRunner = ProcessRunner.ProcessRunner.of({
+  run: (input) =>
+    Effect.succeed({
+      stdout: "",
+      stderr: "",
+      code: ChildProcessSpawner.ExitCode(input.command === "busctl" ? 1 : 0),
+      timedOut: false,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      stdoutInvalidUtf8: false,
+      stderrInvalidUtf8: false,
+    }),
+});
+
+it.effect("names another home's service it leaves installed", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-uninstall-cli-test-" });
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-uninstall-service-home-" });
+    const unitPath = path.join(
+      home,
+      ".config",
+      "systemd",
+      "user",
+      BootService.BOOT_SERVICE_UNIT_FILE,
+    );
+    yield* fs.makeDirectory(path.dirname(unitPath), { recursive: true });
+    yield* fs.writeFileString(
+      unitPath,
+      BootService.renderBootServiceUnit({
+        program: ["/home/me/.t3/runtime/versions/1.0.0/t3", "__service-launcher"],
+        baseDir: "/home/me/.t3",
+        logPath: "/home/me/.t3/userdata/logs/boot-service.log",
+        unitPath,
+      }),
+    );
+    const bootServiceLayer = BootService.layer({
+      baseDir,
+      logsDir: path.join(baseDir, "userdata", "logs"),
+      cliVersion: packageJson.version,
+    }).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(ProcessRunner.ProcessRunner, systemdProcessRunner),
+          Layer.succeed(HostProcess.Platform, "linux"),
+          Layer.succeed(HostProcess.UserId, 1000),
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { HOME: home } })),
+        ),
+      ),
+    );
+
+    const output = yield* Command.runWith(uninstallCommand, { version: packageJson.version })([
+      "--base-dir",
+      baseDir,
+      "--yes",
+    ]).pipe(
+      Effect.andThen(TestConsole.logLines),
+      Effect.map((lines) => lines.join("\n")),
+      Effect.provide(bootServiceLayer),
+      Effect.provideService(HostProcess.Environment, {}),
+      Effect.provideService(HostProcess.IsExecutable, false),
+      Effect.provide(
+        Layer.mergeAll(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+          Layer.fresh(TestConsole.layer),
+        ),
+      ),
+    );
+    assert.include(output, "--base-dir '/home/me/.t3'");
+  }).pipe(Effect.provide(layerTest)),
 );

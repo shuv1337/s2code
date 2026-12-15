@@ -29,22 +29,6 @@
     " est disponible. Elle peut contenir un correctif."
   ],
   "72dea87608e4858d": ["Mettre à jour vers ", ["version"]],
-  "0357c9ab56defb21": [
-    "Téléchargement de ",
-    ["version"],
-    ". ",
-    ["productName"],
-    " redémarrera une fois le téléchargement terminé."
-  ],
-  "4205c1cb57cbe702": [
-    "Téléchargement de ",
-    ["version"],
-    " (",
-    ["percent"],
-    " %). ",
-    ["productName"],
-    " redémarrera une fois le téléchargement terminé."
-  ],
   "542df728e6d87def": "Consultez la page des versions pour trouver une mise à jour.",
   "c53bda742e62e95f": "Ouvrir les versions",
   "d9aa990eed7a164e": [
@@ -280,5 +264,7 @@
   "699e785bd8e7ccee": "Copier l’adresse e-mail",
   "7b82ecc522028dbb": "Copier l’image",
   "a99041bf11de0677": "Configuration du bureau",
-  "4188ef53a7b02ef1": "Images"
+  "4188ef53a7b02ef1": "Images",
+  "6c20f0e321c37953": ["Téléchargement de ", ["version"], "."],
+  "c94fd55a1205c79a": ["Téléchargement de ", ["version"], " (", ["percent"], " %)."]
 }

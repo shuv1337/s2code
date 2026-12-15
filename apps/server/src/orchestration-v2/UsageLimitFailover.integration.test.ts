@@ -18,7 +18,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
-import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
+import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/adapter";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -131,20 +131,20 @@ const makeProviderInstance = (
   instanceId: ProviderInstanceId,
   member: PoolMember,
   startedTurns: Ref.Ref<ReadonlyArray<ProviderInstanceId>>,
-  deliveries: Ref.Ref<ReadonlyArray<ProviderAdapter.ProviderAdapterV2TurnInput>>,
+  deliveries: Ref.Ref<ReadonlyArray<ProviderAdapter.ProviderAdapterTurnInput>>,
   resumes: Ref.Ref<ReadonlyArray<ProviderInstanceId>>,
 ): ProviderInstance => {
-  const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+  const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
     instanceId,
     driver: member.driver,
-    getCapabilities: () => Effect.succeed(AcpProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(AcpProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (sessionInput) =>
       Effect.gen(function* () {
-        const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const now = yield* DateTime.now;
         const unused = () => Effect.die("unused by the failover tests");
-        const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+        const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
           instanceId,
           driver: member.driver,
           providerSessionId: sessionInput.providerSessionId,
@@ -155,7 +155,7 @@ const makeProviderInstance = (
             status: "ready",
             cwd: sessionInput.runtimePolicy.cwd ?? process.cwd(),
             model,
-            capabilities: AcpProviderCapabilitiesV2,
+            capabilities: AcpProviderCapabilities,
             createdAt: now,
             updatedAt: now,
             lastError: null,
@@ -195,7 +195,7 @@ const makeProviderInstance = (
                 `provider-turn:${instanceId}:${turnInput.attemptId}`,
               );
               const status = member.failure === undefined ? "completed" : "failed";
-              const publish = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+              const publish = (event: ProviderAdapter.ProviderAdapterEvent) =>
                 PubSub.publish(events, event);
               const publishTurn = (
                 turnStatus: "running" | typeof status,
@@ -347,7 +347,7 @@ const runPool = <A, E, R>(
   pool: Record<string, PoolMember>,
   body: (input: {
     readonly startedTurns: Ref.Ref<ReadonlyArray<ProviderInstanceId>>;
-    readonly deliveries: Ref.Ref<ReadonlyArray<ProviderAdapter.ProviderAdapterV2TurnInput>>;
+    readonly deliveries: Ref.Ref<ReadonlyArray<ProviderAdapter.ProviderAdapterTurnInput>>;
     readonly resumes: Ref.Ref<ReadonlyArray<ProviderInstanceId>>;
   }) => Effect.Effect<A, E, R>,
   boot: Boot = {},
@@ -356,9 +356,7 @@ const runPool = <A, E, R>(
     const workspaceScope = yield* Effect.scope;
     const startedTurns =
       boot.startedTurns ?? (yield* Ref.make<ReadonlyArray<ProviderInstanceId>>([]));
-    const deliveries = yield* Ref.make<ReadonlyArray<ProviderAdapter.ProviderAdapterV2TurnInput>>(
-      [],
-    );
+    const deliveries = yield* Ref.make<ReadonlyArray<ProviderAdapter.ProviderAdapterTurnInput>>([]);
     const resumes = yield* Ref.make<ReadonlyArray<ProviderInstanceId>>([]);
     const members = Object.entries({ ...pool, ...sentinelPool }).map(
       ([name, member]) => [instance(name), member] as const,
