@@ -76,6 +76,11 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
   yield* Console.log(
     `Database: ${formatBytes(status.databaseBytes)}, ${formatBytes(status.reclaimableBytes)} reclaimable.`,
   );
+  if (!incrementalVacuumEnabled) {
+    yield* Console.log(
+      "  Automatic shrinking is off: space freed by deleted history stays in the file until you reclaim it.",
+    );
+  }
   const legacyRecords = status.legacyOnlyRecords;
   if (status.legacyDatabaseBytes !== null) {
     yield* Console.log(

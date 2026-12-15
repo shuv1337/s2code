@@ -82,7 +82,9 @@ it.effect("doctor --dry-run leaves the data directory and uploads alone", () =>
       "attachments",
       "statev2.sqlite",
     ]);
-  }).pipe(Effect.provide(Layer.mergeAll(layerHost, NetService.layer))),
+    // A database created without incremental auto_vacuum, like one copied with VACUUM INTO.
+    assert.include((yield* TestConsole.logLines).join("\n"), "Automatic shrinking is off");
+  }).pipe(Effect.provide(Layer.mergeAll(layerHost, NetService.layer, TestConsole.layer))),
 );
 
 it.effect("doctor names a settings file the server rejects, and why", () =>

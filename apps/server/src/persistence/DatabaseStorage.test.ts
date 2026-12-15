@@ -34,7 +34,7 @@ const storageLayer = (file: boolean) =>
     Layer.provide(ProjectionMaintenance.layer),
     Layer.provideMerge(file ? Sqlite.layerConfig : Sqlite.layerMemory),
     Layer.provideMerge(testConfig),
-    Layer.provide(NodeServices.layer),
+    Layer.provideMerge(NodeServices.layer),
   );
 
 it.effect.each([false, true])("returns freed pages online without losing data (file=%s)", (file) =>
@@ -72,9 +72,18 @@ it.effect.each([false, true])("returns freed pages online without losing data (f
       ["DatabaseStorage.reclaim"],
     );
     assert.equal(spans[0]?.attributes.get("db.reclaimed_pages"), 1024);
+    const fs = yield* FileSystem.FileSystem;
+    const { dbPath } = yield* ServerConfig.ServerConfig;
+    // The main file only shrinks once a checkpoint moves the truncation out of the WAL.
+    const fileBytes = Effect.gen(function* () {
+      yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+      return Number((yield* fs.stat(dbPath)).size);
+    });
+    const bytesBefore = file ? yield* fileBytes : 0;
     yield* reclaim;
     assert.equal(yield* freePages, 0);
     assert.equal(spans[1]?.attributes.get("db.reclaimed_pages"), before - 1024);
+    if (file) assert.isAtLeast(bytesBefore - (yield* fileBytes), (before - 1024) * 4096);
     assert.deepEqual(yield* sql`SELECT value FROM retained`, [{ value: "keep" }]);
   }).pipe(Effect.provide(storageLayer(file))),
 );
