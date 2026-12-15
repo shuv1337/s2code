@@ -19748,6 +19748,7 @@
   "6fd96e18f0c2ae6a": "Każdy agent dostaje go od S2Code. Własna konfiguracja agenta pozostaje bez zmian.",
   "c6441dec648218e1": "Każdy agent w tym środowisku go dostaje.",
   "dc634d8a4725cea7": "URL",
+  "64132ac0292d6a19": "Enter these values again before adding:",
   "4b38d6d240fa28ea": "Argumenty, jeden na wiersz",
   "6447d18e36447191": "Nagłówki",
   "9cdd790f59a62a8e": "Zmienne środowiskowe",
@@ -19775,9 +19776,19 @@
   "27b44316eab62b46": "Dodaj serwer",
   "2b0f8d651969c82d": "S2Code ma już serwer o tej nazwie.",
   "d5ae1220fef464ca": "Użyj małych liter, cyfr, - i _, zaczynając od litery.",
+  "fb1b2ef5215d17eb": "Enter the command again; the value from the agent's config was withheld.",
   "b8f689eb90bde889": "Wpisz polecenie, które uruchamia serwer.",
+  "358146f9aabd8c5f": "Enter the URL again; credentials in the agent's config were withheld.",
   "5997d8db800cf069": "Wpisz URL serwera.",
   "eed34bc76fe74838": "Wpisz URL http:// lub https://.",
+  "689defe20bdd5f82": [
+    "Enter argument ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " again."
+  ],
   "7c9b0b2119661b39": "Wpisz zarejestrowane ID klienta.",
   "c2ac0eee8da337ef": "Nadaj nazwę bez spacji.",
   "25a4a012dd886310": "Ta nazwa jest już używana powyżej.",

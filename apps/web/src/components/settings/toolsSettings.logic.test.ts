@@ -12,6 +12,7 @@ const agentServer = (name: string): AgentMcpServer => ({
   name,
   transport,
   valuesToEnter: [],
+  withheld: [],
   dropped: [],
   sources: [],
 });
@@ -43,5 +44,63 @@ describe("isAgentMcpServerInT3", () => {
     });
     expect(isAgentMcpServerInT3(found("team-client"), configs)).toBe(true);
     expect(isAgentMcpServerInT3(found("own-client"), configs)).toBe(false);
+  });
+
+  it("matches a saved server without comparing credentials withheld from its address", () => {
+    const command: AgentMcpServer = {
+      ...agentServer("notes"),
+      transport: {
+        type: "stdio",
+        command: "notes-mcp",
+        args: ["--token", "redacted", "--stdio"],
+        env: [],
+      },
+      valuesToEnter: ["argument 2"],
+      withheld: [{ kind: "argument", index: 1 }],
+    };
+    expect(
+      isAgentMcpServerInT3(command, {
+        notes: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "notes-mcp",
+            args: ["--token", "obviously-fake-saved-credential", "--stdio"],
+            env: [],
+          },
+        },
+      }),
+    ).toBe(true);
+
+    const remote: AgentMcpServer = {
+      ...agentServer("tracker"),
+      transport: {
+        type: "http",
+        url: "https://redacted@tracker.example/mcp?key=redacted",
+        headers: [],
+      },
+      valuesToEnter: ["URL"],
+      withheld: [{ kind: "url" }],
+    };
+    expect(
+      isAgentMcpServerInT3(remote, {
+        tracker: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://user:obviously-fake-saved-credential@tracker.example/mcp?key=changed",
+            headers: [],
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isAgentMcpServerInT3(remote, {
+        tracker: {
+          enabled: true,
+          transport: { type: "http", url: "https://other.example/mcp?key=changed", headers: [] },
+        },
+      }),
+    ).toBe(false);
   });
 });

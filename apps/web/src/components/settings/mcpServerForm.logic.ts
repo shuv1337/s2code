@@ -1,5 +1,6 @@
 import {
   McpServerName,
+  type AgentMcpServerWithheldValue,
   type McpServerConfig,
   type McpServerTransport,
   type McpServerVariable,
@@ -94,7 +95,8 @@ export const keepsSavedValue = (variable: McpVariableDraft) =>
 
 export type McpServerDraftProblem =
   | { readonly field: "name"; readonly reason: "invalid" | "taken" }
-  | { readonly field: "command" | "url"; readonly reason: "missing" | "invalid" }
+  | { readonly field: "command" | "url"; readonly reason: "missing" | "invalid" | "reenter" }
+  | { readonly field: "argument"; readonly index: number }
   | {
       readonly field: "issuer" | "tokenEndpoint" | "clientId";
       readonly reason: "invalid" | "missing";
@@ -124,6 +126,10 @@ function isHttpUrl(url: string) {
 export function draftProblem(
   draft: McpServerDraft,
   taken: ReadonlySet<string>,
+  importRequirements?: {
+    readonly initial: McpServerDraft;
+    readonly withheld: ReadonlyArray<AgentMcpServerWithheldValue>;
+  },
 ): McpServerDraftProblem | undefined {
   const name = draft.name.trim();
   if (!isServerName(name)) return { field: "name", reason: "invalid" };
@@ -131,10 +137,23 @@ export function draftProblem(
   if (draft.kind === "stdio" && draft.command.trim().length === 0) {
     return { field: "command", reason: "missing" };
   }
+  if (
+    draft.kind === "stdio" &&
+    importRequirements?.withheld.some(({ kind }) => kind === "command") === true &&
+    draft.command === importRequirements.initial.command
+  ) {
+    return { field: "command", reason: "reenter" };
+  }
   if (draft.kind === "http") {
     const url = draft.url.trim();
     if (url.length === 0) return { field: "url", reason: "missing" };
     if (!isHttpUrl(url)) return { field: "url", reason: "invalid" };
+    if (
+      importRequirements?.withheld.some(({ kind }) => kind === "url") === true &&
+      draft.url === importRequirements.initial.url
+    ) {
+      return { field: "url", reason: "reenter" };
+    }
     const { oauth } = draft;
     if (oauth.manual) {
       if (oauth.clientId.trim().length === 0) return { field: "clientId", reason: "missing" };
@@ -142,6 +161,21 @@ export function draftProblem(
         const value = oauth[field].trim();
         if (value.length === 0) continue;
         if (!isWebUrl(value)) return { field, reason: "invalid" };
+      }
+    }
+  }
+  if (draft.kind === "stdio" && importRequirements !== undefined) {
+    const args = draft.args.split("\n");
+    const initialArgs = importRequirements.initial.args.split("\n");
+    for (const value of importRequirements.withheld) {
+      if (value.kind !== "argument") continue;
+      const argument = args[value.index];
+      if (
+        argument === undefined ||
+        argument.trim().length === 0 ||
+        argument === initialArgs[value.index]
+      ) {
+        return { field: "argument", index: value.index };
       }
     }
   }

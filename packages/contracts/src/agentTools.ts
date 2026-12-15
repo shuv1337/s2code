@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import {
   ForwardCompatibleArray,
+  NonNegativeInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -253,10 +254,17 @@ export const AgentMcpServerSource = Schema.Struct({
 });
 export type AgentMcpServerSource = typeof AgentMcpServerSource.Type;
 
+/** A redacted address field the import form requires the user to replace. */
+export const AgentMcpServerWithheldValue = Schema.Union([
+  Schema.Struct({ kind: Schema.Literals(["command", "url"]) }),
+  Schema.Struct({ kind: Schema.Literal("argument"), index: NonNegativeInt }),
+]);
+export type AgentMcpServerWithheldValue = typeof AgentMcpServerWithheldValue.Type;
+
 /**
  * A server an agent loads from its own config, as T3 would save it. Written environment and
- * header values stay behind: they are left empty and sensitive for the user to enter, while
- * `${NAME}` references come along as they are.
+ * header values stay behind: they are left empty and sensitive for the user to enter. Credentials
+ * in its address are redacted and named in `withheld`, while compatible references come along.
  */
 export const AgentMcpServer = Schema.Struct({
   /** The agent's name for it, which T3 may not accept as is. */
@@ -266,6 +274,10 @@ export const AgentMcpServer = Schema.Struct({
   unsupported: Schema.optionalKey(Schema.Literal("sse")),
   /** Variables and headers whose written values the user enters again. */
   valuesToEnter: Schema.Array(Schema.String),
+  /** Address fields redacted to safe placeholders that the import form must not save as-is. */
+  withheld: Schema.Array(AgentMcpServerWithheldValue).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   /** Settings T3 keeps no place for, such as a working folder or timeouts. */
   dropped: Schema.Array(Schema.String),
   sources: Schema.Array(AgentMcpServerSource),

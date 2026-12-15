@@ -1,5 +1,5 @@
 import type { AgentMcpServer, EnvironmentId, McpServerConfig } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { PlusIcon, XIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
@@ -118,7 +118,11 @@ function McpServerForm({
   // back. Once gone it stays gone, so a replacement with the same name is never overwritten.
   const [removed, setRemoved] = useState(false);
   if (!removed && mode.kind === "edit" && !names.has(mode.name)) setRemoved(true);
-  const problem = attempted ? draftProblem(draft, taken) : undefined;
+  const importRequirements =
+    mode.kind === "import"
+      ? { initial: initialDraft(mode), withheld: mode.server.withheld }
+      : undefined;
+  const problem = attempted ? draftProblem(draft, taken, importRequirements) : undefined;
 
   const update = (patch: Partial<McpServerDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
@@ -131,7 +135,7 @@ function McpServerForm({
 
   const submit = async () => {
     setAttempted(true);
-    if (removed || draftProblem(draft, taken) !== undefined) return;
+    if (removed || draftProblem(draft, taken, importRequirements) !== undefined) return;
     const name = draft.name.trim();
     const config = configOf(draft, mode.kind === "edit" ? mode.config : undefined);
     setSaving(true);
@@ -219,6 +223,20 @@ function McpServerForm({
               </ToggleGroupItem>
             </ToggleGroup>
           ) : null}
+          {mode.kind === "import" && mode.server.valuesToEnter.length > 0 ? (
+            <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm">
+              <p className="font-medium">
+                <T>Enter these values again before adding:</T>
+              </p>
+              <ul className="mt-1 list-disc pl-5 text-muted-foreground">
+                {mode.server.valuesToEnter.map((value) => (
+                  <li key={value}>
+                    <code>{value}</code>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {http ? (
             <Field label={<T>URL</T>} problem={problem?.field === "url" ? problem : undefined}>
               <Input
@@ -246,11 +264,15 @@ function McpServerForm({
                   onChange={(event) => update({ command: event.target.value })}
                 />
               </Field>
-              <Field label={<T>Arguments, one per line</T>}>
+              <Field
+                label={<T>Arguments, one per line</T>}
+                problem={problem?.field === "argument" ? problem : undefined}
+              >
                 <Textarea
                   value={draft.args}
                   rows={3}
                   spellCheck={false}
+                  aria-invalid={problem?.field === "argument"}
                   onChange={(event) => update({ args: event.target.value })}
                 />
               </Field>
@@ -454,12 +476,23 @@ function ProblemText({ problem }: { readonly problem: McpServerDraftProblem }) {
           <T>Use lowercase letters, digits, - and _, starting with a letter.</T>
         );
       case "command":
+        if (problem.reason === "reenter") {
+          return <T>Enter the command again; the value from the agent's config was withheld.</T>;
+        }
         return <T>Enter the command that starts the server.</T>;
       case "url":
-        return problem.reason === "missing" ? (
+        return problem.reason === "reenter" ? (
+          <T>Enter the URL again; credentials in the agent's config were withheld.</T>
+        ) : problem.reason === "missing" ? (
           <T>Enter the server's URL.</T>
         ) : (
           <T>Enter an http:// or https:// URL.</T>
+        );
+      case "argument":
+        return (
+          <T>
+            Enter argument <Var>{problem.index + 1}</Var> again.
+          </T>
         );
       case "clientId":
         return <T>Enter the client ID you registered.</T>;
@@ -492,7 +525,7 @@ function VariableRow({
 }: {
   readonly variable: McpVariableDraft;
   readonly http: boolean;
-  readonly problem: McpServerDraftProblem | undefined;
+  readonly problem: Extract<McpServerDraftProblem, { readonly field: "variable" }> | undefined;
   readonly onChange: (patch: Partial<McpVariableDraft>) => void;
   readonly onRemove: () => void;
 }) {

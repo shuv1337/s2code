@@ -823,6 +823,10 @@
     "./turnFoldReplies": {
       "types": "./src/turnFoldReplies.ts",
       "import": "./src/turnFoldReplies.ts"
+    },
+    "./agentMcpServerRedaction": {
+      "types": "./src/agentMcpServerRedaction.ts",
+      "import": "./src/agentMcpServerRedaction.ts"
     }
   },
   "scripts": {

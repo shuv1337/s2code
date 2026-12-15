@@ -18191,6 +18191,7 @@
   "6fd96e18f0c2ae6a": "Alla agenter får den från S2Code. Agentens egen konfiguration förblir som den är.",
   "c6441dec648218e1": "Alla agenter i den här miljön får den.",
   "dc634d8a4725cea7": "URL",
+  "64132ac0292d6a19": "Enter these values again before adding:",
   "4b38d6d240fa28ea": "Argument, ett per rad",
   "6447d18e36447191": "Rubriker",
   "9cdd790f59a62a8e": "Miljövariabler",
@@ -18218,9 +18219,19 @@
   "27b44316eab62b46": "Lägg till server",
   "2b0f8d651969c82d": "S2Code har redan en server med det här namnet.",
   "d5ae1220fef464ca": "Använd gemener, siffror, - och _, och börja med en bokstav.",
+  "fb1b2ef5215d17eb": "Enter the command again; the value from the agent's config was withheld.",
   "b8f689eb90bde889": "Ange kommandot som startar servern.",
+  "358146f9aabd8c5f": "Enter the URL again; credentials in the agent's config were withheld.",
   "5997d8db800cf069": "Ange serverns URL.",
   "eed34bc76fe74838": "Ange en http://- eller https://-URL.",
+  "689defe20bdd5f82": [
+    "Enter argument ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " again."
+  ],
   "7c9b0b2119661b39": "Ange klient-ID:t du registrerade.",
   "c2ac0eee8da337ef": "Ge den ett namn utan mellanslag.",
   "25a4a012dd886310": "Det här namnet används redan ovan.",

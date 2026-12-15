@@ -71,6 +71,48 @@ describe("MCP server form", () => {
     expect(draftProblem(draft, new Set())).toMatchObject({ field: "variable", reason: "value" });
   });
 
+  it("does not save redacted argument or URL placeholders", () => {
+    const command = draftOf("notes", {
+      type: "stdio",
+      command: "notes-mcp",
+      args: ["--token", "redacted"],
+      env: [],
+    });
+    const commandRequirements = {
+      initial: command,
+      withheld: [{ kind: "argument" as const, index: 1 }],
+    };
+    expect(draftProblem(command, new Set(), commandRequirements)).toEqual({
+      field: "argument",
+      index: 1,
+    });
+    expect(
+      draftProblem(
+        { ...command, args: "--token\nobviously-fake-new-value" },
+        new Set(),
+        commandRequirements,
+      ),
+    ).toBeUndefined();
+
+    const remote = draftOf("tracker", {
+      type: "http",
+      url: "https://tracker.example/mcp?key=redacted",
+      headers: [],
+    });
+    const remoteRequirements = { initial: remote, withheld: [{ kind: "url" as const }] };
+    expect(draftProblem(remote, new Set(), remoteRequirements)).toMatchObject({
+      field: "url",
+      reason: "reenter",
+    });
+    expect(
+      draftProblem(
+        { ...remote, url: "https://tracker.example/mcp?key=obviously-fake-new-value" },
+        new Set(),
+        remoteRequirements,
+      ),
+    ).toBeUndefined();
+  });
+
   it("accepts a URL that comes from an environment variable", () => {
     const draft = draftOf("tracker", {
       type: "http",
