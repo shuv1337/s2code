@@ -176,7 +176,7 @@ function sameAddress(found: AgentMcpServer, saved: McpServerTransport): boolean 
     if (!found.withheld.some(({ kind }) => kind === "url")) return transport.url === saved.url;
     return (
       transport.url === "https://redacted.invalid/" ||
-      transport.url === redactUrlForComparison(saved.url)
+      redactUrlForComparison(transport.url) === redactUrlForComparison(saved.url)
     );
   }
   const withheldArguments = new Set(

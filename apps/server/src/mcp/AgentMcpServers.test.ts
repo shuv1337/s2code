@@ -379,13 +379,27 @@ url = "\${MCP_URL}"
 it("redacts credential-bearing URI spellings and keeps realistic non-secret arguments", () => {
   const args = [
     "--url=https://user:obviously-fake-url-secret@mcp.example/path",
+    "https://user:obviously-fake-positional-secret@mcp.example/path?api_key=foo",
+    "https://user:obviously-fake-reference-secret@mcp.example/path?api_key=${API_KEY}",
     "MCP_URL=postgresql://user:obviously-fake-dsn-secret@db.example/database",
+    "postgresql://user:obviously-fake-dsn-query-secret@db-auth.example/app?sslmode=require",
     "redis://:obviously-fake-redis-secret@redis.example/0",
+    "https://mcp.example/v1/sk-1234567890abcdef?api_key=foo",
     "--accessToken",
     "obviously-fake-camel-secret",
+    "--MCPToken",
+    "obviously-fake-acronym-secret",
+    "--OAuthSecret=obviously-fake-oauth-secret",
+    "--no-auth=true",
     "-HX-Api-Key: obviously-fake-header-secret",
+    "-Hwithout-colon",
+    "-h",
+    "localhost",
     "--no-auth",
     "--stdio",
+    'sh -c "echo sk-1234567890abcdef"',
+    '{"token":"ghp_1234567890abcdefghij"}',
+    "Authorization: Bearer eyJabcdefgh.eyJabcdefgh.abcdefghij",
     "Bearer ${TOKEN}",
     "${MY_COMPANY_PRODUCTION_MCP_API_TOKEN}",
     "Use basic authentication",
@@ -405,6 +419,14 @@ it("redacts credential-bearing URI spellings and keeps realistic non-secret argu
         normalized: {
           url: "https:////user:obviously-fake-normalized-secret@mcp.example/path",
         },
+        tabScheme: { url: "ht\ttps://user:obviously-fake-tab-secret@mcp.example/mcp" },
+        backslashAuthority: {
+          url: "https://\\/user:obviously-fake-backslash-secret@mcp.example/path",
+        },
+        newlineAuthority: {
+          url: "https://\n/user:obviously-fake-newline-secret@mcp.example/path",
+        },
+        backslashPath: { url: "https://mcp.example\\sk-1234567890abcdef" },
         bareQuery: { url: "https://mcp.example/mcp?obviously-fake-bare-secret" },
       },
     }),
@@ -415,13 +437,27 @@ it("redacts credential-bearing URI spellings and keeps realistic non-secret argu
     command: "fake-mcp",
     args: [
       "--url=https://redacted@mcp.example/path",
+      "https://redacted@mcp.example/path?api_key=redacted",
+      "https://redacted@mcp.example/path?api_key=${API_KEY}",
       "MCP_URL=postgresql://redacted@db.example/database",
+      "postgresql://redacted@db-auth.example/app?sslmode=redacted",
       "redis://redacted@redis.example/0",
+      "https://mcp.example/v1/redacted?api_key=redacted",
       "--accessToken",
       "redacted",
+      "--MCPToken",
+      "redacted",
+      "--OAuthSecret=redacted",
+      "--no-auth=true",
       "-HX-Api-Key: redacted",
+      "redacted",
+      "-h",
+      "localhost",
       "--no-auth",
       "--stdio",
+      "redacted",
+      "redacted",
+      "redacted",
       "Bearer ${TOKEN}",
       "${MY_COMPANY_PRODUCTION_MCP_API_TOKEN}",
       "Use basic authentication",
@@ -436,13 +472,21 @@ it("redacts credential-bearing URI spellings and keeps realistic non-secret argu
   const encoded = JSON.stringify(servers);
   for (const credential of [
     "obviously-fake-url-secret",
+    "obviously-fake-positional-secret",
+    "obviously-fake-reference-secret",
     "obviously-fake-dsn-secret",
+    "obviously-fake-dsn-query-secret",
     "obviously-fake-redis-secret",
     "obviously-fake-camel-secret",
+    "obviously-fake-acronym-secret",
+    "obviously-fake-oauth-secret",
     "obviously-fake-header-secret",
     "obviously-fake-leading-secret",
     "obviously-fake-query-secret",
     "obviously-fake-normalized-secret",
+    "obviously-fake-tab-secret",
+    "obviously-fake-backslash-secret",
+    "obviously-fake-newline-secret",
     "obviously-fake-bare-secret",
   ]) {
     assert.notInclude(encoded, credential);
@@ -453,6 +497,9 @@ it("redacts credential-bearing URI spellings and keeps realistic non-secret argu
   };
   assert.equal(urlOf("whitespace"), "https://redacted@mcp.example/mcp?key=redacted");
   assert.equal(urlOf("normalized"), "https://redacted.invalid/");
+  for (const name of ["tabScheme", "backslashAuthority", "newlineAuthority", "backslashPath"]) {
+    assert.equal(urlOf(name), "https://redacted.invalid/");
+  }
   assert.equal(urlOf("bareQuery"), "https://mcp.example/mcp?redacted");
 });
 

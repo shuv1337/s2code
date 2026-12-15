@@ -15,15 +15,15 @@ const DOLLAR_REFERENCE_TEST = /\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}
 const OPENCODE_ENV = /\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
 const OPENCODE_FILE = /\{file:[^}]*\}/;
 const URI_SCHEME = /^([a-z][a-z0-9+.-]*:\/\/)/i;
-const HTTP_SCHEME = /^https?:/i;
 const CANONICAL_HTTP_URL = /^https?:\/\/[^/]/i;
 const SECRET_KEY =
   /(?:^|[-_.])(auth(?:orization)?|token|api[-_.]?key|key|secret|password|passwd|credential|private[-_.]?key|client[-_.]?secret|access[-_.]?key|license[-_.]?key)(?:$|[-_.])/i;
-const HEADER_FLAG = /^(?:-H|--header|--http-header)$/i;
+const HEADER_FLAG = /^(?:-H|--header|--http-header)$/;
 const AUTH_TOKEN = /^(?:Bearer|Basic|Token)\s+\S+$/i;
 const KNOWN_TOKEN =
-  /^(?:sk-[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|AKIA[0-9A-Z]{16})$/;
-const JWT = /^eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}$/;
+  /(?:^|[^A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|AKIA[0-9A-Z]{16})(?:$|[^A-Za-z0-9_-])/;
+const JWT =
+  /(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}(?:$|[^A-Za-z0-9_-])/;
 const LOWERCASE_IDENTIFIER = /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/;
 const OPAQUE_TOKEN = /^[A-Za-z0-9_-]{32,}$/;
 
@@ -59,21 +59,19 @@ function references(text: string, style: AgentMcpReferenceStyle): RedactedText {
 const plainReference = (value: string) => SIMPLE_REFERENCE.test(value);
 
 function secretKey(value: string): boolean {
-  return SECRET_KEY.test(value.replace(/([a-z0-9])([A-Z])/g, "$1-$2"));
+  return SECRET_KEY.test(
+    value.replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2").replace(/([a-z0-9])([A-Z])/g, "$1-$2"),
+  );
 }
 
 function tokenShaped(value: string): boolean {
   if (plainReference(value)) return false;
-  if (AUTH_TOKEN.test(value) || KNOWN_TOKEN.test(value) || JWT.test(value)) return true;
-  if (
-    value.startsWith("-") ||
-    value.startsWith("/") ||
-    value.startsWith("@") ||
-    LOWERCASE_IDENTIFIER.test(value) ||
-    !OPAQUE_TOKEN.test(value)
-  ) {
+  if (AUTH_TOKEN.test(value)) return true;
+  if (value.startsWith("-") || value.startsWith("/") || value.startsWith("@")) {
     return false;
   }
+  if (KNOWN_TOKEN.test(value) || JWT.test(value)) return true;
+  if (LOWERCASE_IDENTIFIER.test(value) || !OPAQUE_TOKEN.test(value)) return false;
   return /[A-Za-z]/.test(value) && /\d/.test(value);
 }
 
@@ -86,7 +84,7 @@ function decoded(value: string): string {
 }
 
 function whatwgNormalizesHttpUrl(value: string): boolean {
-  if (!HTTP_SCHEME.test(value) || CANONICAL_HTTP_URL.test(value)) return false;
+  if (CANONICAL_HTTP_URL.test(value) && !/[\t\r\n\\]/.test(value)) return false;
   try {
     const protocol = new URL(value).protocol;
     return protocol === "http:" || protocol === "https:";
@@ -190,7 +188,10 @@ function redactArgumentValue(
   }
   if (forceSecret) return { value: REDACTED, withheld: true };
 
-  const equals = /^([^=]+)=(.*)$/.exec(normalized.value);
+  const asUrl = redactUrl(normalized.value, "t3");
+  if (asUrl.withheld || asUrl.value !== normalized.value) return asUrl;
+
+  const equals = /^(--?[A-Za-z0-9_.-]+|[A-Za-z_][A-Za-z0-9_.-]*)=(.*)$/.exec(normalized.value);
   if (equals !== null) {
     const key = equals[1]!;
     const value = equals[2]!;
@@ -198,15 +199,14 @@ function redactArgumentValue(
       const safe = redactHeader(value);
       return { value: `${key}=${safe}`, withheld: safe !== value };
     }
-    if (secretKey(key.replace(/^--?/, ""))) {
+    const bareKey = key.replace(/^--?/, "");
+    if (!/^(?:no|disable)-/i.test(bareKey) && secretKey(bareKey)) {
       return plainReference(value) ? normalized : { value: `${key}=${REDACTED}`, withheld: true };
     }
     const safe = redactUrl(value, "t3");
     if (safe.withheld) return { value: `${key}=${safe.value}`, withheld: true };
   }
 
-  const asUrl = redactUrl(normalized.value, "t3");
-  if (asUrl.withheld || asUrl.value !== normalized.value) return asUrl;
   return tokenShaped(normalized.value) ? { value: REDACTED, withheld: true } : normalized;
 }
 
@@ -247,6 +247,10 @@ export function redactArguments(
     }
     const attachedHeader = !normalized.withheld ? /^-H(.+)$/.exec(normalized.value) : null;
     if (attachedHeader !== null) {
+      if (!attachedHeader[1]!.includes(":")) {
+        withheld.push({ kind: "argument", index });
+        return REDACTED;
+      }
       const value = redactHeader(attachedHeader[1]!);
       if (value !== attachedHeader[1]) withheld.push({ kind: "argument", index });
       return `-H${value}`;
