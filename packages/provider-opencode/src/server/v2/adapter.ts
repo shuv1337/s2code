@@ -949,9 +949,11 @@ const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["s
       };
 };
 
-const clearStepStart = (turn: ActiveTurn) => {
+// A new or retried request, a compaction or missed events leave the last expiry unproven.
+const clearStepCache = (turn: ActiveTurn) => {
   turn.lastStepStartedAtMs = undefined;
   turn.lastStepModel = undefined;
+  turn.lastStepPromptCache = undefined;
 };
 
 interface PromptCache {
@@ -985,8 +987,9 @@ const protocolPromptCacheTtlMs = (state: { readonly [key: string]: unknown } | u
   if (isPositiveInt(ttlMs)) return ttlMs;
   const creation = state?.cache_creation;
   if (!P.isObject(creation)) return undefined;
-  if (isPositiveInt(creation.ephemeral_1h_input_tokens)) return PROMPT_CACHE_TTL_MS["1h"];
+  // A 5m suffix after a 1h prefix expires first, and the compaction must land before it does.
   if (isPositiveInt(creation.ephemeral_5m_input_tokens)) return PROMPT_CACHE_TTL_MS["5m"];
+  if (isPositiveInt(creation.ephemeral_1h_input_tokens)) return PROMPT_CACHE_TTL_MS["1h"];
   return undefined;
 };
 
@@ -1008,12 +1011,14 @@ const stepPromptCache = (
   const ttlMs =
     protocolPromptCacheTtlMs(providerState) ??
     (setting === "auto" ? undefined : PROMPT_CACHE_TTL_MS[setting]);
-  return ttlMs === undefined
-    ? undefined
-    : {
-        promptCacheTtlMs: ttlMs,
-        promptCacheExpiresAt: DateTime.formatIso(DateTime.makeUnsafe(startedAtMs + ttlMs)),
-      };
+  if (ttlMs === undefined) return undefined;
+  return Option.match(DateTime.make(startedAtMs + ttlMs), {
+    onNone: () => undefined,
+    onSome: (expiresAt) => ({
+      promptCacheTtlMs: ttlMs,
+      promptCacheExpiresAt: DateTime.formatIso(expiresAt),
+    }),
+  });
 };
 
 export const make = Effect.fn("OpenCode2Adapter.make")(function* (
@@ -2145,11 +2150,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         },
       });
       // The pre-compaction step would otherwise settle the turn as its newest usage.
-      if (status === "completed") {
-        turn.lastStep = undefined;
-        turn.lastStepPromptCache = undefined;
-      }
-      clearStepStart(turn);
+      if (status === "completed") turn.lastStep = undefined;
+      clearStepCache(turn);
       if (status === "completed" && state.providerThread.contextUsage !== null) {
         state.providerThread = {
           ...state.providerThread,
@@ -2195,7 +2197,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       { attempt, error }: Pick<EventOf<"session.retry.scheduled">["data"], "attempt" | "error">,
       delayMs: number,
     ) {
-      clearStepStart(turn);
+      clearStepCache(turn);
       turn.retry = {
         retry: {
           // OpenCode counts the first request as attempt 1, so its first retry is attempt 2.
@@ -3087,7 +3089,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         ...(lastStep === undefined
           ? {}
           : {
-              tokenUsage: stepTokenUsage(lastStep, window, completedAt, turn.lastStepPromptCache),
+              tokenUsage: stepTokenUsage(
+                lastStep,
+                window,
+                completedAt,
+                turn.missedEvents ? undefined : turn.lastStepPromptCache,
+              ),
             }),
       });
       // Subagent turns are runless; their calls own settlement.
@@ -3660,8 +3667,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         case "session.step.started":
           turn.startedSteps += 1;
           turn.models.add(`${event.data.model.providerID}/${event.data.model.id}`);
+          clearStepCache(turn);
+          // Epoch milliseconds; a value in seconds would date the request to 1970.
           turn.lastStepStartedAtMs =
-            Number.isSafeInteger(event.data.started) && event.data.started > 0
+            Number.isSafeInteger(event.data.started) && event.data.started >= 1_000_000_000_000
               ? event.data.started
               : undefined;
           turn.lastStepModel = event.data.model;
@@ -3671,7 +3680,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
           const tokens = event.data.tokens;
           const startedAtMs = turn.lastStepStartedAtMs;
           const model = turn.lastStepModel ?? turn.input.modelSelection.model;
-          clearStepStart(turn);
+          clearStepCache(turn);
           if (tokens === undefined) return;
           turn.steps += 1;
           turn.lastStep = tokens;
@@ -4514,7 +4523,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         const turn = state.active;
         if (turn === undefined) continue;
         turn.missedEvents = true;
-        clearStepStart(turn);
+        clearStepCache(turn);
         const ended = yield* backfill(sessionId, state);
         if (ended?.outcome === "missing") {
           delete active[Session.ID.make(sessionId)];

@@ -67,5 +67,13 @@ export function driverIdleCompactionSupport(
   }
 }
 
+/** OpenCode compacts with the thread's current model, so it must still be the cached Claude route. */
+export const keepsIdleCompactionModel = (
+  driver: string | null | undefined,
+  currentModel: string,
+  cachedModel: string | undefined,
+): boolean =>
+  driver !== "opencode" || (currentModel === cachedModel && isAnthropicOpenCodeModel(currentModel));
+
 export const supportsProactiveIdleCompaction = (driver: string | null | undefined): boolean =>
   driverIdleCompactionSupport(driver).proactive;

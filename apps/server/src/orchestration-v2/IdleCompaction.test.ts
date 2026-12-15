@@ -422,6 +422,15 @@ describe("IdleCompactionService", () => {
       reads: 1,
       dispatches: 0,
     },
+    // The /compact would run on the newly picked model, which never saw the cached context.
+    {
+      mode: "beforeCacheExpires",
+      driver: "opencode",
+      instance: "opencode",
+      switchedModel: "deepseek/deepseek-chat",
+      reads: 1,
+      dispatches: 0,
+    },
     { mode: "beforeCacheExpires", driver: "cursor", instance: "cursor", reads: 0 },
     { mode: "beforeCacheExpires", driver: "antigravity", instance: "antigravity", reads: 0 },
     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
@@ -470,7 +479,11 @@ describe("IdleCompactionService", () => {
           thread: {
             ...base.thread,
             providerInstanceId: selectedInstance,
-            modelSelection: { ...base.thread.modelSelection, instanceId: selectedInstance },
+            modelSelection: {
+              instanceId: selectedInstance,
+              model:
+                "switchedModel" in test ? test.switchedModel : base.thread.modelSelection.model,
+            },
           },
           runs: base.runs.map((run) => ({
             ...run,
