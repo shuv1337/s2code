@@ -24,6 +24,14 @@ vp run dev
 
 Open the pairing URL printed by the dev runner (the bare origin does not authenticate a new browser). Prefer a container? See [Dev container](./01_devcontainer.md).
 
+If `vp` 0.2.6 reports `Cannot find binary path for command 'pnpm'` with the `pnpm@12.26.0` pin, run:
+
+```sh
+node "${VITE_PLUS_HOME:-$HOME/.vite-plus}/package_manager/pnpm/12.26.0/pnpm/bin/pnpm.mjs" install --frozen-lockfile
+```
+
+Worktree setup automatically retries with this cached entry point when present.
+
 ## Running dev servers
 
 - `vp run dev` (server + web), `vp run dev:desktop` (Electron), `vp run dev:server`, `vp run dev:web`. See [apps/mobile/README.md](../../apps/mobile/README.md) for mobile.
@@ -31,7 +39,7 @@ Open the pairing URL printed by the dev runner (the bare origin does not authent
 - Pass flags directly after the task name (e.g. `vp run dev --home-dir /tmp/t3code-dev`, `--browser`).
 - **State and ports:** Linked worktrees default to `<worktree>/.t3/userdata` (outranking `T3CODE_HOME`) and seed on first start from a read-only snapshot of `~/.t3/userdata/statev2.sqlite` when it is at most 500 MiB (`--no-seed` or `T3CODE_DEV_SEED=0` skips; `vp run migrate-dev-db` refreshes manually). Plain clones and the main checkout default to `~/.t3/dev`. Never point a dev server at `~/.t3/userdata`. Read actual ports from `[dev-runner]` output (`T3CODE_PORT_OFFSET` / `T3CODE_DEV_INSTANCE` override).
 - **Seeded standalone server:** To bootstrap a fresh isolated home with initial settings, run `node apps/server/src/bin.ts serve --base-dir <fresh-dir> --seed-settings <file>` (keep `<file>` outside `<fresh-dir>`, since product-home ownership checks run first). It parses the JSON object (fields the server cannot read fall back to defaults) and writes `userdata/settings.json` (mode `0600`) only on first start; if `settings.json` already exists, it exits with an error (omit `--seed-settings` on subsequent starts).
-- **Resource monitor:** First start builds `native/resource-monitor` via Cargo when missing; without Rust, dev starts without process telemetry.
+- **Resource monitor:** First start builds `native/resource-monitor` via Cargo when missing. Set `T3CODE_CARGO_WRAPPER` to a wrapper executable, or on macOS/Linux the runner automatically uses `shuvdev-cargo-gate` if available on `PATH` or in `~/.local/bin`. Without Rust, dev starts without process telemetry.
 - **Sharing:** `vp run dev --share` exposes the web port over Tailscale and prints a pairing URL. Add `--built` to serve `apps/web/dist` via `vp build --watch` (no HMR, faster over slow links). Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev—Vite proxies `/api` and `/ws` single-origin.
 - **Startup profiling:** `vp run profile:startup` captures the first 20 s of Node processes under `.t3/startup-profiles/<timestamp>`.
 
@@ -67,6 +75,17 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 - Focused iteration: `vp test run <files>`, `vp run check <paths>`, `vp run knip:check`, `vp run lint:mobile`.
 - `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests (no jsdom) and Node for `*.test.ts`.
 - `vp run check` is the one static check: format, lint, type errors and the Effect rules in Oxlint's type-aware pass, plus `astro check` for `apps/marketing`. Pass paths to check part of the workspace. It runs `effect-tsgo vp check`, the Effect build of Oxlint; stock `vp lint` and `vp check` reject the config's `effecttsgo` plugin. On Windows, open the workspace through WSL for VS Code's `.vscode/tsdk/tsgo`.
+
+### Uploading PR screenshots
+
+With GitHub CLI signed in and a Git commit identity configured, run:
+
+```sh
+gh auth refresh -h github.com -s gist
+vp run pr:upload-media before.png after.png demo.mp4 --description "PR screenshots"
+```
+
+Paste the printed Markdown into the PR. The helper creates an unlisted gist (anyone with the link can view it), or appends to one you own with `--gist <id>`. Images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) and videos (`.mp4`, `.mov`, `.webm`) can be up to 25 MiB each.
 
 ## Desktop artifacts
 
