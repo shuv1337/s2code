@@ -33,4 +33,15 @@ describe("isAgentMcpServerInT3", () => {
       ).toBe(false);
     }
   });
+
+  it("offers a server again when its sign-in client is another one", () => {
+    const registered = (clientId: string) => ({ ...transport, oauth: { clientId } });
+    const configs = { tracker: { enabled: true, transport: registered("team-client") } };
+    const found = (clientId: string) => ({
+      ...agentServer("tracker"),
+      transport: registered(clientId),
+    });
+    expect(isAgentMcpServerInT3(found("team-client"), configs)).toBe(true);
+    expect(isAgentMcpServerInT3(found("own-client"), configs)).toBe(false);
+  });
 });

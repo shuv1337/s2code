@@ -16,7 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { parse as parseJsonc } from "jsonc-parser";
+import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 
 import * as McpServerIcons from "./McpServerIcons.ts";
@@ -236,7 +236,7 @@ function openCodeEntry(name: string, entry: Record<string, unknown>): FoundMcpSe
   const valuesToEnter: Array<string> = [];
   // T3 keeps a registered client's id and secret; every other sign-in setting is left out.
   const oauth = entry.type === "remote" && isRecord(entry.oauth) ? entry.oauth : {};
-  const clientId = stringOf(oauth.client_id) ?? stringOf(oauth.clientId);
+  const clientId = (stringOf(oauth.client_id) ?? stringOf(oauth.clientId))?.trim() || undefined;
   const dropped = Object.keys(entry).flatMap((key) => {
     if (OPENCODE_ENTRY_KEYS.has(key)) return [];
     if (key !== "oauth" || clientId === undefined) return [key];
@@ -299,8 +299,10 @@ function openCodeEntry(name: string, entry: Record<string, unknown>): FoundMcpSe
  * so `mcp.servers` holds servers only when it isn't one itself.
  */
 export function parseOpenCodeJson(text: string): ReadonlyArray<FoundMcpServer> {
-  const file: unknown = parseJsonc(text);
-  if (!isRecord(file) || !isRecord(file.mcp)) return [];
+  // The CLIs ignore a file that doesn't parse, where the parser would still hand back its start.
+  const errors: Array<ParseError> = [];
+  const file: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0 || !isRecord(file) || !isRecord(file.mcp)) return [];
   const { servers } = file.mcp;
   // The CLIs let `mcp.servers` win over an older entry of the same name.
   const entries = new Map([
@@ -391,12 +393,15 @@ const configFiles = Effect.gen(function* () {
 function sameServerKey({ name, transport, unsupported }: Omit<FoundMcpServer, "disabled">) {
   if (transport === undefined) return [name, unsupported].join("\n");
   const values = transport.type === "stdio" ? transport.env : transport.headers;
+  // Another sign-in client is another server. Its secret here is a reference or left to enter.
+  const oauth = transport.type === "http" ? transport.oauth : undefined;
   // Length-prefixed, so arguments that join to the same command line stay apart.
   const exact = (text: string) => `${text.length}:${text}`;
   return [
     name,
     transport.type,
     ...(transport.type === "stdio" ? [transport.command, ...transport.args] : [transport.url]),
+    ...(oauth === undefined ? [] : ["oauth", oauth.clientId, oauth.clientSecret?.value ?? ""]),
     ...values.flatMap(({ name: key, value }) => [key, value]),
   ]
     .map(exact)
@@ -444,10 +449,10 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
   // A file two agents reach, such as one symlinked into both folders, names its servers once.
   const read = new Set<string>();
   for (const config of yield* configFiles) {
-    const text = yield* fs.readFileString(config.path).pipe(Effect.option);
-    if (Option.isNone(text)) continue;
     const file = yield* fs.realPath(config.path).pipe(Effect.orElseSucceed(() => config.path));
     if (read.has(file)) continue;
+    const text = yield* fs.readFileString(config.path).pipe(Effect.option);
+    if (Option.isNone(text)) continue;
     read.add(file);
     // A file the agent itself couldn't read either names nothing worth offering.
     const servers = yield* Effect.try({

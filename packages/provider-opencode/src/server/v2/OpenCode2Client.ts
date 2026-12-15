@@ -125,6 +125,8 @@ const NativeRemoteMcp = Schema.Struct({
   type: Schema.Literal("remote"),
   url: Schema.String,
   headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  // `false` rules a stored sign-in out; a client, or nothing, leaves one possible.
+  oauth: Schema.optionalKey(Schema.Unknown),
   disabled: Schema.optionalKey(Schema.Boolean),
 });
 const NativeMcp = Schema.Union([NativeLocalMcp, NativeRemoteMcp]);

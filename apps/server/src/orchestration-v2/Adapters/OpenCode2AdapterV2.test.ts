@@ -21,6 +21,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type ProviderReplayEntry,
+  type ResolvedMcpServer,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -3902,6 +3903,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       command,
       other,
       alias,
+      // The same file by a path relative to the test's own folder.
+      relative: path.relative(path.resolve("."), command),
       primaryPath: path.dirname(command),
       otherPath: path.dirname(other),
       project,
@@ -6203,7 +6206,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     const userDocsName = "t3u-c26f2f1f-docs";
     const docsUrl = "https://docs.example/mcp";
     // One server of the user's beside `docs`, which Shuvcode never runs itself.
-    const setUserServer = (name: string, transport: McpServerTransport, fingerprint: string) =>
+    const setUserServers = (servers: ReadonlyArray<ResolvedMcpServer>, fingerprint: string) =>
       Effect.gen(function* () {
         const sessions = yield* McpProviderSessions.McpProviderSessions;
         yield* sessions.set({
@@ -6214,17 +6217,18 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           endpoint: mcpEndpoint,
           authorizationHeader: "Bearer thread-credential",
           browserToolsAvailable: false,
-          tools: {
-            servers: [
-              { name, transport },
-              { name: "docs", transport: { type: "http", url: docsUrl, headers: [] } },
-            ],
-            disabledSkills: [],
-            fingerprint,
-          },
+          tools: { servers, disabledSkills: [], fingerprint },
         });
         yield* Effect.addFinalizer(() => sessions.clear(threadId));
       });
+    const setUserServer = (name: string, transport: McpServerTransport, fingerprint: string) =>
+      setUserServers(
+        [
+          { name, transport },
+          { name: "docs", transport: { type: "http", url: docsUrl, headers: [] } },
+        ],
+        fingerprint,
+      );
     // A user's `executor mcp --host` stdio server, deduplicated against Shuvcode's native Executor.
     const setUserExecutor = (command: string, candidate = true) =>
       setUserServer(
@@ -6809,7 +6813,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       command: [command, "--stdio"],
       ...rest,
     });
-    const nativeNotesUrl = { type: "remote", url: notesUrl, headers: { "x-team": "docs" } };
+    // Shuvcode keeps a sign-in under a server's name unless its entry rules OAuth out.
+    const nativeNotesUrl = {
+      type: "remote",
+      url: notesUrl,
+      headers: { "x-team": "docs" },
+      oauth: false,
+    };
     it.effect.each<{
       readonly label: string;
       readonly skipped?: true;
@@ -6827,17 +6837,52 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         skipped: true,
       },
       {
-        label: "with the same variables, started in a folder of its own",
+        label: "with the same variables",
         user: ({ command }) => userNotes(command, { NOTES_PROFILE: "work" }),
-        native: ({ alias }) =>
-          nativeNotes(alias, { environment: { NOTES_PROFILE: "work" }, cwd: "/srv" }),
+        native: ({ alias }) => nativeNotes(alias, { environment: { NOTES_PROFILE: "work" } }),
+        skipped: true,
+      },
+      {
+        label: "a bare command both sides find on the entry's own PATH",
+        user: ({ other, otherPath }) => userNotes(other, { PATH: otherPath }),
+        native: ({ otherPath }) => nativeNotes("executor", { environment: { PATH: otherPath } }),
         skipped: true,
       },
       {
         label: "at the same address written another way",
-        user: () => userNotesUrl("HTTPS://Notes.Example:443/mcp/?team=docs#tools", "docs"),
+        user: () => userNotesUrl("HTTPS://Notes.Example:443/mcp?team=docs#tools", "docs"),
         native: () => nativeNotesUrl,
         skipped: true,
+      },
+      {
+        label: "started in a folder of its own",
+        native: ({ alias }) => nativeNotes(alias, { cwd: "." }),
+      },
+      {
+        label: "a bare command the entry's own PATH points elsewhere",
+        user: ({ otherPath }) => userNotes("executor", { PATH: otherPath }),
+        native: ({ command, otherPath }) =>
+          nativeNotes(command, { environment: { PATH: otherPath } }),
+      },
+      {
+        label: "a relative path to the executable",
+        user: ({ relative }) => userNotes(relative),
+        native: ({ relative }) => nativeNotes(relative),
+      },
+      {
+        label: "at the same address with a trailing slash",
+        user: () => userNotesUrl("https://notes.example/mcp/?team=docs", "docs"),
+        native: () => nativeNotesUrl,
+      },
+      {
+        label: "at the same address with a registered sign-in client",
+        user: () => userNotesUrl(notesUrl, "docs"),
+        native: () => ({ ...nativeNotesUrl, oauth: { client_id: "notes-client" } }),
+      },
+      {
+        label: "at the same address where it may hold a sign-in",
+        user: () => userNotesUrl(notesUrl, "docs"),
+        native: () => ({ type: "remote", url: notesUrl, headers: { "x-team": "docs" } }),
       },
       {
         label: "disabled in its config",
@@ -6934,6 +6979,74 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
         yield* runtime.startTurn(turnInput(thread));
         assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("reads no native config for servers that are never Shuvcode's own", () =>
+      Effect.gen(function* () {
+        // One S2Code signed in to and routes itself, one with its own sign-in client.
+        yield* setUserServers(
+          [
+            {
+              name: "drive",
+              viaLocalGateway: true,
+              transport: {
+                type: "http",
+                url: `${mcpEndpoint}/up/drive`,
+                headers: [{ name: "Authorization", value: "Bearer thread", sensitive: true }],
+              },
+            },
+            {
+              name: "mail",
+              transport: {
+                type: "http",
+                url: "https://mail.example/mcp",
+                headers: [],
+                oauth: { clientId: "mail-client" },
+              },
+            },
+          ],
+          "sign-ins",
+        );
+        const names = ["t3u-c26f2f1f-mail", "t3u-c26f2f1f-drive"];
+        let reads = 0;
+        const { runtime, thread } = yield* resumed(
+          [
+            out("session.update", {
+              sessionID: SESSION,
+              permissions: [
+                ...t3Rules,
+                ...names.map((name) => ({ action: `${name}_*`, resource: "*", effect: "allow" })),
+              ],
+            }),
+            reply("session.update", null),
+            ...addT3Mcp(),
+            ...names
+              .toReversed()
+              .flatMap((server) => [
+                out("mcp.add", { server, "location[directory]": WORK }),
+                reply("mcp.add", null),
+              ]),
+            ...executorPrompt,
+            removeMcp(threadMcpName),
+            ...names.toReversed().map((server) => removeMcp(server)),
+            reply("mcp.remove", null),
+            reply("mcp.remove", null),
+            reply("mcp.remove", null),
+          ],
+          {
+            version: "2.2.6",
+            mcpReachable: true,
+            nativeMcp: () => {
+              reads++;
+              return Response.json([]);
+            },
+          },
+        );
+        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        yield* runtime.startTurn(turnInput(thread));
+        assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+        assert.equal(reads, 0);
       }).pipe(Effect.scoped),
     );
 

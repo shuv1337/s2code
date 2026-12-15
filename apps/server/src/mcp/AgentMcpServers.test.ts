@@ -126,6 +126,7 @@ it("reads OpenCode's servers under mcp.servers and as older configs write them",
             oauth: { client_id: "drive-client", client_secret: "sk-live-789", scope: "files" },
           },
           switchedOff: { enabled: false },
+          blank: { type: "remote", url: "https://blank.example/mcp", oauth: { client_id: " " } },
         },
       },
     }),
@@ -181,7 +182,21 @@ it("reads OpenCode's servers under mcp.servers and as older configs write them",
       dropped: ["oauth.scope"],
       disabled: false,
     },
+    {
+      name: "blank",
+      transport: { type: "http", url: "https://blank.example/mcp", headers: [] },
+      valuesToEnter: [],
+      dropped: ["oauth"],
+      disabled: false,
+    },
   ]);
+  // As the CLIs read it: a trailing comma is fine, a file that doesn't parse names nothing.
+  const whole = `{ "mcp": { "servers": { "notes": { "type": "local", "command": ["notes-mcp"], }, }, }, }`;
+  assert.deepStrictEqual(
+    parseOpenCodeJson(whole).map(({ name }) => name),
+    ["notes"],
+  );
+  assert.deepStrictEqual(parseOpenCodeJson(whole.slice(0, whole.indexOf("],"))), []);
   // A `type` makes an entry a server whatever its name, as the CLIs read it.
   assert.deepStrictEqual(
     parseOpenCodeJson(
@@ -206,18 +221,22 @@ it.effect("lists a config file two agents reach once, past one that doesn't pars
     yield* fs.makeDirectory(shuvcode, { recursive: true });
     yield* fs.makeDirectory(opencode, { recursive: true });
     const notes = { type: "local", command: ["notes-mcp", "--stdio"] };
+    const drive = (client: string) => ({
+      type: "remote",
+      url: "https://drive.example/mcp",
+      oauth: { client_id: client },
+    });
     yield* fs.writeFileString(
       path.join(shuvcode, "opencode.json"),
-      JSON.stringify({
-        mcp: { servers: { notes, tracker: { type: "remote", url: "https://t" } } },
-      }),
+      JSON.stringify({ mcp: { servers: { notes, drive: drive("team-client") } } }),
     );
     yield* fs.writeFileString(path.join(shuvcode, "opencode.jsonc"), "{ mcp: nope");
     yield* fs.symlink(path.join(shuvcode, "opencode.json"), path.join(opencode, "opencode.json"));
-    // A different file naming the same server still lists it once, with both files.
+    // A different file naming the same server still lists it once, with both files; one
+    // registered with another sign-in client is another server.
     yield* fs.writeFileString(
       path.join(opencode, "opencode.jsonc"),
-      `{ // older shape\n "mcp": ${JSON.stringify({ notes })} }`,
+      `{ // older shape\n "mcp": ${JSON.stringify({ notes, drive: drive("own-client") })} }`,
     );
     yield* fs.writeFileString(
       path.join(home, ".claude.json"),
@@ -247,13 +266,17 @@ it.effect("lists a config file two agents reach once, past one that doesn't pars
           { agent: "OpenCode", driver, file: "~/xdg/opencode/opencode.jsonc" },
         ],
       },
-      { name: "tracker", sources: [{ agent: "Shuvcode", driver, file }] },
+      { name: "drive", sources: [{ agent: "Shuvcode", driver, file }] },
+      {
+        name: "drive",
+        sources: [{ agent: "OpenCode", driver, file: "~/xdg/opencode/opencode.jsonc" }],
+      },
     ]);
     // One folder for both, as `OPENCODE_CONFIG_DIR` makes it, lists under one agent.
     assert.deepStrictEqual(yield* found({ OPENCODE_CONFIG_DIR: shuvcode }), [
       claude,
       { name: "notes", sources: [{ agent: "Shuvcode", driver, file }] },
-      { name: "tracker", sources: [{ agent: "Shuvcode", driver, file }] },
+      { name: "drive", sources: [{ agent: "Shuvcode", driver, file }] },
     ]);
   }).pipe(
     Effect.scoped,

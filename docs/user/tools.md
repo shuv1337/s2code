@@ -10,8 +10,10 @@ Agent sessions get the change when they next start.
 **Found in your agents** in Settings → Tools lists the servers Claude, Codex, Cursor, Kiro,
 Antigravity, fx, Shuvcode and OpenCode load from their own config files on that environment. **Add**
 copies one into S2Code's list, so every agent gets it. `${NAME}` references come along, and
-OpenCode's `{env:NAME}` becomes `${NAME}`; keys and other values written into the agent's config
-don't, so the form asks for them again. S2Code never changes those
+OpenCode's `{env:NAME}` becomes `${NAME}`. Values written into environment variables, headers and
+an OAuth client secret don't, so the form asks for them again. The command, its arguments and the
+URL are copied as written: if a key is written into one of them, replace it with a reference before
+you add the server. S2Code never changes those
 files. A server that signs in with OAuth needs signing in again in S2Code.
 
 Servers saved by an older S2Code's **MCP servers** settings move into this list on the first
@@ -84,7 +86,9 @@ edits. Claude, Codex, Cursor, OpenCode, and ACP agents (such as Grok Build, Kiro
 them. An ACP agent that doesn't support URL servers gets the command ones, the servers S2Code
 signed in to through the MCP gateway, and URL servers whose only header is `Authorization`.
 On OpenCode 2, a server is skipped where OpenCode already runs the same one from its own config:
-the same command, arguments and variables, or the same URL and headers. OpenCode 1.x gets
+the same command, arguments and variables, or the same URL and headers. A command entry there
+that sets a working folder is never skipped, nor a URL entry unless it sets `"oauth": false`.
+OpenCode 1.x gets
 them only when S2Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
 supported yet.
 

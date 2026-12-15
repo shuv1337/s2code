@@ -6,6 +6,7 @@ import {
   revertCodexThreadAfterTurn,
   revertCodexThreadFromKnownTurns,
 } from "../../provider/CodexThreadRevert.ts";
+import { parseExecutorCliStdioTarget } from "@t3tools/provider-core/server/executorCliStdio";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import {
@@ -1845,10 +1846,10 @@ const CODEX_BACKGROUND_COMPACTION_CONFIG = {
 
 // request_secret can wait an hour; keep Codex's MCP timeout above that.
 const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
-// Codex starts a stdio server with a handful of variables and no others. Without these two a
-// server can't reach the login session's keyring, so one that keeps its sign-in there (Executor's
-// CLI) exits as signed out before it answers. Codex reads them from its own environment.
-const CODEX_USER_MCP_SESSION_ENV_VARS = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
+// Codex starts a stdio server with a handful of variables and no others. Executor's CLI keeps
+// its sign-in in the login session's keyring, and without these two it exits as signed out
+// before it answers. Codex reads them from its own environment.
+const CODEX_EXECUTOR_SESSION_ENV_VARS = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
 const CODEX_T3_MCP_SERVER = "t3-code";
 // Holds T3 tools Codex must call directly, never from Code Mode. Calls arrive as
 // `t3-code-direct.<tool>`; t3McpToolPresentation.ts must keep resolving that form.
@@ -1996,7 +1997,13 @@ function codexUserMcpServers(
               ...mcpServerVariableRecord(server.transport.env),
               ...(threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
             },
-            env_vars: CODEX_USER_MCP_SESSION_ENV_VARS,
+            ...(parseExecutorCliStdioTarget({
+              command: server.transport.command,
+              args: server.transport.args,
+              env: mcpServerVariableRecord(server.transport.env),
+            }) === null
+              ? {}
+              : { env_vars: CODEX_EXECUTOR_SESSION_ENV_VARS }),
           }
         : {
             url: server.transport.url,
