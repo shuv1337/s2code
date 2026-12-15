@@ -1595,6 +1595,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const branchName = checkoutThread.branch ? (
     <MiddleTruncate value={checkoutThread.branch} showTitle={false} />
   ) : null;
+  const currentProviderInstanceId = resolveThreadProviderStack(thread).at(-1);
+  const hasProviderIcon =
+    currentProviderInstanceId !== undefined &&
+    props.providerEntryByInstanceId.has(currentProviderInstanceId);
   const providerIcon = (
     <SidebarProviderStack
       thread={thread}
@@ -1690,11 +1694,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "issues":
         return issueBadge;
       case "agents":
-        return (
+        return hasProviderIcon ? (
           <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center gap-1">
             {providerIcon}
           </span>
-        );
+        ) : null;
       case "spacer":
         return (
           <span
@@ -1760,32 +1764,35 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         token.id !== "projectIcon" &&
         token.id !== "projectName" &&
         token.id !== "title" &&
-        token.id !== "time" &&
-        !endsOutline(token),
+        token.id !== "time",
     );
+  const otherLineTokens = (["top", "middle", "bottom"] as const)
+    .filter((line) => line !== titleLine)
+    .flatMap((line) => withoutFolderItems(props.layout[line]));
+  const outlineBottomTokens = withoutStraySpacers(
+    otherLineTokens
+      .filter((token) => !endsOutline(token))
+      .concat(
+        (["pullRequest", "agents"] as const).flatMap((id) =>
+          otherLineTokens.filter((token) => endsOutline(token) && token.id === id),
+        ),
+      ),
+  );
+  // Keep an outline row's merged line when it holds a visible provider icon, not as an empty row.
+  const keepOutlineBottom =
+    variant === "outline" &&
+    hasProviderIcon &&
+    outlineBottomTokens.some((token) => token.id === "agents");
   const resolvedLines = resolveSidebarRowLines(
     inFolderVariant
       ? {
           lines: {
             top: [],
             middle: withoutFolderItems(props.layout[titleLine]),
-            bottom: withoutStraySpacers(
-              (["top", "middle", "bottom"] as const)
-                .filter((line) => line !== titleLine)
-                .flatMap((line) => withoutFolderItems(props.layout[line]))
-                .concat(
-                  (["pullRequest", "agents"] as const).flatMap((id) =>
-                    [...props.layout.top, ...props.layout.middle, ...props.layout.bottom].filter(
-                      (token) => endsOutline(token) && token.id === id,
-                    ),
-                  ),
-                ),
-            ),
+            bottom: outlineBottomTokens,
           },
           titleLine: "middle",
-          // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep
-          // it, so the provider icon stays under the title.
-          keepLines: props.layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
+          keepLines: props.layout.keepLines.length > 0 || keepOutlineBottom ? ["bottom"] : [],
           hasContent: (token) => nodeFor(token) !== null,
         }
       : {
@@ -1929,6 +1936,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     ? "sidebar-row-folder"
                     : "sidebar-row-slim"
               }
+              data-sidebar-density={outline ? (props.density ?? "standard") : undefined}
               aria-busy={isRegeneratingTitle || undefined}
               className={cn(
                 rowSurfaceClassName,
@@ -1972,10 +1980,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {draftIndicator}
             {title}
             {outline ? (
-              // The title keeps most of the line: a long machine name truncates first.
-              <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">
-                {titleLineItems}
-              </span>
+              titleLineItems.length > 0 ? (
+                // The title keeps most of the line: a long machine name truncates first.
+                <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">
+                  {titleLineItems}
+                </span>
+              ) : null
             ) : multiline ? (
               titleLineItems
             ) : null}
