@@ -7,6 +7,7 @@ export default defineConfig({
     include: ["src/**/*.test.ts"],
     globalSetup: ["../shared/src/testing/longTempDirGlobalSetup.ts"],
     setupFiles: [
+      "../shared/src/testing/i18n.ts",
       "../shared/src/testing/longTempDir.ts",
       "../shared/src/testing/providerEnv.ts",
       "../shared/src/testing/gitEnv.ts",

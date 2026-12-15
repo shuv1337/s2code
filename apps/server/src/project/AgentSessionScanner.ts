@@ -56,6 +56,8 @@ import { parseGitfileTarget } from "./worktreeContainer.ts";
 
 import { CLAUDE_COMPACTION_TITLE } from "../orchestration-v2/Adapters/claudePreparedCompaction.ts";
 
+import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
+
 const TRANSCRIPT_PREFIX_BYTES = 32 * 1024;
 
 class TranscriptParseError extends Schema.TaggedError<TranscriptParseError>()(
@@ -403,10 +405,11 @@ function foldClaudeFields(fields: ClaudeFields, record: DecodedTranscriptRecord)
   };
 }
 
-// Codex records setup context as user text ahead of the real request. Skip
-// these leading blocks when deriving a title; imported messages keep them.
+// Codex records setup context and attached image tags as user text ahead of
+// the real request. Skip these leading blocks when deriving a title; imported
+// messages keep them.
 const CODEX_TITLE_PREAMBLE =
-  /^(?:\s*(?:<(recommended_plugins|environment_context|user_instructions|INSTRUCTIONS|in-app-browser-context|external_codex_apps_open_page)(?:\s[^>]*)?>[\s\S]*?<\/\1>|# AGENTS\.md instructions\b[^\n]*|## My request for Codex:))+/;
+  /^(?:\s*(?:<(recommended_plugins|environment_context|user_instructions|INSTRUCTIONS|in-app-browser-context|external_codex_apps_open_page|image)(?:\s[^>]*)?>[\s\S]*?<\/\1>|# AGENTS\.md instructions\b[^\n]*|## My request for Codex:))+/;
 
 // Codex appends an entry per rename; like Codex, the newest nonempty name wins.
 function parseCodexThreadNames(contents: string): ReadonlyMap<string, string> {
@@ -557,7 +560,12 @@ function piRequestText(text: string): string {
   return skill ? skill[2]?.trim() || `/skill:${skill[1]}` : text;
 }
 
+// Codex records each `!` shell run as a whole user message in this envelope, and
+// recognizes it by the opening tag alone: the output may contain the closing one.
+const CODEX_SHELL_COMMAND = /^\s*<user_shell_command>/;
+
 function deriveTitle(source: AgentSessionSource, text: string): string | undefined {
+  if (source === "codex" && CODEX_SHELL_COMMAND.test(text)) return undefined;
   const request = (
     source === "codex"
       ? text.replace(CODEX_TITLE_PREAMBLE, "")
@@ -1082,8 +1090,18 @@ export const make = Effect.gen(function* () {
   const isExcludedProjectPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
     isScratchPath(candidatePath) || isT3OwnedPath(candidatePath, t3Dirs);
 
-  const listDirectory = (directory: string) =>
-    fileSystem.readDirectory(directory).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  const listDirectory = (directory: string, contents: "folders" | "files" | "pi" = "files") =>
+    fileSystem.readDirectoryEntries(directory).pipe(
+      Effect.map((entries) => {
+        if (contents === "folders") return directoryCandidateNames(entries);
+        return entries
+          .filter(({ name, type }) =>
+            contents === "pi" ? type !== "File" || name.endsWith(".jsonl") : type !== "Directory",
+          )
+          .map(({ name }) => name);
+      }),
+      Effect.orElseSucceed((): ReadonlyArray<string> => []),
+    );
 
   const statOption = (target: string) =>
     fileSystem.stat(target).pipe(Effect.asSome, Effect.orElseSucceed(Option.none));
@@ -1654,20 +1672,20 @@ export const make = Effect.gen(function* () {
       const projectsDir = path.join(homePath, "projects");
       let operationsRemaining = operationBudget;
       let truncated = false;
-      const readDirectory = (directory: string) => {
+      const readDirectory = (directory: string, contents: "files" | "folders" = "files") => {
         if (operationsRemaining <= 0) {
           truncated = true;
           return Effect.succeed<ReadonlyArray<string>>([]);
         }
         operationsRemaining -= 1;
-        return listDirectory(directory);
+        return listDirectory(directory, contents);
       };
       // Folder names carry no date, so read the newest folders first: a budget that runs out
       // then drops the oldest sessions. Dating has its own allowance, apart from the reads.
       let datesRemaining = operationBudget;
       const dated: Array<{ readonly name: string; readonly mtimeMs: number }> = [];
       const undated: Array<string> = [];
-      for (const name of yield* readDirectory(projectsDir)) {
+      for (const name of yield* readDirectory(projectsDir, "folders")) {
         if (datesRemaining <= 0) {
           undated.push(name);
           continue;
@@ -1783,27 +1801,27 @@ export const make = Effect.gen(function* () {
       const transcripts: Array<TranscriptCandidate> = [];
       let operationsRemaining = operationBudget;
       let truncated = false;
-      const readDirectory = (directory: string) => {
+      const readDirectory = (directory: string, contents: "files" | "folders" = "files") => {
         if (operationsRemaining <= 0) {
           truncated = true;
           return Effect.succeed<ReadonlyArray<string>>([]);
         }
         operationsRemaining -= 1;
-        return listDirectory(directory);
+        return listDirectory(directory, contents);
       };
-      for (const year of (yield* readDirectory(sessionsDir)).toSorted().toReversed()) {
+      for (const year of (yield* readDirectory(sessionsDir, "folders")).toSorted().toReversed()) {
         if (operationsRemaining <= 0) {
           truncated = true;
           break;
         }
-        for (const month of (yield* readDirectory(path.join(sessionsDir, year)))
+        for (const month of (yield* readDirectory(path.join(sessionsDir, year), "folders"))
           .toSorted()
           .toReversed()) {
           if (operationsRemaining <= 0) {
             truncated = true;
             break;
           }
-          for (const day of (yield* readDirectory(path.join(sessionsDir, year, month)))
+          for (const day of (yield* readDirectory(path.join(sessionsDir, year, month), "folders"))
             .toSorted()
             .toReversed()) {
             if (operationsRemaining <= 0) {
@@ -1869,7 +1887,7 @@ export const make = Effect.gen(function* () {
         return Effect.succeed<ReadonlyArray<string>>([]);
       }
       operationsRemaining -= 1;
-      return listDirectory(directory);
+      return listDirectory(directory, directory === sessionsDir ? "pi" : "files");
     };
     const transcripts: Array<TranscriptCandidate> = [];
     for (const entry of yield* readDirectory(sessionsDir)) {

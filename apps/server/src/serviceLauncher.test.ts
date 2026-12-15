@@ -1295,10 +1295,15 @@ if (context.update?.status === "pending") {
     },
   ])(
     "commits and repoints $name only after the trial reports prepared",
-    ({ render, legacyInstall }) =>
+    ({ name, render, legacyInstall }) =>
       Effect.gen(function* () {
         const { fs, root, unit } = yield* commitUpdate(render, false, legacyInstall);
-        const expected = render(unitPlan(root, "1.1.0"));
+        const plan = unitPlan(root, "1.1.0");
+        const expected = render(
+          name === "launchd"
+            ? { ...plan, program: [`${root}/runtime/launcher/t3`, "__service-launcher"] }
+            : plan,
+        );
         assert.equal(yield* fs.readFileString(unit.path), expected);
         assert.equal(unit.loadedContents, expected);
         assert.equal(unit.reloads, 1);
@@ -1928,6 +1933,139 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: paths.dat
       assert.include(blocker ?? "", "Not enough free disk space");
       assert.include(blocker ?? "", "10.8 GB needed, 8.0 GB free");
       assert.include(blocker ?? "", "The server was not stopped");
+    }),
+  );
+  it.effect(
+    "recovers a rolled-back update with unit 1.0.0 and preserves an intentional downgrade",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-repoint-" });
+        const statePath = path.join(root, "runtime", "service-state.json");
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", "1.1.0"),
+          "setInterval(() => {}, 1_000);\n",
+        );
+        yield* Effect.promise(() =>
+          writeServiceState(statePath, {
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.1.0",
+            update: {
+              id: "update-1",
+              fromVersion: "1.1.0",
+              targetVersion: "1.2.0",
+              status: "rolled-back",
+            },
+          }),
+        );
+        const unit = yield* fakeServiceUnit(fs, path, root, "1.0.0");
+        const expected = renderBootServiceUnit(unitPlan(root, "1.1.0"));
+        const createLauncher = Effect.gen(function* () {
+          return new Launcher(root, yield* Effect.promise(() => readServiceState(statePath)), {
+            serviceUnit: unit,
+          });
+        });
+        const run = (launcher: Launcher) =>
+          Effect.gen(function* () {
+            const running = launcher.run();
+            yield* Effect.promise(() => launcher.stop("SIGTERM"));
+            yield* Effect.promise(() => running);
+          });
+
+        yield* run(yield* createLauncher);
+        assert.equal(yield* fs.readFileString(unit.path), expected);
+        assert.equal(unit.loadedContents, expected);
+
+        yield* run(yield* createLauncher);
+        assert.equal(yield* fs.readFileString(unit.path), expected);
+        assert.equal(unit.loadedContents, expected);
+
+        yield* Effect.promise(() =>
+          writeServiceState(statePath, {
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.1.0",
+            update: {
+              id: "update-2",
+              fromVersion: "1.0.0",
+              targetVersion: "1.1.0",
+              status: "committed",
+            },
+          }),
+        );
+        const staleLauncher = yield* createLauncher;
+        // A local install can replace the selection without stopping this launcher.
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", "1.0.0"),
+          "setInterval(() => {}, 1_000);\n",
+        );
+        yield* Effect.promise(() =>
+          writeServiceState(statePath, {
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.0.0",
+          }),
+        );
+        const selectedUnit = renderBootServiceUnit(unitPlan(root, "1.0.0"));
+        yield* fs.writeFileString(unit.path, selectedUnit);
+        yield* Effect.promise(() => unit.reload());
+        const selectedState = yield* fs.readFileString(statePath);
+
+        yield* run(staleLauncher);
+        assert.equal(yield* fs.readFileString(statePath), selectedState);
+        assert.equal(yield* fs.readFileString(unit.path), selectedUnit);
+        assert.equal(unit.loadedContents, selectedUnit);
+      }),
+  );
+
+  // regression: #17225 a remote update moves a versioned launch agent onto the fixed launcher once
+  it.effect("moves a versioned launch agent onto the fixed launcher when it commits", () =>
+    Effect.gen(function* () {
+      const render = (plan: Parameters<typeof renderBootServicePlist>[0]) =>
+        renderBootServicePlist(plan, {
+          homeDir: "/Users/test & <user>",
+          environmentPath: "/usr/bin:/custom/runtime/versions/1.0.0",
+        });
+      const { fs, root, unit, recover } = yield* commitUpdate(render);
+      const expected = render({
+        ...unitPlan(root, "1.1.0"),
+        program: [`${root}/runtime/launcher/t3`, "__service-launcher"],
+      });
+      assert.equal(yield* fs.readFileString(unit.path), expected);
+      assert.equal(
+        yield* fs.readFileString(`${root}/runtime/launcher/t3`),
+        yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
+      );
+      assert.equal(
+        yield* fs.readFileString(`${root}/runtime/launcher/.install-complete`),
+        "1.1.0\n",
+      );
+      yield* recover();
+      assert.equal(yield* fs.readFileString(unit.path), expected);
+    }),
+  );
+
+  // regression: #17225 the launch agent's program path must outlive a remote update
+  it.effect("moves the launch agent's fixed launcher to the committed runtime", () =>
+    Effect.gen(function* () {
+      const render = (plan: Parameters<typeof renderBootServicePlist>[0]) =>
+        renderBootServicePlist(
+          { ...plan, program: [`${plan.baseDir}/runtime/launcher/t3`, "__service-launcher"] },
+          { homeDir: "/Users/test", environmentPath: "/usr/bin" },
+        );
+      const { fs, root, unit } = yield* commitUpdate(render);
+      assert.equal(yield* fs.readFileString(unit.path), render(unitPlan(root, "1.0.0")));
+      assert.equal(
+        yield* fs.readFileString(`${root}/runtime/launcher/t3`),
+        yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
+      );
+      assert.equal(
+        yield* fs.readFileString(`${root}/runtime/launcher/.install-complete`),
+        "1.1.0\n",
+      );
     }),
   );
 });

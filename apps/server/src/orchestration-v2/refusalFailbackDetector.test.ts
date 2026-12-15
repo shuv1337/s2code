@@ -12,12 +12,12 @@ import { openCode2ExecutionFailure } from "@t3tools/provider-opencode/server/v2/
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { providerFailureFromResult } from "./Adapters/ClaudeAdapterV2.ts";
+import { providerFailureFromResult } from "./Adapters/ClaudeAdapter.ts";
 import {
   codexErrorInfoCode,
   codexTerminalFailureClass,
   withCodexManagedFailure,
-} from "./Adapters/CodexAdapterV2.ts";
+} from "./Adapters/CodexAdapter.ts";
 import { isSafetyRefusalFailure, resolveUpstreamVendor } from "./refusalFailbackDetector.ts";
 
 const driver = (kind: string) => ProviderDriverKind.make(kind);
@@ -111,7 +111,7 @@ describe("refusalFailbackDetector: isSafetyRefusalFailure (adapter-produced fixt
     readonly expected: boolean;
   }>([
     {
-      name: "ClaudeAdapterV2 API 400 content filtering policy block",
+      name: "ClaudeAdapter API 400 content filtering policy block",
       driver: driver("claudeAgent"),
       failure: claudeResultFailure({
         api_error_status: 400,
@@ -122,7 +122,7 @@ describe("refusalFailbackDetector: isSafetyRefusalFailure (adapter-produced fixt
       expected: true,
     },
     {
-      name: "ClaudeAdapterV2 API 400 usage policy rejection",
+      name: "ClaudeAdapter API 400 usage policy rejection",
       driver: driver("claudeAgent"),
       failure: claudeResultFailure({
         api_error_status: 400,
@@ -133,7 +133,7 @@ describe("refusalFailbackDetector: isSafetyRefusalFailure (adapter-produced fixt
       expected: true,
     },
     {
-      name: "ClaudeAdapterV2 error_during_execution content filtering policy",
+      name: "ClaudeAdapter error_during_execution content filtering policy",
       driver: driver("claudeAgent"),
       failure: claudeResultFailure({
         subtype: "error_during_execution",
@@ -144,19 +144,19 @@ describe("refusalFailbackDetector: isSafetyRefusalFailure (adapter-produced fixt
       expected: true,
     },
     {
-      name: "CodexAdapterV2 structured content_policy_violation errorInfo",
+      name: "CodexAdapter structured content_policy_violation errorInfo",
       driver: driver("codex"),
       failure: codexMappedFailure("content_policy_violation", "Your request was rejected."),
       expected: true,
     },
     {
-      name: "CodexAdapterV2 camelCase contentPolicyViolation errorInfo",
+      name: "CodexAdapter camelCase contentPolicyViolation errorInfo",
       driver: driver("codex"),
       failure: codexMappedFailure("contentPolicyViolation", "Request rejected."),
       expected: true,
     },
     {
-      name: "CodexAdapterV2 OpenAI safety system rejection with code other",
+      name: "CodexAdapter OpenAI safety system rejection with code other",
       driver: driver("codex"),
       failure: codexMappedFailure(
         "other",
@@ -165,7 +165,7 @@ describe("refusalFailbackDetector: isSafetyRefusalFailure (adapter-produced fixt
       expected: true,
     },
     {
-      name: "CodexAdapterV2 OpenAI limited access for safety reasons",
+      name: "CodexAdapter OpenAI limited access for safety reasons",
       driver: driver("codex"),
       failure: codexMappedFailure(
         "badRequest",
@@ -174,7 +174,7 @@ describe("refusalFailbackDetector: isSafetyRefusalFailure (adapter-produced fixt
       expected: true,
     },
     {
-      name: "CodexAdapterV2 action-qualified cyber-safety classifier block",
+      name: "CodexAdapter action-qualified cyber-safety classifier block",
       driver: driver("codex"),
       failure: codexMappedFailure(
         "other",

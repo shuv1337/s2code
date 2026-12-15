@@ -20,9 +20,10 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
-import { m } from "../i18n/messages";
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
 import { migrateLegacyConnectionCatalog } from "./migration";
+
+import { translatableDetail } from "@t3tools/client-runtime/errors";
 
 export const CONNECTION_CATALOG_KEY = "t3code.connection-catalog.v1";
 export const CONNECTION_CATALOG_BACKUP_KEY = `${CONNECTION_CATALOG_KEY}.unreadable`;
@@ -46,7 +47,7 @@ const CATALOG_ERROR_MESSAGES = {
 function catalogError(operation: keyof typeof CATALOG_ERROR_MESSAGES, cause: unknown) {
   return new ConnectionTransientError({
     reason: "remote-unavailable",
-    detail: m(CATALOG_ERROR_MESSAGES[operation]({ cause: String(cause) })),
+    ...translatableDetail(CATALOG_ERROR_MESSAGES[operation]({ cause: String(cause) })),
   });
 }
 

@@ -30,6 +30,7 @@ import { testEnvKeysToRemove } from "@t3tools/shared/testing/testEnvironment";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
+import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -213,6 +214,11 @@ export const git = Effect.fn("checkChanged.git")(function* (
 export const gitLines = (cwd: string, args: ReadonlyArray<string>) =>
   git(cwd, args).pipe(Effect.map((stdout) => stdout.toString().split("\n").filter(Boolean)));
 
+const gitPaths = (cwd: string, command: "diff" | "ls-files", args: ReadonlyArray<string>) =>
+  git(cwd, [command, "-z", ...args]).pipe(
+    Effect.map((stdout) => stdout.toString().split("\0").filter(Boolean)),
+  );
+
 // Ignored files that checks read: generated sources, declarations, and env files.
 const generatedInput = /(^|\/)\.(generated|astro)\//;
 const declarationInput = /\.d\.ts$/;
@@ -394,12 +400,21 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     yield* override("timeout", input.timeout, "CHECK_CHANGED_TIMEOUT"),
   );
 
-  const lines = (...args: Array<string>) => gitLines(root, args);
-
   const { ref, base } = yield* comparisonBase(root, input.ref);
   // --no-renames lists a rename as its old and new path, as CI does.
-  const changedFiles = lines("diff", "--name-only", "--no-renames", base, "--", NOT_VENDORED);
-  const untrackedFiles = lines("ls-files", "--others", "--exclude-standard", "--", NOT_VENDORED);
+  const changedFiles = gitPaths(root, "diff", [
+    "--name-only",
+    "--no-renames",
+    base,
+    "--",
+    NOT_VENDORED,
+  ]);
+  const untrackedFiles = gitPaths(root, "ls-files", [
+    "--others",
+    "--exclude-standard",
+    "--",
+    NOT_VENDORED,
+  ]);
   const listChangedFiles = Effect.gen(function* () {
     return [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
   });
@@ -631,7 +646,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       for (const pkg of packages) yield* copy(`${pkg.dir}/package.json`);
       const modulesDir = "apps/mobile/modules";
       if (yield* fs.exists(inRoot(modulesDir))) {
-        for (const entry of yield* fs.readDirectory(inRoot(modulesDir))) {
+        for (const entry of directoryCandidateNames(
+          yield* fs.readDirectoryEntries(inRoot(modulesDir)),
+        )) {
           const manifest = `${modulesDir}/${entry}/package.json`;
           if (yield* fs.exists(inRoot(manifest))) yield* copy(manifest);
         }

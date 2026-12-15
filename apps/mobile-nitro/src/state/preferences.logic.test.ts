@@ -117,6 +117,7 @@ describe("decodePreferences", () => {
         hidden: ["projectName", "environment:wide", "pullRequest", "issues", "subagents"],
         keep: [],
       },
+      threadRowLayoutSetAt: "2026-11-30T10:00:00.000Z",
       threadListWorkingShelfExpanded: true,
       threadListCollapsedProjectFolders: ["repo:github.com/t3/code"],
       threadListToggledGroups: ["group-1", "settled:group-2"],

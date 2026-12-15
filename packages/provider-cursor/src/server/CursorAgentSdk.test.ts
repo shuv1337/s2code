@@ -31,7 +31,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
-import { makeCursorAdapterV2 } from "./adapter.ts";
+import { makeCursorAdapter } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import { runCursorSdkWorkerWithStdio } from "./CursorAgentSdkWorker.ts";
 import {
@@ -298,12 +298,12 @@ describe("CursorAgentSdkRunner", () => {
       const modelSelection = { instanceId, model: "cursor-test" };
       const fs = yield* FileSystem.FileSystem;
       const cwd = yield* fs.makeTempDirectoryScoped();
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd,
       });
-      const adapter = yield* makeCursorAdapterV2({ instanceId, environment: { HOME: cwd } }).pipe(
+      const adapter = yield* makeCursorAdapter({ instanceId, environment: { HOME: cwd } }).pipe(
         Effect.provide(TestProviderHost.layer({ cwd })),
         Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
           assertComplete: Effect.void,

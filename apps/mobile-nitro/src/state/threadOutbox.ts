@@ -22,6 +22,7 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
+  type ChatAttachment,
 } from "@t3tools/contracts";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import * as Cause from "effect/Cause";
@@ -244,8 +245,10 @@ const inFlight = new Set<MessageId>();
  */
 type DeliveredChat = Pick<
   QueuedNewChat,
-  "environmentId" | "threadId" | "messageId" | "text" | "createdAt" | "attachments"
->;
+  "environmentId" | "threadId" | "messageId" | "text" | "createdAt" | "failure"
+> & {
+  readonly attachments: QueuedNewChat["attachments"] | ReadonlyArray<ChatAttachment>;
+};
 const deliveredChatsAtom = Atom.make<ReadonlyArray<DeliveredChat>>([]).pipe(
   Atom.keepAlive,
   Atom.withLabel("nitro:thread-outbox:delivered"),
@@ -287,11 +290,11 @@ function pruneDelivered() {
   }
 }
 
-function finish(chat: QueuedNewChat) {
+function finish(chat: QueuedNewChat, attachments: DeliveredChat["attachments"] = chat.attachments) {
   attempts.delete(chat.messageId);
   discardAttachmentFiles(chat.attachments);
   releaseSavedModelPick(chat, chat.modelSelection);
-  const { environmentId, threadId, messageId, text, createdAt, attachments } = chat;
+  const { environmentId, threadId, messageId, text, createdAt } = chat;
   appAtomRegistry.set(deliveredChatsAtom, [
     ...appAtomRegistry.get(deliveredChatsAtom),
     { environmentId, threadId, messageId, text, createdAt, attachments },
@@ -393,7 +396,7 @@ async function deliver(chat: QueuedNewChat) {
       { reportFailure: false },
     );
     if (result._tag === "Success") {
-      await finish(chat);
+      await finish(chat, uploaded.references);
       return;
     }
     await retryOrFail(chat, result.cause, mNow(msg("The thread could not be started.")));

@@ -25,7 +25,7 @@ import {
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
-import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
+import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/adapter";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -58,7 +58,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { providerFailureFromResult } from "./Adapters/ClaudeAdapterV2.ts";
+import { providerFailureFromResult } from "./Adapters/ClaudeAdapter.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
@@ -1175,17 +1175,17 @@ const makeRuntimeProviderInstance = (
   startedTurns: Ref.Ref<ReadonlyArray<ProviderInstanceId>>,
 ): ProviderInstance => {
   const defaultModel = member.models[0] ?? "gpt-6-astra";
-  const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+  const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
     instanceId,
     driver: member.driver,
-    getCapabilities: () => Effect.succeed(AcpProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(AcpProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (sessionInput) =>
       Effect.gen(function* () {
-        const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const now = yield* DateTime.now;
         const unused = () => Effect.die("unused by refusal failback tests");
-        const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+        const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
           instanceId,
           driver: member.driver,
           providerSessionId: sessionInput.providerSessionId,
@@ -1196,7 +1196,7 @@ const makeRuntimeProviderInstance = (
             status: "ready",
             cwd: sessionInput.runtimePolicy.cwd ?? process.cwd(),
             model: defaultModel,
-            capabilities: AcpProviderCapabilitiesV2,
+            capabilities: AcpProviderCapabilities,
             createdAt: now,
             updatedAt: now,
             lastError: null,

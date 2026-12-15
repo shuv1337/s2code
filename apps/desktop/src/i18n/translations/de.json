@@ -29,20 +29,6 @@
     " ist verfügbar. Sie enthält möglicherweise eine Korrektur."
   ],
   "72dea87608e4858d": ["Auf ", ["version"], " aktualisieren"],
-  "0357c9ab56defb21": [
-    ["version"],
-    " wird heruntergeladen. ",
-    ["productName"],
-    " startet neu, wenn der Download fertig ist."
-  ],
-  "4205c1cb57cbe702": [
-    ["version"],
-    " wird heruntergeladen (",
-    ["percent"],
-    " %). ",
-    ["productName"],
-    " startet neu, wenn der Download fertig ist."
-  ],
   "542df728e6d87def": "Auf der Releases-Seite findest du Updates.",
   "c53bda742e62e95f": "Releases öffnen",
   "d9aa990eed7a164e": [
@@ -271,5 +257,7 @@
   "699e785bd8e7ccee": "E-Mail-Adresse kopieren",
   "7b82ecc522028dbb": "Bild kopieren",
   "a99041bf11de0677": "Desktop-Konfiguration",
-  "4188ef53a7b02ef1": "Bilder"
+  "4188ef53a7b02ef1": "Bilder",
+  "6c20f0e321c37953": [["version"], " wird heruntergeladen."],
+  "c94fd55a1205c79a": [["version"], " wird heruntergeladen (", ["percent"], " %)."]
 }

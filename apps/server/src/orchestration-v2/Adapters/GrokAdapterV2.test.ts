@@ -51,7 +51,7 @@ import {
   GROK_ACP_INITIALIZE_META,
 } from "@t3tools/provider-grok/testing";
 
-import { makeAcpReplayRuntime, type AcpReplayTranscript } from "./AcpAdapterV2.testkit.ts";
+import { makeAcpReplayRuntime, type AcpReplayTranscript } from "./AcpAdapter.testkit.ts";
 
 const LAUNCH_TEST_GROK_SETTINGS = Schema.decodeSync(GrokSettings)({
   binaryPath: "grok-launch-test",
@@ -80,7 +80,7 @@ function runtimePolicy(input: {
   readonly approvalPolicy?: unknown;
   readonly sandboxPolicy?: unknown;
 }) {
-  return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: input.runtimeMode,
     interactionMode: "default",
     cwd: "/workspace",
@@ -272,7 +272,7 @@ describe("Grok launch permission mode", () => {
     layerHost,
   ).pipe(Layer.provideMerge(NodeCrypto.layer));
 
-  const launchArgs = (runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) =>
+  const launchArgs = (runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy) =>
     Effect.gen(function* () {
       const launches: Array<ReadonlyArray<string>> = [];
       const childProcessSpawner = ChildProcessSpawner.make((command) => {
@@ -306,9 +306,9 @@ describe("Grok launch permission mode", () => {
 
   const policy = (
     runtimeMode: RuntimeMode,
-    override: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy> = {},
+    override: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy> = {},
   ) =>
-    ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+    ProviderAdapter.ProviderAdapterRuntimePolicy.make({
       runtimeMode,
       interactionMode: "default",
       cwd: process.cwd(),
@@ -517,7 +517,7 @@ describe("Grok native questions", () => {
           initializeMeta: GROK_ACP_INITIALIZE_META,
         }),
       });
-      const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const policy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "approval-required",
         interactionMode: "default",
         cwd: workspace,
@@ -717,7 +717,7 @@ describe("Grok native questions", () => {
           initializeMeta: GROK_ACP_INITIALIZE_META,
         }),
       });
-      const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const policy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "approval-required",
         interactionMode: "default",
         cwd: workspace,

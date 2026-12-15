@@ -24,22 +24,6 @@
   "0d4569fb5cff90e0": "Checking for a newer version…",
   "be924a534cb8ecc5": ["Version ", ["version"], " is available. It can contain a fix."],
   "72dea87608e4858d": ["Update to ", ["version"]],
-  "0357c9ab56defb21": [
-    "Downloading ",
-    ["version"],
-    ". ",
-    ["productName"],
-    " restarts when the download is done."
-  ],
-  "4205c1cb57cbe702": [
-    "Downloading ",
-    ["version"],
-    " (",
-    ["percent"],
-    "%). ",
-    ["productName"],
-    " restarts when the download is done."
-  ],
   "542df728e6d87def": "Check the releases page for updates.",
   "c53bda742e62e95f": "Open releases",
   "d9aa990eed7a164e": [
@@ -268,5 +252,7 @@
   "699e785bd8e7ccee": "Copy Email Address",
   "7b82ecc522028dbb": "Copy Image",
   "a99041bf11de0677": "Desktop config",
-  "4188ef53a7b02ef1": "Images"
+  "4188ef53a7b02ef1": "Images",
+  "6c20f0e321c37953": ["Downloading ", ["version"], "."],
+  "c94fd55a1205c79a": ["Downloading ", ["version"], " (", ["percent"], "%)."]
 }

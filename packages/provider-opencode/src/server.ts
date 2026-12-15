@@ -1,6 +1,6 @@
 export { OpenCodeDriver, type OpenCodeDriverEnv } from "./server/driver.ts";
 export {
-  OpenCodeAdapterV2Driver,
+  OpenCodeAdapterDriver,
   openCodeSessionErrorFailure,
-  type OpenCodeAdapterV2DriverEnv,
+  type OpenCodeAdapterDriverEnv,
 } from "./server/adapter.ts";

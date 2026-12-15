@@ -201,7 +201,7 @@ const fixture = Effect.fn("upstreamSyncTest.fixture")(function* (ancestorTests =
       'import { retryRelayRegistrationCleanup } from "./relayRegistrationCleanup";',
     "apps/mobile/src/features/agent-awareness/relayRegistrationCleanup.ts":
       "export const retryRelayRegistrationCleanup = () => {};",
-    "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts":
+    "apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.ts":
       'const session = { mcpToolExposure: "compact" };',
     "apps/server/src/mcp/McpToolExposure.ts": "export const COMPACT_EAGER_TOOLS = new Set();",
     [`${server}/Migrations.ts`]: "yield* runForkMigrations();",

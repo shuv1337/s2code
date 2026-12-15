@@ -24,7 +24,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
 import { parseAdmissionRejection } from "./DispatchAdmission.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
@@ -43,17 +43,17 @@ const makeHarness = Effect.fn("watchAdmissionHarness")(function* (
   options: { native?: boolean; failSteer?: boolean } = {},
 ) {
   const cwd = yield* checkpointWorkspace(name);
-  const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-  const started: ProviderAdapter.ProviderAdapterV2TurnInput[] = [];
+  const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+  const started: ProviderAdapter.ProviderAdapterTurnInput[] = [];
   const steered: RunId[] = [];
   const entered = yield* Deferred.make<void>();
   const release = yield* Deferred.make<void>();
   let interrupts = 0;
   const capabilities = {
-    ...CodexProviderCapabilitiesV2,
-    turns: { ...CodexProviderCapabilitiesV2.turns, supportsActiveSteering: options.native ?? true },
+    ...CodexProviderCapabilities,
+    turns: { ...CodexProviderCapabilities.turns, supportsActiveSteering: options.native ?? true },
   };
-  const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+  const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
     instanceId,
     driver,
     getCapabilities: () => Effect.succeed(capabilities),

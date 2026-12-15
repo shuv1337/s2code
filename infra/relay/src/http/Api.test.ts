@@ -51,6 +51,7 @@ import * as RelayHttpApi from "./Api.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as RelayDb from "../db.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
+import * as IdentityProvider from "../auth/IdentityProvider.ts";
 import * as EnvironmentCredentials from "../environments/EnvironmentCredentials.ts";
 import * as HookInbox from "../hooks/HookInbox.ts";
 import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
@@ -99,6 +100,9 @@ const relaySettings: RelayConfiguration.RelayConfiguration["Service"] = {
   managedEndpointBaseDomain: undefined,
   managedEndpointNamespace: undefined,
 };
+
+const layerClerk = (settings = relaySettings) =>
+  IdentityProvider.layerClerk.pipe(Layer.provide(RelayConfiguration.layer(settings)));
 
 describe("device listing compatibility", () => {
   it.effect("keeps v1 iOS-only while v2 returns every platform for the same account", () => {
@@ -383,16 +387,20 @@ describe("relay client authentication", () => {
         aud: relaySettings.clerkJwtAudience,
       } as never);
 
-      expect(yield* verifyRelayClientBearerToken(relaySettings, "session-token")).toEqual({
-        sub: "user_session",
-        mode: "clerk_session_bearer",
-      });
+      const identity = yield* IdentityProvider.IdentityProvider;
+      expect(yield* verifyRelayClientBearerToken(relaySettings, identity, "session-token")).toEqual(
+        {
+          sub: "user_session",
+          mode: "clerk_session_bearer",
+        },
+      );
       expect(verifyToken).toHaveBeenCalledWith("session-token", {
         secretKey: "clerk-secret-key",
         audience: relaySettings.clerkJwtAudience,
       });
       expect(createClerkClient).not.toHaveBeenCalled();
     }).pipe(
+      Effect.provide(layerClerk()),
       Effect.ensuring(
         Effect.sync(() => {
           vi.mocked(verifyToken).mockReset();
@@ -416,7 +424,8 @@ describe("relay client authentication", () => {
         }),
       } as never);
 
-      expect(yield* verifyRelayClientBearerToken(relaySettings, "oauth-token")).toEqual({
+      const identity = yield* IdentityProvider.IdentityProvider;
+      expect(yield* verifyRelayClientBearerToken(relaySettings, identity, "oauth-token")).toEqual({
         sub: "user_oauth",
         mode: "clerk_oauth_bearer",
       });
@@ -425,6 +434,7 @@ describe("relay client authentication", () => {
         publishableKey: "pk_test_test",
       });
     }).pipe(
+      Effect.provide(layerClerk()),
       Effect.ensuring(
         Effect.sync(() => {
           vi.mocked(verifyToken).mockReset();
@@ -499,6 +509,7 @@ describe("relay DPoP token exchange", () => {
               Layer.provide(RelayHttpApi.layerTokenApi),
               Layer.provide([
                 RelayConfiguration.layer(input?.settings ?? relaySettings),
+                layerClerk(input?.settings),
                 replay,
                 tokens,
                 NodeCryptoLayer.layer,

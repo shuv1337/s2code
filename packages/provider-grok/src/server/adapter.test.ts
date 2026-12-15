@@ -121,7 +121,7 @@ const writesPerSelection = (
         }),
     });
     const threadId = ThreadId.make("grok-effort-thread");
-    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+    const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
       runtimeMode: "full-access",
       interactionMode: "default",
       cwd: directory,

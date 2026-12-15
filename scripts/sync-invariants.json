@@ -29,12 +29,56 @@
   "forkTestRenames": {
     "apps/server/src/vcs/GitVcsDriverCore.test.ts": {
       "[\"refName operations\",\"refuses exhausted automatic suffixes without changing existing branches\"]": "[\"refName operations\",\"continues past 100 occupied automatic suffixes without changing existing branches\"]"
+    },
+    "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts": {
+      "[\"AcpAdapterV2\",\"pairs concurrent prompt responses in wire order before %s continuation output\"]": "[\"AcpAdapter\",\"pairs concurrent prompt responses in wire order before %s continuation output\"]",
+      "[\"AcpAdapterV2\",\"resends T3 notes after rollback when the replaced runtime's prompt settles late\"]": "[\"AcpAdapter\",\"resends T3 notes after rollback when the replaced runtime's prompt settles late\"]",
+      "[\"AcpAdapterV2\",\"quarantines callbacks from a failed rollback replacement before retrying\"]": "[\"AcpAdapter\",\"quarantines callbacks from a failed rollback replacement before retrying\"]",
+      "[\"AcpAdapterV2\",\"settles a Grok background command that completed before an ACP v2 idle error\"]": "[\"AcpAdapter\",\"settles a Grok background command that completed before an ACP v2 idle error\"]",
+      "[\"AcpAdapterV2\",\"completes a structured Grok background command from poll with an unanswered prompt RPC\"]": "[\"AcpAdapter\",\"completes a structured Grok background command from poll with an unanswered prompt RPC\"]",
+      "[\"AcpAdapterV2\",\"Grok sends $text with a picked skill as $sent\"]": "[\"AcpAdapter\",\"Grok sends $text with a picked skill as $sent\"]",
+      "[\"AcpAdapterV2\",\"completes a Grok KillTask command ($shape) and preserves any known result\"]": "[\"AcpAdapter\",\"completes a Grok KillTask command ($shape) and preserves any known result\"]",
+      "[\"AcpAdapterV2\",\"keeps an agent's empty-valued default choice selectable\"]": "[\"AcpAdapter\",\"keeps an agent's empty-valued default choice selectable\"]",
+      "[\"AcpAdapterV2\",\"$label for MCP elicitations after settings drop the user's servers\"]": "[\"AcpAdapter\",\"$label for MCP elicitations after settings drop the user's servers\"]",
+      "[\"AcpAdapterV2\",\"fails a held native response acknowledgement before normal session close\"]": "[\"AcpAdapter\",\"fails a held native response acknowledgement before normal session close\"]",
+      "[\"AcpAdapterV2\",\"a wake names work that ended while the previous wake was queued\"]": "[\"AcpAdapter\",\"a wake names work that ended while the previous wake was queued\"]",
+      "[\"AcpAdapterV2\",\"retains early Grok $status command completion across sparse notifications and replayed ACKs\"]": "[\"AcpAdapter\",\"retains early Grok $status command completion across sparse notifications and replayed ACKs\"]",
+      "[\"AcpAdapterV2\",\"completes a settled Grok turn while a background shell keeps running\"]": "[\"AcpAdapter\",\"completes a settled Grok turn while a background shell keeps running\"]",
+      "[\"AcpAdapterV2\",\"keeps a streaming Grok background shell running on its run after settling\"]": "[\"AcpAdapter\",\"keeps a streaming Grok background shell running on its run after settling\"]",
+      "[\"AcpAdapterV2\",\"applies a richer Grok background shell failure after a sparse completion\"]": "[\"AcpAdapter\",\"applies a richer Grok background shell failure after a sparse completion\"]",
+      "[\"AcpAdapterV2\",\"persists context usage the agent reports after its prompt settles\"]": "[\"AcpAdapter\",\"persists context usage the agent reports after its prompt settles\"]"
+    },
+    "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts": {
+      "[\"AntigravityAdapterV2 work after the prompt ends\",\"keeps a silent scheduled wake in its run past the command hold bound\"]": "[\"AntigravityAdapter work after the prompt ends\",\"keeps a silent scheduled wake in its run past the command hold bound\"]",
+      "[\"AntigravityAdapterV2 work after the prompt ends\",\"keeps an unanswered question open past the command hold bound\"]": "[\"AntigravityAdapter work after the prompt ends\",\"keeps an unanswered question open past the command hold bound\"]",
+      "[\"AntigravityAdapterV2 work after the prompt ends\",\"only promotes clean prompt replies across $name\"]": "[\"AntigravityAdapter work after the prompt ends\",\"only promotes clean prompt replies across $name\"]",
+      "[\"AntigravityAdapterV2 HTTP MCP exposure\",\"sends compact tool exposure on t3-code HTTP MCP only\"]": "[\"AntigravityAdapter HTTP MCP exposure\",\"sends compact tool exposure on t3-code HTTP MCP only\"]",
+      "[\"AntigravityAdapterV2 failed edits\",\"keeps the tool's error on a failed file change\"]": "[\"AntigravityAdapter failed edits\",\"keeps the tool's error on a failed file change\"]"
+    },
+    "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts": {
+      "[\"CodexAdapterV2 compaction, hooks, audio, effort & thread resume\",\"keeps a chosen Daybreak program across eligible models and never sends a retired alias\"]": "[\"CodexAdapter compaction, hooks, audio, effort & thread resume\",\"keeps a chosen Daybreak program across eligible models and never sends a retired alias\"]",
+      "[\"CodexAdapterV2 compaction, hooks, audio, effort & thread resume\",\"resumes a thread on a retired alias with the default model\"]": "[\"CodexAdapter compaction, hooks, audio, effort & thread resume\",\"resumes a thread on a retired alias with the default model\"]",
+      "[\"CodexAdapterV2 background commands, Stop containment & MCP apps\",\"stops a command Codex started without a process id when the terminal lookup returns %s\"]": "[\"CodexAdapter background commands, Stop containment & MCP apps\",\"stops a command Codex started without a process id when the terminal lookup returns %s\"]"
+    },
+    "packages/provider-cursor/src/server/adapter.test.ts": {
+      "[\"CursorAdapterV2\",\"projects subagent directory trees Cursor serialized without empty lists\"]": "[\"CursorAdapter\",\"projects subagent directory trees Cursor serialized without empty lists\"]",
+      "[\"CursorAdapterV2\",\"names a custom model Cursor's account catalog rejects\"]": "[\"CursorAdapter\",\"names a custom model Cursor's account catalog rejects\"]",
+      "[\"CursorAdapterV2\",\"honors the user's Cursor CLI attribution preferences\"]": "[\"CursorAdapter\",\"honors the user's Cursor CLI attribution preferences\"]",
+      "[\"CursorAdapterV2\",\"loads mcp.json from a workspace whose name ends in whitespace\"]": "[\"CursorAdapter\",\"loads mcp.json from a workspace whose name ends in whitespace\"]",
+      "[\"CursorAdapterV2\",\"recognizes direct and SDK-wrapped abort failures as cancellation\"]": "[\"CursorAdapter\",\"recognizes direct and SDK-wrapped abort failures as cancellation\"]",
+      "[\"CursorAdapterV2\",\"preserves failed nested read calls when Cursor omits their path\"]": "[\"CursorAdapter\",\"preserves failed nested read calls when Cursor omits their path\"]"
     }
   },
   "forkTestMoves": {
     "apps/server/integration/wireTransferBenchmark.integration.test.ts": "apps/server/benchmarks/wireTransferBenchmark.integration.test.ts",
     "apps/server/src/orchestration-v2/testkit/GrokReplayFixtures.integration.test.ts": "apps/server/replays/Grok.replay.test.ts",
-    "apps/server/src/orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts": "apps/server/replays/Recovery.replay.test.ts"
+    "apps/server/src/orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts": "apps/server/replays/Recovery.replay.test.ts",
+    "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts",
+    "apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapter.test.ts",
+    "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.test.ts",
+    "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
+    "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
+    "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts"
   },
   "allowedCiJobs": ["ci"],
   "requiredCiSteps": {
@@ -102,7 +146,7 @@
       "name": "relayRegistrationCleanup implementation (#518)"
     },
     {
-      "path": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts",
+      "path": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.ts",
       "pattern": "\\bmcpToolExposure:\\s*[\"']compact[\"']",
       "name": "Antigravity compact MCP exposure (#506)"
     },
