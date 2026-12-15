@@ -1441,6 +1441,173 @@ describe("sidebar thread group collapse", () => {
   });
 });
 
+describe("sidebar grouped row density", () => {
+  it.each([
+    {
+      name: "single-line keeps grouped rows single-line with inline PR badges",
+      density: "single-line" as const,
+      environment: true,
+      plainHeight: 36,
+      prHeight: 36,
+      cardHeight: 36,
+      plainLineCount: 1,
+      prLineCount: 1,
+    },
+    {
+      name: "compact keeps two-line grouped rows when metadata is present",
+      density: "compact" as const,
+      environment: true,
+      plainHeight: 54,
+      prHeight: 54,
+      cardHeight: 54,
+      plainLineCount: 2,
+      prLineCount: 2,
+    },
+    {
+      name: "standard keeps two-line grouped rows when metadata is present",
+      density: "standard" as const,
+      environment: true,
+      plainHeight: 54,
+      prHeight: 54,
+      cardHeight: 82,
+      plainLineCount: 2,
+      prLineCount: 2,
+    },
+    {
+      name: "compact folds empty grouped bottom line when no metadata or provider renders",
+      density: "compact" as const,
+      environment: false,
+      plainHeight: 36,
+      prHeight: 54,
+      cardHeight: 54,
+      plainLineCount: 1,
+      prLineCount: 2,
+    },
+  ])("$name", async (scenario) => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const previousCollapsed = window.localStorage.getItem("t3code:sidebar:collapsed-groups");
+    window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
+    stack.defer(() =>
+      previousCollapsed === null
+        ? window.localStorage.removeItem("t3code:sidebar:collapsed-groups")
+        : window.localStorage.setItem("t3code:sidebar:collapsed-groups", previousCollapsed),
+    );
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarRowDensity: scenario.density,
+      sidebarRowLayout: {},
+    });
+
+    const proj = project("latitudes-proj");
+    const envId = proj.environmentId;
+    const group = { id: "latitudes", name: "Latitudes" };
+    vi.mocked(useEnvironmentIdentities).mockReturnValue(
+      scenario.environment ? [{ environmentId: envId, label: "This Mac" }] : [],
+    );
+    stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+    vi.mocked(useThreadRunningTerminalIds).mockReturnValue([]);
+    stack.defer(() => vi.mocked(useThreadRunningTerminalIds).mockRestore());
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [envId, { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig],
+      ]),
+    );
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      makeThreadFixture({
+        environmentId: envId,
+        id: ThreadId.make("grouped-plain"),
+        projectId: proj.id,
+        title: "PMT Server Migration (2)",
+        group,
+      }),
+      makeThreadFixture({
+        environmentId: envId,
+        id: ThreadId.make("grouped-pr"),
+        projectId: proj.id,
+        title: "DNS Cutover PR",
+        group,
+        pullRequests: [
+          {
+            host: "github.com",
+            repository: "shuv1337/s2code",
+            number: 4242,
+            url: "https://github.com/shuv1337/s2code/pull/4242",
+            source: "manual" as const,
+            linkedAt: "2026-01-01T00:00:00.000Z",
+            snapshot: null,
+            stack: null,
+          },
+        ],
+      }),
+      makeThreadFixture({
+        environmentId: envId,
+        id: ThreadId.make("ungrouped-plain"),
+        projectId: proj.id,
+        title: "Printforge",
+      }),
+    ]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: envId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    await expect.element(screen.getByText("PMT Server Migration (2)")).toBeVisible();
+    await expect.element(screen.getByRole("link", { name: /PR #4242/ })).toBeVisible();
+
+    const plainItem = screen.container.querySelector<HTMLElement>(
+      '[data-thread-item$="grouped-plain"]',
+    )!;
+    const prItem = screen.container.querySelector<HTMLElement>('[data-thread-item$="grouped-pr"]')!;
+    const cardItem = screen.container.querySelector<HTMLElement>(
+      '[data-thread-item$="ungrouped-plain"]',
+    )!;
+    const plainSurface = plainItem.querySelector<HTMLElement>(
+      '[data-testid="sidebar-row-outline"]',
+    )!;
+    const prSurface = prItem.querySelector<HTMLElement>('[data-testid="sidebar-row-outline"]')!;
+
+    expect(plainSurface.dataset.sidebarDensity).toBe(scenario.density);
+    expect(Math.round(plainItem.getBoundingClientRect().height)).toBe(scenario.plainHeight);
+    expect(Math.round(prItem.getBoundingClientRect().height)).toBe(scenario.prHeight);
+    expect(Math.round(cardItem.getBoundingClientRect().height)).toBe(scenario.cardHeight);
+    expect(plainSurface.children.length).toBe(scenario.plainLineCount);
+    expect(prSurface.children.length).toBe(scenario.prLineCount);
+
+    for (const item of [plainItem, prItem]) {
+      const itemRect = item.getBoundingClientRect();
+      const titleLineRect = item
+        .querySelector<HTMLElement>('[data-testid="sidebar-row-outline"] > div:first-child')!
+        .getBoundingClientRect();
+      const elbowRect = item.querySelector<HTMLElement>("span.rounded-es")!.getBoundingClientRect();
+      const titleCenterY = (titleLineRect.top + titleLineRect.bottom) / 2 - itemRect.top;
+      const elbowBottomY = elbowRect.bottom - itemRect.top;
+      expect(Math.abs(elbowBottomY - titleCenterY)).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
 describe("sidebar thread hover card", () => {
   it("lays a right-to-left machine name out right to left", async () => {
     using stack = new DisposableStack();
