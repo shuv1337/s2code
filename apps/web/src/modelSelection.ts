@@ -44,6 +44,11 @@ import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients"
 export const MAX_CUSTOM_MODEL_LENGTH = 256;
 const DEFAULT_TEXT_GENERATION_INSTANCE_ID = ProviderInstanceId.make("codex");
 
+const isRetiredModel = (
+  driverKind: ProviderDriverKind | undefined,
+  model: string | null | undefined,
+) => driverKind === "codex" && isRetiredCodexModel(model);
+
 // Legacy per-driver buckets would leak custom-instance models into stock instances.
 export function readInstanceCustomModels(
   settings: UnifiedSettings,
@@ -56,7 +61,9 @@ export function readInstanceCustomModels(
   if (config !== null && typeof config === "object") {
     const value = (config as Record<string, unknown>).customModels;
     if (Array.isArray(value)) {
-      return readCustomModelEntries(value);
+      return readCustomModelEntries(value).filter(
+        (entry) => !isRetiredModel(driverKind, entry.slug),
+      );
     }
   }
   return [];
@@ -266,11 +273,6 @@ export function resolveAppModelSelection(
     getDefaultServerModel(providers, resolvedProvider)
   );
 }
-
-const isRetiredModel = (
-  driverKind: ProviderDriverKind | undefined,
-  model: string | null | undefined,
-) => driverKind === "codex" && isRetiredCodexModel(model);
 
 export function resolveAppModelSelectionForInstance(
   instanceId: ProviderInstanceId,

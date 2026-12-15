@@ -160,14 +160,16 @@ describe("scheduledTaskDraft", () => {
           enabled: true,
           installed: true,
           auth: { status: "authenticated" },
+          // An older server still lists the alias as its default.
           models: [
             {
-              slug: "gpt-6.3-astra",
-              name: "GPT-6.3 Astra",
+              slug: "gpt-daybreak-blue-latest",
+              name: "Daybreak",
               isCustom: false,
               isDefault: true,
               capabilities: null,
             },
+            { slug: "gpt-6.3-astra", name: "GPT-6.3 Astra", isCustom: false, capabilities: null },
           ],
         },
       ],

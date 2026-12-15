@@ -33,6 +33,7 @@ import {
 import {
   codexModelFamily,
   getModelSelectionStringOptionValue,
+  isRetiredCodexModel,
   readCustomModelEntries,
 } from "@t3tools/shared/model";
 import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
@@ -303,7 +304,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         models.find((candidate) => candidate.slug === requestedModel)?.slug ??
         // Managed snapshots omit configured custom models; send those as requested.
         readCustomModelEntries(codexConfig.customModels).find(
-          (entry) => entry.slug === requestedModel,
+          (entry) => entry.slug === requestedModel && !isRetiredCodexModel(entry.slug),
         )?.slug ??
         listed.find((candidate) => codexModelFamily(candidate.slug) === requestedFamily)?.slug;
       const model =

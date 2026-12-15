@@ -11,7 +11,7 @@ import {
   type RuntimeMode,
   type ServerConfig,
 } from "@t3tools/contracts";
-import { getProviderOptionDescriptors } from "@t3tools/shared/model";
+import { getProviderOptionDescriptors, isRetiredCodexModel } from "@t3tools/shared/model";
 
 export type ModelOption = {
   readonly key: string;
@@ -127,8 +127,12 @@ function computeModelOptions(
       current?.instanceId === provider.instanceId
         ? findSelectedModel(provider, current.model)?.slug
         : undefined;
+    // An older server can still list a retired model; only the current selection keeps it.
     const models = provider.models.filter(
-      (model) => model.isCustom || !hidden.has(model.slug) || model.slug === selectedSlug,
+      (model) =>
+        model.slug === selectedSlug ||
+        ((model.isCustom || !hidden.has(model.slug)) &&
+          !(provider.driver === "codex" && isRetiredCodexModel(model.slug))),
     );
     if (order.size > 0) {
       models.sort((a, b) => (order.get(a.slug) ?? Infinity) - (order.get(b.slug) ?? Infinity));

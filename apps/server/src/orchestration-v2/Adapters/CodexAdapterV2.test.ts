@@ -2644,6 +2644,37 @@ describe("CodexAdapterV2 compaction, hooks, audio, effort & thread resume", () =
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("resumes a thread on a retired alias with the default model", () =>
+    Effect.gen(function* () {
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario: "codex-resume-retired-alias",
+        models: Effect.succeed<ReadonlyArray<ServerProviderModel>>([
+          {
+            slug: "gpt-daybreak-blue-latest",
+            name: "Daybreak",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+          { slug: "gpt-6.3-astra", name: "GPT-6.3 Astra", isCustom: false, capabilities: null },
+        ]),
+      });
+      yield* harness.session.resumeThread({
+        providerThread: thread.currentProviderThread(),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-daybreak-blue-latest",
+        },
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      const resume = controller.requests().findLast((r) => r.method === "thread/resume");
+      assert.equal(
+        (resume?.params as { readonly model?: string } | undefined)?.model,
+        "gpt-6.3-astra",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("resumes a provider thread without requesting history and reports startup phases", () =>
     Effect.gen(function* () {
       const { harness, thread, controller, nativeThreadId } = yield* openCodexHarness({

@@ -1014,12 +1014,22 @@ function withoutRetiredCodexModel(
   modelSelection: ModelSelection,
 ): ModelSelection {
   if (!isRetiredCodexModel(modelSelection.model)) return modelSelection;
-  const listed = models.filter((model) => !model.isCustom);
+  const listed = models.filter((model) => !model.isCustom && !isRetiredCodexModel(model.slug));
   const fallback = listed.find((model) => model.isDefault) ?? listed[0];
   // Its options were chosen for the retired model.
   return fallback === undefined
     ? modelSelection
     : { instanceId: modelSelection.instanceId, model: fallback.slug };
+}
+
+/** A loaded thread runs at its load effort; a higher turn/start effort is ignored. */
+function codexModelRuntimeParams(
+  models: ReadonlyArray<ServerProviderModel>,
+  requested: ModelSelection | undefined,
+) {
+  if (requested === undefined) return {};
+  const modelSelection = withoutRetiredCodexModel(models, requested);
+  return { modelSelection, reasoningEffort: codexReasoningEffort(models, modelSelection) };
 }
 
 function codexCyberAccess(
@@ -9633,6 +9643,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const asyncCompaction = yield* backgroundCompactionEnabled;
+              const models =
+                adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
               const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
@@ -9640,16 +9652,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   mcpServerNames,
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : {
-                        modelSelection: threadInput.modelSelection,
-                        // A loaded thread runs at its load effort; a higher turn/start effort is ignored.
-                        reasoningEffort: codexReasoningEffort(
-                          adapterOptions.models === undefined ? [] : yield* adapterOptions.models,
-                          threadInput.modelSelection,
-                        ),
-                      }),
+                  ...codexModelRuntimeParams(models, threadInput.modelSelection),
                   ...(threadInput.runtimePolicy === undefined
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
@@ -10927,6 +10930,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const forkBackgroundCompaction = yield* backgroundCompactionEnabled;
+              const models =
+                adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
               const fork = client.request("thread/fork", {
                 threadId,
                 excludeTurns: true,
@@ -10936,15 +10941,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
                   mcpServerNames,
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : {
-                        modelSelection: threadInput.modelSelection,
-                        reasoningEffort: codexReasoningEffort(
-                          adapterOptions.models === undefined ? [] : yield* adapterOptions.models,
-                          threadInput.modelSelection,
-                        ),
-                      }),
+                  ...codexModelRuntimeParams(models, threadInput.modelSelection),
                   ...(threadInput.runtimePolicy === undefined
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
