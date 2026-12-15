@@ -18088,6 +18088,7 @@
   "6fd96e18f0c2ae6a": "Every agent gets it from S2Code. The agent's own config stays as it is.",
   "c6441dec648218e1": "Every agent in this environment gets it.",
   "dc634d8a4725cea7": "URL",
+  "64132ac0292d6a19": "Enter these values again before adding:",
   "4b38d6d240fa28ea": "Arguments, one per line",
   "6447d18e36447191": "Headers",
   "9cdd790f59a62a8e": "Environment variables",
@@ -18115,9 +18116,19 @@
   "27b44316eab62b46": "Add server",
   "2b0f8d651969c82d": "S2Code already has a server with this name.",
   "d5ae1220fef464ca": "Use lowercase letters, digits, - and _, starting with a letter.",
+  "fb1b2ef5215d17eb": "Enter the command again; the value from the agent's config was withheld.",
   "b8f689eb90bde889": "Enter the command that starts the server.",
+  "358146f9aabd8c5f": "Enter the URL again; credentials in the agent's config were withheld.",
   "5997d8db800cf069": "Enter the server's URL.",
   "eed34bc76fe74838": "Enter an http:// or https:// URL.",
+  "689defe20bdd5f82": [
+    "Enter argument ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " again."
+  ],
   "7c9b0b2119661b39": "Enter the client ID you registered.",
   "c2ac0eee8da337ef": "Give it a name without spaces.",
   "25a4a012dd886310": "This name is already used above.",

@@ -6,6 +6,7 @@ import {
   type McpServerConfig,
   type McpServerTransport,
 } from "@t3tools/contracts";
+import { redactUrlForComparison } from "@t3tools/shared/agentMcpServerRedaction";
 import { fileDisplayName } from "@t3tools/shared/path";
 
 const MCP_SERVER_GROUPS = ["signed-in", "needs-sign-in", "other"] as const;
@@ -167,14 +168,27 @@ const variablesOf = (transport: McpServerTransport) =>
   transport.type === "stdio" ? transport.env : transport.headers;
 
 // Arguments compare one by one: `["a b"]` and `["a", "b"]` show the same command line.
-function sameAddress(found: McpServerTransport, saved: McpServerTransport): boolean {
-  if (found.type === "http" || saved.type === "http") {
-    return found.type === "http" && saved.type === "http" && found.url === saved.url;
+function sameAddress(found: AgentMcpServer, saved: McpServerTransport): boolean {
+  const transport = found.transport;
+  if (transport === undefined) return false;
+  if (transport.type === "http" || saved.type === "http") {
+    if (transport.type !== "http" || saved.type !== "http") return false;
+    if (!found.withheld.some(({ kind }) => kind === "url")) return transport.url === saved.url;
+    return (
+      transport.url === "https://redacted.invalid/" ||
+      redactUrlForComparison(transport.url) === redactUrlForComparison(saved.url)
+    );
   }
+  const withheldArguments = new Set(
+    found.withheld.flatMap((value) => (value.kind === "argument" ? [value.index] : [])),
+  );
   return (
-    found.command === saved.command &&
-    found.args.length === saved.args.length &&
-    found.args.every((arg, index) => arg === saved.args[index])
+    (found.withheld.some(({ kind }) => kind === "command") ||
+      transport.command === saved.command) &&
+    transport.args.length === saved.args.length &&
+    transport.args.every((arg, index) =>
+      withheldArguments.has(index) ? true : arg === saved.args[index],
+    )
   );
 }
 
@@ -213,7 +227,7 @@ export function isAgentMcpServerInT3(
   return Object.entries(configs).some(
     ([name, config]) =>
       isSuggestedMcpServerName(server.name, name) &&
-      sameAddress(transport, config.transport) &&
+      sameAddress(server, config.transport) &&
       sameVariables(transport, config.transport) &&
       sameSignInClient(transport, config.transport),
   );

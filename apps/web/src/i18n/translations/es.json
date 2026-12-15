@@ -18303,6 +18303,7 @@
   "6fd96e18f0c2ae6a": "Todos los agentes lo reciben de S2Code. La configuración propia del agente no cambia.",
   "c6441dec648218e1": "Todos los agentes de este entorno lo reciben.",
   "dc634d8a4725cea7": "URL",
+  "64132ac0292d6a19": "Vuelve a introducir estos valores antes de añadir:",
   "4b38d6d240fa28ea": "Argumentos, uno por línea",
   "6447d18e36447191": "Encabezados",
   "9cdd790f59a62a8e": "Variables de entorno",
@@ -18330,9 +18331,19 @@
   "27b44316eab62b46": "Añadir servidor",
   "2b0f8d651969c82d": "S2Code ya tiene un servidor con este nombre.",
   "d5ae1220fef464ca": "Usa letras minúsculas, dígitos, - y _, empezando por una letra.",
+  "fb1b2ef5215d17eb": "Vuelve a introducir el comando; se ocultó el valor de la configuración del agente.",
   "b8f689eb90bde889": "Escribe el comando que inicia el servidor.",
+  "358146f9aabd8c5f": "Vuelve a introducir la URL; se ocultaron las credenciales de la configuración del agente.",
   "5997d8db800cf069": "Escribe la URL del servidor.",
   "eed34bc76fe74838": "Escribe una URL http:// o https://.",
+  "689defe20bdd5f82": [
+    "Vuelve a introducir el argumento ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
   "7c9b0b2119661b39": "Escribe el ID de cliente que registraste.",
   "c2ac0eee8da337ef": "Ponle un nombre sin espacios.",
   "25a4a012dd886310": "Este nombre ya se usa arriba.",

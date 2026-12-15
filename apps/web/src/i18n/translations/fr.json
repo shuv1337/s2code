@@ -18390,6 +18390,7 @@
   "6fd96e18f0c2ae6a": "Chaque agent le reçoit de S2Code. La configuration propre de l’agent reste inchangée.",
   "c6441dec648218e1": "Chaque agent de cet environnement le reçoit.",
   "dc634d8a4725cea7": "URL",
+  "64132ac0292d6a19": "Saisissez à nouveau ces valeurs avant l’ajout :",
   "4b38d6d240fa28ea": "Arguments, un par ligne",
   "6447d18e36447191": "En-têtes",
   "9cdd790f59a62a8e": "Variables d’environnement",
@@ -18417,9 +18418,19 @@
   "27b44316eab62b46": "Ajouter un serveur",
   "2b0f8d651969c82d": "S2Code a déjà un serveur portant ce nom.",
   "d5ae1220fef464ca": "Utilisez des lettres minuscules, des chiffres, - et _, en commençant par une lettre.",
+  "fb1b2ef5215d17eb": "Saisissez à nouveau la commande ; la valeur de la configuration de l’agent a été masquée.",
   "b8f689eb90bde889": "Saisissez la commande qui démarre le serveur.",
+  "358146f9aabd8c5f": "Saisissez à nouveau l’URL ; les identifiants de la configuration de l’agent ont été masqués.",
   "5997d8db800cf069": "Saisissez l’URL du serveur.",
   "eed34bc76fe74838": "Saisissez une URL http:// ou https://.",
+  "689defe20bdd5f82": [
+    "Saisissez à nouveau l’argument ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
   "7c9b0b2119661b39": "Saisissez l’ID client que vous avez enregistré.",
   "c2ac0eee8da337ef": "Donnez-lui un nom sans espaces.",
   "25a4a012dd886310": "Ce nom est déjà utilisé plus haut.",

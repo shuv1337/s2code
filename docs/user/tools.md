@@ -9,12 +9,16 @@ Agent sessions get the change when they next start.
 
 **Found in your agents** in Settings → Tools lists the servers Claude, Codex, Cursor, Kiro,
 Antigravity, fx, Shuvcode and OpenCode load from their own config files on that environment. **Add**
-copies one into S2Code's list, so every agent gets it. `${NAME}` references come along, and
-OpenCode's `{env:NAME}` becomes `${NAME}`. Values written into environment variables, headers and
-an OAuth client secret don't, so the form asks for them again. The command, its arguments and the
-URL are copied as written: if a key is written into one of them, replace it with a reference before
-you add the server. S2Code never changes those
-files. A server that signs in with OAuth needs signing in again in S2Code.
+copies one into S2Code's list, so every agent gets it. Claude's `${NAME}` and Cursor's
+`${env:NAME}` references come along, and OpenCode's `{env:NAME}` becomes `${NAME}`. Reference
+spellings whose meaning would change in S2Code are withheld. Values written into environment
+variables, headers and an OAuth client secret don't come along either, so the form asks for them
+again. It also withholds credentials in a command argument or URI: secret-looking flag and
+assignment values, header arguments, URI user information and query values, token-shaped strings,
+and token-shaped URI path segments. The Add form names each withheld argument or URL and won't save
+the redacted placeholder. Ordinary path segments and arguments stay as written, so review them
+before adding; a short or obfuscated credential may not look like one. S2Code never changes the
+agent's files. A server that signs in with OAuth needs signing in again in S2Code.
 
 Servers saved by an older S2Code's **MCP servers** settings move into this list on the first
 start after updating, with their tokens and keys, and **Settings → Labs → MCP gateway** turns on.
@@ -89,7 +93,7 @@ On OpenCode 2, a command server is skipped where OpenCode already runs one writt
 same in its own config: the same command text, arguments and variables, and no working folder
 set there. One written differently in the two places, such as `/usr/bin/crypt` and `crypt`, is
 added twice; adding a server from **Found in your agents** copies its command and arguments as
-written. URL servers are always added.
+written except for credentials the Add form asks you to enter again. URL servers are always added.
 OpenCode 1.x gets
 them only when S2Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
 supported yet.

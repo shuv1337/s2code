@@ -1,5 +1,6 @@
 import {
   McpServerName,
+  type AgentMcpServerWithheldValue,
   type McpServerConfig,
   type McpServerTransport,
   type McpServerVariable,
@@ -94,7 +95,8 @@ export const keepsSavedValue = (variable: McpVariableDraft) =>
 
 export type McpServerDraftProblem =
   | { readonly field: "name"; readonly reason: "invalid" | "taken" }
-  | { readonly field: "command" | "url"; readonly reason: "missing" | "invalid" }
+  | { readonly field: "command" | "url"; readonly reason: "missing" | "invalid" | "reenter" }
+  | { readonly field: "argument"; readonly index: number }
   | {
       readonly field: "issuer" | "tokenEndpoint" | "clientId";
       readonly reason: "invalid" | "missing";
@@ -107,6 +109,7 @@ export type McpServerDraftProblem =
 
 const isServerName = Schema.is(McpServerName);
 const VARIABLE_NAME = /^[^\s=:]+$/;
+const hasRedactedPlaceholder = (value: string) => /\bredacted\b/.test(value);
 // The server expands `${NAME}`, `${NAME:-default}` and `${env:NAME}` when a session starts.
 const ENVIRONMENT_REFERENCE = /\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}/g;
 
@@ -124,17 +127,35 @@ function isHttpUrl(url: string) {
 export function draftProblem(
   draft: McpServerDraft,
   taken: ReadonlySet<string>,
+  importRequirements?: {
+    readonly initial: McpServerDraft;
+    readonly withheld: ReadonlyArray<AgentMcpServerWithheldValue>;
+  },
 ): McpServerDraftProblem | undefined {
   const name = draft.name.trim();
   if (!isServerName(name)) return { field: "name", reason: "invalid" };
   if (taken.has(name)) return { field: "name", reason: "taken" };
-  if (draft.kind === "stdio" && draft.command.trim().length === 0) {
+  const command = draft.command.trim();
+  if (draft.kind === "stdio" && command.length === 0) {
     return { field: "command", reason: "missing" };
+  }
+  if (
+    draft.kind === "stdio" &&
+    importRequirements?.withheld.some(({ kind }) => kind === "command") === true &&
+    (command === importRequirements.initial.command.trim() || hasRedactedPlaceholder(command))
+  ) {
+    return { field: "command", reason: "reenter" };
   }
   if (draft.kind === "http") {
     const url = draft.url.trim();
     if (url.length === 0) return { field: "url", reason: "missing" };
     if (!isHttpUrl(url)) return { field: "url", reason: "invalid" };
+    if (
+      importRequirements?.withheld.some(({ kind }) => kind === "url") === true &&
+      (url === importRequirements.initial.url.trim() || hasRedactedPlaceholder(url))
+    ) {
+      return { field: "url", reason: "reenter" };
+    }
     const { oauth } = draft;
     if (oauth.manual) {
       if (oauth.clientId.trim().length === 0) return { field: "clientId", reason: "missing" };
@@ -143,6 +164,16 @@ export function draftProblem(
         if (value.length === 0) continue;
         if (!isWebUrl(value)) return { field, reason: "invalid" };
       }
+    }
+  }
+  if (draft.kind === "stdio" && importRequirements !== undefined) {
+    const args = draft.args.split("\n");
+    const hasWithheldArgument = importRequirements.withheld.some(({ kind }) => kind === "argument");
+    const placeholder = hasWithheldArgument
+      ? args.findIndex((argument) => hasRedactedPlaceholder(argument.trim()))
+      : -1;
+    if (placeholder !== -1) {
+      return { field: "argument", index: placeholder };
     }
   }
   const seen = new Set<string>();
