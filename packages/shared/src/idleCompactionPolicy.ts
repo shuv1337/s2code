@@ -10,7 +10,9 @@ export const COMPACT_COMMAND_PATTERN = /^\/compact(?:\s|$)/i;
 
 // Claude's 1h cache plus slack.
 const CLAUDE_ON_RETURN_FALLBACK_TTL_MS = 70 * 60_000;
-const ANTHROPIC_MODEL_PATTERN = /anthropic\/|claude|opus|sonnet|haiku/i;
+const ANTHROPIC_PROVIDER_PATTERN = /(?:^|\/)anthropic\//i;
+// Matched against the model component only, so a provider named `claude-proxy` does not count.
+const CLAUDE_MODEL_PATTERN = /(?:^|\.)(?:claude|opus|sonnet|haiku)(?:$|[-._0-9])/i;
 
 export interface IdleCompactionSupport {
   /** Compacts shortly before the prompt cache expires. */
@@ -29,7 +31,11 @@ const UNSUPPORTED: IdleCompactionSupport = {
 
 /** Only Anthropic routes have a known cache lifetime; other OpenCode routes stay unsupported. */
 const openCodeOnReturnFallbackTtlMs = (model: string | null | undefined): number | null =>
-  model != null && ANTHROPIC_MODEL_PATTERN.test(model) ? CLAUDE_ON_RETURN_FALLBACK_TTL_MS : null;
+  model != null &&
+  (ANTHROPIC_PROVIDER_PATTERN.test(model) ||
+    CLAUDE_MODEL_PATTERN.test(model.slice(model.lastIndexOf("/") + 1)))
+    ? CLAUDE_ON_RETURN_FALLBACK_TTL_MS
+    : null;
 
 export function driverIdleCompactionSupport(
   driver: string | null | undefined,

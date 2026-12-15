@@ -112,8 +112,7 @@ export function idleCompactionWindow(
         item.type === "compaction" &&
         item.status === "completed" &&
         item.providerThreadId === providerThread.id &&
-        item.completedAt !== null &&
-        DateTime.toEpochMillis(item.completedAt) > usageMs,
+        DateTime.toEpochMillis(item.completedAt ?? item.updatedAt) > usageMs,
     )
   )
     return null;

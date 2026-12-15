@@ -14,7 +14,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { compactBeforeSendTokens } from "./contextWindow.ts";
+import { compactBeforeSendTokens, shouldOfferResumeCompaction } from "./contextWindow.ts";
 import type { ThreadStructure } from "./models.ts";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 
@@ -230,5 +230,28 @@ describe("compactBeforeSendTokens", () => {
     expect(compactBeforeSendTokens(sendInput(overrides as Parameters<typeof sendInput>[0]))).toBe(
       expected ? 293_611 : null,
     );
+  });
+});
+
+describe("shouldOfferResumeCompaction", () => {
+  it.each([
+    { model: "anthropic/claude-opus-5-5", expected: true },
+    { model: "openrouter/anthropic/claude-sonnet-4-5", expected: true },
+    { model: "opencode/claude-opus-4-6", expected: true },
+    { model: "opencode/opus-4-5", expected: true },
+    { model: "bedrock/us.anthropic.claude-sonnet-4-5", expected: true },
+    { model: "claude-proxy/deepseek-chat", expected: false },
+    { model: "local/octopus-v2", expected: false },
+    { model: "notanthropic/gpt-5", expected: false },
+  ])("offers OpenCode $model only on a Claude route: $expected", ({ model, expected }) => {
+    expect(
+      shouldOfferResumeCompaction({
+        provider: "opencode",
+        model,
+        usedTokens: 293_611,
+        updatedAt: lastTurnAt,
+        now: returnedAt,
+      }),
+    ).toBe(expected);
   });
 });

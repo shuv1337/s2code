@@ -572,8 +572,8 @@ export interface ProjectionRecordFilter {
   readonly turnItemRequestIds?: ReadonlyArray<RuntimeRequestId>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
   readonly turnItemStatuses?: ReadonlyArray<OrchestrationV2TurnItem["status"]>;
-  /** Appends the thread's latest completed compaction item after the matched turn items. */
-  readonly latestCompletedCompactionItem?: true;
+  /** Appends the thread's completed compaction items when `turnItemStatuses` excludes them. */
+  readonly includeCompletedCompactionItems?: true;
   /** Keep app-owned tasks, live nodes, attempts of queued or preparing runs and workspace preparation commands. */
   readonly archiveWorkOnly?: true;
   readonly omitSettledLeafNodes?: boolean;
@@ -5083,12 +5083,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ORDER BY retained.ordinal ASC, retained.turn_item_id ASC
               `;
         const boundedTurnItemRows: ReadonlyArray<WindowPayloadRow> =
-          filter?.latestCompletedCompactionItem === true
+          filter?.includeCompletedCompactionItems === true &&
+          filter.turnItemStatuses !== undefined &&
+          !filter.turnItemStatuses.includes("completed") &&
+          (fields === undefined || fields.includes("turnItems")) &&
+          promptRuns === null &&
+          window === undefined
             ? matchedTurnItemRows.concat(
+                // Sorting by ordinal would make SQLite walk the whole thread by its ordinal index.
                 yield* sql<PayloadRow>`
                   SELECT payload_json FROM orchestration_v2_projection_turn_items
+                    INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
                   WHERE thread_id = ${threadId} AND type = 'compaction' AND status = 'completed'
-                  ORDER BY ordinal DESC LIMIT 1
                 `,
               )
             : matchedTurnItemRows;

@@ -102,7 +102,7 @@ export const make = Effect.gen(function* () {
           {
             messageRunIds: [run.id],
             turnItemStatuses: ["pending", "running", "waiting"],
-            latestCompletedCompactionItem: true,
+            includeCompletedCompactionItems: true,
             // The latest run, active runs that hold background work, and rolled-back runs whose
             // items it ignores.
             runStatuses: ["preparing", "starting", "running", "rolled_back"],

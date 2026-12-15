@@ -151,7 +151,8 @@ describe("resolveIdleCompaction", () => {
         claude_personal: { driver: "claudeAgent" },
         opencode_work: {
           driver: "opencode",
-          config: { serverUrl: "http://127.0.0.1:4096", idleCompaction: "onReturn" },
+          // ClaudeSettings rejects this autoCompactWindow, so only a driver-agnostic read sees the mode.
+          config: { autoCompactWindow: "50", idleCompaction: "onReturn" },
         },
       },
     });

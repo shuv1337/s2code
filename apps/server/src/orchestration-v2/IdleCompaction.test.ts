@@ -191,17 +191,19 @@ function records(
 
 function completedCompaction(
   completedAtOffsetMs: number,
+  onProviderThread = providerThreadId,
+  ordinal = 1,
 ): IdleCompactionRecords["turnItems"][number] {
   return {
-    id: TurnItemId.make("compaction-item"),
+    id: TurnItemId.make(`compaction-item-${ordinal}`),
     threadId,
     runId,
     nodeId: NodeId.make("root-node"),
-    providerThreadId,
+    providerThreadId: onProviderThread,
     providerTurnId: null,
     nativeItemRef: null,
     parentItemId: null,
-    ordinal: 1,
+    ordinal,
     status: "completed",
     title: "Compacted context",
     startedAt: at(completedAtOffsetMs),
@@ -382,7 +384,15 @@ describe("idleCompactionWindow", () => {
     const staleUsage = records(cache);
     staleUsage.turnItems = [completedCompaction(MINUTE_MS)];
     expect(idleCompactionWindow(staleUsage, 2 * MINUTE_MS + NOW_MS)).toBeNull();
-    staleUsage.turnItems = [completedCompaction(-MINUTE_MS)];
+    staleUsage.turnItems = [
+      completedCompaction(MINUTE_MS),
+      completedCompaction(2 * MINUTE_MS, ProviderThreadId.make("other-provider-thread"), 2),
+    ];
+    expect(idleCompactionWindow(staleUsage, 2 * MINUTE_MS + NOW_MS)).toBeNull();
+    staleUsage.turnItems = [
+      completedCompaction(-MINUTE_MS),
+      completedCompaction(MINUTE_MS, ProviderThreadId.make("other-provider-thread"), 2),
+    ];
     expect(idleCompactionWindow(staleUsage, NOW_MS)).not.toBeNull();
     // A wake this late would reach the provider after the cache is gone.
     expect(idleCompactionWindow(records({ cacheExpiresInMs: 44_000 }), NOW_MS)).toBeNull();
@@ -408,6 +418,14 @@ describe("IdleCompactionService", () => {
     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
     { mode: "beforeCacheExpires", cacheTtlMs: 5 * MINUTE_MS, reads: 1, dispatches: 0 },
     { mode: "beforeCacheExpires", compactedAfterUsage: true, reads: 1, dispatches: 0 },
+    // Another provider thread's newer compaction must not hide this one's.
+    {
+      mode: "beforeCacheExpires",
+      compactedAfterUsage: "and on another provider thread later",
+      reads: 1,
+      dispatches: 0,
+    },
+    { mode: "beforeCacheExpires", capturing: true, reads: 1, dispatches: 0 },
   ] as const)(
     "loads history only for eligible idle compaction: $mode/$override/$projectDisabled/$instance/$unconfigured",
     (scenario) => {
@@ -428,7 +446,14 @@ describe("IdleCompactionService", () => {
         });
         const data: IdleCompactionRecords = {
           ...base,
-          turnItems: "compactedAfterUsage" in test ? [completedCompaction(1)] : [],
+          turnItems: !("compactedAfterUsage" in test)
+            ? []
+            : test.compactedAfterUsage === true
+              ? [completedCompaction(1)]
+              : [
+                  completedCompaction(1),
+                  completedCompaction(2, ProviderThreadId.make("other-provider-thread"), 2),
+                ],
           thread: {
             ...base.thread,
             providerInstanceId: selectedInstance,
@@ -492,6 +517,21 @@ describe("IdleCompactionService", () => {
         yield* Effect.gen(function* () {
           const sink = yield* EventSink.EventSinkV2;
           yield* sink.write({ events: seedEventsFromRecords(data, "eligible") });
+          if ("capturing" in test) {
+            const outbox = yield* EffectOutbox.EffectOutboxV2;
+            yield* outbox.enqueue([
+              {
+                id: "effect:idle-compaction-capture",
+                commandId: CommandId.make("command:idle-compaction-capture"),
+                threadId,
+                request: {
+                  type: "checkpoint.capture",
+                  runId,
+                  scopeId: CheckpointScopeId.make("scope:idle-compaction-capture"),
+                },
+              },
+            ]);
+          }
           const service = yield* IdleCompactionService.make;
           yield* service.start();
           yield* Effect.yieldNow;
