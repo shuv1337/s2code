@@ -26,6 +26,7 @@ import {
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
 import { feedbackCommand } from "./feedback.ts";
+import { ThreadToolSessionConnector } from "./thread.ts";
 
 vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../auth/EnvironmentAuth.ts")>();
@@ -123,11 +124,11 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
       yield* running === false
         ? fs.remove(runtimeStatePath, { force: true })
         : persistServerRuntimeState({ path: runtimeStatePath, state: runtimeState });
-      using _session = vi
-        .spyOn(McpBridge, "mcpToolSession")
-        .mockReturnValue(Effect.succeed({ call: call ?? (() => Effect.die("no call expected")) }));
-
-      yield* expectOneLine(args, baseDir, stderr);
+      yield* expectOneLine(args, baseDir, stderr).pipe(
+        Effect.provideService(ThreadToolSessionConnector, () =>
+          Effect.succeed({ call: call ?? (() => Effect.die("no call expected")) }),
+        ),
+      );
     }
     // Off is read from the settings file alone: listing opened no database, so none exists.
     const dbPath = path.join(baseDir, "userdata", "statev2.sqlite");
