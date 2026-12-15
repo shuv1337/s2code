@@ -12,14 +12,17 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2DomainEvent,
   type ScheduledTask,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -70,7 +73,11 @@ function scheduledTaskLookupLayer(tasks: ReadonlyMap<ScheduledTaskId, ScheduledT
 }
 
 function records(
-  usage: { readonly usedTokens?: number; readonly cacheExpiresInMs?: number } = {},
+  usage: {
+    readonly usedTokens?: number;
+    readonly cacheExpiresInMs?: number;
+    readonly cacheTtlMs?: number;
+  } = {},
 ): { -readonly [Key in keyof IdleCompactionRecords]: IdleCompactionRecords[Key] } {
   const messageId = MessageId.make("message-1");
   const nodeId = NodeId.make("root-node");
@@ -168,7 +175,10 @@ function records(
           usedTokens: usage.usedTokens ?? 250_000,
           ...(usage.cacheExpiresInMs === undefined
             ? {}
-            : { promptCacheExpiresAt: DateTime.formatIso(at(usage.cacheExpiresInMs)) }),
+            : {
+                promptCacheExpiresAt: DateTime.formatIso(at(usage.cacheExpiresInMs)),
+                promptCacheTtlMs: usage.cacheTtlMs ?? 60 * MINUTE_MS,
+              }),
           updatedAt: DateTime.formatIso(at()),
         },
       },
@@ -176,6 +186,29 @@ function records(
     runtimeRequests: [],
     turnItems: [],
     contextTransfers: [],
+  };
+}
+
+function completedCompaction(
+  completedAtOffsetMs: number,
+): IdleCompactionRecords["turnItems"][number] {
+  return {
+    id: TurnItemId.make("compaction-item"),
+    threadId,
+    runId,
+    nodeId: NodeId.make("root-node"),
+    providerThreadId,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: "Compacted context",
+    startedAt: at(completedAtOffsetMs),
+    completedAt: at(completedAtOffsetMs),
+    updatedAt: at(completedAtOffsetMs),
+    type: "compaction",
+    driver: ProviderDriverKind.make("claudeAgent"),
   };
 }
 
@@ -220,6 +253,20 @@ function seedEventsFromRecords(
       threadId: data.thread.id,
       occurredAt,
       payload: turn,
+    })),
+    ...data.turnItems.map((item, index): OrchestrationV2DomainEvent => ({
+      id: EventId.make(`${prefix}:item:${index}`),
+      type: "turn-item.updated",
+      threadId: data.thread.id,
+      occurredAt,
+      payload: item,
+    })),
+    ...data.runtimeRequests.map((request, index): OrchestrationV2DomainEvent => ({
+      id: EventId.make(`${prefix}:request:${index}`),
+      type: "runtime-request.updated",
+      threadId: data.thread.id,
+      occurredAt,
+      payload: request,
     })),
   ];
 }
@@ -325,6 +372,27 @@ describe("idleCompactionWindow", () => {
     };
     expect(idleCompactionWindow(sideChat, NOW_MS)).toBeNull();
   });
+
+  it("skips focused compactions, usage from before a compaction, and caches too close to expiry", () => {
+    const cache = { cacheExpiresInMs: 60 * MINUTE_MS };
+    const focused = records(cache);
+    focused.messages = [{ ...focused.messages[0]!, text: "/compact focus on auth" }];
+    expect(idleCompactionWindow(focused, NOW_MS)).toBeNull();
+    // A compaction that reported no usage leaves the old context's usage as the latest.
+    const staleUsage = records(cache);
+    staleUsage.turnItems = [completedCompaction(MINUTE_MS)];
+    expect(idleCompactionWindow(staleUsage, 2 * MINUTE_MS + NOW_MS)).toBeNull();
+    staleUsage.turnItems = [completedCompaction(-MINUTE_MS)];
+    expect(idleCompactionWindow(staleUsage, NOW_MS)).not.toBeNull();
+    // A wake this late would reach the provider after the cache is gone.
+    expect(idleCompactionWindow(records({ cacheExpiresInMs: 44_000 }), NOW_MS)).toBeNull();
+    expect(idleCompactionWindow(records({ cacheExpiresInMs: 46_000 }), NOW_MS)).not.toBeNull();
+    const opencode = records(cache);
+    opencode.providerThreads = [
+      { ...opencode.providerThreads[0]!, driver: ProviderDriverKind.make("opencode") },
+    ];
+    expect(idleCompactionWindow(opencode, NOW_MS)).toBeNull();
+  });
 });
 
 describe("IdleCompactionService", () => {
@@ -334,7 +402,12 @@ describe("IdleCompactionService", () => {
     { mode: "beforeCacheExpires", override: "off", reads: 0 },
     { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
     { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
+    { mode: "beforeCacheExpires", driver: "opencode", instance: "opencode", reads: 0 },
+    { mode: "beforeCacheExpires", driver: "cursor", instance: "cursor", reads: 0 },
+    { mode: "beforeCacheExpires", driver: "antigravity", instance: "antigravity", reads: 0 },
     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
+    { mode: "beforeCacheExpires", cacheTtlMs: 5 * MINUTE_MS, reads: 1, dispatches: 0 },
+    { mode: "beforeCacheExpires", compactedAfterUsage: true, reads: 1, dispatches: 0 },
   ] as const)(
     "loads history only for eligible idle compaction: $mode/$override/$projectDisabled/$instance/$unconfigured",
     (scenario) => {
@@ -349,9 +422,13 @@ describe("IdleCompactionService", () => {
           "instance" in test ? test.instance : "claudeAgent",
         );
         const driver = ProviderDriverKind.make("driver" in test ? test.driver : "claudeAgent");
-        const base = records({ cacheExpiresInMs: 2 * MINUTE_MS });
+        const base = records({
+          cacheExpiresInMs: 2 * MINUTE_MS,
+          ...("cacheTtlMs" in test ? { cacheTtlMs: test.cacheTtlMs } : {}),
+        });
         const data: IdleCompactionRecords = {
           ...base,
+          turnItems: "compactedAfterUsage" in test ? [completedCompaction(1)] : [],
           thread: {
             ...base.thread,
             providerInstanceId: selectedInstance,
@@ -433,7 +510,7 @@ describe("IdleCompactionService", () => {
           yield* Deferred.await(done);
         }).pipe(Effect.provide(runtimeLayer), Effect.withTracer(tracer));
         expect(historyReads).toBe(test.reads);
-        expect(dispatches).toBe(test.reads);
+        expect(dispatches).toBe("dispatches" in test ? test.dispatches : test.reads);
       });
     },
   );
@@ -528,11 +605,20 @@ describe("IdleCompactionService", () => {
       threadMode: "fresh_session",
       dispatches: 0,
     },
+    {
+      label: "after a 5m cache expires",
+      nextRunInMs: 10 * MINUTE_MS,
+      cacheTtlMs: 5 * MINUTE_MS,
+      dispatches: 1,
+    },
   ] as const)("compacts a scheduled run at once when its next run is $label", (test) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const taskId = ScheduledTaskId.make("task-1");
-      const base = records({ cacheExpiresInMs: 60 * MINUTE_MS });
+      const base =
+        "cacheTtlMs" in test
+          ? records({ cacheExpiresInMs: test.cacheTtlMs, cacheTtlMs: test.cacheTtlMs })
+          : records({ cacheExpiresInMs: 60 * MINUTE_MS });
       const data: IdleCompactionRecords = {
         ...base,
         runs: base.runs.map((run) =>
@@ -622,6 +708,69 @@ describe("IdleCompactionService", () => {
         yield* Deferred.await(done);
       }).pipe(Effect.provide(runtimeLayer), Effect.withTracer(tracer));
       expect(dispatches).toBe(test.dispatches);
+    }),
+  );
+
+  it.effect.each([
+    { label: "idle" },
+    { label: "settled", settled: true },
+    { label: "snoozed", snoozed: true },
+    { label: "waiting on a request", pendingRequest: true },
+  ] as const)("dispatch drops an idle compaction that became ineligible: $label", (test) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const base = records({ cacheExpiresInMs: 60 * MINUTE_MS });
+      const data: IdleCompactionRecords = {
+        ...base,
+        thread: {
+          ...base.thread,
+          ...("settled" in test ? { settledAt: at() } : {}),
+          ...("snoozed" in test ? { snoozedUntil: at(60 * MINUTE_MS) } : {}),
+        },
+        runtimeRequests:
+          "pendingRequest" in test
+            ? [
+                {
+                  id: RuntimeRequestId.make("request-1"),
+                  nodeId: NodeId.make("root-node"),
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "message" },
+                  createdAt: at(),
+                  resolvedAt: null,
+                },
+              ]
+            : [],
+      };
+      const runtimeLayer = makeIdleCompactionRuntime({
+        settings: { idleCompaction: "beforeCacheExpires" },
+      });
+      const result = yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* sink.write({ events: seedEventsFromRecords(data, "race") });
+        const exit = yield* orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+            messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+            threadId,
+            text: "/compact",
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "server",
+            idleCompaction: "beforeCacheExpires",
+            dispatchMode: { type: "start_immediately" },
+          })
+          .pipe(Effect.exit);
+        const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+        return { reachedProvider: Exit.isFailure(exit), runs: runs.length };
+      }).pipe(Effect.provide(runtimeLayer));
+      // No adapter is registered, so a compaction that gets past the guard fails at the provider.
+      expect(result).toEqual({ reachedProvider: test.label === "idle", runs: 1 });
     }),
   );
 });

@@ -847,11 +847,11 @@ export type IdleCompactionMode = typeof IdleCompactionMode.Type;
 // Keep the mode in `idleCompaction`, but accept strings from older servers.
 const LegacyCompactIdleThreads = Schema.Union([Schema.Boolean, IdleCompactionMode]);
 
-const INSTANCE_IDLE_COMPACTION_MODES = [
+export const INSTANCE_IDLE_COMPACTION_MODES = [
   { value: "default", label: "Use default" },
   ...IDLE_COMPACTION_MODES,
 ] as const;
-const InstanceIdleCompaction = Schema.Literals(
+export const InstanceIdleCompaction = Schema.Literals(
   INSTANCE_IDLE_COMPACTION_MODES.map((mode) => mode.value),
 );
 
@@ -2084,7 +2084,9 @@ export const resolveTextGenerationSelectionEnabled = (
   textGeneratorForSelection(settings, instanceId)?.enabled ??
   resolveProjectProviderInstanceEnabled(settings, projectId, instanceId);
 
-const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
+const decodeInstanceIdleCompaction = Schema.decodeUnknownOption(
+  Schema.Struct({ idleCompaction: Schema.optionalKey(InstanceIdleCompaction) }),
+);
 
 type IdleCompactionSettings = Pick<ServerSettings, "compactIdleThreads" | "idleCompaction">;
 
@@ -2126,8 +2128,8 @@ export const resolveIdleCompaction = (
   const instance = Object.hasOwn(settings.providerInstances, instanceId)
     ? settings.providerInstances[instanceId]
     : undefined;
-  const override = decodeClaudeSettings(instance?.config ?? {}).pipe(
-    Option.map((config) => config.idleCompaction),
+  const override = decodeInstanceIdleCompaction(instance?.config ?? {}).pipe(
+    Option.flatMap((config) => Option.fromUndefinedOr(config.idleCompaction)),
     Option.getOrElse(() => "default" as const),
   );
   return override === "default" ? globalIdleCompaction(settings) : override;

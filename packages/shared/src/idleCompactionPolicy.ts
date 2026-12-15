@@ -1,0 +1,56 @@
+/** Interactive threads skip proactive compaction of caches shorter than this (5m API-key caches). */
+export const IDLE_COMPACTION_MIN_PROACTIVE_TTL_MS = 15 * 60_000;
+/** A proactive compaction this close to expiry would land on a cold cache, so it is skipped. */
+export const IDLE_COMPACTION_WARM_MARGIN_MS = 45_000;
+/** Time before expiry to start, so the session can resume and compact while the cache is warm. */
+export const IDLE_COMPACTION_LEAD_MS = 2 * 60_000;
+
+// A typed `/compact`, with or without instructions, is already the compaction.
+export const COMPACT_COMMAND_PATTERN = /^\/compact(?:\s|$)/i;
+
+// Claude's 1h cache plus slack.
+const CLAUDE_ON_RETURN_FALLBACK_TTL_MS = 70 * 60_000;
+const ANTHROPIC_MODEL_PATTERN = /anthropic\/|claude|opus|sonnet|haiku/i;
+
+export interface IdleCompactionSupport {
+  /** Compacts shortly before the prompt cache expires. */
+  readonly proactive: boolean;
+  /** Offers to compact before the next send once the cache has gone cold. */
+  readonly onReturn: boolean;
+  /** How long after the last usage the cache counts as cold when the provider reports no TTL. */
+  readonly onReturnFallbackTtlMs: (model: string | null | undefined) => number | null;
+}
+
+const UNSUPPORTED: IdleCompactionSupport = {
+  proactive: false,
+  onReturn: false,
+  onReturnFallbackTtlMs: () => null,
+};
+
+/** Only Anthropic routes have a known cache lifetime; other OpenCode routes stay unsupported. */
+const openCodeOnReturnFallbackTtlMs = (model: string | null | undefined): number | null =>
+  model != null && ANTHROPIC_MODEL_PATTERN.test(model) ? CLAUDE_ON_RETURN_FALLBACK_TTL_MS : null;
+
+export function driverIdleCompactionSupport(
+  driver: string | null | undefined,
+): IdleCompactionSupport {
+  switch (driver) {
+    case "claudeAgent":
+      return {
+        proactive: true,
+        onReturn: true,
+        onReturnFallbackTtlMs: () => CLAUDE_ON_RETURN_FALLBACK_TTL_MS,
+      };
+    case "opencode":
+      return {
+        proactive: false,
+        onReturn: true,
+        onReturnFallbackTtlMs: openCodeOnReturnFallbackTtlMs,
+      };
+    default:
+      return UNSUPPORTED;
+  }
+}
+
+export const supportsProactiveIdleCompaction = (driver: string | null | undefined): boolean =>
+  driverIdleCompactionSupport(driver).proactive;

@@ -572,6 +572,8 @@ export interface ProjectionRecordFilter {
   readonly turnItemRequestIds?: ReadonlyArray<RuntimeRequestId>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
   readonly turnItemStatuses?: ReadonlyArray<OrchestrationV2TurnItem["status"]>;
+  /** Appends the thread's latest completed compaction item after the matched turn items. */
+  readonly latestCompletedCompactionItem?: true;
   /** Keep app-owned tasks, live nodes, attempts of queued or preparing runs and workspace preparation commands. */
   readonly archiveWorkOnly?: true;
   readonly omitSettledLeafNodes?: boolean;
@@ -5015,7 +5017,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           promptRuns !== null
             ? undefined
             : yield* retainedWindowRows(threadId, window);
-        const boundedTurnItemRows: ReadonlyArray<WindowPayloadRow> =
+        const matchedTurnItemRows: ReadonlyArray<WindowPayloadRow> =
           (fields !== undefined && !fields.includes("turnItems")) ||
           // A command read loads its items once its runs are known.
           promptRuns !== null ||
@@ -5080,6 +5082,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   )
                 ORDER BY retained.ordinal ASC, retained.turn_item_id ASC
               `;
+        const boundedTurnItemRows: ReadonlyArray<WindowPayloadRow> =
+          filter?.latestCompletedCompactionItem === true
+            ? matchedTurnItemRows.concat(
+                yield* sql<PayloadRow>`
+                  SELECT payload_json FROM orchestration_v2_projection_turn_items
+                  WHERE thread_id = ${threadId} AND type = 'compaction' AND status = 'completed'
+                  ORDER BY ordinal DESC LIMIT 1
+                `,
+              )
+            : matchedTurnItemRows;
         // Decode items once for cohort ids and projection; repeated parsing duplicates retained tool output.
         const decodedTurnItems = yield* decodeRows(
           decodeTurnItemPayload,

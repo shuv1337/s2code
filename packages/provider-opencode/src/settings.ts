@@ -1,6 +1,8 @@
 // Shared with the client settings form; keep schema code browser-safe.
 import {
   CustomModelSetting,
+  INSTANCE_IDLE_COMPACTION_MODES,
+  InstanceIdleCompaction,
   makeBinaryPathSetting,
   makeProviderSettingsSchema,
   secretSetting,
@@ -54,9 +56,25 @@ export const OpenCodeSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
+    idleCompaction: InstanceIdleCompaction.pipe(
+      Schema.withDecodingDefault(Effect.succeed("default" as const)),
+      Schema.annotateKey({
+        title: "Compact idle threads",
+        description:
+          "When to compact an idle thread on a Claude model over 200,000 tokens: after you return, or never. Overrides the default in Providers > Advanced.",
+        providerSettingsForm: {
+          control: "select",
+          // Proactive compaction needs a known cache lifetime, which OpenCode does not report yet.
+          options: INSTANCE_IDLE_COMPACTION_MODES.filter(
+            (mode) => mode.value !== "beforeCacheExpires",
+          ),
+          clearWhenEmpty: "omit",
+        },
+      }),
+    ),
   },
   {
-    order: ["binaryPath", "serverUrl", "serverPassword"],
+    order: ["binaryPath", "serverUrl", "serverPassword", "idleCompaction"],
   },
 );
 export type OpenCodeSettings = typeof OpenCodeSettings.Type;

@@ -22,6 +22,7 @@ const claude = ProviderInstanceId.make("claudeAgent");
 const claudeWork = ProviderInstanceId.make("claude_work");
 const claudeOtherHome = ProviderInstanceId.make("claude_other_home");
 const codex = ProviderInstanceId.make("codex");
+const opencode = ProviderInstanceId.make("opencode");
 const lastTurnAt = "2026-10-30T14:23:02.000Z";
 const returnedAt = "2026-10-30T23:03:21.000Z";
 
@@ -44,18 +45,19 @@ function sendInput(
     readonly text?: string;
     readonly threadIdle?: boolean;
     readonly rewound?: boolean;
+    readonly model?: string;
   } = {},
 ) {
   const source = overrides.source ?? claude;
-  const sourceSelection = {
-    instanceId: source,
-    model: source === codex ? "gpt-5.4" : "claude-opus-4-6",
-  };
+  const modelFor = (instanceId: ProviderInstanceId) =>
+    overrides.model ?? (instanceId === codex ? "gpt-5.4" : "claude-opus-4-6");
+  const sourceSelection = { instanceId: source, model: modelFor(source) };
   const providers = [
     { instanceId: claude, driver: "claudeAgent", groupKey: "claude:~/.claude" },
     { instanceId: claudeWork, driver: "claudeAgent", groupKey: "claude:~/.claude" },
     { instanceId: claudeOtherHome, driver: "claudeAgent", groupKey: "claude:~/.claude-other" },
     { instanceId: codex, driver: "codex", groupKey: "codex:~/.codex" },
+    { instanceId: opencode, driver: "opencode", groupKey: "opencode" },
   ].map(({ instanceId, driver, groupKey }) => ({
     instanceId,
     driver: ProviderDriverKind.make(driver),
@@ -172,10 +174,7 @@ function sendInput(
   return {
     projection,
     visibleTurnItems: visibleTurnItems as never,
-    selection: {
-      instanceId: selected,
-      model: selected === codex ? "gpt-5.4" : "claude-opus-4-6",
-    },
+    selection: { instanceId: selected, model: modelFor(selected) },
     providers,
     settings: { ...DEFAULT_SERVER_SETTINGS, ...overrides.settings },
     text: overrides.text ?? "back again",
@@ -191,6 +190,35 @@ describe("compactBeforeSendTokens", () => {
     { name: "under 200K", usedTokens: 150_000, expected: false },
     { name: "with idle compaction off", settings: { idleCompaction: "off" }, expected: false },
     { name: "on a Codex thread", source: codex, selected: codex, expected: false },
+    {
+      name: "on an OpenCode Claude thread",
+      source: opencode,
+      selected: opencode,
+      model: "anthropic/claude-opus-4-6",
+      expected: true,
+    },
+    {
+      name: "on an OpenCode DeepSeek thread",
+      source: opencode,
+      selected: opencode,
+      model: "deepseek/deepseek-chat",
+      expected: false,
+    },
+    {
+      name: "on an OpenCode Claude thread with the instance set to Never",
+      source: opencode,
+      selected: opencode,
+      model: "anthropic/claude-opus-4-6",
+      settings: {
+        providerInstances: {
+          [opencode]: {
+            driver: ProviderDriverKind.make("opencode"),
+            config: { idleCompaction: "off" },
+          },
+        },
+      },
+      expected: false,
+    },
     {
       name: "after Claude's resume dialog was answered Don't ask again",
       dismissed: true,

@@ -149,9 +149,16 @@ describe("resolveIdleCompaction", () => {
       providerInstances: {
         claude_work: { driver: "claudeAgent", config: { idleCompaction: "onReturn" } },
         claude_personal: { driver: "claudeAgent" },
+        opencode_work: {
+          driver: "opencode",
+          config: { serverUrl: "http://127.0.0.1:4096", idleCompaction: "onReturn" },
+        },
       },
     });
     expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claude_work"))).toBe(
+      "onReturn",
+    );
+    expect(resolveIdleCompaction(settings, ProviderInstanceId.make("opencode_work"))).toBe(
       "onReturn",
     );
     expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claude_personal"))).toBe("off");

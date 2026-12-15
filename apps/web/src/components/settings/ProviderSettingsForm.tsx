@@ -162,6 +162,12 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
     ),
   ],
   [
+    "When to compact an idle thread on a Claude model over 200,000 tokens: after you return, or never. Overrides the default in Providers > Advanced.",
+    msg(
+      "When to compact an idle thread on a Claude model over 200,000 tokens: after you return, or never. Overrides the default in Providers > Advanced.",
+    ),
+  ],
+  [
     "Google account and Gemini Enterprise use your existing plan. Gemini API key and Agent Platform charge per use to your key or Google Cloud project.",
     msg(
       "Google account and Gemini Enterprise use your existing plan. Gemini API key and Agent Platform charge per use to your key or Google Cloud project.",
