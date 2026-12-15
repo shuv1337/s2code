@@ -109,7 +109,8 @@ function McpServerForm({
   const formId = useId();
   const save = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const signOut = useAtomCommand(serverEnvironment.mcpGatewaySignOut, { reportFailure: false });
-  const [draft, setDraft] = useState(() => initialDraft(mode));
+  const [initial] = useState(() => initialDraft(mode));
+  const [draft, setDraft] = useState(initial);
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -119,9 +120,7 @@ function McpServerForm({
   const [removed, setRemoved] = useState(false);
   if (!removed && mode.kind === "edit" && !names.has(mode.name)) setRemoved(true);
   const importRequirements =
-    mode.kind === "import"
-      ? { initial: initialDraft(mode), withheld: mode.server.withheld }
-      : undefined;
+    mode.kind === "import" ? { initial, withheld: mode.server.withheld } : undefined;
   const problem = attempted ? draftProblem(draft, taken, importRequirements) : undefined;
 
   const update = (patch: Partial<McpServerDraft>) =>
@@ -229,8 +228,9 @@ function McpServerForm({
                 <T>Enter these values again before adding:</T>
               </p>
               <ul className="mt-1 list-disc pl-5 text-muted-foreground">
-                {mode.server.valuesToEnter.map((value) => (
-                  <li key={value}>
+                {mode.server.valuesToEnter.map((value, index) => (
+                  // oxlint-disable-next-line react/no-array-index-key -- duplicate withheld labels need distinct rows
+                  <li key={`${value}:${index}`}>
                     <code>{value}</code>
                   </li>
                 ))}

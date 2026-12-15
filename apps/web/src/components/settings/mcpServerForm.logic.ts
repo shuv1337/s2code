@@ -109,6 +109,7 @@ export type McpServerDraftProblem =
 
 const isServerName = Schema.is(McpServerName);
 const VARIABLE_NAME = /^[^\s=:]+$/;
+const hasRedactedPlaceholder = (value: string) => /\bredacted\b/.test(value);
 // The server expands `${NAME}`, `${NAME:-default}` and `${env:NAME}` when a session starts.
 const ENVIRONMENT_REFERENCE = /\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}/g;
 
@@ -134,13 +135,14 @@ export function draftProblem(
   const name = draft.name.trim();
   if (!isServerName(name)) return { field: "name", reason: "invalid" };
   if (taken.has(name)) return { field: "name", reason: "taken" };
-  if (draft.kind === "stdio" && draft.command.trim().length === 0) {
+  const command = draft.command.trim();
+  if (draft.kind === "stdio" && command.length === 0) {
     return { field: "command", reason: "missing" };
   }
   if (
     draft.kind === "stdio" &&
     importRequirements?.withheld.some(({ kind }) => kind === "command") === true &&
-    draft.command === importRequirements.initial.command
+    (command === importRequirements.initial.command.trim() || hasRedactedPlaceholder(command))
   ) {
     return { field: "command", reason: "reenter" };
   }
@@ -150,7 +152,7 @@ export function draftProblem(
     if (!isHttpUrl(url)) return { field: "url", reason: "invalid" };
     if (
       importRequirements?.withheld.some(({ kind }) => kind === "url") === true &&
-      draft.url === importRequirements.initial.url
+      (url === importRequirements.initial.url.trim() || hasRedactedPlaceholder(url))
     ) {
       return { field: "url", reason: "reenter" };
     }
@@ -166,17 +168,12 @@ export function draftProblem(
   }
   if (draft.kind === "stdio" && importRequirements !== undefined) {
     const args = draft.args.split("\n");
-    const initialArgs = importRequirements.initial.args.split("\n");
-    for (const value of importRequirements.withheld) {
-      if (value.kind !== "argument") continue;
-      const argument = args[value.index];
-      if (
-        argument === undefined ||
-        argument.trim().length === 0 ||
-        argument === initialArgs[value.index]
-      ) {
-        return { field: "argument", index: value.index };
-      }
+    const hasWithheldArgument = importRequirements.withheld.some(({ kind }) => kind === "argument");
+    const placeholder = hasWithheldArgument
+      ? args.findIndex((argument) => hasRedactedPlaceholder(argument.trim()))
+      : -1;
+    if (placeholder !== -1) {
+      return { field: "argument", index: placeholder };
     }
   }
   const seen = new Set<string>();

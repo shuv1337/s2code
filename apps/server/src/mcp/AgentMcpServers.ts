@@ -561,7 +561,9 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
   for (const config of yield* configFiles) {
     const file = yield* fs.realPath(config.path).pipe(Effect.orElseSucceed(() => config.path));
     if (read.has(file)) continue;
-    const text = yield* readConfigFile(fs, config.path).pipe(Effect.option);
+    const info = yield* fs.stat(file).pipe(Effect.option);
+    if (Option.isNone(info) || info.value.type !== "File") continue;
+    const text = yield* readConfigFile(fs, file).pipe(Effect.option);
     if (Option.isNone(text) || text.value === undefined) continue;
     const contents = text.value;
     read.add(file);
@@ -599,7 +601,7 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
     servers: yield* Effect.forEach(
       servers,
       (server) =>
-        server.transport?.type !== "http"
+        server.transport?.type !== "http" || server.transport.url === "https://redacted.invalid/"
           ? Effect.succeed(server)
           : icons.value
               .iconFor(server.transport.url)

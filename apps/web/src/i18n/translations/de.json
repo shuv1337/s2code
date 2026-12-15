@@ -18364,7 +18364,7 @@
   "6fd96e18f0c2ae6a": "Jeder Agent erhält ihn über S2Code. Die eigene Konfiguration des Agenten bleibt unverändert.",
   "c6441dec648218e1": "Jeder Agent in dieser Umgebung erhält ihn.",
   "dc634d8a4725cea7": "URL",
-  "64132ac0292d6a19": "Enter these values again before adding:",
+  "64132ac0292d6a19": "Diese Werte vor dem Hinzufügen erneut eingeben:",
   "4b38d6d240fa28ea": "Argumente, eines pro Zeile",
   "6447d18e36447191": "Header",
   "9cdd790f59a62a8e": "Umgebungsvariablen",
@@ -18392,18 +18392,18 @@
   "27b44316eab62b46": "Server hinzufügen",
   "2b0f8d651969c82d": "S2Code hat bereits einen Server mit diesem Namen.",
   "d5ae1220fef464ca": "Verwende Kleinbuchstaben, Ziffern, - und _, beginnend mit einem Buchstaben.",
-  "fb1b2ef5215d17eb": "Enter the command again; the value from the agent's config was withheld.",
+  "fb1b2ef5215d17eb": "Gib den Befehl erneut ein; der Wert aus der Agentenkonfiguration wurde ausgeblendet.",
   "b8f689eb90bde889": "Gib den Befehl ein, der den Server startet.",
-  "358146f9aabd8c5f": "Enter the URL again; credentials in the agent's config were withheld.",
+  "358146f9aabd8c5f": "Gib die URL erneut ein; Anmeldedaten in der Agentenkonfiguration wurden ausgeblendet.",
   "5997d8db800cf069": "Gib die URL des Servers ein.",
   "eed34bc76fe74838": "Gib eine http://- oder https://-URL ein.",
   "689defe20bdd5f82": [
-    "Enter argument ",
+    "Argument ",
     {
       "i": 1,
       "v": "v"
     },
-    " again."
+    " erneut eingeben."
   ],
   "7c9b0b2119661b39": "Gib die Client-ID ein, die du registriert hast.",
   "c2ac0eee8da337ef": "Gib ihm einen Namen ohne Leerzeichen.",

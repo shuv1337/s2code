@@ -102,5 +102,31 @@ describe("isAgentMcpServerInT3", () => {
         },
       }),
     ).toBe(false);
+    expect(
+      isAgentMcpServerInT3(remote, {
+        tracker: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://user:changed@tracker.example/mcp?key=${TRACKER_KEY}",
+            headers: [],
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isAgentMcpServerInT3(
+        {
+          ...remote,
+          transport: { type: "http", url: "https://redacted.invalid/", headers: [] },
+        },
+        {
+          tracker: {
+            enabled: true,
+            transport: { type: "http", url: "https://tracker.example/mcp", headers: [] },
+          },
+        },
+      ),
+    ).toBe(true);
   });
 });

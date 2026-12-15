@@ -173,9 +173,11 @@ function sameAddress(found: AgentMcpServer, saved: McpServerTransport): boolean 
   if (transport === undefined) return false;
   if (transport.type === "http" || saved.type === "http") {
     if (transport.type !== "http" || saved.type !== "http") return false;
-    return found.withheld.some(({ kind }) => kind === "url")
-      ? transport.url === redactUrlForComparison(saved.url)
-      : transport.url === saved.url;
+    if (!found.withheld.some(({ kind }) => kind === "url")) return transport.url === saved.url;
+    return (
+      transport.url === "https://redacted.invalid/" ||
+      transport.url === redactUrlForComparison(saved.url)
+    );
   }
   const withheldArguments = new Set(
     found.withheld.flatMap((value) => (value.kind === "argument" ? [value.index] : [])),

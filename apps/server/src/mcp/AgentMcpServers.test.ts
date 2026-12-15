@@ -6,9 +6,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import * as AgentMcpServers from "./AgentMcpServers.ts";
+import * as McpServerIcons from "./McpServerIcons.ts";
 import {
   parseClaudeJson,
   parseCodexToml,
@@ -296,13 +298,13 @@ it("keeps each parser's compatible references and withholds references whose mea
 
   const cursor = parseCursorJson(
     json(
-      ["${env:SAFE}", "plain"],
+      ["${env:SAFE}", "${workspaceFolder}", "plain"],
       "https://${env:HOST}/mcp?team=${env:TEAM}",
       "${env:BIN}/fake-mcp",
     ),
   );
   assert.equal(stdio(cursor)?.command, "${env:BIN}/fake-mcp");
-  assert.deepStrictEqual(stdio(cursor)?.args, ["${env:SAFE}", "plain"]);
+  assert.deepStrictEqual(stdio(cursor)?.args, ["${env:SAFE}", "redacted", "plain"]);
   assert.equal(remote(cursor)?.url, "https://${env:HOST}/mcp?team=${env:TEAM}");
 
   const literal = parseLiteralMcpServersJson(
@@ -334,7 +336,13 @@ url = "\${MCP_URL}"
         servers: {
           local: {
             type: "local",
-            command: ["{file:~/mcp-command}", "{env:SAFE}", "${LITERAL}", "{file:~/token}"],
+            command: [
+              "{file:~/mcp-command}",
+              "{env:SAFE}",
+              "Bearer {env:TOKEN}",
+              "${LITERAL}",
+              "{file:~/token}",
+            ],
           },
           remote: { type: "remote", url: "https://{env:HOST}/mcp?team={env:TEAM}" },
           fileRemote: { type: "remote", url: "{file:~/mcp-url}" },
@@ -343,12 +351,17 @@ url = "\${MCP_URL}"
     }),
   );
   assert.equal(stdio(openCode)?.command, "redacted");
-  assert.deepStrictEqual(stdio(openCode)?.args, ["${SAFE}", "redacted", "redacted"]);
+  assert.deepStrictEqual(stdio(openCode)?.args, [
+    "${SAFE}",
+    "Bearer ${TOKEN}",
+    "redacted",
+    "redacted",
+  ]);
   assert.equal(remote(openCode)?.url, "https://${HOST}/mcp?team=${TEAM}");
   assert.deepStrictEqual(openCode.find(({ name }) => name === "local")?.withheld, [
     { kind: "command" },
-    { kind: "argument", index: 1 },
     { kind: "argument", index: 2 },
+    { kind: "argument", index: 3 },
   ]);
   assert.deepStrictEqual(
     openCode.find(({ name }) => name === "fileRemote"),
@@ -361,6 +374,86 @@ url = "\${MCP_URL}"
       disabled: false,
     },
   );
+});
+
+it("redacts credential-bearing URI spellings and keeps realistic non-secret arguments", () => {
+  const args = [
+    "--url=https://user:obviously-fake-url-secret@mcp.example/path",
+    "MCP_URL=postgresql://user:obviously-fake-dsn-secret@db.example/database",
+    "redis://:obviously-fake-redis-secret@redis.example/0",
+    "--accessToken",
+    "obviously-fake-camel-secret",
+    "-HX-Api-Key: obviously-fake-header-secret",
+    "--no-auth",
+    "--stdio",
+    "Bearer ${TOKEN}",
+    "${MY_COMPANY_PRODUCTION_MCP_API_TOKEN}",
+    "Use basic authentication",
+    "@modelcontextprotocol/server-everything-with-a-long-name",
+    "/home/developer/projects/really-long-workspace-name/node_modules/.bin/mcp-server",
+    "/nix/store/0123456789abcdefghijklmnopqrstuv-mcp-server/bin/server",
+    "--this-is-a-very-long-command-line-flag-name",
+    "ordinary-long-kebab-case-identifier-without-a-secret",
+  ];
+  const servers = parseClaudeJson(
+    JSON.stringify({
+      mcpServers: {
+        local: { command: "fake-mcp", args },
+        whitespace: {
+          url: " https://user:obviously-fake-leading-secret@mcp.example/mcp?key=obviously-fake-query-secret ",
+        },
+        normalized: {
+          url: "https:////user:obviously-fake-normalized-secret@mcp.example/path",
+        },
+        bareQuery: { url: "https://mcp.example/mcp?obviously-fake-bare-secret" },
+      },
+    }),
+  );
+  const local = servers.find(({ name }) => name === "local");
+  assert.deepStrictEqual(local?.transport, {
+    type: "stdio",
+    command: "fake-mcp",
+    args: [
+      "--url=https://redacted@mcp.example/path",
+      "MCP_URL=postgresql://redacted@db.example/database",
+      "redis://redacted@redis.example/0",
+      "--accessToken",
+      "redacted",
+      "-HX-Api-Key: redacted",
+      "--no-auth",
+      "--stdio",
+      "Bearer ${TOKEN}",
+      "${MY_COMPANY_PRODUCTION_MCP_API_TOKEN}",
+      "Use basic authentication",
+      "@modelcontextprotocol/server-everything-with-a-long-name",
+      "/home/developer/projects/really-long-workspace-name/node_modules/.bin/mcp-server",
+      "/nix/store/0123456789abcdefghijklmnopqrstuv-mcp-server/bin/server",
+      "--this-is-a-very-long-command-line-flag-name",
+      "ordinary-long-kebab-case-identifier-without-a-secret",
+    ],
+    env: [],
+  });
+  const encoded = JSON.stringify(servers);
+  for (const credential of [
+    "obviously-fake-url-secret",
+    "obviously-fake-dsn-secret",
+    "obviously-fake-redis-secret",
+    "obviously-fake-camel-secret",
+    "obviously-fake-header-secret",
+    "obviously-fake-leading-secret",
+    "obviously-fake-query-secret",
+    "obviously-fake-normalized-secret",
+    "obviously-fake-bare-secret",
+  ]) {
+    assert.notInclude(encoded, credential);
+  }
+  const urlOf = (name: string) => {
+    const transport = servers.find((server) => server.name === name)?.transport;
+    return transport?.type === "http" ? transport.url : undefined;
+  };
+  assert.equal(urlOf("whitespace"), "https://redacted@mcp.example/mcp?key=redacted");
+  assert.equal(urlOf("normalized"), "https://redacted.invalid/");
+  assert.equal(urlOf("bareQuery"), "https://mcp.example/mcp?redacted");
 });
 
 it.effect("removes planted credentials from the encoded payload for every scanned agent", () =>
@@ -483,6 +576,59 @@ it.effect("skips an oversized config while still listing other agents", () =>
     Effect.scoped,
     Effect.provide(AgentMcpServers.layer.pipe(Layer.provideMerge(NodeServices.layer))),
   ),
+);
+
+it.effect("skips non-regular configs and does not fetch an icon for a withheld URL", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped();
+    yield* fs.makeDirectory(path.join(home, ".claude.json"));
+    yield* fs.makeDirectory(path.join(home, ".kiro", "settings"), { recursive: true });
+    yield* fs.writeFileString(
+      path.join(home, ".kiro", "settings", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          hidden: { url: "${MCP_URL}" },
+          visible: { url: "https://mcp.example/mcp" },
+        },
+      }),
+    );
+    const iconUrls = yield* Ref.make<ReadonlyArray<string>>([]);
+    const icons = McpServerIcons.McpServerIcons.of({
+      iconFor: (url) =>
+        Ref.update(iconUrls, (urls) => [...urls, url]).pipe(
+          Effect.as("data:image/png;base64,AA=="),
+        ),
+    });
+    const agentLayer = AgentMcpServers.layer.pipe(
+      Layer.provideMerge(NodeServices.layer),
+      Layer.provideMerge(Layer.succeed(McpServerIcons.McpServerIcons, icons)),
+    );
+    const { servers } = yield* Effect.gen(function* () {
+      const agentServers = yield* AgentMcpServers.AgentMcpServers;
+      return yield* agentServers.list.pipe(
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+    }).pipe(Effect.provide(agentLayer));
+    assert.deepStrictEqual(yield* Ref.get(iconUrls), ["https://mcp.example/mcp"]);
+    assert.deepStrictEqual(
+      servers.map(({ name, transport, icon }) => ({ name, transport, icon })),
+      [
+        {
+          name: "hidden",
+          transport: { type: "http", url: "https://redacted.invalid/", headers: [] },
+          icon: undefined,
+        },
+        {
+          name: "visible",
+          transport: { type: "http", url: "https://mcp.example/mcp", headers: [] },
+          icon: "data:image/png;base64,AA==",
+        },
+      ],
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("lists a config file two agents reach once, past one that doesn't parse", () =>
