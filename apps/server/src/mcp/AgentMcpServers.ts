@@ -16,7 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { parse as parseJsonc } from "jsonc-parser";
+import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 
 import * as McpServerIcons from "./McpServerIcons.ts";
@@ -42,12 +42,20 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const stringOf = (value: unknown) => (typeof value === "string" ? value : undefined);
 
+const plainReference = (value: string) => (REFERENCE.test(value) ? value : undefined);
+
 /** Written values stay behind for the user to enter again; a plain reference comes along. */
-function variables(record: unknown, valuesToEnter: Array<string>, label = (name: string) => name) {
+function variables(
+  record: unknown,
+  valuesToEnter: Array<string>,
+  label = (name: string) => name,
+  reference: (value: string) => string | undefined = plainReference,
+) {
   if (!isRecord(record)) return [];
   return Object.entries(record).flatMap(([name, value]) => {
     if (typeof value !== "string") return [];
-    if (REFERENCE.test(value)) return [{ name, value, sensitive: false }];
+    const carried = reference(value);
+    if (carried !== undefined) return [{ name, value: carried, sensitive: false }];
     valuesToEnter.push(label(name));
     return [{ name, value: "", sensitive: true }];
   });
@@ -201,6 +209,111 @@ export function parseCodexToml(text: string): ReadonlyArray<FoundMcpServer> {
   });
 }
 
+const OPENCODE_ENTRY_KEYS = new Set([
+  "type",
+  "command",
+  "environment",
+  "url",
+  "headers",
+  "enabled",
+  "disabled",
+]);
+const OPENCODE_OAUTH_KEYS = new Set(["client_id", "clientId", "client_secret", "clientSecret"]);
+const OPENCODE_ENV = /\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const OPENCODE_REFERENCE = /^(?:(?:Bearer|Basic|Token) )?\{env:[A-Za-z_][A-Za-z0-9_]*\}$/;
+
+// OpenCode writes `{env:NAME}` where T3 reads `${NAME}`. They differ for an unset variable only:
+// OpenCode starts the server with an empty value, T3 leaves the server out and names the variable.
+const fromOpenCodeEnv = (text: string) =>
+  text.replace(OPENCODE_ENV, (_match, name: string) => `\${${name}}`);
+// `{file:path}` and a reference inside other text are values to enter: T3 reads neither.
+const openCodeReference = (value: string) =>
+  OPENCODE_REFERENCE.test(value) ? fromOpenCodeEnv(value) : undefined;
+const isOpenCodeServer = (entry: unknown): entry is Record<string, unknown> =>
+  isRecord(entry) && (entry.type === "local" || entry.type === "remote");
+
+function openCodeEntry(name: string, entry: Record<string, unknown>): FoundMcpServer | undefined {
+  const valuesToEnter: Array<string> = [];
+  // T3 keeps a registered client's id and secret; every other sign-in setting is left out.
+  const oauth = entry.type === "remote" && isRecord(entry.oauth) ? entry.oauth : {};
+  const clientId = (stringOf(oauth.client_id) ?? stringOf(oauth.clientId))?.trim() || undefined;
+  const dropped = Object.keys(entry).flatMap((key) => {
+    if (OPENCODE_ENTRY_KEYS.has(key)) return [];
+    if (key !== "oauth" || clientId === undefined) return [key];
+    return Object.keys(oauth).flatMap((setting) =>
+      OPENCODE_OAUTH_KEYS.has(setting) ? [] : [`oauth.${setting}`],
+    );
+  });
+  const common = {
+    valuesToEnter,
+    dropped,
+    disabled: entry.disabled === true || entry.enabled === false,
+  };
+  if (entry.type === "local") {
+    const [command, ...args] = Array.isArray(entry.command)
+      ? entry.command.map((part) => (typeof part === "string" ? fromOpenCodeEnv(part) : undefined))
+      : [];
+    const env = variables(entry.environment, valuesToEnter, undefined, openCodeReference);
+    return found(name, { type: "stdio", command, args, env }, common);
+  }
+  const headers = variables(
+    entry.headers,
+    valuesToEnter,
+    (header) => `${header} header`,
+    openCodeReference,
+  );
+  const secret = stringOf(oauth.client_secret) ?? stringOf(oauth.clientSecret);
+  const secretReference = secret === undefined ? undefined : openCodeReference(secret);
+  if (clientId !== undefined && secret !== undefined && secretReference === undefined) {
+    valuesToEnter.push("OAuth client secret");
+  }
+  return found(
+    name,
+    {
+      type: "http",
+      url: fromOpenCodeEnv(stringOf(entry.url) ?? ""),
+      headers,
+      ...(clientId === undefined
+        ? {}
+        : {
+            oauth: {
+              clientId: fromOpenCodeEnv(clientId),
+              ...(secret === undefined
+                ? {}
+                : {
+                    clientSecret: {
+                      value: secretReference ?? "",
+                      sensitive: secretReference === undefined,
+                    },
+                  }),
+            },
+          }),
+    },
+    common,
+  );
+}
+
+/**
+ * OpenCode's and Shuvcode's `opencode.json`: `mcp.servers.<name>`, or `mcp.<name>` as older
+ * configs write it. As both CLIs read it, an entry with a `type` is a server whatever its name,
+ * so `mcp.servers` holds servers only when it isn't one itself.
+ */
+export function parseOpenCodeJson(text: string): ReadonlyArray<FoundMcpServer> {
+  // The CLIs ignore a file that doesn't parse, where the parser would still hand back its start.
+  const errors: Array<ParseError> = [];
+  const file: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0 || !isRecord(file) || !isRecord(file.mcp)) return [];
+  const { servers } = file.mcp;
+  // The CLIs let `mcp.servers` win over an older entry of the same name.
+  const entries = new Map([
+    ...Object.entries(file.mcp),
+    ...(isRecord(servers) && !isOpenCodeServer(servers) ? Object.entries(servers) : []),
+  ]);
+  return [...entries].flatMap(([name, entry]) =>
+    isOpenCodeServer(entry) ? (openCodeEntry(name, entry) ?? []) : [],
+  );
+}
+
 interface ConfigFile {
   readonly agent: string;
   readonly driver: ProviderDriverKind;
@@ -259,6 +372,20 @@ const configFiles = Effect.gen(function* () {
       path: path.join(dir("FX_HOME", ".fx"), "mcp.json"),
       parse: parseMcpServersJson,
     },
+    // Both run on the OpenCode driver and read either file name from `$OPENCODE_CONFIG_DIR`, else
+    // from their own folder under `$XDG_CONFIG_HOME`. A folder both read lists under the first.
+    ...(["Shuvcode", "OpenCode"] as const).flatMap((agent) =>
+      ["opencode.json", "opencode.jsonc"].map((file) => ({
+        agent,
+        driver: ProviderDriverKind.make("opencode"),
+        path: path.join(
+          env.OPENCODE_CONFIG_DIR?.trim() ||
+            path.join(dir("XDG_CONFIG_HOME", ".config"), agent.toLowerCase()),
+          file,
+        ),
+        parse: parseOpenCodeJson,
+      })),
+    ),
   ] satisfies ReadonlyArray<ConfigFile>;
 });
 
@@ -266,12 +393,15 @@ const configFiles = Effect.gen(function* () {
 function sameServerKey({ name, transport, unsupported }: Omit<FoundMcpServer, "disabled">) {
   if (transport === undefined) return [name, unsupported].join("\n");
   const values = transport.type === "stdio" ? transport.env : transport.headers;
+  // Another sign-in client is another server. Its secret here is a reference or left to enter.
+  const oauth = transport.type === "http" ? transport.oauth : undefined;
   // Length-prefixed, so arguments that join to the same command line stay apart.
   const exact = (text: string) => `${text.length}:${text}`;
   return [
     name,
     transport.type,
     ...(transport.type === "stdio" ? [transport.command, ...transport.args] : [transport.url]),
+    ...(oauth === undefined ? [] : ["oauth", oauth.clientId, oauth.clientSecret?.value ?? ""]),
     ...values.flatMap(({ name: key, value }) => [key, value]),
   ]
     .map(exact)
@@ -316,9 +446,14 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
       dropped: Array<string>;
     }
   >();
+  // A file two agents reach, such as one symlinked into both folders, names its servers once.
+  const read = new Set<string>();
   for (const config of yield* configFiles) {
+    const file = yield* fs.realPath(config.path).pipe(Effect.orElseSucceed(() => config.path));
+    if (read.has(file)) continue;
     const text = yield* fs.readFileString(config.path).pipe(Effect.option);
     if (Option.isNone(text)) continue;
+    read.add(file);
     // A file the agent itself couldn't read either names nothing worth offering.
     const servers = yield* Effect.try({
       try: () => config.parse(text.value),

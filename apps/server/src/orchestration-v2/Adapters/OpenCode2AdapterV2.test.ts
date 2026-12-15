@@ -15,11 +15,13 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
+  type McpServerTransport,
   type ModelSelection,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type ProviderReplayEntry,
+  type ResolvedMcpServer,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -6201,10 +6203,14 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     const userExecutorName = "t3u-c26f2f1f-executor";
     const userDocsName = "t3u-c26f2f1f-docs";
     const docsUrl = "https://docs.example/mcp";
-    // A user's `executor mcp --host` stdio server, deduplicated against Shuvcode's native Executor.
-    const setUserExecutor = (command: string, candidate = true) =>
+    // One server of the user's beside `docs`, a URL server, which is always registered.
+    const setUserServer = (name: string, transport: McpServerTransport, fingerprint: string) =>
       Effect.gen(function* () {
         const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const servers: ReadonlyArray<ResolvedMcpServer> = [
+          { name, transport },
+          { name: "docs", transport: { type: "http", url: docsUrl, headers: [] } },
+        ];
         yield* sessions.set({
           environmentId: mcpEnvironmentId,
           threadId,
@@ -6213,22 +6219,19 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           endpoint: mcpEndpoint,
           authorizationHeader: "Bearer thread-credential",
           browserToolsAvailable: false,
-          tools: {
-            servers: [
-              {
-                name: "executor",
-                transport: candidate
-                  ? { type: "stdio", command, args: ["mcp", `--host=${executorOrigin}`], env: [] }
-                  : { type: "http", url: `${executorOrigin}/mcp`, headers: [] },
-              },
-              { name: "docs", transport: { type: "http", url: docsUrl, headers: [] } },
-            ],
-            disabledSkills: [],
-            fingerprint: `${command}:${candidate}`,
-          },
+          tools: { servers, disabledSkills: [], fingerprint },
         });
         yield* Effect.addFinalizer(() => sessions.clear(threadId));
       });
+    // A user's `executor mcp --host` stdio server, deduplicated against Shuvcode's native Executor.
+    const setUserExecutor = (command: string, candidate = true) =>
+      setUserServer(
+        "executor",
+        candidate
+          ? { type: "stdio", command, args: ["mcp", `--host=${executorOrigin}`], env: [] }
+          : { type: "http", url: `${executorOrigin}/mcp`, headers: [] },
+        `${command}:${candidate}`,
+      );
     // A skipped Executor gets no allow; one OpenCode still holds is denied.
     const userExecutorRules = (executor: "allow" | "deny" | "skipped" = "allow") => [
       out("session.update", {
@@ -6793,6 +6796,151 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             : Array.from({ length: 2 + retries }, () => directory);
         assert.deepEqual(calls("config"), expected);
         if (scenario.unavailable !== true) assert.deepEqual(calls("mcp"), expected);
+      }).pipe(Effect.scoped),
+    );
+
+    const userNotesName = "t3u-c26f2f1f-notes";
+    const notes = "/opt/notes/bin/notes-mcp";
+    const userNotes = (command = notes, env: Record<string, string> = {}): McpServerTransport => ({
+      type: "stdio",
+      command,
+      args: ["--stdio", "--team=docs"],
+      env: Object.entries(env).map(([name, value]) => ({ name, value, sensitive: true })),
+    });
+    const nativeNotes = (command = notes, rest: Record<string, unknown> = {}) => ({
+      type: "local",
+      command: [command, "--stdio", "--team=docs"],
+      ...rest,
+    });
+    const notesUrl: McpServerTransport = {
+      type: "http",
+      url: "https://notes.example/mcp",
+      headers: [],
+    };
+    // Shuvcode starts both copies itself, so only one written the same way is the same server.
+    it.effect.each<{
+      readonly label: string;
+      readonly skipped?: true;
+      readonly status?: string;
+      readonly name?: string;
+      readonly external?: true;
+      readonly user?: McpServerTransport;
+      readonly native?: unknown;
+      /** No command server of the user's could be Shuvcode's, so its config is never read. */
+      readonly reads?: 0;
+    }>([
+      { label: "written the same and connected", skipped: true },
+      { label: "written the same and pending", status: "pending", skipped: true },
+      {
+        label: "the same bare command on an external daemon, with the same variables",
+        external: true,
+        user: userNotes("notes-mcp", { NOTES_PROFILE: "work", PATH: "/opt/notes/bin" }),
+        native: nativeNotes("notes-mcp", {
+          environment: { PATH: "/opt/notes/bin", NOTES_PROFILE: "work" },
+        }),
+        skipped: true,
+      },
+      { label: "disabled in its config", native: nativeNotes(notes, { disabled: true }) },
+      { label: "failed", status: "failed" },
+      { label: "one of S2Code's own registrations", name: "t3u-notes" },
+      // The daemon may find another `java` than the one written out in full.
+      { label: "a bare command against its full path", user: userNotes("notes-mcp") },
+      {
+        label: "another path to the same file",
+        native: nativeNotes("/opt/notes/current/notes-mcp"),
+      },
+      {
+        label: "a relative path, even the same one",
+        user: userNotes("./bin/notes-mcp"),
+        native: nativeNotes("./bin/notes-mcp"),
+        reads: 0,
+      },
+      {
+        label: "the same arguments in another order",
+        native: { type: "local", command: [notes, "--team=docs", "--stdio"] },
+      },
+      {
+        label: "another variable value",
+        user: userNotes(notes, { NOTES_PROFILE: "work" }),
+        native: nativeNotes(notes, { environment: { NOTES_PROFILE: "home" } }),
+      },
+      {
+        label: "a variable name in another case",
+        user: userNotes("notes-mcp", { path: "/opt/notes/bin" }),
+        native: nativeNotes("notes-mcp", { environment: { PATH: "/opt/notes/bin" } }),
+      },
+      {
+        label: "a variable S2Code doesn't set",
+        native: nativeNotes(notes, { environment: { NOTES_PROFILE: "home" } }),
+      },
+      { label: "a working folder", native: nativeNotes(notes, { cwd: "/srv/notes" }) },
+      { label: "an empty working folder", native: nativeNotes(notes, { cwd: "" }) },
+      {
+        label: "a URL server at the same address",
+        user: notesUrl,
+        native: { type: "remote", url: notesUrl.url, oauth: false },
+        reads: 0,
+      },
+    ])("keeps a user's server unless Shuvcode runs one written the same: $label", (scenario) =>
+      Effect.gen(function* () {
+        const transport = scenario.user ?? userNotes();
+        yield* setUserServer("notes", transport, scenario.label);
+        const name = scenario.name ?? "notes";
+        const kept = scenario.skipped !== true;
+        let reads = 0;
+        const { runtime, thread } = yield* resumed(
+          [
+            out("session.update", {
+              sessionID: SESSION,
+              permissions: [
+                ...t3Rules,
+                { action: `${userDocsName}_*`, resource: "*", effect: "allow" },
+                ...(kept ? [{ action: `${userNotesName}_*`, resource: "*", effect: "allow" }] : []),
+              ],
+            }),
+            reply("session.update", null),
+            ...addT3Mcp(),
+            ...(kept
+              ? [
+                  out("mcp.add", {
+                    server: userNotesName,
+                    "location[directory]": WORK,
+                    config:
+                      transport.type === "stdio"
+                        ? { type: "local", command: [transport.command, ...transport.args] }
+                        : { type: "remote", url: transport.url },
+                  }),
+                  reply("mcp.add", null),
+                ]
+              : []),
+            ...addUserDocs(),
+            ...executorPrompt,
+            removeMcp(threadMcpName),
+            ...(kept ? [removeMcp(userNotesName)] : []),
+            removeMcp(userDocsName),
+            reply("mcp.remove", null),
+            ...(kept ? [reply("mcp.remove", null)] : []),
+            reply("mcp.remove", null),
+          ],
+          {
+            version: "2.2.6",
+            external: scenario.external === true,
+            mcpReachable: true,
+            nativeMcp: (resource) => {
+              reads++;
+              return Response.json(
+                resource === "config"
+                  ? [nativeDocument({ [name]: scenario.native ?? nativeNotes() })]
+                  : { data: [nativeMcpStatus(name, scenario.status ?? "connected")] },
+              );
+            },
+          },
+        );
+        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        yield* runtime.startTurn(turnInput(thread));
+        assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+        // Resume and the turn each read the config and the status once.
+        assert.equal(reads, scenario.reads ?? 4);
       }).pipe(Effect.scoped),
     );
 

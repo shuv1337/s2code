@@ -1072,18 +1072,18 @@ function AgentMcpServerRows({
     );
   }
   const names = new Set(Object.keys(configs));
-  // The agents found, once each, in the order they first appear.
+  // The agents found, once each, in the order they first appear. By name: two can share a driver.
   const agents = [
     ...new Map(
       query.data.servers
         .flatMap((server) => server.sources)
-        .map((source) => [source.driver, source]),
+        .map((source) => [source.agent, source]),
     ).values(),
   ];
-  const shown = agents.some((source) => source.driver === agentFilter) ? agentFilter : "all";
+  const shown = agents.some((source) => source.agent === agentFilter) ? agentFilter : "all";
   const servers = sortAgentMcpServers(
     query.data.servers.filter(
-      (server) => shown === "all" || server.sources.some((source) => source.driver === shown),
+      (server) => shown === "all" || server.sources.some((source) => source.agent === shown),
     ),
     configs,
   );
@@ -1096,7 +1096,10 @@ function AgentMcpServerRows({
       <SettingsRow
         title={<T>No MCP servers found</T>}
         description={
-          <T>None of Claude, Codex, Cursor, Kiro, Antigravity or fx names one in its config.</T>
+          <T>
+            None of Claude, Codex, Cursor, Kiro, Antigravity, fx, Shuvcode or OpenCode names one in
+            its config.
+          </T>
         }
       />,
     );
@@ -1114,7 +1117,7 @@ function AgentMcpServerRows({
             {shown === "all" ? (
               <T>All agents</T>
             ) : (
-              <AgentOption source={agents.find((source) => source.driver === shown)} />
+              <AgentOption source={agents.find((source) => source.agent === shown)} />
             )}
           </SelectValue>
         </SelectTrigger>
@@ -1123,7 +1126,7 @@ function AgentMcpServerRows({
             <T>All agents</T>
           </SelectItem>
           {agents.map((source) => (
-            <SelectItem key={source.driver} value={source.driver}>
+            <SelectItem key={source.agent} value={source.agent}>
               <AgentOption source={source} />
             </SelectItem>
           ))}

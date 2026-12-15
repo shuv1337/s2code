@@ -1474,6 +1474,15 @@ describe("CodexAdapterV2 model, approvals, MCP & steering", () => {
               transport: { type: "stdio", command: "node", args: [], env: [] },
             },
             {
+              name: "executor",
+              transport: {
+                type: "stdio",
+                command: "executor",
+                args: ["mcp", "--host", "https://executor.test"],
+                env: [{ name: "EXECUTOR_NO_UPDATE_CHECK", value: "1", sensitive: false }],
+              },
+            },
+            {
               name: "switched",
               transport: { type: "http", url: "https://example.com/mcp", headers: [] },
             },
@@ -1537,6 +1546,13 @@ describe("CodexAdapterV2 model, approvals, MCP & steering", () => {
         command: "node",
         args: [],
         env: { T3CODE_THREAD_ID: `thread-${scenario}` },
+      });
+      // Codex clears a stdio server's environment; only Executor's CLI is given the login session.
+      assert.deepEqual(config["mcp_servers.executor"], {
+        command: "executor",
+        args: ["mcp", "--host", "https://executor.test"],
+        env: { EXECUTOR_NO_UPDATE_CHECK: "1", T3CODE_THREAD_ID: `thread-${scenario}` },
+        env_vars: ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"],
       });
       assert.deepEqual(config["mcp_servers.switched"], {
         url: "https://example.com/mcp",

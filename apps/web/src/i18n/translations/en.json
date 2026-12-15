@@ -21283,7 +21283,7 @@
   "7d15dc75ec276b91": "Reading your agents' configs…",
   "14f96c8b70800339": "Couldn't read your agents' configs",
   "afa0931235ed3081": "No MCP servers found",
-  "6e5b81568b42fc06": "None of Claude, Codex, Cursor, Kiro, Antigravity or fx names one in its config.",
+  "57bc8d6918a3064f": "None of Claude, Codex, Cursor, Kiro, Antigravity, fx, Shuvcode or OpenCode names one in its config.",
   "3a47c1420ef44a91": "All agents",
   "e9f4c03a60bb16e0": "From",
   "1c5d25b5c3efcf91": "SSE transport",

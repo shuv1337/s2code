@@ -91,6 +91,7 @@ import { causeErrorTag } from "@t3tools/shared/observability";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import {
+  type ExecutorCliStdioTarget,
   matchesExecutorCliStdioTarget,
   parseExecutorCliStdioTarget,
 } from "@t3tools/provider-core/server/executorCliStdio";
@@ -813,6 +814,21 @@ class OpenCode2ServerExitedError extends Schema.TaggedError<OpenCode2ServerExite
 const LOST_BACKGROUND =
   "S2Code lost its connection to OpenCode while this subagent ran, so its result is not shown.";
 const INVENTORY_TIMEOUT = "5 seconds";
+
+/**
+ * What the daemon starts a command server from: the command, its arguments in order and the
+ * variables it sets, exactly as written.
+ */
+const stdioLaunchText = (
+  command: string,
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>>,
+) =>
+  JSON.stringify([
+    command,
+    args,
+    Object.entries(env).toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+  ]);
 // A directory OpenCode has not opened lists no MCP status for about half a second while it boots.
 const COLD_MCP_STATUS_SPACING = "100 millis";
 const COLD_MCP_STATUS_RETRIES = 19;
@@ -1063,56 +1079,84 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             platform,
           }) ?? undefined)
         : undefined;
-    // A user's `executor mcp --host` server is the native one Shuvcode already runs; registering both duplicates its tools.
-    const withoutNativeExecutor = Effect.fnUntraced(function* (
+    // A user's server that Shuvcode already runs from its own config is that server twice:
+    // registering both duplicates its tools.
+    const withoutNativeDuplicates = Effect.fnUntraced(function* (
       servers: ReadonlyArray<ResolvedMcpServer>,
       directory: string,
     ) {
       const activeConnection = connection;
-      // An external daemon's PATH is unknown, so a bare command there names no known executable.
-      const executorCliHere = (server: ResolvedMcpServer) => {
-        const executorCli = executorCliOf(server);
-        return executorCli !== undefined &&
-          activeConnection.external &&
-          !paths.isAbsolute(executorCli.command)
-          ? undefined
-          : executorCli;
-      };
-      const candidates = servers.flatMap((server) => {
-        const executorCli = executorCliHere(server);
-        return executorCli === undefined ? [] : [executorCli];
-      });
-      if (candidates.length === 0 || !(yield* activeConnection.mcpReachable)) return servers;
-      const probes = mcpStatusProbes;
       const hostExecutorEnvironment = OpenCode2Server.executorLaunchEnvironment(environment);
       const launchEnvironment = activeConnection.executorLaunchEnvironment;
-      if (
+      // Executor takes its account from where it starts, so its rule needs the same start.
+      const sameExecutorAccount = !(
         hostExecutorEnvironment.hasCredentialOverride ||
         (launchEnvironment !== undefined &&
           (launchEnvironment.hasCredentialOverride ||
             launchEnvironment.home !== hostExecutorEnvironment.home ||
             launchEnvironment.sessionBusAddress !== hostExecutorEnvironment.sessionBusAddress ||
             launchEnvironment.runtimeDirectory !== hostExecutorEnvironment.runtimeDirectory))
-      )
+      );
+      // An external daemon's PATH is unknown, so a bare command there names no known executable.
+      const knownHere = (command: string) =>
+        !activeConnection.external || paths.isAbsolute(command);
+      const executorCliHere = (server: ResolvedMcpServer) => {
+        const executorCli = sameExecutorAccount ? executorCliOf(server) : undefined;
+        return executorCli !== undefined && knownHere(executorCli.command)
+          ? executorCli
+          : undefined;
+      };
+      // Any other command server is the native one only when both are written the same: the daemon
+      // starts each from its text, in its own environment, so nothing is resolved here. A relative
+      // path is left out, and so is every URL server: nothing shows two of those share an account.
+      const comparable = (command: string) => paths.isAbsolute(command) || !/[\\/]/.test(command);
+      const launchTextHere = (server: ResolvedMcpServer) => {
+        const { transport } = server;
+        return transport.type === "stdio" &&
+          executorCliOf(server) === undefined &&
+          comparable(transport.command)
+          ? stdioLaunchText(
+              transport.command,
+              transport.args,
+              mcpServerVariableRecord(transport.env),
+            )
+          : undefined;
+      };
+      const candidates = servers.flatMap((server) => executorCliHere(server) ?? []);
+      const texts = new Set(servers.flatMap((server) => launchTextHere(server) ?? []));
+      if ((candidates.length === 0 && texts.size === 0) || !(yield* activeConnection.mcpReachable))
         return servers;
+      const probes = mcpStatusProbes;
       let snapshot = yield* activeConnection.nativeMcpSnapshot(directory);
       if (snapshot === undefined) return servers;
 
       const origins = new Set(candidates.map(({ origin }) => origin));
       const configured = ({ servers: native }: OpenCode2Client.NativeMcpSnapshot) =>
-        [...native].flatMap(([name, server]) => {
-          if (server === undefined || server.disabled === true || isOwnMcpServer(name)) return [];
-          const [command, ...args] = server.command;
-          if (activeConnection.external && !paths.isAbsolute(command)) return [];
-          const target = parseExecutorCliStdioTarget({
-            command,
-            args,
-            platform,
-            ...(server.cwd === undefined ? {} : { cwd: server.cwd }),
-            ...(server.environment === undefined ? {} : { env: server.environment }),
-          });
-          return target !== null && origins.has(target.origin) ? [{ name, target }] : [];
-        });
+        [...native].flatMap(
+          ([name, server]): ReadonlyArray<{
+            readonly name: string;
+            readonly target?: ExecutorCliStdioTarget;
+            readonly text?: string;
+          }> => {
+            if (server === undefined || server.disabled === true || isOwnMcpServer(name)) return [];
+            const [command, ...args] = server.command;
+            const target = parseExecutorCliStdioTarget({
+              command,
+              args,
+              platform,
+              ...(server.cwd === undefined ? {} : { cwd: server.cwd }),
+              ...(server.environment === undefined ? {} : { env: server.environment }),
+            });
+            if (target !== null) {
+              return knownHere(command) && origins.has(target.origin) ? [{ name, target }] : [];
+            }
+            // A working folder can decide which data or account a server uses, and S2Code's copy
+            // has no place to keep one, so an entry that names one, even an empty one, is its own.
+            if (server.cwd !== undefined || !comparable(command)) return [];
+            const text = stdioLaunchText(command, args, server.environment ?? {});
+            return texts.has(text) ? [{ name, text }] : [];
+          },
+        );
       if (hasNativeStatus(snapshot)) {
         probes.probed.add(directory);
       } else if (!probes.probed.has(directory) && configured(snapshot).length > 0) {
@@ -1121,19 +1165,23 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (snapshot === undefined) return servers;
       }
       const { statusByName } = snapshot;
-      const native = configured(snapshot).flatMap(({ name, target }) => {
+      const native = configured(snapshot).filter(({ name }) => {
         const status = statusByName.get(name);
-        return status === "connected" || status === "pending" ? [target] : [];
+        return status === "connected" || status === "pending";
       });
       if (native.length === 0) return servers;
 
+      const targets = native.flatMap(({ target }) => target ?? []);
+      const running = new Set(native.flatMap(({ text }) => text ?? []));
       const sharedPaths = yield* resolveExecutables(candidates, hostExecutorEnvironment.pathEnv);
-      const nativePaths = yield* resolveExecutables(native, launchEnvironment?.pathEnv ?? {});
+      const nativePaths = yield* resolveExecutables(targets, launchEnvironment?.pathEnv ?? {});
       return servers.filter((server) => {
+        const text = launchTextHere(server);
+        if (text !== undefined) return !running.has(text);
         const executorCli = executorCliHere(server);
         return (
           executorCli === undefined ||
-          !native.some((target) =>
+          !targets.some((target) =>
             matchesExecutorCliStdioTarget(
               executorCli,
               target,
@@ -1149,8 +1197,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const mcpSetupFor = Effect.fnUntraced(function* (threadId: ThreadId | null, directory: string) {
       const session = threadId === null ? undefined : yield* mcpSessions.read(threadId);
       const reachable = session !== undefined && (yield* connection.mcpReachable);
-      // Read once per turn: the rules and the registrations must agree on a skipped Executor.
-      const userServers = yield* withoutNativeExecutor(
+      // Read once per turn: the rules and the registrations must agree on a skipped server.
+      const userServers = yield* withoutNativeDuplicates(
         yield* userMcpServers(session?.tools),
         directory,
       );
@@ -4773,10 +4821,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         appThreadId === null
           ? undefined
           : (yield* mcpSessions.read(ThreadId.make(appThreadId)))?.tools;
-      // A registration of a skipped Executor that failed to go is then denied, not allowed.
+      // A registration of a skipped server that failed to go is then denied, not allowed.
       const servers =
         userServers ??
-        (yield* withoutNativeExecutor(yield* userMcpServers(tools), thread.directory));
+        (yield* withoutNativeDuplicates(yield* userMcpServers(tools), thread.directory));
       const prefix =
         appThreadId === null || servers.length === 0
           ? undefined

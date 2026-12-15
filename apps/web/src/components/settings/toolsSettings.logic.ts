@@ -193,6 +193,12 @@ function sameVariables(found: McpServerTransport, saved: McpServerTransport): bo
   );
 }
 
+// A server the agent registered with a sign-in client is added only with that client.
+function sameSignInClient(found: McpServerTransport, saved: McpServerTransport): boolean {
+  const client = found.type === "http" ? found.oauth?.clientId : undefined;
+  return client === undefined || (saved.type === "http" && saved.oauth?.clientId === client);
+}
+
 /**
  * Added when T3 has the server at the same address and variables under the agent's name, or the
  * `-<n>` name an import picks when that one is taken; a different server sharing the name is still
@@ -208,7 +214,8 @@ export function isAgentMcpServerInT3(
     ([name, config]) =>
       isSuggestedMcpServerName(server.name, name) &&
       sameAddress(transport, config.transport) &&
-      sameVariables(transport, config.transport),
+      sameVariables(transport, config.transport) &&
+      sameSignInClient(transport, config.transport),
   );
 }
 
