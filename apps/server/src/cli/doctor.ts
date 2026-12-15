@@ -72,11 +72,12 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
   const databasePath = paths.dbPath;
   const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
   const status = yield* maintenance.inspect(databasePath);
-  const incrementalVacuumEnabled = status.autoVacuum === 2;
+  // FULL and INCREMENTAL both return freed pages; only NONE needs the repair to shrink.
+  const automaticShrinking = status.autoVacuum !== 0;
   yield* Console.log(
     `Database: ${formatBytes(status.databaseBytes)}, ${formatBytes(status.reclaimableBytes)} reclaimable.`,
   );
-  if (!incrementalVacuumEnabled) {
+  if (!automaticShrinking) {
     yield* Console.log(
       "  Automatic shrinking is off: space freed by deleted history stays in the file until you reclaim it.",
     );
@@ -97,19 +98,19 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
     }
   }
   const repairs = [
-    ...(incrementalVacuumEnabled && status.reclaimableBytes === 0
+    ...(automaticShrinking && status.reclaimableBytes === 0
       ? []
       : [
           {
             id: "database" as const,
             title: "Reclaim database space",
             description: `${
-              incrementalVacuumEnabled
+              automaticShrinking
                 ? "Returns unused space to disk."
                 : "Returns unused space to disk and turns on automatic shrinking."
             }\n  Rewrites the whole ${formatBytes(status.databaseBytes)} database, which can take more than an hour on a large database or slow disk.\n  Pauses the background service, if installed, while it runs and may need temporary disk space.`,
             recommended:
-              !incrementalVacuumEnabled ||
+              !automaticShrinking ||
               status.reclaimableBytes >= DATABASE_COMPACTION_RECOMMENDED_BYTES,
           },
         ]),

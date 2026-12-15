@@ -207,10 +207,10 @@ const make = Effect.gen(function* () {
       ),
     ),
   );
-  // Reclaim passes skip NONE databases, so freed pages stay in the file until the offline repair.
+  // On NONE, freed pages stay in the file until the offline repair. FULL shrinks on each commit.
   const warnWithoutAutoVacuum = readLayout.pipe(
-    Effect.flatMap(({ incrementalVacuum }) =>
-      incrementalVacuum || !doctorTargetsThisDatabase
+    Effect.flatMap(({ autoVacuum }) =>
+      autoVacuum !== 0 || !doctorTargetsThisDatabase
         ? Effect.void
         : Effect.logWarning(
             `Database automatic shrinking is off. Stop S2Code and run: ${compactCommand}`,

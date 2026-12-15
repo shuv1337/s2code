@@ -80,10 +80,12 @@ it.effect.each([false, true])("returns freed pages online without losing data (f
       return Number((yield* fs.stat(dbPath)).size);
     });
     const bytesBefore = file ? yield* fileBytes : 0;
+    const pageSize = (yield* sql<{ readonly page_size: number }>`PRAGMA page_size`)[0]?.page_size;
+    assert.isDefined(pageSize);
     yield* reclaim;
     assert.equal(yield* freePages, 0);
     assert.equal(spans[1]?.attributes.get("db.reclaimed_pages"), before - 1024);
-    if (file) assert.isAtLeast(bytesBefore - (yield* fileBytes), (before - 1024) * 4096);
+    if (file) assert.isAtLeast(bytesBefore - (yield* fileBytes), (before - 1024) * pageSize);
     assert.deepEqual(yield* sql`SELECT value FROM retained`, [{ value: "keep" }]);
   }).pipe(Effect.provide(storageLayer(file))),
 );
