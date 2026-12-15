@@ -11,12 +11,16 @@ import {
   compactDynamicToolOutput,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
+import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
 
+import * as ServerSettings from "../serverSettings.ts";
 import { changeRequestsCreatedBy } from "./PullRequestSyncReactor.ts";
-import { capToolOutputForStorage } from "./toolOutputStorageCap.ts";
+import { capToolOutputForStorage, toolOutputStorageCap } from "./toolOutputStorageCap.ts";
 import { projectTurnItemForDetail, projectTurnItemForWire } from "./WireProjection.ts";
 
 const CAP = 8_192;
@@ -185,6 +189,18 @@ describe("capToolOutputForStorage", () => {
     }
   });
 
+  it("gives up bytes, not characters, to reach a line boundary", () => {
+    const wideLines = `${"字".repeat(1_530)}\n${"語".repeat(3_000)}\n${"尾".repeat(510)}`;
+    const text = commandOutput(cap(command(wideLines)));
+    expect(storedBytes(text)).toBeLessThanOrEqual(CAP);
+    expect(storedBytes(text)).toBeGreaterThan(CAP - 16);
+
+    const wideBlock = `${"字".repeat(100)}\n${"語".repeat(1_200)}\n${"尾".repeat(30)}`;
+    const twelve = toolOutput(cap(tool({ content: Array.from({ length: 12 }, () => wideBlock) })));
+    expect(storedBytes(twelve)).toBeLessThanOrEqual(CAP);
+    expect(storedBytes(twelve)).toBeGreaterThan(CAP * 0.9);
+  });
+
   it("keeps a failure the trimmed middle of a command's output showed", () => {
     const item = command(`${log(80)}cat: missing.txt: No such file or directory\n${log(80)}`);
     const capped = cap(item);
@@ -290,6 +306,22 @@ describe("capToolOutputForStorage", () => {
     expect(withoutImageData).toBeLessThanOrEqual(CAP);
     expect(withoutImageData).toBeGreaterThan(CAP - 16);
     expect(toolOutputImages(besideAnImage)).toEqual([{ mimeType: "image/png", data: wrapped }]);
+
+    const described = toolOutput(
+      cap(
+        tool({
+          content: [
+            { type: "text", text: "word ".repeat(8_000) },
+            { ...image, _meta: { description: "note ".repeat(3_000) } },
+          ],
+        }),
+      ),
+    );
+    expect(storedBytes(described) - storedBytes(wrapped) + 2).toBeLessThanOrEqual(CAP);
+    expect(toolOutputImages(described)).toEqual([{ mimeType: "image/png", data: wrapped }]);
+    expect(described).toMatchObject({
+      content: [{}, { _meta: { description: expect.stringMatching(MARKER) } }],
+    });
 
     const fourMegabyteImage = tool(pseudoRandomBytes(4_194_306).toString("base64"));
     expect(cap(fourMegabyteImage)).toBe(fourMegabyteImage);
@@ -411,5 +443,40 @@ describe("capToolOutputForStorage", () => {
     expect(searchResults(hexDump)[0]?.fileName).toBe("/repo/a.bin");
     expect(searchResults(hexDump)[0]?.preview).toMatch(MARKER);
     expect(storedBytes(searchResults(hexDump))).toBeLessThanOrEqual(CAP);
+  });
+
+  it.effect("stores an item it cannot trim whole and warns without flooding the log", () => {
+    const warnings: Array<unknown> = [];
+    const logger = Logger.make(({ message }) => warnings.push(message));
+    const unreadable = <A extends object>(value: A) =>
+      Object.defineProperty(value, "boom", {
+        enumerable: true,
+        get: () => {
+          throw new Error("unreadable");
+        },
+      });
+    const unserializable = (_: unknown, index: number) =>
+      index % 2 === 0
+        ? tool(unreadable({ text: log(4_000) }))
+        : fileSearch([unreadable({ fileName: "/repo", preview: log(400) })]);
+    return Effect.gen(function* () {
+      const capForStorage = toolOutputStorageCap(yield* ServerSettings.ServerSettingsService);
+      const items = Array.from({ length: 100 }, unserializable);
+      const stored = yield* Effect.forEach(items, capForStorage);
+
+      expect(stored.every((item, index) => item === items[index])).toBe(true);
+      expect(warnings).toHaveLength(2);
+      expect(JSON.stringify(warnings)).toContain('"failures":100');
+      expect(yield* capForStorage(command(log(4_000)))).toMatchObject({
+        output: expect.stringMatching(MARKER),
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          ServerSettings.layerTest({ toolOutputStorageCapBytes: CAP }),
+          Logger.layer([logger], { mergeWithExisting: false }),
+        ),
+      ),
+    );
   });
 });

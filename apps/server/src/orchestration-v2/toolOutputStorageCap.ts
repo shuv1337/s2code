@@ -1,10 +1,6 @@
 import type { OrchestrationV2TurnItem, ToolOutputStorageCapBytes } from "@t3tools/contracts";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import {
-  commandIndicatesFailure,
-  compactDynamicToolOutput,
-  readToolOutputImage,
-} from "@t3tools/shared/toolOutput";
+import { commandIndicatesFailure, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
 
 import type * as ServerSettings from "../serverSettings.ts";
@@ -20,6 +16,7 @@ const JSON_ARRAY_BRACKETS_BYTES = 2;
 const MARKER_NEWLINES_BYTES = 4;
 const MAX_DEPTH = 32;
 const LINE_SNAP_SHARE = 1 / 8;
+const WARN_EVERY_FAILURES = 100;
 const BASE64_MIN_CHARS = 64;
 const BASE64_DATA_URL_PREFIX = /^data:[^,]{0,256};base64,/i;
 const BASE64_DATA_URL_PREFIX_MAX_CHARS = 280;
@@ -109,6 +106,14 @@ const isBinaryText = (text: string) => isBase64DataUrl(text) || isUnwrappedBase6
 const storageMarker = (removedBytes: number, capBytes: number) =>
   `… [${Math.ceil(removedBytes / 1024)} KB of output not stored; storage cap ${capBytes / 1024} KB] …`;
 
+function mayGiveUp(partialLine: string, shareBytes: number): boolean {
+  const allowedBytes = Math.floor(shareBytes * LINE_SNAP_SHARE);
+  return (
+    partialLine.length <= LINE_SNAP_CHARS &&
+    unquotedJsonBytes(partialLine, allowedBytes) <= allowedBytes
+  );
+}
+
 function headAndTailWithin(text: string, limit: number, capBytes: number): string {
   if (unquotedJsonBytes(text, limit) <= limit) return text;
   const totalBytes = Buffer.byteLength(text, "utf8");
@@ -133,12 +138,16 @@ function headAndTailWithin(text: string, limit: number, capBytes: number): strin
     tailStart -= secondHalfOfPair ? 2 : 1;
   }
 
-  const headSnap = Math.min(LINE_SNAP_CHARS, Math.floor(headBudget * LINE_SNAP_SHARE));
-  const tailSnap = Math.min(LINE_SNAP_CHARS, Math.floor((budget - headBudget) * LINE_SNAP_SHARE));
   const lineEnd = headEnd === 0 ? -1 : text.lastIndexOf("\n", headEnd - 1);
-  if (lineEnd !== -1 && headEnd - lineEnd <= headSnap) headEnd = lineEnd + 1;
+  if (lineEnd !== -1 && mayGiveUp(text.slice(lineEnd + 1, headEnd), headBudget)) {
+    headEnd = lineEnd + 1;
+  }
   const lineStart = text[tailStart - 1] === "\n" ? -1 : text.indexOf("\n", tailStart);
-  if (lineStart !== -1 && lineStart + 1 < text.length && lineStart - tailStart < tailSnap) {
+  if (
+    lineStart !== -1 &&
+    lineStart + 1 < text.length &&
+    mayGiveUp(text.slice(tailStart, lineStart + 1), budget - headBudget)
+  ) {
     tailStart = lineStart + 1;
   }
 
@@ -185,11 +194,6 @@ function mapLongText(value: unknown, depth: number, visitor: LongTextVisitor): u
     return next ?? value;
   }
   if (!isJsonRecord(value)) return value;
-  const image = readToolOutputImage(value);
-  if (image !== null) {
-    visitor.binaryBytes?.(image.data === undefined ? 0 : unquotedJsonBytes(image.data));
-    return value;
-  }
   const binaryBodies = holdsBinaryBodies(value);
   let next: Record<string, unknown> | undefined;
   for (const [key, entry] of Object.entries(value)) {
@@ -219,12 +223,7 @@ const isLongText = (text: string) =>
   unquotedJsonBytes(text, NEVER_CUT_TEXT_BYTES) > NEVER_CUT_TEXT_BYTES;
 
 function withLongTextLevelled(value: object, capBytes: number): unknown {
-  let totalBytes: number;
-  try {
-    totalBytes = jsonBytes(value);
-  } catch {
-    return value;
-  }
+  const totalBytes = jsonBytes(value);
   if (totalBytes <= capBytes) return value;
   const longTextBytes: Array<number> = [];
   let binaryBytes = 0;
@@ -270,13 +269,9 @@ const isOwnMcpTool = (toolName: string | null) =>
 
 function isShownInline(item: DynamicToolItem): boolean {
   const { toolName, viewedImagePath, input, output, ...storedFirst } = item;
-  try {
-    return isInlineWorkOutput(
-      JSON.stringify({ ...storedFirst, toolName, viewedImagePath, input, output }),
-    );
-  } catch {
-    return true;
-  }
+  return isInlineWorkOutput(
+    JSON.stringify({ ...storedFirst, toolName, viewedImagePath, input, output }),
+  );
 }
 
 const clientsReadTheSame = (item: DynamicToolItem, output: unknown) =>
@@ -380,11 +375,13 @@ const isSettledToolItem = (item: OrchestrationV2TurnItem) =>
 export function capToolOutputForStorage(
   item: OrchestrationV2TurnItem,
   capBytes: ToolOutputStorageCapBytes,
+  onFailure?: (cause: unknown) => void,
 ): OrchestrationV2TurnItem {
   if (capBytes === null || !isSettledToolItem(item)) return item;
   try {
     return capSettledToolOutput(item, capBytes);
-  } catch {
+  } catch (cause) {
+    onFailure?.(cause);
     return item;
   }
 }
@@ -394,17 +391,20 @@ export const toolOutputStorageCap = (settings: ServerSettings.ServerSettingsServ
     Effect.map((current) => current.toolOutputStorageCapBytes),
     Effect.orElseSucceed(() => null),
   );
+  let failures = 0;
   const capSettled = (item: OrchestrationV2TurnItem, current: ToolOutputStorageCapBytes) =>
     Effect.suspend(() => {
-      if (current === null) return Effect.succeed(item);
-      try {
-        return Effect.succeed(capSettledToolOutput(item, current));
-      } catch (cause) {
-        return Effect.logWarning("Stored a tool result whole because trimming it failed.", {
-          turnItemId: item.id,
-          cause,
-        }).pipe(Effect.as(item));
-      }
+      const failed: Array<unknown> = [];
+      const stored = capToolOutputForStorage(item, current, (cause) => failed.push(cause));
+      if (failed.length === 0) return Effect.succeed(stored);
+      failures += 1;
+      return failures === 1 || failures % WARN_EVERY_FAILURES === 0
+        ? Effect.logWarning("Stored a tool result whole because trimming it failed.", {
+            turnItemId: item.id,
+            failures,
+            cause: failed[0],
+          }).pipe(Effect.as(stored))
+        : Effect.succeed(stored);
     });
   return (item: OrchestrationV2TurnItem): Effect.Effect<OrchestrationV2TurnItem> =>
     isSettledToolItem(item)
