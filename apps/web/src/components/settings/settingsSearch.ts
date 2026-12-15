@@ -343,6 +343,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "storage-tool-output",
+    title: msg("Trim stored tool output"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("Thread history"),
+      msg("disk storage database size command tool output history limit cap truncate"),
+    ],
+  },
+  {
     id: "project-defaults",
     title: msg("Project defaults and overrides"),
     to: "/settings/threads",
