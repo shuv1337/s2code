@@ -11,7 +11,7 @@ import {
   DEFAULT_HOME_DIRECTORY,
   LEGACY_HOME_DIRECTORY,
 } from "@t3tools/shared/productIdentity";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -394,6 +394,11 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   delete output.T3_SERVICE_LAUNCHER_CONTEXT;
   delete output.T3_BOOT_SERVICE_UNIT;
 
+  // Parent OpenCode/Shuvcode sessions export these, which would leak live MCP config into isolated dev runs.
+  delete output.OPENCODE_CONFIG_DIR;
+  delete output.OPENCODE_CONFIG;
+  delete output.OPENCODE_CONFIG_CONTENT;
+
   // Each worktree has its own state, so a dev server would count as a new
   // install of the developer's real accounts. Set it explicitly to opt in.
   output.T3CODE_TELEMETRY_ENABLED =
@@ -711,6 +716,27 @@ const runRepoScript = Effect.fn("dev-runner.runRepoScript")(function* (
   }
 });
 
+export const resolveResourceMonitorBuildCommand = Effect.fn(
+  "dev-runner.resolveResourceMonitorBuildCommand",
+)(function* (env: NodeJS.ProcessEnv, cargoArgs: ReadonlyArray<string>) {
+  const path = yield* Path.Path;
+  const gate = "shuvdev-cargo-gate";
+  let wrapper = env.T3CODE_CARGO_WRAPPER?.trim();
+  if (!wrapper && (yield* HostProcess.Platform) !== "win32") {
+    const homeDir = yield* HostProcess.HomeDirectory;
+    const detected =
+      (yield* resolveCommandPath(gate, { env })) ??
+      (yield* resolveCommandPath(path.join(homeDir, ".local", "bin", gate), { env }));
+    if (detected !== null) wrapper = path.resolve(detected);
+  }
+
+  if (!wrapper) return { command: "cargo", args: cargoArgs };
+  return {
+    command: wrapper,
+    args: path.basename(wrapper) === gate ? ["--", "cargo", ...cargoArgs] : ["cargo", ...cargoArgs],
+  };
+});
+
 /**
  * The first start in a worktree seeds its empty database from a small live database,
  * builds the native resource monitor, and warms the web dependency cache. Each step
@@ -777,18 +803,26 @@ const prepareFirstStart = Effect.fn("dev-runner.prepareFirstStart")(function* (i
       !(yield* exists(path.join(crate, "target/debug", binary)))
     ) {
       yield* Effect.logInfo("[dev-runner] building the resource monitor (first start only).");
-      const exitCode = yield* ChildProcess.make(
-        "cargo",
-        ["build", "--locked", "--release", "--manifest-path", path.join(crate, "Cargo.toml")],
-        {
-          cwd: repoRoot,
-          stdin: "ignore",
-          stdout: "inherit",
-          stderr: "inherit",
-          env: input.env,
-          extendEnv: false,
-        },
-      ).pipe(
+      const build = yield* resolveResourceMonitorBuildCommand(input.env, [
+        "build",
+        "--locked",
+        "--release",
+        "--manifest-path",
+        path.join(crate, "Cargo.toml"),
+      ]);
+      if (build.command !== "cargo") {
+        yield* Effect.logInfo(`[dev-runner] using ${build.command} to wrap Cargo.`);
+      }
+      const spawn = yield* resolveSpawnCommand(build.command, build.args, { env: input.env });
+      const exitCode = yield* ChildProcess.make(spawn.command, spawn.args, {
+        cwd: repoRoot,
+        stdin: "ignore",
+        stdout: "inherit",
+        stderr: "inherit",
+        env: input.env,
+        extendEnv: false,
+        shell: spawn.shell,
+      }).pipe(
         Effect.flatMap((child) => child.exitCode),
         Effect.scoped,
         Effect.orElseSucceed(() => -1),

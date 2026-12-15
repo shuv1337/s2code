@@ -18,6 +18,7 @@ import { ChildProcessSpawner } from "effect/process";
 import {
   createDevRunnerEnv,
   resolveModePortOffsets,
+  resolveResourceMonitorBuildCommand,
   runDevRunnerWithInput,
 } from "./dev-runner-program.ts";
 import * as FileSystem from "effect/FileSystem";
@@ -75,6 +76,79 @@ const devServerInput = {
 } as const;
 
 it.layer(NodeServices.layer)("dev-runner", (it) => {
+  describe("resolveResourceMonitorBuildCommand", () => {
+    const cargoArgs = ["build", "--locked", "--release"];
+
+    it.effect("uses the explicit wrapper, including the cargo gate's separator", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const gate = path.join("tools", "shuvdev-cargo-gate");
+        assert.deepStrictEqual(
+          yield* resolveResourceMonitorBuildCommand(
+            { T3CODE_CARGO_WRAPPER: " sccache " },
+            cargoArgs,
+          ),
+          { command: "sccache", args: ["cargo", ...cargoArgs] },
+        );
+        assert.deepStrictEqual(
+          yield* resolveResourceMonitorBuildCommand({ T3CODE_CARGO_WRAPPER: gate }, cargoArgs),
+          { command: gate, args: ["--", "cargo", ...cargoArgs] },
+        );
+      }),
+    );
+
+    it.effect("uses the executable gate from PATH or ~/.local/bin, except on Windows", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const homeBin = path.join(home, ".local", "bin");
+        const homeGate = path.join(homeBin, "shuvdev-cargo-gate");
+        const pathBin = yield* fs.makeTempDirectoryScoped();
+        const pathGate = path.join(pathBin, "shuvdev-cargo-gate");
+        yield* fs.makeDirectory(homeBin, { recursive: true });
+        yield* fs.writeFileString(homeGate, "");
+        yield* fs.writeFileString(pathGate, "");
+        yield* fs.chmod(homeGate, 0o755);
+        yield* fs.chmod(pathGate, 0o755);
+
+        const resolve = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) =>
+          resolveResourceMonitorBuildCommand(env, cargoArgs).pipe(
+            Effect.provideService(HostProcess.HomeDirectory, home),
+            Effect.provideService(HostProcess.Platform, platform),
+          );
+        const platform = yield* HostProcess.Platform;
+        if (platform !== "win32") {
+          assert.deepStrictEqual(yield* resolve({ PATH: pathBin }, platform), {
+            command: pathGate,
+            args: ["--", "cargo", ...cargoArgs],
+          });
+          assert.deepStrictEqual(yield* resolve({}, platform), {
+            command: homeGate,
+            args: ["--", "cargo", ...cargoArgs],
+          });
+        }
+        assert.deepStrictEqual(yield* resolve({ PATH: pathBin }, "win32"), {
+          command: "cargo",
+          args: cargoArgs,
+        });
+      }),
+    );
+
+    it.effect("falls back to plain Cargo when no executable gate is available", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped();
+        assert.deepStrictEqual(
+          yield* resolveResourceMonitorBuildCommand({ T3CODE_CARGO_WRAPPER: " " }, cargoArgs).pipe(
+            Effect.provideService(HostProcess.HomeDirectory, home),
+          ),
+          { command: "cargo", args: cargoArgs },
+        );
+      }),
+    );
+  });
+
   describe("createDevRunnerEnv", () => {
     it.effect.each(["dev", "dev:web", "dev:desktop"] as const)(
       "pins Vite to the host of the URL it announces in %s mode",

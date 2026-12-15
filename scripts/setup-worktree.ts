@@ -1,7 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- runs before `vp i`, so only Node built-ins exist.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import packageJson from "../package.json" with { type: "json" };
 
 const ENV_FILES = [".env", NodePath.join("infra", "relay", ".env")];
 
@@ -46,33 +48,70 @@ if (!projectRoot) {
   throw new Error("T3CODE_PROJECT_ROOT is not set. Run this through the t3.json setup action.");
 }
 
-// Use the shell for Windows vp shims. Closed stdin makes any prompt fail. No `--yes`:
-// pnpm 12 has no purge prompt, and an older pnpm launcher on PATH rejects the flag.
-// A stale lockfile must fail, not be rewritten. Pipe output so the failure marker can keep its tail.
-const install = NodeChildProcess.spawn("vp i --frozen-lockfile", {
-  cwd: worktree,
-  shell: true,
-  stdio: ["ignore", "pipe", "pipe"],
-});
-activeInstall = install;
-let installOutput = "";
-for (const [source, target] of [
-  [install.stdout, process.stdout],
-  [install.stderr, process.stderr],
-] as const) {
-  source.setEncoding("utf8");
-  source.on("data", (chunk: string) => {
-    target.write(chunk);
-    installOutput = (installOutput + chunk).slice(-8_000);
+const missingPnpmBinary = "Cannot find binary path for command 'pnpm'";
+
+async function runInstall(command: string, args: readonly string[], shell = false) {
+  const install = NodeChildProcess.spawn(command, args, {
+    cwd: worktree,
+    shell,
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  activeInstall = install;
+  let output = "";
+  for (const [source, target] of [
+    [install.stdout, process.stdout],
+    [install.stderr, process.stderr],
+  ] as const) {
+    source.setEncoding("utf8");
+    source.on("data", (chunk: string) => {
+      target.write(chunk);
+      output = (output + chunk).slice(-8_000);
+    });
+  }
+  const status = await new Promise<number | null>((resolve) => install.on("close", resolve));
+  activeInstall = undefined;
+  return { status, output };
 }
-const installStatus = await new Promise<number | null>((resolve) => install.on("close", resolve));
-activeInstall = undefined;
-if (installStatus !== 0 || cancelSignal) {
+
+function findCachedPnpm() {
+  const version = /^pnpm@(\d+\.\d+\.\d+(?:-[\w.-]+)?)(?:\+[\w.-]+)?$/.exec(
+    packageJson.packageManager,
+  )?.[1];
+  if (!version) return undefined;
+  const vitePlusHome =
+    process.env.VITE_PLUS_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".vite-plus");
+  const entry = NodePath.resolve(
+    vitePlusHome,
+    "package_manager",
+    "pnpm",
+    version,
+    "pnpm",
+    "bin",
+    "pnpm.mjs",
+  );
+  if (NodeFS.statSync(entry, { throwIfNoEntry: false })?.isFile()) return entry;
+}
+
+// Use the shell for Windows vp shims. Closed stdin keeps prompts from blocking setup.
+const initialInstall = await runInstall("vp i --frozen-lockfile", [], true);
+let result = initialInstall;
+if (result.status !== 0 && !cancelSignal && result.output.includes(missingPnpmBinary)) {
+  const entry = findCachedPnpm();
+  if (entry) {
+    process.stderr.write(
+      "Vite+ could not locate the pnpm binary; retrying with its cached pnpm.mjs.\n",
+    );
+    result = await runInstall(process.execPath, [entry, "install", "--frozen-lockfile"]);
+  }
+}
+if (result.status !== 0 || cancelSignal) {
+  const tail = result.output.trimEnd().split("\n").slice(-30).join("\n");
   failureDetail = cancelSignal
     ? `Cancelled by ${cancelSignal}.`
-    : installOutput.trimEnd().split("\n").slice(-30).join("\n");
-  process.exit(installStatus || 1);
+    : result === initialInstall
+      ? tail
+      : `${missingPnpmBinary}\nCached pnpm.mjs retry failed:\n${tail}`;
+  process.exit(result.status || 1);
 }
 
 // pnpm cannot clone or hardlink across filesystems, so a store on another

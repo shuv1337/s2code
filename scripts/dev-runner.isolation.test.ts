@@ -58,7 +58,13 @@ it.effect("removes ambient public homes when the dev runner selects its default"
   Effect.gen(function* () {
     const env = yield* createDevRunnerEnv({
       mode: "dev",
-      baseEnv: { T3CODE_HOME: "/upstream", S2CODE_HOME: "/stale" },
+      baseEnv: {
+        T3CODE_HOME: "/upstream",
+        S2CODE_HOME: "/stale",
+        OPENCODE_CONFIG_DIR: "/live/shuvcode",
+        OPENCODE_CONFIG: "/live/shuvcode/opencode.json",
+        OPENCODE_CONFIG_CONTENT: '{"mcp":{}}',
+      },
       serverOffset: 0,
       webOffset: 0,
       t3Home: undefined,
@@ -70,6 +76,9 @@ it.effect("removes ambient public homes when the dev runner selects its default"
       devUrl: undefined,
     }).pipe(Effect.provide(NodeServices.layer));
     expect(resolveProductEnvironment(env).T3CODE_HOME).toBeUndefined();
+    expect(env).not.toHaveProperty("OPENCODE_CONFIG_DIR");
+    expect(env).not.toHaveProperty("OPENCODE_CONFIG");
+    expect(env).not.toHaveProperty("OPENCODE_CONFIG_CONTENT");
   }),
 );
 
