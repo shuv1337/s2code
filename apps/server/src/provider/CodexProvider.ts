@@ -346,17 +346,23 @@ export function mapCodexModelCapabilities(
   });
 }
 
-function parseCodexModelListResponse(
+// OpenAI retired these aliases on 2026-12-18; eligible models carry Daybreak as a Cyber Access
+// option. Stale `models_cache.json` files and older CLIs can still list them.
+const RETIRED_CODEX_MODELS = new Set(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest"]);
+
+export function parseCodexModelListResponse(
   response: CodexSchema.V2ModelListResponse,
 ): ReadonlyArray<ServerProviderModel> {
-  return response.data.map((model) => ({
-    slug: model.model,
-    name: model.displayName,
-    isCustom: false,
-    ...(model.isDefault ? { isDefault: true } : {}),
-    ...(model.inputModalities?.includes("audio") ? { supportsAudioInput: true } : {}),
-    capabilities: mapCodexModelCapabilities(model),
-  }));
+  return response.data
+    .filter((model) => !RETIRED_CODEX_MODELS.has(model.model))
+    .map((model) => ({
+      slug: model.model,
+      name: model.displayName,
+      isCustom: false,
+      ...(model.isDefault ? { isDefault: true } : {}),
+      ...(model.inputModalities?.includes("audio") ? { supportsAudioInput: true } : {}),
+      capabilities: mapCodexModelCapabilities(model),
+    }));
 }
 
 export function applyPreferredCodexDefaultModel(
