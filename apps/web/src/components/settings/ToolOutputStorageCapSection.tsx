@@ -16,7 +16,6 @@ import {
 
 const OFF = "off";
 
-/** Hidden unless every selected machine can cap what it stores. */
 export function ToolOutputStorageCapSection() {
   const gt = useGT();
   const setting = useSearchableSetting();

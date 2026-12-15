@@ -6,17 +6,25 @@ import {
   type ToolOutputStorageCapBytes,
 } from "@t3tools/contracts";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
-import { toolOutputImages } from "@t3tools/shared/toolOutput";
+import {
+  commandIndicatesFailure,
+  compactDynamicToolOutput,
+  toolOutputImages,
+} from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
+import { changeRequestsCreatedBy } from "./PullRequestSyncReactor.ts";
 import { capToolOutputForStorage } from "./toolOutputStorageCap.ts";
 import { projectTurnItemForDetail, projectTurnItemForWire } from "./WireProjection.ts";
 
 const CAP = 8_192;
 const now = DateTime.makeUnsafe("2026-12-14T00:00:00.000Z");
 const isTurnItem = Schema.is(OrchestrationV2TurnItem);
+const decodeTextBlocks = Schema.decodeUnknownSync(
+  Schema.Struct({ content: Schema.Array(Schema.Struct({ text: Schema.optional(Schema.String) })) }),
+);
 
 const itemBase = {
   id: TurnItemId.make("turn-item:tool"),
@@ -35,10 +43,10 @@ const itemBase = {
   updatedAt: now,
 } as const;
 
-const command = (output: string): OrchestrationV2TurnItem => ({
+const command = (output: string, input = "cat build.log"): OrchestrationV2TurnItem => ({
   ...itemBase,
   type: "command_execution",
-  input: "cat build.log",
+  input,
   output,
 });
 
@@ -55,15 +63,60 @@ const tool = (
   output,
 });
 
+const fileSearch = (
+  results: ReadonlyArray<{ fileName: string; line?: number; preview?: string }>,
+): OrchestrationV2TurnItem => ({ ...itemBase, type: "file_search", pattern: "compute", results });
+
 const storedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
-const outputOf = (item: OrchestrationV2TurnItem) =>
-  item.type === "command_execution" || item.type === "dynamic_tool" ? item.output : undefined;
 const cap = (item: OrchestrationV2TurnItem, bytes: ToolOutputStorageCapBytes = CAP) =>
   capToolOutputForStorage(item, bytes);
 
+function toolOutput(item: OrchestrationV2TurnItem): unknown {
+  if (item.type !== "dynamic_tool") throw new Error(`Expected a tool item, got ${item.type}.`);
+  return item.output;
+}
+
+function commandItem(item: OrchestrationV2TurnItem) {
+  if (item.type !== "command_execution") throw new Error(`Expected a command, got ${item.type}.`);
+  return item;
+}
+
+function commandOutput(item: OrchestrationV2TurnItem): string {
+  const { output } = commandItem(item);
+  if (output === undefined) throw new Error("Expected command output.");
+  return output;
+}
+
+function searchResults(item: OrchestrationV2TurnItem) {
+  if (item.type !== "file_search" || item.results === undefined) {
+    throw new Error(`Expected search results, got ${item.type}.`);
+  }
+  return item.results;
+}
+
 const logLine = (index: number) => `line ${index}: ${"log ".repeat(20)}\n`;
 const log = (lines: number) => Array.from({ length: lines }, (_, i) => logLine(i)).join("");
-const MARKER = /… \[(\d+) KB of output not stored; storage cap 8 KB\] …/g;
+const MARKER = /… \[(\d+) KB of output not stored; storage cap 8 KB\] …/;
+
+function aroundMarker(text: string) {
+  const match = MARKER.exec(text);
+  if (match === null) throw new Error("Expected one storage marker.");
+  return {
+    head: text.slice(0, match.index),
+    tail: text.slice(match.index + match[0].length),
+    removedBytes: Number(match[1]) * 1024,
+  };
+}
+
+function pseudoRandomBytes(length: number): Buffer {
+  let state = 0x9e3779b9;
+  return Buffer.from(
+    Array.from({ length }, () => {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      return state >>> 24;
+    }),
+  );
+}
 
 describe("capToolOutputForStorage", () => {
   it("stores every item whole while the cap is off", () => {
@@ -71,6 +124,7 @@ describe("capToolOutputForStorage", () => {
       command(log(5_000)),
       tool(log(5_000)),
       tool({ content: [{ type: "text", text: log(5_000) }] }),
+      fileSearch(Array.from({ length: 2_000 }, (_, line) => ({ fileName: "a.ts", line }))),
     ]) {
       expect(cap(item, null)).toBe(item);
     }
@@ -79,92 +133,156 @@ describe("capToolOutputForStorage", () => {
   it("keeps whole lines from a command's head and tail around one marker", () => {
     const output = log(4_000);
     const capped = cap(command(output));
-    const text = outputOf(capped) as string;
-    const [head, tail] = text.split(MARKER).filter((_, index) => index !== 1) as [string, string];
+    const text = commandOutput(capped);
+    const { head, tail, removedBytes } = aroundMarker(text);
 
-    // The JSON string's quotes are not output.
-    expect(storedBytes(text) - 2).toBeLessThanOrEqual(CAP);
+    expect(storedBytes(text)).toBeLessThanOrEqual(CAP);
     expect(storedBytes(text)).toBeGreaterThan(CAP - 256);
-    expect(text.match(MARKER)).toHaveLength(1);
     expect(output.startsWith(head)).toBe(true);
     expect(head.endsWith("\n")).toBe(true);
     expect(tail.startsWith("\nline ")).toBe(true);
     expect(output.endsWith(tail.slice(1))).toBe(true);
     expect(head.length / tail.length).toBeGreaterThan(2.5);
     expect(head.length / tail.length).toBeLessThan(3.5);
-    const removed = Number(MARKER.exec(text)?.[1]) * 1024;
-    MARKER.lastIndex = 0;
-    expect(Math.abs(removed - (output.length - head.length - tail.length))).toBeLessThan(1024);
+    expect(Math.abs(removedBytes - (output.length - head.length - tail.length))).toBeLessThan(1024);
+    expect(cap(capped)).toBe(capped);
     expect(isTurnItem(capped)).toBe(true);
     expect(projectTurnItemForDetail(capped)).toEqual(capped);
   });
 
-  it("leaves capped output unchanged, so a streaming command never grows or gains a marker", () => {
-    let stored = cap(command(log(200)));
-    for (const lines of [1_000, 3_000, 9_000]) {
-      stored = cap(command(log(lines)));
-      expect(storedBytes(outputOf(stored)) - 2).toBeLessThanOrEqual(CAP);
-      expect((outputOf(stored) as string).match(MARKER)).toHaveLength(1);
-      expect(cap(stored)).toBe(stored);
-    }
-  });
-
-  it("cuts between characters, never inside a surrogate pair or a UTF-8 sequence", () => {
-    for (const unit of ["😀", "語", "é😀a", '"\\\u0001']) {
+  it("counts the stored quotes and cuts between characters", () => {
+    for (const unit of ["a", "😀", "語", "é😀a", '"\\\u0001']) {
       const output = unit.repeat(20_000);
-      const text = outputOf(cap(command(output))) as string;
-      const [head, tail] = text.split(MARKER).filter((_, index) => index !== 1) as [string, string];
+      const capped = cap(command(output));
+      const text = commandOutput(capped);
+      const { head, tail } = aroundMarker(text);
 
-      expect(storedBytes(text) - 2).toBeLessThanOrEqual(CAP);
-      expect(storedBytes(text)).toBeGreaterThan(CAP - 256);
+      expect(storedBytes(text)).toBeLessThanOrEqual(CAP);
+      expect(storedBytes(text)).toBeGreaterThan(CAP - 16);
       expect(head.isWellFormed() && tail.isWellFormed()).toBe(true);
       expect(output.startsWith(head.slice(0, -1))).toBe(true);
       expect(output.endsWith(tail.slice(1))).toBe(true);
+      expect(cap(capped)).toBe(capped);
     }
   });
 
-  it("cuts only the long text of a structured result and leaves image data whole", () => {
-    const image = Buffer.alloc(30_000, 7).toString("base64");
+  it("keeps a failure the trimmed middle of a command's output showed", () => {
+    const item = command(`${log(80)}cat: missing.txt: No such file or directory\n${log(80)}`);
+    const capped = cap(item);
+
+    expect(commandIndicatesFailure(commandItem(item))).toBe(true);
+    expect(commandOutput(capped)).not.toContain("No such file");
+    expect(commandIndicatesFailure(commandItem(capped))).toBe(true);
+    expect(projectTurnItemForWire(capped)).toMatchObject({ outputIndicatesFailure: true });
+    expect(cap(command(log(4_000)))).not.toHaveProperty("outputIndicatesFailure");
+  });
+
+  it("stores a command that opens a pull request whole, so the link it earns cannot change", () => {
+    const input = "gh pr create --fill && cat release-notes.md";
+    const output = `https://github.com/acme/app/pull/12\n${log(120)}https://github.com/acme/app/pull/7\n${log(40)}`;
+    const item = command(output, input);
+
+    expect(changeRequestsCreatedBy(input, output)).toEqual([]);
+    expect(cap(item)).toBe(item);
+  });
+
+  it("cuts only the long text of a structured result and fits the cap", () => {
     const item = tool({
       content: [
         { type: "text", text: log(4_000) },
         { type: "text", text: "exit 0" },
-        { type: "image", mimeType: "image/png", data: image },
       ],
       isError: false,
     });
     const capped = cap(item);
-    const output = outputOf(capped) as { content: Array<{ text?: string }>; isError: boolean };
+    const [long, short] = decodeTextBlocks(toolOutput(capped)).content;
+    const { head, tail } = aroundMarker(long?.text ?? "");
 
-    expect(output.content[0]!.text!.match(MARKER)).toHaveLength(1);
-    expect(output.content[0]!.text!.startsWith(logLine(0))).toBe(true);
-    expect(output.content[0]!.text!.endsWith(logLine(3_999))).toBe(true);
-    expect(output.content[1]).toEqual({ type: "text", text: "exit 0" });
-    expect(toolOutputImages(output)).toEqual([{ mimeType: "image/png", data: image }]);
-    expect(output.isError).toBe(false);
+    expect(storedBytes(toolOutput(capped))).toBeLessThanOrEqual(CAP);
+    expect(head.startsWith(logLine(0))).toBe(true);
+    expect(tail.endsWith(logLine(3_999))).toBe(true);
+    expect(short).toEqual({ text: "exit 0" });
+    expect(toolOutput(capped)).toMatchObject({ isError: false });
     expect(cap(capped)).toBe(capped);
     expect(isTurnItem(capped)).toBe(true);
     expect(projectTurnItemForWire(capped)).toMatchObject({ outputOmitted: true });
 
-    const texts = cap(tool({ stdout: log(4_000), stderr: log(10), notes: log(2_000) }));
-    expect(storedBytes(outputOf(texts))).toBeLessThanOrEqual(CAP);
-    expect(outputOf(texts)).toMatchObject({ stderr: log(10) });
+    const tenBlocks = cap(
+      tool({ content: Array.from({ length: 10 }, () => ({ type: "text", text: log(40) })) }),
+    );
+    expect(storedBytes(toolOutput(tenBlocks))).toBeLessThanOrEqual(CAP);
+    expect(cap(tenBlocks)).toBe(tenBlocks);
+
+    const levelled = cap(tool({ stdout: log(4_000), stderr: log(10), notes: log(2_000) }));
+    expect(storedBytes(toolOutput(levelled))).toBeLessThanOrEqual(CAP);
+    expect(toolOutput(levelled)).toMatchObject({ stderr: log(10) });
+  });
+
+  it("never cuts image or other binary data, wrapped or not", () => {
+    const wrapped =
+      pseudoRandomBytes(15_000)
+        .toString("base64")
+        .match(/.{1,76}/g)
+        ?.join("\n") ?? "";
+    const capped = cap(
+      tool({
+        content: [
+          { type: "text", text: log(4_000) },
+          { type: "image", mimeType: "image/png", data: wrapped },
+          { type: "audio", mimeType: "audio/wav", data: wrapped },
+          { type: "resource", resource: { uri: "file:///a.bin", blob: wrapped, mimeType: "a/b" } },
+        ],
+      }),
+    );
+
+    expect(decodeTextBlocks(toolOutput(capped)).content[0]?.text).toMatch(MARKER);
+    expect(toolOutputImages(toolOutput(capped))).toEqual([
+      { mimeType: "image/png", data: wrapped },
+    ]);
+    expect(toolOutput(capped)).toMatchObject({
+      content: [{}, {}, { data: wrapped }, { resource: { blob: wrapped } }],
+    });
+
+    const blob = pseudoRandomBytes(30_000).toString("base64");
+    for (const whole of [tool(blob), tool({ file: `data:image/png;base64,${blob}` })]) {
+      expect(cap(whole)).toBe(whole);
+    }
+    for (const text of [
+      "x".repeat(100_001),
+      "x".repeat(100_000),
+      `data:a/b;base64,QUJD ${log(4_000)}`,
+    ]) {
+      expect(storedBytes(toolOutput(cap(tool(text))))).toBeLessThanOrEqual(CAP);
+    }
   });
 
   it("leaves results that S2Code shows or reads back from storage whole", () => {
     const text = log(4_000);
-    const json = JSON.stringify({ taskId: "task-1", summary: "s".repeat(12_000) });
+    const taskJson = JSON.stringify({
+      isError: true,
+      taskId: "task-1",
+      detail: "s".repeat(12_000),
+    });
     for (const item of [
       tool({ thread: { threadId: "thread-1" }, items: [text] }, "mcp__t3-code__t3_thread_read"),
+      tool({ content: [{ type: "text", text }] }, "mcp__t3-code__t3_feedback"),
+      tool({ content: [{ type: "text", text }] }, "t3-code.t3_thread_force_stop"),
+      tool({ content: [{ type: "text", text }] }, "t3-code-direct.tool_call"),
+      tool({ content: [{ type: "text", text }] }, "t3-code-0123456789abcdef_tool_search"),
       tool({ sentMessage: "Done.", log: text }, "execute"),
       tool({ [MCP_APP_OUTPUT_KEY]: { server: "s", tool: "t" }, result: { text } }, "s.t"),
       tool({ content: [{ type: "text", text }] }, "view_image", { viewedImagePath: "/tmp/a.png" }),
-      tool({ content: [{ type: "text", text: json }] }, "codex_apps.tasks.status"),
-      tool(json, "codex_apps.tasks.status"),
-      tool(Buffer.alloc(30_000, 7).toString("base64"), "fetch_blob"),
+      tool({ content: [{ type: "text", text: taskJson }] }, "codex_apps.tasks.status"),
+      tool(taskJson, "codex_apps.tasks.status"),
+      tool({ output: `Exit code: 1\nCommand output:\n${taskJson}` }, "run_command"),
     ]) {
       expect(cap(item)).toBe(item);
     }
+    expect(compactDynamicToolOutput(taskJson)).toEqual({ isError: true, taskId: "task-1" });
+
+    const packageJson = JSON.stringify({ name: "demo", files: text });
+    expect(storedBytes(toolOutput(cap(tool(packageJson))))).toBeLessThanOrEqual(CAP);
+
     const others: ReadonlyArray<OrchestrationV2TurnItem> = [
       { ...itemBase, type: "reasoning", text, streaming: false },
       { ...itemBase, type: "file_change", fileName: "a.ts", diffStr: text },
@@ -179,11 +297,12 @@ describe("capToolOutputForStorage", () => {
       line: index + 1,
       preview: "const value = compute(input);",
     }));
-    const capped = cap({ ...itemBase, type: "file_search", pattern: "compute", results });
-    const kept = capped.type === "file_search" ? capped.results! : [];
+    const capped = cap(fileSearch(results));
+    const kept = searchResults(capped);
     const note = kept.findIndex((result) => result.line === undefined);
 
     expect(storedBytes(kept)).toBeLessThanOrEqual(CAP);
+    expect(storedBytes(kept)).toBeGreaterThan(CAP - 256);
     expect(kept.slice(0, note)).toEqual(results.slice(0, note));
     expect(kept.slice(note + 1)).toEqual(results.slice(note + 1 - kept.length));
     expect(kept[note]).toEqual({
@@ -191,5 +310,30 @@ describe("capToolOutputForStorage", () => {
     });
     expect(cap(capped)).toBe(capped);
     expect(isTurnItem(capped)).toBe(true);
+
+    const last = (preview: string) => [
+      ...results.slice(0, 59),
+      { fileName: "src/last.ts", preview },
+    ];
+    const atTheCap = fileSearch(last("p".repeat(CAP - storedBytes(last("")))));
+    expect(storedBytes(searchResults(atTheCap))).toBe(CAP);
+    expect(cap(atTheCap)).toBe(atTheCap);
+  });
+
+  it("trims one oversized search result instead of dropping it", () => {
+    const failure = `rg: regex parse error:\n${log(400)}error: unclosed group`;
+    const capped = cap({
+      ...fileSearch([{ fileName: "/repo", preview: failure }]),
+      status: "failed",
+    });
+    const [only, ...rest] = searchResults(capped);
+    const { head, tail } = aroundMarker(only?.preview ?? "");
+
+    expect(rest).toEqual([]);
+    expect(only?.fileName).toBe("/repo");
+    expect(head.startsWith("rg: regex parse error:")).toBe(true);
+    expect(tail.endsWith("error: unclosed group")).toBe(true);
+    expect(storedBytes(searchResults(capped))).toBeLessThanOrEqual(CAP);
+    expect(cap(capped)).toBe(capped);
   });
 });

@@ -1975,7 +1975,7 @@ layer("ProviderEventIngestorV2", (it) => {
         yield* ingest(command("turn-item:capped-output", 2, status, output));
       }
       const outputs = yield* storedOutputs("turn-item:capped-output");
-      const capped = outputs.at(-1)!;
+      const capped = outputs.at(-1) ?? "";
       const projected = yield* projectionStore.getTurnItem({
         threadId: threadEvent.threadId,
         itemId: TurnItemId.make("turn-item:capped-output"),
@@ -1988,8 +1988,9 @@ layer("ProviderEventIngestorV2", (it) => {
       }
       assert.isTrue(capped.startsWith(line(0)));
       assert.isTrue(capped.endsWith(line(3_999)));
-      assert.equal(projected?.type === "command_execution" ? projected.output : null, capped);
-      assert.deepEqual(projectTurnItemForDetail(projected!), projected);
+      if (projected?.type !== "command_execution") return yield* Effect.die("not a command");
+      assert.equal(projected.output, capped);
+      assert.deepEqual(projectTurnItemForDetail(projected), projected);
       // Stored before the cap was set, so it is still whole.
       assert.deepEqual(yield* storedOutputs(whole.id), [wholeOutput, wholeOutput]);
     }).pipe(

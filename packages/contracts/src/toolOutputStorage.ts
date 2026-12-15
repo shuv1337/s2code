@@ -3,7 +3,6 @@ import * as Schema from "effect/Schema";
 
 export const TOOL_OUTPUT_STORAGE_CAP_PRESETS = [65_536, 16_384, 8_192] as const;
 
-/** Bytes of one tool result's output kept in newly stored history. Null stores all of it. */
 export const ToolOutputStorageCapBytes = Schema.NullOr(
   Schema.Literals(TOOL_OUTPUT_STORAGE_CAP_PRESETS),
 );

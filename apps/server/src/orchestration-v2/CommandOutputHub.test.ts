@@ -30,6 +30,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { capToolOutputForStorage, untrimmedRunningCommandOutput } from "./toolOutputStorageCap.ts";
 
 const layerTestDatabase = SqlitePersistence.layerMemory;
 const layerTestStores = Layer.merge(
@@ -260,6 +261,29 @@ layer("CommandOutputHub", (it) => {
         truncated: false,
         running: true,
       });
+
+      // A snapshot the storage cap trims still reaches viewers whole.
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      yield* TestClock.adjust("1 second");
+      const snapshot = yield* writeCommandItem(threadId, { status: "running", output: "step 3\n" });
+      if (snapshot.type !== "command_execution") return yield* Effect.die("not a command");
+      yield* takeFrame(frames);
+      yield* TestClock.adjust("1 second");
+      const grown = {
+        ...snapshot,
+        output: Array.from({ length: 2_000 }, (_, step) => `step ${step}\n`).join(""),
+      };
+      const stored = capToolOutputForStorage(grown, 8_192);
+      const live = untrimmedRunningCommandOutput(grown, 8_192);
+      if (stored.type !== "command_execution" || live === undefined) {
+        return yield* Effect.die("the snapshot was not trimmed");
+      }
+      yield* hub.append(live);
+      yield* writeCommandItem(threadId, { status: "running", output: stored.output });
+      const whole = yield* takeFrame(frames);
+      assert.include(stored.output, "of output not stored");
+      assert.equal(whole.text, grown.output);
+      assert.isTrue(whole.running);
     }),
   );
 
