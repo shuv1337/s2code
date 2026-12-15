@@ -123,11 +123,11 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             command: pathGate,
             args: ["--", "cargo", ...cargoArgs],
           });
+          assert.deepStrictEqual(yield* resolve({}, platform), {
+            command: homeGate,
+            args: ["--", "cargo", ...cargoArgs],
+          });
         }
-        assert.deepStrictEqual(yield* resolve({}, "linux"), {
-          command: homeGate,
-          args: ["--", "cargo", ...cargoArgs],
-        });
         assert.deepStrictEqual(yield* resolve({ PATH: pathBin }, "win32"), {
           command: "cargo",
           args: cargoArgs,

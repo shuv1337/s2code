@@ -85,7 +85,7 @@ gh auth refresh -h github.com -s gist
 vp run pr:upload-media before.png after.png demo.mp4 --description "PR screenshots"
 ```
 
-Paste the printed Markdown into the PR. The helper creates an unlisted gist (anyone with the link can view it), or appends to one you own with `--gist <id>`. Images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) and videos (`.mp4`, `.mov`, `.webm`) can be up to 25 MiB each.
+Paste the printed Markdown into the PR. The helper creates an unlisted gist (anyone with the link can view it), or appends to one you own with `--gist <id>` without changing its visibility. Public gists stay public. Images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) and videos (`.mp4`, `.mov`, `.webm`) can be up to 25 MiB each.
 
 ## Desktop artifacts
 
