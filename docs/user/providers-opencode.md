@@ -25,5 +25,6 @@ If you need S2Code's MCP orchestration tools, leave **Server URL** empty to let 
 ## Compaction, approvals, and catalog refresh
 
 - **Compaction**: Send `/compact` manually, or configure `compaction` (`auto`, `buffer`, `keep.tokens`) in `opencode.json` on OpenCode 2.
+- **Idle compaction (Claude models)**: **Compact idle threads** works like [Claude's](./providers-claude.md#compact-long-conversations). **Before the cache expires** needs a known cache lifetime on OpenCode 2: set **Claude prompt cache lifetime** to the Anthropic prompt caching your server uses. **Auto** never guesses one, so until OpenCode reports it, those threads compact when you return instead.
 - **Approvals**: Follows [permission modes](./permission-modes.md); **Auto** behaves like **Supervised**. Reading `.env` / `.env.local` asks for approval in restricted modes (`.env.example` is allowed). **Allow for workspace** applies across all OpenCode sessions sharing that workspace—use **Allow once** on shared servers.
 - **Refreshing config**: Click **Refresh provider status** (web/desktop) or **Refresh models** (mobile) after auth/config changes. Local helper caches clear after 30 seconds of inactivity; external servers may need a restart. Project-specific models in `opencode.json` load when opening that project's model picker.

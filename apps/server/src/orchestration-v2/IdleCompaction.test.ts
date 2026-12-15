@@ -401,7 +401,7 @@ describe("idleCompactionWindow", () => {
     opencode.providerThreads = [
       { ...opencode.providerThreads[0]!, driver: ProviderDriverKind.make("opencode") },
     ];
-    expect(idleCompactionWindow(opencode, NOW_MS)).toBeNull();
+    expect(idleCompactionWindow(opencode, NOW_MS)?.startMs).toBe(NOW_MS + 58 * MINUTE_MS);
   });
 });
 
@@ -412,7 +412,16 @@ describe("IdleCompactionService", () => {
     { mode: "beforeCacheExpires", override: "off", reads: 0 },
     { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
     { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
-    { mode: "beforeCacheExpires", driver: "opencode", instance: "opencode", reads: 0 },
+    { mode: "beforeCacheExpires", driver: "opencode", instance: "opencode", reads: 1 },
+    // An OpenCode route without a known cache lifetime (DeepSeek, or Auto) reports no expiry.
+    {
+      mode: "beforeCacheExpires",
+      driver: "opencode",
+      instance: "opencode",
+      unknownExpiry: true,
+      reads: 1,
+      dispatches: 0,
+    },
     { mode: "beforeCacheExpires", driver: "cursor", instance: "cursor", reads: 0 },
     { mode: "beforeCacheExpires", driver: "antigravity", instance: "antigravity", reads: 0 },
     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
@@ -440,10 +449,14 @@ describe("IdleCompactionService", () => {
           "instance" in test ? test.instance : "claudeAgent",
         );
         const driver = ProviderDriverKind.make("driver" in test ? test.driver : "claudeAgent");
-        const base = records({
-          cacheExpiresInMs: 2 * MINUTE_MS,
-          ...("cacheTtlMs" in test ? { cacheTtlMs: test.cacheTtlMs } : {}),
-        });
+        const base = records(
+          "unknownExpiry" in test
+            ? {}
+            : {
+                cacheExpiresInMs: 2 * MINUTE_MS,
+                ...("cacheTtlMs" in test ? { cacheTtlMs: test.cacheTtlMs } : {}),
+              },
+        );
         const data: IdleCompactionRecords = {
           ...base,
           turnItems: !("compactedAfterUsage" in test)

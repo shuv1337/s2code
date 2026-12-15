@@ -3131,6 +3131,73 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect.each([
+    {
+      name: "a 1h Anthropic route",
+      ttl: "1h",
+      model: "anthropic/claude-opus-5-5",
+      cache: 300,
+      expires: true,
+    },
+    {
+      name: "Auto without a reported TTL",
+      ttl: "auto",
+      model: "anthropic/claude-opus-5-5",
+      cache: 300,
+    },
+    {
+      name: "a step that skipped the cache",
+      ttl: "1h",
+      model: "anthropic/claude-opus-5-5",
+      cache: 0,
+    },
+    { name: "DeepSeek", ttl: "1h", model: "deepseek/deepseek-chat", cache: 300 },
+    { name: "OpenAI", ttl: "1h", model: "openai/gpt-5", cache: 300 },
+    { name: "Gemini", ttl: "1h", model: "google/gemini-2.5-pro", cache: 300 },
+  ] as const)("reports a prompt cache expiry only for $name", (c) =>
+    Effect.gen(function* () {
+      const started = 1_790_656_601_500;
+      const [providerID, id] = c.model.split("/");
+      const { harness, thread } = yield* openResumed(
+        [
+          ...promptSeq(),
+          ev("session.step.started", {
+            sessionID: SESSION,
+            assistantMessageID: ASSISTANT,
+            agent: "build",
+            model: { providerID, id },
+            started,
+          }),
+          stepEnded({
+            input: 1200,
+            output: 40,
+            reasoning: 0,
+            cache: { read: c.cache, write: c.cache * 2 },
+          }),
+          execOk(),
+        ],
+        { anthropicPromptCacheTtl: c.ttl },
+      );
+      yield* thread.turn("hi");
+      const usages = harness
+        .eventsOf("provider_turn.updated")
+        .flatMap((e) => (e.providerTurn.tokenUsage === undefined ? [] : [e.providerTurn]));
+      // The step's own report, then the turn's end, which must keep the step's expiry.
+      assert.deepEqual(
+        usages.map((t) => [
+          t.completedAt === null,
+          t.tokenUsage?.promptCacheTtlMs,
+          t.tokenUsage?.promptCacheExpiresAt,
+        ]),
+        [true, false].map((open) =>
+          "expires" in c
+            ? [open, 3_600_000, DateTime.formatIso(DateTime.makeUnsafe(started + 3_600_000))]
+            : [open, undefined, undefined],
+        ),
+      );
+    }),
+  );
+
   it.effect.each(["model.updated", "turn-settlement"] as const)(
     "refreshes unknown context window after cold start via %s",
     (trigger) =>

@@ -176,6 +176,13 @@ const makeOpenCode2ProjectInstance = (
       });
   });
 
+it("never assumes a prompt cache lifetime or an idle compaction mode by default", () => {
+  assert.deepInclude(OpenCodeDriver.defaultConfig(), {
+    anthropicPromptCacheTtl: "auto",
+    idleCompaction: "default",
+  });
+});
+
 it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
   it.effect.each(["cold", "cached", "forbidden", "reconnect"] as const)(
     "reports external subscription failures (%s)",
