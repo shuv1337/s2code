@@ -201,8 +201,8 @@ it.effect("lists a config file two agents reach once, past one that doesn't pars
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const home = yield* fs.makeTempDirectoryScoped();
-    const shuvcode = path.join(home, "fixtures", "shuvcode");
-    const opencode = path.join(home, ".config", "opencode");
+    const shuvcode = path.join(home, "xdg", "shuvcode");
+    const opencode = path.join(home, "xdg", "opencode");
     yield* fs.makeDirectory(shuvcode, { recursive: true });
     yield* fs.makeDirectory(opencode, { recursive: true });
     const notes = { type: "local", command: ["notes-mcp", "--stdio"] };
@@ -224,35 +224,37 @@ it.effect("lists a config file two agents reach once, past one that doesn't pars
       JSON.stringify({ mcpServers: { search: { command: "search-mcp" } } }),
     );
     const agentServers = yield* AgentMcpServers.AgentMcpServers;
-    const { servers } = yield* agentServers.list.pipe(
-      Effect.provideService(HostProcess.HomeDirectory, home),
-      Effect.provideService(HostProcess.Environment, { SHUVCODE_CONFIG_DIR: shuvcode }),
-    );
+    const found = (environment: NodeJS.ProcessEnv) =>
+      agentServers.list.pipe(
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(HostProcess.Environment, environment),
+        Effect.map(({ servers }) => servers.map(({ name, sources }) => ({ name, sources }))),
+      );
     const driver = ProviderDriverKind.make("opencode");
-    const file = "~/fixtures/shuvcode/opencode.json";
-    assert.deepStrictEqual(
-      servers.map(({ name, sources }) => ({ name, sources })),
-      [
-        {
-          name: "search",
-          sources: [
-            {
-              agent: "Claude",
-              driver: ProviderDriverKind.make("claudeAgent"),
-              file: "~/.claude.json",
-            },
-          ],
-        },
-        {
-          name: "notes",
-          sources: [
-            { agent: "Shuvcode", driver, file },
-            { agent: "OpenCode", driver, file: "~/.config/opencode/opencode.jsonc" },
-          ],
-        },
-        { name: "tracker", sources: [{ agent: "Shuvcode", driver, file }] },
+    const claude = {
+      name: "search",
+      sources: [
+        { agent: "Claude", driver: ProviderDriverKind.make("claudeAgent"), file: "~/.claude.json" },
       ],
-    );
+    };
+    const file = "~/xdg/shuvcode/opencode.json";
+    assert.deepStrictEqual(yield* found({ XDG_CONFIG_HOME: path.join(home, "xdg") }), [
+      claude,
+      {
+        name: "notes",
+        sources: [
+          { agent: "Shuvcode", driver, file },
+          { agent: "OpenCode", driver, file: "~/xdg/opencode/opencode.jsonc" },
+        ],
+      },
+      { name: "tracker", sources: [{ agent: "Shuvcode", driver, file }] },
+    ]);
+    // One folder for both, as `OPENCODE_CONFIG_DIR` makes it, lists under one agent.
+    assert.deepStrictEqual(yield* found({ OPENCODE_CONFIG_DIR: shuvcode }), [
+      claude,
+      { name: "notes", sources: [{ agent: "Shuvcode", driver, file }] },
+      { name: "tracker", sources: [{ agent: "Shuvcode", driver, file }] },
+    ]);
   }).pipe(
     Effect.scoped,
     Effect.provide(AgentMcpServers.layer.pipe(Layer.provideMerge(NodeServices.layer))),

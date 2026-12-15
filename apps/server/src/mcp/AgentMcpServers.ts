@@ -370,17 +370,17 @@ const configFiles = Effect.gen(function* () {
       path: path.join(dir("FX_HOME", ".fx"), "mcp.json"),
       parse: parseMcpServersJson,
     },
-    // Both run on the OpenCode driver and read either file name from their own folder.
-    ...(
-      [
-        ["Shuvcode", "SHUVCODE_CONFIG_DIR", "shuvcode"],
-        ["OpenCode", "OPENCODE_CONFIG_DIR", "opencode"],
-      ] as const
-    ).flatMap(([agent, variable, folder]) =>
+    // Both run on the OpenCode driver and read either file name from `$OPENCODE_CONFIG_DIR`, else
+    // from their own folder under `$XDG_CONFIG_HOME`. A folder both read lists under the first.
+    ...(["Shuvcode", "OpenCode"] as const).flatMap((agent) =>
       ["opencode.json", "opencode.jsonc"].map((file) => ({
         agent,
         driver: ProviderDriverKind.make("opencode"),
-        path: path.join(dir(variable, path.join(".config", folder)), file),
+        path: path.join(
+          env.OPENCODE_CONFIG_DIR?.trim() ||
+            path.join(dir("XDG_CONFIG_HOME", ".config"), agent.toLowerCase()),
+          file,
+        ),
         parse: parseOpenCodeJson,
       })),
     ),

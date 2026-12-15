@@ -1532,13 +1532,13 @@ describe("CodexAdapterV2 model, approvals, MCP & steering", () => {
         command: "node",
         args: ["shared.js"],
         env: { SOURCE: "pilot", T3CODE_THREAD_ID: `thread-${scenario}` },
-        startup_timeout_sec: 30,
+        env_vars: ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"],
       });
       assert.deepEqual(config["mcp_servers.managed"], {
         command: "node",
         args: [],
         env: { T3CODE_THREAD_ID: `thread-${scenario}` },
-        startup_timeout_sec: 30,
+        env_vars: ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"],
       });
       assert.deepEqual(config["mcp_servers.switched"], {
         url: "https://example.com/mcp",

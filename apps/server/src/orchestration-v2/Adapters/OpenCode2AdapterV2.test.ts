@@ -6827,10 +6827,10 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         skipped: true,
       },
       {
-        label: "with the same variables and the thread's own working folder",
+        label: "with the same variables, started in a folder of its own",
         user: ({ command }) => userNotes(command, { NOTES_PROFILE: "work" }),
         native: ({ alias }) =>
-          nativeNotes(alias, { environment: { NOTES_PROFILE: "work" }, cwd: "." }),
+          nativeNotes(alias, { environment: { NOTES_PROFILE: "work" }, cwd: "/srv" }),
         skipped: true,
       },
       {
@@ -6857,10 +6857,6 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       {
         label: "started with a variable S2Code doesn't set",
         native: ({ alias }) => nativeNotes(alias, { environment: { NOTES_PROFILE: "home" } }),
-      },
-      {
-        label: "started in another folder",
-        native: ({ alias }) => nativeNotes(alias, { cwd: "/srv" }),
       },
       { label: "another executable", native: ({ other }) => nativeNotes(other) },
       {

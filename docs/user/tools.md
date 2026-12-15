@@ -84,7 +84,7 @@ edits. Claude, Codex, Cursor, OpenCode, and ACP agents (such as Grok Build, Kiro
 them. An ACP agent that doesn't support URL servers gets the command ones, the servers S2Code
 signed in to through the MCP gateway, and URL servers whose only header is `Authorization`.
 On OpenCode 2, a server is skipped where OpenCode already runs the same one from its own config:
-the same command, arguments, variables and working folder, or the same URL and headers. OpenCode 1.x gets
+the same command, arguments and variables, or the same URL and headers. OpenCode 1.x gets
 them only when S2Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
 supported yet.
 

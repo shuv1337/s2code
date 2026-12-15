@@ -1174,9 +1174,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               ...(server.environment === undefined ? {} : { env: server.environment }),
             });
             if (target !== null) return origins.has(target.origin) ? [{ name, target }] : [];
-            // S2Code's registration starts in the thread's directory; one started elsewhere differs.
-            const cwd = server.cwd ?? "";
-            if (cwd !== "" && paths.resolve(directory, cwd) !== paths.resolve(directory)) return [];
+            // A working folder doesn't tell servers apart: S2Code's copy has no place to keep one.
             const same = stdioIdentity(command, args, server.environment ?? {});
             return identities.has(same.identity) ? [{ name, same }] : [];
           },
