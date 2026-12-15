@@ -23039,7 +23039,7 @@
   "7d15dc75ec276b91": "Odczytywanie konfiguracji agentów…",
   "14f96c8b70800339": "Nie udało się odczytać konfiguracji agentów",
   "afa0931235ed3081": "Nie znaleziono serwerów MCP",
-  "6e5b81568b42fc06": "Żaden z Claude, Codex, Cursor, Kiro, Antigravity ani fx nie wymienia serwera w swojej konfiguracji.",
+  "57bc8d6918a3064f": "Żaden z Claude, Codex, Cursor, Kiro, Antigravity, fx, Shuvcode ani OpenCode nie wymienia serwera w swojej konfiguracji.",
   "3a47c1420ef44a91": "Wszyscy agenci",
   "e9f4c03a60bb16e0": "Źródło",
   "1c5d25b5c3efcf91": "Transport SSE",

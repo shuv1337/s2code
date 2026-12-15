@@ -121,7 +121,14 @@ const NativeLocalMcp = Schema.Struct({
   environment: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   disabled: Schema.optionalKey(Schema.Boolean),
 });
-const decodeNativeLocalMcp = Schema.decodeUnknownOption(NativeLocalMcp);
+const NativeRemoteMcp = Schema.Struct({
+  type: Schema.Literal("remote"),
+  url: Schema.String,
+  headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  disabled: Schema.optionalKey(Schema.Boolean),
+});
+const NativeMcp = Schema.Union([NativeLocalMcp, NativeRemoteMcp]);
+const decodeNativeMcp = Schema.decodeUnknownOption(NativeMcp);
 const McpStatuses = Schema.Struct({
   data: Schema.Array(
     Schema.Struct({ name: Schema.String, status: Schema.Struct({ status: Schema.String }) }),
@@ -129,7 +136,7 @@ const McpStatuses = Schema.Struct({
 });
 
 export interface NativeMcpSnapshot {
-  readonly servers: ReadonlyMap<string, typeof NativeLocalMcp.Type | undefined>;
+  readonly servers: ReadonlyMap<string, typeof NativeMcp.Type | undefined>;
   readonly statusByName: ReadonlyMap<string, string>;
 }
 
@@ -357,7 +364,7 @@ export const make = Effect.gen(function* () {
                 },
                 { concurrency: 2 },
               );
-              const servers = new Map<string, typeof NativeLocalMcp.Type | undefined>();
+              const servers = new Map<string, typeof NativeMcp.Type | undefined>();
               for (const entry of entries) {
                 if (entry.type !== "document") continue;
                 if (entry.experimental?.diagnostics?.some(({ path }) => affectsNativeMcp(path))) {
@@ -368,7 +375,7 @@ export const make = Effect.gen(function* () {
                 }
                 // A higher-priority document replaces the whole entry, even if it's not usable.
                 for (const [name, server] of Object.entries(entry.info.mcp?.servers ?? {})) {
-                  servers.set(name, Option.getOrUndefined(decodeNativeLocalMcp(server)));
+                  servers.set(name, Option.getOrUndefined(decodeNativeMcp(server)));
                 }
               }
               return {

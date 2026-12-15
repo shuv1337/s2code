@@ -1845,6 +1845,9 @@ const CODEX_BACKGROUND_COMPACTION_CONFIG = {
 
 // request_secret can wait an hour; keep Codex's MCP timeout above that.
 const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
+// Codex before 0.121 gives a server 10 seconds to start and list its tools, which a cold
+// stdio server can outlast; later versions default to this.
+const CODEX_USER_MCP_STARTUP_TIMEOUT_SEC = 30;
 const CODEX_T3_MCP_SERVER = "t3-code";
 // Holds T3 tools Codex must call directly, never from Code Mode. Calls arrive as
 // `t3-code-direct.<tool>`; t3McpToolPresentation.ts must keep resolving that form.
@@ -1992,6 +1995,7 @@ function codexUserMcpServers(
               ...mcpServerVariableRecord(server.transport.env),
               ...(threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
             },
+            startup_timeout_sec: CODEX_USER_MCP_STARTUP_TIMEOUT_SEC,
           }
         : {
             url: server.transport.url,

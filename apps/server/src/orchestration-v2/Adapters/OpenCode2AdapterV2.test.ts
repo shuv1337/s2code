@@ -15,6 +15,7 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
+  type McpServerTransport,
   type ModelSelection,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
@@ -6201,8 +6202,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     const userExecutorName = "t3u-c26f2f1f-executor";
     const userDocsName = "t3u-c26f2f1f-docs";
     const docsUrl = "https://docs.example/mcp";
-    // A user's `executor mcp --host` stdio server, deduplicated against Shuvcode's native Executor.
-    const setUserExecutor = (command: string, candidate = true) =>
+    // One server of the user's beside `docs`, which Shuvcode never runs itself.
+    const setUserServer = (name: string, transport: McpServerTransport, fingerprint: string) =>
       Effect.gen(function* () {
         const sessions = yield* McpProviderSessions.McpProviderSessions;
         yield* sessions.set({
@@ -6215,20 +6216,24 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           browserToolsAvailable: false,
           tools: {
             servers: [
-              {
-                name: "executor",
-                transport: candidate
-                  ? { type: "stdio", command, args: ["mcp", `--host=${executorOrigin}`], env: [] }
-                  : { type: "http", url: `${executorOrigin}/mcp`, headers: [] },
-              },
+              { name, transport },
               { name: "docs", transport: { type: "http", url: docsUrl, headers: [] } },
             ],
             disabledSkills: [],
-            fingerprint: `${command}:${candidate}`,
+            fingerprint,
           },
         });
         yield* Effect.addFinalizer(() => sessions.clear(threadId));
       });
+    // A user's `executor mcp --host` stdio server, deduplicated against Shuvcode's native Executor.
+    const setUserExecutor = (command: string, candidate = true) =>
+      setUserServer(
+        "executor",
+        candidate
+          ? { type: "stdio", command, args: ["mcp", `--host=${executorOrigin}`], env: [] }
+          : { type: "http", url: `${executorOrigin}/mcp`, headers: [] },
+        `${command}:${candidate}`,
+      );
     // A skipped Executor gets no allow; one OpenCode still holds is denied.
     const userExecutorRules = (executor: "allow" | "deny" | "skipped" = "allow") => [
       out("session.update", {
@@ -6530,7 +6535,6 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         status: "connected",
         external: true,
         bareUser: true,
-        noDiscovery: true,
       },
       {
         label: "cold directory whose first status lists only S2Code's own server",
@@ -6615,12 +6619,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       { label: "T3 prefix is reserved", status: "connected", name: "t3-code-native" },
       { label: "thread MCP prefix is reserved", status: "connected", name: "t3u-native" },
       { label: "failed inventory request", status: "connected", unavailable: true },
-      {
-        label: "no stdio Executor candidate makes no discovery requests",
-        status: "connected",
-        noCandidate: true,
-        noDiscovery: true,
-      },
+      { label: "no stdio Executor candidate", status: "connected", noCandidate: true },
     ])("resolves a user's Executor server for $label", (scenario) =>
       Effect.gen(function* () {
         const { command, other, alias, primaryPath, otherPath, project } =
@@ -6781,18 +6780,164 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         assert.equal((yield* Fiber.join(terminal))?.status, "completed");
         const calls = (resource: string) =>
           requests.filter(([path]) => path === resource).map(([, directory]) => directory);
-        // Resume reads through the cold boot or its budget; the turn after it reads once.
-        const expected =
-          scenario.noDiscovery === true ||
-          scenario.ambientToken === true ||
-          scenario.daemonProfile === true ||
-          scenario.differentHome === true ||
-          scenario.differentBus === true ||
-          scenario.differentRuntimeDirectory === true
-            ? []
-            : Array.from({ length: 2 + retries }, () => directory);
+        // Resume reads through the cold boot or its budget; the turn after it reads once. Every
+        // scenario reads: `docs` could be a server Shuvcode runs too.
+        const expected = Array.from({ length: 2 + retries }, () => directory);
         assert.deepEqual(calls("config"), expected);
         if (scenario.unavailable !== true) assert.deepEqual(calls("mcp"), expected);
+      }).pipe(Effect.scoped),
+    );
+
+    const userNotesName = "t3u-c26f2f1f-notes";
+    const notesUrl = "https://notes.example/mcp?team=docs";
+    type NotesFixture = Effect.Success<typeof makeExecutorFixture>;
+    // The Executor fixture's executables stand in for any command: without `mcp --host` they
+    // aren't Executor's.
+    const userNotes = (command: string, env: Record<string, string> = {}): McpServerTransport => ({
+      type: "stdio",
+      command,
+      args: ["--stdio"],
+      env: Object.entries(env).map(([name, value]) => ({ name, value, sensitive: true })),
+    });
+    const userNotesUrl = (url: string, team: string): McpServerTransport => ({
+      type: "http",
+      url,
+      headers: [{ name: "X-Team", value: team, sensitive: false }],
+    });
+    const nativeNotes = (command: string, rest: Record<string, unknown> = {}) => ({
+      type: "local",
+      command: [command, "--stdio"],
+      ...rest,
+    });
+    const nativeNotesUrl = { type: "remote", url: notesUrl, headers: { "x-team": "docs" } };
+    it.effect.each<{
+      readonly label: string;
+      readonly skipped?: true;
+      readonly status?: string;
+      readonly name?: string;
+      readonly external?: true;
+      readonly user?: (fixture: NotesFixture) => McpServerTransport;
+      readonly native?: (fixture: NotesFixture) => unknown;
+    }>([
+      { label: "reached through a symlink and connected", skipped: true },
+      {
+        label: "pending on a local external daemon",
+        status: "pending",
+        external: true,
+        skipped: true,
+      },
+      {
+        label: "with the same variables and the thread's own working folder",
+        user: ({ command }) => userNotes(command, { NOTES_PROFILE: "work" }),
+        native: ({ alias }) =>
+          nativeNotes(alias, { environment: { NOTES_PROFILE: "work" }, cwd: "." }),
+        skipped: true,
+      },
+      {
+        label: "at the same address written another way",
+        user: () => userNotesUrl("HTTPS://Notes.Example:443/mcp/?team=docs#tools", "docs"),
+        native: () => nativeNotesUrl,
+        skipped: true,
+      },
+      {
+        label: "disabled in its config",
+        native: ({ alias }) => nativeNotes(alias, { disabled: true }),
+      },
+      { label: "failed", status: "failed" },
+      { label: "one of S2Code's own registrations", name: "t3u-notes" },
+      {
+        label: "started with other arguments",
+        native: ({ alias }) => ({ type: "local", command: [alias] }),
+      },
+      {
+        label: "started with another variable value",
+        user: ({ command }) => userNotes(command, { NOTES_PROFILE: "work" }),
+        native: ({ alias }) => nativeNotes(alias, { environment: { NOTES_PROFILE: "home" } }),
+      },
+      {
+        label: "started with a variable S2Code doesn't set",
+        native: ({ alias }) => nativeNotes(alias, { environment: { NOTES_PROFILE: "home" } }),
+      },
+      {
+        label: "started in another folder",
+        native: ({ alias }) => nativeNotes(alias, { cwd: "/srv" }),
+      },
+      { label: "another executable", native: ({ other }) => nativeNotes(other) },
+      {
+        label: "a bare command on an external daemon whose PATH is unknown",
+        external: true,
+        user: () => userNotes("executor"),
+      },
+      {
+        label: "at the same address with another header value",
+        user: () => userNotesUrl(notesUrl, "sales"),
+        native: () => nativeNotesUrl,
+      },
+      {
+        label: "at the same address with another query",
+        user: () => userNotesUrl("https://notes.example/mcp?team=sales", "docs"),
+        native: () => nativeNotesUrl,
+      },
+    ])("keeps a user's server unless Shuvcode runs the same one: $label", (scenario) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeExecutorFixture;
+        const transport = scenario.user?.(fixture) ?? userNotes(fixture.command);
+        yield* setUserServer("notes", transport, scenario.label);
+        const name = scenario.name ?? "notes";
+        const native = scenario.native?.(fixture) ?? nativeNotes(fixture.alias);
+        const kept = scenario.skipped !== true;
+        const launch = { PATH: fixture.primaryPath, HOME: fixture.primaryPath };
+        const { runtime, thread } = yield* resumed(
+          [
+            out("session.update", {
+              sessionID: SESSION,
+              permissions: [
+                ...t3Rules,
+                { action: `${userDocsName}_*`, resource: "*", effect: "allow" },
+                ...(kept ? [{ action: `${userNotesName}_*`, resource: "*", effect: "allow" }] : []),
+              ],
+            }),
+            reply("session.update", null),
+            ...addT3Mcp(),
+            ...(kept
+              ? [
+                  out("mcp.add", {
+                    server: userNotesName,
+                    "location[directory]": WORK,
+                    config:
+                      transport.type === "stdio"
+                        ? { type: "local", command: [transport.command, ...transport.args] }
+                        : { type: "remote", url: transport.url },
+                  }),
+                  reply("mcp.add", null),
+                ]
+              : []),
+            ...addUserDocs(),
+            ...executorPrompt,
+            removeMcp(threadMcpName),
+            ...(kept ? [removeMcp(userNotesName)] : []),
+            removeMcp(userDocsName),
+            reply("mcp.remove", null),
+            ...(kept ? [reply("mcp.remove", null)] : []),
+            reply("mcp.remove", null),
+          ],
+          {
+            version: "2.2.6",
+            external: scenario.external === true,
+            mcpReachable: true,
+            hostEnvironment: launch,
+            launchEnvironment: launch,
+            nativeMcp: (resource) =>
+              Response.json(
+                resource === "config"
+                  ? [nativeDocument({ [name]: native })]
+                  : { data: [nativeMcpStatus(name, scenario.status ?? "connected")] },
+              ),
+          },
+        );
+        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        yield* runtime.startTurn(turnInput(thread));
+        assert.equal((yield* Fiber.join(terminal))?.status, "completed");
       }).pipe(Effect.scoped),
     );
 

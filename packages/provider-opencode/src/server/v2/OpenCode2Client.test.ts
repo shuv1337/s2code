@@ -108,7 +108,7 @@ describe("OpenCode2Client native MCP snapshot", () => {
         [...snapshot!.servers],
         [
           ["executor", localMcp],
-          ["overridden", undefined],
+          ["overridden", { type: "remote", url: "https://executor.test/mcp" }],
           ["malformed", undefined],
           ["unchanged", { ...localMcp, cwd: "/worktree", environment: { NO_COLOR: "1" } }],
         ],
