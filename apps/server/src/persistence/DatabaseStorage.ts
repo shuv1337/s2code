@@ -207,8 +207,20 @@ const make = Effect.gen(function* () {
       ),
     ),
   );
+  // On NONE, freed pages stay in the file until the offline repair. FULL shrinks on each commit.
+  const warnWithoutAutoVacuum = readLayout.pipe(
+    Effect.flatMap(({ autoVacuum }) =>
+      autoVacuum !== 0 || !doctorTargetsThisDatabase
+        ? Effect.void
+        : Effect.logWarning(
+            `Database automatic shrinking is off. Stop S2Code and run: ${compactCommand}`,
+          ),
+    ),
+    Effect.ignore,
+  );
   yield* forkParked(
     publishStatus.pipe(
+      Effect.andThen(warnWithoutAutoVacuum),
       Effect.andThen(Effect.sleep("1 minute")),
       Effect.andThen(
         reclaim.pipe(Effect.andThen(publishStatus), Effect.repeat(Schedule.spaced("1 minute"))),
