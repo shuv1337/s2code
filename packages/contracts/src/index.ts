@@ -24,6 +24,10 @@ export * from "./usageLimitSourceId.ts";
 export * from "./providerPolicy.ts";
 export * from "./modelSelection.ts";
 export { ModelAliasName, type ModelRouting } from "./modelAliases.ts";
+export {
+  TOOL_OUTPUT_STORAGE_CAP_PRESETS,
+  type ToolOutputStorageCapBytes,
+} from "./toolOutputStorage.ts";
 export * from "./chatAttachment.ts";
 export * from "./checkpointDiff.ts";
 export * from "./model.ts";

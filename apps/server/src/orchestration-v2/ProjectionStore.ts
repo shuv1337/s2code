@@ -2716,7 +2716,7 @@ const INLINE_WORK_OUTPUT = new RegExp(
 const TOOL_NAME_PREFIX = /"toolName":"/i;
 const INLINE_TOOL_NAME = /(?:delegate.task|send.to.user)"/is;
 
-const isInlineWorkOutput = (payloadJson: string) => {
+export const isInlineWorkOutput = (payloadJson: string) => {
   if (INLINE_WORK_OUTPUT.test(payloadJson)) return true;
   const toolName = TOOL_NAME_PREFIX.exec(payloadJson);
   return (

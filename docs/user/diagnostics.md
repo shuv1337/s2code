@@ -11,6 +11,7 @@ Configure under **Settings → Maintenance** (per environment):
 - **Continue threads after restarts**: Automatically resumes supported active threads after an update, crash, or reboot ([details](./updating.md#continue-threads-after-restarts)).
 - **Provider update checks**: Enables checking for newer provider CLIs and updated model catalogs.
 - **Artifacts and logs / Delete now**: Manage disk cleanup ([Storage cleanup](./project-settings.md#storage-cleanup)) and database compaction ([Reclaim database space](./background-service.md#reclaim-database-space)).
+- **Trim stored tool output**: Off by default. Pick 64, 16, or 8 KB to store only the start and end of larger command and tool results, which slows database growth. The agent still receives the full result while it works; the thread history and later `t3_thread_read` calls show the trimmed one. Images, messages and pages S2Code shows inline, and results of S2Code's own tools, are stored whole. Older history isn't changed, and trimmed output can't be recovered.
 
 ## Diagnostics view
 

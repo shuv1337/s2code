@@ -54,6 +54,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { projectTurnItemForDetail } from "./WireProjection.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
@@ -1899,6 +1900,105 @@ layer("ProviderEventIngestorV2", (it) => {
       assert.isTrue(largeDiff.startsWith(projectedLarge.diffStr?.split("\n…")[0] ?? "-"));
       assert.deepEqual(projectedSmall, small);
     }),
+  );
+
+  it.effect("caps a settled command's stored output only while the storage cap is set", () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const sql = yield* SqlClient.SqlClient;
+      const threadEvent = yield* threadCreatedEvent(now);
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId: threadEvent.threadId,
+      });
+      const line = (index: number) => `line ${index}: ${"log ".repeat(20)}\n`;
+      const lines = (count: number) => Array.from({ length: count }, (_, i) => line(i)).join("");
+      const command = (
+        id: string,
+        ordinal: number,
+        status: "running" | "completed",
+        output: string,
+      ): OrchestrationV2TurnItem => ({
+        id: TurnItemId.make(id),
+        threadId: threadEvent.threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status,
+        title: null,
+        startedAt: now,
+        completedAt: status === "completed" ? now : null,
+        updatedAt: now,
+        type: "command_execution",
+        input: "vp test",
+        output,
+      });
+      const ingest = (turnItem: OrchestrationV2TurnItem) =>
+        ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: modelSelection.instanceId,
+          threadId: threadEvent.threadId,
+          event: { type: "turn_item.updated", driver: CODEX_DRIVER, turnItem },
+        });
+      const storedOutputs = (id: string) =>
+        sql<{ readonly output: string }>`
+          SELECT json_extract(payload_json, '$.output') AS output FROM orchestration_events
+          WHERE stream_id = ${threadEvent.threadId} AND event_type = 'turn-item.updated'
+            AND json_extract(payload_json, '$.id') = ${id}
+          UNION ALL
+          SELECT json_extract(payload_json, '$.output') FROM orchestration_v2_projection_turn_items
+          WHERE turn_item_id = ${id}
+        `.pipe(Effect.map((rows) => rows.map((row) => row.output)));
+
+      yield* eventSink.write({ events: [threadEvent] });
+      const wholeOutput = lines(2_000);
+      const whole = command("turn-item:whole-output", 1, "completed", wholeOutput);
+      yield* ingest(whole);
+      assert.deepEqual(yield* storedOutputs(whole.id), [wholeOutput, wholeOutput]);
+
+      yield* settings.updateSettings({ toolOutputStorageCapBytes: 8_192 });
+      const full = lines(4_000);
+      const snapshots = [lines(1_000), lines(3_000)];
+      for (const output of snapshots) {
+        yield* ingest(command("turn-item:capped-output", 2, "running", output));
+      }
+      const running = yield* storedOutputs("turn-item:capped-output");
+      // The item settles twice: adapters may repeat a finished item.
+      yield* ingest(command("turn-item:capped-output", 2, "completed", full));
+      yield* ingest(command("turn-item:capped-output", 2, "completed", full));
+      const [capped = "", ...settled] = (yield* storedOutputs("turn-item:capped-output")).slice(2);
+      const projected = yield* projectionStore.getTurnItem({
+        threadId: threadEvent.threadId,
+        itemId: TurnItemId.make("turn-item:capped-output"),
+      });
+
+      assert.deepEqual(running, [...snapshots, snapshots[1]]);
+      assert.deepEqual(settled, [capped, capped]);
+      assert.isAtMost(Buffer.byteLength(JSON.stringify(capped)), 8_192);
+      assert.equal(capped.split("of output not stored; storage cap 8 KB").length, 2);
+      assert.isTrue(capped.startsWith(line(0)));
+      assert.isTrue(capped.endsWith(line(3_999)));
+      if (projected?.type !== "command_execution") return yield* Effect.die("not a command");
+      assert.equal(projected.output, capped);
+      assert.deepEqual(projectTurnItemForDetail(projected), projected);
+      // Stored before the cap was set, so it is still whole.
+      assert.deepEqual(yield* storedOutputs(whole.id), [wholeOutput, wholeOutput]);
+    }).pipe(
+      Effect.ensuring(
+        ServerSettings.ServerSettingsService.use((settings) =>
+          Effect.orDie(settings.updateSettings({ toolOutputStorageCapBytes: null })),
+        ),
+      ),
+    ),
   );
 
   it.effect("routes provider-owned child artifacts to their child app thread", () =>
