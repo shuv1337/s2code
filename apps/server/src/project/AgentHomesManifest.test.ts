@@ -16,6 +16,7 @@ import * as Path from "effect/Path";
 import {
   encodeAgentHomesManifest,
   resolveAgentHomeRoots,
+  syncAgentHomesManifest,
   writeAgentHomesManifest,
 } from "./AgentHomesManifest.ts";
 
@@ -158,5 +159,51 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest))("AgentHomes
       assert.strictEqual(yield* fs.readFileString(filePath), changed);
       assert.notDeepEqual((yield* fs.stat(filePath)).ino, written.ino);
     }),
+  );
+
+  it.effect(
+    "publishes each instance's folders and nothing from its settings, environment or auth",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agent-homes-" });
+        const secret = "sk-fixture-Secret-0123456789";
+        assert.isTrue(
+          yield* syncAgentHomesManifest({
+            stateDir,
+            instances: {
+              [ProviderInstanceId.make("claudeAgent_work")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                displayName: "Work Claude",
+                environment: [{ name: "ANTHROPIC_API_KEY", value: secret, sensitive: true }],
+                config: { homePath: "/fixture/claude-work", apiKey: secret },
+              },
+              [ProviderInstanceId.make("codex")]: {
+                driver: ProviderDriverKind.make("codex"),
+                environment: [variable("OPENAI_API_KEY", secret)],
+                config: { homePath: "/fixture/codex" },
+              },
+              [ProviderInstanceId.make("cursor")]: {
+                driver: ProviderDriverKind.make("cursor"),
+                config: { apiKey: secret },
+              },
+            },
+          }),
+        );
+        const filePath = path.join(stateDir, "agent-homes.json");
+        assert.strictEqual(
+          yield* fs.readFileString(filePath),
+          '{"schema":"s2code-agent-homes.v1","instances":[' +
+            '{"instanceId":"claudeAgent_work","driver":"claudeAgent","roots":["/fixture/claude-work/projects"]},' +
+            '{"instanceId":"codex","driver":"codex","roots":["/fixture/codex"]},' +
+            '{"instanceId":"cursor","driver":"cursor","roots":[]}]}\n',
+        );
+        assert.strictEqual((yield* fs.stat(filePath)).mode & 0o777, 0o600);
+      }).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, HOME),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Environment, {}),
+      ),
   );
 });

@@ -281,6 +281,7 @@ import * as EffectOutbox from "./orchestration-v2/EffectOutbox.ts";
 import * as IdleCompactionService from "./orchestration-v2/IdleCompactionService.ts";
 import { OrchestratorV2 } from "./orchestration-v2/Orchestrator.ts";
 import * as BackgroundCompactionService from "./orchestration-v2/BackgroundCompactionService.ts";
+import * as ThreadExportService from "./orchestration-v2/ThreadExportService.ts";
 import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
@@ -757,6 +758,14 @@ const layerBackgroundCompactionWorker = Layer.effectDiscard(
   }),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
 
+const layerThreadExportWorker = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const orchestrator = yield* OrchestratorV2;
+    const service = yield* ThreadExportService.ThreadExportService;
+    yield* service.start(orchestrator.streamDomainEvents);
+  }),
+).pipe(Layer.provide(ThreadExportService.layer));
+
 const layerThreadPullRequestWorker = Layer.effectDiscard(
   ThreadPullRequestService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService));
@@ -828,6 +837,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(layerServerRestart),
   ),
   layerThreadPullRequestWorker,
+  layerThreadExportWorker,
   KeepAwake.layer,
   DelegatedTaskAnalytics.layer,
   Layer.effectDiscard(
