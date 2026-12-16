@@ -1823,12 +1823,11 @@ export const make = Effect.gen(function* () {
   const projectCwd = Effect.fnUntraced(function* (
     cwd: string,
     projectRoots: ReadonlyArray<string> | undefined,
+    t3Dirs: Effect.Success<typeof readT3Dirs>,
   ) {
     if (projectRoots === undefined) return cwd;
     const resolved = path.resolve(expandHomePath(cwd, homeDir));
-    if (!isScratchPath(resolved)) return cwd;
-    const t3Dirs = yield* readT3Dirs;
-    if (isT3OwnedPath(resolved, t3Dirs.configured)) return cwd;
+    if (!isScratchPath(resolved) || isT3OwnedPath(resolved, t3Dirs.configured)) return cwd;
     const realCwd = yield* realPathOf(resolved);
     return isT3OwnedPath(realCwd, t3Dirs.real) ? cwd : projectRoots[0]!;
   });
@@ -1986,6 +1985,7 @@ export const make = Effect.gen(function* () {
       }
     >();
 
+    let t3Dirs: Effect.Success<typeof readT3Dirs> | undefined;
     for (const transcript of transcripts) {
       // Unchanged imported transcripts keep their import cwd, so they never spend the read budget.
       // Codex is excluded: its first record carries the cwd and the subagent marker, and
@@ -2000,7 +2000,11 @@ export const make = Effect.gen(function* () {
             sameTranscriptIdentity(imported.source, transcript.identity),
         )?.cwd ?? (yield* readCwd(source, transcript, budget));
       if (rolloutCwd === null || rolloutCwd === false) continue;
-      const cwd = yield* projectCwd(rolloutCwd, transcript.projectRoots);
+      let cwd = rolloutCwd;
+      if (transcript.projectRoots !== undefined) {
+        t3Dirs ??= yield* readT3Dirs;
+        cwd = yield* projectCwd(rolloutCwd, transcript.projectRoots, t3Dirs);
+      }
       const key = `${transcript.providerInstanceId}\0${cwd}`;
       const existing = byOwnerAndCwd.get(key);
       if (existing) {
@@ -2586,7 +2590,7 @@ export const make = Effect.gen(function* () {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
           }
           const expandedCwd = expandHomePath(
-            yield* projectCwd(snapshot.cwd.value, transcript.projectRoots),
+            yield* projectCwd(snapshot.cwd.value, transcript.projectRoots, t3Dirs),
             homeDir,
           );
           if (!path.isAbsolute(expandedCwd) || !(yield* belongsToRoot(path.resolve(expandedCwd)))) {
