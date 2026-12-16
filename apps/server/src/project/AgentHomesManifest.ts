@@ -2,7 +2,8 @@ import {
   ClaudeSettings,
   CodexSettings,
   type ProviderInstanceConfig,
-  type ProviderInstanceId,
+  type ProviderInstanceConfigMap,
+  ProviderInstanceId,
 } from "@t3tools/contracts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage";
@@ -19,6 +20,7 @@ import { resolveClaudeHomePath } from "../provider/Drivers/ClaudeHome.ts";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 
 const AGENT_HOMES_SCHEMA = "s2code-agent-homes.v1";
+const AGENT_HOMES_FILE = "agent-homes.json";
 const OWNER_ONLY_FILE = 0o600;
 
 export class AgentHomesManifestWriteError extends Schema.TaggedError<AgentHomesManifestWriteError>()(
@@ -187,4 +189,36 @@ export const writeAgentHomesManifest = Effect.fn("AgentHomesManifest.write")(fun
     );
   }
   return true;
+});
+
+/**
+ * Publishes `<stateDir>/agent-homes.json` for every provider instance the server runs. Only
+ * resolved folders reach the file; an instance whose home cannot be resolved has no roots.
+ */
+export const syncAgentHomesManifest = Effect.fn("AgentHomesManifest.sync")(function* (input: {
+  readonly stateDir: string;
+  readonly instances: ProviderInstanceConfigMap;
+}) {
+  const path = yield* Path.Path;
+  const instances = yield* Effect.forEach(
+    Object.entries(input.instances),
+    ([instanceId, instance]) =>
+      resolveAgentHomeRoots({
+        stateDir: input.stateDir,
+        instanceId: ProviderInstanceId.make(instanceId),
+        instance,
+      }).pipe(
+        Effect.catchCause(() =>
+          Effect.logWarning("Could not resolve a provider instance's transcript folders.").pipe(
+            Effect.annotateLogs({ driver: instance.driver }),
+            Effect.as<ReadonlyArray<string>>([]),
+          ),
+        ),
+        Effect.map((roots) => ({ instanceId, driver: instance.driver, roots })),
+      ),
+  );
+  return yield* writeAgentHomesManifest({
+    filePath: path.join(input.stateDir, AGENT_HOMES_FILE),
+    contents: yield* encodeAgentHomesManifest(instances),
+  });
 });
