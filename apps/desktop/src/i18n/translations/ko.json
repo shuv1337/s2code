@@ -65,25 +65,38 @@
     ["cli"],
     "`이 없거나 오래되었으면 `npx shuv2code@latest`를 사용하고, 각 명령에 서비스의 S2Code 홈과 함께 `--base-dir`을 전달하세요. 그런 다음 S2Code를 다시 여세요. 별도의 S2CODE_HOME을 설정하고 실행 중인 서버와 페어링할 수도 있습니다."
   ],
-  "c9793fb9ba603fc7": [
-    "S2Code 백그라운드 서비스가 이 S2Code 홈을 사용 중입니다(PID ",
-    ["pid"],
-    ", 포트 ",
-    ["port"],
-    ", 버전 ",
-    ["version"],
-    "). 이 S2Code 홈과 함께 `--base-dir`을 전달해 `",
+  "ee7dd94b92da2e6a": [
+    "Another S2Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `",
     ["cli"],
-    " service uninstall`로 중지한 후 S2Code를 다시 여세요. 별도의 S2CODE_HOME을 설정하고 실행 중인 서버와 페어링할 수도 있습니다."
+    " update`. If the older launcher cannot update, run `",
+    ["cli"],
+    " service uninstall` and optionally reinstall with `",
+    ["cli"],
+    " service install` from a current CLI. Use `npx shuv2code@latest` if `",
+    ["cli"],
+    "` is missing or outdated, and pass `",
+    ["flag"],
+    "` to each command. Then reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
-  "d2d197a94062147c": [
-    "S2Code 백그라운드 서비스가 이 S2Code 홈을 사용 중입니다(PID ",
+  "0dc1390b036f0b80": [
+    "The S2Code background service is using this S2Code home (PID ",
     ["pid"],
-    ", 포트 ",
+    ", port ",
     ["port"],
-    "). 이 S2Code 홈과 함께 `--base-dir`을 전달해 `",
-    ["cli"],
-    " service uninstall`로 중지한 후 S2Code를 다시 여세요. 별도의 S2CODE_HOME을 설정하고 실행 중인 서버와 페어링할 수도 있습니다."
+    ", version ",
+    ["version"],
+    "). Stop it with `",
+    ["command"],
+    "` and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
+  ],
+  "ab16c621f28946f2": [
+    "The S2Code background service is using this S2Code home (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    "). Stop it with `",
+    ["command"],
+    "` and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
   "7de03fe62ea32173": [
     "다른 S2Code 서버(예: `",

@@ -208,6 +208,7 @@
   "f5d52ecc6e4e824d": ["Melde dich bei ", ["product"], " an, um Agenten zu sehen"],
   "48e19f09d546191b": [["product"], " nicht erreichbar"],
   "46031a631d8ffd36": "Agenten werden geladen…",
+  "e1d42e8c86ac9b69": "Ask an agent in S2Code to make a widget",
   "715f10c75e69c6df": "Konto",
   "018f9e5edf0f7b0a": ["Öffne ", ["app"], " zum Aktualisieren"],
   "b41df0905d0e909e": "Kein Sitzungslimit gemeldet",
@@ -1075,6 +1076,7 @@
     ]
   ],
   "c9d86f68f5e2e61f": "Rückgängig",
+  "dd79b91893ec3de3": "That took too long, so S2Code didn't do it. Try again.",
   "dd633616606eb095": "Labels durchsuchen",
   "fc859072a76ba3d6": "Personen suchen",
   "07c70cd83e3aa30c": "Labels konnten nicht geladen werden",
@@ -2648,6 +2650,7 @@
   "8a8ff278f0e01f14": "Cloud-Umgebungen aktualisieren",
   "27c4ea0622dd8d08": "Noch keine Umgebungen verbunden.",
   "20fb17df3ae85930": "Tippe auf +, um eine hinzuzufügen.",
+  "2e341e2ddafbf581": "Ask an agent for a widget, such as “a widget with my open PRs”. Then add the S2Code widget to your Home Screen and pick it.",
   "30744965b7824336": "Aus",
   "6d4da35121b3e2ee": "Agenten senden kein Feedback an S2Code.",
   "67b629d0f2dcabdb": "Wenn ich darum bitte",
@@ -14485,5 +14488,105 @@
         "stopped": "Durchsuchen von T3-Tools abgebrochen"
       }
     ]
-  ]
+  ],
+  "16c8e9fab922a117": "Dieses Widget wurde gelöscht",
+  "78ec8705c8d14b46": "Aktualisiert {time}",
+  "90edb9eecfedfd91": "Home-Bildschirm-Widgets",
+  "c543325e531ea56f": "Die Verbindung wurde getrennt, bevor die Widgets geladen wurden.",
+  "4d7489f5c0d58939": "Der Server dieser Umgebung unterstützt noch keine Home-Bildschirm-Widgets.",
+  "1a6d5148c6afc7b2": "Widgets werden geladen…",
+  "ddec2a75ea2105f3": "Noch keine Widgets.",
+  "872dfeaefa15511e": "Widget löschen?",
+  "d0851f9b44862d3e": "Widget konnte nicht gelöscht werden",
+  "e4d992a3791defa9": "widget",
+  "b4ed5e8267765416": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Home-Bildschirm-Widget ", ["count"], "-mal festgelegt"],
+        "other": ["Home-Bildschirm-Widgets ", ["count"], "-mal festgelegt"]
+      }
+    ]
+  ],
+  "47aa325158f38dbc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ein Home-Bildschirm-Widget ", ["count"], "-mal festzulegen"],
+        "other": ["Versucht, Home-Bildschirm-Widgets ", ["count"], "-mal festzulegen"]
+      }
+    ]
+  ],
+  "b987a78de71290c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Home-Bildschirm-Widgets ", ["count"], "-mal aufgelistet"],
+        "other": ["Home-Bildschirm-Widgets ", ["count"], "-mal aufgelistet"]
+      }
+    ]
+  ],
+  "a08fea400d088350": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, Home-Bildschirm-Widgets ", ["count"], "-mal aufzulisten"],
+        "other": ["Versucht, Home-Bildschirm-Widgets ", ["count"], "-mal aufzulisten"]
+      }
+    ]
+  ],
+  "08021c171417a26b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Home-Bildschirm-Widget ", ["count"], "-mal gelöscht"],
+        "other": ["Home-Bildschirm-Widgets ", ["count"], "-mal gelöscht"]
+      }
+    ]
+  ],
+  "e80093ecda79faa5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ein Home-Bildschirm-Widget ", ["count"], "-mal zu löschen"],
+        "other": ["Versucht, Home-Bildschirm-Widgets ", ["count"], "-mal zu löschen"]
+      }
+    ]
+  ],
+  "c2b9464a71145c2c": "Widget auswählen",
+  "25bccb6a4e3571f5": "Dieser Thread wurde nicht geladen. Prüfe, ob seine Umgebung verbunden ist.",
+  "159da61a487ae4d0": ["An ", ["title"], " gesendet."],
+  "200b4b8a0e780bff": "Dieses Projekt wurde nicht geladen. Prüfe, ob seine Umgebung verbunden ist.",
+  "1b0cf7d7a4f24171": "S2Code couldn't read the project's branches. Try again.",
+  "bde35a67a94a3e42": [
+    "Chat in ",
+    ["project"],
+    " gespeichert. Er startet, sobald die Umgebung verbunden ist."
+  ],
+  "6310de4b0aa9e385": ["Chat in ", ["project"], " gestartet."],
+  "af14d98ea14638ce": [["title"], " gestartet."],
+  "8dbe84ccb883ac28": "S2Code couldn't do that.",
+  "f4b11cba3f95acdb": "Home-Bildschirm-Widget",
+  "3de27c47288a73e8": "Widget wird geladen…",
+  "79660b93d914e497": "Dieses Widget wurde gelöscht.",
+  "c9dfe145a351c5d0": "Home-Bildschirm-Widget",
+  "2c8c9a369371dbc7": "Home-Bildschirm-Widgets werden in dieser App nicht unterstützt.",
+  "6759f4c70136add9": "Zum Home-Bildschirm",
+  "581b853b570d86e5": [
+    "Touch and hold an empty spot on your Home Screen, tap Widgets, and add Custom Widget from S2Code. Then choose “",
+    ["title"],
+    "”."
+  ],
+  "f559e409179f2e30": [
+    "Touch and hold an empty spot on your Home Screen, tap Edit, then Add Widget. Search for S2Code and add Custom Widget. Then touch and hold it, tap Edit Widget, and choose “",
+    ["title"],
+    "”."
+  ],
+  "4db0f99622091c2c": "Dieses Widget konnte nicht geladen werden. Prüfe, ob seine Umgebung verbunden ist."
 }

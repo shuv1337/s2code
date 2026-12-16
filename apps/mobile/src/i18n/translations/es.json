@@ -201,6 +201,7 @@
   "f5d52ecc6e4e824d": ["Inicia sesión en ", ["product"], " para ver los agentes"],
   "48e19f09d546191b": ["No se pudo contactar con ", ["product"]],
   "46031a631d8ffd36": "Cargando agentes…",
+  "e1d42e8c86ac9b69": "Ask an agent in S2Code to make a widget",
   "715f10c75e69c6df": "Cuenta",
   "018f9e5edf0f7b0a": ["Abre ", ["app"], " para actualizar"],
   "b41df0905d0e909e": "No se informó límite de sesión",
@@ -1060,6 +1061,7 @@
     ]
   ],
   "c9d86f68f5e2e61f": "Deshacer",
+  "dd79b91893ec3de3": "That took too long, so S2Code didn't do it. Try again.",
   "dd633616606eb095": "Buscar etiquetas",
   "fc859072a76ba3d6": "Buscar personas",
   "07c70cd83e3aa30c": "No se pudieron cargar las etiquetas",
@@ -2678,6 +2680,7 @@
   "8a8ff278f0e01f14": "Actualizar entornos en la nube",
   "27c4ea0622dd8d08": "Aún no hay entornos conectados.",
   "20fb17df3ae85930": "Toca + para añadir una.",
+  "2e341e2ddafbf581": "Ask an agent for a widget, such as “a widget with my open PRs”. Then add the S2Code widget to your Home Screen and pick it.",
   "30744965b7824336": "Desactivado",
   "6d4da35121b3e2ee": "Los agentes no envían comentarios a S2Code.",
   "67b629d0f2dcabdb": "Cuando lo pida",
@@ -14459,5 +14462,105 @@
         "stopped": "Se dejó de buscar herramientas de T3"
       }
     ]
-  ]
+  ],
+  "16c8e9fab922a117": "Este widget se eliminó",
+  "78ec8705c8d14b46": "Actualizado {time}",
+  "90edb9eecfedfd91": "Widgets de la pantalla de inicio",
+  "c543325e531ea56f": "La conexión se perdió antes de que se cargaran los widgets.",
+  "4d7489f5c0d58939": "El servidor de este entorno aún no admite widgets de la pantalla de inicio.",
+  "1a6d5148c6afc7b2": "Cargando widgets…",
+  "ddec2a75ea2105f3": "Aún no hay widgets.",
+  "872dfeaefa15511e": "¿Eliminar el widget?",
+  "d0851f9b44862d3e": "No se pudo eliminar el widget",
+  "e4d992a3791defa9": "widget",
+  "b4ed5e8267765416": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Configuró un widget de la pantalla de inicio ", ["count"], " vez"],
+        "other": ["Configuró widgets de la pantalla de inicio ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "47aa325158f38dbc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó configurar un widget de la pantalla de inicio ", ["count"], " vez"],
+        "other": ["Intentó configurar widgets de la pantalla de inicio ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "b987a78de71290c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listó los widgets de la pantalla de inicio ", ["count"], " vez"],
+        "other": ["Listó los widgets de la pantalla de inicio ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "a08fea400d088350": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó listar los widgets de la pantalla de inicio ", ["count"], " vez"],
+        "other": ["Intentó listar los widgets de la pantalla de inicio ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "08021c171417a26b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Eliminó un widget de la pantalla de inicio ", ["count"], " vez"],
+        "other": ["Eliminó widgets de la pantalla de inicio ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "e80093ecda79faa5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó eliminar un widget de la pantalla de inicio ", ["count"], " vez"],
+        "other": ["Intentó eliminar widgets de la pantalla de inicio ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "c2b9464a71145c2c": "Elige un widget",
+  "25bccb6a4e3571f5": "Ese hilo no se cargó. Comprueba que su entorno esté conectado.",
+  "159da61a487ae4d0": ["Enviado a ", ["title"], "."],
+  "200b4b8a0e780bff": "Ese proyecto no se cargó. Comprueba que su entorno esté conectado.",
+  "1b0cf7d7a4f24171": "S2Code couldn't read the project's branches. Try again.",
+  "bde35a67a94a3e42": [
+    "Chat guardado en ",
+    ["project"],
+    ". Empezará cuando el entorno se conecte."
+  ],
+  "6310de4b0aa9e385": ["Chat iniciado en ", ["project"], "."],
+  "af14d98ea14638ce": ["Se inició ", ["title"], "."],
+  "8dbe84ccb883ac28": "S2Code couldn't do that.",
+  "f4b11cba3f95acdb": "Widget de la pantalla de inicio",
+  "3de27c47288a73e8": "Cargando widget…",
+  "79660b93d914e497": "Este widget se eliminó.",
+  "c9dfe145a351c5d0": "Widget de la pantalla de inicio",
+  "2c8c9a369371dbc7": "Los widgets de la pantalla de inicio no son compatibles con esta app.",
+  "6759f4c70136add9": "Añadir a la pantalla de inicio",
+  "581b853b570d86e5": [
+    "Touch and hold an empty spot on your Home Screen, tap Widgets, and add Custom Widget from S2Code. Then choose “",
+    ["title"],
+    "”."
+  ],
+  "f559e409179f2e30": [
+    "Touch and hold an empty spot on your Home Screen, tap Edit, then Add Widget. Search for S2Code and add Custom Widget. Then touch and hold it, tap Edit Widget, and choose “",
+    ["title"],
+    "”."
+  ],
+  "4db0f99622091c2c": "No se pudo cargar este widget. Comprueba que su entorno esté conectado."
 }

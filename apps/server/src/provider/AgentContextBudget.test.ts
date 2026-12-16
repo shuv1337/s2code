@@ -118,6 +118,8 @@ import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
 
+import * as HomeWidgets from "../homeWidgets.ts";
+
 const layerOfflineHttpClient = Layer.succeed(
   HttpClient.HttpClient,
   HttpClient.make((request) =>
@@ -213,6 +215,7 @@ const layerIdentityAndStores = Layer.mergeAll(
   AnalyticsService.layer,
   DocumentText.layer,
   EnvironmentThemeService.layer,
+  HomeWidgets.layer,
   HostResources.layer,
   ProjectStore.layer,
   ProjectionStoreV2.layer,

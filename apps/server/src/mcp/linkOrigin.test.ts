@@ -19,6 +19,7 @@ import {
   ThreadId,
   type ThreadGroup,
   TurnItemId,
+  withMessageSenderNote,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -112,6 +113,21 @@ const layerLaunches = Layer.effect(
             worktreePath: null,
             ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
             ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+            ...(input.initialMessage === undefined
+              ? {}
+              : {
+                  initialMessage: {
+                    messageId: input.initialMessage.messageId ?? MessageId.make("message:launch"),
+                    text: input.initialMessage.text,
+                    attachments: input.initialMessage.attachments,
+                    ...(input.initialMessage.senderThreadId === undefined
+                      ? {}
+                      : { senderThreadId: input.initialMessage.senderThreadId }),
+                    ...(input.initialMessage.linkedSender === undefined
+                      ? {}
+                      : { linkedSender: input.initialMessage.linkedSender }),
+                  },
+                }),
             createdBy: input.createdBy,
             creationSource: input.creationSource,
           })
@@ -519,6 +535,28 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       assert.deepEqual((yield* projections.getThreadShell(task))?.delegatedFrom, delegatedFrom);
       const claimed = yield* launch(claudeCode, "Claims a parent", { delegatedFrom });
       assert.equal((yield* projections.getThreadShell(claimed))?.delegatedFrom, undefined);
+    }),
+  );
+
+  it.effect("names the linked thread that delegated a task in its first message", () =>
+    Effect.gen(function* () {
+      const sender = {
+        environmentId: EnvironmentId.make("environment-laptop"),
+        threadId: ThreadId.make("thread:laptop-parent"),
+        title: "Laptop parent",
+      };
+      const delegating = { ...laptop, client: { ...laptop.client!, senderThread: sender } };
+      const task = yield* launch(delegating, "Delegated with a brief", {
+        delegatedFrom: sender,
+        message: "Do the work.",
+      });
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const [first] = (yield* threads.getThreadProjection(task)).messages;
+      assert.isDefined(first);
+      assert.equal(
+        withMessageSenderNote(first!, first!.text),
+        '[T3 Code: the agent in T3 thread "thread:laptop-parent" on linked environment "environment-laptop" sent this message, not the user.]\n\nDo the work.',
+      );
     }),
   );
 

@@ -48,6 +48,7 @@ Use your channel’s command in place of `s2code` in these examples. The default
 | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `s2code doctor`        | Inspect database size and reclaim disk space (`--dry-run`, `--fix`); names a settings file it cannot read. |
 | `s2code browser setup` | One-time Linux host setup (AppArmor sandbox profile, libraries, fonts) for the headless preview browser.   |
+| `s2code browser open`  | Open a URL in the thread's built-in browser or the default browser; Linux terminals use it as `BROWSER`.   |
 | `s2code trace summary` | Summarize local server trace latency and errors (`--since 30m`, `--limit 50`).                             |
 | `s2code triage`        | Launch Claude Code, Codex, or Antigravity in your terminal with the S2Code triage playbook.                |
 | `s2code feedback`      | Send or inspect agent feedback reports (`list [--json]`, `--kind`, `--subject`, `--expected`, `--actual`). |

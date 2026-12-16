@@ -7,7 +7,7 @@ import * as Test from "@alchemy.run/test/Vitest";
 import * as Alchemy from "alchemy";
 import { KeyPairProvider } from "alchemy/KeyPair";
 import { RandomProvider } from "alchemy/Random";
-import { reifyBoundConfigProvider } from "alchemy/Runtime";
+import { runtimeConfigProvider } from "alchemy/Runtime";
 import { capturedEnvKeys, packEnvValue } from "alchemy/RuntimeContext";
 import { StackContext } from "alchemy/StackContext";
 import { Stage } from "alchemy/Stage";
@@ -174,7 +174,7 @@ describe("RelayWorker plan and runtime isolation", () => {
           assert.notInclude(envKeys, forbidden);
         }
         assert.include(envKeys, "ALCHEMY_OTEL_EXPORTERS");
-        assert.include(envKeys, "OTEL_SERVICE_NAME");
+        assert.include(envKeys, "ALCHEMY_OTEL_SERVICE_NAME");
         assert.isFalse(resourceTypes.some((type) => type.startsWith("Axiom.")));
         assert.isFalse(resourceTypes.includes("Cloudflare.R2.Bucket"));
       }),
@@ -289,6 +289,11 @@ describe("RelayWorker plan and runtime isolation", () => {
           HOOK_RATE_LIMIT: { limit: async () => ({ success: true }) },
           HOOK_ENDPOINT_RATE_LIMIT: { limit: async () => ({ success: true }) },
           HOST_REQUEST_CREATE_RATE_LIMIT: { limit: async () => ({ success: true }) },
+          CF_VERSION_METADATA: {
+            id: "test-version-id",
+            tag: "test-version-tag",
+            timestamp: "2026-12-16T00:00:00Z",
+          },
           HookInboxObject: {
             idFromName: (name: string) => ({ name }),
             get: () => ({}),
@@ -319,12 +324,8 @@ describe("RelayWorker plan and runtime isolation", () => {
                 actions: {},
               };
               const queriedConfigKeys: string[] = [];
-              const baseRuntimeConfigProvider = ConfigProvider.orElse(
-                ConfigProvider.fromUnknown({ ALCHEMY_PHASE: "runtime" }),
-                reifyBoundConfigProvider(
-                  ConfigProvider.fromUnknown(runtimeBindings),
-                  runtimeBindings,
-                ),
+              const baseRuntimeConfigProvider = runtimeConfigProvider(
+                ConfigProvider.fromUnknown(runtimeBindings),
               );
               const recordingConfigProvider = ConfigProvider.make((path) => {
                 queriedConfigKeys.push(path.map((segment) => segment.toString()).join("_"));

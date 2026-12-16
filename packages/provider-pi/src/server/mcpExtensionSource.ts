@@ -2,6 +2,7 @@
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  t3CodeOrchestrationSections,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   buildPullRequestLinkingInstructions,
@@ -116,6 +117,7 @@ const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
 const BROWSER_TOOLS_ENV = ${JSON.stringify(T3_MCP_BROWSER_TOOLS_ENV)};
 const BROWSER_INSTRUCTIONS = ${JSON.stringify(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim())};
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
+const DELEGATE_ONLY_INSTRUCTIONS = ${JSON.stringify(t3CodeOrchestrationSections(false).join("\n\n"))};
 const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
 const PULL_REQUEST_LINKING_WITHOUT_WATCH = ${JSON.stringify(buildPullRequestLinkingInstructions(false))};
 const SERVICE_TIER_COMMAND = ${JSON.stringify(PI_T3_SERVICE_TIER_COMMAND)};
@@ -870,6 +872,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     reconcileDiscovery(ctx);
     const registered = new Set(pi.getAllTools().map((tool) => tool.name));
     const active = pi.getActiveTools();
+    const orchestration = active.includes("subagent") ? ORCHESTRATION_INSTRUCTIONS : DELEGATE_ONLY_INSTRUCTIONS;
     const hasWatchTools = ["watch_pull_request", "unwatch_pull_request"].every((name) =>
       catalog.some((tool) => tool.name === name) &&
       followsPublicTool(name, registered, active) &&
@@ -878,7 +881,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     const linking = hasWatchTools
       ? PULL_REQUEST_LINKING_INSTRUCTIONS
       : PULL_REQUEST_LINKING_WITHOUT_WATCH;
-    const instructions = ORCHESTRATION_INSTRUCTIONS + "\\n\\n" + linking + (env(BROWSER_TOOLS_ENV) === "1" ? "\\n\\n" + BROWSER_INSTRUCTIONS : "");
+    const instructions = orchestration + "\\n\\n" + linking + (env(BROWSER_TOOLS_ENV) === "1" ? "\\n\\n" + BROWSER_INSTRUCTIONS : "");
     const sections = event.systemPromptOptions?.sections;
     if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {
       // A full prompt override bypasses Pi's later section rendering.

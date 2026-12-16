@@ -61,25 +61,38 @@
     ["cli"],
     "` jest niedostępne lub nieaktualne. W każdym poleceniu podaj katalog S2Code używany przez usługę za pomocą opcji `--base-dir`. Następnie ponownie otwórz S2Code. Możesz też ustawić osobny katalog S2CODE_HOME i sparować aplikację z działającym serwerem."
   ],
-  "c9793fb9ba603fc7": [
-    "Z tego katalogu S2Code korzysta usługa S2Code działająca w tle (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ", wersja ",
-    ["version"],
-    "). Zatrzymaj ją poleceniem `",
+  "ee7dd94b92da2e6a": [
+    "Another S2Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `",
     ["cli"],
-    " service uninstall`, podając ten katalog S2Code za pomocą opcji `--base-dir`. Następnie ponownie otwórz S2Code. Możesz też ustawić osobny katalog S2CODE_HOME i sparować aplikację z działającym serwerem."
+    " update`. If the older launcher cannot update, run `",
+    ["cli"],
+    " service uninstall` and optionally reinstall with `",
+    ["cli"],
+    " service install` from a current CLI. Use `npx shuv2code@latest` if `",
+    ["cli"],
+    "` is missing or outdated, and pass `",
+    ["flag"],
+    "` to each command. Then reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
-  "d2d197a94062147c": [
-    "Z tego katalogu S2Code korzysta usługa S2Code działająca w tle (PID ",
+  "0dc1390b036f0b80": [
+    "The S2Code background service is using this S2Code home (PID ",
     ["pid"],
     ", port ",
     ["port"],
-    "). Zatrzymaj ją poleceniem `",
-    ["cli"],
-    " service uninstall`, podając ten katalog S2Code za pomocą opcji `--base-dir`. Następnie ponownie otwórz S2Code. Możesz też ustawić osobny katalog S2CODE_HOME i sparować aplikację z działającym serwerem."
+    ", version ",
+    ["version"],
+    "). Stop it with `",
+    ["command"],
+    "` and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
+  ],
+  "ab16c621f28946f2": [
+    "The S2Code background service is using this S2Code home (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    "). Stop it with `",
+    ["command"],
+    "` and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
   "7de03fe62ea32173": [
     "Z tego katalogu S2Code korzysta inny serwer S2Code (na przykład `",

@@ -4,7 +4,7 @@ import { defineConfig } from "vite-plus";
 export default defineConfig({
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "stories/**/*.story.ts", "benchmarks/**/*.test.ts"],
     globalSetup: ["../shared/src/testing/longTempDirGlobalSetup.ts"],
     setupFiles: [
       "../shared/src/testing/i18n.ts",

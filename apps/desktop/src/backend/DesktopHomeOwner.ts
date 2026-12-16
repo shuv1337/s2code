@@ -233,12 +233,29 @@ export const awaitHomeAvailable = Effect.fn("DesktopHomeOwner.awaitHomeAvailable
   },
 );
 
-export const homeOwnedMessage = (owner: Option.Option<HomeOwner>, cli = "s2code"): string =>
-  Option.match(owner, {
-    onNone: () =>
-      m(
+/**
+ * For a home whose owner is unknown. `baseDir` is the S2Code home itself (not its `userdata`), or
+ * null when the backend's home is not known here, as for a WSL distro without an absolute
+ * S2CODE_HOME.
+ */
+export const unknownHomeOwnerMessage = (baseDir: string | null, cli = "s2code"): string =>
+  baseDir === null
+    ? m(
         msg`Another S2Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try \`${{ cli }} update\`. If the older launcher cannot update, run \`${{ cli }} service uninstall\` and optionally reinstall with \`${{ cli }} service install\` from a current CLI. Use \`npx shuv2code@latest\` if \`${{ cli }}\` is missing or outdated, and pass \`--base-dir\` with the service's S2Code home to each command. Then reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server.`,
-      ),
+      )
+    : m(
+        msg`Another S2Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try \`${{ cli }} update\`. If the older launcher cannot update, run \`${{ cli }} service uninstall\` and optionally reinstall with \`${{ cli }} service install\` from a current CLI. Use \`npx shuv2code@latest\` if \`${{ cli }}\` is missing or outdated, and pass \`${{ flag: `--base-dir "${baseDir}"` }}\` to each command. Then reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server.`,
+      );
+
+/** `baseDir` is the S2Code home itself, not its `userdata` state directory. */
+export const homeOwnedMessage = (
+  owner: Option.Option<HomeOwner>,
+  baseDir: string,
+  cli = "s2code",
+): string => {
+  const uninstallCommand = `${cli} service uninstall --base-dir "${baseDir}"`;
+  return Option.match(owner, {
+    onNone: () => unknownHomeOwnerMessage(baseDir, cli),
     onSome: (owner) => {
       const pid = String(owner.pid);
       const port = String(owner.port);
@@ -246,10 +263,10 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>, cli = "s2code"
       if (owner.serviceManaged) {
         return version
           ? m(
-              msg`The S2Code background service is using this S2Code home (PID ${{ pid }}, port ${{ port }}, version ${{ version }}). Stop it with \`${{ cli }} service uninstall\`, passing \`--base-dir\` with this S2Code home, and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server.`,
+              msg`The S2Code background service is using this S2Code home (PID ${{ pid }}, port ${{ port }}, version ${{ version }}). Stop it with \`${{ command: uninstallCommand }}\` and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server.`,
             )
           : m(
-              msg`The S2Code background service is using this S2Code home (PID ${{ pid }}, port ${{ port }}). Stop it with \`${{ cli }} service uninstall\`, passing \`--base-dir\` with this S2Code home, and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server.`,
+              msg`The S2Code background service is using this S2Code home (PID ${{ pid }}, port ${{ port }}). Stop it with \`${{ command: uninstallCommand }}\` and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server.`,
             );
       }
       return version
@@ -261,3 +278,4 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>, cli = "s2code"
           );
     },
   });
+};

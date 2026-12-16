@@ -82,11 +82,11 @@ describe("DesktopHomeOwner.readLiveHomeOwner", () => {
         Option.some({ pid: process.pid, port: 3790, serverVersion: "1.2.3" }),
       );
       assert.include(
-        DesktopHomeOwner.homeOwnedMessage(owner),
+        DesktopHomeOwner.homeOwnedMessage(owner, "/home/me/.s2code"),
         `PID ${process.pid}, port 3790, version 1.2.3`,
       );
       assert.include(
-        DesktopHomeOwner.homeOwnedMessage(Option.none(), "s2code-nightly"),
+        DesktopHomeOwner.homeOwnedMessage(Option.none(), "/home/me/.s2code", "s2code-nightly"),
         "`s2code-nightly service uninstall`",
       );
     }),
@@ -266,4 +266,23 @@ describe("DesktopHomeOwner.awaitHomeAvailable", () => {
       }).pipe(Effect.scoped),
     ),
   );
+});
+
+describe("DesktopHomeOwner.homeOwnedMessage", () => {
+  it("gives a background service owner a stop command that names the T3 home", () => {
+    const message = DesktopHomeOwner.homeOwnedMessage(
+      Option.some({ pid: 24684, port: 3773, serviceManaged: true, serverVersion: "0.1.16" }),
+      "C:\\Users\\me\\.t3",
+    );
+    assert.match(message, /s2code service uninstall --base-dir \S+/);
+    assert.include(message, 's2code service uninstall --base-dir "C:\\Users\\me\\.t3"');
+  });
+
+  it("names a known home when no owner is recorded, and stays generic when the home is unknown", () => {
+    assert.include(
+      DesktopHomeOwner.unknownHomeOwnerMessage("/home/me/.t3"),
+      '`--base-dir "/home/me/.t3"`',
+    );
+    assert.notInclude(DesktopHomeOwner.unknownHomeOwnerMessage(null), '--base-dir "');
+  });
 });

@@ -193,6 +193,7 @@
   "f5d52ecc6e4e824d": ["登录 ", ["product"], " 以查看智能体"],
   "48e19f09d546191b": ["无法访问 ", ["product"]],
   "46031a631d8ffd36": "正在加载智能体…",
+  "e1d42e8c86ac9b69": "Ask an agent in S2Code to make a widget",
   "715f10c75e69c6df": "账户",
   "018f9e5edf0f7b0a": ["打开 ", ["app"], " 以刷新"],
   "b41df0905d0e909e": "未报告会话限制",
@@ -988,6 +989,7 @@
     ]
   ],
   "c9d86f68f5e2e61f": "撤销",
+  "dd79b91893ec3de3": "That took too long, so S2Code didn't do it. Try again.",
   "dd633616606eb095": "搜索标签",
   "fc859072a76ba3d6": "搜索人员",
   "07c70cd83e3aa30c": "无法加载标签",
@@ -2544,6 +2546,7 @@
   "8a8ff278f0e01f14": "刷新云环境",
   "27c4ea0622dd8d08": "尚未连接任何环境。",
   "20fb17df3ae85930": "轻点 + 添加一个。",
+  "2e341e2ddafbf581": "Ask an agent for a widget, such as “a widget with my open PRs”. Then add the S2Code widget to your Home Screen and pick it.",
   "30744965b7824336": "关闭",
   "6d4da35121b3e2ee": "智能体不会向 S2Code 发送反馈。",
   "67b629d0f2dcabdb": "当我要求时",
@@ -13290,5 +13293,95 @@
         "stopped": "已停止搜索 T3 工具"
       }
     ]
-  ]
+  ],
+  "16c8e9fab922a117": "此小组件已被删除",
+  "78ec8705c8d14b46": "更新于 {time}",
+  "90edb9eecfedfd91": "主屏幕小组件",
+  "c543325e531ea56f": "小组件加载完成前连接已断开。",
+  "4d7489f5c0d58939": "此环境的服务器尚不支持主屏幕小组件。",
+  "1a6d5148c6afc7b2": "正在加载小组件…",
+  "ddec2a75ea2105f3": "还没有小组件。",
+  "872dfeaefa15511e": "删除小组件？",
+  "d0851f9b44862d3e": "无法删除小组件",
+  "e4d992a3791defa9": "小组件",
+  "b4ed5e8267765416": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已设置主屏幕小组件 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "47aa325158f38dbc": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试设置主屏幕小组件 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "b987a78de71290c0": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已列出主屏幕小组件 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "a08fea400d088350": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试列出主屏幕小组件 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "08021c171417a26b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已删除主屏幕小组件 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "e80093ecda79faa5": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试删除主屏幕小组件 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "c2b9464a71145c2c": "选择小组件",
+  "25bccb6a4e3571f5": "无法加载该线程。请检查其环境是否已连接。",
+  "159da61a487ae4d0": ["已发送到 ", ["title"], "。"],
+  "200b4b8a0e780bff": "无法加载该项目。请检查其环境是否已连接。",
+  "1b0cf7d7a4f24171": "S2Code couldn't read the project's branches. Try again.",
+  "bde35a67a94a3e42": ["已在 ", ["project"], " 中保存对话。环境连接后即会开始。"],
+  "6310de4b0aa9e385": ["已在 ", ["project"], " 中开始对话。"],
+  "af14d98ea14638ce": ["已开始 ", ["title"], "。"],
+  "8dbe84ccb883ac28": "S2Code couldn't do that.",
+  "f4b11cba3f95acdb": "主屏幕小组件",
+  "3de27c47288a73e8": "正在加载小组件…",
+  "79660b93d914e497": "此小组件已被删除。",
+  "c9dfe145a351c5d0": "主屏幕小组件",
+  "2c8c9a369371dbc7": "此应用不支持主屏幕小组件。",
+  "6759f4c70136add9": "添加到主屏幕",
+  "581b853b570d86e5": [
+    "Touch and hold an empty spot on your Home Screen, tap Widgets, and add Custom Widget from S2Code. Then choose “",
+    ["title"],
+    "”."
+  ],
+  "f559e409179f2e30": [
+    "Touch and hold an empty spot on your Home Screen, tap Edit, then Add Widget. Search for S2Code and add Custom Widget. Then touch and hold it, tap Edit Widget, and choose “",
+    ["title"],
+    "”."
+  ],
+  "4db0f99622091c2c": "无法加载此小组件。请检查其环境是否已连接。"
 }
