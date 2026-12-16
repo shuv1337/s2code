@@ -1892,7 +1892,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
           id !== undefined &&
           ![...state.reports.values()].some((entry) => entry.childId === id)
         ) {
-          state.scriptJobs.set(id, state.active);
+          state.scriptJobs.set(id, turn);
           yield* syncRosterAncestors(state);
         }
       }
@@ -4496,7 +4496,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
             if (discovery !== undefined) {
               delete state.pendingScriptDiscovery;
               for (const id of running) {
-                if (!discovery.has(id)) state.scriptJobs.set(id, undefined);
+                if (!discovery.has(id) && !state.scriptJobs.has(id))
+                  state.scriptJobs.set(id, undefined);
               }
             }
             for (const id of known) {
