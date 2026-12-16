@@ -22,6 +22,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import {
   makeMessage,
@@ -403,6 +404,122 @@ it.effect("backfills child threads first and resumes after a restart", () =>
         (thread) => inode(thread.id),
       ),
       before,
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("stops when its start scope closes without closing the service layer", () =>
+  Effect.gen(function* () {
+    const { baseDir } = yield* workspace;
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadExportService.ThreadExportService;
+      yield* Effect.scoped(service.start(Stream.never));
+      assert.isFalse((yield* service.status).enabled);
+      yield* service.drain;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ history: { offload: { enabled: false } } });
+      yield* settings.updateSettings({ history: { offload: { enabled: true } } });
+      yield* service.drain;
+      assert.isFalse((yield* service.status).enabled);
+    }).pipe(Effect.provide(layerExport({ baseDir, enabled: true })));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps an interrupted event export dirty until it runs again", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { baseDir, stateDir, exists } = yield* workspace;
+    const thread = makeThread(ThreadId.make("thread:export-service:interrupted"), T0);
+    const other = makeThread(ThreadId.make("thread:export-service:interrupted-other"), T0);
+    yield* seed(thread, "Before.");
+    const reached = yield* Deferred.make<void>();
+    const blocked = yield* Deferred.make<void>();
+    let checks = 0;
+    const freeDiskBytes = () =>
+      (checks += 1) === 1
+        ? Deferred.succeed(reached, undefined).pipe(
+            Effect.andThen(Deferred.await(blocked)),
+            Effect.as(PLENTY),
+          )
+        : Effect.succeed(PLENTY);
+
+    yield* withExport({ baseDir, enabled: true, freeDiskBytes }, (service) =>
+      Effect.gen(function* () {
+        const edit = message(thread, "message:interrupted:2", "After.", 2);
+        yield* write(edit);
+        yield* service.handleDomainEvent(edit);
+        yield* service.drain;
+        yield* TestClock.adjust("10 minutes");
+        yield* Deferred.await(reached);
+        // Another dirty change forces the stop finalizer to save state while this export is in flight.
+        yield* service.handleDomainEvent(message(other, "message:interrupted:other", "Other.", 3));
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({ history: { offload: { enabled: false } } });
+        yield* service.drain;
+        const state = JSON.parse(
+          yield* fs.readFileString(path.join(stateDir, "thread-export-state.json")),
+        ) as { readonly dirty: ReadonlyArray<string> };
+        assert.include(state.dirty, thread.id);
+        assert.isFalse(yield* exists(thread.id));
+
+        yield* settings.updateSettings({ history: { offload: { enabled: true } } });
+        yield* service.drain;
+        assert.isTrue(yield* exists(thread.id));
+      }),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps the new backfill plan when low disk races with reconcile", () =>
+  Effect.gen(function* () {
+    const { baseDir, exists } = yield* workspace;
+    const thread = makeThread(ThreadId.make("thread:export-service:backfill-race"), T0, {
+      settledAt: later(2),
+    });
+    yield* seed(thread, "Backfilled.");
+    const reached = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<number>();
+    const hourlyReconciled = yield* Deferred.make<void>();
+    let checks = 0;
+    const freeDiskBytes = () =>
+      (checks += 1) === 1
+        ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Deferred.await(release)))
+        : Effect.succeed(PLENTY);
+    let reconciles = 0;
+    const tracer = Tracer.make({
+      span(options) {
+        const span = new Tracer.NativeSpan(options);
+        if (span.name === "ThreadExportService.reconcile") {
+          const end = span.end.bind(span);
+          span.end = (...args) => {
+            end(...args);
+            reconciles += 1;
+            if (reconciles === 2) Deferred.doneUnsafe(hourlyReconciled, Effect.void);
+          };
+        }
+        return span;
+      },
+    });
+
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadExportService.ThreadExportService;
+      yield* service.start(Stream.never);
+      yield* Deferred.await(reached);
+      yield* TestClock.adjust("1 hour");
+      yield* Deferred.await(hourlyReconciled);
+      yield* Deferred.succeed(release, 0);
+      yield* service.drain;
+      assert.strictEqual((yield* service.status).backfill, "paused");
+
+      yield* TestClock.adjust("1 minute");
+      assert.strictEqual((yield* service.status).backfill, "idle");
+      yield* service.drain;
+      assert.isTrue(yield* exists(thread.id));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layerExport({ baseDir, enabled: true, freeDiskBytes })),
+      Effect.withTracer(tracer),
     );
   }).pipe(Effect.provide(layerTest)),
 );

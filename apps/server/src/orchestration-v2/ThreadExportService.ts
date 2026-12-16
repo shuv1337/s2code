@@ -221,7 +221,10 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const services = yield* Effect.context<
     Digest.Digest | FileSystem.FileSystem | Path.Path | SqlClient.SqlClient
-  >();
+  >().pipe(
+    // Keep the caller's scope: provide must not swap it for the layer's build scope.
+    Effect.map((context) => Context.omit(Scope.Scope)(context)),
+  );
   const transcriptsDir = path.join(config.stateDir, TRANSCRIPTS_DIRECTORY);
   const statePath = path.join(config.stateDir, STATE_FILE);
   const followLock = yield* Semaphore.make(1);
@@ -401,6 +404,7 @@ const make = Effect.gen(function* () {
       Effect.catch(() => Effect.logWarning("Could not list threads to export.")),
     );
 
+  // Untraced: a short helper called inside step on every wake.
   const takeBackfill = Effect.fnUntraced(function* (current: Run, now: number) {
     if (current.backfillIndex >= current.backfill.length) return undefined;
     if (now < Math.max(current.nextBackfillAt, current.pausedUntil)) return undefined;
@@ -417,7 +421,7 @@ const make = Effect.gen(function* () {
         if (progress !== undefined) progress.done += 1;
         continue;
       }
-      return { entry, progress };
+      return { entry, progress, plan: current.backfill };
     }
     return undefined;
   });
@@ -442,6 +446,12 @@ const make = Effect.gen(function* () {
       const eventThread = threadId;
       current.inFlight = true;
       const done = yield* exportLogged(current, eventThread).pipe(
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            current.immediate.add(eventThread);
+            current.stateChanged = true;
+          }),
+        ),
         Effect.ensuring(Effect.sync(() => (current.inFlight = false))),
       );
       // Low disk: try again once the pause ends.
@@ -457,7 +467,7 @@ const make = Effect.gen(function* () {
         );
         if (done) {
           if (next.progress !== undefined) next.progress.done += 1;
-        } else {
+        } else if (current.backfill === next.plan && current.backfillIndex > 0) {
           current.backfillIndex -= 1;
         }
         current.nextBackfillAt = now + (yield* ThreadExportBackfillIntervalMillis);
@@ -544,9 +554,10 @@ const make = Effect.gen(function* () {
 
   const syncManifest = (instances: ReturnType<typeof deriveProviderInstanceConfigMap>) =>
     syncAgentHomesManifest({ stateDir: config.stateDir, instances }).pipe(
+      Effect.as(true),
       Effect.catchTags({
         AgentHomesManifestWriteError: () =>
-          Effect.logWarning("Could not write the agent homes manifest."),
+          Effect.logWarning("Could not write the agent homes manifest.").pipe(Effect.as(false)),
       }),
     );
 
@@ -558,8 +569,12 @@ const make = Effect.gen(function* () {
     let active: Scope.Closeable | undefined;
     let manifestInstances: ReturnType<typeof deriveProviderInstanceConfigMap> | undefined;
     yield* Effect.addFinalizer(() =>
-      Effect.suspend(() => (active === undefined ? Effect.void : Scope.close(active, Exit.void))),
+      Effect.suspend(() => {
+        syncSettings = undefined;
+        return active === undefined ? Effect.void : Scope.close(active, Exit.void);
+      }),
     );
+    // Untraced: runs per settings update; the operations it starts carry their own spans.
     const follow = Effect.fnUntraced(function* (latest: ServerSettings) {
       if (!latest.history.offload.enabled) {
         manifestInstances = undefined;
@@ -569,9 +584,11 @@ const make = Effect.gen(function* () {
         return yield* Scope.close(closing, Exit.void);
       }
       const instances = deriveProviderInstanceConfigMap(latest);
-      if (!NodeUtil.isDeepStrictEqual(instances, manifestInstances)) {
+      if (
+        !NodeUtil.isDeepStrictEqual(instances, manifestInstances) &&
+        (yield* syncManifest(instances))
+      ) {
         manifestInstances = instances;
-        yield* syncManifest(instances);
       }
       if (active !== undefined) return;
       active = yield* Scope.fork(parent, "sequential");
