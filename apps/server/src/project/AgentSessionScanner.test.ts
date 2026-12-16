@@ -62,6 +62,8 @@ interface ScannerTestInput {
   readonly piAgentDir?: string;
   readonly importedWorkspaceRoots?: ReadonlyArray<string>;
   readonly configBaseDir?: string;
+  readonly worktreesDirectory?: string;
+  readonly previousWorktreesDirectories?: ReadonlyArray<string>;
   readonly providerInstances?: ContractServerSettings["providerInstances"];
   readonly importedTranscripts?: {
     readonly cwd: string;
@@ -137,6 +139,12 @@ const layerScannerTest = (input: ScannerTestInput) =>
     Layer.provideMerge(
       Layer.mergeAll(
         ServerSettings.layerTest({
+          ...(input.worktreesDirectory !== undefined
+            ? { worktreesDirectory: input.worktreesDirectory }
+            : {}),
+          ...(input.previousWorktreesDirectories !== undefined
+            ? { previousWorktreesDirectories: [...input.previousWorktreesDirectories] }
+            : {}),
           providerInstances: {
             [ProviderInstanceId.make("claudeAgent")]: {
               driver: ProviderDriverKind.make("claudeAgent"),
@@ -1546,6 +1554,43 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         });
 
         const result = yield* runScan({ claudeHomePath, codexHomePath, configBaseDir });
+
+        expect(result.candidates).toEqual([]);
+      }),
+    );
+
+    it.effect("excludes sandboxes under custom and previous worktreesDirectory settings", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const configBaseDir = yield* makeTempDir("t3code-scanner-base-");
+        const customWorktreesDir = yield* makeTempDir("t3code-custom-worktrees-");
+        const previousWorktreesDir = yield* makeTempDir("t3code-previous-worktrees-");
+        const fileSystem = yield* FileSystem.FileSystem;
+
+        const customCwd = path.join(customWorktreesDir, "s2code", "wt-custom");
+        const previousCwd = path.join(previousWorktreesDir, "s2code", "wt-previous");
+        yield* fileSystem.makeDirectory(customCwd, { recursive: true });
+        yield* fileSystem.makeDirectory(previousCwd, { recursive: true });
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "-custom", "a.jsonl"),
+          contents: claudeSessionLine(customCwd),
+          mtimeMs: Date.parse("2026-01-01T00:00:00.000Z"),
+        });
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "-previous", "b.jsonl"),
+          contents: claudeSessionLine(previousCwd),
+          mtimeMs: Date.parse("2026-01-01T00:00:00.000Z"),
+        });
+
+        const result = yield* runScan({
+          claudeHomePath,
+          codexHomePath,
+          configBaseDir,
+          worktreesDirectory: customWorktreesDir,
+          previousWorktreesDirectories: [previousWorktreesDir],
+        });
 
         expect(result.candidates).toEqual([]);
       }),

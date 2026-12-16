@@ -1174,8 +1174,17 @@ export const make = Effect.gen(function* () {
   /** Stats a directory that may be offered as a project, or none when it is missing or excluded. */
   const projectDirectoryStats = Effect.fn("AgentSessionScanner.projectDirectoryStats")(function* (
     directory: string,
+    t3Dirs: {
+      readonly configured: {
+        readonly baseDir: string;
+        readonly worktreesDirs: ReadonlyArray<string>;
+      };
+      readonly real: {
+        readonly baseDir: string;
+        readonly worktreesDirs: ReadonlyArray<string>;
+      };
+    },
   ) {
-    const t3Dirs = yield* readT3Dirs;
     if (isExcludedProjectPath(directory, t3Dirs.configured))
       return Option.none<FileSystem.File.Info>();
     const stats = yield* statOption(directory);
@@ -1324,11 +1333,12 @@ export const make = Effect.gen(function* () {
   /** Maps each directory to the project it counts toward: a linked worktree counts toward its main checkout. */
   const resolveDirectoryProjects = Effect.fn("AgentSessionScanner.resolveDirectoryProjects")(
     function* (resolvedDirectories: ReadonlyArray<string>) {
+      const t3Dirs = yield* readT3Dirs;
       // Stat every directory first so one batch reads all git identities.
       const directories = new Map<string, Option.Option<FileSystem.File.Info>>();
       for (const resolved of resolvedDirectories) {
         if (directories.has(resolved)) continue;
-        directories.set(resolved, yield* projectDirectoryStats(resolved));
+        directories.set(resolved, yield* projectDirectoryStats(resolved, t3Dirs));
       }
       const directoryGitIdentities = yield* readGitIdentities(
         Array.from(directories).flatMap(([directory, stats]) =>
@@ -1351,7 +1361,9 @@ export const make = Effect.gen(function* () {
         } else if (gitIdentity._tag === "Worktree") {
           const { mainCheckout } = gitIdentity;
           const mainStats =
-            mainCheckout === null ? Option.none() : yield* projectDirectoryStats(mainCheckout);
+            mainCheckout === null
+              ? Option.none()
+              : yield* projectDirectoryStats(mainCheckout, t3Dirs);
           projects.set(
             resolved,
             mainCheckout !== null && Option.isSome(mainStats)
@@ -1814,8 +1826,9 @@ export const make = Effect.gen(function* () {
   ) {
     if (projectRoots === undefined) return cwd;
     const resolved = path.resolve(expandHomePath(cwd, homeDir));
+    if (!isScratchPath(resolved)) return cwd;
     const t3Dirs = yield* readT3Dirs;
-    if (!isScratchPath(resolved) || isT3OwnedPath(resolved, t3Dirs.configured)) return cwd;
+    if (isT3OwnedPath(resolved, t3Dirs.configured)) return cwd;
     const realCwd = yield* realPathOf(resolved);
     return isT3OwnedPath(realCwd, t3Dirs.real) ? cwd : projectRoots[0]!;
   });

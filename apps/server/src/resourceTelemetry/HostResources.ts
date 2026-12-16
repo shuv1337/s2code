@@ -681,7 +681,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const config = yield* Config.ServerConfig;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const pathService = yield* Effect.serviceOption(Path.Path);
-  const homeDirectory = yield* Effect.serviceOption(HostProcess.HomeDirectory);
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const scope = yield* Scope.Scope;
   const levels = yield* Ref.make(CALM);
   const severeSince = yield* Ref.make<HostPressureSevereSince>({});
@@ -850,11 +850,7 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   const readT3DiskDirs = Effect.gen(function* () {
     const dirs = new Set([config.baseDir, config.worktreesDir]);
-    if (
-      Option.isSome(serverSettings) &&
-      Option.isSome(pathService) &&
-      Option.isSome(homeDirectory)
-    ) {
+    if (Option.isSome(serverSettings) && Option.isSome(pathService)) {
       const settings = yield* serverSettings.value.getSettings.pipe(
         Effect.orElseSucceed(() => ({ worktreesDirectory: "" })),
       );
@@ -862,7 +858,7 @@ const make = Effect.fn("makeHostResources")(function* () {
         settings.worktreesDirectory,
         config.worktreesDir,
         pathService.value,
-        homeDirectory.value,
+        homeDirectory,
       );
       if (configured !== null) dirs.add(configured);
     }
@@ -910,8 +906,10 @@ const make = Effect.fn("makeHostResources")(function* () {
       }),
     );
 
-  const discoverSubprocessMounts = Effect.fn("HostResources.discoverMounts")(function* () {
-    const resolvedDirs = yield* Effect.forEach(yield* readT3DiskDirs, resolveStorageDir, {
+  const discoverSubprocessMounts = Effect.fn("HostResources.discoverMounts")(function* (
+    t3DiskDirs: ReadonlyArray<string>,
+  ) {
+    const resolvedDirs = yield* Effect.forEach(t3DiskDirs, resolveStorageDir, {
       concurrency: 1,
     });
     if (platform === "darwin") {
@@ -953,7 +951,7 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   // Cache subprocess discovery on macOS/Windows (short TTL when empty so a slow cold start recovers).
   const subprocessMountCache = yield* Cache.makeWith(
-    (_key: "mounts") => discoverSubprocessMounts(),
+    (dirsKey: string) => discoverSubprocessMounts(dirsKey.split("\0")),
     {
       capacity: 1,
       timeToLive: (exit) =>
@@ -963,17 +961,21 @@ const make = Effect.fn("makeHostResources")(function* () {
     },
   );
 
-  const discoverMounts = Effect.gen(function* () {
+  const discoverMounts = Effect.fn("HostResources.discoverMounts")(function* (
+    t3DiskDirs: ReadonlyArray<string>,
+  ) {
     if (platform === "linux") {
       // Read Linux mountinfo fresh so unmounted drives disappear immediately instead of probing their parent.
-      const resolvedDirs = yield* Effect.forEach(yield* readT3DiskDirs, resolveStorageDir, {
+      const resolvedDirs = yield* Effect.forEach(t3DiskDirs, resolveStorageDir, {
         concurrency: 1,
       });
       return parseLinuxMounts(yield* readFile("/proc/self/mountinfo"), resolvedDirs);
     }
     // Await from a scope-owned fiber: the sample deadline would otherwise interrupt the lookup, so a
     // slow PowerShell start would never be cached and Windows would never list its other drives.
-    const lookup = yield* Cache.get(subprocessMountCache, "mounts").pipe(Effect.forkIn(scope));
+    const lookup = yield* Cache.get(subprocessMountCache, t3DiskDirs.join("\0")).pipe(
+      Effect.forkIn(scope),
+    );
     return yield* Fiber.join(lookup);
   });
 
@@ -989,7 +991,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     // Reserve primary slots strictly for `t3DiskDirs`; run all optional discovery and mount probes
     // (T3-first) under one shared deadline so slow drives never starve pressure checks or the 5 s RPC.
     yield* Effect.gen(function* () {
-      const discovered = yield* discoverMounts;
+      const discovered = yield* discoverMounts(t3DiskDirs);
       mounts = [
         ...discovered.filter((entry) => entry.isT3Storage),
         ...discovered.filter((entry) => !entry.isT3Storage),
