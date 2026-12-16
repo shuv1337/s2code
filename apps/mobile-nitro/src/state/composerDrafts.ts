@@ -28,6 +28,17 @@ export interface ComposerDraft {
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", records: [] };
 
+const QUEUED_EDIT_MARKER = "~queued-edit~";
+
+/** A queued message is edited in a draft of its own, so the thread's unsent draft survives it. */
+export function queuedEditDraftKey(threadKey: string, runId: string): string {
+  return `${threadKey}${QUEUED_EDIT_MARKER}${runId}`;
+}
+
+const isEmptyDraft = (draft: ComposerDraft | undefined) =>
+  draft === undefined ||
+  (draft.text.trim() === "" && draft.records.length === 0 && draft.modelAlias === undefined);
+
 const DraftsDocument = Schema.Struct({
   version: Schema.Literal(1),
   drafts: Schema.Record(
@@ -66,10 +77,20 @@ function load() {
       }
       // Edits made before the file was read win over what it holds.
       const current = appAtomRegistry.get(state).drafts;
+      const drafts: Record<string, ComposerDraft> = { ...saved };
       for (const [key, draft] of Object.entries(current)) {
-        saved[key] = { ...saved[key], ...draft };
+        drafts[key] = { ...drafts[key], ...draft };
       }
-      appAtomRegistry.set(state, { drafts: saved, ready: true });
+      // An edit of a queued message ends with the app, so the draft it left goes back to its
+      // thread's composer when that is empty and is dropped otherwise.
+      for (const [key, draft] of Object.entries(saved)) {
+        const marker = key.indexOf(QUEUED_EDIT_MARKER);
+        if (marker === -1 || key in current) continue;
+        delete drafts[key];
+        const threadKey = key.slice(0, marker);
+        if (isEmptyDraft(drafts[threadKey])) drafts[threadKey] = draft;
+      }
+      appAtomRegistry.set(state, { drafts, ready: true });
     });
   return loading;
 }
@@ -81,7 +102,7 @@ function save() {
     .then(() => {
       const drafts = Object.fromEntries(
         Object.entries(appAtomRegistry.get(state).drafts).flatMap(([key, { records, ...draft }]) =>
-          draft.text.trim() === "" && records.length === 0 && draft.modelAlias === undefined
+          isEmptyDraft({ ...draft, records })
             ? []
             : [
                 [
@@ -185,6 +206,16 @@ export function clearComposerDraft(key: string): void {
   const draft = readComposerDraft(key);
   if (draft.text === "" && draft.records.length === 0) return;
   update(key, (current) => ({ ...current, ...EMPTY_DRAFT }));
+}
+
+/** Moves `from`'s text and records over `to`'s, e.g. an edit whose queued message started. */
+export function moveComposerDraft(from: string, to: string): void {
+  const draft = readComposerDraft(from);
+  update(to, (existing) => ({
+    ...draft,
+    ...(existing.modelAlias === undefined ? {} : { modelAlias: existing.modelAlias }),
+  }));
+  clearComposerDraft(from);
 }
 
 /** Puts a failed send's text and records back ahead of any text and records added since. */

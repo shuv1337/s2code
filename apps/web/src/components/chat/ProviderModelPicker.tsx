@@ -30,6 +30,7 @@ import {
   collapseUsageLimitPools,
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
+  resolveProviderInstanceInitials,
 } from "../../providerInstances";
 import { ComposerControl, type ComposerControlSize } from "./ComposerControl";
 import { takeOpenTarget, useComposerMenuProps } from "./composerEventScope";
@@ -209,6 +210,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     : triggerTitle;
   const showInstanceBadge =
     activeEntry !== null && shouldShowInstanceBadge(activeEntry, instanceEntries);
+  const instanceBadgeText =
+    activeEntry !== null && showInstanceBadge
+      ? resolveProviderInstanceInitials(activeEntry, instanceEntries)
+      : undefined;
 
   const setIsMenuOpen = (open: boolean) => {
     props.onOpenChange?.(open);
@@ -465,10 +470,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                 acpRegistryAgentId={activeEntry.acpRegistryAgentId}
                 acpRegistryIconUrl={activeEntry.acpRegistryIconUrl}
                 showBadge={showInstanceBadge}
-                // The account tab reaches past the icon; the margin keeps it off the label.
-                className={cn("size-4", showInstanceBadge && "mr-1")}
+                badgeText={instanceBadgeText}
+                className="h-4"
                 size="compact"
-                iconClassName={cn("size-4", props.activeProviderIconClassName)}
+                // The control's -mx-0.5 on SVGs would let the tab cover more of the logo.
+                iconClassName={cn("size-4 mx-0!", props.activeProviderIconClassName)}
                 indicatorBackground={props.instanceIndicatorBackground ?? "var(--contrast-input)"}
               />
             </span>

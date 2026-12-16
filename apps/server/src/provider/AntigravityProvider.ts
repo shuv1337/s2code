@@ -25,8 +25,10 @@ import type * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { parseSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
-import { acpProviderOptionDescriptors } from "@t3tools/provider-acp/server/sessionConfig";
+import {
+  acpProviderOptionDescriptors,
+  parseSessionModeState,
+} from "@t3tools/provider-acp/server/sessionConfig";
 import {
   DeferringFailedCheck,
   makeManagedServerProvider,
@@ -46,7 +48,7 @@ import {
   withUsageAccess,
 } from "@t3tools/provider-core/server/usageLimits";
 
-import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
+import { antigravityThinkingConfig } from "./acp/AntigravityConfig.ts";
 import {
   ANTIGRAVITY_BUILTIN_SKILL_SCOPE,
   type AntigravitySkillsProbeError,

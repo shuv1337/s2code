@@ -13,6 +13,7 @@ import {
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2RunStatus,
   type OrchestrationV2RuntimeRequest,
+  ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { usageLimitBlockedRun } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -31,6 +32,7 @@ import {
   presentRunStop,
   threadRuntimeHasInterruptibleRun,
   formatProviderSubagentStatus,
+  formatSelectedEffort,
 } from "./threadExecution.ts";
 import { presentProviderGoal } from "./threadExecution.ts";
 import { presentPendingBackgroundWork } from "./threadExecution.ts";
@@ -393,6 +395,28 @@ describe("thread execution presentation", () => {
       deriveThreadActivityRun(projection, [{ instanceId, driver, displayName: undefined }])
         ?.providerStartingLabel,
     ).toBe("Starting ACP Registry");
+  });
+});
+
+describe("formatSelectedEffort", () => {
+  const selection = (id: string, value: string) => ({
+    instanceId: ProviderInstanceId.make("pi"),
+    model: "pi-model",
+    options: [{ id, value }],
+  });
+
+  it("shows the picker's label for an explicit effort and keeps unknown values", () => {
+    const descriptors = [
+      {
+        id: "effort",
+        label: "Effort",
+        type: "select" as const,
+        options: [{ id: "xhigh", label: "Extra High" }],
+      },
+    ];
+    expect(formatSelectedEffort(selection("effort", "xhigh"), descriptors)).toBe("Extra High");
+    expect(formatSelectedEffort(selection("effort", "legacy"), descriptors)).toBe("legacy");
+    expect(formatSelectedEffort(selection("thinking", "high"))).toBe("high");
   });
 });
 

@@ -8,12 +8,11 @@ import { PRODUCT_HOME_MARKER, PRODUCT_ID } from "@t3tools/shared/productIdentity
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { Command } from "effect/cli";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { vi } from "vite-plus/test";
 
-import { cli } from "../binCli.ts";
+import { runCliWith } from "../binCli.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as NodePath from "node:path";
 import { persistServerRuntimeState } from "../serverRuntimeState.ts";
@@ -46,7 +45,7 @@ vi.mock("../claudeHistoryWorker.ts", async () => {
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NetService.layer, FetchHttpClient.layer);
 const runCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(cli, { version: "0.0.0" })(args).pipe(Effect.provide(layerCliRuntime));
+  runCliWith(args, { version: "0.0.0" }).pipe(Effect.provide(layerCliRuntime));
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("CLI deferred imports", (it) => {
   it.effect("runs commands that do not need them without loading them", () =>
@@ -200,22 +199,25 @@ NodeModule.registerHooks({
   },
 });
 
-const [NodeServices, NetService, Effect, Layer, FetchHttpClient, { Command }, { cli }] =
+const [NodeCrypto, NodeServices, NetService, Effect, Layer, FetchHttpClient, { runCliWith }] =
   await Promise.all([
+    import("@effect/platform-node/NodeCrypto"),
     import("@effect/platform-node/NodeServices"),
     import("@t3tools/shared/Net"),
     import("effect/Effect"),
     import("effect/Layer"),
     import("effect/http/FetchHttpClient"),
-    import("effect/cli"),
     import("./src/binCli.ts"),
   ]);
 
-const layer = Layer.mergeAll(NodeServices.layer, NetService.layer, FetchHttpClient.layer);
+const layer = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  NetService.layer,
+  FetchHttpClient.layer,
+);
 for (const args of [["--version"], ["--help"], ["project", "--help"], ["thread", "--help"]]) {
-  await Effect.runPromise(
-    Command.runWith(cli, { version: "0.0.0" })(args).pipe(Effect.provide(layer)),
-  );
+  await Effect.runPromise(runCliWith(args, { version: "0.0.0" }).pipe(Effect.provide(layer)));
 }
 
 process.stdout.write("\\nRESULT:" + JSON.stringify({ binCliLoaded, deferredLoaded }) + "\\n");

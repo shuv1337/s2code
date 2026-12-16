@@ -32,7 +32,7 @@ import * as Option from "effect/Option";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
-import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -764,6 +764,25 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
         );
       yield* linked(Effect.void);
       yield* linked(Effect.void);
+      assert.equal(joins, 1);
+      // A subagent made while subagents still inherited groups keeps its parent's; its launch joins none.
+      const asOldSubagent: typeof threads = {
+        ...threads,
+        getThreadShell: (threadId) =>
+          threads.getThreadShell(threadId).pipe(
+            Effect.map(
+              (shell) =>
+                shell && {
+                  ...shell,
+                  lineage: { ...shell.lineage, relationshipToParent: "subagent" as const },
+                },
+            ),
+          ),
+      };
+      assert.isNotNull(yield* groupOf(parent));
+      yield* SpawnGroup.groupSpawnedThread(agent(true), asOldSubagent, parent, () =>
+        Effect.sync(() => void joins++),
+      );
       assert.equal(joins, 1);
       // A machine that cannot group the new thread leaves an ungrouped parent ungrouped.
       yield* setGroup(parent, null);

@@ -21220,7 +21220,6 @@
   "921b81446cb5861d": "Store only the start and end of a command or tool result larger than this, so the database grows more slowly. Older output isn't changed, and trimmed output can't be recovered.",
   "4ecd4be9962916db": "Reset stored tool output limit to default",
   "66029954dc3532cb": "MCP servers",
-  "c5f83d20a9dc96d6": "MCP servers apply to the whole environment. Select All projects to change them.",
   "969c6dfdfacd5f51": "Needs attention",
   "7acaee18e3a7470e": [["provider"], " needs a sign-in"],
   "30a9a76e5bc07697": ["Failed to start in ", ["provider"]],
@@ -23540,5 +23539,18 @@
         }
       ]
     }
-  ]
+  ],
+  "f438fadd0a448d3c": ["Hide Terminal (", ["shortcut"], ")"],
+  "e78f574e0e98f656": "Hide Terminal",
+  "b81f5fc9003057ee": "Thread: Previous Turn",
+  "173fd40dfa216f55": "Thread: Next Turn",
+  "1ed037385c0ab77b": "This project's servers",
+  "c05d6d0dace18dc4": "Only agents working in this project get these.",
+  "a9a28873cfcc18bd": "These servers apply to the whole environment. Select All projects to change them.",
+  "2c61b7165fa9c4bb": "Uses the headers set here. Every agent in this project gets it.",
+  "c81395b5770debd2": "Needs no sign-in. Every agent in this project gets it.",
+  "929573e3cfc82ae9": "Only one model can be downloaded or changed at a time. Wait for the current one to finish, then try again.",
+  "1d39176684bf17b3": "Couldn't insert skill instructions. Choose a complete, readable local skill file.",
+  "215ec8bfe5df602c": "Still inserting skill instructions into this message.",
+  "3f03e263cdc77407": "Send again once they appear in the draft."
 }

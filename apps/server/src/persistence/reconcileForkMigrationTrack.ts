@@ -84,14 +84,12 @@ export function planForkMigrationTrack<Row extends MigrationRow>(
   return { remaining, moves, backfills, latestForkId: Math.max(0, ...forkNames.keys()) };
 }
 
-export const reconcileForkMigrationTrack = Effect.fn("reconcileForkMigrationTrack")(function* <
-  A,
-  E,
-  R,
->(upstream: ReadonlyArray<readonly [number, string, Effect.Effect<A, E, R>]>) {
+export const reconcileForkMigrationTrack = Effect.fn("reconcileForkMigrationTrack")(function* (
+  upstream: ReadonlyArray<readonly [number, string, () => Promise<unknown>]>,
+) {
   const sql = yield* SqlClient.SqlClient;
   const upstreamNames = new Map(upstream.map(([id, name]) => [id, name]));
-  const upstreamById = new Map(upstream.map(([id, , run]) => [id, run]));
+  const upstreamById = new Map(upstream.map(([id, , load]) => [id, load]));
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       const tables = yield* sql`
@@ -126,7 +124,10 @@ export const reconcileForkMigrationTrack = Effect.fn("reconcileForkMigrationTrac
       }
 
       for (const { id, name } of plan.backfills) {
-        yield* upstreamById.get(id)!.pipe(
+        const loaded = (yield* Effect.promise(upstreamById.get(id)!)) as {
+          readonly default: Effect.Effect<unknown, never, SqlClient.SqlClient>;
+        };
+        yield* loaded.default.pipe(
           Effect.mapError(
             (cause) =>
               new Migrator.MigrationError({

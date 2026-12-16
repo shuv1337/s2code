@@ -2296,23 +2296,21 @@ it.effect.each([false, true])(
 it.effect("lists optional tools per exposure mode only after tool_search loads them", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const scopeFor = (token: string): McpInvocationContext.McpThreadInvocationScope => ({
-        environmentId,
-        requestNamespace: token,
-        thread: {
-          threadId: ThreadId.make(`thread-${token}`),
-          providerSessionId: token,
-          providerInstanceId: ProviderInstanceId.make("copilot"),
-        },
-        client: undefined,
-        capabilities: new Set(["orchestration", "device"]),
-        issuedAt: 1,
-      });
-      const scopes = new Map(
-        ["deferringToken", "compactToken", "compactOtherToken", "proxyToken", "otherToken"].map(
-          (token) => [token, scopeFor(token)],
-        ),
-      );
+      const registryContext = yield* Layer.build(layerSessionRegistry);
+      const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+      const issueFor = (name: string) =>
+        registry
+          .issue({
+            threadId: ThreadId.make(`thread-${name}`),
+            providerInstanceId: ProviderInstanceId.make("copilot"),
+            capabilities: new Set(["orchestration", "device"]),
+          })
+          .pipe(Effect.map((issued) => issued.config.authorizationHeader.slice("Bearer ".length)));
+      const deferringToken = yield* issueFor("deferringToken");
+      const compactToken = yield* issueFor("compactToken");
+      const compactOtherToken = yield* issueFor("compactOtherToken");
+      const proxyToken = yield* issueFor("proxyToken");
+      const otherToken = yield* issueFor("otherToken");
       const tool = (name: string, description: string) =>
         Tool.make(name, {
           description,
@@ -2407,11 +2405,7 @@ it.effect("lists optional tools per exposure mode only after tool_search loads t
         Layer.provide(layerDevice),
         Layer.provide(layerLiveThreadShell),
         Layer.provide(makeLayerMcpSupport("t3-mcp-proxy-test-")),
-        Layer.provide(
-          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            resolve: (token) => Effect.succeed(scopes.get(token)),
-          }),
-        ),
+        Layer.provide(Layer.succeedContext(registryContext)),
       );
       yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
         Layer.build,
@@ -2487,12 +2481,12 @@ it.effect("lists optional tools per exposure mode only after tool_search loads t
           };
         });
 
-      const deferring = yield* session("deferringToken", "deferred");
-      const compact = yield* session("compactToken", "compact");
-      const compactOther = yield* session("compactOtherToken", "compact");
-      const proxying = yield* session("proxyToken", "deferred-proxy");
-      const other = yield* session("otherToken");
-      const unknownExposure = yield* session("otherToken", "unknown");
+      const deferring = yield* session(deferringToken, "deferred");
+      const compact = yield* session(compactToken, "compact");
+      const compactOther = yield* session(compactOtherToken, "compact");
+      const proxying = yield* session(proxyToken, "deferred-proxy");
+      const other = yield* session(otherToken);
+      const unknownExposure = yield* session(otherToken, "unknown");
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
       expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
       expect(yield* other.listed).toEqual([
@@ -2524,7 +2518,7 @@ it.effect("lists optional tools per exposure mode only after tool_search loads t
       expect(yield* deferring.callRaw("tool_search", { query: "delegate_task" })).not.toContain(
         "notifications/tools/list_changed",
       );
-      const sameTokenCompact = yield* session("deferringToken", "compact");
+      const sameTokenCompact = yield* session(deferringToken, "compact");
       expect(yield* sameTokenCompact.listed).toEqual([
         "delegate_task",
         "schedule_task",
@@ -2607,6 +2601,13 @@ it.effect("lists optional tools per exposure mode only after tool_search loads t
       expect(
         (yield* proxying.call("tool_call", { name: "schedule_task", arguments: {} })).result
           ?.structuredContent,
+      ).toEqual({ ok: true });
+      // Antigravity models copy agy's display-only toolSummary into the proxied arguments.
+      expect(
+        (yield* proxying.call("tool_call", {
+          name: "schedule_task",
+          arguments: { toolSummary: "Schedule a task" },
+        })).result?.structuredContent,
       ).toEqual({ ok: true });
       // Core tools such as delegate_task also work through tool_call if the agent evicts them.
       expect(

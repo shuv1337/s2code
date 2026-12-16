@@ -100,6 +100,8 @@ import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./T
 import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
 import { GitOverviewSheet } from "./git/GitOverviewSheet";
+import { ThreadAgentsSheet, useThreadHasSubagents } from "./ThreadAgentsSheet";
+import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git-actions";
 import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-state";
@@ -110,7 +112,8 @@ import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 import { threadEnvironment, unconfirmedEnvironmentAtom } from "../../state/threads";
-import { threadErrorText } from "@t3tools/client-runtime/state/threads";
+import { threadErrorText, type ThreadSyncError } from "@t3tools/client-runtime/state/threads";
+import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { useProjects, useSideChats } from "../../state/entities";
 import {
   projectThreadContentPresentation,
@@ -148,8 +151,6 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { showAgentNotificationThread } from "../agent-awareness/notificationNavigation";
 import { requestThreadMessageJump } from "./threadMessageJump";
 
-import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
-
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
 import {
   type EnvironmentProject,
@@ -161,9 +162,6 @@ import {
   forgetWorkspaceThread,
   workspaceThreadReopening,
 } from "../layout/workspace/workspace-selection-store";
-
-import { ThreadAgentsSheet } from "./ThreadAgentsSheet";
-import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 
@@ -515,7 +513,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const selectedThreadDetailState = useSelectedThreadDetailState();
   const detailError = selectedThreadDetailState.error;
   const [errorBeforeConnected, setErrorBeforeConnected] = useState(() =>
-    routeConnectionState === "connected" ? Option.none<string>() : detailError,
+    routeConnectionState === "connected" ? Option.none<ThreadSyncError>() : detailError,
   );
   if (routeConnectionState !== "connected" && errorBeforeConnected !== detailError) {
     setErrorBeforeConnected(detailError);
@@ -1081,6 +1079,7 @@ function ThreadRouteContent(
   const renderAgentsInspector = () =>
     environmentId !== null && threadId !== null ? (
       <ThreadAgentsInspectorWhileVisible
+        key={`${environmentId}:${threadId}`}
         active={inspectorMode === "agents"}
         environmentId={environmentId}
         threadId={ThreadId.make(threadId)}
@@ -1507,7 +1506,10 @@ function ThreadRouteContent(
       : projectThreadContentPresentation(
           {
             hasDetail: selectedThreadDetail !== null,
-            detailError: Option.getOrNull(selectedThreadDetailState.error),
+            detailError: Option.match(selectedThreadDetailState.error, {
+              onNone: () => null,
+              onSome: (error) => threadErrorText(error, m),
+            }),
             detailDeleted: selectedThreadDetailState.status === "deleted",
             connectionState: routeConnectionState,
             resolve: m,
@@ -1585,7 +1587,18 @@ function ThreadRouteContent(
     setActivity((current) =>
       current?.kind === kind ? null : { thread: routeThreadIdentity, kind },
     );
+  const hasSubagents = useThreadHasSubagents(
+    props.inspectorPresentation ? null : selectedThreadDetailRef,
+  );
   const activityItems: AppBarMenuItem[] = [];
+  if (hasSubagents && !props.inspectorPresentation) {
+    activityItems.push({
+      id: "thread-agents",
+      title: gt`Agents`,
+      icon: "person.2",
+      onPress: handleOpenAgentsInspector,
+    });
+  }
   if (canShowSideChats) {
     activityItems.push({
       id: "thread-side-chats",

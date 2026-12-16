@@ -1,7 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
-import PullRequestReviewGuides from "./Migrations/061_PullRequestReviewGuides.ts";
 
 // Watch previews used 61/62 before the installed nightly reserved 61 for review guides.
 // Preserve those previews' existing receipt identities and outstanding pairing requests.
@@ -35,7 +34,10 @@ export const reconcileWatchPreviewMigration = Effect.fn("reconcileWatchPreviewMi
             message: "Cannot upgrade Watch preview with unexpected later migrations.",
           });
         }
-        yield* PullRequestReviewGuides;
+        const pullRequestReviewGuides = yield* Effect.promise(
+          () => import("./Migrations/061_PullRequestReviewGuides.ts"),
+        );
+        yield* pullRequestReviewGuides.default;
         yield* sql`UPDATE effect_sql_migrations SET migration_id = 63 WHERE migration_id = 62 AND name = 'WatchPairingRequests'`;
         yield* sql`UPDATE effect_sql_migrations SET migration_id = 62 WHERE migration_id = 61 AND name = 'CommandReceiptIdentity'`;
         yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (61, 'PullRequestReviewGuides')`;

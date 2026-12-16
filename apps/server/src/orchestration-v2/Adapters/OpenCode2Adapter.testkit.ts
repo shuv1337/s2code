@@ -73,6 +73,9 @@ const operationOf = (
     };
   if (method === "GET" && path === "/api/experimental/job")
     return { type: "job.list", input: query };
+  const cancelJob = /^\/api\/experimental\/job\/([^/]+)\/cancel$/.exec(path);
+  if (method === "POST" && cancelJob !== null)
+    return { type: "job.cancel", input: { id: decodeURIComponent(cancelJob[1]!) } };
   const shell = /^\/api\/shell(?:\/([^/]+)(\/output)?)?$/.exec(path);
   if (shell !== null) {
     const input = { ...(shell[1] === undefined ? {} : { id: shell[1] }), ...query };
@@ -116,6 +119,7 @@ const operationOf = (
     if (method === "DELETE" && rest === "") return { type: "session.remove", input };
     if (method === "PATCH" && rest === "") return { type: "session.update", input };
     if (method === "POST" && rest === "/prompt") return { type: "session.prompt", input };
+    if (method === "POST" && rest === "/background") return { type: "session.background", input };
     if (method === "POST" && rest === "/command") return { type: "session.command", input };
     if (method === "POST" && rest === "/compact") return { type: "session.compact", input };
     if (method === "POST" && rest === "/interrupt") return { type: "session.interrupt", input };
@@ -191,9 +195,13 @@ const replayHttpClient = (
           raw === undefined ? undefined : decodeJson(raw),
         );
         // HTTP streams and requests use separate connections; deliver prior recorded inbound data before matching requests.
-        if (operation.type !== "event.subscribe") await controller.untilInboundDelivered();
-        if (operation.type === "session.prompt") onPrompt?.(operation.input);
-        await controller.expectOutbound(operation);
+        if (operation.type === "session.prompt") {
+          await controller.untilInboundDelivered();
+          onPrompt?.(operation.input);
+        }
+        await controller.expectOutbound(operation, {
+          waitForInbound: operation.type !== "event.subscribe",
+        });
         if (operation.type === "mcp.add") onMcpAdd?.(operation.input);
         if (operation.type === "event.subscribe") {
           controller.exited = false;
@@ -443,7 +451,7 @@ export const openCode2ReplayRuntime = (
 
 export const OpenCode2OrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness<
   OpenCode2ReplayTranscript,
-  OpenCodeReplayTranscriptDecodeError
+  OpenCodeReplayTranscriptDecodeError | Effect.Error<ReturnType<typeof replayServer>>
 > = {
   driver: OPENCODE_PROVIDER,
   decodeTranscript: (transcript: ProviderReplayTranscript) =>

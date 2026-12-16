@@ -20,6 +20,8 @@ const STATUS = `toint(['attributes.http.response.status_code'])`;
 const SWEEP = `name == "relay.managed_endpoint_reaper.sweep"`;
 const sweepCounter = (field: string) =>
   `toint(['attributes.custom']['relay.managed_endpoint_reaper.${field}'])`;
+const sweepMode = (field: "mode" | "legacyMode") =>
+  `tostring(['attributes.custom']['relay.managed_endpoint_reaper.${field}'])`;
 
 // A connect cut off by the relay deadline is interrupted, not errored, so only
 // an uninterrupted span without an error counts as connected.
@@ -198,6 +200,22 @@ const relayMonitors: ReadonlyArray<RelayMonitor> = [
     intervalMinutes: 15,
     triggerFromNRuns: 2,
     alertOnNoData: true,
+  },
+  {
+    id: "RelayTunnelCleanupStalledMonitor",
+    // Pages because sweeps that finish without deleting pass both other cleanup alerts: from
+    // 2026-12-15 listing outlasted the delete budget and 120k down tunnels piled up unnoticed.
+    severity: "page",
+    name: "T3 Connect relay: tunnel cleanup stalled",
+    description:
+      "Share of tunnels due for deletion that sweeps deleted in 2 h, counting only cleanup modes set to enabled, not dry-run. Healthy: most of them; a sweep deletes up to 500. Low means sweeps run but stop before deleting, usually because listing tunnels used the delete budget. Idle tunnels pile up and are billed meanwhile.",
+    query: (dataset) =>
+      `['${dataset}']\n| where ${SWEEP}\n| extend due = min_of(iff(${sweepMode("mode")} == "enabled", ${sweepCounter("wouldDelete")}, 0) + iff(${sweepMode("legacyMode")} == "enabled", ${sweepCounter("wouldDeleteLegacy")}, 0), 500)\n| summarize due = sum(due), deleted = sum(${sweepCounter("deleted")})\n| project deleted_pct = iff(due < 100, 100.0, 100.0 * deleted / due)`,
+    operator: "Below",
+    threshold: 25,
+    rangeMinutes: 120,
+    intervalMinutes: 15,
+    triggerFromNRuns: 2,
   },
   {
     id: "RelayTunnelCleanupFailingMonitor",

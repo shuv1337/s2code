@@ -10,7 +10,12 @@ const storage = vi.hoisted(() => ({
   readCacheFile: vi.fn(async () =>
     JSON.stringify({
       version: 1,
-      drafts: { "env:thread": { text: "", modelAlias: "fast" } },
+      drafts: {
+        "env:thread": { text: "", modelAlias: "fast" },
+        "env:idle~queued-edit~run-1": { text: "Unsaved edit" },
+        "env:typing": { text: "Unsent draft" },
+        "env:typing~queued-edit~run-2": { text: "Other unsaved edit" },
+      },
     }),
   ),
   writeCacheFile: vi.fn(async (_name: string, _value: string) => {}),
@@ -59,7 +64,7 @@ it("sends the renamed thread's record for a chip written before the rename", () 
 it("does not send a record whose chip sits inside a fenced code block", () => {
   const record = threadContextRecord(ref, "Title");
   addComposerDraftRecord("fenced", record);
-  const text = `\`\`\`\n${formatComposerContextReference(record)}\n\`\`\``;
+  const text = "```\n" + formatComposerContextReference(record) + "\n```";
 
   expect(composerDraftContext("fenced", text)).toEqual([]);
 });
@@ -72,4 +77,13 @@ it("keeps the follow-up typed while a failed send was pending", () => {
   restoreComposerDraft("pending", "Check the build", []);
 
   expect(readComposerDraft("pending").text).toBe("Check the build\n\nAlso check the logs");
+});
+
+it("returns an edit left open at quit to its thread's composer only when that is empty", async () => {
+  await waitForComposerDraftsLoaded();
+
+  expect(readComposerDraft("env:idle").text).toBe("Unsaved edit");
+  expect(readComposerDraft("env:idle~queued-edit~run-1").text).toBe("");
+  expect(readComposerDraft("env:typing").text).toBe("Unsent draft");
+  expect(readComposerDraft("env:typing~queued-edit~run-2").text).toBe("");
 });

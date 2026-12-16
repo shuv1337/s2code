@@ -48,7 +48,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const codexInstanceId = ProviderInstanceId.make("codex");

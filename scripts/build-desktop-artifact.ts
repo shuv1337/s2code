@@ -3314,7 +3314,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         NSCalendarsWriteOnlyAccessUsageDescription:
           "Commands you run in S2Code may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
-          "S2Code captures the active window when you use the window capture shortcut.",
+          "S2Code uses screen access for window snapshots and to start chat minimap audio sync. Sync stops video immediately.",
+        NSAudioCaptureUsageDescription:
+          "The chat minimap reacts to system audio, including calls and alerts. Audio stays on this Mac and is never saved.",
         NSCameraUsageDescription:
           "S2Code lets commands run by terminals and coding agents use the camera.",
         NSMicrophoneUsageDescription:

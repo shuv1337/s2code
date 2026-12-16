@@ -57,7 +57,7 @@ import * as Quiescence from "@t3tools/shared/Quiescence";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
 declare module "node:sqlite" {
   interface StatementSync {
