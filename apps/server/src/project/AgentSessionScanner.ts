@@ -45,6 +45,7 @@ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage";
 import * as ServerSettings from "../serverSettings.ts";
+import { managedWorktreesDirectories } from "../worktreesDirectory.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
   createTranscriptJsonReader,
@@ -1047,17 +1048,11 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
-  const configuredT3Dirs = {
-    baseDir: path.resolve(serverConfig.baseDir),
-    worktreesDir: path.resolve(serverConfig.worktreesDir),
-  };
+  const configuredBaseDir = path.resolve(serverConfig.baseDir);
   // Resolved candidates are compared with T3's folders as resolved too, so a symlinked base still matches.
   const realPathOf = (directory: string) =>
     fileSystem.realPath(directory).pipe(Effect.orElseSucceed(() => directory));
-  const realT3Dirs = {
-    baseDir: yield* realPathOf(configuredT3Dirs.baseDir),
-    worktreesDir: yield* realPathOf(configuredT3Dirs.worktreesDir),
-  };
+  const realBaseDir = yield* realPathOf(configuredBaseDir);
   const platform = yield* HostProcess.Platform;
   // Windows filesystems are case-insensitive, so path prefix checks there
   // must case fold.
@@ -1076,6 +1071,26 @@ export const make = Effect.gen(function* () {
     path.join(homeDir, "Documents", "Codex"),
   ];
 
+  const readT3Dirs = Effect.gen(function* () {
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => ({
+        worktreesDirectory: "",
+        previousWorktreesDirectories: [] as ReadonlyArray<string>,
+      })),
+    );
+    const configuredWorktreesDirs = managedWorktreesDirectories(
+      settings,
+      serverConfig.worktreesDir,
+      path,
+      homeDir,
+    ).map((directory) => path.resolve(directory));
+    const realWorktreesDirs = yield* Effect.forEach(configuredWorktreesDirs, realPathOf);
+    return {
+      configured: { baseDir: configuredBaseDir, worktreesDirs: configuredWorktreesDirs },
+      real: { baseDir: realBaseDir, worktreesDirs: realWorktreesDirs },
+    };
+  });
+
   const isScratchPath = (candidatePath: string) =>
     excludedProjectRoots.has(normalizeProjectPathForComparison(candidatePath)) ||
     excludedProjectAncestors.some((ancestor) =>
@@ -1083,12 +1098,20 @@ export const make = Effect.gen(function* () {
         normalizeForWorktreeMatch(ancestor, foldWorktreeCase),
       ),
     );
-  const isT3OwnedPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
+  const isT3OwnedPath = (
+    candidatePath: string,
+    t3Dirs: { readonly baseDir: string; readonly worktreesDirs: ReadonlyArray<string> },
+  ) =>
     normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
       normalizeForWorktreeMatch(t3Dirs.baseDir, foldWorktreeCase),
-    ) || isT3ManagedWorktree(candidatePath, t3Dirs.worktreesDir, foldWorktreeCase);
-  const isExcludedProjectPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
-    isScratchPath(candidatePath) || isT3OwnedPath(candidatePath, t3Dirs);
+    ) ||
+    t3Dirs.worktreesDirs.some((worktreesDir) =>
+      isT3ManagedWorktree(candidatePath, worktreesDir, foldWorktreeCase),
+    );
+  const isExcludedProjectPath = (
+    candidatePath: string,
+    t3Dirs: { readonly baseDir: string; readonly worktreesDirs: ReadonlyArray<string> },
+  ) => isScratchPath(candidatePath) || isT3OwnedPath(candidatePath, t3Dirs);
 
   const listDirectory = (directory: string, contents: "folders" | "files" | "pi" = "files") =>
     fileSystem.readDirectoryEntries(directory).pipe(
@@ -1151,15 +1174,26 @@ export const make = Effect.gen(function* () {
   /** Stats a directory that may be offered as a project, or none when it is missing or excluded. */
   const projectDirectoryStats = Effect.fn("AgentSessionScanner.projectDirectoryStats")(function* (
     directory: string,
+    t3Dirs: {
+      readonly configured: {
+        readonly baseDir: string;
+        readonly worktreesDirs: ReadonlyArray<string>;
+      };
+      readonly real: {
+        readonly baseDir: string;
+        readonly worktreesDirs: ReadonlyArray<string>;
+      };
+    },
   ) {
-    if (isExcludedProjectPath(directory)) return Option.none<FileSystem.File.Info>();
+    if (isExcludedProjectPath(directory, t3Dirs.configured))
+      return Option.none<FileSystem.File.Info>();
     const stats = yield* statOption(directory);
     if (Option.isNone(stats) || stats.value.type !== "Directory") return Option.none();
     const realPath = yield* fileSystem
       .realPath(directory)
       .pipe(Effect.orElseSucceed(() => directory));
     // Symlinks can disguise excluded worktree paths; re-check their targets.
-    return isExcludedProjectPath(realPath, realT3Dirs) ? Option.none() : stats;
+    return isExcludedProjectPath(realPath, t3Dirs.real) ? Option.none() : stats;
   });
 
   // Paths whose own read outlived the deadline, mapped to when they may be read
@@ -1299,11 +1333,12 @@ export const make = Effect.gen(function* () {
   /** Maps each directory to the project it counts toward: a linked worktree counts toward its main checkout. */
   const resolveDirectoryProjects = Effect.fn("AgentSessionScanner.resolveDirectoryProjects")(
     function* (resolvedDirectories: ReadonlyArray<string>) {
+      const t3Dirs = yield* readT3Dirs;
       // Stat every directory first so one batch reads all git identities.
       const directories = new Map<string, Option.Option<FileSystem.File.Info>>();
       for (const resolved of resolvedDirectories) {
         if (directories.has(resolved)) continue;
-        directories.set(resolved, yield* projectDirectoryStats(resolved));
+        directories.set(resolved, yield* projectDirectoryStats(resolved, t3Dirs));
       }
       const directoryGitIdentities = yield* readGitIdentities(
         Array.from(directories).flatMap(([directory, stats]) =>
@@ -1326,7 +1361,9 @@ export const make = Effect.gen(function* () {
         } else if (gitIdentity._tag === "Worktree") {
           const { mainCheckout } = gitIdentity;
           const mainStats =
-            mainCheckout === null ? Option.none() : yield* projectDirectoryStats(mainCheckout);
+            mainCheckout === null
+              ? Option.none()
+              : yield* projectDirectoryStats(mainCheckout, t3Dirs);
           projects.set(
             resolved,
             mainCheckout !== null && Option.isSome(mainStats)
@@ -1786,12 +1823,13 @@ export const make = Effect.gen(function* () {
   const projectCwd = Effect.fnUntraced(function* (
     cwd: string,
     projectRoots: ReadonlyArray<string> | undefined,
+    t3Dirs: Effect.Success<typeof readT3Dirs>,
   ) {
     if (projectRoots === undefined) return cwd;
     const resolved = path.resolve(expandHomePath(cwd, homeDir));
-    if (!isScratchPath(resolved) || isT3OwnedPath(resolved)) return cwd;
+    if (!isScratchPath(resolved) || isT3OwnedPath(resolved, t3Dirs.configured)) return cwd;
     const realCwd = yield* realPathOf(resolved);
-    return isT3OwnedPath(realCwd, realT3Dirs) ? cwd : projectRoots[0]!;
+    return isT3OwnedPath(realCwd, t3Dirs.real) ? cwd : projectRoots[0]!;
   });
 
   const discoverCodexTranscripts = Effect.fn("AgentSessionScanner.discoverCodexTranscripts")(
@@ -1947,6 +1985,7 @@ export const make = Effect.gen(function* () {
       }
     >();
 
+    let t3Dirs: Effect.Success<typeof readT3Dirs> | undefined;
     for (const transcript of transcripts) {
       // Unchanged imported transcripts keep their import cwd, so they never spend the read budget.
       // Codex is excluded: its first record carries the cwd and the subagent marker, and
@@ -1961,7 +2000,11 @@ export const make = Effect.gen(function* () {
             sameTranscriptIdentity(imported.source, transcript.identity),
         )?.cwd ?? (yield* readCwd(source, transcript, budget));
       if (rolloutCwd === null || rolloutCwd === false) continue;
-      const cwd = yield* projectCwd(rolloutCwd, transcript.projectRoots);
+      let cwd = rolloutCwd;
+      if (transcript.projectRoots !== undefined) {
+        t3Dirs ??= yield* readT3Dirs;
+        cwd = yield* projectCwd(rolloutCwd, transcript.projectRoots, t3Dirs);
+      }
       const key = `${transcript.providerInstanceId}\0${cwd}`;
       const existing = byOwnerAndCwd.get(key);
       if (existing) {
@@ -2290,7 +2333,11 @@ export const make = Effect.gen(function* () {
   ) {
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
     const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
-    if (isExcludedProjectPath(root) || isExcludedProjectPath(realRoot, realT3Dirs)) {
+    const t3Dirs = yield* readT3Dirs;
+    if (
+      isExcludedProjectPath(root, t3Dirs.configured) ||
+      isExcludedProjectPath(realRoot, t3Dirs.real)
+    ) {
       return Stream.empty;
     }
     const rootIdentity = yield* directoryIdentity(root);
@@ -2543,7 +2590,7 @@ export const make = Effect.gen(function* () {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
           }
           const expandedCwd = expandHomePath(
-            yield* projectCwd(snapshot.cwd.value, transcript.projectRoots),
+            yield* projectCwd(snapshot.cwd.value, transcript.projectRoots, t3Dirs),
             homeDir,
           );
           if (!path.isAbsolute(expandedCwd) || !(yield* belongsToRoot(path.resolve(expandedCwd)))) {
