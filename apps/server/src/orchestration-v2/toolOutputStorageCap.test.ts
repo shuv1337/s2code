@@ -273,6 +273,28 @@ describe("capToolOutputForStorage", () => {
     expect(cap(tool({ nested: tooDeep }))).toMatchObject({ output: { nested: tooDeep } });
   });
 
+  it("collapses a result whose cut fields' markers alone would outgrow the cap", () => {
+    const manyLogs = Array.from({ length: 150 }, () => log(40));
+    const roomy = toolOutput(cap(tool(manyLogs), 65_536));
+    expect(Array.isArray(roomy)).toBe(true);
+    expect(storedBytes(roomy)).toBeLessThanOrEqual(65_536);
+
+    const blocks = (count: number) =>
+      Array.from({ length: count }, () => ({ type: "text", text: "語".repeat(400) }));
+    for (const bytes of [8_192, 16_384, 65_536] as const) {
+      for (const output of [manyLogs, { content: blocks(150) }, { content: blocks(3_000) }]) {
+        const capped = cap(tool(output), bytes);
+        const stored = toolOutput(capped);
+
+        expect(storedBytes(stored)).toBeLessThanOrEqual(bytes);
+        expect(cap(capped, bytes)).toBe(capped);
+        if (typeof stored !== "string") continue;
+        expect(stored).toMatch(/… \[\d+ KB of output not stored; storage cap \d+ KB\] …/);
+        expect(JSON.stringify(output, null, 2).startsWith(stored.slice(0, 64))).toBe(true);
+      }
+    }
+  });
+
   it("never cuts image or other binary data, wrapped or not", () => {
     const wrapped =
       pseudoRandomBytes(15_000)

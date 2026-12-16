@@ -222,7 +222,11 @@ function sharedLimit(sizes: ReadonlyArray<number>, available: number): number {
 const isLongText = (text: string) =>
   unquotedJsonBytes(text, NEVER_CUT_TEXT_BYTES) > NEVER_CUT_TEXT_BYTES;
 
-function withLongTextLevelled(value: object, capBytes: number): unknown {
+function withLongTextLevelled(
+  value: object,
+  capBytes: number,
+  readsTheSame: (output: unknown) => boolean,
+): unknown {
   const totalBytes = jsonBytes(value);
   if (totalBytes <= capBytes) return value;
   const longTextBytes: Array<number> = [];
@@ -240,9 +244,17 @@ function withLongTextLevelled(value: object, capBytes: number): unknown {
   const textBytes = longTextBytes.reduce((sum, bytes) => sum + bytes, 0);
   if (totalBytes - binaryBytes <= capBytes) return value;
   const limit = sharedLimit(longTextBytes, capBytes - (totalBytes - binaryBytes - textBytes));
-  return mapLongText(value, 0, {
+  const levelled = mapLongText(value, 0, {
     text: (text) => (isLongText(text) ? headAndTailWithin(text, limit, capBytes) : text),
   });
+  if (binaryBytes > 0 || jsonBytes(levelled) <= capBytes) return levelled;
+  // Each cut field keeps a marker, so many fields (or their keys and brackets alone) can outgrow the cap.
+  const collapsed = headAndTailWithin(
+    JSON.stringify(value, null, 2),
+    capBytes - JSON_QUOTES_BYTES,
+    capBytes,
+  );
+  return readsTheSame(collapsed) ? collapsed : levelled;
 }
 
 const opensChangeRequest = (input: string) =>
@@ -286,7 +298,7 @@ function capDynamicTool(item: DynamicToolItem, capBytes: number): DynamicToolIte
         ? item.output
         : headAndTailWithin(item.output, capBytes - JSON_QUOTES_BYTES, capBytes)
       : typeof item.output === "object" && item.output !== null
-        ? withLongTextLevelled(item.output, capBytes)
+        ? withLongTextLevelled(item.output, capBytes, (output) => clientsReadTheSame(item, output))
         : item.output;
   return output === item.output || isShownInline(item) || !clientsReadTheSame(item, output)
     ? item
