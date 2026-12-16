@@ -15,8 +15,10 @@ colors come from its generated theme. App preferences (theme, follow-up, project
 cache directory, since the RN app keeps them outside client-runtime too.
 
 Direct pairing works with the default config. To enable S2 Connect in a Nitro build, set the fork's
-public Clerk publishable key, JWT template, and HTTPS relay URL in `app.json` under `s2Connect`.
-These are build-time public settings; the trial has no default cloud endpoint or account.
+public `MOBILE_RELAY_URL`, `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY`, and `EXPO_PUBLIC_CLERK_JWT_TEMPLATE`
+(the same names `apps/mobile` reads, from the environment or the repo's `.env`), or the matching
+fields under `s2Connect` in `app.json`. `bundler/s2ConnectEnv.ts` bakes them in at bundle time and
+drops upstream hosts. These are public settings; the trial has no default cloud endpoint or account.
 
 Native modules in `Modules/`:
 

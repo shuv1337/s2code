@@ -153,11 +153,14 @@ describe("fork workflow gates", () => {
     expect(publish).toContain("github.event.repository.default_branch");
     expect(publish).not.toContain("refs/tags/");
     expect(workflow).not.toContain("\n  prepare:\n");
-    expect(publish).toContain("needs: [due, preflight, desktop, desktop_win_x64, mac_arm64_ready]");
+    expect(publish).toContain(
+      "needs: [due, preflight, desktop, desktop_win_x64, mac_arm64_ready, nitro_android]",
+    );
     for (const gate of ["desktop", "mac_arm64_ready"])
       expect(publish).toContain(`needs.${gate}.result == 'success'`);
-    // A failed Windows build must not block publishing.
+    // A failed Windows or Nitro Android build must not block publishing.
     expect(publish.split("    runs-on:")[0]).not.toContain("desktop_win_x64.result");
+    expect(publish.split("    runs-on:")[0]).not.toContain("nitro_android.result");
     // Folding prepare in must not widen what the publisher's steps can reach.
     const publishJob = publish.split("    steps:\n")[0]!;
     expect(publishJob).toContain("    environment: fork-release\n");
@@ -368,6 +371,35 @@ echo "$ref" >> "${refs}"`,
     expect(workflow.split("  desktop_win_x64:\n")[1]!.split("\n  desktop_mac_arm64:")[0]).toContain(
       "win_optional: true",
     );
+  });
+  it("builds the Nitro Android APK on a free runner and never lets it block publish", () => {
+    const job = workflow.split("\n  nitro_android:\n")[1]!.split("\n  publish:\n")[0]!;
+    expect(job).toContain("    runs-on: ubuntu-24.04\n");
+    expect(job).toContain("    continue-on-error: true\n");
+    expect(job).not.toContain("environment:");
+    expect(job).toContain("s2code-nitro-android-$VERSION.apk");
+    expect(job).toContain("      built: ${{ steps.upload.outcome == 'success' }}\n");
+    expect(publishSection).toContain("if: needs.nitro_android.outputs.built == 'true'");
+    const build = job.split("      - name: Build Nitro Android APK\n")[1]!.split("\n      - ")[0]!;
+    for (const [name, output] of [
+      ["MOBILE_RELAY_URL", "relay_url"],
+      ["EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "clerk_publishable_key"],
+      ["EXPO_PUBLIC_CLERK_JWT_TEMPLATE", "clerk_jwt_template"],
+    ])
+      expect(build).toContain(`${name}: \${{ needs.preflight.outputs.${output} }}`);
+    expect(build.split("        with:")[0]).not.toContain("secrets.");
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nitro-android-key-"));
+    try {
+      const output = NodePath.join(root, "github-output");
+      const check = runStep(job, "Check for the release key", root, root, {
+        KEYSTORE: "",
+        GITHUB_OUTPUT: output,
+      });
+      expect(check.status, check.stderr).toBe(0);
+      expect(NodeFS.readFileSync(output, "utf8")).toBe("present=false\n");
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
   });
   it("leaves preview signing outside the release environment and supplies the packager's existing config names", () => {
     expect(desktop).not.toContain("environment: fork-release");

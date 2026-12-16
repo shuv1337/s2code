@@ -18,6 +18,7 @@ import { releaseLaunchSplashForWelcome } from "../../lib/launch-splash";
 import { resetRootStack } from "../../lib/root-stack-reset";
 import { rootNavigationRef, whenRootNavigationReady } from "../../lib/rootNavigation";
 import { environmentCatalog } from "../../connection/catalog";
+import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { accountSheetPresentedAtom, openAccount } from "../layout/account-presentation";
 
 // Backgrounds match the native splash and the edges of the welcome artwork.
@@ -42,8 +43,13 @@ export function WelcomeRouteScreen() {
   const gt = useGT();
   const navigation = useNavigation<NativeStackNavigationProp<ReactNavigation.RootParamList>>();
   const insets = useSafeAreaInsets();
+  // Without S2 Connect config the account sheet and route render nothing, so sign-in would dead-end.
+  const cloudConfigured = hasCloudPublicConfig();
   const signIn = gt`Sign in to ${{ product: "S2 Connect" }}`;
   const pair = gt`Connect locally instead`;
+  const pairDirectly = gt`Pair directly`;
+  const pairHint = gt`Pair with a QR code or address`;
+  const openPairing = () => navigation.navigate("ConnectionsNew", { mode: "direct" });
   const focused = useIsFocused();
   const accountPresented = useAtomValue(accountSheetPresentedAtom);
   const colors = palettes[useControlTheme().colorScheme];
@@ -123,12 +129,12 @@ export function WelcomeRouteScreen() {
             className="mt-3 max-w-[246px] text-center"
             style={{ fontSize: 17, lineHeight: 24, color: colors.muted }}
           >
-            {gt`Sign in once to connect to all your computers.`}
+            {cloudConfigured ? gt`Sign in once to connect to all your computers.` : pairHint}
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={signIn}
-            onPress={openAccount}
+            accessibilityLabel={cloudConfigured ? signIn : pairDirectly}
+            onPress={cloudConfigured ? openAccount : openPairing}
             className="mt-9 min-h-[54px] w-full flex-row items-center justify-center gap-2.5 rounded-[18px] px-4 py-3 active:opacity-75"
             style={{ backgroundColor: colors.foreground }}
           >
@@ -136,7 +142,7 @@ export function WelcomeRouteScreen() {
               className="shrink text-center font-t3-bold"
               style={{ fontSize: 17, color: colors.background }}
             >
-              {signIn}
+              {cloudConfigured ? signIn : pairDirectly}
             </Text>
             <SymbolView
               name="arrow.right"
@@ -145,20 +151,22 @@ export function WelcomeRouteScreen() {
               tintColor={colors.background}
             />
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={pair}
-            accessibilityHint={gt`Pair with a QR code or address`}
-            onPress={() => navigation.navigate("ConnectionsNew", { mode: "direct" })}
-            className="mt-1.5 min-h-[54px] w-full items-center justify-center px-4 py-3 active:opacity-70"
-          >
-            <Text
-              className="text-center underline"
-              style={{ fontSize: 15, color: colors.muted, textDecorationColor: colors.underline }}
+          {cloudConfigured ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={pair}
+              accessibilityHint={pairHint}
+              onPress={openPairing}
+              className="mt-1.5 min-h-[54px] w-full items-center justify-center px-4 py-3 active:opacity-70"
             >
-              {pair}
-            </Text>
-          </Pressable>
+              <Text
+                className="text-center underline"
+                style={{ fontSize: 15, color: colors.muted, textDecorationColor: colors.underline }}
+              >
+                {pair}
+              </Text>
+            </Pressable>
+          ) : null}
         </WelcomeIntro>
       </ScreenScrollView>
     </View>

@@ -14,7 +14,14 @@
       "pattern": "(?:^\\s*const \\{[^}]+\\} = T3;|`T3(?:\\.agent)?`)"
     }
   ],
-  "workflowSecretAllowlist": ["GITHUB_TOKEN"],
+  "workflowSecretAllowlist": [
+    "GITHUB_TOKEN",
+    "NITRO_ANDROID_KEYSTORE_BASE64",
+    "NITRO_ANDROID_KEYSTORE_PASSWORD",
+    "NITRO_ANDROID_KEY_ALIAS",
+    "NITRO_ANDROID_KEY_PASSWORD",
+    "NITRO_ANDROID_GOOGLE_SERVICES_JSON"
+  ],
   "forkTestDeletions": [
     {
       "path": "packages/ssh/src/tunnel.test.ts",

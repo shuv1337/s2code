@@ -36,7 +36,7 @@ inputs:
     required: false
     default: ""
   google-services-json:
-    description: Firebase config for com.t3tools.nitrotrial. Empty builds without push.
+    description: Firebase config for dev.shuv.s2code.nitro. Empty builds without push.
     required: false
     default: ""
 
@@ -51,29 +51,30 @@ runs:
     - name: Prepare Android build cache
       shell: bash
       run: |
-        cache="$HOME/.cache/t3-nitro-android-apk"
+        cache="$HOME/.cache/s2-nitro-android-apk"
         {
           echo "GRADLE_USER_HOME=$cache/gradle"
           echo "CCACHE_DIR=$cache/ccache"
-          echo "CCACHE_MAXSIZE=5G"
+          echo "CCACHE_MAXSIZE=2G"
           echo "CCACHE_COMPILERCHECK=%compiler% -v"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
           echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
         } >> "$GITHUB_ENV"
 
-    - name: Mount Android build cache
-      uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+    # The fork builds on free GitHub-hosted runners, where Blacksmith sticky disks do not exist.
+    - name: Restore Android build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        key: ${{ github.repository }}-nitro-android-apk
-        path: ~/.cache/t3-nitro-android-apk
+        path: ~/.cache/s2-nitro-android-apk
+        key: s2-nitro-android-apk-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+        restore-keys: s2-nitro-android-apk-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Configure Gradle and ccache
       shell: bash
       run: |
         mkdir -p "$GRADLE_USER_HOME" "$CCACHE_DIR"
         printf 'org.gradle.caching=true\norg.gradle.daemon=false\n' > "$GRADLE_USER_HOME/gradle.properties"
-        sudo sed -i 's|http://|https://|g' /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
         sudo apt-get update -qq && sudo apt-get install -y -qq ccache ninja-build
         ccache --zero-stats
 
