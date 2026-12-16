@@ -29,10 +29,11 @@ const buttonLayout = {
 } as const;
 
 export function WelcomeScreen(props: {
-  readonly onSignIn: () => void;
+  readonly onSignIn: (() => void) | undefined;
   readonly onPair: () => void;
 }) {
   const m = useMessages();
+  const { onSignIn } = props;
   const { appearance } = useTheme();
   const colors = palettes[appearance];
   const { width, height } = useViewControllerSize(useRootContext());
@@ -78,10 +79,12 @@ export function WelcomeScreen(props: {
             textAlign="center"
             layout={{ marginTop: 12, maxWidth: 246 }}
           >
-            {m(msg("Sign in once to connect to all your computers."))}
+            {onSignIn
+              ? m(msg("Sign in once to connect to all your computers."))
+              : m(msg("Pair with a QR code or address"))}
           </Text>
           <Pressable
-            onPress={props.onSignIn}
+            onPress={onSignIn ?? props.onPair}
             layout={{
               marginTop: 36,
               ...buttonLayout,
@@ -96,18 +99,20 @@ export function WelcomeScreen(props: {
               textAlign="center"
               layout={{ flexShrink: 1 }}
             >
-              {m(msg`Sign in to ${{ product: "S2 Connect" }}`)}
+              {onSignIn ? m(msg`Sign in to ${{ product: "S2 Connect" }}`) : m(msg("Pair directly"))}
             </Text>
             <Icon name="arrow.right" size={17} color={colors.background} />
           </Pressable>
-          <Pressable onPress={props.onPair} layout={{ ...buttonLayout, marginTop: 6 }}>
-            <View layout={{ maxWidth: "100%" }}>
-              <Text fontSize={15} color={colors.muted} numberOfLines={0} textAlign="center">
-                {m(msg("Connect locally instead"))}
-              </Text>
-              <View layout={{ height: 1 }} style={{ background: colors.underline }} />
-            </View>
-          </Pressable>
+          {onSignIn ? (
+            <Pressable onPress={props.onPair} layout={{ ...buttonLayout, marginTop: 6 }}>
+              <View layout={{ maxWidth: "100%" }}>
+                <Text fontSize={15} color={colors.muted} numberOfLines={0} textAlign="center">
+                  {m(msg("Connect locally instead"))}
+                </Text>
+                <View layout={{ height: 1 }} style={{ background: colors.underline }} />
+              </View>
+            </Pressable>
+          ) : null}
         </WelcomeIntro>
       </ScrollViewContent>
     </ScrollView>

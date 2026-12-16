@@ -26,6 +26,7 @@ import {
   forkReleaseBody,
   forkReleaseTitle,
   requiredDesktopAssets,
+  nitroAndroidApkFileName,
   assertForkNpmSet,
   assertForkNpmManifest,
   forkReleaseIndex,
@@ -231,9 +232,11 @@ export function prepareForkAssets(
       if (strandedBlocks.some((suffix) => name.endsWith(suffix)))
         FS.unlinkSync(Path.join(directory, name));
   }
+  const androidApk = nitroAndroidApkFileName(plan.version);
   const payloads = [
     ...desktops,
     ...plan.cliAssets,
+    ...(names.includes(androidApk) ? [androidApk] : []),
     ...FS.readdirSync(directory).filter((name) => name.endsWith(".blockmap")),
   ];
   FS.writeFileSync(

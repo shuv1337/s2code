@@ -356,12 +356,12 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = ReactNitro/ReactNitro.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = ARK85ZXQ4Z;
+				DEVELOPMENT_TEAM = 7H54B326YZ;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				APP_DISPLAY_NAME = "S2Code Nitro Dev";
 				APP_URL_SCHEME = "s2code-nitro-dev";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.shuv.s2code.nitro.dev;
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.6.2;
 				CURRENT_PROJECT_VERSION = 47;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "ReactNitro/Info.plist";
@@ -392,12 +392,12 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = ReactNitro/ReactNitro.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = ARK85ZXQ4Z;
+				DEVELOPMENT_TEAM = 7H54B326YZ;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				APP_DISPLAY_NAME = "S2Code Nitro";
 				APP_URL_SCHEME = s2code-nitro;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.shuv.s2code.nitro;
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.6.2;
 				CURRENT_PROJECT_VERSION = 47;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "ReactNitro/Info.plist";
@@ -430,7 +430,7 @@
 				CODE_SIGN_ENTITLEMENTS = ReactNitroWidgets/ReactNitroWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 47;
-				DEVELOPMENT_TEAM = ARK85ZXQ4Z;
+				DEVELOPMENT_TEAM = 7H54B326YZ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ReactNitroWidgets/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -439,7 +439,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.6.2;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.shuv.s2code.nitro.dev.widget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -458,7 +458,7 @@
 				CODE_SIGN_ENTITLEMENTS = ReactNitroWidgets/ReactNitroWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 47;
-				DEVELOPMENT_TEAM = ARK85ZXQ4Z;
+				DEVELOPMENT_TEAM = 7H54B326YZ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ReactNitroWidgets/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -467,7 +467,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.6.2;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.shuv.s2code.nitro.widget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -486,7 +486,7 @@
 				CODE_SIGN_ENTITLEMENTS = ReactNitroShare/ReactNitroShare.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 47;
-				DEVELOPMENT_TEAM = ARK85ZXQ4Z;
+				DEVELOPMENT_TEAM = 7H54B326YZ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ReactNitroShare/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -495,7 +495,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.6.2;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.shuv.s2code.nitro.dev.share;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -514,7 +514,7 @@
 				CODE_SIGN_ENTITLEMENTS = ReactNitroShare/ReactNitroShare.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 47;
-				DEVELOPMENT_TEAM = ARK85ZXQ4Z;
+				DEVELOPMENT_TEAM = 7H54B326YZ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ReactNitroShare/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -523,7 +523,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.6.2;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.shuv.s2code.nitro.share;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

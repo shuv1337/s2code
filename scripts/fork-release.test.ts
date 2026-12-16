@@ -11,7 +11,11 @@ import {
   readForkReleaseBaseVersion,
 } from "./fork-release.ts";
 import { npmLauncherPackageManifest } from "./build-npm-launcher.ts";
-import { forkReleasePlan, desktopAssetGroups } from "./lib/fork-release.ts";
+import {
+  forkReleasePlan,
+  desktopAssetGroups,
+  nitroAndroidApkFileName,
+} from "./lib/fork-release.ts";
 import { releasePackageFiles } from "./lib/tagged-source-version.ts";
 import {
   cliArchiveFileName,
@@ -254,7 +258,11 @@ describe("complete fork release assets", () => {
     fixture(
       "nightly",
       (directory, plan) => {
+        const apk = nitroAndroidApkFileName(plan.version);
+        FS.writeFileSync(Path.join(directory, apk), "apk");
         const assets = prepareForkAssets(plan, directory);
+        expect(assets).toContain(apk);
+        expect(FS.readFileSync(Path.join(directory, "SHA256SUMS"), "utf8")).toContain(`  ${apk}\n`);
         const feeds = assets.filter((name) => name.endsWith(".yml"));
         expect(feeds).toEqual(["nightly-linux.yml", "nightly-linux-arm64.yml"]);
         expect(FS.readdirSync(directory).filter((name) => name.endsWith(".yml"))).toEqual(

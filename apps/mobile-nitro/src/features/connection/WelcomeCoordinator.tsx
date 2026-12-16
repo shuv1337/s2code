@@ -9,6 +9,7 @@ import {
   useNavigation,
 } from "nitro-ui-navigation";
 
+import { CLERK_PUBLISHABLE_KEY, RELAY_URL } from "../../cloud/config.ts";
 import { useMessages } from "../../i18n/messages.ts";
 import { PresentedGroup } from "../../navigation/createSheetStackNavigator.tsx";
 import { activeNavigationRouteAtom } from "../../navigation/rootNavigation.ts";
@@ -39,7 +40,8 @@ function Welcome() {
   const navigation = useNavigation<StackNavigationProp<WelcomeRoutes>>();
   return (
     <WelcomeScreen
-      onSignIn={openAccount}
+      // Without S2 Connect config the account sheet never opens, so sign-in would dead-end.
+      onSignIn={CLERK_PUBLISHABLE_KEY !== "" && RELAY_URL !== "" ? openAccount : undefined}
       onPair={() => navigation.navigate("AddEnvironment", { mode: "direct" })}
     />
   );

@@ -400,6 +400,8 @@ export function desktopAssetGroups(version: string, windows = true) {
     },
   );
 }
+/** Optional: release.yml's nitro_android job may fail or skip without holding up the nightly. */
+export const nitroAndroidApkFileName = (version: string) => `s2code-nitro-android-${version}.apk`;
 export function requiredDesktopAssets(
   version: string,
   names: ReadonlyArray<string>,
