@@ -378,6 +378,16 @@ echo "$ref" >> "${refs}"`,
     expect(job).toContain("    continue-on-error: true\n");
     expect(job).not.toContain("environment:");
     expect(job).toContain("s2code-nitro-android-$VERSION.apk");
+    expect(job).toContain("      built: ${{ steps.upload.outcome == 'success' }}\n");
+    expect(publishSection).toContain("if: needs.nitro_android.outputs.built == 'true'");
+    const build = job.split("      - name: Build Nitro Android APK\n")[1]!.split("\n      - ")[0]!;
+    for (const [name, output] of [
+      ["MOBILE_RELAY_URL", "relay_url"],
+      ["EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "clerk_publishable_key"],
+      ["EXPO_PUBLIC_CLERK_JWT_TEMPLATE", "clerk_jwt_template"],
+    ])
+      expect(build).toContain(`${name}: \${{ needs.preflight.outputs.${output} }}`);
+    expect(build.split("        with:")[0]).not.toContain("secrets.");
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nitro-android-key-"));
     try {
       const output = NodePath.join(root, "github-output");

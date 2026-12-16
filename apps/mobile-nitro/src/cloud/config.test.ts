@@ -4,14 +4,15 @@ import { resolveS2ConnectConfig } from "./config.ts";
 
 const clerkKey = (host: string) => `pk_live_${btoa(`${host}$`)}`;
 const EMPTY = { clerkPublishableKey: "", jwtTemplate: "", relayUrl: "" };
+const FORK = {
+  MOBILE_RELAY_URL: "https://relay.s2.example",
+  EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: clerkKey("clerk.s2.example"),
+  EXPO_PUBLIC_CLERK_JWT_TEMPLATE: "relay",
+};
 
 it("resolves fork env values over app.json", () => {
   const config = resolveS2ConnectConfig(
-    {
-      MOBILE_RELAY_URL: " https://relay.s2.example/ ",
-      EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: clerkKey("clerk.s2.example"),
-      EXPO_PUBLIC_CLERK_JWT_TEMPLATE: "relay",
-    },
+    { ...FORK, MOBILE_RELAY_URL: " https://relay.s2.example/ " },
     {
       clerkPublishableKey: clerkKey("clerk.other.example"),
       jwtTemplate: "app-json",
@@ -25,14 +26,22 @@ it("resolves fork env values over app.json", () => {
   });
 });
 
-it("falls back to app.json and stays off when both are empty", () => {
+it("falls back to app.json and stays off when empty or partial", () => {
   assert.deepStrictEqual(resolveS2ConnectConfig({}, EMPTY), EMPTY);
   assert.deepStrictEqual(
     resolveS2ConnectConfig(
       { MOBILE_RELAY_URL: "  " },
-      { ...EMPTY, relayUrl: "https://relay.s2.example" },
-    ),
-    { ...EMPTY, relayUrl: "https://relay.s2.example" },
+      {
+        clerkPublishableKey: clerkKey("clerk.s2.example"),
+        jwtTemplate: "relay",
+        relayUrl: "https://relay.s2.example",
+      },
+    ).relayUrl,
+    "https://relay.s2.example",
+  );
+  assert.deepStrictEqual(
+    resolveS2ConnectConfig({ ...FORK, EXPO_PUBLIC_CLERK_JWT_TEMPLATE: undefined }, EMPTY),
+    EMPTY,
   );
 });
 
@@ -43,12 +52,15 @@ it("rejects upstream and malformed hosted values", () => {
     "http://relay.s2.example",
     "https://relay.s2.example/path",
   ]) {
-    assert.strictEqual(resolveS2ConnectConfig({ MOBILE_RELAY_URL: relayUrl }, EMPTY).relayUrl, "");
+    assert.deepStrictEqual(
+      resolveS2ConnectConfig({ ...FORK, MOBILE_RELAY_URL: relayUrl }, EMPTY),
+      EMPTY,
+    );
   }
   for (const key of [clerkKey("clerk.t3.codes"), "sk_live_secret", "pk_live_not-base64!"]) {
-    assert.strictEqual(
-      resolveS2ConnectConfig({ EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: key }, EMPTY).clerkPublishableKey,
-      "",
+    assert.deepStrictEqual(
+      resolveS2ConnectConfig({ ...FORK, EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: key }, EMPTY),
+      EMPTY,
     );
   }
 });

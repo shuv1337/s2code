@@ -9,15 +9,14 @@ interface BuildOptions {
 export default function s2ConnectEnv() {
   const env = loadRepoEnv();
   const config = resolveS2ConnectConfig(env);
-  const rejected = [
-    env.MOBILE_RELAY_URL?.trim() && config.relayUrl === "" ? "MOBILE_RELAY_URL" : null,
-    env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim() && config.clerkPublishableKey === ""
-      ? "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY"
-      : null,
-  ].filter((name) => name !== null);
-  if (rejected.length > 0) {
+  const requested = [
+    env.MOBILE_RELAY_URL,
+    env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY,
+    env.EXPO_PUBLIC_CLERK_JWT_TEMPLATE,
+  ].some((value) => value?.trim());
+  if (requested && config.relayUrl === "") {
     console.warn(
-      `[s2-connect-env] Ignoring ${rejected.join(", ")}: not a fork-hosted value. S2 Connect stays off.`,
+      "[s2-connect-env] S2 Connect stays off: it needs a fork-hosted MOBILE_RELAY_URL, a fork EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY and EXPO_PUBLIC_CLERK_JWT_TEMPLATE.",
     );
   }
   return {

@@ -17,22 +17,25 @@ export interface S2ConnectBuildEnv {
 const pick = (fromEnv: string | undefined, fromAppJson: string) =>
   fromEnv?.trim() || fromAppJson.trim();
 
+const DISABLED: S2ConnectConfig = { clerkPublishableKey: "", jwtTemplate: "", relayUrl: "" };
+
 /**
- * Public build env wins over app.json `s2Connect`. Upstream hosts and malformed values resolve to
- * "", which leaves S2 Connect off rather than pointing a fork build at upstream accounts.
+ * Public build env wins over app.json `s2Connect`. S2 Connect needs all three fields, like
+ * apps/mobile's `hasCloudPublicConfig`: an upstream host, a malformed value or a missing field
+ * leaves it off rather than pointing a fork build at upstream accounts.
  */
 export function resolveS2ConnectConfig(
   env: S2ConnectBuildEnv,
   fallback: S2ConnectConfig = appConfig.s2Connect,
 ): S2ConnectConfig {
-  return {
-    clerkPublishableKey:
-      forkClerkPublishableKey(
-        pick(env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY, fallback.clerkPublishableKey),
-      ) ?? "",
-    jwtTemplate: pick(env.EXPO_PUBLIC_CLERK_JWT_TEMPLATE, fallback.jwtTemplate),
-    relayUrl: forkHostedOrigin(pick(env.MOBILE_RELAY_URL, fallback.relayUrl)) ?? "",
-  };
+  const clerkPublishableKey = forkClerkPublishableKey(
+    pick(env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY, fallback.clerkPublishableKey),
+  );
+  const jwtTemplate = pick(env.EXPO_PUBLIC_CLERK_JWT_TEMPLATE, fallback.jwtTemplate);
+  const relayUrl = forkHostedOrigin(pick(env.MOBILE_RELAY_URL, fallback.relayUrl));
+  return clerkPublishableKey && jwtTemplate && relayUrl
+    ? { clerkPublishableKey, jwtTemplate, relayUrl }
+    : DISABLED;
 }
 
 // Defined by bundler/s2ConnectEnv.ts, which validates at build time so Hermes never needs `atob`.
