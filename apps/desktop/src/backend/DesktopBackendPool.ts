@@ -297,20 +297,25 @@ export const layer = Layer.effect(
           Effect.andThen(desktopWindow.handleBackendNotReady),
         ),
       onPreflightFailed: handlePrimaryPreflightFailure,
-      onStateDirOwned: () =>
-        DesktopHomeOwner.readLiveHomeOwner().pipe(
-          Effect.flatMap((owner) =>
-            electronDialog.showErrorBox(
-              m(msg("This S2Code home is unavailable")),
-              DesktopHomeOwner.homeOwnedMessage(
-                owner,
-                resolveChannelIdentity(environment.appVersion).executableName,
-              ),
-            ),
+      onStateDirOwned: (run) => {
+        const cli = resolveChannelIdentity(environment.appVersion).executableName;
+        // A WSL primary owns the distro's home, so the desktop home's owner record says nothing about it.
+        return (
+          run.runningDistro === undefined
+            ? DesktopHomeOwner.readLiveHomeOwner().pipe(
+                Effect.map((owner) =>
+                  DesktopHomeOwner.homeOwnedMessage(owner, environment.baseDir, cli),
+                ),
+                Effect.provideContext(homeOwnerContext),
+              )
+            : Effect.succeed(DesktopHomeOwner.unknownHomeOwnerMessage(run.wslT3Home ?? null, cli))
+        ).pipe(
+          Effect.flatMap((message) =>
+            electronDialog.showErrorBox(m(msg("This S2Code home is unavailable")), message),
           ),
-          Effect.provideContext(homeOwnerContext),
           Effect.andThen(electronApp.quit),
-        ),
+        );
+      },
     });
 
     const instancesRef = yield* SynchronizedRef.make<

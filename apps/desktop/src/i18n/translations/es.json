@@ -65,25 +65,38 @@
     ["cli"],
     "` o está desactualizado, y pasa `--base-dir` con el directorio de S2Code del servicio a cada comando. Después vuelve a abrir S2Code. También puedes definir otro S2CODE_HOME y emparejarte con el servidor en ejecución."
   ],
-  "c9793fb9ba603fc7": [
-    "El servicio en segundo plano de S2Code está usando este directorio de S2Code (PID ",
-    ["pid"],
-    ", puerto ",
-    ["port"],
-    ", versión ",
-    ["version"],
-    "). Detenlo con `",
+  "ee7dd94b92da2e6a": [
+    "Another S2Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `",
     ["cli"],
-    " service uninstall`, pasando `--base-dir` con este directorio de S2Code, y vuelve a abrir S2Code. También puedes definir otro S2CODE_HOME y emparejarte con el servidor en ejecución."
+    " update`. If the older launcher cannot update, run `",
+    ["cli"],
+    " service uninstall` and optionally reinstall with `",
+    ["cli"],
+    " service install` from a current CLI. Use `npx shuv2code@latest` if `",
+    ["cli"],
+    "` is missing or outdated, and pass `",
+    ["flag"],
+    "` to each command. Then reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
-  "d2d197a94062147c": [
-    "El servicio en segundo plano de S2Code está usando este directorio de S2Code (PID ",
+  "0dc1390b036f0b80": [
+    "The S2Code background service is using this S2Code home (PID ",
     ["pid"],
-    ", puerto ",
+    ", port ",
     ["port"],
-    "). Detenlo con `",
-    ["cli"],
-    " service uninstall`, pasando `--base-dir` con este directorio de S2Code, y vuelve a abrir S2Code. También puedes definir otro S2CODE_HOME y emparejarte con el servidor en ejecución."
+    ", version ",
+    ["version"],
+    "). Stop it with `",
+    ["command"],
+    "` and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
+  ],
+  "ab16c621f28946f2": [
+    "The S2Code background service is using this S2Code home (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    "). Stop it with `",
+    ["command"],
+    "` and reopen S2Code. You can also set a separate S2CODE_HOME and pair with the running server."
   ],
   "7de03fe62ea32173": [
     "Otro servidor de S2Code (por ejemplo, `",

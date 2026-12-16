@@ -197,6 +197,7 @@
   "f5d52ecc6e4e824d": ["Sign in to ", ["product"], " to see agents"],
   "48e19f09d546191b": ["Couldn't reach ", ["product"]],
   "46031a631d8ffd36": "Loading agents…",
+  "e1d42e8c86ac9b69": "Ask an agent in S2Code to make a widget",
   "715f10c75e69c6df": "Account",
   "018f9e5edf0f7b0a": ["Open ", ["app"], " to refresh"],
   "b41df0905d0e909e": "No session limit reported",
@@ -1051,6 +1052,7 @@
     ]
   ],
   "c9d86f68f5e2e61f": "Undo",
+  "dd79b91893ec3de3": "That took too long, so S2Code didn't do it. Try again.",
   "dd633616606eb095": "Search labels",
   "fc859072a76ba3d6": "Search people",
   "07c70cd83e3aa30c": "Couldn't load labels",
@@ -2652,6 +2654,7 @@
   "8a8ff278f0e01f14": "Refresh cloud environments",
   "27c4ea0622dd8d08": "No environments connected yet.",
   "20fb17df3ae85930": "Tap + to add one.",
+  "2e341e2ddafbf581": "Ask an agent for a widget, such as “a widget with my open PRs”. Then add the S2Code widget to your Home Screen and pick it.",
   "30744965b7824336": "Off",
   "6d4da35121b3e2ee": "Agents send no feedback to S2Code.",
   "67b629d0f2dcabdb": "When I ask",
@@ -14224,5 +14227,105 @@
         "stopped": "Stopped searching T3 tools"
       }
     ]
-  ]
+  ],
+  "16c8e9fab922a117": "This widget was deleted",
+  "78ec8705c8d14b46": "Updated {time}",
+  "90edb9eecfedfd91": "Home Screen widgets",
+  "c543325e531ea56f": "The connection dropped before the widgets loaded.",
+  "4d7489f5c0d58939": "This environment's server does not support Home Screen widgets yet.",
+  "1a6d5148c6afc7b2": "Loading widgets…",
+  "ddec2a75ea2105f3": "No widgets yet.",
+  "872dfeaefa15511e": "Delete widget?",
+  "d0851f9b44862d3e": "Could not delete widget",
+  "e4d992a3791defa9": "widget",
+  "b4ed5e8267765416": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Set a Home Screen widget ", ["count"], " time"],
+        "other": ["Set Home Screen widgets ", ["count"], " times"]
+      }
+    ]
+  ],
+  "47aa325158f38dbc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to set a Home Screen widget ", ["count"], " time"],
+        "other": ["Tried to set Home Screen widgets ", ["count"], " times"]
+      }
+    ]
+  ],
+  "b987a78de71290c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed Home Screen widgets ", ["count"], " time"],
+        "other": ["Listed Home Screen widgets ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a08fea400d088350": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list Home Screen widgets ", ["count"], " time"],
+        "other": ["Tried to list Home Screen widgets ", ["count"], " times"]
+      }
+    ]
+  ],
+  "08021c171417a26b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Deleted a Home Screen widget ", ["count"], " time"],
+        "other": ["Deleted Home Screen widgets ", ["count"], " times"]
+      }
+    ]
+  ],
+  "e80093ecda79faa5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to delete a Home Screen widget ", ["count"], " time"],
+        "other": ["Tried to delete Home Screen widgets ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c2b9464a71145c2c": "Choose a widget",
+  "25bccb6a4e3571f5": "That thread didn't load. Check that its environment is connected.",
+  "159da61a487ae4d0": ["Sent to ", ["title"], "."],
+  "200b4b8a0e780bff": "That project didn't load. Check that its environment is connected.",
+  "1b0cf7d7a4f24171": "S2Code couldn't read the project's branches. Try again.",
+  "bde35a67a94a3e42": [
+    "Saved a chat in ",
+    ["project"],
+    ". It starts when the environment connects."
+  ],
+  "6310de4b0aa9e385": ["Started a chat in ", ["project"], "."],
+  "af14d98ea14638ce": ["Started ", ["title"], "."],
+  "8dbe84ccb883ac28": "S2Code couldn't do that.",
+  "f4b11cba3f95acdb": "Home Screen widget",
+  "3de27c47288a73e8": "Loading widget…",
+  "79660b93d914e497": "This widget was deleted.",
+  "c9dfe145a351c5d0": "Home Screen widget",
+  "2c8c9a369371dbc7": "Home Screen widgets aren't supported in this app.",
+  "6759f4c70136add9": "Add to Home Screen",
+  "581b853b570d86e5": [
+    "Touch and hold an empty spot on your Home Screen, tap Widgets, and add Custom Widget from S2Code. Then choose “",
+    ["title"],
+    "”."
+  ],
+  "f559e409179f2e30": [
+    "Touch and hold an empty spot on your Home Screen, tap Edit, then Add Widget. Search for S2Code and add Custom Widget. Then touch and hold it, tap Edit Widget, and choose “",
+    ["title"],
+    "”."
+  ],
+  "4db0f99622091c2c": "This widget couldn't load. Check that its environment is connected."
 }

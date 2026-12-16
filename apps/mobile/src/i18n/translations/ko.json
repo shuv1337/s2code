@@ -197,6 +197,7 @@
   "f5d52ecc6e4e824d": ["에이전트를 보려면 ", ["product"], "에 로그인하세요"],
   "48e19f09d546191b": [["product"], "에 연결할 수 없습니다"],
   "46031a631d8ffd36": "에이전트 불러오는 중…",
+  "e1d42e8c86ac9b69": "Ask an agent in S2Code to make a widget",
   "715f10c75e69c6df": "계정",
   "018f9e5edf0f7b0a": ["새로 고치려면 ", ["app"], "을(를) 여세요"],
   "b41df0905d0e909e": "보고된 세션 한도 없음",
@@ -1004,6 +1005,7 @@
     ]
   ],
   "c9d86f68f5e2e61f": "실행 취소",
+  "dd79b91893ec3de3": "That took too long, so S2Code didn't do it. Try again.",
   "dd633616606eb095": "레이블 검색",
   "fc859072a76ba3d6": "사용자 검색",
   "07c70cd83e3aa30c": "레이블을 불러올 수 없습니다",
@@ -2577,6 +2579,7 @@
   "8a8ff278f0e01f14": "클라우드 환경 새로 고침",
   "27c4ea0622dd8d08": "아직 연결된 환경이 없습니다.",
   "20fb17df3ae85930": "+를 탭하여 추가하세요.",
+  "2e341e2ddafbf581": "Ask an agent for a widget, such as “a widget with my open PRs”. Then add the S2Code widget to your Home Screen and pick it.",
   "30744965b7824336": "끔",
   "6d4da35121b3e2ee": "에이전트가 S2Code에 피드백을 보내지 않습니다.",
   "67b629d0f2dcabdb": "내가 요청할 때",
@@ -13611,5 +13614,95 @@
         "stopped": "T3 도구 검색 중지됨"
       }
     ]
-  ]
+  ],
+  "16c8e9fab922a117": "이 위젯은 삭제되었습니다",
+  "78ec8705c8d14b46": "업데이트: {time}",
+  "90edb9eecfedfd91": "홈 화면 위젯",
+  "c543325e531ea56f": "위젯을 불러오기 전에 연결이 끊어졌습니다.",
+  "4d7489f5c0d58939": "이 환경의 서버는 아직 홈 화면 위젯을 지원하지 않습니다.",
+  "1a6d5148c6afc7b2": "위젯 불러오는 중…",
+  "ddec2a75ea2105f3": "아직 위젯이 없습니다.",
+  "872dfeaefa15511e": "위젯을 삭제할까요?",
+  "d0851f9b44862d3e": "위젯을 삭제하지 못했습니다",
+  "e4d992a3791defa9": "위젯",
+  "b4ed5e8267765416": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["홈 화면 위젯 ", ["count"], "회 설정함"]
+      }
+    ]
+  ],
+  "47aa325158f38dbc": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["홈 화면 위젯 설정 ", ["count"], "회 시도함"]
+      }
+    ]
+  ],
+  "b987a78de71290c0": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["홈 화면 위젯 목록 ", ["count"], "회 조회함"]
+      }
+    ]
+  ],
+  "a08fea400d088350": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["홈 화면 위젯 목록 조회 ", ["count"], "회 시도함"]
+      }
+    ]
+  ],
+  "08021c171417a26b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["홈 화면 위젯 ", ["count"], "회 삭제함"]
+      }
+    ]
+  ],
+  "e80093ecda79faa5": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["홈 화면 위젯 삭제 ", ["count"], "회 시도함"]
+      }
+    ]
+  ],
+  "c2b9464a71145c2c": "위젯 선택",
+  "25bccb6a4e3571f5": "해당 스레드를 불러오지 못했습니다. 환경이 연결되어 있는지 확인하세요.",
+  "159da61a487ae4d0": [["title"], "에 보냈습니다."],
+  "200b4b8a0e780bff": "해당 프로젝트를 불러오지 못했습니다. 환경이 연결되어 있는지 확인하세요.",
+  "1b0cf7d7a4f24171": "S2Code couldn't read the project's branches. Try again.",
+  "bde35a67a94a3e42": [["project"], "에 채팅을 저장했습니다. 환경이 연결되면 시작됩니다."],
+  "6310de4b0aa9e385": [["project"], "에서 채팅을 시작했습니다."],
+  "af14d98ea14638ce": [["title"], "을(를) 시작했습니다."],
+  "8dbe84ccb883ac28": "S2Code couldn't do that.",
+  "f4b11cba3f95acdb": "홈 화면 위젯",
+  "3de27c47288a73e8": "위젯 불러오는 중…",
+  "79660b93d914e497": "이 위젯은 삭제되었습니다.",
+  "c9dfe145a351c5d0": "홈 화면 위젯",
+  "2c8c9a369371dbc7": "이 앱에서는 홈 화면 위젯을 지원하지 않습니다.",
+  "6759f4c70136add9": "홈 화면에 추가",
+  "581b853b570d86e5": [
+    "Touch and hold an empty spot on your Home Screen, tap Widgets, and add Custom Widget from S2Code. Then choose “",
+    ["title"],
+    "”."
+  ],
+  "f559e409179f2e30": [
+    "Touch and hold an empty spot on your Home Screen, tap Edit, then Add Widget. Search for S2Code and add Custom Widget. Then touch and hold it, tap Edit Widget, and choose “",
+    ["title"],
+    "”."
+  ],
+  "4db0f99622091c2c": "이 위젯을 불러오지 못했습니다. 환경이 연결되어 있는지 확인하세요."
 }

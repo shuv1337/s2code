@@ -50,6 +50,8 @@ import { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
+import { mcpCommand } from "./cli/connect.ts";
+
 const layerCliRuntime = Layer.mergeAll(
   NodeServices.layer,
   NodeCrypto.layer,
@@ -102,6 +104,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       pairCommand,
       authCommand,
       environmentCommand,
+      mcpCommand,
       browserCommand,
       projectCommand,
       threadCommand,

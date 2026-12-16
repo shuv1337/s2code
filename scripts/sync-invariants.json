@@ -11,7 +11,7 @@
     },
     {
       "path": "docs/user/workflows.md",
-      "pattern": "(?:^\\s*const \\{[^}]+\\} = T3;|`T3`(?=, `Effect`))"
+      "pattern": "(?:^\\s*const \\{[^}]+\\} = T3;|`T3(?:\\.agent)?`)"
     }
   ],
   "workflowSecretAllowlist": ["GITHUB_TOKEN"],
@@ -24,6 +24,26 @@
     {
       "path": "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
       "reason": "Upstream #53528 migrated Areas 1-3 to stories and pruned legacy orchestration tests; the fork only updated one ProjectionStore mock stub name in this file."
+    },
+    {
+      "path": "packages/client-runtime/src/authorization/layer.test.ts",
+      "reason": "Upstream #57011 migrated client-runtime tests to stories; the fork's readCachedDpopHttp pinning coverage now lives in packages/client-runtime/stories/Authorization.story.ts."
+    },
+    {
+      "path": "packages/client-runtime/src/connection/onboarding.test.ts",
+      "reason": "Upstream #57011 migrated client-runtime tests to stories (packages/client-runtime/stories/Onboarding.story.ts); the fork only updated S2Code/S2 Connect copy in this file."
+    },
+    {
+      "path": "packages/client-runtime/src/connection/resolver.test.ts",
+      "reason": "Upstream #57011 migrated client-runtime tests to stories (packages/client-runtime/stories/ConnectionLifecycle.story.ts); the fork only updated S2Code copy in this file."
+    },
+    {
+      "path": "packages/client-runtime/src/rpc/session.test.ts",
+      "reason": "Upstream #57011 migrated client-runtime tests to stories (packages/client-runtime/stories/RpcSession.story.ts); the fork only updated S2Code copy in this file."
+    },
+    {
+      "path": "packages/client-runtime/src/state/commandPermissions.test.ts",
+      "reason": "Upstream #57011 migrated client-runtime tests to stories; the fork's watch/voice/storage-cleanup/peer-links scope assertions now live in packages/client-runtime/stories/CommandPermissions.story.ts."
     }
   ],
   "forkTestRenames": {

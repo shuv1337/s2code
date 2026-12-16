@@ -256,6 +256,7 @@ const startLocalBackend = Effect.gen(function* () {
       m(msg("This S2Code home is unavailable")),
       DesktopHomeOwner.homeOwnedMessage(
         owner,
+        environment.baseDir,
         resolveChannelIdentity(environment.appVersion).executableName,
       ),
     );
