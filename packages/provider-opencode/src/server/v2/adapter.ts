@@ -286,7 +286,7 @@ interface ThreadState {
   providerThread: OrchestrationV2ProviderThread;
   publishedBackgroundWork?: boolean;
   sessionScopedBackground?: boolean;
-  readonly scriptJobs: Set<string>;
+  readonly scriptJobs: Map<string, ActiveTurn | undefined>;
   /** Present until a resume inventory succeeds. Reports received meanwhile outrank a stale list. */
   pendingScriptDiscovery?: Set<string>;
   readonly imageJobs: Map<
@@ -1351,7 +1351,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
     ): ThreadState => ({
       sessionId,
       providerThread,
-      scriptJobs: new Set(),
+      scriptJobs: new Map(),
       imageJobs: new Map(),
       goalRevision: 0,
       goalFresh: false,
@@ -1892,7 +1892,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
           id !== undefined &&
           ![...state.reports.values()].some((entry) => entry.childId === id)
         ) {
-          state.scriptJobs.add(id);
+          state.scriptJobs.set(id, state.active);
           yield* syncRosterAncestors(state);
         }
       }
@@ -2322,7 +2322,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         }
       }
       for (const session of sessions) {
-        for (const taskId of session.scriptJobs) {
+        for (const taskId of session.scriptJobs.keys()) {
           roster.push({ taskId, kind: "background_task", description: "Code Mode script" });
         }
       }
@@ -4475,7 +4475,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       state: ThreadState,
     ) {
       const discovery = state.pendingScriptDiscovery;
-      const known = [...state.scriptJobs];
+      const known = [...state.scriptJobs.keys()];
       const inventory = yield* connection.runningScripts(state.sessionId).pipe(
         Effect.timeout(INVENTORY_TIMEOUT),
         Effect.retry({ times: 1, while: (error) => !isPermanentRecoveryError(error) }),
@@ -4496,7 +4496,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
             if (discovery !== undefined) {
               delete state.pendingScriptDiscovery;
               for (const id of running) {
-                if (!discovery.has(id)) state.scriptJobs.add(id);
+                if (!discovery.has(id)) state.scriptJobs.set(id, undefined);
               }
             }
             for (const id of known) {
@@ -5666,8 +5666,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         (call) => owned(call.state, call.turn) && isOrchestrationV2WorkActive(call.status),
       );
       for (const caller of callers) {
-        if (caller.pendingScriptDiscovery !== undefined) yield* recoverScripts(caller);
-        for (const id of caller.scriptJobs) {
+        if (
+          caller.pendingScriptDiscovery !== undefined &&
+          (turnId === undefined || owned(caller, caller.active))
+        )
+          yield* recoverScripts(caller);
+        for (const [id, scriptTurn] of caller.scriptJobs) {
+          if (!owned(caller, scriptTurn)) continue;
           yield* lock.withPermit(stopScript(caller, id)).pipe(Effect.ignore({ log: true }));
         }
       }

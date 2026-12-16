@@ -2045,6 +2045,32 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect("leaves an earlier turn's script running when another turn is interrupted", () =>
+    Effect.gen(function* () {
+      const jobID = "cm_script";
+      const { thread, session } = yield* openResumed([
+        ...promptSeq(),
+        execStart(),
+        ...toolOk(
+          "call-script",
+          "execute",
+          { code: "work()" },
+          [{ type: "text", text: "Running" }],
+          { jobID },
+        ),
+        execOk(),
+        ...interruptSeq(SESSION, false),
+      ]);
+      yield* thread.turn("hi");
+      const providerThread = thread.currentProviderThread();
+      yield* session.interruptTurn({
+        providerThread,
+        providerTurnId: ProviderTurnId.make("another-turn"),
+      });
+      assert.isTrue(yield* session.hasPendingBackgroundWorkForThread!(providerThread));
+    }),
+  );
+
   it.effect("retains a thread across failed script discovery on resume and reconnect", () =>
     Effect.gen(function* () {
       const query = { sessionID: SESSION, kind: "codemode", status: "running" };

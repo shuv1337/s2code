@@ -833,10 +833,11 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   const agentReadinessIfSupported: DeviceService["Service"]["agentReadinessIfSupported"] =
     Effect.fn("DeviceService.agentReadinessIfSupported")(function* (hostId) {
-      const deviceSettings = yield* syncSettings;
+      yield* syncSettings;
       const host = yield* resolveHost(hostId);
       const attached = yield* hostLock(host).withPermit(
         Effect.gen(function* () {
+          const deviceSettings = yield* readDeviceSettings;
           if (!deviceSettings.enabled || !deviceSettings.agentAccessEnabled) return null;
           if (hosts.get(host.id) !== host)
             return yield* new DeviceHostUnavailableError({

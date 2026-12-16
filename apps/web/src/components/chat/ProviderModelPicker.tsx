@@ -212,7 +212,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     activeEntry !== null && shouldShowInstanceBadge(activeEntry, instanceEntries);
   const instanceBadgeText =
     activeEntry !== null && showInstanceBadge
-      ? resolveProviderInstanceInitials(activeEntry, props.instanceEntries)
+      ? resolveProviderInstanceInitials(activeEntry, instanceEntries)
       : undefined;
 
   const setIsMenuOpen = (open: boolean) => {
