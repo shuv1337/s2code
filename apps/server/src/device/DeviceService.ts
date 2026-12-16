@@ -813,6 +813,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     hostId?: DeviceHostId,
     reopenedDevice?: DeviceId,
   ) {
+    yield* syncSettings;
     const host = yield* resolveHost(hostId);
     const ready = yield* hostLock(host).withPermit(ensureReady(host, reopenedDevice));
     yield* drainHostShutdowns(host.id);
@@ -832,10 +833,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   const agentReadinessIfSupported: DeviceService["Service"]["agentReadinessIfSupported"] =
     Effect.fn("DeviceService.agentReadinessIfSupported")(function* (hostId) {
+      const deviceSettings = yield* syncSettings;
       const host = yield* resolveHost(hostId);
       const attached = yield* hostLock(host).withPermit(
         Effect.gen(function* () {
-          const deviceSettings = yield* readDeviceSettings;
           if (!deviceSettings.enabled || !deviceSettings.agentAccessEnabled) return null;
           if (hosts.get(host.id) !== host)
             return yield* new DeviceHostUnavailableError({
@@ -985,8 +986,55 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     );
   });
 
+  let appliedSettings = initialSettings;
+  const applySettings = Effect.gen(function* () {
+    const next = yield* readDeviceSettings;
+    const previous = appliedSettings;
+    if (
+      previous.enabled === next.enabled &&
+      previous.agentAccessEnabled === next.agentAccessEnabled &&
+      previous.onboardingCompleted === next.onboardingCompleted
+    )
+      return next;
+    if (previous.enabled === next.enabled) {
+      if (previous.agentAccessEnabled && !next.agentAccessEnabled) {
+        yield* Effect.forEach(hosts.values(), (host) => hostLock(host).withPermit(host.stopAgent), {
+          discard: true,
+        });
+      }
+      yield* publish((state) => ({
+        ...state,
+        agentAccessEnabled: next.agentAccessEnabled,
+        onboardingCompleted: next.onboardingCompleted,
+      }));
+    } else {
+      if (!next.enabled) {
+        yield* Effect.forEach(hosts.values(), (host) => hostLock(host).withPermit(host.stop), {
+          discard: true,
+        });
+        failedListings.clear();
+        discoveryDetails.clear();
+        pendingShutdowns.clear();
+      }
+      yield* publish((state) => ({
+        ...state,
+        hostStatus: next.enabled ? "idle" : "disabled",
+        hostStatusDetail: undefined,
+        hostStatuses: {},
+        devices: next.enabled ? state.devices : [],
+        sessions: next.enabled ? state.sessions : [],
+        bootingDevices: next.enabled ? state.bootingDevices : [],
+        agentAccessEnabled: next.agentAccessEnabled,
+        onboardingCompleted: next.onboardingCompleted,
+      }));
+    }
+    appliedSettings = next;
+    return next;
+  });
+  const syncSettings = settingsLock.withPermit(applySettings);
+
   const list: DeviceService["Service"]["list"] = Effect.gen(function* () {
-    if (!(yield* readDeviceSettings).enabled) return (yield* SynchronizedRef.get(stateRef)).state;
+    if (!(yield* syncSettings).enabled) return (yield* SynchronizedRef.get(stateRef)).state;
     yield* Effect.forEach(
       hosts.values(),
       (host) => {
@@ -1078,58 +1126,36 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   const configure: DeviceService["Service"]["configure"] = Effect.fn("DeviceService.configure")(
     function* (input) {
-      const currentSettings = yield* readDeviceSettings;
-      const nextEnabled = input.enabled ?? currentSettings.enabled;
-      const nextAgentAccess = input.agentAccessEnabled ?? currentSettings.agentAccessEnabled;
-      yield* settings
-        .updateSettings({
-          ...(input.enabled === undefined ? {} : { enableDeviceSupport: input.enabled }),
-          ...(input.agentAccessEnabled === undefined
-            ? {}
-            : { enableAgentDeviceAccess: input.agentAccessEnabled }),
-          ...(input.onboardingCompleted === undefined
-            ? {}
-            : { deviceOnboardingCompleted: input.onboardingCompleted }),
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new DeviceOperationError({
-                operation: "configure",
-                reason: "settings_failed",
-                cause,
-              }),
-          ),
-        );
-      if (!nextEnabled) {
-        yield* Effect.forEach(hosts.values(), (host) => hostLock(host).withPermit(host.stop), {
-          discard: true,
-        });
-        failedListings.clear();
-        discoveryDetails.clear();
-      } else if (input.agentAccessEnabled === false) {
-        yield* Effect.forEach(hosts.values(), (host) => hostLock(host).withPermit(host.stopAgent), {
-          discard: true,
-        });
-      }
-      yield* publish((state) => ({
-        ...state,
-        hostStatus: nextEnabled ? "idle" : "disabled",
-        hostStatusDetail: undefined,
-        hostStatuses: {},
-        devices: nextEnabled ? state.devices : [],
-        sessions: nextEnabled ? state.sessions : [],
-        bootingDevices: nextEnabled ? state.bootingDevices : [],
-        agentAccessEnabled: nextAgentAccess,
-        onboardingCompleted: input.onboardingCompleted ?? state.onboardingCompleted,
-      }));
-      if (!nextEnabled) pendingShutdowns.clear();
-      if (nextEnabled && nextAgentAccess && input.agentAccessEnabled === true) {
+      const next = yield* settingsLock.withPermit(
+        Effect.gen(function* () {
+          yield* settings
+            .updateSettings({
+              ...(input.enabled === undefined ? {} : { enableDeviceSupport: input.enabled }),
+              ...(input.agentAccessEnabled === undefined
+                ? {}
+                : { enableAgentDeviceAccess: input.agentAccessEnabled }),
+              ...(input.onboardingCompleted === undefined
+                ? {}
+                : { deviceOnboardingCompleted: input.onboardingCompleted }),
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new DeviceOperationError({
+                    operation: "configure",
+                    reason: "settings_failed",
+                    cause,
+                  }),
+              ),
+            );
+          return yield* applySettings;
+        }),
+      );
+      if (next.enabled && next.agentAccessEnabled && input.agentAccessEnabled === true) {
         yield* agentReadinessIfSupported();
       }
       return yield* list;
     },
-    settingsLock.withPermit,
   );
 
   const findDevice = (
@@ -1900,6 +1926,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       releaseIdleClaim,
     }),
     setHostStatus,
+    syncSettings,
     drainHostShutdowns,
     reconcileReadyHost,
     hostLock,
@@ -1956,7 +1983,7 @@ export const make = Effect.gen(function* () {
       deviceId?: DeviceId,
     ) {
       const file = yield* configPath(hostId, deviceId);
-      yield* writeAgentDeviceConfig(file, endpoint);
+      yield* writeAgentDeviceConfig(config.stateDir, file, endpoint);
       return file;
     },
     Effect.provideService(FileSystem.FileSystem, fs),
@@ -2259,7 +2286,9 @@ export const make = Effect.gen(function* () {
     { concurrency: 4, discard: true },
   ).pipe(Effect.forkIn(scope));
   yield* changes.pipe(
-    Stream.runForEach((value) => reconcile(configuredHosts(value))),
+    Stream.runForEach((value) =>
+      service.syncSettings.pipe(Effect.ignore, Effect.andThen(reconcile(configuredHosts(value)))),
+    ),
     Effect.forkIn(scope),
   );
   yield* Effect.addFinalizer(() =>

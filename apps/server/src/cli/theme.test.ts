@@ -12,12 +12,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
 import { lock } from "proper-lockfile";
 import { vi } from "vite-plus/test";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { cli } from "../binCli.ts";
+import { runCliWith } from "../binCli.ts";
 import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 import { PRODUCT_HOME_MARKER, PRODUCT_ID } from "@t3tools/shared/productIdentity";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
@@ -29,7 +28,7 @@ vi.mock("node:fs", { spy: true });
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";
 
 const runCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(cli, { version: "0.0.0" })(args).pipe(
+  runCliWith(args, { version: "0.0.0" }).pipe(
     Effect.provide(
       Layer.mergeAll(
         NodeServices.layer,

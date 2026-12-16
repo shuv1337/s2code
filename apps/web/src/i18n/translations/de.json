@@ -21526,7 +21526,6 @@
   "921b81446cb5861d": "Von Befehls- oder Tool-Ergebnissen, die größer sind, nur Anfang und Ende speichern, damit die Datenbank langsamer wächst. Ältere Ausgaben bleiben unverändert, und gekürzte Ausgaben lassen sich nicht wiederherstellen.",
   "4ecd4be9962916db": "Limit für gespeicherte Tool-Ausgabe auf Standard zurücksetzen",
   "66029954dc3532cb": "MCP-Server",
-  "c5f83d20a9dc96d6": "MCP-Server gelten für die gesamte Umgebung. Wähle „Alle Projekte“, um sie zu ändern.",
   "969c6dfdfacd5f51": "Erfordert Aufmerksamkeit",
   "7acaee18e3a7470e": ["Anmeldung für ", ["provider"], " erforderlich"],
   "30a9a76e5bc07697": ["Start in ", ["provider"], " fehlgeschlagen"],
@@ -23881,5 +23880,18 @@
         }
       ]
     }
-  ]
+  ],
+  "f438fadd0a448d3c": ["Terminal ausblenden (", ["shortcut"], ")"],
+  "e78f574e0e98f656": "Terminal ausblenden",
+  "b81f5fc9003057ee": "Thread: Vorherige Runde",
+  "173fd40dfa216f55": "Thread: Nächste Runde",
+  "1ed037385c0ab77b": "Server dieses Projekts",
+  "c05d6d0dace18dc4": "Nur Agenten, die in diesem Projekt arbeiten, erhalten diese.",
+  "a9a28873cfcc18bd": "Diese Server gelten für die gesamte Umgebung. Wähle „Alle Projekte“, um sie zu ändern.",
+  "2c61b7165fa9c4bb": "Nutzt die hier gesetzten Header. Jeder Agent in diesem Projekt erhält ihn.",
+  "c81395b5770debd2": "Braucht keine Anmeldung. Jeder Agent in diesem Projekt erhält ihn.",
+  "929573e3cfc82ae9": "Es kann immer nur ein Modell gleichzeitig heruntergeladen oder geändert werden. Warten Sie, bis der aktuelle Vorgang abgeschlossen ist, und versuchen Sie es dann erneut.",
+  "1d39176684bf17b3": "Die Skill-Anweisungen konnten nicht eingefügt werden. Wähle eine vollständige, lesbare lokale Skill-Datei.",
+  "215ec8bfe5df602c": "Die Skill-Anweisungen werden noch in diese Nachricht eingefügt.",
+  "3f03e263cdc77407": "Sende erneut, sobald sie im Entwurf erscheinen."
 }

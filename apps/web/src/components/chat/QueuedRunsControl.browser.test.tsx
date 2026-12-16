@@ -26,6 +26,15 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
     target === null || target.environmentId === "environment:linked"
       ? null
       : { title: "Release lead" }) as never,
+  useQuietThreadShellSelector: ((
+    target: { readonly environmentId: string } | null,
+    select: (shell: { readonly title: string } | null) => unknown,
+  ) =>
+    select(
+      target === null || target.environmentId === "environment:linked"
+        ? null
+        : { title: "Release lead" },
+    )) as never,
 }));
 
 vi.mock(import("../../state/environments"), async (importOriginal) => ({

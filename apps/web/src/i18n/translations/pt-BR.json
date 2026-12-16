@@ -21474,7 +21474,6 @@
   "921b81446cb5861d": "Armazena só o início e o fim dos resultados de comandos ou ferramentas maiores que este tamanho, para que o banco de dados cresça mais devagar. A saída antiga não é alterada, e a saída cortada não pode ser recuperada.",
   "4ecd4be9962916db": "Redefinir o limite de saída de ferramentas armazenada para o padrão",
   "66029954dc3532cb": "Servidores MCP",
-  "c5f83d20a9dc96d6": "Servidores MCP se aplicam a todo o ambiente. Selecione Todos os projetos para alterá-los.",
   "969c6dfdfacd5f51": "Precisa de atenção",
   "7acaee18e3a7470e": ["É preciso entrar em ", ["provider"]],
   "30a9a76e5bc07697": ["Falha ao iniciar em ", ["provider"]],
@@ -23834,5 +23833,18 @@
         }
       ]
     }
-  ]
+  ],
+  "f438fadd0a448d3c": ["Ocultar terminal (", ["shortcut"], ")"],
+  "e78f574e0e98f656": "Ocultar terminal",
+  "b81f5fc9003057ee": "Thread: turno anterior",
+  "173fd40dfa216f55": "Thread: próximo turno",
+  "1ed037385c0ab77b": "Servidores deste projeto",
+  "c05d6d0dace18dc4": "Só os agentes que trabalham neste projeto os recebem.",
+  "a9a28873cfcc18bd": "Estes servidores se aplicam a todo o ambiente. Selecione Todos os projetos para alterá-los.",
+  "2c61b7165fa9c4bb": "Usa os cabeçalhos definidos aqui. Todo agente deste projeto o recebe.",
+  "c81395b5770debd2": "Não precisa de login. Todo agente deste projeto o recebe.",
+  "929573e3cfc82ae9": "Só é possível baixar ou alterar um modelo por vez. Aguarde a conclusão do atual e tente novamente.",
+  "1d39176684bf17b3": "Não foi possível inserir as instruções da habilidade. Escolha um arquivo de habilidade local completo e legível.",
+  "215ec8bfe5df602c": "Ainda inserindo as instruções da habilidade nesta mensagem.",
+  "3f03e263cdc77407": "Envie novamente quando elas aparecerem no rascunho."
 }

@@ -14,10 +14,11 @@ import {
 import * as Effect from "effect/Effect";
 
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
 import { CursorProviderCapabilities } from "@t3tools/provider-cursor/testing";
 import { makeGrokAcpAdapterFlavor } from "@t3tools/provider-grok/testing";
 import * as CommandPolicy from "./CommandPolicy.ts";
+
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
 const commandId = CommandId.make("command-policy-test");
 const threadId = ThreadId.make("command-policy-thread");

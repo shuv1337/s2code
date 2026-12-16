@@ -53,11 +53,13 @@ const listedPaths = (command: Command.Command.Any, path: string): ReadonlyArray<
   ),
 ];
 
-it("feedback subjects name every listed t3 command", () => {
-  expect([...T3_CLI_COMMANDS].sort()).toEqual(
-    [...listedPaths(makeCli({ cloudEnabled: true }), "t3")].sort(),
-  );
-});
+it.effect("feedback subjects name every listed t3 command", () =>
+  Effect.gen(function* () {
+    expect([...T3_CLI_COMMANDS].sort()).toEqual(
+      [...listedPaths(yield* makeCli({ cloudEnabled: true }), "t3")].sort(),
+    );
+  }),
+);
 
 const hidden = (tool: string) =>
   new McpBridge.AcpMcpBridgeError({

@@ -55,7 +55,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import {
   approveLayoutCommands,
   layerTaskFoldersWithGit,

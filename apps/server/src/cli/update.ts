@@ -66,8 +66,6 @@ import * as CliService from "./service.ts";
 import { formatCliHomeFlag, resolveCliCommand } from "./invocation.ts";
 import { windowsForwarderShim } from "./windowsForwarderShim.ts";
 
-import { fromYaml } from "@t3tools/shared/schemaYaml";
-
 /** Use the launcher just repointed, not this process's old versioned executable. */
 export const formatUpdatedLauncherCommand = (launcher: string, baseDir: string) =>
   `'${launcher.replaceAll("'", `'"'"'`)}' serve ${formatCliHomeFlag(baseDir)}`;
@@ -313,6 +311,7 @@ export const resolveMirrorVersion = Effect.fn("cli.update.resolve_mirror")(funct
       orElse: () => Effect.fail(unreadable),
     }),
   );
+  const { fromYaml } = yield* Effect.promise(() => import("@t3tools/shared/schemaYaml"));
   const { version } = yield* Schema.decodeEffect(
     fromYaml(Schema.Struct({ version: Schema.String })),
   )(body).pipe(Effect.mapError(() => unreadable));
