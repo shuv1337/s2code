@@ -761,6 +761,7 @@ function layerRelayUnlinkTest(input?: {
   readonly provision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["provision"];
   readonly reconcileOrigin?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["reconcileOrigin"];
   readonly release?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["release"];
+  readonly releaseWithOutcome?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["releaseWithOutcome"];
   readonly clearInbox?: HookInbox.HookInbox["Service"]["clear"];
 }) {
   return Layer.mergeAll(
@@ -805,6 +806,8 @@ function layerRelayUnlinkTest(input?: {
         prepareDeprovision: input?.prepareDeprovision ?? (() => Effect.succeed(null)),
         deprovision: input?.deprovision ?? (() => Effect.succeed(true)),
         release: input?.release ?? (() => Effect.die("unused release")),
+        releaseWithOutcome:
+          input?.releaseWithOutcome ?? (() => Effect.die("unused releaseWithOutcome")),
       }),
     ),
   );

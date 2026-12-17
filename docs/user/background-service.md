@@ -152,7 +152,8 @@ the protection is in place, and `s2code service protect --undo` removes it.
 When the host is in trouble, the sidebar (or a pill at the bottom of the thread
 list on mobile) says so: **Low on memory** (this can happen before
 memory runs out), **Almost out of disk space** (where S2Code keeps its data and
-worktrees), or **Machine overloaded** (work waiting for a CPU or for the disk).
+worktrees), **Machine overloaded** (work waiting for a CPU), or **Disk I/O waits**
+(some tasks are waiting for disk reads or writes).
 A machine that is merely busy shows nothing. With several machines in trouble,
 one notice covers them all. On Linux the warning names the agents using the most
 memory or CPU, and you can force stop one there to free the machine for the

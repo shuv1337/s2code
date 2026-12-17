@@ -63,10 +63,13 @@ vi.mock(import("../state/threads"), async (original) => {
     environmentThreadShells: {
       ...actual.environmentThreadShells,
       get pendingSubagentRequestsAtom() {
+        if (pendingSubagentRequestsAtomOverride) {
+          return (() => pendingSubagentRequestsAtomOverride) as never;
+        }
         return testThreadShells.pendingSubagentRequestsAtom;
       },
       get delegatedUnderParentAtom() {
-        return testThreadShells.delegatedUnderParentAtom;
+        return delegatedUnderParentAtomOverride ?? testThreadShells.delegatedUnderParentAtom;
       },
     },
   };
@@ -145,6 +148,12 @@ const testThreadShells = createEnvironmentThreadShellAtoms({
   threadGroupsEnabledAtom: () => Atom.make(true),
   connectionPhaseAtom: () => Atom.make("connected" as const),
 });
+let pendingSubagentRequestsAtomOverride: Atom.Atom<
+  ReadonlyMap<string, "approval" | "user_input">
+> | null = null;
+let delegatedUnderParentAtomOverride: Atom.Atom<ReadonlySet<string>> | null = null;
+const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
+const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 const projectsAtom = Atom.make(
   ["project", "other"].map((id) => ({
     id,
@@ -268,7 +277,11 @@ function setup() {
   state.settingsListeners.clear();
   useUiStateStore.setState({ sidebarProjectScopeKeys: [] });
   stack.defer(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [] }));
+  pendingSubagentRequestsAtomOverride = null;
+  delegatedUnderParentAtomOverride = null;
   registry.set(environmentIdsAtom, ["one", "two"]);
+  registry.set(noRequestsAtom, new Map());
+  registry.set(noDelegatedAtom, new Set<string>());
   state.shells.set("one", shell());
   state.shells.set("two", shell());
   focused = false;
@@ -308,6 +321,24 @@ function setup() {
     [Symbol.asyncDispose]: () => stack.disposeAsync(),
   };
 }
+
+it("notifies for a request added while a cursor-only snapshot keeps the thread list", async () => {
+  await using app = setup();
+  const initial = shell();
+  pendingSubagentRequestsAtomOverride = noRequestsAtom;
+  delegatedUnderParentAtomOverride = noDelegatedAtom;
+  app.setEnvironmentIds(["one"]);
+  state.shells.set("one", initial);
+  app.start();
+
+  state.shells.set("one", {
+    ...initial,
+    snapshot: Option.map(initial.snapshot, (value) => ({ ...value, snapshotSequence: 1 })),
+  });
+  registry.set(noRequestsAtom, new Map([["thread", "approval"]]));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]?.title).toBe("Approval needed");
+});
 
 it.each(["hasPendingApprovals"] as const)(
   "badges %s and clears when notifications are disabled",

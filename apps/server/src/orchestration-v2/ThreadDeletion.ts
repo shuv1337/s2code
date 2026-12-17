@@ -36,6 +36,7 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     | "runs"
     | "attempts"
     | "nodes"
+    | "providerTurns"
     | "runtimeRequests"
     | "subagents"
     | "providerSessions"
@@ -130,6 +131,33 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       providerInstanceId: run.providerInstanceId,
       occurredAt: now,
       payload: { ...node, status: "cancelled", completedAt: now },
+    });
+  }
+  const activeRunByAttemptId = new Map(
+    projection.attempts.flatMap((attempt) => {
+      const run = activeRunById.get(attempt.runId);
+      return run === undefined ? [] : [[attempt.id, run] as const];
+    }),
+  );
+  for (const providerTurn of projection.providerTurns) {
+    const run =
+      providerTurn.runAttemptId === null
+        ? undefined
+        : activeRunByAttemptId.get(providerTurn.runAttemptId);
+    if (
+      run === undefined ||
+      (providerTurn.status !== "pending" && providerTurn.status !== "running")
+    ) {
+      continue;
+    }
+    yield* emitEvent({
+      type: "provider-turn.updated",
+      threadId: command.threadId,
+      runId: run.id,
+      nodeId: providerTurn.nodeId,
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: now,
+      payload: { ...providerTurn, status: "cancelled", completedAt: now },
     });
   }
   for (const request of projection.runtimeRequests.filter(

@@ -17,6 +17,7 @@ import { vi } from "vite-plus/test";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { runCliWith } from "../binCli.ts";
+import { resolveHostCliCommand } from "./invocation.ts";
 import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 import { PRODUCT_HOME_MARKER, PRODUCT_ID } from "@t3tools/shared/productIdentity";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
@@ -86,7 +87,6 @@ describe("t3 theme", () => {
       assert.isFalse(Object.hasOwn(readSettings(baseDir), "defaultTheme"));
     }),
   );
-
   it.effect("preserves settings it does not recognise", () =>
     Effect.gen(function* () {
       const baseDir = makeBaseDir();
@@ -340,6 +340,19 @@ describe("t3 theme", () => {
       assert.deepEqual(NodeFS.readdirSync(themesDir), ["original.json"]);
       assert.deepEqual(readSettings(baseDir), previousSettings);
     }),
+  );
+
+  it.effect("names the clear command for the same home when no theme is given", () =>
+    Effect.gen(function* () {
+      const baseDir = makeBaseDir();
+
+      const failure = yield* runCli(["theme", "set", "  ", "--base-dir", baseDir]).pipe(
+        Effect.flip,
+      );
+
+      const { command } = yield* resolveHostCliCommand("theme clear", ["--base-dir", baseDir]);
+      assert.include(String(failure), `run \`${command}\` to remove the theme`);
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("rejects a file that is not a theme and sets nothing", () =>

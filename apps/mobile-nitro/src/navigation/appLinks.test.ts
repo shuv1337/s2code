@@ -63,6 +63,14 @@ describe("parseAppLink", () => {
       kind: "settings",
       screen: { name: "NavigationTabs" },
     });
+    expect(parseAppLink("s2code-nitro://settings/navigation-tabs")).toEqual({
+      kind: "settings",
+      screen: { name: "NavigationTabs" },
+    });
+    expect(parseAppLink("s2code-nitro://settings/organization")).toEqual({
+      kind: "settings",
+      screen: { name: "General" },
+    });
     expect(parseAppLink("s2code-nitro://settings/diagnostics")).toEqual({
       kind: "settings",
       screen: { name: "Diagnostics" },
@@ -199,6 +207,7 @@ describe("parseAppLink", () => {
     expect(parseAppLink("s2code-nitro://unknown/env/run")).toBeNull();
     expect(parseAppLink("s2code-nitro://workflows/env")).toBeNull();
     expect(parseAppLink("s2code-nitro://pull-requests/env/proj/repo/abc")).toBeNull();
+    expect(parseAppLink("s2code-nitro://settings/constructor")).toBeNull();
   });
 });
 

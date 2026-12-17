@@ -11,7 +11,8 @@ import {
 } from "@t3tools/contracts";
 import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
-import { type M, mSource, msg, plural, part } from "gt-react";
+import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
+import { getLocale, type M, mSource, msg, plural, part } from "gt-react";
 
 import type { MessageResolver } from "~/i18n/messages";
 import {
@@ -273,6 +274,32 @@ export interface UpdateEverythingRun {
   readonly machines: ReadonlyArray<UpdateRunMachine>;
 }
 
+export function machineProviderFailure(
+  outcomes: readonly ProviderUpdateRunOutcome[],
+  resolve: MessageResolver = mSource,
+): string | null {
+  const failed = outcomes.find((outcome) => outcome.status === "failed");
+  if (failed) return failed.line;
+  return outcomes.some((outcome) => outcome.status === "interrupted")
+    ? resolve(msg("Provider update interrupted"))
+    : null;
+}
+
+export function finishMachineProviders(
+  machine: UpdateRunMachine,
+  failure: string | null,
+): UpdateRunMachine {
+  if (machine.server !== null) {
+    return { ...machine, updatesProviders: false, providerFailure: failure };
+  }
+  return {
+    ...machine,
+    updatesProviders: false,
+    result: failure === null ? "done" : "failed",
+    failure,
+  };
+}
+
 export function resolveUpdateRunMachineStatus(
   machine: UpdateRunMachine,
   phase: UpdateEverythingRun["phase"],
@@ -495,7 +522,7 @@ export function getUpdateEverythingToastView(
     },
     m,
   );
-  const machines = result.restarting.length === 0 ? "" : joinList(result.restarting, m);
+  const machines = formatConjunctionList(result.restarting, getLocale(), m);
   const restarting =
     result.restarting.length === 0
       ? []
@@ -734,14 +761,6 @@ function updateTargetsSentence(
         );
   }
   return null;
-}
-
-function joinList(parts: ReadonlyArray<string>, resolve: MessageResolver): string {
-  if (parts.length <= 1) return parts.join("");
-  if (parts.length === 2) {
-    return resolve(msg`${{ first: parts[0] }} and ${{ second: parts[1] }}`);
-  }
-  return resolve(msg`${{ items: parts.slice(0, -1).join(", ") }}, and ${{ last: parts.at(-1) }}`);
 }
 
 /** One row per machine: this app's machines first, then servers, provider-only, and skipped. */

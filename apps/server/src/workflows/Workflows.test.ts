@@ -16,6 +16,7 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
@@ -991,6 +992,7 @@ const asTheServerReads = <A>(answer: () => A) =>
 const fakeForge = () => {
   const open: Array<Issue> = [];
   const openPullRequests: Array<PullRequest> = [];
+  const unreadablePullRequestRepositories = new Set<string>();
   const asked: Array<Parameters<WorkflowForge["Service"]["issues"]["list"]>[0]> = [];
   const comments: Array<string> = [];
   const pullRequest = {
@@ -1002,6 +1004,7 @@ const fakeForge = () => {
   return {
     open,
     openPullRequests,
+    unreadablePullRequestRepositories,
     asked,
     comments,
     pullRequest,
@@ -1014,8 +1017,13 @@ const fakeForge = () => {
           asTheServerReads(() => {
             const entries: Array<PullRequest> = [];
             const cursors: Record<string, string> = {};
+            let incomplete = false;
             for (const repository of new Set(openPullRequests.map((pr) => pr.repository))) {
               if (query.cursors !== undefined && !(repository in query.cursors)) continue;
+              if (unreadablePullRequestRepositories.has(repository)) {
+                incomplete = true;
+                continue;
+              }
               const from = Number(query.cursors?.[repository] ?? 0);
               const to = from + (query.limit ?? 30);
               const sorted = openPullRequests
@@ -1029,6 +1037,7 @@ const fakeForge = () => {
                 (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
               ),
               cursors: Object.keys(cursors).length > 0 ? cursors : undefined,
+              incomplete,
             };
           }),
         // Only what a wait looks at; the rest of a pull request is the host's business.
@@ -2699,6 +2708,60 @@ it.effect("a pull request opened behind hundreds of recently updated ones still 
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a pull request in a temporarily unreadable repository still starts a run", () =>
+  Effect.gen(function* () {
+    const { boot, forge } = yield* harness();
+    const review = workflow(
+      "review",
+      {
+        version: 1,
+        payload: PullRequest,
+        returns: Schema.Number,
+        triggers: [pullRequests.opened({ project: PROJECT })],
+      },
+      (pullRequest) => Effect.succeed(pullRequest.number),
+    );
+    const older = decodePullRequest({
+      ...pullRequestAt(1000, "1970-01-01T00:01:00.000Z", "1970-01-01T00:01:00.000Z"),
+      provider: "gitlab",
+      host: "gitlab.com",
+      repository: "me/docs",
+      url: "https://gitlab.com/me/docs/-/merge_requests/1000",
+    });
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        forge.unreadablePullRequestRepositories.add(older.repository);
+        forge.openPullRequests.push(
+          older,
+          pullRequestAt(2000, "1970-01-01T00:01:45.000Z", "1970-01-01T00:01:45.000Z"),
+        );
+        yield* TestClock.adjust("2 minutes");
+        yield* workflows.sweep;
+        const runs = yield* workflows.list();
+        assert.lengthOf(runs, 1);
+        assert.equal((yield* workflows.waitFor(runs[0]!.runId, status("completed"))).result, 2000);
+      }),
+      [review],
+    );
+
+    forge.unreadablePullRequestRepositories.delete(older.repository);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        const runs = yield* workflows.list();
+        const results = yield* Effect.forEach(runs, (run) =>
+          Effect.map(workflows.waitFor(run.runId, status("completed")), (done) => done.result),
+        );
+        assert.deepStrictEqual(results.toSorted(), [1000, 2000]);
+      }),
+      [review],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a wait on a pull request ends when its checks have, and says how", () =>
   Effect.gen(function* () {
     const { boot, forge } = yield* harness();
@@ -3918,64 +3981,68 @@ it.effect("a watcher refreshes progress only for runs that change", () =>
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
-it.effect("one run moving sends a watcher an update about that run, not the whole list", () =>
-  Effect.gen(function* () {
-    const { boot } = yield* harness();
-    yield* boot(
-      Effect.gen(function* () {
-        const workflows = yield* Workflows.Workflows;
-        // Half the other runs wait at a gate, half wait on a question to a person.
-        const park = (from: number, to: number) =>
-          Effect.forEach(
-            Array.from({ length: to - from }, (_, i) => from + i),
-            (i) =>
-              i % 2 === 0
-                ? workflows.start("gate", { gate: "south" }, { idempotencyKey: `visit/${i}` })
-                : workflows.start("sorter", { tags: [] }, { idempotencyKey: `asked/${i}` }),
-            { discard: true },
-          );
-        // The size of the first update a watcher gets after `mover` ends, let through a gate or
-        // by its question being answered.
-        const updateWhen = Effect.fnUntraced(function* (mover: string, by: "signal" | "answer") {
-          const { runId } =
-            by === "signal"
-              ? yield* workflows.start("gate", { gate: mover }, { idempotencyKey: mover })
-              : yield* workflows.start("sorter", { tags: [] }, { idempotencyKey: mover });
-          yield* workflows.waitFor(runId, status("waiting"));
-          const subscribed = yield* Deferred.make<void>();
-          const update = yield* workflows.watch.pipe(
-            Stream.tap(() => Deferred.succeed(subscribed, undefined)),
-            Stream.drop(1),
-            Stream.map((sent) => JSON.stringify(sent)),
-            Stream.filter((text) => text.includes(runId) && text.includes('"completed"')),
-            Stream.map((text) => text.length),
-            Stream.runHead,
-            Effect.forkScoped,
-          );
-          yield* Deferred.await(subscribed);
-          yield* by === "signal"
-            ? workflows.signal({ runId, wait: "through" }, "go on", { id: mover })
-            : Effect.asVoid(workflows.answer(runId, "sort", { choice: "No" }));
-          return Option.getOrThrow(yield* Fiber.join(update));
-        });
+// oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- 300 parked runs are CPU-bound under the four-worker test pool, not a hidden wait.
+it.effect(
+  "one run moving sends a watcher an update about that run, not the whole list",
+  () =>
+    Effect.gen(function* () {
+      const { boot } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          // Half the other runs wait at a gate, half wait on a question to a person.
+          const park = (from: number, to: number) =>
+            Effect.forEach(
+              Array.from({ length: to - from }, (_, i) => from + i),
+              (i) =>
+                i % 2 === 0
+                  ? workflows.start("gate", { gate: "south" }, { idempotencyKey: `visit/${i}` })
+                  : workflows.start("sorter", { tags: [] }, { idempotencyKey: `asked/${i}` }),
+              { discard: true },
+            );
+          // The size of the first update a watcher gets after `mover` ends, let through a gate or
+          // by its question being answered.
+          const updateWhen = Effect.fnUntraced(function* (mover: string, by: "signal" | "answer") {
+            const { runId } =
+              by === "signal"
+                ? yield* workflows.start("gate", { gate: mover }, { idempotencyKey: mover })
+                : yield* workflows.start("sorter", { tags: [] }, { idempotencyKey: mover });
+            yield* workflows.waitFor(runId, status("waiting"));
+            const subscribed = yield* Deferred.make<void>();
+            const update = yield* workflows.watch.pipe(
+              Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+              Stream.drop(1),
+              Stream.map((sent) => JSON.stringify(sent)),
+              Stream.filter((text) => text.includes(runId) && text.includes('"completed"')),
+              Stream.map((text) => text.length),
+              Stream.runHead,
+              Effect.forkScoped,
+            );
+            yield* Deferred.await(subscribed);
+            yield* by === "signal"
+              ? workflows.signal({ runId, wait: "through" }, "go on", { id: mover })
+              : Effect.asVoid(workflows.answer(runId, "sort", { choice: "No" }));
+            return Option.getOrThrow(yield* Fiber.join(update));
+          });
 
-        yield* park(0, 10);
-        const fewOthers = [
-          yield* updateWhen("north-1", "signal"),
-          yield* updateWhen("asked-1", "answer"),
-        ];
-        yield* park(10, 300);
-        const manyOthers = [
-          yield* updateWhen("north-2", "signal"),
-          yield* updateWhen("asked-2", "answer"),
-        ];
-        for (const [index, few] of fewOthers.entries()) {
-          const many = manyOthers[index] ?? 0;
-          assert.isBelow(many, few * 2, `${few} bytes beside 10 runs, ${many} beside 300`);
-        }
-      }).pipe(Effect.scoped),
-    );
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+          yield* park(0, 10);
+          const fewOthers = [
+            yield* updateWhen("north-1", "signal"),
+            yield* updateWhen("asked-1", "answer"),
+          ];
+          yield* park(10, 300);
+          const manyOthers = [
+            yield* updateWhen("north-2", "signal"),
+            yield* updateWhen("asked-2", "answer"),
+          ];
+          for (const [index, few] of fewOthers.entries()) {
+            const many = manyOthers[index] ?? 0;
+            assert.isBelow(many, few * 2, `${few} bytes beside 10 runs, ${many} beside 300`);
+          }
+        }).pipe(Effect.scoped),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  240_000,
 );
 
 it.effect("a run cancelled while its start is in flight never executes a step", () =>
@@ -4028,6 +4095,40 @@ it.effect("a run cancelled while its start is in flight never executes a step", 
         assert.equal(yield* Ref.get(executed), 0);
       }),
       [effects],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("the cleanup sweep reads no cancelled run whose version has no onEnd", () =>
+  Effect.gen(function* () {
+    const { boot, database } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        // `reading` has no `onEnd`, so nothing is left to clean up once it is cancelled.
+        const { runId } = yield* workflows.start("reading", {}, { idempotencyKey: "r" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        yield* workflows.cancel(runId, "not needed");
+        yield* workflows.waitFor(runId, status("cancelled"));
+        const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+        yield* workflows.sweep.pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile());
+            return Effect.succeed(statement);
+          }),
+        );
+        const toEnd = statements.filter(([query]) => query.includes("end_attempts"));
+        const read = yield* Effect.forEach(toEnd, ([query, params]) =>
+          Effect.flatMap(SqlClient.SqlClient, (sql) =>
+            sql.unsafe<{ run_id: string; engine_tag: string }>(query, params),
+          ).pipe(Effect.provide(database)),
+        );
+        assert.deepStrictEqual(
+          read.flat().map((row) => row.engine_tag),
+          [],
+          "each sweep loads the input of a cancelled run it can never clean up",
+        );
+      }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

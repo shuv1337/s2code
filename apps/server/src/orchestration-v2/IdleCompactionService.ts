@@ -25,6 +25,9 @@ import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
+import * as Option from "effect/Option";
+import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
+
 /**
  * Sends `/compact` to an idle thread whose driver supports it shortly before its prompt cache
  * expires, or right away when its scheduled task fires again after expiry. Timers live in memory,
@@ -35,6 +38,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+  const backgroundCompactions = yield* BackgroundCompactions;
 
   /** When the scheduled task that sent this run fires again in the same session, or null. */
   const nextScheduledRunMs = Effect.fn("IdleCompactionService.nextScheduledRunMs")(function* (
@@ -160,6 +164,15 @@ export const make = Effect.gen(function* () {
           (yield* orchestrator.hasUnsettledCheckpointCapture(threadId))
         )
           return;
+        // A copy still being prepared answers this /compact once ready; a second compaction now
+        // would discard it. If it is dropped instead, the next pass sends a plain /compact.
+        // Past the cache expiry the window closes, so a copy that never settles sends nothing.
+        if (records.thread.activeProviderThreadId !== null) {
+          const waited = yield* backgroundCompactions
+            .settled(records.thread.activeProviderThreadId)
+            .pipe(Effect.timeoutOption(Duration.millis(window.endMs - nowMs)));
+          if (Option.isNone(waited) || waited.value) continue;
+        }
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           // One compaction per completed run, even across duplicate events.
