@@ -240,9 +240,9 @@ const isThreadId = Schema.is(ThreadId);
 /** Adds the live thread's project and link. A thread gone from statev2 keeps its historical ids. */
 const withLiveThread = Effect.fn("mcp.sessionRecallLiveThread")(function* (
   context: Pick<Caller, "scope" | "threads">,
-  ref: typeof SessionRecall.SessionRecallThreadRef.Type | undefined,
+  ref: typeof SessionRecall.SessionRecallThreadRef.Type | null | undefined,
 ) {
-  if (ref === undefined) return undefined;
+  if (ref == null) return undefined;
   const shell = isThreadId(ref.threadId)
     ? yield* context.threads.getThreadShell(ref.threadId).pipe(Effect.orElseSucceed(() => null))
     : null;

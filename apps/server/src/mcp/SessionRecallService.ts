@@ -14,12 +14,12 @@ import * as ProcessRunner from "../processRunner.ts";
 const MAX_STDIN_BYTES = 16 * 1024;
 const MAX_QUERY_BYTES = 1024;
 const MAX_STDOUT_BYTES = 1024 * 1024;
-const MAX_BACKEND_MESSAGE_CHARS = 500;
 const DEFAULT_TIMEOUT = Duration.seconds(10);
 export const SEARCH_LIMIT = { min: 1, max: 20, default: 10 } as const;
 export const VIEW_LIMIT = { min: 1, max: 50, default: 20 } as const;
 export const VIEW_MAX_CHARS = 500_000;
-const CONVERSATION_ID = /^(local|central):[^\s]+$/;
+// Reject whitespace, path separators, and ASCII control bytes before spawning.
+const CONVERSATION_ID = /^(local|central):[^\s/\\\x00-\x1f\x7f]+$/;
 
 export const SessionRecallErrorCode = Schema.Literals([
   "unredacted_local_index",
@@ -112,8 +112,8 @@ export const SessionRecallSearchHit = Schema.Struct({
   snippet: Schema.String,
   matchedAgent: optionalText,
   matchedExternalId: optionalText,
-  s2code: Schema.optional(SessionRecallThreadRef),
-  providerLinks: Schema.optional(Schema.Array(ProviderLink)),
+  s2code: Schema.optional(Schema.NullOr(SessionRecallThreadRef)),
+  providerLinks: Schema.optional(Schema.NullOr(Schema.Array(ProviderLink))),
 });
 
 export const SessionRecallSearchResult = Schema.Struct({
@@ -139,8 +139,8 @@ export const SessionRecallViewResult = Schema.Struct({
   limit: Schema.Number,
   hasMore: Schema.Boolean,
   truncated: Schema.Boolean,
-  s2code: Schema.optional(SessionRecallThreadRef),
-  providerLinks: Schema.optional(Schema.Array(ProviderLink)),
+  s2code: Schema.optional(Schema.NullOr(SessionRecallThreadRef)),
+  providerLinks: Schema.optional(Schema.NullOr(Schema.Array(ProviderLink))),
   messages: Schema.Array(
     Schema.Struct({
       index: Schema.Number,
@@ -160,7 +160,10 @@ const decodeViewResult = Schema.decodeUnknownOption(Schema.fromJsonString(Sessio
 const decodeErrorEnvelope = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      error: Schema.Struct({ code: Schema.String, message: Schema.optional(Schema.String) }),
+      error: Schema.Struct({
+        code: Schema.String,
+        message: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
     }),
   ),
 );
@@ -262,14 +265,6 @@ const make = Effect.fn("SessionRecallService.make")(function* (options: SessionR
     return { scope, projectPath };
   });
 
-  const backendReason = (message: string | undefined) => {
-    if (message === undefined) return undefined;
-    const safe = message.replaceAll(binaryPath, "sess-recall").replaceAll(home, "~").trim();
-    return safe.length === 0
-      ? undefined
-      : Array.from(safe).slice(0, MAX_BACKEND_MESSAGE_CHARS).join("");
-  };
-
   const processFailure = (error: ProcessRunner.ProcessRunError) => {
     switch (error._tag) {
       case "ProcessTimeoutError":
@@ -319,11 +314,8 @@ const make = Effect.fn("SessionRecallService.make")(function* (options: SessionR
     if (output.code === 0 && !output.stdoutInvalidUtf8) return output.stdout;
     const envelope = decodeErrorEnvelope(output.stdout);
     if (output.code !== 0 && Option.isSome(envelope) && isErrorCode(envelope.value.error.code)) {
-      const reason = backendReason(envelope.value.error.message);
-      return yield* new SessionRecallError({
-        code: envelope.value.error.code,
-        ...(reason === undefined ? {} : { reason }),
-      });
+      // Use fixed messages per code so arbitrary backend paths never leak to agents.
+      return yield* new SessionRecallError({ code: envelope.value.error.code });
     }
     return yield* new SessionRecallError({ code: "backend_unavailable" });
   });
@@ -366,7 +358,7 @@ const make = Effect.fn("SessionRecallService.make")(function* (options: SessionR
     caller: SessionRecallCaller,
   ) {
     const match = CONVERSATION_ID.exec(input.conversationId);
-    if (match === null) {
+    if (match === null || input.conversationId.includes("..")) {
       return yield* invalid(
         "`conversationId` must be a `local:<id>` or `central:<id>` value from `t3_session_search`.",
       );

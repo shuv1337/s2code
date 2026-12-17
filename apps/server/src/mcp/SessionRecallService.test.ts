@@ -51,8 +51,8 @@ if (key === "hang") setInterval(() => {}, 1000);
 else if (key === "overflow") process.stdout.write("x".repeat(2 * 1024 * 1024), () => setInterval(() => {}, 1000));
 else if (key === "garbage") process.stdout.write("not json");
 else if (key === "stderr") { process.stderr.write("SECRET-STDERR " + __filename); process.exit(1); }
-else if (key.startsWith("error:")) fail(key.slice(6), "failed in " + __filename);
-else if (key === "central:missing") fail("not_found", "No such conversation.", 4);
+else if (key.startsWith("error:")) fail(key.slice(6), "failed at /var/private/index.db and " + __filename);
+else if (key === "central:missing") fail("not_found", null, 4);
 else if (command === "search") process.stdout.write(JSON.stringify({
   corpus: "local", query: req.query, totalHits: 3, queryTimeMs: 4, truncated: false,
   results: [
@@ -64,7 +64,7 @@ else if (command === "search") process.stdout.write(JSON.stringify({
       startedAt: null, score: 1, snippet: "…gone…", source_path: "/secret/gone.jsonl",
       s2code: { threadId: "thread-gone" } },
     { conversationId: "central:cli", host: "shuvmbp", agent: "pi", title: "CLI", workspace: "/p/app",
-      startedAt: "2026-11-01T00:00:00Z", score: 0.5, snippet: "…cli…" },
+      startedAt: "2026-11-01T00:00:00Z", score: 0.5, snippet: "…cli…", s2code: null, providerLinks: null },
   ],
 }));
 else process.stdout.write(JSON.stringify({
@@ -238,6 +238,10 @@ it.layer(layerService())("SessionRecallService", (it) => {
         "abc123",
         "local:",
         "local:a b",
+        "local:../secret",
+        "local:/tmp/a.jsonl",
+        "local:a\\b",
+        "local:a\u0000b",
         "remote:abc",
       ]) {
         expect(yield* recallError(recall.view({ conversationId }, caller))).toMatchObject({
@@ -289,14 +293,15 @@ it.layer(layerService())("SessionRecallService", (it) => {
       ] as const) {
         const error = yield* recallError(recall.search({ query: `error:${code}` }, caller));
         expect(error.code).toBe(code);
-        expect(error.message).toBe("failed in sess-recall");
+        expect(error.message).not.toContain("/var/private/index.db");
+        expect(error.message).not.toContain(fixtureDir);
       }
       expect(
         yield* recallError(recall.search({ query: "error:something_new" }, caller)),
       ).toMatchObject({ code: "backend_unavailable" });
       expect(
         yield* recallError(recall.view({ conversationId: "central:missing" }, caller)),
-      ).toMatchObject({ code: "not_found", message: "No such conversation." });
+      ).toMatchObject({ code: "not_found", message: "The session was not found." });
 
       const stderr = yield* recallError(recall.search({ query: "stderr" }, caller));
       expect(stderr.code).toBe("backend_unavailable");
@@ -311,6 +316,7 @@ it.layer(layerService())("SessionRecallService", (it) => {
 
   it.effect("kills a child whose stdout passes 1 MiB", () =>
     Effect.gen(function* () {
+      NodeFS.rmSync(pidPath, { force: true });
       const recall = yield* SessionRecall.SessionRecallService;
       const error = yield* recallError(recall.search({ query: "overflow" }, caller));
       expect(error).toMatchObject({ code: "backend_unavailable" });
@@ -323,6 +329,7 @@ it.layer(layerService())("SessionRecallService", (it) => {
 
 it.live("kills a child that does not answer in time", () =>
   Effect.gen(function* () {
+    NodeFS.rmSync(pidPath, { force: true });
     const recall = yield* SessionRecall.SessionRecallService;
     const error = yield* recallError(recall.search({ query: "hang" }, caller));
     expect(error).toMatchObject({ code: "timeout" });
@@ -497,7 +504,10 @@ it.layer(layerMcp())("t3_session_search and t3_session_view", (it) => {
       });
       expect(
         declaredFailure(yield* callTool("t3_session_view", { conversationId: "central:missing" })),
-      ).toMatchObject({ code: "invalid_request", message: "not_found: No such conversation." });
+      ).toMatchObject({
+        code: "invalid_request",
+        message: "not_found: The session was not found.",
+      });
       expect(
         declaredFailure(
           yield* callTool("t3_session_search", { query: "error:unredacted_local_index" }),
