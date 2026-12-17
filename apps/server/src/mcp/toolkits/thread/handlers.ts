@@ -18,7 +18,9 @@ import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as SessionRecall from "../../SessionRecallService.ts";
 import {
+  type Caller,
   dispatchFailure,
   newCommandId,
   readCaller,
@@ -26,6 +28,7 @@ import {
   unavailable,
 } from "../../threadAccess.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+import * as Project from "../../../project/ProjectService.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -35,7 +38,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
-import { ThreadToolkit } from "./tools.ts";
+import { SessionRecallToolkit, ThreadToolkit } from "./tools.ts";
 
 const MARK = /^\p{M}/u;
 
@@ -196,6 +199,93 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
         ),
   ),
 );
+
+const sessionRecallFailureCodes: Record<
+  SessionRecall.SessionRecallErrorCode,
+  OrchestratorMcpFailure["code"]
+> = {
+  unredacted_local_index: "capability_denied",
+  unredacted_central_index: "capability_denied",
+  scope_denied: "capability_denied",
+  corpus_mismatch: "invalid_request",
+  not_found: "invalid_request",
+  invalid_request: "invalid_request",
+  backend_unavailable: "orchestration_error",
+  timeout: "orchestration_error",
+};
+
+// The sess-recall code leads the message so an agent can tell `not_found` from a bad argument.
+const sessionRecallFailure = (error: SessionRecall.SessionRecallError) =>
+  new OrchestratorMcpFailure({
+    code: sessionRecallFailureCodes[error.code],
+    message: `${error.code}: ${error.message}`,
+  });
+
+const sessionRecallCaller = Effect.fn("mcp.sessionRecallCaller")(function* () {
+  const context = yield* readCaller();
+  if (context.caller === undefined) return { context, projectRoots: [] };
+  const projects = yield* Project.ProjectService;
+  const project = yield* projects
+    .getById(context.caller.projectId)
+    .pipe(Effect.orElseSucceed(() => Option.none()));
+  const projectRoots = [
+    ...Option.toArray(project).map(({ workspaceRoot }) => workspaceRoot),
+    ...(context.caller.worktreePath === null ? [] : [context.caller.worktreePath]),
+  ];
+  return { context, projectRoots };
+});
+
+const isThreadId = Schema.is(ThreadId);
+
+/** Adds the live thread's project and link. A thread gone from statev2 keeps its historical ids. */
+const withLiveThread = Effect.fn("mcp.sessionRecallLiveThread")(function* (
+  context: Pick<Caller, "scope" | "threads">,
+  ref: typeof SessionRecall.SessionRecallThreadRef.Type | undefined,
+) {
+  if (ref === undefined) return undefined;
+  const shell = isThreadId(ref.threadId)
+    ? yield* context.threads.getThreadShell(ref.threadId).pipe(Effect.orElseSucceed(() => null))
+    : null;
+  if (shell === null || shell.deletedAt !== null) return { ...ref, evicted: false };
+  return {
+    ...ref,
+    projectId: shell.projectId,
+    link: McpInvocationContext.threadLinkFor(context.scope, shell.id, shell.title),
+    evicted: false,
+  };
+});
+
+export const layerSessionRecall = McpToolAccess.toLayer(SessionRecallToolkit, {
+  t3_session_search: McpToolAccess.readsHistory((input) =>
+    Effect.gen(function* () {
+      const { context, projectRoots } = yield* sessionRecallCaller();
+      const recall = yield* SessionRecall.SessionRecallService;
+      const result = yield* recall
+        .search(input, { projectRoots })
+        .pipe(Effect.mapError(sessionRecallFailure));
+      const results = yield* Effect.forEach(
+        result.results,
+        ({ s2code: ref, ...hit }) =>
+          withLiveThread(context, ref).pipe(
+            Effect.map((s2code) => (s2code === undefined ? hit : { ...hit, s2code })),
+          ),
+        { concurrency: 4 },
+      );
+      return { ...result, results };
+    }),
+  ),
+  t3_session_view: McpToolAccess.readsHistory((input) =>
+    Effect.gen(function* () {
+      const { context, projectRoots } = yield* sessionRecallCaller();
+      const recall = yield* SessionRecall.SessionRecallService;
+      const { s2code: ref, ...result } = yield* recall
+        .view(input, { projectRoots })
+        .pipe(Effect.mapError(sessionRecallFailure));
+      const s2code = yield* withLiveThread(context, ref);
+      return s2code === undefined ? result : { ...result, s2code };
+    }),
+  ),
+});
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
