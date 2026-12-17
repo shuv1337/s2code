@@ -302,6 +302,18 @@ describe("derivePendingBackgroundWork kinds", () => {
         childThreadId: "thread:child",
       },
       {
+        taskId: "sub",
+        description: "Review src/math.ts",
+        kind: "subagent",
+        childThreadId: "thread:child",
+      },
+      {
+        taskId: "item-sub-followup",
+        description: "Review src/math.ts",
+        kind: "subagent",
+        childThreadId: "thread:child",
+      },
+      {
         taskId: "item-sub-other",
         description: "Review src/math.ts",
         kind: "subagent",

@@ -354,14 +354,14 @@ export function derivePendingBackgroundWork(input: {
 
   for (const task of pullRequestWatchTasks(input.pullRequests)) byTaskId.set(task.taskId, task);
 
-  // Follow-up tasks can share a child thread; the pending list counts agents, not messages.
-  const childKeys = new Set<string>();
+  // Keep local follow-up tasks for client-side "+N follow-ups" grouping; dedupe linked-env children that lack childThreadId.
+  const remoteChildKeys = new Set<string>();
   return Array.from(byTaskId.values()).filter((task) => {
-    if (task.kind !== "subagent") return true;
-    const childKey = task.childThreadId ?? remoteChildKeyByTaskId.get(task.taskId);
+    if (task.kind !== "subagent" || task.childThreadId != null) return true;
+    const childKey = remoteChildKeyByTaskId.get(task.taskId);
     if (childKey === undefined) return true;
-    if (childKeys.has(childKey)) return false;
-    childKeys.add(childKey);
+    if (remoteChildKeys.has(childKey)) return false;
+    remoteChildKeys.add(childKey);
     return true;
   });
 }
