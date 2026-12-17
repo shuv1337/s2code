@@ -485,6 +485,552 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Both iOS apps upload directly to App Store Connect in parallel with the
+  # desktop and npm release. A TestFlight failure never holds up publish.
+  nitro_ios_testflight:
+    name: Nitro iOS TestFlight
+    needs: preflight
+    if: needs.preflight.outputs.due == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    continue-on-error: true
+    permissions:
+      contents: read
+    concurrency:
+      group: mobile-nitro-ios-testflight
+      cancel-in-progress: false
+    steps:
+      - name: Check for App Store Connect credentials
+        id: asc
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          missing=()
+          for name in APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            if [ -z "${!name}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::warning::Missing App Store Connect secret(s) ${missing[*]}; skipping the Nitro iOS TestFlight upload."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout
+        if: steps.asc.outputs.present == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          persist-credentials: false
+      - name: Drop checkout credentials
+        if: steps.asc.outputs.present == 'true'
+        uses: ./.github/actions/drop-checkout-credentials
+      - name: Log the runner's Xcode
+        if: steps.asc.outputs.present == 'true'
+        run: xcodebuild -version
+      - name: Setup Bun
+        if: steps.asc.outputs.present == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Setup dependencies
+        if: steps.asc.outputs.present == 'true'
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile-nitro...
+      - name: Cache T3Markdown vendor
+        if: steps.asc.outputs.present == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/mobile-nitro/Modules/T3Markdown/vendor
+          key: nitro-t3markdown-vendor-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mobile-nitro/Modules/T3Markdown/scripts/vendor.sh', 'apps/mobile/deps/react-native-enriched-markdown-*.tgz', 'apps/mobile/assets/link-icons/**', 'apps/mobile/assets/file-icons/**') }}
+      - name: Cache SwiftPM SourcePackages
+        if: steps.asc.outputs.present == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/mobile-nitro/.nitro/ios/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: nitro-swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mobile-nitro/ios/ReactNitro.xcodeproj/project.pbxproj', 'apps/mobile-nitro/Modules/*/Package.swift', 'pnpm-lock.yaml') }}
+          restore-keys: |
+            nitro-swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Prepare native iOS project
+        if: steps.asc.outputs.present == 'true'
+        env:
+          MOBILE_RELAY_URL: ${{ needs.preflight.outputs.relay_url }}
+          EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
+          EXPO_PUBLIC_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
+        run: vp run --filter @t3tools/mobile-nitro prepare:native
+      - name: Identify the release
+        id: release
+        if: steps.asc.outputs.present == 'true'
+        env:
+          WORKFLOW_HASH: ${{ hashFiles('.github/workflows/release.yml') }}
+          MOBILE_RELAY_URL: ${{ needs.preflight.outputs.relay_url }}
+          EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
+          EXPO_PUBLIC_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
+        run: |
+          native="$(node apps/mobile-nitro/scripts/native-fingerprint.ts ios)"
+          identity="$(node apps/mobile-nitro/scripts/ios-release-identity.ts)"
+          echo "native=$native" >> "$GITHUB_OUTPUT"
+          echo "identity=$identity-${WORKFLOW_HASH::16}" >> "$GITHUB_OUTPUT"
+          {
+            echo "- Native fingerprint: \`$native\`"
+            echo "- Release identity: \`$identity\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Write App Store Connect auth key
+        if: steps.asc.outputs.present == 'true'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        run: |
+          key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          (
+            umask 077
+            printf '%s\n' "$APPLE_API_KEY" > "$key_path"
+          )
+          echo "ASC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+      - name: Restore the record of the last upload
+        if: steps.asc.outputs.present == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nitro-ios-upload
+          key: nitro-ios-testflight-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            nitro-ios-testflight-v1-
+      - name: Compute next TestFlight build number
+        id: build_number
+        if: steps.asc.outputs.present == 'true'
+        env:
+          ASC_BUNDLE_ID: dev.shuv.s2code.nitro
+          PBXPROJ_PATH: apps/mobile-nitro/ios/ReactNitro.xcodeproj/project.pbxproj
+          APPLE_API_KEY_PATH: ${{ env.ASC_KEY_PATH }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          LAST_UPLOADED_BUILD="$(cat "$RUNNER_TEMP/nitro-ios-upload/build" 2>/dev/null || true)"
+          export LAST_UPLOADED_BUILD
+          next_build="$(node .github/scripts/asc-next-build-number.mjs)"
+          echo "value=$next_build" >> "$GITHUB_OUTPUT"
+          echo "Next Nitro iOS TestFlight build number: $next_build"
+      - name: Compare with the last upload
+        id: shipped
+        if: steps.asc.outputs.present == 'true' && github.event_name == 'schedule'
+        env:
+          IDENTITY: ${{ steps.release.outputs.identity }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          record="$RUNNER_TEMP/nitro-ios-upload"
+          if [ "$(cat "$record/identity" 2>/dev/null)" != "$IDENTITY" ]; then
+            echo "The app changed since the last recorded upload."
+            exit 0
+          fi
+          if [ "$(cat "$record/build" 2>/dev/null)" != "$((NEXT_BUILD - 1))" ]; then
+            echo "TestFlight has a newer build than the recorded one."
+            exit 0
+          fi
+          uploaded_at="$(cat "$record/uploaded-at" 2>/dev/null || echo 0)"
+          if [ "$(( $(date +%s) - uploaded_at ))" -gt "$((30 * 24 * 3600))" ]; then
+            echo "The recorded upload is over 30 days old."
+            exit 0
+          fi
+          echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Nitro iOS: nothing to upload"
+            echo "This scheduled run changed neither the native inputs nor the JavaScript bundle. TestFlight already has:"
+            cat "$record/summary.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Cache Xcode compilation results
+        if: steps.asc.outputs.present == 'true' && steps.shipped.outputs.unchanged != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/t3-nitro-xcode-cas
+          key: nitro-ios-xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.release.outputs.native }}
+          restore-keys: |
+            nitro-ios-xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Archive iOS app
+        if: steps.asc.outputs.present == 'true' && steps.shipped.outputs.unchanged != 'true'
+        env:
+          MOBILE_RELAY_URL: ${{ needs.preflight.outputs.relay_url }}
+          EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
+          EXPO_PUBLIC_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
+          APPLE_TEAM_ID: ${{ needs.preflight.outputs.apple_team_id || vars.APPLE_TEAM_ID }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          team_id="${APPLE_TEAM_ID:-7H54B326YZ}"
+          xcodebuild archive \
+            -project apps/mobile-nitro/ios/ReactNitro.xcodeproj \
+            -scheme ReactNitro \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/ReactNitro.xcarchive" \
+            -clonedSourcePackagesDirPath "$PWD/apps/mobile-nitro/.nitro/ios/SourcePackages" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            PROVISIONING_PROFILE_REQUIRED=NO \
+            PROVISIONING_PROFILE_SUPPORTED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="$team_id" \
+            AppIdentifierPrefix="${team_id}." \
+            CURRENT_PROJECT_VERSION="$NEXT_BUILD" \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$HOME/Library/Caches/t3-nitro-xcode-cas"
+      - name: Export and upload to TestFlight
+        if: steps.asc.outputs.present == 'true' && steps.shipped.outputs.unchanged != 'true'
+        env:
+          APPLE_TEAM_ID: ${{ needs.preflight.outputs.apple_team_id || vars.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          team_id="${APPLE_TEAM_ID:-7H54B326YZ}"
+          export_plist="$RUNNER_TEMP/ExportOptions.plist"
+          cat > "$export_plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>destination</key>
+            <string>upload</string>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${team_id}</string>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/ReactNitro.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$export_plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$APPLE_API_KEY_ID" \
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER"
+
+          {
+            echo "### Nitro iOS TestFlight upload"
+            echo "- Bundle ID: \`dev.shuv.s2code.nitro\`"
+            echo "- Build number: \`$NEXT_BUILD\`"
+            echo "- Commit: \`$GITHUB_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Write the upload record
+        if: steps.asc.outputs.present == 'true' && steps.shipped.outputs.unchanged != 'true'
+        env:
+          IDENTITY: ${{ steps.release.outputs.identity }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          record="$RUNNER_TEMP/nitro-ios-upload"
+          rm -rf "$record" && mkdir -p "$record"
+          printf '%s\n' "$IDENTITY" > "$record/identity"
+          printf '%s\n' "$NEXT_BUILD" > "$record/build"
+          date +%s > "$record/uploaded-at"
+          printf -- '- Build number: `%s`\n- Commit: `%s`\n' "$NEXT_BUILD" "$GITHUB_SHA" > "$record/summary.md"
+      - name: Record the upload
+        if: steps.asc.outputs.present == 'true' && steps.shipped.outputs.unchanged != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nitro-ios-upload
+          key: nitro-ios-testflight-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Clean up App Store Connect credentials
+        if: always()
+        run: |
+          rm -f \
+            "$RUNNER_TEMP/ExportOptions.plist" \
+            "$RUNNER_TEMP"/AuthKey_*.p8
+
+  mobile_ios_testflight:
+    name: Mobile iOS TestFlight
+    needs: preflight
+    if: needs.preflight.outputs.due == 'true'
+    runs-on: macos-26
+    timeout-minutes: 90
+    continue-on-error: true
+    permissions:
+      contents: read
+    concurrency:
+      group: mobile-ios-testflight
+      cancel-in-progress: false
+    steps:
+      - name: Check for App Store Connect credentials
+        id: asc
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          missing=()
+          for name in APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            if [ -z "${!name}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::warning::Missing App Store Connect secret(s) ${missing[*]}; skipping the Mobile iOS TestFlight upload."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout
+        if: steps.asc.outputs.present == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          persist-credentials: false
+      - name: Drop checkout credentials
+        if: steps.asc.outputs.present == 'true'
+        uses: ./.github/actions/drop-checkout-credentials
+      - name: Log the runner's Xcode
+        if: steps.asc.outputs.present == 'true'
+        run: xcodebuild -version
+      - name: Identify the release
+        id: release
+        if: steps.asc.outputs.present == 'true'
+        env:
+          SOURCE_HASH: ${{ hashFiles('apps/mobile/**', 'packages/**', 'pnpm-lock.yaml') }}
+          WORKFLOW_HASH: ${{ hashFiles('.github/workflows/release.yml') }}
+        run: |
+          identity="${SOURCE_HASH}-${WORKFLOW_HASH::16}"
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+          {
+            echo "- Source hash: \`$SOURCE_HASH\`"
+            echo "- Release identity: \`$identity\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Setup dependencies
+        if: steps.asc.outputs.present == 'true'
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+      - name: Write App Store Connect auth key
+        if: steps.asc.outputs.present == 'true'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        run: |
+          key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          (
+            umask 077
+            printf '%s\n' "$APPLE_API_KEY" > "$key_path"
+          )
+          echo "ASC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+      - name: Restore the record of the last upload
+        if: steps.asc.outputs.present == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mobile-ios-upload
+          key: mobile-ios-testflight-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            mobile-ios-testflight-v1-
+      - name: Prebuild iOS project
+        id: prebuild
+        if: steps.asc.outputs.present == 'true'
+        working-directory: apps/mobile
+        env:
+          APP_VARIANT: preview
+          APPLE_TEAM_ID: ${{ needs.preflight.outputs.apple_team_id || vars.APPLE_TEAM_ID }}
+          MOBILE_RELAY_URL: ${{ needs.preflight.outputs.relay_url }}
+          EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
+          EXPO_PUBLIC_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
+          MOBILE_PUSH_ENABLED: "1"
+          MOBILE_AUTH_ENABLED: "1"
+          MOBILE_IOS_APS_ENVIRONMENT: production
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+        run: |
+          CI=1 EXPO_NO_GIT_STATUS=1 vp exec expo prebuild --platform ios --clean --no-install
+          workspaces=(ios/*.xcworkspace)
+          if [ ! -d "${workspaces[0]}" ]; then
+            echo "::error::Expo prebuild generated no iOS workspace."
+            exit 1
+          fi
+          workspace="${workspaces[0]}"
+          scheme="$(basename "$workspace" .xcworkspace)"
+          projects=(ios/*.xcodeproj)
+          if [ ! -d "${projects[0]}" ]; then
+            echo "::error::Expo prebuild generated no iOS Xcode project."
+            exit 1
+          fi
+          pbxproj="${projects[0]}/project.pbxproj"
+          if ! grep -Eq 'PRODUCT_BUNDLE_IDENTIFIER = "?dev\.shuv\.shuv2code\.nightly"?;' "$pbxproj"; then
+            echo "::error::The prebuilt iOS project does not use dev.shuv.shuv2code.nightly."
+            exit 1
+          fi
+          {
+            echo "workspace=apps/mobile/$workspace"
+            echo "scheme=$scheme"
+            echo "pbxproj=apps/mobile/$pbxproj"
+          } >> "$GITHUB_OUTPUT"
+          echo "Prebuilt $scheme ($workspace)."
+      - name: Compute next TestFlight build number
+        id: build_number
+        if: steps.asc.outputs.present == 'true'
+        env:
+          ASC_BUNDLE_ID: dev.shuv.shuv2code.nightly
+          PBXPROJ_PATH: ${{ steps.prebuild.outputs.pbxproj }}
+          APPLE_API_KEY_PATH: ${{ env.ASC_KEY_PATH }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          LAST_UPLOADED_BUILD="$(cat "$RUNNER_TEMP/mobile-ios-upload/build" 2>/dev/null || true)"
+          export LAST_UPLOADED_BUILD
+          next_build="$(node .github/scripts/asc-next-build-number.mjs)"
+          echo "value=$next_build" >> "$GITHUB_OUTPUT"
+          echo "Next Mobile iOS TestFlight build number: $next_build"
+      - name: Compare with the last upload
+        id: shipped
+        if: steps.asc.outputs.present == 'true' && github.event_name == 'schedule'
+        env:
+          IDENTITY: ${{ steps.release.outputs.identity }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          record="$RUNNER_TEMP/mobile-ios-upload"
+          if [ "$(cat "$record/identity" 2>/dev/null)" != "$IDENTITY" ]; then
+            echo "The app changed since the last recorded upload."
+            exit 0
+          fi
+          if [ "$(cat "$record/build" 2>/dev/null)" != "$((NEXT_BUILD - 1))" ]; then
+            echo "TestFlight has a newer build than the recorded one."
+            exit 0
+          fi
+          uploaded_at="$(cat "$record/uploaded-at" 2>/dev/null || echo 0)"
+          if [ "$(( $(date +%s) - uploaded_at ))" -gt "$((30 * 24 * 3600))" ]; then
+            echo "The recorded upload is over 30 days old."
+            exit 0
+          fi
+          echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Mobile iOS: nothing to upload"
+            echo "This scheduled run changed neither the mobile sources nor the release workflow. TestFlight already has:"
+            cat "$record/summary.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Install CocoaPods dependencies
+        if: steps.asc.outputs.present == 'true' && steps.shipped.outputs.unchanged != 'true'
+        working-directory: apps/mobile/ios
+        env:
+          APP_VARIANT: preview
+          APPLE_TEAM_ID: ${{ needs.preflight.outputs.apple_team_id || vars.APPLE_TEAM_ID }}
+          MOBILE_RELAY_URL: ${{ needs.preflight.outputs.relay_url }}
+          EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
+          EXPO_PUBLIC_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
+          MOBILE_PUSH_ENABLED: "1"
+          MOBILE_AUTH_ENABLED: "1"
+          MOBILE_IOS_APS_ENVIRONMENT: production
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+        run: pod install
+      - name: Archive iOS app
+        if: steps.asc.outputs.present == 'true' && steps.shipped.outputs.unchanged != 'true'
+        env:
+          APP_VARIANT: preview
+          APPLE_TEAM_ID: ${{ needs.preflight.outputs.apple_team_id || vars.APPLE_TEAM_ID }}
+          MOBILE_RELAY_URL: ${{ needs.preflight.outputs.relay_url }}
+          EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
+          EXPO_PUBLIC_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
+          MOBILE_PUSH_ENABLED: "1"
+          MOBILE_AUTH_ENABLED: "1"
+          MOBILE_IOS_APS_ENVIRONMENT: production
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          team_id="${APPLE_TEAM_ID:-7H54B326YZ}"
+          xcodebuild archive \
+            -workspace "${{ steps.prebuild.outputs.workspace }}" \
+            -scheme "${{ steps.prebuild.outputs.scheme }}" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/${{ steps.prebuild.outputs.scheme }}.xcarchive" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            PROVISIONING_PROFILE_REQUIRED=NO \
+            PROVISIONING_PROFILE_SUPPORTED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="$team_id" \
+            AppIdentifierPrefix="${team_id}." \
+            CURRENT_PROJECT_VERSION="$NEXT_BUILD"
+      - name: Export and upload to TestFlight
+        if: steps.asc.outputs.present == 'true' && steps.shipped.outputs.unchanged != 'true'
+        env:
+          APPLE_TEAM_ID: ${{ needs.preflight.outputs.apple_team_id || vars.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+          SCHEME: ${{ steps.prebuild.outputs.scheme }}
+        run: |
+          team_id="${APPLE_TEAM_ID:-7H54B326YZ}"
+          export_plist="$RUNNER_TEMP/ExportOptions.plist"
+          cat > "$export_plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>destination</key>
+            <string>upload</string>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${team_id}</string>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/$SCHEME.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$export_plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$APPLE_API_KEY_ID" \
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER"
+
+          {
+            echo "### Mobile iOS TestFlight upload"
+            echo "- Bundle ID: \`dev.shuv.shuv2code.nightly\`"
+            echo "- Scheme: \`$SCHEME\`"
+            echo "- Build number: \`$NEXT_BUILD\`"
+            echo "- Commit: \`$GITHUB_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Write the upload record
+        if: steps.asc.outputs.present == 'true' && steps.shipped.outputs.unchanged != 'true'
+        env:
+          IDENTITY: ${{ steps.release.outputs.identity }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          record="$RUNNER_TEMP/mobile-ios-upload"
+          rm -rf "$record" && mkdir -p "$record"
+          printf '%s\n' "$IDENTITY" > "$record/identity"
+          printf '%s\n' "$NEXT_BUILD" > "$record/build"
+          date +%s > "$record/uploaded-at"
+          printf -- '- Build number: `%s`\n- Commit: `%s`\n' "$NEXT_BUILD" "$GITHUB_SHA" > "$record/summary.md"
+      - name: Record the upload
+        if: steps.asc.outputs.present == 'true' && steps.shipped.outputs.unchanged != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mobile-ios-upload
+          key: mobile-ios-testflight-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Clean up App Store Connect credentials
+        if: always()
+        run: |
+          rm -f \
+            "$RUNNER_TEMP/ExportOptions.plist" \
+            "$RUNNER_TEMP"/AuthKey_*.p8
+
   # Publish shapes the release assets itself so they download once instead of
   # round-tripping as a multi-gigabyte artifact. A rerun rebuilds the same npm
   # bytes from this run's build artifacts. desktop_win_x64 is waited for but
