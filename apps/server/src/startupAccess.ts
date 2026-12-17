@@ -24,6 +24,9 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 
+import { hostShellWord } from "./cli/invocation.ts";
+import { resolveBaseDir } from "./os-jank.ts";
+
 export interface HeadlessServeAccessInfo {
   readonly connectionString: string;
   readonly token: string;
@@ -357,10 +360,15 @@ export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (o
       ),
     );
   }
+  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const pairCommand =
+    baseDir === (yield* resolveBaseDir(undefined))
+      ? "s2code pair"
+      : `s2code pair --base-dir ${hostShellWord(yield* HostProcess.Platform, baseDir)}`;
   return [
     "S2Code server is ready.",
     `Connection string: ${yield* resolveServeConnectionString}`,
-    "Run `s2code pair` on this machine to connect a device.",
+    `Run \`${pairCommand}\` on this machine to connect a device.`,
     "",
   ].join("\n");
 });

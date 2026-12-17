@@ -17,7 +17,7 @@ import {
   isManagedDriverAllowed,
   isProviderAvailable,
   isProviderDriverKind,
-  resolveProjectProviderInstanceEnabled,
+  resolveReportedProviderEnabled,
 } from "@t3tools/contracts";
 import {
   hiddenUsageLimitPoolMembers,
@@ -93,16 +93,14 @@ function providerDisplayLabel(provider: {
 
 function isProviderEnabledForProject(
   config: T3ServerConfig | null | undefined,
-  provider:
-    | { readonly instanceId: ModelSelection["instanceId"]; readonly enabled: boolean }
-    | undefined,
+  provider: T3ServerConfig["providers"][number] | undefined,
   projectId: ProjectId | null,
 ): boolean {
   if (!provider) {
     return false;
   }
   return config?.settings
-    ? resolveProjectProviderInstanceEnabled(config.settings, projectId, provider.instanceId)
+    ? resolveReportedProviderEnabled(config.settings, projectId, provider)
     : provider.enabled;
 }
 
@@ -122,9 +120,7 @@ function isProjectDisabledOverride(
 
 function isDisabledForProject(
   config: T3ServerConfig | null | undefined,
-  provider:
-    | { readonly instanceId: ModelSelection["instanceId"]; readonly enabled: boolean }
-    | undefined,
+  provider: T3ServerConfig["providers"][number] | undefined,
   instanceId: ModelSelection["instanceId"],
   projectId: ProjectId | null,
 ): boolean {

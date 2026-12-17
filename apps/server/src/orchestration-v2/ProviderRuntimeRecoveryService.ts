@@ -44,6 +44,8 @@ import {
   neverStarted,
 } from "./RestartBackgroundNote.ts";
 
+import * as DelegateLaunches from "./DelegateLaunches.ts";
+
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
   "ProviderRuntimeRecoveryError",
   {
@@ -175,6 +177,7 @@ const cancelledItem = (
 
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
+  const launches = yield* Effect.serviceOption(DelegateLaunches.DelegateLaunches);
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -1129,6 +1132,29 @@ export const make = Effect.gen(function* () {
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
   ) {
+    if (trigger === "startup" && Option.isSome(launches)) {
+      // Check the current allowance before resending a parked child on this instance.
+      const now = yield* DateTime.now;
+      const limited = yield* projections
+        .getLimitRecoveryCandidates({
+          now,
+          autoResume: false,
+          snooze: false,
+          activeLimitsOnly: true,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProviderRuntimeRecoveryError({ operation: "read-projections", cause }),
+          ),
+        );
+      for (const thread of limited) {
+        yield* launches.value.observe(thread.providerInstanceId, {
+          resetAt: thread.usageLimitResetAt ?? null,
+          model: thread.latestRunModel,
+          updatedAt: thread.latestRunCompletedAt ?? thread.updatedAt,
+        });
+      }
+    }
     const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     const threadIds = yield* projections
       .getRecoveryThreadIds("runtime")

@@ -103,7 +103,9 @@ export function idleCompactionWindow(
       providerThread.driver,
       thread.modelSelection.model,
       latestRun.modelSelection.model,
-    )
+    ) ||
+    // The prompt cache is per model, so compacting on a newly selected model reads cold.
+    latestRun.modelSelection.model !== thread.modelSelection.model
   )
     return null;
   const usages = providerTurns

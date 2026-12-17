@@ -12,6 +12,10 @@
     {
       "path": "docs/user/workflows.md",
       "pattern": "(?:^\\s*const \\{[^}]+\\} = T3;|`T3(?:\\.agent)?`)"
+    },
+    {
+      "path": "apps/marketing/src/lib/tweets.ts",
+      "pattern": "\\b[Tt]3 [Cc]ode\\b"
     }
   ],
   "workflowSecretAllowlist": [

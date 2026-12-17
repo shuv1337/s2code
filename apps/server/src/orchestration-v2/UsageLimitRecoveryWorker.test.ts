@@ -48,6 +48,8 @@ import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 
+import * as Deferred from "effect/Deferred";
+
 it.effect("idle sweeps skip SQL until the next wake time or a relevant event", () =>
   Effect.gen(function* () {
     const startMs = Date.parse("2026-07-01T09:00:00.000Z");
@@ -185,6 +187,7 @@ it.effect("skips arming and resuming threads on usage-limit-disabled instances",
       status: "failed",
       lastErrorClass: "usage_limit",
       latestRunId: runId,
+      latestRunModel: "gpt-6.3-astra",
       usageLimitResetAt: resetAt,
       archivedAt: null,
       settledOverride: null,
@@ -390,7 +393,7 @@ describe("limitRecoveryCommand arming", () => {
           yield* Fiber.join(parentRunning);
           const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
           const childRunning = yield* turnRunning();
-          yield* orchestrator.dispatch({
+          const delegation = {
             type: "delegated_task.request",
             commandId: CommandId.make("delegate"),
             parentThreadId,
@@ -403,7 +406,8 @@ describe("limitRecoveryCommand arming", () => {
             completionWake: "always",
             createdBy: "agent",
             creationSource: "mcp",
-          });
+          } as const;
+          yield* orchestrator.dispatch(delegation);
           yield* worker.drain();
           yield* Fiber.join(childRunning);
           const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
@@ -481,8 +485,36 @@ describe("limitRecoveryCommand arming", () => {
           yield* worker.drain();
           yield* sweep;
           if (cancel === "after its limit") cancelled = yield* cancelTask;
+          if (cancel === "never") {
+            const sibling = { ...delegation, commandId: CommandId.make("waiting-sibling") };
+            yield* orchestrator.dispatch(sibling);
+            const siblings = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents;
+            const parked = yield* Deferred.make<void>();
+            const start = yield* worker
+              .runOnce({
+                launchSlot: { capacity: 1, release: Deferred.succeed(parked, undefined) },
+              })
+              .pipe(Effect.forkScoped);
+            yield* Deferred.await(parked);
+            yield* TestClock.adjust("59 seconds");
+            yield* orchestrator.dispatch(sibling);
+            assert.deepEqual(
+              (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.map(
+                (item) => item.id,
+              ),
+              siblings.map((item) => item.id),
+            );
+            assert.lengthOf(turns, 2);
+            yield* service.cancelTask(scope, {
+              taskId: siblings.find((item) => item.id !== task.id)!.id,
+              clientRequestId: "cancel-waiting",
+            });
+            yield* Fiber.join(start);
+            yield* TestClock.adjust("1 second");
+            assert.lengthOf(turns, 2);
+          }
           assert.equal(cancelled, cancelStatus);
-          yield* TestClock.adjust("1 minute");
+          if (cancel !== "never") yield* TestClock.adjust("1 minute");
           yield* sweep;
           const childAfter = yield* orchestrator.getThreadProjection(childThreadId);
           assert.deepEqual(

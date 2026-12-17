@@ -180,7 +180,8 @@ vi.mock("../state/environments", async (original) => ({
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => scopes.projects,
-  useVisibleThreadShells: () => [],
+  usePaletteThreadShells: () => [],
+  readVisibleThreadShells: () => [],
   useHiddenThreadKeys: () => new Set(),
   useAnyEnvironmentHiding: () => false,
   useEnvironmentThreadRefs: () => [],
@@ -421,6 +422,13 @@ async function submitProjectAdd(source: string, input: string, draftId?: DraftId
   await userEvent.keyboard("{Enter}");
 }
 
+async function closeCommandPalette() {
+  while (page.getByRole("combobox").elements().length > 0) {
+    await userEvent.keyboard("{Escape}");
+  }
+  await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+}
+
 async function startLateProjectAdd(source: string, input: string, draftId?: DraftId) {
   const finished = Promise.withResolvers<void>();
   const created = Promise.withResolvers<typeof createdProject>();
@@ -449,8 +457,7 @@ it.each([
   await using _screen = await renderPalette();
   const finish = await startLateProjectAdd(source, input);
   const search = page.getByRole("combobox");
-  await userEvent.keyboard("{Escape}");
-  await expect.element(search).not.toBeInTheDocument();
+  await closeCommandPalette();
   await act(() => openCommandPalette());
   await search.fill("another search");
 
@@ -514,8 +521,7 @@ it.each([
   try {
     await using screen = await renderPalette();
     const finish = await startLateProjectAdd("Local folder", "/workspace/added", draftId);
-    await userEvent.keyboard("{Escape}");
-    await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+    await closeCommandPalette();
     await act(() => {
       for (const name of row.selection) moveDraftToProject(draftId, project(name));
     });
@@ -558,8 +564,7 @@ it.each([
     await using _screen = await renderPalette();
     for (const name of ["older", "newer"]) {
       await submitProjectAdd("Local folder", `/workspace/${name}`, draftId);
-      await userEvent.keyboard("{Escape}");
-      await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+      await closeCommandPalette();
     }
     for (const [index, name] of row.replyOrder.entries()) {
       await act(async () => {
@@ -731,8 +736,7 @@ it("keeps a reopened palette open after a late folder pick", async () => {
     .focus();
   await userEvent.keyboard("{Enter}");
   expect(pickFolder).toHaveBeenCalledOnce();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(search).not.toBeInTheDocument();
+  await closeCommandPalette();
   await act(() => openCommandPalette());
   await search.fill("another search");
 
