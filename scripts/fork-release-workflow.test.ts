@@ -581,8 +581,11 @@ echo "$ref" >> "${refs}"`,
     expect(podsStep).not.toContain("secrets.");
     const archiveMobile = stepBlock(mobileIos, "Archive iOS app");
     expect(archiveMobile).toContain('-workspace "${{ steps.pods.outputs.workspace }}"');
-    expect(archiveMobile).toContain("'CODE_SIGN_IDENTITY[sdk=iphoneos*]=-'");
-    expect(archiveMobile).toContain("'CODE_SIGN_IDENTITY[sdk=watchos*]=-'");
+    expect(archiveMobile).toContain('-xcconfig "$RUNNER_TEMP/adhoc-signing.xcconfig"');
+    expect(archiveMobile).toContain("CODE_SIGN_IDENTITY[sdk=iphoneos*] = -");
+    expect(archiveMobile).toContain("CODE_SIGN_IDENTITY[sdk=watchos*] = -");
+    expect(archiveMobile).not.toContain("CODE_SIGN_IDENTITY[sdk=iphoneos*]=-");
+    expect(archiveMobile).not.toContain("CODE_SIGN_IDENTITY[sdk=watchos*]=-");
     const stampStep = stepBlock(mobileIos, "Stamp CFBundleVersion");
     expect(stampStep).toContain("/usr/libexec/PlistBuddy");
     expect(stampStep).toContain("apps/mobile/ios/${scheme}/Info.plist");
@@ -665,6 +668,9 @@ echo "$ref" >> "${refs}"`,
         expect(NodeFS.readFileSync(output, "utf8")).toBe("present=true\n");
 
         NodeFS.writeFileSync(NodePath.join(root, "ExportOptions.plist"), "plist");
+        if (label === "mobile") {
+          NodeFS.writeFileSync(NodePath.join(root, "adhoc-signing.xcconfig"), "xcconfig");
+        }
         NodeFS.writeFileSync(NodePath.join(root, "AuthKey_TEST.p8"), "secret");
         NodeFS.writeFileSync(NodePath.join(root, "keep.txt"), "keep");
         const cleanup = runStep(job, "Clean up App Store Connect credentials", root, root, {
@@ -672,6 +678,7 @@ echo "$ref" >> "${refs}"`,
         });
         expect(cleanup.status, cleanup.stderr).toBe(0);
         expect(NodeFS.existsSync(NodePath.join(root, "ExportOptions.plist"))).toBe(false);
+        expect(NodeFS.existsSync(NodePath.join(root, "adhoc-signing.xcconfig"))).toBe(false);
         expect(NodeFS.existsSync(NodePath.join(root, "AuthKey_TEST.p8"))).toBe(false);
         expect(NodeFS.existsSync(NodePath.join(root, "keep.txt"))).toBe(true);
       } finally {
