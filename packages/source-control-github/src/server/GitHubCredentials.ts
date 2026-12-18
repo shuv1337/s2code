@@ -382,7 +382,10 @@ export const make = Effect.gen(function* () {
   });
 
   return GitHubCredentials.of({
-    get: Effect.fn("GitHubCredentials.get")(function* (rawHost: string, repository?: string | null) {
+    get: Effect.fn("GitHubCredentials.get")(function* (
+      rawHost: string,
+      repository?: string | null,
+    ) {
       const host = normalizeHost(rawHost);
       const fromSettings = yield* saved(host);
       if (Option.isSome(fromSettings)) return fromSettings.value;

@@ -233,14 +233,11 @@ export function setNewChatTarget(
 export function forgetNewChatTarget(key: string): void {
   const { newChat, newChatPicks } = readComposerDraft(key);
   if (newChat === undefined && newChatPicks === undefined) return;
-  update(
-    key,
-    ({ text, records, modelAlias }) => ({
-      text,
-      records,
-      ...(modelAlias === undefined ? {} : { modelAlias }),
-    }),
-  );
+  update(key, ({ text, records, modelAlias }) => ({
+    text,
+    records,
+    ...(modelAlias === undefined ? {} : { modelAlias }),
+  }));
 }
 
 export function useComposerDraftModelAlias(key: string | null): string | undefined {

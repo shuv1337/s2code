@@ -26,6 +26,7 @@ When an agent calls `request_secret`, S2Code displays a private card in the thre
 - Enter a value (or pick a 1Password reference if configured and permitted) and click **Save securely**, or **Decline**.
 - The card stays open after the agent finishes its turn or S2Code restarts. Answering wakes the agent, which can collect the answer for up to 24 hours after the card was opened. Stopping, settling, archiving, or deleting the thread, switching its provider instance, or moving it to another project or environment closes the card. A delegated task whose card is still open says so in its result; one in a linked environment does not report what it does after you answer, so open its thread there to see it.
 - Values never appear in conversation history. For S2Code tools, the secret is passed directly without exposing it to the agent; for shell commands, the card tells you that the value is written to a private temporary file readable by the agent's commands for ~24 hours.
+
 ## When you paste API keys
 
 On web and desktop, paste one key per line, on its own or as `NAME=value`. Recognized keys appear as chips. Other lines stay in the draft, so check them before sending. Detection covers common key formats, including OpenRouter, Anthropic, OpenAI and GitHub. It can miss unfamiliar formats and keys embedded in prose. Public variables such as `VITE_*` are skipped. Older servers paste everything as text.

@@ -109,7 +109,6 @@ export const THEME_APPEARANCE_MODE_STORAGE_KEY = "t3code:theme-appearance-mode";
 export const THEME_HALVES_STORAGE_KEY = "t3code:theme-halves:v1";
 const ENVIRONMENT_THEMES_STORAGE_KEY = "t3code:environment-themes:v1";
 
-
 export const ThemePreference = Schema.String;
 export type ThemePreference = typeof ThemePreference.Type;
 
