@@ -1,3 +1,4 @@
+import { RETIRED_THEME_IDS } from "@t3tools/shared/themePalettes";
 import {
   newestAgentSidebarRowLayout,
   sidebarRowLayoutEditedAt,
@@ -78,7 +79,8 @@ function adoptDefaultTheme(): void {
     defaultTheme,
     defaultThemeSetAt,
     appliedGeneration: readAppliedGeneration(storageKey),
-    resolves: definition !== null || defaultTheme === "",
+    // A removed built-in falls back to the stock theme, like an empty default.
+    resolves: definition !== null || defaultTheme === "" || RETIRED_THEME_IDS.has(defaultTheme),
   });
   if (generation === null) return;
   if (definition === null) {
