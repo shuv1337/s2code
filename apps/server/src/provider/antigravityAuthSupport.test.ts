@@ -792,7 +792,6 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
     }),
   );
 
-
   it.effect("references the user's global skills from a generated config/skills.json", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

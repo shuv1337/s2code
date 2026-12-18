@@ -28,11 +28,7 @@ function RowWithBadge() {
         sideOffset={0}
         holdPositionOnExit
         render={
-          <button
-            type="button"
-            className="w-24"
-            style={{ marginRight: rowHovered ? 32 : 0 }}
-          />
+          <button type="button" className="w-24" style={{ marginRight: rowHovered ? 32 : 0 }} />
         }
       >
         Badge

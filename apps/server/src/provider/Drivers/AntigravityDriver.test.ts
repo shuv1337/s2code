@@ -664,14 +664,10 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             modelSelection,
             runtimePolicy: cliPolicy,
           });
-          // agy denies skill reads through profile config links that point outside --gemini-dir.
-          expect(
-            yield* decodeJson(
-              yield* fs.readFileString(path.join(h.profileDirectory, "config", "skills.json")),
-            ),
-          ).toEqual({
-            entries: [{ path: configSkills }],
-          });
+          // The profile links the user's global skill directory instead of copying a config.
+          expect(yield* fs.readLink(path.join(h.profileDirectory, "config", "skills"))).toBe(
+            configSkills,
+          );
           expect(
             yield* decodeJson(
               yield* fs.readFileString(

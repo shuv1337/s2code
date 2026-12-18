@@ -255,6 +255,7 @@ function startWithMissingWorktree(
               }),
             );
           },
+          getHandoffItems: () => Effect.succeed([]),
           getThread: () => Effect.succeed(projection.thread),
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
@@ -1493,6 +1494,7 @@ function makeLocalCommandHarness(input: {
           getTurnStartContext,
           getTurnItem: () => Effect.succeed(null),
           getInheritedBackgroundTurnItems,
+          getHandoffItems: () => Effect.succeed([]),
           getThread,
           getRun,
           getNodeErrorItems: () => Effect.succeed([]),

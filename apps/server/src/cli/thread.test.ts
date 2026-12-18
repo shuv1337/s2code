@@ -459,6 +459,8 @@ it.effect("list resolves external tracked folders without overriding registered 
     yield* fs.makeDirectory(primary);
     yield* fs.makeDirectory(cwd, { recursive: true });
     yield* fs.makeDirectory(unrelated);
+    yield* fs.makeDirectory(baseDir, { recursive: true });
+    yield* fs.writeFileString(path.join(baseDir, PRODUCT_HOME_MARKER), `${PRODUCT_ID}\n`);
     yield* persistServerRuntimeState({
       path: path.join(baseDir, "userdata", "server-runtime.json"),
       state: yield* makePersistedServerRuntimeState({
@@ -518,7 +520,7 @@ it.effect("list resolves external tracked folders without overriding registered 
     yield* list(path.join(external, "src", "not-created.ts"));
     assert.deepStrictEqual(calls, [first.id, first.id]);
     const notFound = yield* Effect.flip(list(unrelated));
-    assert.include(notFound.message, "No T3 Code project matches");
+    assert.include(notFound.message, "No S2Code project matches");
 
     projects = [first, other];
     const ambiguous = yield* Effect.flip(list());
