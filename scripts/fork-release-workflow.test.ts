@@ -457,7 +457,35 @@ echo "$ref" >> "${refs}"`,
       const exportStep = stepBlock(job, "Export and upload to TestFlight");
       expect(exportStep).toContain("APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}");
       expect(exportStep).toContain('key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"');
-      expect(exportStep).toContain("trap 'rm -f \"$key_path\"' EXIT");
+      expect(exportStep).toContain('export_keychain="$RUNNER_TEMP/ios-export.keychain-db"');
+      expect(exportStep).toContain("security list-keychains -d user");
+      expect(exportStep).toContain(
+        'security list-keychains -d user -s "$export_keychain" "${prev_keychains[@]}"',
+      );
+      expect(exportStep).toContain('export_keychain_password="$(openssl rand -hex 24)"');
+      expect(exportStep).toContain(
+        'security create-keychain -p "$export_keychain_password" "$export_keychain"',
+      );
+      expect(exportStep).toContain(
+        'security unlock-keychain -p "$export_keychain_password" "$export_keychain"',
+      );
+      expect(exportStep).toContain("AppleWWDRCA-2030.cer");
+      expect(exportStep).toContain("AppleWWDRCAG6.cer");
+      expect(exportStep).toContain('security import "$cer" -k "$export_keychain" -A');
+      expect(exportStep).toContain(
+        'echo "::warning::No WWDR intermediate certificate was imported from $wwdr_dir"',
+      );
+      expect(exportStep).toContain("trap cleanup EXIT");
+      expect(exportStep).toContain('rm -f "$key_path"');
+      expect(exportStep).toContain(
+        'security delete-keychain "$export_keychain" 2>/dev/null || true',
+      );
+      expect(exportStep).toContain(
+        'security list-keychains -d user -s "${prev_keychains[@]}" 2>/dev/null || true',
+      );
+      expect(exportStep.indexOf("AppleWWDRCA-2030.cer")).toBeLessThan(
+        exportStep.indexOf("xcodebuild -exportArchive"),
+      );
       expect(exportStep).toContain("umask 077");
       expect(exportStep).toContain("xcodebuild -exportArchive");
       expect(exportStep).toContain("-allowProvisioningUpdates");
@@ -496,6 +524,7 @@ echo "$ref" >> "${refs}"`,
       const cleanup = stepBlock(job, "Clean up App Store Connect credentials");
       expect(cleanup).toContain("        if: always()\n");
       expect(cleanup).toContain("ExportOptions.plist");
+      expect(cleanup).toContain("ios-export.keychain-db");
       expect(cleanup).toContain("AuthKey_*.p8");
       expect(job).toContain("record/uploaded-at");
       expect(job).toContain("30 * 24 * 3600");
@@ -672,6 +701,7 @@ echo "$ref" >> "${refs}"`,
           NodeFS.writeFileSync(NodePath.join(root, "adhoc-signing.xcconfig"), "xcconfig");
         }
         NodeFS.writeFileSync(NodePath.join(root, "AuthKey_TEST.p8"), "secret");
+        NodeFS.writeFileSync(NodePath.join(root, "ios-export.keychain-db"), "keychain");
         NodeFS.writeFileSync(NodePath.join(root, "keep.txt"), "keep");
         const cleanup = runStep(job, "Clean up App Store Connect credentials", root, root, {
           RUNNER_TEMP: root,
@@ -679,6 +709,7 @@ echo "$ref" >> "${refs}"`,
         expect(cleanup.status, cleanup.stderr).toBe(0);
         expect(NodeFS.existsSync(NodePath.join(root, "ExportOptions.plist"))).toBe(false);
         expect(NodeFS.existsSync(NodePath.join(root, "adhoc-signing.xcconfig"))).toBe(false);
+        expect(NodeFS.existsSync(NodePath.join(root, "ios-export.keychain-db"))).toBe(false);
         expect(NodeFS.existsSync(NodePath.join(root, "AuthKey_TEST.p8"))).toBe(false);
         expect(NodeFS.existsSync(NodePath.join(root, "keep.txt"))).toBe(true);
       } finally {
