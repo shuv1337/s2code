@@ -784,7 +784,7 @@ jobs:
           </plist>
           EOF
 
-          if ! xcodebuild -exportArchive \
+          if ! PATH="/usr/bin:$PATH" xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/ReactNitro.xcarchive" \
             -exportPath "$RUNNER_TEMP/export" \
             -exportOptionsPlist "$export_plist" \
@@ -792,7 +792,9 @@ jobs:
             -authenticationKeyPath "$key_path" \
             -authenticationKeyID "$APPLE_API_KEY_ID" \
             -authenticationKeyIssuerID "$APPLE_API_ISSUER"; then
-            log="$(ls -1t "$TMPDIR"/*.xcdistributionlogs/IDEDistribution.standard.log 2>/dev/null | head -n 1 || true)"
+            dist_tmp="${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)}"
+            dist_tmp="${dist_tmp%/}"
+            log="$(ls -1t "$dist_tmp"/*.xcdistributionlogs/IDEDistributionPipeline.log "$dist_tmp"/*.xcdistributionlogs/IDEDistribution.standard.log 2>/dev/null | head -n 1 || true)"
             echo "::group::xcodebuild -exportArchive diagnostics"
             if [ -n "$log" ] && [ -f "$log" ]; then
               echo "Newest distribution log: $log"
@@ -803,7 +805,7 @@ jobs:
                 tail -n 50 "$log" || true
               fi
             else
-              echo "No IDEDistribution.standard.log found under $TMPDIR"
+              echo "No IDEDistributionPipeline.log or IDEDistribution.standard.log found under $dist_tmp"
             fi
             echo "::endgroup::"
             exit 1
@@ -1218,7 +1220,7 @@ jobs:
           </plist>
           EOF
 
-          if ! xcodebuild -exportArchive \
+          if ! PATH="/usr/bin:$PATH" xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/$SCHEME.xcarchive" \
             -exportPath "$RUNNER_TEMP/export" \
             -exportOptionsPlist "$export_plist" \
@@ -1226,7 +1228,9 @@ jobs:
             -authenticationKeyPath "$key_path" \
             -authenticationKeyID "$APPLE_API_KEY_ID" \
             -authenticationKeyIssuerID "$APPLE_API_ISSUER"; then
-            log="$(ls -1t "$TMPDIR"/*.xcdistributionlogs/IDEDistribution.standard.log 2>/dev/null | head -n 1 || true)"
+            dist_tmp="${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)}"
+            dist_tmp="${dist_tmp%/}"
+            log="$(ls -1t "$dist_tmp"/*.xcdistributionlogs/IDEDistributionPipeline.log "$dist_tmp"/*.xcdistributionlogs/IDEDistribution.standard.log 2>/dev/null | head -n 1 || true)"
             echo "::group::xcodebuild -exportArchive diagnostics"
             if [ -n "$log" ] && [ -f "$log" ]; then
               echo "Newest distribution log: $log"
@@ -1237,7 +1241,7 @@ jobs:
                 tail -n 50 "$log" || true
               fi
             else
-              echo "No IDEDistribution.standard.log found under $TMPDIR"
+              echo "No IDEDistributionPipeline.log or IDEDistribution.standard.log found under $dist_tmp"
             fi
             echo "::endgroup::"
             exit 1

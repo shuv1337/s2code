@@ -482,7 +482,8 @@ echo "$ref" >> "${refs}"`,
       expect(exportStep).toContain('wwdr_download_dir="$RUNNER_TEMP/wwdr"');
       expect(exportStep).toContain("shasum -a 256");
       expect(exportStep).toContain('rm -rf "$RUNNER_TEMP/wwdr"');
-      expect(exportStep).toContain("if ! xcodebuild -exportArchive");
+      expect(exportStep).toContain('if ! PATH="/usr/bin:$PATH" xcodebuild -exportArchive');
+      expect(exportStep).toContain("IDEDistributionPipeline.log");
       expect(exportStep).toContain("IDEDistribution.standard.log");
       expect(exportStep).toContain("error|trust|cert|CSSM|OSStatus|WWDR|4316");
       expect(exportStep).toContain('security import "$cer" -k "$export_keychain" -A');
