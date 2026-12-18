@@ -649,9 +649,22 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           entries: [{ path: agentsCompatDir }],
         });
 
+        // A dangling legacy link to the removed user skills.json still becomes our file.
         yield* fs.remove(profileSkillsJson);
-        yield* fs.symlink(path.join(temporaryDirectory, "missing-skills.json"), profileSkillsJson);
+        yield* fs.symlink(userSkillsJson, profileSkillsJson);
         yield* fs.remove(userSkillsJson);
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect((yield* fs.lstat(profileSkillsJson)).type).toBe("File");
+        expect(decodeJson(yield* fs.readFileString(profileSkillsJson))).toEqual({
+          entries: [{ path: agentsCompatDir }],
+        });
+
+        yield* fs.remove(agentsCompatDir, { recursive: true });
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(Result.isFailure(yield* fs.lstat(profileSkillsJson).pipe(Effect.result))).toBe(true);
+
+        // A dangling custom link is profile-owned and left in place.
+        yield* fs.symlink(path.join(temporaryDirectory, "missing-skills.json"), profileSkillsJson);
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
         expect((yield* fs.lstat(profileSkillsJson)).type).toBe("SymbolicLink");
         expect(yield* fs.readLink(profileSkillsJson)).toBe(
