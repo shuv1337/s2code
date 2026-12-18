@@ -18,9 +18,11 @@ const desktop = NodeFS.readFileSync(
 const due = workflow.split("  due:\n")[1]!.split("\n  preflight:")[0]!;
 const publishSection = workflow.split("  publish:\n")[1]!.split("\n  promote:\n")[0]!;
 const promoteSection = workflow.split("\n  promote:\n")[1]!.split("\n  windows_missing:")[0]!;
+const stepBlock = (job: string, name: string) =>
+  job.split(`      - name: ${name}\n`)[1]!.split("\n      - ")[0]!;
 /** A step's shell script, from a block or a one-line `run:`. */
 const stepScript = (job: string, name: string) => {
-  const step = job.split(`      - name: ${name}\n`)[1]!.split("\n      - ")[0]!;
+  const step = stepBlock(job, name);
   const block = step.split("        run: |\n")[1];
   return block === undefined
     ? step.split("        run: ")[1]!.split("\n")[0]!
@@ -373,7 +375,7 @@ echo "$ref" >> "${refs}"`,
     );
   });
   it("builds the Nitro Android APK on a free runner and never lets it block publish", () => {
-    const job = workflow.split("\n  nitro_android:\n")[1]!.split("\n  publish:\n")[0]!;
+    const job = workflow.split("\n  nitro_android:\n")[1]!.split("\n  nitro_ios_testflight:\n")[0]!;
     expect(job).toContain("    runs-on: ubuntu-24.04\n");
     expect(job).toContain("    continue-on-error: true\n");
     expect(job).not.toContain("environment:");
@@ -399,6 +401,282 @@ echo "$ref" >> "${refs}"`,
       expect(NodeFS.readFileSync(output, "utf8")).toBe("present=false\n");
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it("uploads both iOS apps to TestFlight in parallel without holding up publish", () => {
+    const nitroIos = workflow
+      .split("\n  nitro_ios_testflight:\n")[1]!
+      .split("\n  mobile_ios_testflight:\n")[0]!;
+    const mobileIos = workflow
+      .split("\n  mobile_ios_testflight:\n")[1]!
+      .split("\n  publish:\n")[0]!;
+    for (const job of [nitroIos, mobileIos]) {
+      expect(job).toContain("    needs: [preflight, mac_arm64_ready]\n");
+      expect(job).toContain(
+        "    if: always() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.due == 'true'\n",
+      );
+      expect(job).toContain("    runs-on: shuvbot-macos\n");
+      expect(job).not.toContain("macos-26");
+      expect(job).toContain("    continue-on-error: true\n");
+      expect(job).not.toContain("    environment:");
+      expect(job).toContain("    permissions:\n      contents: read\n");
+      expect(job).toContain("      - name: Check for App Store Connect credentials\n");
+      expect(job).toContain("          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}\n");
+      expect(job).toContain("          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}\n");
+      expect(job).toContain("          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}\n");
+      const selectXcode = stepBlock(job, "Select the newest non-Beta Xcode 27");
+      expect(selectXcode).toContain("/Applications/Xcode-27*.app");
+      expect(selectXcode).toContain("/Applications/Xcode_27*.app");
+      expect(selectXcode).toContain("*Beta*|*beta*");
+      expect(selectXcode).toContain('DEVELOPER_DIR="$xcode/Contents/Developer"');
+      expect(selectXcode).toContain('echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"');
+      expect(selectXcode).toContain("xcodebuild -version && swift --version");
+      expect(selectXcode).not.toContain("sudo xcode-select");
+      expect(job).not.toContain("Write App Store Connect auth key");
+      expect(job).not.toContain("ASC_KEY_PATH");
+      expect(job).not.toContain("NITRO_ASC_KEY_PATH");
+      expect(job).not.toContain("Xcode_27.1.app");
+      expect(job).not.toContain("ARK85ZXQ4Z");
+      expect(job).not.toContain("com.t3tools.");
+      expect(job).toContain("      - name: Checkout\n");
+      expect(job).toContain("          ref: ${{ needs.preflight.outputs.ref }}\n");
+      expect(job).toContain("          persist-credentials: false\n");
+      expect(job).toContain("      - name: Drop checkout credentials\n");
+      expect(job).toContain("      - name: Compare with the last upload\n");
+      expect(job).toContain(
+        "        if: steps.asc.outputs.present == 'true' && github.event_name == 'schedule'\n",
+      );
+      const buildNumberStep = stepBlock(job, "Compute next TestFlight build number");
+      expect(buildNumberStep).toContain("APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}");
+      expect(buildNumberStep).not.toContain("APPLE_API_KEY_PATH");
+      const beforeArchive = job.split("      - name: Archive iOS app\n")[0]!;
+      expect(beforeArchive).not.toContain("AuthKey_");
+      expect(beforeArchive).not.toContain(".p8");
+      expect(beforeArchive).not.toContain("umask 077");
+      expect(job).toContain("      - name: Export and upload to TestFlight\n");
+      const exportStep = stepBlock(job, "Export and upload to TestFlight");
+      expect(exportStep).toContain("APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}");
+      expect(exportStep).toContain('key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"');
+      expect(exportStep).toContain("trap 'rm -f \"$key_path\"' EXIT");
+      expect(exportStep).toContain("umask 077");
+      expect(exportStep).toContain("xcodebuild -exportArchive");
+      expect(exportStep).toContain("-allowProvisioningUpdates");
+      expect(exportStep).toContain('-authenticationKeyPath "$key_path"');
+      expect(exportStep).toContain('-authenticationKeyID "$APPLE_API_KEY_ID"');
+      expect(exportStep).toContain('-authenticationKeyIssuerID "$APPLE_API_ISSUER"');
+      expect(exportStep).toContain("<key>destination</key>");
+      expect(exportStep).toContain("<string>upload</string>");
+      expect(exportStep).toContain("<string>app-store-connect</string>");
+      expect(exportStep).toContain("<string>automatic</string>");
+      expect(exportStep).toContain("<string>${team_id}</string>");
+      expect(exportStep).toContain("<key>manageAppVersionAndBuildNumber</key>");
+      expect(exportStep).toContain("<false/>");
+      expect(exportStep).toContain("<key>uploadSymbols</key>");
+      expect(exportStep).toContain("<true/>");
+      expect(exportStep).not.toContain(".p12");
+      expect(job).toContain('          team_id="${APPLE_TEAM_ID:-7H54B326YZ}"\n');
+      const archiveStep = stepBlock(job, "Archive iOS app");
+      for (const flag of [
+        "CODE_SIGN_STYLE=Manual",
+        'CODE_SIGN_IDENTITY="-"',
+        'PROVISIONING_PROFILE_SPECIFIER=""',
+        "PROVISIONING_PROFILE_REQUIRED=NO",
+        "PROVISIONING_PROFILE_SUPPORTED=NO",
+        "AD_HOC_CODE_SIGNING_ALLOWED=YES",
+        "CODE_SIGNING_REQUIRED=NO",
+        'DEVELOPMENT_TEAM="$team_id"',
+        'AppIdentifierPrefix="${team_id}."',
+        'CURRENT_PROJECT_VERSION="$NEXT_BUILD"',
+      ]) {
+        expect(archiveStep).toContain(flag);
+      }
+      expect(archiveStep).not.toContain("secrets.");
+      expect(job).not.toContain("EXPO_TOKEN");
+      expect(job).not.toContain("LOCAL_BUILD_NUMBER");
+      const cleanup = stepBlock(job, "Clean up App Store Connect credentials");
+      expect(cleanup).toContain("        if: always()\n");
+      expect(cleanup).toContain("ExportOptions.plist");
+      expect(cleanup).toContain("AuthKey_*.p8");
+      expect(job).toContain("record/uploaded-at");
+      expect(job).toContain("30 * 24 * 3600");
+      expect(job).toContain("NEXT_BUILD - 1");
+    }
+
+    // The iOS jobs upload directly and must never enter publish's needs.
+    expect(publishSection).not.toContain("nitro_ios_testflight");
+    expect(publishSection).not.toContain("mobile_ios_testflight");
+
+    expect(nitroIos).toContain("      group: mobile-nitro-ios-testflight\n");
+    expect(nitroIos).toContain("      cancel-in-progress: false\n");
+    expect(nitroIos).toContain("    timeout-minutes: 60\n");
+    expect(nitroIos).toContain("      - name: Setup Bun\n");
+    expect(nitroIos).toContain("oven-sh/setup-bun@");
+    expect(nitroIos).toContain("          install-args: --filter=@t3tools/mobile-nitro...\n");
+    expect(nitroIos).toContain("      - name: Cache T3Markdown vendor\n");
+    expect(nitroIos).toContain("      - name: Cache SwiftPM SourcePackages\n");
+    expect(nitroIos).toContain("      - name: Cache Xcode compilation results\n");
+    expect(nitroIos).toContain("          ASC_BUNDLE_ID: dev.shuv.s2code.nitro\n");
+    expect(nitroIos).toContain(
+      "          PBXPROJ_PATH: apps/mobile-nitro/ios/ReactNitro.xcodeproj/project.pbxproj\n",
+    );
+    expect(nitroIos).toContain("nitro-ios-testflight-v1-");
+    expect(nitroIos).toContain("native-fingerprint.ts ios");
+    expect(nitroIos).toContain("ios-release-identity.ts");
+    expect(nitroIos).toContain("WORKFLOW_HASH: ${{ hashFiles('.github/workflows/release.yml') }}");
+    expect(nitroIos).toContain("      - name: Prepare native iOS project\n");
+    for (const stepName of [
+      "Prepare native iOS project",
+      "Identify the release",
+      "Archive iOS app",
+    ]) {
+      const block = stepBlock(nitroIos, stepName);
+      for (const [name, output] of [
+        ["MOBILE_RELAY_URL", "relay_url"],
+        ["EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "clerk_publishable_key"],
+        ["EXPO_PUBLIC_CLERK_JWT_TEMPLATE", "clerk_jwt_template"],
+      ]) {
+        expect(block).toContain(`${name}: \${{ needs.preflight.outputs.${output} }}`);
+      }
+      expect(block).not.toContain("secrets.");
+    }
+
+    expect(mobileIos).toContain("      group: mobile-ios-testflight\n");
+    expect(mobileIos).toContain(
+      "    env:\n      NODE_OPTIONS: --max-old-space-size=8192\n    steps:\n",
+    );
+    expect(mobileIos).toContain("          ASC_BUNDLE_ID: dev.shuv.shuv2code.nightly\n");
+    expect(mobileIos).toContain("          PBXPROJ_PATH: ${{ steps.prebuild.outputs.pbxproj }}\n");
+    expect(mobileIos).toContain("mobile-ios-testflight-v1-");
+    expect(mobileIos).toContain(
+      "SOURCE_HASH: ${{ hashFiles('apps/mobile/**', 'apps/watch/**', 'assets/**', 'packages/**', 'patches/**', 'pnpm-lock.yaml', 'scripts/lib/mobile-release-identity.ts', 'scripts/lib/public-config.ts', 'scripts/lib/brand-assets.ts') }}",
+    );
+    expect(mobileIos).toContain("WORKFLOW_HASH: ${{ hashFiles('.github/workflows/release.yml') }}");
+    const identifyStep = stepBlock(mobileIos, "Identify the release");
+    for (const [name, output] of [
+      ["MOBILE_RELAY_URL", "relay_url"],
+      ["EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "clerk_publishable_key"],
+      ["EXPO_PUBLIC_CLERK_JWT_TEMPLATE", "clerk_jwt_template"],
+    ]) {
+      expect(identifyStep).toContain(`${name}: \${{ needs.preflight.outputs.${output} }}`);
+    }
+    expect(identifyStep).toContain("connect_hash=");
+    expect(identifyStep).toContain("shasum -a 256");
+    expect(identifyStep).toContain(
+      'identity="${SOURCE_HASH}-${connect_hash::16}-${WORKFLOW_HASH::16}"',
+    );
+    expect(mobileIos).toContain("expo prebuild --platform ios --clean --no-install");
+    expect(mobileIos).toContain("      - name: Install CocoaPods dependencies\n");
+    expect(mobileIos).toContain("          pod install\n");
+    expect(mobileIos).not.toContain("MOBILE_AUTH_DOMAIN");
+    expect(mobileIos).not.toContain("MOBILE_RELEASE_INTENT");
+    const prebuildStep = stepBlock(mobileIos, "Prebuild iOS project");
+    expect(prebuildStep).toContain("projects=(ios/*.xcodeproj)");
+    expect(prebuildStep).toContain('scheme="$(basename "${projects[0]}" .xcodeproj)"');
+    expect(prebuildStep).not.toContain("ios/*.xcworkspace");
+    expect(prebuildStep).not.toContain("workspace=apps/mobile/");
+    const podsStep = stepBlock(mobileIos, "Install CocoaPods dependencies");
+    expect(podsStep).toContain("        id: pods\n");
+    expect(podsStep).toContain('workspace="${SCHEME}.xcworkspace"');
+    expect(podsStep).toContain('echo "workspace=apps/mobile/ios/$workspace" >> "$GITHUB_OUTPUT"');
+    expect(podsStep).not.toContain("secrets.");
+    const archiveMobile = stepBlock(mobileIos, "Archive iOS app");
+    expect(archiveMobile).toContain('-workspace "${{ steps.pods.outputs.workspace }}"');
+    expect(archiveMobile).toContain("'CODE_SIGN_IDENTITY[sdk=iphoneos*]=-'");
+    expect(archiveMobile).toContain("'CODE_SIGN_IDENTITY[sdk=watchos*]=-'");
+    const stampStep = stepBlock(mobileIos, "Stamp CFBundleVersion");
+    expect(stampStep).toContain("/usr/libexec/PlistBuddy");
+    expect(stampStep).toContain("apps/mobile/ios/${scheme}/Info.plist");
+    expect(stampStep).toContain("apps/mobile/ios/ExpoWidgetsTarget/Info.plist");
+    expect(stampStep).toContain("CFBundleVersion");
+    expect(stampStep).toContain("NEXT_BUILD");
+    const verifyArchive = stepBlock(mobileIos, "Verify archived build numbers");
+    expect(verifyArchive).toContain("Products/Applications");
+    expect(verifyArchive).toContain("Info.plist");
+    expect(verifyArchive).toContain("CFBundleVersion");
+    expect(verifyArchive).toContain("NEXT_BUILD");
+    expect(verifyArchive).toContain("*.appex");
+    expect(mobileIos.indexOf("- name: Stamp CFBundleVersion")).toBeLessThan(
+      mobileIos.indexOf("- name: Archive iOS app"),
+    );
+    expect(mobileIos.indexOf("- name: Archive iOS app")).toBeLessThan(
+      mobileIos.indexOf("- name: Verify archived build numbers"),
+    );
+    for (const stepName of [
+      "Prebuild iOS project",
+      "Install CocoaPods dependencies",
+      "Archive iOS app",
+    ]) {
+      const block = stepBlock(mobileIos, stepName);
+      expect(block).toContain("APP_VARIANT: preview");
+      expect(block).toContain("MOBILE_RELEASE_PLATFORM: ios");
+      for (const [name, output] of [
+        ["MOBILE_RELAY_URL", "relay_url"],
+        ["EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "clerk_publishable_key"],
+        ["EXPO_PUBLIC_CLERK_JWT_TEMPLATE", "clerk_jwt_template"],
+      ]) {
+        expect(block).toContain(`${name}: \${{ needs.preflight.outputs.${output} }}`);
+      }
+      expect(block).toContain(
+        "APPLE_TEAM_ID: ${{ needs.preflight.outputs.apple_team_id || vars.APPLE_TEAM_ID }}",
+      );
+      expect(block).toContain('MOBILE_PUSH_ENABLED: "1"');
+      expect(block).toContain('MOBILE_AUTH_ENABLED: "1"');
+      expect(block).toContain("MOBILE_IOS_APS_ENVIRONMENT: production");
+      expect(block).not.toContain("secrets.");
+    }
+
+    // Missing App Store Connect credentials warn and skip instead of failing.
+    for (const [label, job] of [
+      ["nitro", nitroIos],
+      ["mobile", mobileIos],
+    ] as const) {
+      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), `ios-testflight-${label}-`));
+      try {
+        const output = NodePath.join(root, "github-output");
+        const run = (env: Record<string, string>) => {
+          NodeFS.writeFileSync(output, "");
+          return runStep(job, "Check for App Store Connect credentials", root, root, {
+            GITHUB_OUTPUT: output,
+            ...env,
+          });
+        };
+        const missing = run({
+          APPLE_API_KEY: "",
+          APPLE_API_KEY_ID: "",
+          APPLE_API_ISSUER: "",
+        });
+        expect(missing.status, missing.stderr).toBe(0);
+        expect(missing.stdout).toContain("::warning::");
+        expect(NodeFS.readFileSync(output, "utf8")).toBe("present=false\n");
+        const partial = run({
+          APPLE_API_KEY: "key",
+          APPLE_API_KEY_ID: "",
+          APPLE_API_ISSUER: "issuer",
+        });
+        expect(partial.status, partial.stderr).toBe(0);
+        expect(partial.stdout).toContain("APPLE_API_KEY_ID");
+        expect(NodeFS.readFileSync(output, "utf8")).toBe("present=false\n");
+        const present = run({
+          APPLE_API_KEY: "key",
+          APPLE_API_KEY_ID: "1234567890",
+          APPLE_API_ISSUER: "issuer",
+        });
+        expect(present.status, present.stderr).toBe(0);
+        expect(NodeFS.readFileSync(output, "utf8")).toBe("present=true\n");
+
+        NodeFS.writeFileSync(NodePath.join(root, "ExportOptions.plist"), "plist");
+        NodeFS.writeFileSync(NodePath.join(root, "AuthKey_TEST.p8"), "secret");
+        NodeFS.writeFileSync(NodePath.join(root, "keep.txt"), "keep");
+        const cleanup = runStep(job, "Clean up App Store Connect credentials", root, root, {
+          RUNNER_TEMP: root,
+        });
+        expect(cleanup.status, cleanup.stderr).toBe(0);
+        expect(NodeFS.existsSync(NodePath.join(root, "ExportOptions.plist"))).toBe(false);
+        expect(NodeFS.existsSync(NodePath.join(root, "AuthKey_TEST.p8"))).toBe(false);
+        expect(NodeFS.existsSync(NodePath.join(root, "keep.txt"))).toBe(true);
+      } finally {
+        NodeFS.rmSync(root, { recursive: true, force: true });
+      }
     }
   });
   it("leaves preview signing outside the release environment and supplies the packager's existing config names", () => {
