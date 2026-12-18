@@ -178,6 +178,7 @@ import {
   readableDelegatedTaskId,
   threadNotFound,
   validateThreadWaitTimeoutMs,
+  launchCommandId,
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -194,6 +195,8 @@ import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { fileChangeOperation } from "@t3tools/shared/toolActivity";
+
+import * as Digest from "effect/crypto/Digest";
 
 const TASK_WAKE_EVENTS = [
   { thread: "parent", eventType: "subagent.updated" },
@@ -1692,6 +1695,7 @@ function threadListRowsWithinBudget(
 const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
   const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
@@ -3907,7 +3911,12 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-        return repositories === undefined ? {} : { repositories };
+        if (repositories === undefined) return {};
+        // At the project root these are every repository, picked because the agent cannot name
+        // them; a parent's task folder holds ones someone chose.
+        return parent.thread.worktreePath === null
+          ? { repositories, discoveredOptional: true }
+          : { repositories };
       });
       if (
         input.isolation === "worktree" &&
@@ -4550,8 +4559,17 @@ const make = Effect.gen(function* () {
         input.statuses === undefined || input.statuses.length === 0
           ? null
           : new Set(input.statuses);
+      const threadId =
+        input.clientRequestId === undefined
+          ? undefined
+          : ThreadId.make(
+              yield* launchCommandId(scope.requestNamespace, input.clientRequestId).pipe(
+                Effect.provideService(Digest.Digest, digest),
+              ),
+            );
       const projectThreads = yield* threadManagement
         .listProjectThreads({
+          threadId,
           projectId: projectId ?? undefined,
           includeSubagents: input.includeSubagents !== false,
           // The index can rule out inactive threads. Shells still determine the exact status.
@@ -5082,6 +5100,7 @@ export const layer: Layer.Layer<
   OrchestratorMcpService,
   never,
   | SecureRandom.SecureRandom
+  | Digest.Digest
   | ThreadManagementService.ThreadManagementService
   | ThreadLaunchService.ThreadLaunchService
   | GitVcsDriver.GitVcsDriver

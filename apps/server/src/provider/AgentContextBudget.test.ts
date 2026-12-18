@@ -120,6 +120,8 @@ import budget from "./agentContextBudget.json" with { type: "json" };
 
 import * as HomeWidgets from "../homeWidgets.ts";
 
+import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
+
 const layerOfflineHttpClient = Layer.succeed(
   HttpClient.HttpClient,
   HttpClient.make((request) =>
@@ -320,6 +322,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(layerPeersAndHandoff),
 );
 
@@ -360,6 +363,7 @@ const layerAdvertisedToolsWithSearch = Layer.mergeAll(
   McpHttpServer.layerToolExposure,
 ).pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(layerPeersAndHandoff),
 );
 

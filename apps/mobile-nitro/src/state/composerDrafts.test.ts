@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import {
   formatComposerContextReference,
   threadContextRecord,
@@ -6,7 +6,7 @@ import {
 import { AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
-const storage = vi.hoisted(() => ({
+const { readCacheFile, writeCacheFile, removeCacheFiles, environmentClears } = vi.hoisted(() => ({
   readCacheFile: vi.fn(async () =>
     JSON.stringify({
       version: 1,
@@ -20,19 +20,35 @@ const storage = vi.hoisted(() => ({
       },
     }),
   ),
-  writeCacheFile: vi.fn(async (_name: string, _value: string) => {}),
+  writeCacheFile: vi.fn(async (_name: string, _contents: string) => {}),
+  removeCacheFiles: vi.fn(async (_path: string) => {}),
+  environmentClears: [] as Array<(environmentId: string) => Promise<void> | void>,
 }));
-vi.mock("../platform/native.ts", () => ({ t3Platform: () => storage }));
+
+vi.mock("../connection/environmentOwnedData.ts", () => ({
+  clearWhenEnvironmentRemoved: (clear: (environmentId: string) => Promise<void> | void) =>
+    environmentClears.push(clear),
+}));
+
+vi.mock("../platform/native.ts", () => ({
+  t3Platform: () => ({
+    readCacheFile,
+    writeCacheFile,
+    removeCacheFiles,
+  }),
+}));
 vi.mock("./registry.ts", () => ({ appAtomRegistry: AtomRegistry.make() }));
 
 const {
   addComposerDraftRecord,
   clearComposerDraft,
   composerDraftContext,
+  flushComposerDrafts,
   readComposerDraft,
   restoreComposerDraft,
   setComposerDraftModelAlias,
   setComposerDraftText,
+  setNewChatTarget,
   waitForComposerDraftsLoaded,
 } = await import("./composerDrafts.ts");
 
@@ -43,13 +59,13 @@ it("restores an alias-only draft and durably clears that alias after a concrete 
   await waitForComposerDraftsLoaded();
   expect(readComposerDraft(key).modelAlias).toBe("fast");
   await setComposerDraftModelAlias(key, "deep");
-  expect(JSON.parse(storage.writeCacheFile.mock.lastCall![1]).drafts[key]).toEqual({
+  expect(JSON.parse(writeCacheFile.mock.lastCall![1]).drafts[key]).toEqual({
     text: "",
     modelAlias: "deep",
   });
   await setComposerDraftModelAlias(key, undefined);
   expect(readComposerDraft(key).modelAlias).toBeUndefined();
-  expect(JSON.parse(storage.writeCacheFile.mock.lastCall![1]).drafts[key]).toBeUndefined();
+  expect(JSON.parse(writeCacheFile.mock.lastCall![1]).drafts[key]).toBeUndefined();
 });
 
 it("sends the renamed thread's record for a chip written before the rename", () => {
@@ -89,4 +105,43 @@ it("returns an edit left open at quit to its thread's composer only when that is
   expect(readComposerDraft("env:idle~queued-edit~run-1").text).toBe("");
   expect(readComposerDraft("env:typing").text).toBe("Unsent draft");
   expect(readComposerDraft("env:typing~queued-edit~run-2").text).toBe("");
+});
+
+it("writes an edit at once when the app leaves the foreground", async () => {
+  setComposerDraftText("env:backgrounded", "Pasted just now");
+  await flushComposerDrafts();
+  expect(writeCacheFile.mock.lastCall?.[1]).toContain("Pasted just now");
+});
+
+it("drops a removed environment's unsent new chat, picks and files included", async () => {
+  const target = {
+    environmentId: EnvironmentId.make("removed"),
+    threadId: ThreadId.make("unsent"),
+    projectId: ProjectId.make("project"),
+    workspaceMode: null,
+    baseBranch: null,
+    startFromOrigin: null,
+    repositories: null,
+  };
+  const photo = {
+    id: "photo",
+    path: "composer-attachments/photo.png",
+    name: "photo.png",
+    mimeType: "image/png",
+    sizeBytes: 10,
+    kind: "image" as const,
+    width: 1,
+    height: 1,
+    thumbnailPath: "composer-attachments/thumbnail.png",
+  };
+  setNewChatTarget(target, { attachments: [photo] });
+  await flushComposerDrafts();
+  expect(writeCacheFile.mock.lastCall?.[1]).toContain("removed:unsent");
+
+  for (const clear of environmentClears) await clear("removed");
+  await flushComposerDrafts();
+  expect(removeCacheFiles).toHaveBeenCalledWith(photo.path);
+  expect(removeCacheFiles).toHaveBeenCalledWith(photo.thumbnailPath);
+  expect(readComposerDraft("removed:unsent")).toEqual({ text: "", records: [] });
+  expect(writeCacheFile.mock.lastCall?.[1]).not.toContain("removed:unsent");
 });

@@ -453,14 +453,21 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     path,
     input.profileDirectory,
   );
-  const userSkillRoot = Effect.fn("antigravityUserSkillRoot")(function* (
+  const userRoot = (directory: string) => ({ directory, scope: "user", agentRoot: false });
+  const userSkillRoots = Effect.fn("antigravityUserSkillRoots")(function* (
     profile: string,
     global: string,
   ) {
     const info = yield* readIfPresent(fileSystem.lstat(profile), profile);
-    if (info?.type !== "Directory") return global;
+    if (info?.type === "SymbolicLink") {
+      const target = yield* readIfPresent(fileSystem.readLink(profile), profile);
+      const root = target === undefined ? global : path.resolve(path.dirname(profile), target);
+      // Before profile preparation, a custom link and the global root can both supply skills.
+      if (root !== global) return [userRoot(root), userRoot(global)];
+    }
+    if (info?.type !== "Directory") return [userRoot(global)];
     const entries = yield* readIfPresent(fileSystem.readDirectory(profile), profile);
-    return entries?.length ? profile : global;
+    return [userRoot(entries?.length ? profile : global)];
   });
   const budget: ScanBudget = {
     remainingBytes: MAX_SCAN_BYTES,
@@ -671,12 +678,12 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     }
   }
 
-  yield* scanDirectory(
-    yield* userSkillRoot(profileConfigSkills, configSkills),
-    "user",
-    "directory",
-  );
-  yield* scanDirectory(yield* userSkillRoot(profileCliSkills, cliSkills), "user", "directory");
+  for (const root of [
+    ...(yield* userSkillRoots(profileConfigSkills, configSkills)),
+    ...(yield* userSkillRoots(profileCliSkills, cliSkills)),
+  ]) {
+    yield* scanDirectory(root.directory, root.scope, root.agentRoot ? "agent-root" : "directory");
+  }
 
   const declaredUserSkillPaths = new Set<string>();
   for (const configDir of [

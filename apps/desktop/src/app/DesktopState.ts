@@ -22,6 +22,8 @@ export class DesktopState extends Context.Service<
     // without going through before-quit. Scoped to one `quitting` hold: whoever resets
     // `quitting` to false must also clear this, or a later hold inherits a stale timestamp.
     readonly externalQuitSignalSinceNanos: Ref.Ref<bigint | null>;
+    // A plain quit destroyed every window and waits on shutdown; no restart or install owns the exit.
+    readonly quitClosedWindows: Ref.Ref<boolean>;
     // Set by DesktopUpdates.configure, which runs before the first backend start.
     readonly canInstallUpdates: Ref.Ref<boolean>;
     readonly primaryBackendStartup: SubscriptionRef.SubscriptionRef<PrimaryBackendStartup>;
@@ -33,6 +35,7 @@ const make = Effect.all({
   backendReady: Ref.make(false),
   quitting: Ref.make(false),
   externalQuitSignalSinceNanos: Ref.make<bigint | null>(null),
+  quitClosedWindows: Ref.make(false),
   canInstallUpdates: Ref.make(false),
   primaryBackendStartup: SubscriptionRef.make<PrimaryBackendStartup>({ _tag: "Starting" }),
   databaseMigrationProgress: Ref.make<DatabaseMigrationProgress | null>(null),

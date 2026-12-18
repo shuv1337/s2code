@@ -175,6 +175,8 @@ import { WelcomeRouteScreen } from "./features/connection/WelcomeRouteScreen";
 import { initialWindowMetrics } from "react-native-safe-area-context";
 import { AccountRouteScreen, AccountSheetHost } from "./features/layout/account-presentation";
 
+import { ThreadGroupEditSheet } from "./features/threads/ThreadGroupEditSheet";
+
 const settingsPage = () => pageRoute({ itemStyle: "standard" });
 
 const { title: _compactBrandTitle, ...compactBrandHeaderOptions } = getCompactBrandHeaderOptions();
@@ -836,6 +838,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadBackgroundWork: createNativeStackScreen({
       screen: ThreadBackgroundWorkSheet,
       options: sheetRoute({ detent: 0.82, androidMaxDetent: 0.95 }),
+    }),
+    ThreadGroupEdit: createNativeStackScreen({
+      screen: ThreadGroupEditSheet,
+      options: sheetRoute({ detent: 0.82, itemStyle: "editor" }),
     }),
     ThreadAgents: createNativeStackScreen({
       screen: ThreadAgentsSheet,

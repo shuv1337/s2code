@@ -15,6 +15,7 @@ import type { QueuedNewChat } from "./threadOutbox.ts";
 const mocks = vi.hoisted(() => ({
   readCacheFile: vi.fn<() => Promise<string | undefined>>(),
   writeCacheFile: vi.fn(async (_name: string, _content: string) => {}),
+  removeCacheFiles: vi.fn(async () => {}),
   uploadAttachmentsForSend: vi.fn(),
   setComposerDraftModelAlias: vi.fn(async () => {}),
   startTurn: vi.fn(),
