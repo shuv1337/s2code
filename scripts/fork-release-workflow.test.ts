@@ -411,8 +411,10 @@ echo "$ref" >> "${refs}"`,
       .split("\n  mobile_ios_testflight:\n")[1]!
       .split("\n  publish:\n")[0]!;
     for (const job of [nitroIos, mobileIos]) {
-      expect(job).toContain("    needs: preflight\n");
-      expect(job).toContain("    if: needs.preflight.outputs.due == 'true'\n");
+      expect(job).toContain("    needs: [preflight, mac_arm64_ready]\n");
+      expect(job).toContain(
+        "    if: always() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.due == 'true'\n",
+      );
       expect(job).toContain("    runs-on: shuvbot-macos\n");
       expect(job).not.toContain("macos-26");
       expect(job).toContain("    continue-on-error: true\n");

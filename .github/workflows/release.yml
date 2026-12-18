@@ -485,12 +485,12 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # Both iOS apps upload directly to App Store Connect in parallel with the
-  # desktop and npm release. A TestFlight failure never holds up publish.
+  # Both iOS apps upload directly to App Store Connect after desktop_mac_arm64 frees
+  # shuvbot-macos so they never starve the desktop build. A TestFlight failure never holds up publish.
   nitro_ios_testflight:
     name: Nitro iOS TestFlight
-    needs: preflight
-    if: needs.preflight.outputs.due == 'true'
+    needs: [preflight, mac_arm64_ready]
+    if: always() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.due == 'true'
     runs-on: shuvbot-macos
     timeout-minutes: 60
     continue-on-error: true
@@ -772,8 +772,8 @@ jobs:
 
   mobile_ios_testflight:
     name: Mobile iOS TestFlight
-    needs: preflight
-    if: needs.preflight.outputs.due == 'true'
+    needs: [preflight, mac_arm64_ready]
+    if: always() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.due == 'true'
     runs-on: shuvbot-macos
     timeout-minutes: 90
     continue-on-error: true
