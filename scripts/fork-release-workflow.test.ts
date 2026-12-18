@@ -471,6 +471,20 @@ echo "$ref" >> "${refs}"`,
       );
       expect(exportStep).toContain("AppleWWDRCA-2030.cer");
       expect(exportStep).toContain("AppleWWDRCAG6.cer");
+      expect(exportStep).toContain("AppleWWDRCAG4.cer");
+      expect(exportStep).toContain("AppleWWDRCAG5.cer");
+      expect(exportStep).toContain(
+        "ea4757885538dd8cb59ff4556f676087d83c85e70902c122e42c0808b5bce14c",
+      );
+      expect(exportStep).toContain(
+        "53fd008278e5a595fe1e908ae9c5e5675f26243264a5a6438c023e3ce2870760",
+      );
+      expect(exportStep).toContain('wwdr_download_dir="$RUNNER_TEMP/wwdr"');
+      expect(exportStep).toContain("shasum -a 256");
+      expect(exportStep).toContain('rm -rf "$RUNNER_TEMP/wwdr"');
+      expect(exportStep).toContain("if ! xcodebuild -exportArchive");
+      expect(exportStep).toContain("IDEDistribution.standard.log");
+      expect(exportStep).toContain("error|trust|cert|CSSM|OSStatus|WWDR|4316");
       expect(exportStep).toContain('security import "$cer" -k "$export_keychain" -A');
       expect(exportStep).toContain(
         'echo "::warning::No WWDR intermediate certificate was imported from $wwdr_dir"',
