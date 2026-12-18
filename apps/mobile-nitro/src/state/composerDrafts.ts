@@ -203,6 +203,8 @@ function update(
     ...current,
     drafts: { ...current.drafts, [key]: transform(current.drafts[key] ?? EMPTY_DRAFT) },
   });
+  clearTimeout(timer);
+  timer = undefined;
   if (saveImmediately) return save();
   scheduleSave();
 }
