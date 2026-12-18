@@ -793,6 +793,7 @@ jobs:
             -authenticationKeyID "$APPLE_API_KEY_ID" \
             -authenticationKeyIssuerID "$APPLE_API_ISSUER"; then
             dist_tmp="${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)}"
+            dist_tmp="${dist_tmp%/}"
             log="$(ls -1t "$dist_tmp"/*.xcdistributionlogs/IDEDistributionPipeline.log "$dist_tmp"/*.xcdistributionlogs/IDEDistribution.standard.log 2>/dev/null | head -n 1 || true)"
             echo "::group::xcodebuild -exportArchive diagnostics"
             if [ -n "$log" ] && [ -f "$log" ]; then
@@ -1228,6 +1229,7 @@ jobs:
             -authenticationKeyID "$APPLE_API_KEY_ID" \
             -authenticationKeyIssuerID "$APPLE_API_ISSUER"; then
             dist_tmp="${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)}"
+            dist_tmp="${dist_tmp%/}"
             log="$(ls -1t "$dist_tmp"/*.xcdistributionlogs/IDEDistributionPipeline.log "$dist_tmp"/*.xcdistributionlogs/IDEDistribution.standard.log 2>/dev/null | head -n 1 || true)"
             echo "::group::xcodebuild -exportArchive diagnostics"
             if [ -n "$log" ] && [ -f "$log" ]; then
