@@ -1781,16 +1781,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         token.id !== "title" &&
         token.id !== "time",
     );
+  const otherLineTokens = (["top", "middle", "bottom"] as const)
+    .filter((line) => line !== titleLine)
+    .flatMap((line) => withoutFolderItems(props.layout[line]));
   const outlineEnd = (["pullRequest", "agents"] as const).flatMap((id) =>
-    [...props.layout.top, ...props.layout.middle, ...props.layout.bottom].filter(
-      (token) => endsOutline(token) && token.id === id,
-    ),
+    otherLineTokens.filter((token) => endsOutline(token) && token.id === id),
   );
   const joinedLine = withoutStraySpacers(
-    (["top", "middle", "bottom"] as const)
-      .filter((line) => line !== titleLine)
-      .flatMap((line) => withoutFolderItems(props.layout[line]))
-      .concat(outlineEnd),
+    otherLineTokens.filter((token) => !endsOutline(token)).concat(outlineEnd),
   );
   // In the row layout an end sits right after a spacer, or after a title stretching on a line
   // without one. The joined line has no title, and may have lost its spacers, so it adds one back.
@@ -1820,7 +1818,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const keepOutlineBottom =
     variant === "outline" &&
     hasProviderIcon &&
-    joinedLine.some((token) => token.id === "agents");
+    underTitleLine.some((token) => token.id === "agents");
   const resolvedLines = resolveSidebarRowLines(
     inFolderVariant
       ? {
