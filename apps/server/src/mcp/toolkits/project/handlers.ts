@@ -17,9 +17,7 @@ import {
   type RunId,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
-import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -64,6 +62,7 @@ import {
   readCaller,
   resolveProjectId,
   unavailable,
+  launchCommandId,
 } from "../../threadAccess.ts";
 import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
@@ -203,18 +202,6 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   const branch = head?.exitCode === 0 ? head.stdout.trim() : "";
   if (branch.length === 0) return yield* unreadable;
   return { type: "worktree" as const, baseRef: branch };
-});
-
-/** A fixed-length id, so a long key fits in the scratch folder name derived from it. */
-const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
-  namespace: string,
-  key: string,
-) {
-  const crypto = yield* Digest.Digest;
-  // oxlint-disable-next-line effecttsgo/global-json-in-effect -- a JSON pair keeps the caller apart from the key.
-  const bytes = new TextEncoder().encode(JSON.stringify([namespace, key]));
-  const digest = yield* crypto.digest(Digest.sha256, bytes).pipe(Effect.mapError(unavailable));
-  return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
 });
 
 const poolLaunchSelection = Effect.fn("mcp.poolLaunchSelection")(function* (input: {
@@ -868,9 +855,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "Every message needs a createdAt that is a date.",
           });
+        const handoffs = yield* HandoffImport.HandoffImport;
+        const uploadOwner = McpInvocationContext.pendingUploadOwner(scope);
+        const { projectId, workspace: scratch } = yield* handoffs.destination(input, uploadOwner);
         const projects = yield* access;
         const project = yield* projects
-          .getById(input.projectId)
+          .getById(projectId)
           .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
         if (project === undefined)
           return yield* new OrchestratorMcpFailure({
@@ -917,25 +907,26 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           supportedRuntimeModes: provider?.supportedRuntimeModes,
         });
         const imports = yield* ThreadImportService.ThreadImportService;
-        const handoffs = yield* HandoffImport.HandoffImport;
         const bundle = input.bundle;
         const workspace =
           bundle === undefined
-            ? undefined
-            : handoffs.applyBundle({
-                projectId: input.projectId,
-                repoRoot: project.workspaceRoot,
-                handoffId: input.source.handoffId,
-                fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
-                bundle,
-                subagentBranches: input.subagentBranches,
-                uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-              });
+            ? scratch
+            : () =>
+                handoffs.applyBundle({
+                  projectId,
+                  repoRoot: project.workspaceRoot,
+                  handoffId: input.source.handoffId,
+                  fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+                  bundle,
+                  subagentBranches: input.subagentBranches,
+                  uploadOwner,
+                });
         // A moved thread keeps its group only where Thread groups is on.
         const { group, ...moved } = input;
         return yield* imports
           .importThread({
             ...moved,
+            projectId,
             ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
             ...(worktreePath === undefined ? {} : { worktreePath }),
             runtimeMode: offeredMode,

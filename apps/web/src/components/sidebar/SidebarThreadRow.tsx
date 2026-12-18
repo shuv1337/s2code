@@ -1781,30 +1781,53 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         token.id !== "title" &&
         token.id !== "time",
     );
-  const otherLineTokens = (["top", "middle", "bottom"] as const)
-    .filter((line) => line !== titleLine)
-    .flatMap((line) => withoutFolderItems(props.layout[line]));
-  const outlineBottomTokens = withoutStraySpacers(
-    otherLineTokens
-      .filter((token) => !endsOutline(token))
-      .concat(
-        (["pullRequest", "agents"] as const).flatMap((id) =>
-          otherLineTokens.filter((token) => endsOutline(token) && token.id === id),
-        ),
-      ),
+  const outlineEnd = (["pullRequest", "agents"] as const).flatMap((id) =>
+    [...props.layout.top, ...props.layout.middle, ...props.layout.bottom].filter(
+      (token) => endsOutline(token) && token.id === id,
+    ),
   );
+  const joinedLine = withoutStraySpacers(
+    (["top", "middle", "bottom"] as const)
+      .filter((line) => line !== titleLine)
+      .flatMap((line) => withoutFolderItems(props.layout[line]))
+      .concat(outlineEnd),
+  );
+  // In the row layout an end sits right after a spacer, or after a title stretching on a line
+  // without one. The joined line has no title, and may have lost its spacers, so it adds one back.
+  const sitsRight = (token: SidebarRowToken) => {
+    const line =
+      (["top", "middle", "bottom"] as const)
+        .map((name) => props.layout[name])
+        .find((tokens) => tokens.includes(token)) ?? [];
+    const before = line.slice(0, line.indexOf(token));
+    return (
+      before.some((item) => item.id === "spacer") ||
+      (before.some((item) => item.id === "title") && !line.some((item) => item.id === "spacer"))
+    );
+  };
+  // The provider icon decides, or the pull request when it is the only end item that draws.
+  const endLead = outlineEnd.filter((token) => nodeFor(token) !== null).at(-1);
+  const endSitsRight = endLead !== undefined && sitsRight(endLead);
+  const underTitleLine =
+    endSitsRight && !joinedLine.some((token) => token.id === "spacer")
+      ? [
+          ...joinedLine.slice(0, -outlineEnd.length),
+          { id: "spacer", form: null, key: "outline-end-spacer" } satisfies SidebarRowToken,
+          ...outlineEnd,
+        ]
+      : joinedLine;
   // Keep an outline row's merged line when it holds a visible provider icon, not as an empty row.
   const keepOutlineBottom =
     variant === "outline" &&
     hasProviderIcon &&
-    outlineBottomTokens.some((token) => token.id === "agents");
+    joinedLine.some((token) => token.id === "agents");
   const resolvedLines = resolveSidebarRowLines(
     inFolderVariant
       ? {
           lines: {
             top: [],
             middle: withoutFolderItems(props.layout[titleLine]),
-            bottom: outlineBottomTokens,
+            bottom: underTitleLine,
           },
           titleLine: "middle",
           keepLines: props.layout.keepLines.length > 0 || keepOutlineBottom ? ["bottom"] : [],

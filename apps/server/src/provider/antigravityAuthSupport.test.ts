@@ -61,6 +61,8 @@ describe("Antigravity process environment", () => {
       GEMINI_HOME: "/shared-gemini-home",
       gemini_home: "/alias-shared-home",
       AGY_ACP_FORCE_FILE_STORAGE: "0",
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "0",
+      agy_cli_force_file_token_storage: "0",
       agy_cli_disable_auto_update: "0",
       BROWSER: "open-real-browser",
       browser: "another-real-browser",
@@ -90,6 +92,7 @@ describe("Antigravity process environment", () => {
         TMPDIR: "/var/folders/xy/T/",
         CUSTOM_SETTING: "keep-this",
         SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
         GEMINI_HOME: profile.geminiHome,
         AGY_ACP_FORCE_FILE_STORAGE: "1",
         AGY_CLI_DISABLE_AUTO_UPDATE: "true",
@@ -140,11 +143,18 @@ describe("Antigravity process environment", () => {
     expect(business.GOOGLE_API_KEY).toBeUndefined();
 
     // Only the Google account method has the `--login` sign-in that works without the keyring.
-    for (const env of [geminiKey, vertexKey, business]) expect(env.SSH_CONNECTION).toBeUndefined();
-    expect(
-      spawnFor({ authMethod: "oauth-personal", apiKey: "", gcpProject: "", gcpLocation: "" })
-        .SSH_CONNECTION,
-    ).toBe("127.0.0.1 0 127.0.0.1 0");
+    for (const env of [geminiKey, vertexKey, business]) {
+      expect(env.SSH_CONNECTION).toBeUndefined();
+      expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
+    }
+    const personal = spawnFor({
+      authMethod: "oauth-personal",
+      apiKey: "",
+      gcpProject: "",
+      gcpLocation: "",
+    });
+    expect(personal.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
+    expect(personal.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
   });
 });
 
@@ -780,5 +790,177 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         auth: { type: "oauth-personal" },
       });
     }),
+  );
+
+
+  it.effect("references the user's global skills from a generated config/skills.json", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(temporaryDirectory, "home");
+      const profileDirectory = path.join(temporaryDirectory, "profile");
+      const configSkills = path.join(userHome, ".gemini", "config", "skills");
+      const userSkillsJson = path.join(userHome, ".gemini", "config", "skills.json");
+      const profileSkillsJson = path.join(profileDirectory, "config", "skills.json");
+      const agentsCompatDir = path.join(userHome, ".agents", "skills");
+      yield* fs.makeDirectory(path.join(configSkills, "review"), { recursive: true });
+      yield* fs.makeDirectory(agentsCompatDir, { recursive: true });
+      yield* fs.writeFileString(userSkillsJson, '{"entries":[]}');
+
+      yield* prepareAntigravityProfile({ profileDirectory, userHome });
+      expect((yield* fs.lstat(profileSkillsJson)).type).toBe("File");
+      expect(decodeJson(yield* fs.readFileString(profileSkillsJson))).toEqual({
+        inherits: [{ path: userSkillsJson }],
+        entries: [{ path: agentsCompatDir }],
+      });
+
+      yield* fs.remove(path.join(userHome, ".gemini"), { recursive: true });
+      yield* fs.remove(agentsCompatDir, { recursive: true });
+      yield* prepareAntigravityProfile({ profileDirectory, userHome });
+      expect(Result.isFailure(yield* fs.lstat(profileSkillsJson).pipe(Effect.result))).toBe(true);
+    }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "replaces legacy skill links and links skills only beside the profile's own skills.json",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const configSkills = path.join(userHome, ".gemini", "config", "skills");
+        const userSkillsJson = path.join(userHome, ".gemini", "config", "skills.json");
+        const profileSkillsJson = path.join(profileDirectory, "config", "skills.json");
+        const configLink = path.join(profileDirectory, "config", "skills");
+        const cliLink = path.join(profileDirectory, "antigravity-cli", "skills");
+        const cliSkills = path.join(userHome, ".gemini", "antigravity-cli", "skills");
+        yield* fs.makeDirectory(configSkills, { recursive: true });
+        yield* fs.makeDirectory(cliSkills, { recursive: true });
+        yield* fs.writeFileString(userSkillsJson, '{"entries":[{"path":"/shared"}]}');
+        yield* fs.makeDirectory(path.dirname(cliLink), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(configLink), { recursive: true });
+        yield* fs.symlink(configSkills, configLink);
+        yield* fs.symlink(cliSkills, cliLink);
+        yield* fs.symlink(userSkillsJson, profileSkillsJson);
+
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect((yield* fs.lstat(profileSkillsJson)).type).toBe("File");
+        expect(decodeJson(yield* fs.readFileString(profileSkillsJson))).toEqual({
+          inherits: [{ path: userSkillsJson }],
+        });
+        expect(yield* fs.readFileString(userSkillsJson)).toBe('{"entries":[{"path":"/shared"}]}');
+        expect(yield* fs.readLink(configLink)).toBe(configSkills);
+        expect(yield* fs.readLink(cliLink)).toBe(cliSkills);
+      }),
+  );
+
+  for (const platform of ["linux", "win32"] as const) {
+    it.effect.skipIf(
+      !symlinksSupported ||
+        (platform === "linux" && HostProcess.Platform.defaultValue() === "win32"),
+    )(`keeps custom rule links and leaves symlinked config directories alone on ${platform}`, () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(root, "home");
+        const profileDirectory = path.join(root, "profile");
+        const external = path.join(root, "dotfiles");
+        const globalConfig = path.join(userHome, ".gemini", "config");
+        yield* fs.makeDirectory(profileDirectory);
+        yield* fs.makeDirectory(external);
+        yield* fs.makeDirectory(path.join(globalConfig, "rules"), { recursive: true });
+        yield* fs.writeFileString(path.join(globalConfig, "mcp_config.json"), "{}");
+        yield* fs.symlink(external, path.join(profileDirectory, "config"));
+
+        yield* prepareAntigravityProfile({ profileDirectory, userHome, platform });
+        expect(yield* fs.readDirectory(external)).toEqual([]);
+        expect(yield* fs.readLink(path.join(profileDirectory, "config"))).toBe(external);
+      }),
+    );
+  }
+
+  it.effect(
+    "copies rule files on Windows, keeps the profile's own and replaces the old skills.json copy",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const userGemini = path.join(userHome, ".gemini");
+        const prepare = prepareAntigravityProfile({
+          profileDirectory,
+          userHome,
+          platform: "win32",
+        });
+        const profileAgents = path.join(profileDirectory, "AGENTS.md");
+        const profileGemini = path.join(profileDirectory, "GEMINI.md");
+        const profileSkillsJson = path.join(profileDirectory, "config", "skills.json");
+        const userSkillsJson = path.join(userGemini, "config", "skills.json");
+        yield* fs.makeDirectory(path.join(userGemini, "config", "rules"), { recursive: true });
+        yield* fs.writeFileString(path.join(userGemini, "AGENTS.md"), "global agents rule");
+        yield* fs.writeFileString(path.join(userGemini, "GEMINI.md"), "global gemini rule");
+        yield* fs.writeFileString(
+          path.join(userGemini, "config", "rules", "custom.md"),
+          "global custom rule",
+        );
+        yield* fs.writeFileString(userSkillsJson, '{"entries":[]}');
+        const profileMcpConfig = path.join(profileDirectory, "config", "mcp_config.json");
+        yield* fs.makeDirectory(path.dirname(profileMcpConfig), { recursive: true });
+        yield* fs.writeFileString(profileMcpConfig, "");
+        yield* fs.writeFileString(path.join(userGemini, "config", "mcp_config.json"), "{}");
+        yield* fs.writeFileString(profileSkillsJson, '{"entries":[]}');
+        const ruleCopiesPath = path.join(profileDirectory, ".t3-rule-copies.json");
+        yield* fs.writeFileString(
+          ruleCopiesPath,
+          JSON.stringify({ "config/skills.json": '{"entries":[]}' }),
+        );
+
+        yield* prepare;
+        expect(yield* fs.readFileString(profileMcpConfig)).toBe("{}");
+        expect(yield* fs.readFileString(profileAgents)).toBe("global agents rule");
+        expect(yield* fs.readFileString(profileGemini)).toBe("global gemini rule");
+        expect(
+          yield* fs.readFileString(path.join(profileDirectory, "config", "rules", "custom.md")),
+        ).toBe("global custom rule");
+        expect(decodeJson(yield* fs.readFileString(profileSkillsJson))).toEqual({
+          inherits: [{ path: userSkillsJson }],
+        });
+        expect(decodeJson(yield* fs.readFileString(ruleCopiesPath))).not.toHaveProperty(
+          "config/skills.json",
+        );
+
+        yield* fs.writeFileString(path.join(userGemini, "AGENTS.md"), "edited agents rule");
+        yield* fs.remove(path.join(userGemini, "GEMINI.md"));
+        yield* prepare;
+        expect(yield* fs.readFileString(profileAgents)).toBe("edited agents rule");
+        expect(yield* fs.exists(profileGemini)).toBe(false);
+
+        yield* fs.writeFileString(profileGemini, "profile's own rule");
+        yield* fs.writeFileString(path.join(userGemini, "GEMINI.md"), "global gemini rule");
+        yield* fs.remove(userSkillsJson);
+        yield* prepare;
+        expect(yield* fs.readFileString(profileGemini)).toBe("profile's own rule");
+        expect(yield* fs.exists(profileSkillsJson)).toBe(false);
+
+        yield* fs.writeFileString(userSkillsJson, '{"entries":[]}');
+        yield* fs.writeFileString(profileSkillsJson, '{"entries":[{"path":"/own"}]}');
+        yield* fs.writeFileString(
+          ruleCopiesPath,
+          JSON.stringify({ "config/skills.json": '{"entries":[]}' }),
+        );
+        yield* prepare;
+        expect(decodeJson(yield* fs.readFileString(profileSkillsJson))).toEqual({
+          inherits: [{ path: userSkillsJson }],
+        });
+        expect(decodeJson(yield* fs.readFileString(ruleCopiesPath))).not.toHaveProperty(
+          "config/skills.json",
+        );
+      }),
   );
 });

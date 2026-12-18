@@ -402,6 +402,15 @@ fs.readFileSync = (file, ...rest) => {
         assert.equal(replaced.exitCode, 0);
         assert.deepStrictEqual(yield* fs.readDirectory(runtimeDir(staleOnlyHome)), [VERSION]);
 
+        // A surviving marker alone cannot make a missing executable runnable.
+        yield* fs.remove(path.join(staleOnlyDir, "t3"));
+        const repaired = yield* run(process.execPath, [launcher, "--version"], {
+          cwd: root,
+          env: { ...env, HOME: staleOnlyHome },
+        });
+        assert.equal(repaired.stdout.trim(), VERSION, repaired.stderr);
+        assert.equal(repaired.exitCode, 0);
+
         // The hash comes from the package, so a release serving other bytes installs nothing.
         release.tamper();
         const tampered = yield* run(process.execPath, [launcher, "--version"], {

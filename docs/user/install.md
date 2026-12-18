@@ -220,7 +220,8 @@ and other fork channels remain separate.
 Choose a WSL distro in **Settings → Sharing & access** to run agents and projects
 there. Install the provider CLIs inside that distro. S2Code installs its own
 server runtime there automatically; the first launch after an app update can
-take longer.
+take longer. With **WSL only** on, the `s2code` command installs inside that
+distro, where it uses the same server and data as the app.
 
 ### Open a project from a terminal
 
