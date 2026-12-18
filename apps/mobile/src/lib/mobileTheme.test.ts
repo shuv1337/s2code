@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   BUILT_IN_THEMES,
-  T3_CHAT_THEME,
+  GROVE_THEME,
   T3_CODE_LIGHT_THEME_COLORS,
   T3_CODE_DARK_THEME_COLORS,
   MOBILE_THEME_IDS,
@@ -44,7 +44,7 @@ function contrastRatio(first: string, second: string): number {
 
 describe("mobile themes", () => {
   it("declares every runtime theme variable in the static stylesheet", () => {
-    const generatedVariables = createMobileThemeVariables(T3_CHAT_THEME.colors, "light");
+    const generatedVariables = createMobileThemeVariables(GROVE_THEME.colors, "light");
     expect(Object.keys(readDefaultMobileThemeVariables("light")).sort()).toEqual(
       Object.keys(generatedVariables).sort(),
     );
@@ -218,5 +218,10 @@ describe("mobile themes", () => {
       light: "ocean",
       dark: "grove",
     });
+    // The removed T3 Chat theme reads as the stock theme, still counting as a choice.
+    expect(resolveMobileThemeIds({ lightThemeId: "t3-chat", darkThemeId: "t3-chat-dark" })).toEqual(
+      { light: "t3-code", dark: "t3-code" },
+    );
+    expect(resolveMobileThemeMode({ themeId: "t3-chat" })).toBe("system");
   });
 });
