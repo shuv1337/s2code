@@ -424,6 +424,8 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "thread-merge",
   ),
   t3_thread_search: tool(["Search", "Searching", "Searched", "thread content"], "thread-search"),
+  t3_session_search: tool(["Search", "Searching", "Searched", "past sessions"], "thread-search"),
+  t3_session_view: tool(["Read", "Reading", "Read", "a past session"], "thread-read"),
   t3_thread_transfers: tool(["Read", "Reading", "Read", "thread transfers"], "thread-transfers"),
   t3_thread_organize: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_group: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
