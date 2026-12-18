@@ -413,7 +413,8 @@ echo "$ref" >> "${refs}"`,
     for (const job of [nitroIos, mobileIos]) {
       expect(job).toContain("    needs: preflight\n");
       expect(job).toContain("    if: needs.preflight.outputs.due == 'true'\n");
-      expect(job).toContain("    runs-on: macos-26\n");
+      expect(job).toContain("    runs-on: shuvbot-macos\n");
+      expect(job).not.toContain("macos-26");
       expect(job).toContain("    continue-on-error: true\n");
       expect(job).not.toContain("    environment:");
       expect(job).toContain("    permissions:\n      contents: read\n");
@@ -421,8 +422,17 @@ echo "$ref" >> "${refs}"`,
       expect(job).toContain("          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}\n");
       expect(job).toContain("          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}\n");
       expect(job).toContain("          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}\n");
-      expect(job).toContain("      - name: Log the runner's Xcode\n");
-      expect(job).toContain("        run: xcodebuild -version\n");
+      const selectXcode = stepBlock(job, "Select the newest non-Beta Xcode 27");
+      expect(selectXcode).toContain("/Applications/Xcode-27*.app");
+      expect(selectXcode).toContain("/Applications/Xcode_27*.app");
+      expect(selectXcode).toContain("*Beta*|*beta*");
+      expect(selectXcode).toContain('DEVELOPER_DIR="$xcode/Contents/Developer"');
+      expect(selectXcode).toContain('echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"');
+      expect(selectXcode).toContain("xcodebuild -version && swift --version");
+      expect(selectXcode).not.toContain("sudo xcode-select");
+      expect(job).not.toContain("Write App Store Connect auth key");
+      expect(job).not.toContain("ASC_KEY_PATH");
+      expect(job).not.toContain("NITRO_ASC_KEY_PATH");
       expect(job).not.toContain("Xcode_27.1.app");
       expect(job).not.toContain("ARK85ZXQ4Z");
       expect(job).not.toContain("com.t3tools.");
@@ -434,11 +444,22 @@ echo "$ref" >> "${refs}"`,
       expect(job).toContain(
         "        if: steps.asc.outputs.present == 'true' && github.event_name == 'schedule'\n",
       );
+      const buildNumberStep = stepBlock(job, "Compute next TestFlight build number");
+      expect(buildNumberStep).toContain("APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}");
+      expect(buildNumberStep).not.toContain("APPLE_API_KEY_PATH");
+      const beforeArchive = job.split("      - name: Archive iOS app\n")[0]!;
+      expect(beforeArchive).not.toContain("AuthKey_");
+      expect(beforeArchive).not.toContain(".p8");
+      expect(beforeArchive).not.toContain("umask 077");
       expect(job).toContain("      - name: Export and upload to TestFlight\n");
       const exportStep = stepBlock(job, "Export and upload to TestFlight");
+      expect(exportStep).toContain("APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}");
+      expect(exportStep).toContain('key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"');
+      expect(exportStep).toContain("trap 'rm -f \"$key_path\"' EXIT");
+      expect(exportStep).toContain("umask 077");
       expect(exportStep).toContain("xcodebuild -exportArchive");
       expect(exportStep).toContain("-allowProvisioningUpdates");
-      expect(exportStep).toContain('-authenticationKeyPath "$ASC_KEY_PATH"');
+      expect(exportStep).toContain('-authenticationKeyPath "$key_path"');
       expect(exportStep).toContain('-authenticationKeyID "$APPLE_API_KEY_ID"');
       expect(exportStep).toContain('-authenticationKeyIssuerID "$APPLE_API_ISSUER"');
       expect(exportStep).toContain("<key>destination</key>");
@@ -518,18 +539,66 @@ echo "$ref" >> "${refs}"`,
     }
 
     expect(mobileIos).toContain("      group: mobile-ios-testflight\n");
+    expect(mobileIos).toContain(
+      "    env:\n      NODE_OPTIONS: --max-old-space-size=8192\n    steps:\n",
+    );
     expect(mobileIos).toContain("          ASC_BUNDLE_ID: dev.shuv.shuv2code.nightly\n");
     expect(mobileIos).toContain("          PBXPROJ_PATH: ${{ steps.prebuild.outputs.pbxproj }}\n");
     expect(mobileIos).toContain("mobile-ios-testflight-v1-");
     expect(mobileIos).toContain(
-      "SOURCE_HASH: ${{ hashFiles('apps/mobile/**', 'packages/**', 'pnpm-lock.yaml') }}",
+      "SOURCE_HASH: ${{ hashFiles('apps/mobile/**', 'apps/watch/**', 'assets/**', 'packages/**', 'patches/**', 'pnpm-lock.yaml', 'scripts/lib/mobile-release-identity.ts', 'scripts/lib/public-config.ts', 'scripts/lib/brand-assets.ts') }}",
     );
     expect(mobileIos).toContain("WORKFLOW_HASH: ${{ hashFiles('.github/workflows/release.yml') }}");
+    const identifyStep = stepBlock(mobileIos, "Identify the release");
+    for (const [name, output] of [
+      ["MOBILE_RELAY_URL", "relay_url"],
+      ["EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "clerk_publishable_key"],
+      ["EXPO_PUBLIC_CLERK_JWT_TEMPLATE", "clerk_jwt_template"],
+    ]) {
+      expect(identifyStep).toContain(`${name}: \${{ needs.preflight.outputs.${output} }}`);
+    }
+    expect(identifyStep).toContain("connect_hash=");
+    expect(identifyStep).toContain("shasum -a 256");
+    expect(identifyStep).toContain(
+      'identity="${SOURCE_HASH}-${connect_hash::16}-${WORKFLOW_HASH::16}"',
+    );
     expect(mobileIos).toContain("expo prebuild --platform ios --clean --no-install");
     expect(mobileIos).toContain("      - name: Install CocoaPods dependencies\n");
-    expect(mobileIos).toContain("        run: pod install\n");
+    expect(mobileIos).toContain("          pod install\n");
     expect(mobileIos).not.toContain("MOBILE_AUTH_DOMAIN");
     expect(mobileIos).not.toContain("MOBILE_RELEASE_INTENT");
+    const prebuildStep = stepBlock(mobileIos, "Prebuild iOS project");
+    expect(prebuildStep).toContain("projects=(ios/*.xcodeproj)");
+    expect(prebuildStep).toContain('scheme="$(basename "${projects[0]}" .xcodeproj)"');
+    expect(prebuildStep).not.toContain("ios/*.xcworkspace");
+    expect(prebuildStep).not.toContain("workspace=apps/mobile/");
+    const podsStep = stepBlock(mobileIos, "Install CocoaPods dependencies");
+    expect(podsStep).toContain("        id: pods\n");
+    expect(podsStep).toContain('workspace="${SCHEME}.xcworkspace"');
+    expect(podsStep).toContain('echo "workspace=apps/mobile/ios/$workspace" >> "$GITHUB_OUTPUT"');
+    expect(podsStep).not.toContain("secrets.");
+    const archiveMobile = stepBlock(mobileIos, "Archive iOS app");
+    expect(archiveMobile).toContain('-workspace "${{ steps.pods.outputs.workspace }}"');
+    expect(archiveMobile).toContain("'CODE_SIGN_IDENTITY[sdk=iphoneos*]=-'");
+    expect(archiveMobile).toContain("'CODE_SIGN_IDENTITY[sdk=watchos*]=-'");
+    const stampStep = stepBlock(mobileIos, "Stamp CFBundleVersion");
+    expect(stampStep).toContain("/usr/libexec/PlistBuddy");
+    expect(stampStep).toContain("apps/mobile/ios/${scheme}/Info.plist");
+    expect(stampStep).toContain("apps/mobile/ios/ExpoWidgetsTarget/Info.plist");
+    expect(stampStep).toContain("CFBundleVersion");
+    expect(stampStep).toContain("NEXT_BUILD");
+    const verifyArchive = stepBlock(mobileIos, "Verify archived build numbers");
+    expect(verifyArchive).toContain("Products/Applications");
+    expect(verifyArchive).toContain("Info.plist");
+    expect(verifyArchive).toContain("CFBundleVersion");
+    expect(verifyArchive).toContain("NEXT_BUILD");
+    expect(verifyArchive).toContain("*.appex");
+    expect(mobileIos.indexOf("- name: Stamp CFBundleVersion")).toBeLessThan(
+      mobileIos.indexOf("- name: Archive iOS app"),
+    );
+    expect(mobileIos.indexOf("- name: Archive iOS app")).toBeLessThan(
+      mobileIos.indexOf("- name: Verify archived build numbers"),
+    );
     for (const stepName of [
       "Prebuild iOS project",
       "Install CocoaPods dependencies",
@@ -537,6 +606,7 @@ echo "$ref" >> "${refs}"`,
     ]) {
       const block = stepBlock(mobileIos, stepName);
       expect(block).toContain("APP_VARIANT: preview");
+      expect(block).toContain("MOBILE_RELEASE_PLATFORM: ios");
       for (const [name, output] of [
         ["MOBILE_RELAY_URL", "relay_url"],
         ["EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "clerk_publishable_key"],
