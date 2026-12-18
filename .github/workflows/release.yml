@@ -1005,16 +1005,21 @@ jobs:
           NEXT_BUILD: ${{ steps.build_number.outputs.value }}
         run: |
           team_id="${APPLE_TEAM_ID:-7H54B326YZ}"
+          cat > "$RUNNER_TEMP/adhoc-signing.xcconfig" <<'EOF'
+          CODE_SIGN_STYLE = Manual
+          CODE_SIGN_IDENTITY = -
+          CODE_SIGN_IDENTITY[sdk=iphoneos*] = -
+          CODE_SIGN_IDENTITY[sdk=watchos*] = -
+          EOF
           xcodebuild archive \
             -workspace "${{ steps.pods.outputs.workspace }}" \
             -scheme "${{ steps.prebuild.outputs.scheme }}" \
             -configuration Release \
             -destination "generic/platform=iOS" \
             -archivePath "$RUNNER_TEMP/${{ steps.prebuild.outputs.scheme }}.xcarchive" \
+            -xcconfig "$RUNNER_TEMP/adhoc-signing.xcconfig" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="-" \
-            'CODE_SIGN_IDENTITY[sdk=iphoneos*]=-' \
-            'CODE_SIGN_IDENTITY[sdk=watchos*]=-' \
             PROVISIONING_PROFILE_SPECIFIER="" \
             PROVISIONING_PROFILE_REQUIRED=NO \
             PROVISIONING_PROFILE_SUPPORTED=NO \
@@ -1127,6 +1132,7 @@ jobs:
         run: |
           rm -f \
             "$RUNNER_TEMP/ExportOptions.plist" \
+            "$RUNNER_TEMP/adhoc-signing.xcconfig" \
             "$RUNNER_TEMP"/AuthKey_*.p8
 
   # Publish shapes the release assets itself so they download once instead of
