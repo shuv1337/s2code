@@ -57,7 +57,7 @@ else if (command === "search") process.stdout.write(JSON.stringify({
   corpus: "local", query: req.query, totalHits: 3, queryTimeMs: 4, truncated: false,
   results: [
     { conversationId: "local:live", host: "shuvdev", agent: "claude", title: "Live", workspace: "/p/app",
-      startedAt: "2026-12-01T00:00:00Z", score: 1.5, snippet: "…live…", sourcePath: "/secret/live.jsonl",
+      startedAt: 1765843200000, score: 1.5, snippet: "…live…", sourcePath: "/secret/live.jsonl",
       s2code: { threadId: "thread-live", rootThreadId: "thread-live", relationship: "root" },
       providerLinks: [{ agent: "claude", externalId: "abc" }] },
     { conversationId: "local:gone", host: "shuvdev", agent: "codex", title: null, workspace: "/p/app",
@@ -69,11 +69,11 @@ else if (command === "search") process.stdout.write(JSON.stringify({
 }));
 else process.stdout.write(JSON.stringify({
   corpus: req.corpus, conversationId: req.conversationId, host: "shuvdev", agent: "claude",
-  title: "Live", workspace: "/p/app", startedAt: "2026-12-01T00:00:00Z", totalMessages: 2,
+  title: "Live", workspace: "/p/app", startedAt: 1765843200000, totalMessages: 2,
   offset: req.offset, limit: req.limit, hasMore: false, truncated: false, sourcePath: "/secret/live.jsonl",
   s2code: { threadId: "thread-live" },
   messages: [{ index: 0, role: "user", text: "hi", createdAt: "2026-12-01T00:00:00Z", sourcePath: "/x" },
-    { index: 1, role: "assistant", text: "hello", model: "claude-opus-5-5" }],
+    { index: 1, role: "assistant", text: "hello", createdAt: 1765843200000, model: "claude-opus-5-5" }],
 }));
 `,
   { mode: 0o755 },
@@ -133,6 +133,11 @@ it.layer(layerService())("SessionRecallService", (it) => {
         "local:live",
         "local:gone",
         "central:cli",
+      ]);
+      expect(result.results.map((hit) => hit.startedAt)).toEqual([
+        1765843200000,
+        null,
+        "2026-11-01T00:00:00Z",
       ]);
       expect(JSON.stringify(result)).not.toMatch(/source_?path/i);
     }),
@@ -274,6 +279,11 @@ it.layer(layerService())("SessionRecallService", (it) => {
         },
       ]);
       expect(view.messages.map((message) => message.text)).toEqual(["hi", "hello"]);
+      expect(view.startedAt).toBe(1765843200000);
+      expect(view.messages.map((message) => message.createdAt)).toEqual([
+        "2026-12-01T00:00:00Z",
+        1765843200000,
+      ]);
       expect(JSON.stringify(view)).not.toMatch(/source_?path/i);
     }),
   );
