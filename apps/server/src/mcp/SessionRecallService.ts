@@ -63,6 +63,9 @@ export class SessionRecallError extends Schema.TaggedError<SessionRecallError>()
 const SessionRecallScope = Schema.Literals(["project", "all"]);
 const SessionRecallCorpus = Schema.Literals(["local", "central"]);
 const optionalText = Schema.optional(Schema.NullOr(Schema.String));
+const optionalTimestamp = Schema.optional(
+  Schema.NullOr(Schema.Union([Schema.String, Schema.Number])),
+);
 
 export const SessionRecallSearchInput = Schema.Struct({
   query: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_QUERY_BYTES)),
@@ -107,7 +110,7 @@ export const SessionRecallSearchHit = Schema.Struct({
   agent: Schema.String,
   title: optionalText,
   workspace: optionalText,
-  startedAt: optionalText,
+  startedAt: optionalTimestamp,
   score: Schema.Number,
   snippet: Schema.String,
   matchedAgent: optionalText,
@@ -133,7 +136,7 @@ export const SessionRecallViewResult = Schema.Struct({
   agent: Schema.String,
   title: optionalText,
   workspace: optionalText,
-  startedAt: optionalText,
+  startedAt: optionalTimestamp,
   totalMessages: Schema.Number,
   offset: Schema.Number,
   limit: Schema.Number,
@@ -145,7 +148,7 @@ export const SessionRecallViewResult = Schema.Struct({
     Schema.Struct({
       index: Schema.Number,
       role: Schema.String,
-      createdAt: optionalText,
+      createdAt: optionalTimestamp,
       text: Schema.String,
       model: optionalText,
     }),
