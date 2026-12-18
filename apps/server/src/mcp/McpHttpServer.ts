@@ -91,10 +91,11 @@ import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
-import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { SessionRecallToolkit, ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
+import * as SessionRecall from "./SessionRecallService.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
@@ -1636,6 +1637,16 @@ export const layerThreadToolkit = servedToolkitRegistration(
   ThreadToolkit,
   ThreadHandlers.layer,
 ).pipe(Layer.provide(ThreadMetadataMcpService.layer));
+// Only machines with sess-recall installed advertise session history tools.
+export const layerSessionRecallToolkit = Layer.unwrap(
+  Effect.map(Effect.serviceOption(SessionRecall.SessionRecallService), (service) =>
+    Option.isSome(service) && service.value.available
+      ? servedToolkitRegistration(SessionRecallToolkit, ThreadHandlers.layerSessionRecall).pipe(
+          Layer.provide(Layer.succeed(SessionRecall.SessionRecallService, service.value)),
+        )
+      : Layer.empty,
+  ),
+);
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
@@ -1753,6 +1764,7 @@ export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
+  layerSessionRecallToolkit,
   layerWorkflowToolkit,
   layerAttachmentToolkit,
   layerProjectRegistration,

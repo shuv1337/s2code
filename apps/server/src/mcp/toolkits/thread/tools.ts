@@ -29,10 +29,12 @@ import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as SessionRecall from "../../SessionRecallService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
@@ -249,6 +251,73 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
+const sessionThread = Schema.optional(
+  Schema.Struct({
+    ...SessionRecall.SessionRecallThreadRef.fields,
+    projectId: Schema.optional(ProjectId),
+    link: Schema.optional(Schema.String),
+    evicted: Schema.Boolean,
+  }),
+);
+const sessionScope = Schema.optional(Schema.Literals(["project", "all"]));
+const sessionTool = {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ProjectService.ProjectService,
+    SessionRecall.SessionRecallService,
+  ],
+};
+
+const SessionSearchTool = Tool.make("t3_session_search", {
+  ...sessionTool,
+  description:
+    'Search past agent sessions on this machine, including archived and provider CLI history, by message text. `scope`: "project" (default) is this thread\'s project, "all" every project. Pass a result\'s `conversationId` to `t3_session_view`. Never use it to recover secrets.',
+  parameters: Schema.Struct({
+    query: SessionRecall.SessionRecallSearchInput.fields.query,
+    scope: sessionScope,
+    projectPath: SessionRecall.SessionRecallSearchInput.fields.projectPath,
+    host: SessionRecall.SessionRecallSearchInput.fields.host,
+    agent: SessionRecall.SessionRecallSearchInput.fields.agent,
+    since: SessionRecall.SessionRecallSearchInput.fields.since,
+    until: SessionRecall.SessionRecallSearchInput.fields.until,
+    limit: Schema.optional(clampedPositiveInt(SessionRecall.SEARCH_LIMIT.max)),
+    offset: Schema.optional(NonNegativeInt),
+    mode: SessionRecall.SessionRecallSearchInput.fields.mode,
+    noGroup: SessionRecall.SessionRecallSearchInput.fields.noGroup,
+  }),
+  success: Schema.Struct({
+    ...SessionRecall.SessionRecallSearchResult.fields,
+    results: Schema.Array(
+      Schema.Struct({ ...SessionRecall.SessionRecallSearchHit.fields, s2code: sessionThread }),
+    ),
+  }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+const SessionViewTool = Tool.make("t3_session_view", {
+  ...sessionTool,
+  description:
+    "Read a past session's messages by `conversationId` (`local:…` or `central:…`) from `t3_session_search`, a page at a time. Same `scope` rules as search.",
+  parameters: Schema.Struct({
+    conversationId: SessionRecall.SessionRecallViewInput.fields.conversationId,
+    scope: sessionScope,
+    projectPath: SessionRecall.SessionRecallViewInput.fields.projectPath,
+    offset: Schema.optional(NonNegativeInt),
+    limit: Schema.optional(clampedPositiveInt(SessionRecall.VIEW_LIMIT.max)),
+    maxChars: Schema.optional(clampedPositiveInt(SessionRecall.VIEW_MAX_CHARS)),
+  }),
+  success: Schema.Struct({
+    ...SessionRecall.SessionRecallViewResult.fields,
+    s2code: sessionThread,
+  }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
 const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   ...commandTool,
   description:
@@ -296,3 +365,6 @@ export const ThreadToolkit = Toolkit.make(
   QueueTool,
   SubmitOutputTool,
 );
+
+// Separate so it is registered only where sess-recall is installed (McpHttpServer.ts).
+export const SessionRecallToolkit = Toolkit.make(SessionSearchTool, SessionViewTool);
