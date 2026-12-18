@@ -507,7 +507,9 @@ export const make = Effect.gen(function* () {
             "wsl.exe",
             [...(distro === null ? [] : ["-d", distro]), "--exec", "sh", "-s"],
             {
-              stdin: Stream.encodeText(Stream.make(buildWslCliCommandScript(action))),
+              stdin: Stream.encodeText(
+                Stream.make(buildWslCliCommandScript(action, environment.appVersion)),
+              ),
               stderr: "ignore",
             },
           ),

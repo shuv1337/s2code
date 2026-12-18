@@ -713,7 +713,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }),
   );
   it.effect.skipIf(!hasPosixShell)(
-    "in WSL-only mode installs t3 in the distro, where it follows the backend's runtime",
+    "in WSL-only mode installs the channel command in the distro, where it follows the backend's runtime",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -737,8 +737,11 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
             ChildProcess.make("sh", ["-s"], { ...options, env: distroEnv, extendEnv: false }),
           );
         });
-        const command = yield* commandIn({ home, platform: "win32", wslOnly: "Ubuntu" }, spawner);
-        const installed = `${linuxHome}/.local/bin/t3`;
+        const command = yield* commandIn(
+          { home, platform: "win32", wslOnly: "Ubuntu", appVersion: "1.0.0-nightly.1" },
+          spawner,
+        );
+        const installed = `${linuxHome}/.local/bin/s2code-nightly`;
         const runT3 = () =>
           NodeChildProcess.spawnSync(installed, ["--version"], {
             env: distroEnv,
@@ -756,15 +759,15 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         expect(wslArgs[0]).toEqual(["-d", "Ubuntu", "--exec", "sh", "-s"]);
         expect(runT3()).toMatchObject({ status: 127 });
 
-        // A link to the launcher earlier on PATH is the launcher, not another t3.
+        // A link to the launcher earlier on PATH is the launcher, not another command.
         yield* fs.makeDirectory(aliasDir);
-        yield* fs.symlink(installed, `${aliasDir}/t3`);
+        yield* fs.symlink(installed, `${aliasDir}/s2code-nightly`);
         expect(yield* command.state).toMatchObject({ installedPath: installed, onPath: true });
         expect(yield* command.install).toMatchObject({ installedPath: installed, onPath: true });
         yield* fs.remove(aliasDir, { recursive: true });
 
         // Each app version stages a new runtime and prunes old ones; the backend moves `current`.
-        const runtimes = path.join(linuxHome, ".t3", "wsl-runtime");
+        const runtimes = path.join(linuxHome, ".s2code-v2-nightly", "wsl-runtime");
         for (const id of ["sha256-old", "sha256-new"]) {
           yield* fs.makeDirectory(path.join(runtimes, id), { recursive: true });
           yield* fs.writeFileString(
@@ -781,14 +784,14 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
           `${path.join(yield* fs.realPath(runtimes), "sha256-new", "t3")} --version via ${installed}\n`,
         );
 
-        const theirs = path.join(linuxHome, "bin", "t3");
+        const theirs = path.join(linuxHome, "bin", "s2code-nightly");
         yield* fs.makeDirectory(path.dirname(theirs), { recursive: true });
         yield* fs.writeFileString(theirs, "npm's t3\n");
         expect(yield* command.uninstall).toMatchObject({ installedPath: null, onPath: false });
         expect(yield* fs.exists(installed)).toBe(false);
         expect(yield* fs.readFileString(theirs)).toBe("npm's t3\n");
         // The launcher the Windows command uses is never written in WSL-only mode.
-        expect(yield* fs.exists(path.join(home, ".t3", "bin", "t3.cmd"))).toBe(false);
+        expect(yield* fs.exists(path.join(home, ".t3", "bin", "s2code-nightly.cmd"))).toBe(false);
       }),
   );
   it.effect.skipIf(!hasPosixShell)(

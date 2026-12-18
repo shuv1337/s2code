@@ -282,7 +282,7 @@ export const WSL_RUNTIME_CURRENT_LINK = "current";
 
 const sanitizeWslRuntimeId = (value: string): string => value.replace(/[^A-Za-z0-9._-]/g, "_");
 
-const buildWslHomeSelectionScript = (version: string) =>
+export const buildWslHomeSelectionScript = (version: string) =>
   [
     `channel_home="$HOME/${resolveChannelIdentity(version).homeDirectory}"`,
     `legacy_home="$HOME/${resolveLegacyChannelIdentity(version).homeDirectory}"`,
