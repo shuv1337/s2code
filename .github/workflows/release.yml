@@ -715,6 +715,7 @@ jobs:
           export_keychain="$RUNNER_TEMP/ios-export.keychain-db"
           cleanup() {
             rm -f "$key_path"
+            rm -rf "$RUNNER_TEMP/wwdr"
             security delete-keychain "$export_keychain" 2>/dev/null || true
             if [ "${#prev_keychains[@]}" -gt 0 ]; then
               security list-keychains -d user -s "${prev_keychains[@]}" 2>/dev/null || true
@@ -733,6 +734,28 @@ jobs:
           wwdr_imported=0
           for cer in "$wwdr_dir/AppleWWDRCA-2030.cer" "$wwdr_dir/AppleWWDRCAG6.cer"; do
             if [ -f "$cer" ] && security import "$cer" -k "$export_keychain" -A; then
+              wwdr_imported=$((wwdr_imported + 1))
+            fi
+          done
+          wwdr_download_dir="$RUNNER_TEMP/wwdr"
+          rm -rf "$wwdr_download_dir"
+          mkdir -p "$wwdr_download_dir"
+          for entry in \
+            "AppleWWDRCAG4.cer:ea4757885538dd8cb59ff4556f676087d83c85e70902c122e42c0808b5bce14c" \
+            "AppleWWDRCAG5.cer:53fd008278e5a595fe1e908ae9c5e5675f26243264a5a6438c023e3ce2870760"; do
+            name="${entry%%:*}"
+            expected_sha256="${entry#*:}"
+            cer="$wwdr_download_dir/$name"
+            if ! curl -fsSL "https://www.apple.com/certificateauthority/$name" -o "$cer"; then
+              echo "::error::Failed to download $name"
+              exit 1
+            fi
+            actual_sha256="$(shasum -a 256 "$cer" | awk '{print $1}')"
+            if [ "$actual_sha256" != "$expected_sha256" ]; then
+              echo "::error::SHA-256 mismatch for $name (got $actual_sha256, expected $expected_sha256)"
+              exit 1
+            fi
+            if security import "$cer" -k "$export_keychain" -A; then
               wwdr_imported=$((wwdr_imported + 1))
             fi
           done
@@ -761,14 +784,30 @@ jobs:
           </plist>
           EOF
 
-          xcodebuild -exportArchive \
+          if ! xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/ReactNitro.xcarchive" \
             -exportPath "$RUNNER_TEMP/export" \
             -exportOptionsPlist "$export_plist" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$key_path" \
             -authenticationKeyID "$APPLE_API_KEY_ID" \
-            -authenticationKeyIssuerID "$APPLE_API_ISSUER"
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER"; then
+            log="$(ls -1t "$TMPDIR"/*.xcdistributionlogs/IDEDistribution.standard.log 2>/dev/null | head -n 1 || true)"
+            echo "::group::xcodebuild -exportArchive diagnostics"
+            if [ -n "$log" ] && [ -f "$log" ]; then
+              echo "Newest distribution log: $log"
+              diagnostics="$(grep -inE 'error|trust|cert|CSSM|OSStatus|WWDR|4316' "$log" || true)"
+              if [ -n "$diagnostics" ]; then
+                printf '%s\n' "$diagnostics"
+              else
+                tail -n 50 "$log" || true
+              fi
+            else
+              echo "No IDEDistribution.standard.log found under $TMPDIR"
+            fi
+            echo "::endgroup::"
+            exit 1
+          fi
 
           {
             echo "### Nitro iOS TestFlight upload"
@@ -1110,6 +1149,7 @@ jobs:
           export_keychain="$RUNNER_TEMP/ios-export.keychain-db"
           cleanup() {
             rm -f "$key_path"
+            rm -rf "$RUNNER_TEMP/wwdr"
             security delete-keychain "$export_keychain" 2>/dev/null || true
             if [ "${#prev_keychains[@]}" -gt 0 ]; then
               security list-keychains -d user -s "${prev_keychains[@]}" 2>/dev/null || true
@@ -1128,6 +1168,28 @@ jobs:
           wwdr_imported=0
           for cer in "$wwdr_dir/AppleWWDRCA-2030.cer" "$wwdr_dir/AppleWWDRCAG6.cer"; do
             if [ -f "$cer" ] && security import "$cer" -k "$export_keychain" -A; then
+              wwdr_imported=$((wwdr_imported + 1))
+            fi
+          done
+          wwdr_download_dir="$RUNNER_TEMP/wwdr"
+          rm -rf "$wwdr_download_dir"
+          mkdir -p "$wwdr_download_dir"
+          for entry in \
+            "AppleWWDRCAG4.cer:ea4757885538dd8cb59ff4556f676087d83c85e70902c122e42c0808b5bce14c" \
+            "AppleWWDRCAG5.cer:53fd008278e5a595fe1e908ae9c5e5675f26243264a5a6438c023e3ce2870760"; do
+            name="${entry%%:*}"
+            expected_sha256="${entry#*:}"
+            cer="$wwdr_download_dir/$name"
+            if ! curl -fsSL "https://www.apple.com/certificateauthority/$name" -o "$cer"; then
+              echo "::error::Failed to download $name"
+              exit 1
+            fi
+            actual_sha256="$(shasum -a 256 "$cer" | awk '{print $1}')"
+            if [ "$actual_sha256" != "$expected_sha256" ]; then
+              echo "::error::SHA-256 mismatch for $name (got $actual_sha256, expected $expected_sha256)"
+              exit 1
+            fi
+            if security import "$cer" -k "$export_keychain" -A; then
               wwdr_imported=$((wwdr_imported + 1))
             fi
           done
@@ -1156,14 +1218,30 @@ jobs:
           </plist>
           EOF
 
-          xcodebuild -exportArchive \
+          if ! xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/$SCHEME.xcarchive" \
             -exportPath "$RUNNER_TEMP/export" \
             -exportOptionsPlist "$export_plist" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$key_path" \
             -authenticationKeyID "$APPLE_API_KEY_ID" \
-            -authenticationKeyIssuerID "$APPLE_API_ISSUER"
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER"; then
+            log="$(ls -1t "$TMPDIR"/*.xcdistributionlogs/IDEDistribution.standard.log 2>/dev/null | head -n 1 || true)"
+            echo "::group::xcodebuild -exportArchive diagnostics"
+            if [ -n "$log" ] && [ -f "$log" ]; then
+              echo "Newest distribution log: $log"
+              diagnostics="$(grep -inE 'error|trust|cert|CSSM|OSStatus|WWDR|4316' "$log" || true)"
+              if [ -n "$diagnostics" ]; then
+                printf '%s\n' "$diagnostics"
+              else
+                tail -n 50 "$log" || true
+              fi
+            else
+              echo "No IDEDistribution.standard.log found under $TMPDIR"
+            fi
+            echo "::endgroup::"
+            exit 1
+          fi
 
           {
             echo "### Mobile iOS TestFlight upload"
