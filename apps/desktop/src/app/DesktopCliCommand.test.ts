@@ -713,7 +713,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }),
   );
   it.effect.skipIf(!hasPosixShell)(
-    "in WSL-only mode installs the channel command in the distro, where it follows the backend's runtime",
+    "in WSL-only mode installs t3 in the distro, where it follows the backend's runtime",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;

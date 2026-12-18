@@ -622,7 +622,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
   );
 
   it.effect.skipIf(!symlinksSupported)(
-    "replaces legacy profile skills.json symlinks without mutating ~/.gemini or custom links",
+    "replaces live and dangling legacy profile skills.json symlinks without mutating ~/.gemini",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
