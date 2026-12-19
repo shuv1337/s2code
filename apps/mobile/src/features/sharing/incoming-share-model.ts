@@ -1,12 +1,10 @@
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import {
-  clampFileAttachmentUploadBytes,
-  fileAttachmentTooLargeMessage,
-} from "@t3tools/client-runtime/state/attachments";
+import { fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
 import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
 } from "@t3tools/contracts";
 import { imageMimeType } from "@t3tools/shared/image";
 import * as Schema from "effect/Schema";
@@ -14,6 +12,10 @@ import type { ResolvedSharePayload, SharePayload } from "expo-sharing";
 import { type M, mSource, getMessages, msg, plural, part } from "gt-react-native";
 
 import { DraftComposerAttachmentSchema } from "../../lib/composer-image-schema";
+import {
+  clampMobileFileAttachmentBytes,
+  environmentFileAttachmentUploadBytes,
+} from "../../lib/composerAttachmentFiles";
 import { fitComposerImage } from "../../lib/composerImageFit";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import { estimateBase64ByteSize } from "../../lib/base64";
@@ -152,7 +154,7 @@ export function selectIncomingShareAttachments(
       );
       continue;
     }
-    const maxFileAttachmentBytes = clampFileAttachmentUploadBytes(input.maxFileAttachmentBytes);
+    const maxFileAttachmentBytes = clampMobileFileAttachmentBytes(input.maxFileAttachmentBytes);
     if (attachment.sizeBytes > maxFileAttachmentBytes) {
       warnings.push(fileAttachmentTooLargeMessage(attachment.name, maxFileAttachmentBytes, m));
       continue;
@@ -169,10 +171,15 @@ export function selectIncomingShareAttachmentsForServer(
     readonly serverConfig: {
       readonly environment: {
         readonly capabilities: {
-          readonly fileAttachments?: { readonly maxUploadBytes: number };
+          readonly fileAttachments?: {
+            readonly maxUploadBytes: number;
+            readonly chunkedUploads?: boolean;
+            readonly tailscalePeer?: boolean;
+          };
         };
       };
     } | null;
+    readonly connection?: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null;
   },
   m: M = mSource,
 ):
@@ -186,8 +193,11 @@ export function selectIncomingShareAttachmentsForServer(
   if (hasFiles && input.serverConfig === null) {
     return { status: "pending" };
   }
-  const capabilities = input.serverConfig?.environment.capabilities;
-  const maxFileAttachmentBytes = capabilities?.fileAttachments?.maxUploadBytes ?? null;
+  const maxFileAttachmentBytes =
+    environmentFileAttachmentUploadBytes(
+      input.serverConfig?.environment.capabilities,
+      input.connection,
+    ) ?? null;
   return {
     status: "ready",
     ...selectIncomingShareAttachments(
@@ -371,8 +381,10 @@ export async function buildIncomingShareDraft(input: {
           }
           continue;
         }
-        if (sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES) {
-          warnings.push(fileAttachmentTooLargeMessage(name, PROVIDER_SEND_TURN_MAX_FILE_BYTES, m));
+        if (sizeBytes > PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES) {
+          warnings.push(
+            fileAttachmentTooLargeMessage(name, PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES, m),
+          );
           if (persistedFileUri) {
             await releaseOwnedFiles(input.fileReader, [persistedFileUri]);
           }
@@ -390,9 +402,9 @@ export async function buildIncomingShareDraft(input: {
             await releaseOwnedFiles(input.fileReader, [persistedFileUri]);
             continue;
           }
-          if (sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES) {
+          if (sizeBytes > PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES) {
             warnings.push(
-              fileAttachmentTooLargeMessage(name, PROVIDER_SEND_TURN_MAX_FILE_BYTES, m),
+              fileAttachmentTooLargeMessage(name, PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES, m),
             );
             await releaseOwnedFiles(input.fileReader, [persistedFileUri]);
             continue;

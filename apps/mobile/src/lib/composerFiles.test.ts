@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
+import {
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+} from "@t3tools/contracts";
 import type { ImagePickerAsset } from "expo-image-picker";
 
 // Bytes of image files the tests create, so stored attachments can be read back and measured.
@@ -659,6 +662,67 @@ describe("composer file attachments", () => {
       error: "'archive.zip' exceeds the 1 MB attachment limit.",
     });
     expect(mocks.copy).not.toHaveBeenCalled();
+  });
+
+  it("accepts >50 MiB files and videos up to the 2 GiB upload ceiling", async () => {
+    const sizeBytes = 200 * 1024 * 1024;
+    mocks.size.mockReturnValue(sizeBytes);
+    mocks.pickFile.mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        {
+          uri: "file:///downloads/archive.zip",
+          name: "archive.zip",
+          mimeType: "application/zip",
+          size: sizeBytes,
+        },
+      ],
+    });
+    await expect(
+      pickComposerFiles({
+        existingCount: 0,
+        maxBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+      }),
+    ).resolves.toEqual({
+      files: [
+        expect.objectContaining({
+          type: "file",
+          name: "archive.zip",
+          sizeBytes,
+        }),
+      ],
+      error: null,
+    });
+
+    mocks.pickMedia.mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        {
+          uri: "file:///picker/recording.mov",
+          type: "video",
+          fileName: "recording.mov",
+          mimeType: "video/quicktime",
+          fileSize: sizeBytes,
+          width: 1920,
+          height: 1080,
+        },
+      ],
+    });
+    await expect(
+      pickComposerMedia({
+        existingCount: 0,
+        maxVideoBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+      }),
+    ).resolves.toEqual({
+      attachments: [
+        expect.objectContaining({
+          type: "file",
+          name: "recording.mov",
+          sizeBytes,
+        }),
+      ],
+      error: null,
+    });
   });
 
   it.each([0])("copies an Android SAF file when the picker size is %s", async (size) => {

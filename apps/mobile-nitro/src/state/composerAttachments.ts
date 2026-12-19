@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
+import {
+  ConnectionTransientError,
+  isDirectUploadConnection,
+  type PreparedConnection,
+} from "@t3tools/client-runtime/connection";
 import { IMAGE_ATTACHMENT_MAX_EDGE } from "@t3tools/client-runtime/image-attachment-size";
 import {
   attachmentUploadError,
@@ -7,9 +11,9 @@ import {
   createAttachmentUploadRegistry,
 } from "@t3tools/client-runtime/state/attachment-uploads";
 import {
-  clampFileAttachmentUploadBytes,
   createAttachmentEnvironmentAtoms,
   deletePendingAttachmentUpload,
+  directFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
   runAttachmentUploadCycle,
   verifyPersistedAttachmentUpload,
@@ -20,6 +24,7 @@ import { nextPastedTextFileName } from "@t3tools/client-runtime/text-paste";
 import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
 import { encodeSpeechWav, voiceMessageDuration } from "@t3tools/shared/speech";
 import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
   AuthOrchestrationOperateScope,
   type ChatFileAttachment,
   type ChatImageAttachment,
@@ -112,9 +117,9 @@ export function draftImportsPending(key: string): boolean {
   return appAtomRegistry.get(pendingImportsAtom(key)).length > 0;
 }
 
-const uploadStatusesAtom = Atom.make<Readonly<Record<string, AttachmentUploadStatus>>>({}).pipe(
-  Atom.keepAlive,
-);
+export const uploadStatusesAtom = Atom.make<Readonly<Record<string, AttachmentUploadStatus>>>(
+  {},
+).pipe(Atom.keepAlive);
 const uploadStatusAtom = Atom.family((key: string) =>
   Atom.map(uploadStatusesAtom, (statuses) => statuses[key]),
 );
@@ -135,17 +140,35 @@ export function useAttachmentUploadStatus(
 }
 
 type UploadConfig = Pick<ServerConfig, "environment"> | null;
+type UploadConnection = Pick<PreparedConnection, "target" | "httpBaseUrl"> | null;
+
+function readPreparedConnection(environmentId: EnvironmentId): UploadConnection {
+  return Option.getOrNull(
+    appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
+  );
+}
+
+function maxFileAttachmentBytes(config: UploadConfig, connection: UploadConnection): number | null {
+  const fileAttachments = config?.environment.capabilities.fileAttachments;
+  if (fileAttachments === undefined) return null;
+  return directFileAttachmentUploadBytes(
+    fileAttachments.maxUploadBytes,
+    isDirectUploadConnection(connection, fileAttachments.tailscalePeer),
+    fileAttachments.chunkedUploads === true,
+  );
+}
 
 /** apps/mobile's canUploadComposerAttachment: images need an upload-capable host, files its file cap. */
-function canUpload(attachment: DraftAttachment, config: UploadConfig): boolean {
+function canUpload(
+  attachment: DraftAttachment,
+  config: UploadConfig,
+  connection: UploadConnection,
+): boolean {
   const capabilities = config?.environment.capabilities;
   if (capabilities === undefined) return false;
   if (attachment.kind === "image") return true;
-  return (
-    capabilities.fileAttachments !== undefined &&
-    attachment.sizeBytes <=
-      clampFileAttachmentUploadBytes(capabilities.fileAttachments.maxUploadBytes)
-  );
+  const limit = maxFileAttachmentBytes(config, connection);
+  return limit !== null && attachment.sizeBytes <= limit;
 }
 
 function imageMimeType(attachment: DraftAttachment) {
@@ -179,8 +202,35 @@ function attachmentReference(
 }
 
 const UPLOAD_STALL_CHECK_MS = 10_000;
+const MAX_CHUNK_UPLOAD_RESYNCS = 3;
 const RETRYABLE_UPLOAD_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const isConnectionTransientError = Schema.is(ConnectionTransientError);
+
+function uploadFailureError(name: string, status: number): Error {
+  const detail = `Upload failed for '${name}' (${status}).`;
+  return RETRYABLE_UPLOAD_STATUSES.has(status)
+    ? new ConnectionTransientError({ reason: "remote-unavailable", httpStatus: status, detail })
+    : new Error(detail);
+}
+
+async function runNativeUpload<Result>(
+  attachmentName: string,
+  signal: AbortSignal,
+  onTransportFailure: () => void,
+  send: () => Promise<Result>,
+): Promise<Result> {
+  try {
+    return await send();
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    onTransportFailure();
+    // Native rejections carry the platform's full error dump (NSError userInfo, stack traces).
+    throw new Error(
+      mNow(msg`Could not upload '${{ name: attachmentName }}'. Check the connection and retry.`),
+      { cause },
+    );
+  }
+}
 
 /** Streams the cached file to the upload URL natively; aborting the signal cancels it. */
 async function transfer(
@@ -189,6 +239,7 @@ async function transfer(
   signal: AbortSignal,
   onProgress: (progress: number) => void,
   onTransportFailure: () => void,
+  chunkedUploads: boolean,
 ): Promise<void> {
   const id = randomUUID();
   const cancel = () => t3Platform().cancelUpload(id);
@@ -203,35 +254,75 @@ async function transfer(
     }, UPLOAD_STALL_CHECK_MS);
   };
   armStallCheck();
-  let status: number;
+  const contentType = attachment.kind === "image" ? imageMimeType(attachment) : attachment.mimeType;
   try {
-    status = await t3Platform().uploadCacheFile(
-      id,
-      url,
-      attachment.path,
-      attachment.kind === "image" ? imageMimeType(attachment) : attachment.mimeType,
-      (progress) => {
+    if (chunkedUploads && attachment.sizeBytes > ATTACHMENT_UPLOAD_CHUNK_BYTES) {
+      const totalSize = attachment.sizeBytes;
+      let offset = 0;
+      let resyncCount = 0;
+      while (offset < totalSize) {
+        if (signal.aborted) signal.throwIfAborted();
+        const sliceOffset = offset;
+        const chunkLength = Math.min(ATTACHMENT_UPLOAD_CHUNK_BYTES, totalSize - sliceOffset);
+        const chunkUrl = `${url}${url.includes("?") ? "&" : "?"}offset=${sliceOffset}`;
+        armStallCheck();
+        const { status, uploadOffset } = await runNativeUpload(
+          attachment.name,
+          signal,
+          onTransportFailure,
+          () =>
+            t3Platform().uploadCacheFileSlice(
+              id,
+              chunkUrl,
+              attachment.path,
+              sliceOffset,
+              chunkLength,
+              contentType,
+              (fraction) => {
+                armStallCheck();
+                onProgress(Math.min(1, (sliceOffset + fraction * chunkLength) / totalSize));
+              },
+            ),
+        );
+        if (status === 204) break;
+        if (status >= 200 && status < 300) {
+          offset =
+            Number.isInteger(uploadOffset) &&
+            uploadOffset > sliceOffset &&
+            uploadOffset <= totalSize
+              ? uploadOffset
+              : sliceOffset + chunkLength;
+          continue;
+        }
+        if (
+          status === 409 &&
+          Number.isInteger(uploadOffset) &&
+          uploadOffset >= 0 &&
+          uploadOffset <= totalSize &&
+          resyncCount < MAX_CHUNK_UPLOAD_RESYNCS
+        ) {
+          resyncCount += 1;
+          offset = uploadOffset;
+          if (offset === totalSize) break;
+          continue;
+        }
+        throw uploadFailureError(attachment.name, status);
+      }
+      return;
+    }
+
+    const status = await runNativeUpload(attachment.name, signal, onTransportFailure, () =>
+      t3Platform().uploadCacheFile(id, url, attachment.path, contentType, (progress) => {
         armStallCheck();
         onProgress(progress);
-      },
+      }),
     );
-  } catch (cause) {
-    if (signal.aborted) throw cause;
-    onTransportFailure();
-    // Native rejections carry the platform's full error dump (NSError userInfo, stack traces).
-    throw new Error(
-      mNow(msg`Could not upload '${{ name: attachment.name }}'. Check the connection and retry.`),
-      { cause },
-    );
+    if (status < 200 || status >= 300) {
+      throw uploadFailureError(attachment.name, status);
+    }
   } finally {
     clearTimeout(stallTimer);
     signal.removeEventListener("abort", cancel);
-  }
-  if (status < 200 || status >= 300) {
-    const detail = `Upload failed for '${attachment.name}' (${status}).`;
-    throw RETRYABLE_UPLOAD_STATUSES.has(status)
-      ? new ConnectionTransientError({ reason: "remote-unavailable", httpStatus: status, detail })
-      : new Error(detail);
   }
 }
 
@@ -270,7 +361,17 @@ const uploadAttachment = Effect.fn("ComposerAttachments.upload")(function* (
     },
     transport: (url) =>
       Effect.tryPromise({
-        try: (signal) => transfer(url, attachment, signal, onProgress, checkHttpOrigin),
+        try: (signal) => {
+          const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+          return transfer(
+            url,
+            attachment,
+            signal,
+            onProgress,
+            checkHttpOrigin,
+            config?.environment.capabilities.fileAttachments?.chunkedUploads === true,
+          );
+        },
         catch: attachmentUploadError,
       }),
   });
@@ -296,16 +397,19 @@ const uploadRequestsAtom = Atom.make((get) =>
   Object.values(get(draftsAtom)).flatMap(({ environmentId, attachments }) => {
     // The session and prepared connection outlive a dropped socket (Android closes it while a
     // system picker covers the app), and an upload started before the reconnect fails to mint.
+    const connection = Option.getOrNull(
+      get(environmentSession.preparedConnectionValueAtom(environmentId)),
+    );
     const connected =
       get(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected" &&
       sessionHasScope(
         get(environmentSession.sessionStateAtom(environmentId)),
         AuthOrchestrationOperateScope,
       ) &&
-      Option.isSome(get(environmentSession.preparedConnectionValueAtom(environmentId)));
+      connection !== null;
     const config = get(serverEnvironment.configValueAtom(environmentId));
     return attachments.map((attachment) => ({
-      startable: connected && canUpload(attachment, config),
+      startable: connected && canUpload(attachment, config, connection),
       request: { environmentId, attachment },
     }));
   }),
@@ -501,7 +605,8 @@ export async function uploadAttachmentsForSend(
 > {
   if (attachments.length === 0) return { _tag: "Ready", references: [] };
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
-  const unsupported = attachments.find((attachment) => !canUpload(attachment, config));
+  const connection = readPreparedConnection(environmentId);
+  const unsupported = attachments.find((attachment) => !canUpload(attachment, config, connection));
   if (unsupported !== undefined) {
     return {
       _tag: "Failed",
@@ -577,7 +682,17 @@ export async function addVoiceRecording(input: {
   }
   const wav = encodeSpeechWav({ s16le: pcm });
   const name = `recording-${Date.now()}.wav`;
-  const limit = clampFileAttachmentUploadBytes(input.maxBytes);
+  const fileAttachments = appAtomRegistry.get(
+    serverEnvironment.configValueAtom(input.environmentId),
+  )?.environment.capabilities.fileAttachments;
+  const limit = directFileAttachmentUploadBytes(
+    input.maxBytes,
+    isDirectUploadConnection(
+      readPreparedConnection(input.environmentId),
+      fileAttachments?.tailscalePeer,
+    ),
+    fileAttachments?.chunkedUploads === true,
+  );
   if (wav.byteLength > limit) {
     throw new VoiceTranscriptionError({
       code: "transcription-failed",
@@ -698,8 +813,8 @@ async function importPastedText(
 ): Promise<boolean> {
   const title = mNow(msg("Could not attach pasted text"));
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(input.environmentId));
-  const maxUploadBytes = config?.environment.capabilities.fileAttachments?.maxUploadBytes;
-  if (maxUploadBytes === undefined) return false;
+  const limit = maxFileAttachmentBytes(config, readPreparedConnection(input.environmentId));
+  if (limit === null) return false;
   const existing = readDraftAttachments(input.key);
   if (existing.length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
     void showAlert(title, mNow(ATTACHMENT_LIMIT_MESSAGE));
@@ -710,7 +825,6 @@ async function importPastedText(
     ...existing.map((attachment) => attachment.name),
   ]);
   const sizeBytes = new TextEncoder().encode(input.text).byteLength;
-  const limit = clampFileAttachmentUploadBytes(maxUploadBytes);
   if (sizeBytes > limit) {
     void showAlert(title, fileAttachmentTooLargeMessage(name, limit, mNow));
     return true;
@@ -785,8 +899,8 @@ async function importPickedAttachments(
       ? mNow(msg("Could not attach file"))
       : mNow(msg("Could not attach photo or video"));
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
-  const maxUploadBytes = config?.environment.capabilities.fileAttachments?.maxUploadBytes;
-  if (source === "files" && maxUploadBytes === undefined) {
+  const maxVideoBytes = maxFileAttachmentBytes(config, readPreparedConnection(environmentId));
+  if (source === "files" && maxVideoBytes === null) {
     void showAlert(title, mNow(msg("This server does not support file attachments.")));
     return;
   }
@@ -796,7 +910,7 @@ async function importPickedAttachments(
     return;
   }
   picker ??= new T3UIKit();
-  const options = pickerOptions(remaining, clampFileAttachmentUploadBytes(maxUploadBytes ?? 0));
+  const options = pickerOptions(remaining, maxVideoBytes ?? 0);
   let result: Awaited<ReturnType<T3UIKit["pickMedia"]>>;
   try {
     result =
@@ -817,9 +931,11 @@ async function importPickedAttachments(
     return;
   }
   if (!isCurrent()) return discardAttachmentFiles(result.attachments);
-  const fileLimit = clampFileAttachmentUploadBytes(
-    maxUploadBytes ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  );
+  const fileLimit =
+    maxFileAttachmentBytes(
+      appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId)),
+      readPreparedConnection(environmentId),
+    ) ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES;
   const problems = result.failedNames.map((name) => mNow(msg`Could not read '${{ name }}'.`));
   const accepted: DraftAttachment[] = [];
   const rejected: PickedAttachment[] = [];
@@ -869,10 +985,11 @@ async function importSharedAttachments(
     return { addedCount: 0, warnings: [mNow(ATTACHMENT_LIMIT_MESSAGE)] };
   }
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(input.environmentId));
-  const maxUploadBytes = config?.environment.capabilities.fileAttachments?.maxUploadBytes;
-  const fileLimit = clampFileAttachmentUploadBytes(
-    maxUploadBytes ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  const configuredLimit = maxFileAttachmentBytes(
+    config,
+    readPreparedConnection(input.environmentId),
   );
+  const fileLimit = configuredLimit ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES;
   const warnings: string[] = [];
   if (input.fileURLs.length > remaining) {
     warnings.push(mNow(ATTACHMENT_LIMIT_MESSAGE));
@@ -909,7 +1026,7 @@ async function importSharedAttachments(
           ? mNow(msg`'${{ name: picked.name }}' is empty or could not be read.`)
           : kind === "image" && picked.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
             ? fileAttachmentTooLargeMessage(picked.name, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES, mNow)
-            : kind !== "image" && config !== null && maxUploadBytes === undefined
+            : kind !== "image" && config !== null && configuredLimit === null
               ? mNow(
                   msg`'${{ name: picked.name }}' was skipped because this server does not support files.`,
                 )

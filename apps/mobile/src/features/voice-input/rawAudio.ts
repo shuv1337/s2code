@@ -1,13 +1,11 @@
-import {
-  clampFileAttachmentUploadBytes,
-  fileAttachmentTooLargeMessage,
-} from "@t3tools/client-runtime/state/attachments";
+import { fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
 import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts";
 import { encodeSpeechWav } from "@t3tools/shared/speech";
 import { translatableMessage } from "@t3tools/client-runtime/errors";
 import { getMessages, msg } from "gt-react-native";
 
+import { clampMobileFileAttachmentBytes } from "../../lib/composerAttachmentFiles";
 import {
   createGeneratedComposerAttachment,
   removePersistedComposerAttachmentFile,
@@ -36,7 +34,7 @@ export async function attachVoiceRecording(input: {
     }
     const contents = encodeSpeechWav({ s16le: pcm });
     const name = `recording-${Date.now()}.wav`;
-    const maxBytes = clampFileAttachmentUploadBytes(input.maxBytes);
+    const maxBytes = clampMobileFileAttachmentBytes(input.maxBytes);
     if (contents.byteLength > maxBytes) {
       const m = await getMessages();
       throw new VoiceTranscriptionError({

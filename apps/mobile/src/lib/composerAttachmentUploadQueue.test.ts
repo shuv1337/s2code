@@ -1,9 +1,15 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
+import {
+  EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 vi.mock("../state/atom-registry", () => ({ appAtomRegistry: {} }));
 
 import {
+  canUploadComposerAttachment,
   composerAttachmentUploadBlockReason,
   composerAttachmentsStillUploading,
   composerAttachmentUploadKey,
@@ -113,5 +119,41 @@ describe("draft upload scope and offline submission", () => {
       composerAttachmentsStillUploading({ ...input, states: { [key]: { status: "ready" } } }),
     ).toBe(false);
     expect(composerAttachmentsStillUploading({ ...input, serverConfig: null })).toBe(false);
+  });
+
+  it("admits >50 MiB files when chunked uploads or a direct route are available", () => {
+    const largeAttachment = {
+      ...request("archive").attachment,
+      sizeBytes: 200 * 1024 * 1024,
+    };
+    const twoGiBServer = (chunkedUploads?: true, tailscalePeer?: true) => ({
+      environment: {
+        capabilities: {
+          fileAttachments: {
+            maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+            ...(chunkedUploads ? { chunkedUploads } : {}),
+            ...(tailscalePeer ? { tailscalePeer } : {}),
+          },
+        },
+      },
+    });
+    expect(canUploadComposerAttachment(largeAttachment, twoGiBServer(true))).toBe(true);
+    expect(canUploadComposerAttachment(largeAttachment, twoGiBServer())).toBe(false);
+    expect(
+      canUploadComposerAttachment(
+        { ...largeAttachment, sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
+        twoGiBServer(),
+      ),
+    ).toBe(true);
+    expect(
+      canUploadComposerAttachment(largeAttachment, twoGiBServer(undefined, true), {
+        target: new BearerConnectionTarget({
+          environmentId,
+          label: "Desk",
+          connectionId: "conn-1",
+        }),
+        httpBaseUrl: "http://desk:3773/",
+      }),
+    ).toBe(true);
   });
 });

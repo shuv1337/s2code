@@ -1,7 +1,9 @@
 import * as Dialog from "../components/ui/Dialog";
 import { useMessages, msg } from "gt-react-native";
 
+import * as Option from "effect/Option";
 import { useEnvironmentServerConfig } from "./entities";
+import { usePreparedConnection } from "./session";
 import {
   questionAttachmentDraftKey,
   questionAttachmentDraftPrefix,
@@ -232,6 +234,9 @@ export function useSelectedThreadRequests() {
     "thread user input dismissal",
   );
   const { selectedThread: selectedThreadShell } = useThreadSelection();
+  const preparedConnection = Option.getOrNull(
+    usePreparedConnection(selectedThreadShell?.environmentId ?? null),
+  );
   const pendingRequests = useSelectedThreadPendingRequests();
   const userInputDraftsByRequestKey = useAtomValue(userInputDraftsByRequestKeyAtom);
   const userInputResponsesInFlight = useRef(new Set<string>());
@@ -283,6 +288,7 @@ export function useSelectedThreadRequests() {
               environmentId: selectedThreadShell.environmentId,
               attachments,
               serverConfig: questionServerConfig,
+              connection: preparedConnection,
               states: uploadStates,
             };
             return [

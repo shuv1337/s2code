@@ -84,6 +84,8 @@ type ArchiveState =
       readonly sizeBytes?: number | undefined;
     };
 
+const ARCHIVE_LOAD_ANYWAY_MAX_BYTES = 256 * 1024 * 1024;
+
 async function openArchive(
   bytes: ArrayBuffer,
   signal: AbortSignal,
@@ -93,7 +95,7 @@ async function openArchive(
     const files = await boundedZip(bytes, ARCHIVE_MAX_BYTES, {
       password,
       signal,
-      maxFileBytes: Infinity,
+      maxFileBytes: ARCHIVE_LOAD_ANYWAY_MAX_BYTES,
       totalLimit: Math.max(ARCHIVE_MAX_BYTES, bytes.byteLength),
     });
     const entries = [...files].map(([path, file]): ZipEntry => {
@@ -152,7 +154,7 @@ export function ZipArchiveView(props: {
       name={props.name}
       url={props.url}
       {...(props.sizeBytes === undefined ? {} : { sizeBytes: props.sizeBytes })}
-      limit={loadAnyway ? Infinity : ARCHIVE_MAX_BYTES}
+      limit={loadAnyway ? ARCHIVE_LOAD_ANYWAY_MAX_BYTES : ARCHIVE_MAX_BYTES}
       onLoadAnyway={() => setLoadAnyway(true)}
       onRetry={() => setRevision((value) => value + 1)}
     />
@@ -188,13 +190,15 @@ function ZipArchiveSession(props: {
     controllerRef.current = abort;
     const startedAt = Date.now();
     void (async () => {
-      const tooLarge = (sizeBytes?: number) => ({
+      const tooLarge = (knownSize?: number) => ({
         status: "failed" as const,
         title: mNow(msg("This file is too large to preview.")),
         detail: "",
         retry: false,
-        canLoadAnyway: props.limit !== Infinity,
-        sizeBytes,
+        canLoadAnyway:
+          props.limit < ARCHIVE_LOAD_ANYWAY_MAX_BYTES &&
+          (knownSize === undefined || knownSize <= ARCHIVE_LOAD_ANYWAY_MAX_BYTES),
+        sizeBytes: knownSize,
       });
       if (sizeBytes > props.limit) return tooLarge(sizeBytes);
       const response = await fetch(url, { signal: abort.signal });
@@ -259,7 +263,15 @@ function ZipArchiveSession(props: {
         setState(next);
         if (next.status === "failed" && next.canLoadAnyway && next.sizeBytes === undefined) {
           void readFilePreviewSize(url, abort.signal).then((size) => {
-            if (!abort.signal.aborted && size !== undefined) setState({ ...next, sizeBytes: size });
+            if (!abort.signal.aborted && size !== undefined) {
+              setState({
+                ...next,
+                sizeBytes: size,
+                canLoadAnyway:
+                  props.limit < ARCHIVE_LOAD_ANYWAY_MAX_BYTES &&
+                  size <= ARCHIVE_LOAD_ANYWAY_MAX_BYTES,
+              });
+            }
           });
         }
       })

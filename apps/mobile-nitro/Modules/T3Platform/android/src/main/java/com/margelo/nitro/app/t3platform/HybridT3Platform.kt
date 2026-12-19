@@ -42,7 +42,9 @@ import com.margelo.nitro.core.Callback
 import com.margelo.nitro.core.Promise
 import com.margelo.nitro.core.callAndForget
 import com.margelo.nitro.renderer.AndroidHost
+import java.io.EOFException
 import java.io.File
+import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.net.URI
 import java.nio.ByteBuffer
@@ -253,6 +255,77 @@ class HybridT3Platform : HybridT3PlatformSpec() {
         call.execute().use { response -> response.code.toDouble() }
       } finally {
         activeUploads.remove(id, call)
+      }
+    }
+
+  override fun uploadCacheFileSlice(
+    id: String,
+    url: String,
+    path: String,
+    offset: Double,
+    length: Double,
+    contentType: String,
+    onProgress: Callback<(fraction: Double) -> Unit>,
+  ): Promise<UploadHttpResult> =
+    Promise.async {
+      if (!offset.isFinite() || !length.isFinite() || offset < 0.0 || length <= 0.0) {
+        throw IllegalArgumentException("Invalid upload slice range")
+      }
+      val file = cacheFile(path)
+      val sliceOffset = offset.toLong()
+      val sliceLength = length.toLong()
+      if (sliceOffset < 0L || sliceLength <= 0L || sliceOffset + sliceLength > file.length()) {
+        throw IllegalArgumentException("Upload slice exceeds file bounds")
+      }
+      val body = sliceRequestBody(file, sliceOffset, sliceLength, contentType, onProgress)
+      val request = Request.Builder().url(url).post(body).build()
+      val call = uploadClient.newCall(request)
+      activeUploads[id] = call
+      try {
+        call.execute().use { response ->
+          val uploadOffset =
+            response.header("Upload-Offset")
+              ?.trim()
+              ?.toLongOrNull()
+              ?.takeIf { it >= 0L }
+              ?.toDouble()
+              ?: -1.0
+          UploadHttpResult(response.code.toDouble(), uploadOffset)
+        }
+      } finally {
+        activeUploads.remove(id, call)
+      }
+    }
+
+  private fun sliceRequestBody(
+    file: File,
+    sliceOffset: Long,
+    sliceLength: Long,
+    contentType: String,
+    onProgress: Callback<(fraction: Double) -> Unit>,
+  ): RequestBody =
+    object : RequestBody() {
+      override fun contentType() = contentType.toMediaTypeOrNull()
+      override fun contentLength() = sliceLength
+      override fun writeTo(sink: BufferedSink) {
+        val denom = sliceLength.coerceAtLeast(1L).toDouble()
+        var remaining = sliceLength
+        var sent = 0L
+        val buffer = ByteArray(16_384)
+        RandomAccessFile(file, "r").use { raf ->
+          raf.seek(sliceOffset)
+          while (remaining > 0L) {
+            val step = minOf(buffer.size.toLong(), remaining).toInt()
+            val read = raf.read(buffer, 0, step)
+            if (read <= 0) {
+              throw EOFException("Unexpected end of file while reading upload slice")
+            }
+            sink.write(buffer, 0, read)
+            sent += read
+            remaining -= read
+            onProgress.callAndForget((sent.toDouble() / denom).coerceIn(0.0, 1.0))
+          }
+        }
       }
     }
 
@@ -639,7 +712,10 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     private const val KEY_ASKED_NOTIF = "asked_post_notifications"
     private val DIGESTS = setOf("MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512")
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val uploadClient = OkHttpClient()
+    private val uploadClient = OkHttpClient.Builder()
+      .readTimeout(60, TimeUnit.SECONDS)
+      .writeTimeout(60, TimeUnit.SECONDS)
+      .build()
     private val activeUploads = ConcurrentHashMap<String, Call>()
     private val requestSeq = AtomicInteger(0)
     @Volatile private var cachedPushToken: String? = null

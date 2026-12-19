@@ -185,9 +185,44 @@ final class HybridT3Platform: HybridT3PlatformSpec {
         for: request, fromFile: file, delegate: UploadProgress(onProgress))
       return Double((response as? HTTPURLResponse)?.statusCode ?? 0)
     }
-    Uploads.shared.set(id, task)
+    let token = Uploads.shared.set(id, task)
     return .async {
-      defer { Uploads.shared.finish(id, task) }
+      defer { Uploads.shared.finish(id, token) }
+      return try await task.value
+    }
+  }
+
+  func uploadCacheFileSlice(
+    id: String, url: String, path: String, offset: Double, length: Double, contentType: String,
+    onProgress: any Callback<(Double), Void>
+  ) throws -> any Promise<UploadHttpResult> {
+    guard offset.isFinite, length.isFinite, offset >= 0, length > 0 else {
+      throw RuntimeError("Invalid upload slice range")
+    }
+    let sliceOffset = UInt64(offset)
+    let sliceLength = Int64(length)
+    guard sliceLength > 0 else { throw RuntimeError("Invalid upload slice range") }
+    let file = try Self.cacheURL(path)
+    guard let target = URL(string: url) else { throw RuntimeError("Invalid upload URL") }
+    var request = URLRequest(url: target)
+    request.httpMethod = "POST"
+    request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+    let task = Task { () throws -> UploadHttpResult in
+      let tempFile = try Self.writeUploadSliceTempFile(
+        source: file, offset: sliceOffset, length: sliceLength)
+      defer { try? FileManager.default.removeItem(at: tempFile) }
+      try Task.checkCancellation()
+      let (_, response) = try await URLSession.shared.upload(
+        for: request, fromFile: tempFile, delegate: UploadProgress(onProgress))
+      let http = response as? HTTPURLResponse
+      let statusCode = http?.statusCode ?? 0
+      let uploadOffset = Self.parseUploadOffsetHeader(
+        http?.value(forHTTPHeaderField: "Upload-Offset"))
+      return UploadHttpResult(status: Double(statusCode), uploadOffset: uploadOffset)
+    }
+    let token = Uploads.shared.set(id, task)
+    return .async {
+      defer { Uploads.shared.finish(id, token) }
       return try await task.value
     }
   }
@@ -473,6 +508,53 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     return components.reduce(base) { $0.appendingPathComponent(String($1)) }
   }
 
+  private static let sliceCopyChunkBytes = 64 * 1_024
+
+  private static func writeUploadSliceTempFile(
+    source: URL,
+    offset: UInt64,
+    length: Int64
+  ) throws -> URL {
+    let tempFile = FileManager.default.temporaryDirectory
+      .appendingPathComponent("t3code-upload-slice-\(UUID().uuidString).bin")
+    guard FileManager.default.createFile(atPath: tempFile.path, contents: nil) else {
+      throw RuntimeError("Could not create temporary upload slice file")
+    }
+    do {
+      let reader = try FileHandle(forReadingFrom: source)
+      defer { try? reader.close() }
+      let writer = try FileHandle(forWritingTo: tempFile)
+      defer { try? writer.close() }
+      try reader.seek(toOffset: offset)
+      var remaining = length
+      while remaining > 0 {
+        try Task.checkCancellation()
+        try autoreleasepool {
+          let step = Int(min(Int64(Self.sliceCopyChunkBytes), remaining))
+          guard let chunk = try reader.read(upToCount: step), !chunk.isEmpty else {
+            throw RuntimeError("Unexpected end of file while reading upload slice")
+          }
+          try writer.write(contentsOf: chunk)
+          remaining -= Int64(chunk.count)
+        }
+      }
+      return tempFile
+    } catch {
+      try? FileManager.default.removeItem(at: tempFile)
+      throw error
+    }
+  }
+
+  private static func parseUploadOffsetHeader(_ rawValue: String?) -> Double {
+    guard let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+      let parsed = Int64(trimmed),
+      parsed >= 0
+    else {
+      return -1
+    }
+    return Double(parsed)
+  }
+
   private static func query(_ key: String) -> [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword,
@@ -484,20 +566,28 @@ final class HybridT3Platform: HybridT3PlatformSpec {
 
 /// Running uploads by caller id, so JS can abort one.
 private final class Uploads: @unchecked Sendable {
-  static let shared = Uploads()
-  private let lock = NSLock()
-  private var tasks: [String: Task<Double, Error>] = [:]
-
-  func set(_ id: String, _ task: Task<Double, Error>) {
-    lock.withLock { tasks[id] = task }
+  private final class Entry: Sendable {
+    let cancel: @Sendable () -> Void
+    init(_ cancel: @escaping @Sendable () -> Void) { self.cancel = cancel }
   }
 
-  func finish(_ id: String, _ task: Task<Double, Error>) {
-    lock.withLock { if tasks[id] == task { tasks[id] = nil } }
+  static let shared = Uploads()
+  private let lock = NSLock()
+  private var entries: [String: Entry] = [:]
+
+  @discardableResult
+  func set<Success>(_ id: String, _ task: Task<Success, Error>) -> AnyObject {
+    let entry = Entry { task.cancel() }
+    lock.withLock { entries[id] = entry }
+    return entry
+  }
+
+  func finish(_ id: String, _ token: AnyObject) {
+    lock.withLock { if entries[id] === token { entries[id] = nil } }
   }
 
   func cancel(_ id: String) {
-    lock.withLock { tasks.removeValue(forKey: id) }?.cancel()
+    lock.withLock { entries.removeValue(forKey: id) }?.cancel()
   }
 }
 

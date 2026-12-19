@@ -2,7 +2,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Dialog from "../../components/ui/Dialog";
 import Constants from "expo-constants";
 import * as Crypto from "expo-crypto";
-import { EnvironmentId, PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts";
+import { EnvironmentId, PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES } from "@t3tools/contracts";
 import {
   clearSharedPayloads,
   getResolvedSharedPayloadsAsync,
@@ -11,6 +11,7 @@ import {
   type SharePayload,
 } from "expo-sharing";
 import { type M, getMessages, msg } from "gt-react-native";
+import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { useSyncExternalStore } from "react";
 import { Platform } from "react-native";
@@ -36,6 +37,7 @@ import { liveNewTaskFlowKeys, newTaskFlowKey } from "../threads/new-task-flow-st
 import { appAtomRegistry } from "../../state/atom-registry";
 import { loadResizeImageAttachments } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
+import { environmentSession } from "../../state/session";
 import {
   getComposerDraftSnapshot,
   mergeComposerDraftContent,
@@ -178,7 +180,7 @@ const incomingShareInbox = new IncomingShareInbox({
           const persistedUri = await persistComposerAttachmentFile(
             uri,
             name,
-            PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+            PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
           );
           persistedUris.add(persistedUri);
           return persistedUri;
@@ -363,16 +365,19 @@ export const incomingShareImports = makeIncomingShareImports({
   readDraft: getComposerDraftSnapshot,
   undoMerge: undoComposerDraftMerge,
   mergeIntoDraft: mergeComposerDraftContent,
-  selectAttachments: (share, environmentId, m) =>
-    selectIncomingShareAttachmentsForServer(
+  selectAttachments: (share, environmentId, m) => {
+    const targetEnvironmentId = EnvironmentId.make(environmentId);
+    return selectIncomingShareAttachmentsForServer(
       {
         attachments: share.attachments,
-        serverConfig: appAtomRegistry.get(
-          serverEnvironment.configValueAtom(EnvironmentId.make(environmentId)),
+        serverConfig: appAtomRegistry.get(serverEnvironment.configValueAtom(targetEnvironmentId)),
+        connection: Option.getOrNull(
+          appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(targetEnvironmentId)),
         ),
       },
       m,
-    ),
+    );
+  },
   releaseUnusedAttachments: scheduleUnusedComposerAttachmentCleanup,
   onWarnings: async (warnings) => {
     const m = await getMessages();

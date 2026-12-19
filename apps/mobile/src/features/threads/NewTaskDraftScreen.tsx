@@ -18,6 +18,7 @@ import { ThreadId } from "@t3tools/contracts";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -106,7 +107,11 @@ import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom } from "../../state/preferences";
 
-import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  usePreparedConnection,
+} from "../../state/session";
 
 // Below this (keyboard up on iPad, phone landscape) the hero cannot fit above the composer,
 // so the project and environment pickers move into the composer controls instead.
@@ -260,6 +265,9 @@ export function NewTaskDraftScreen(props: {
       navigation.dispatch(StackActions.replace("Home"));
     }
   };
+  const preparedConnection = Option.getOrNull(
+    usePreparedConnection(selectedProject?.environmentId ?? null),
+  );
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const attachmentBlockReason = selectedProject
     ? composerAttachmentUploadBlockReason(
@@ -268,6 +276,7 @@ export function NewTaskDraftScreen(props: {
           attachments: flow.attachments,
           connected: environmentConnected,
           serverConfig: selectedEnvironmentServerConfig,
+          connection: preparedConnection,
           states: uploadStates,
         },
         m,
@@ -280,6 +289,7 @@ export function NewTaskDraftScreen(props: {
       environmentId: selectedProject.environmentId,
       attachments: flow.attachments,
       serverConfig: selectedEnvironmentServerConfig,
+      connection: preparedConnection,
       states: uploadStates,
     });
   const queuesInsteadOfStarting = !environmentConnected || attachmentsUploading;
@@ -606,6 +616,7 @@ export function NewTaskDraftScreen(props: {
   } = useComposerAttachmentActions({
     draftKey: flow.draftKey,
     serverConfig: selectedEnvironmentServerConfig,
+    connection: preparedConnection,
     locked: isComposerInteractionLocked,
   });
 
