@@ -19,12 +19,6 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
-  [WS_METHODS.voiceConfigure]: AuthSettingsWriteScope,
-  [WS_METHODS.voiceStart]: AuthOrchestrationOperateScope,
-  [WS_METHODS.voiceEnd]: AuthOrchestrationOperateScope,
-  [WS_METHODS.voiceExecute]: AuthOrchestrationOperateScope,
-  [WS_METHODS.voiceConfirm]: AuthOrchestrationOperateScope,
-  [WS_METHODS.voiceReport]: AuthOrchestrationOperateScope,
   [WS_METHODS.watchIssuePairingCredential]: AuthOrchestrationOperateScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
