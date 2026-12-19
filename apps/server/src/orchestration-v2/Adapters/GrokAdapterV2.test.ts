@@ -133,19 +133,15 @@ describe("GrokAdapterV2 capabilities", () => {
     assert.equal(limit?.class, "usage_limit");
     assert.equal(limit?.code, String(xAiRateLimitedErrorCode));
     assert.equal(limit?.message, "Grok usage limit reached. Try again later.");
-    assert.equal(
-      flavor.promptFailure?.(
-        new EffectAcpErrors.AcpRequestError({
-          code: -32603,
-          errorMessage: "Internal error",
-        }),
-      ).class,
-      "provider_error",
+    const internal = flavor.promptFailure?.(
+      new EffectAcpErrors.AcpRequestError({
+        code: -32603,
+        errorMessage: "Internal error",
+      }),
     );
-    assert.equal(
-      flavor.promptFailure?.(new Error("Rate limit mentioned in an ordinary error")).class,
-      "provider_error",
-    );
+    assert.equal(internal?.class, "provider_error");
+    const ordinary = flavor.promptFailure?.(new Error("Rate limit mentioned in an ordinary error"));
+    assert.equal(ordinary?.class, "provider_error");
   });
 
   it("terminalizes only foreground tools under the actual Grok flavor", () => {
