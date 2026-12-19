@@ -410,15 +410,6 @@ fork-owned Firebase project, pass `ANDROID_GOOGLE_SERVICES_FILE` and
   by the peer and exports only its own (bounded to 1,000 per origin, 5,000 total).
   Account keys are unsalted hashes of driver, email, and workspace.
 
-### Voice session logs
-
-GPT Live calls and dictation append one JSON object per line under
-`<stateDir>/logs/voice/<YYYYMMDD>-<sessionId>.jsonl` (default
-`~/.s2code-v2/userdata/logs/voice/`). Transcripts are enabled by default
-(`voiceLogTranscripts` in server settings); audio, SDP, API keys, and `sk-…` /
-`Bearer …` strings are excluded or redacted. Files cap at 5 MB (ending with a
-`truncated` line) and prune older logs on session start.
-
 ### Cross-project `delegate_task`
 
 Passing a local `target.projectId` to `delegate_task` launches an ordinary child
