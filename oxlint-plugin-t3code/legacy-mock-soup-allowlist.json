@@ -374,8 +374,6 @@
   "apps/server/src/usage/UsageService.test.ts",
   "apps/server/src/vcs/VcsDriverRegistry.test.ts",
   "apps/server/src/vcs/VcsStatusBroadcaster.test.ts",
-  "apps/server/src/voice/VoiceSession.test.ts",
-  "apps/server/src/voice/VoiceTools.test.ts",
   "apps/server/src/watch/WatchService.test.ts",
   "apps/server/src/watch/WatchTranscription.test.ts",
   "apps/server/src/watch/http.test.ts",

@@ -58,7 +58,6 @@ import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
-import * as McpToolCaller from "./McpToolCaller.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -1781,12 +1780,6 @@ export const layerTools = Layer.mergeAll(
   layerProviderAccountSyncToolkit,
   layerMessageToolkit,
 );
-
-// In-process callers use the same registered handlers, on a separate McpServer from HTTP.
-export const layerToolCaller = Layer.effect(
-  McpToolCaller.McpToolCaller,
-  Effect.map(McpServer.McpServer, (server) => ({ call: server.callTool })),
-).pipe(Layer.provide(Layer.fresh(layerTools.pipe(Layer.provideMerge(layerInProcessMcpServer)))));
 
 const enabledWhenFallbackClient = {
   protocolVersion: "2025-06-18",
