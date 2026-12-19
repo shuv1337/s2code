@@ -1,4 +1,3 @@
-import { useVoice, voiceEnvironment } from "../voice/VoiceProvider";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -72,7 +71,6 @@ import {
   waitForComposerContextImport,
 } from "../../state/use-composer-drafts";
 import { ModelRoutingBadge } from "./ModelRoutingBadge";
-import { useEnvironmentQuery } from "../../state/query";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   getQueuedRunEdit,
@@ -502,19 +500,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onForkLatest: props.onForkLatest,
     offersSideChat: props.offersSideChat === true,
   });
-  const liveVoice = useVoice();
-  const canUseVoice = useAtomValue(voiceEnvironment.start.permissionAtom(props.environmentId));
-  const liveVoiceActive = ["connecting", "live", "finishing"].includes(liveVoice.state.phase);
-  const voiceConfigured = useEnvironmentQuery(
-    voiceEnvironment.status({ environmentId: props.environmentId, input: {} }),
-  ).data?.configured;
-  const voiceTarget = {
-    environmentId: props.environmentId,
-    label: props.selectedThread.title || gt`Untitled thread`,
-    environmentLabel: props.environmentLabel ?? gt`Current environment`,
-    threadId: props.selectedThread.id,
-    projectId: props.selectedThread.projectId,
-  };
   const rawAudioEnabled = useAtomValue(rawAudioChoiceAtom);
   const showingAudioHint = useRef(false);
   const closeInspectorSheet = use(InspectorSheetContext);
@@ -598,10 +583,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     );
   };
   const isEditorLocked = composerLocked || voiceInput.freezesEditor;
-  const isSubmissionLocked =
-    composerLocked ||
-    voiceInput.blocksSubmission ||
-    (liveVoiceActive && liveVoice.state.mode === "dictation");
+  const isSubmissionLocked = composerLocked || voiceInput.blocksSubmission;
   const voicePresentation = resolveVoiceComposerPresentation(
     voiceInput.state,
     messages,
@@ -1326,39 +1308,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   state={voiceInput.state}
                   statusLabel={voicePresentation.statusLabel}
                   rawAudio={acceptsAudio && rawAudioEnabled === true}
-                  isAvailable={voiceInput.isAvailable || canUseVoice}
-                  disabled={isSubmissionLocked || liveVoiceActive}
-                  onStart={() => {
-                    if (voiceInput.isAvailable) {
-                      startVoiceInput();
-                      return;
-                    }
-                    const captured = getComposerDraftSnapshot(composerDraftKey).text;
-                    liveVoice.startDictation(voiceTarget, (text) => {
-                      if (
-                        getComposerDraftSnapshot(composerDraftKey).text !== captured ||
-                        !text.trim()
-                      )
-                        return false;
-                      setComposerDraftText(
-                        composerDraftKey,
-                        [captured, text.trim()].filter(Boolean).join("\n"),
-                      );
-                      return true;
-                    });
-                  }}
+                  isAvailable={voiceInput.isAvailable}
+                  disabled={isSubmissionLocked}
+                  onStart={startVoiceInput}
                   onStop={voiceInput.stop}
                   onCancel={voiceInput.cancel}
                 />
-                {voiceConfigured ? (
-                  <ComposerActionButton
-                    size={usesLargeControls ? "large" : "regular"}
-                    accessibilityLabel={gt`Call voice assistant`}
-                    icon="headphones"
-                    disabled={!canUseVoice || voiceInput.blocksSubmission}
-                    onPress={() => liveVoice.startCall(voiceTarget)}
-                  />
-                ) : null}
                 {showStopAction && !dictationOwnsSend ? (
                   <ComposerActionButton
                     size={usesLargeControls ? "large" : "regular"}
