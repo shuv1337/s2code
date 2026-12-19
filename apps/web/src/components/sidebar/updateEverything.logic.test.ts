@@ -263,65 +263,174 @@ describe("prepareFleetUpdate", () => {
 });
 
 describe("runUpdateEverything", () => {
+  const machineA = EnvironmentId.make("machine-a");
+  const machineB = EnvironmentId.make("machine-b");
+  const machineC = EnvironmentId.make("machine-c");
+
   it("still updates remote machines when the local download fails", async () => {
-    const running = "0.1.14-nightly.20261201.5530";
-    const offered = "0.1.14-nightly.20261201.5550";
-    const machines = [machine("remote", "0.1.14-nightly.20261201.5500", "boot-service")];
-    const plan = await prepareFleetUpdate(machines, running, offered, async () => null);
+    const calls: string[] = [];
     const result = await runUpdateEverything({
-      updateProviders: async () => {},
-      updateServers: async () => plan.servers.map((server) => server.targetVersion),
+      prepareLocal: async () => null,
+      providerMachineIds: [machineA],
+      // Never reports the machine: finishing updateProviders must still release its server.
+      updateProviders: async () => {
+        calls.push("providers");
+      },
+      servers: [{ environmentId: machineA }],
+      updateServer: async () => {
+        calls.push("servers");
+        return "updated";
+      },
     });
 
-    expect(plan.localVersion).toBeNull();
-    expect(result.servers).toEqual([running]);
+    expect(calls).toEqual(["providers", "servers"]);
+    expect(result.localVersion).toBeNull();
+    expect(await Promise.all(result.servers)).toEqual(["updated"]);
   });
 
+  it("starts each server once its own machine's providers and staged download finish", async () => {
+    const providersA = Promise.withResolvers<void>();
+    const providersB = Promise.withResolvers<void>();
+    const providersBReported = Promise.withResolvers<void>();
+    const stageB = Promise.withResolvers<void>();
+    const serverStarted = new Map(
+      [machineA, machineB, machineC].map((id) => [id, Promise.withResolvers<void>()] as const),
+    );
+    const started: EnvironmentId[] = [];
+    let settled = false;
+
+    const run = runUpdateEverything({
+      prepareLocal: async () => "0.2.0",
+      providerMachineIds: [machineA, machineB],
+      updateProviders: async (onMachineFinished) => {
+        await Promise.all([
+          providersA.promise.then(() => onMachineFinished(machineA)),
+          providersB.promise.then(() => {
+            onMachineFinished(machineB);
+            providersBReported.resolve();
+          }),
+        ]);
+        return "providers";
+      },
+      stageServers: () => new Map([[machineB, stageB.promise]]),
+      servers: [
+        { environmentId: machineA },
+        { environmentId: machineB },
+        { environmentId: machineC },
+      ],
+      updateServer: async ({ environmentId }) => {
+        started.push(environmentId);
+        serverStarted.get(environmentId)!.resolve();
+        return environmentId;
+      },
+    }).then((outcome) => {
+      settled = true;
+      return outcome;
+    });
+
+    await serverStarted.get(machineC)!.promise;
+    providersB.resolve();
+    await providersBReported.promise;
+    expect(started).toEqual([machineC]);
+
+    stageB.reject(new Error("stage failed"));
+    await serverStarted.get(machineB)!.promise;
+    expect(started).toEqual([machineC, machineB]);
+    expect(settled).toBe(false);
+
+    providersA.resolve();
+    const outcome = await run;
+    expect(started).toEqual([machineC, machineB, machineA]);
+    expect(outcome.localVersion).toBe("0.2.0");
+    expect(await Promise.all(outcome.servers)).toEqual([machineA, machineB, machineC]);
+  });
+
+  it("skips gated servers and waits for started ones when provider updates fail", async () => {
+    const startedB = Promise.withResolvers<void>();
+    const finishB = Promise.withResolvers<void>();
+    const failProviders = Promise.withResolvers<void>();
+    const started: EnvironmentId[] = [];
+    let bDone = false;
+
+    const run = runUpdateEverything({
+      prepareLocal: async () => null,
+      providerMachineIds: [machineA],
+      updateProviders: async () => {
+        await failProviders.promise;
+        throw new Error("providers failed");
+      },
+      servers: [{ environmentId: machineA }, { environmentId: machineB }],
+      updateServer: async ({ environmentId }) => {
+        started.push(environmentId);
+        startedB.resolve();
+        await finishB.promise;
+        bDone = true;
+        return environmentId;
+      },
+    }).then(
+      () => null,
+      (error: unknown) => ({ error, bDone }),
+    );
+
+    await startedB.promise;
+    failProviders.resolve();
+    // A macrotask turn lets a fail-fast rejection settle before B finishes.
+    await new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        resolve();
+      };
+      channel.port2.postMessage(undefined);
+    });
+    finishB.resolve();
+    expect(await run).toMatchObject({ error: new Error("providers failed"), bDone: true });
+    expect(started).toEqual([machineB]);
+  });
   it("stages servers while providers install and updates each once its own stage settles", async () => {
     const calls: string[] = [];
     const [slow, fast] = [EnvironmentId.make("slow"), EnvironmentId.make("fast")];
     let finishProviders = () => {};
     let failSlowStage = () => {};
     const providers = new Promise<void>((resolve) => (finishProviders = resolve));
+    const slowStage = new Promise<unknown>((_, reject) => {
+      failSlowStage = () => reject(new Error("failed"));
+    });
     const run = runUpdateEverything({
-      updateProviders: () => {
+      prepareLocal: async () => null,
+      providerMachineIds: [slow, fast],
+      updateProviders: async (onMachineFinished) => {
         calls.push("providers");
-        return providers.then(() => {
+        await providers.then(() => {
           calls.push("providers done");
         });
+        onMachineFinished(slow);
+        onMachineFinished(fast);
+        return null;
       },
       stageServers: () => {
         calls.push("stage");
-        return new Map([
-          [slow, new Promise((_, reject) => (failSlowStage = () => reject(new Error("failed"))))],
+        return new Map<EnvironmentId, Promise<unknown>>([
+          [slow, slowStage],
           [fast, Promise.resolve()],
         ]);
       },
-      updateServers: (staged) => {
+      servers: [{ environmentId: slow }, { environmentId: fast }],
+      updateServer: async ({ environmentId }) => {
         calls.push("servers");
-        return Promise.all(
-          [slow, fast].map(async (id) => {
-            await staged.get(id);
-            calls.push(`server ${id}`);
-            if (id === fast) failSlowStage();
-          }),
-        );
+        calls.push(`server ${environmentId}`);
+        if (environmentId === fast) failSlowStage();
+        return environmentId;
       },
     });
     finishProviders();
     await run;
 
-    expect(calls).toEqual([
-      "stage",
-      "providers",
-      "providers done",
-      "servers",
-      "server fast",
-      "server slow",
-    ]);
+    expect(calls.slice(0, 3)).toEqual(["stage", "providers", "providers done"]);
+    expect(calls).toContain("server fast");
+    expect(calls).toContain("server slow");
   });
 });
-
 describe("describeUpdateEverything", () => {
   it("gives each machine one row with its T3 Code and provider updates", () => {
     const id = EnvironmentId.make;
@@ -399,7 +508,7 @@ describe("describeUpdateCapsule", () => {
       status: "failed" as const,
       restoredRetry: null,
     };
-    const run = { localVersion: null, phase: "servers" as const, restartAt: null, machines: [] };
+    const run = { localVersion: null, phase: "updating" as const, restartAt: null, machines: [] };
 
     expect(describeUpdateCapsule(run, [failed], null, 0).action).toBe("retry");
   });
@@ -432,7 +541,7 @@ describe("resolveRestoredRetry", () => {
       desktopAppUpdate: false,
       targetVersion: "0.1.12",
     });
-    const run = { localVersion: null, phase: "servers" as const, restartAt: null, machines: [] };
+    const run = { localVersion: null, phase: "updating" as const, restartAt: null, machines: [] };
     const view = { machine: restored("remote"), status: "failed" as const, restoredRetry: retry };
     expect(describeUpdateCapsule(run, [view], null, 0).action).toBe("retry");
     expect(describeUpdateCapsule(run, [{ ...view, restoredRetry: null }], null, 0).action).toBe(
@@ -453,6 +562,7 @@ it("settles provider-only rows independently and keeps pending server work visib
     failure: null,
     providerFailure: null,
   };
+  expect(resolveUpdateRunMachineStatus(row, { status: "idle" })).toBe("providers");
   expect(finishMachineProviders(row, null)).toMatchObject({
     result: "done",
     updatesProviders: false,
@@ -475,7 +585,7 @@ it("settles provider-only rows independently and keeps pending server work visib
     targetVersion: "0.1.12",
   };
   const pending = finishMachineProviders({ ...row, server }, failure);
-  expect(resolveUpdateRunMachineStatus(pending, "providers", { status: "idle" })).toBe("waiting");
+  expect(resolveUpdateRunMachineStatus(pending, { status: "idle" })).toBe("waiting");
   expect(pending).toMatchObject({
     result: null,
     updatesProviders: false,

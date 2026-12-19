@@ -99,17 +99,18 @@ const decodeCreatePullRequestParams = Schema.decodeUnknownEffect(
 const invocation = (
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
   client?: McpInvocationContext.McpClientCaller,
+  inThread = true,
 ): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("environment-1"),
   requestNamespace: "provider-session-1",
   thread:
-    client !== undefined
-      ? undefined
-      : {
+    inThread && client === undefined
+      ? {
           threadId: THREAD_ID,
           providerSessionId: "provider-session-1",
           providerInstanceId: ProviderInstanceId.make("codex"),
-        },
+        }
+      : undefined,
   client,
   capabilities: new Set(capabilities),
   issuedAt: 1,
@@ -377,6 +378,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     name: Name,
     params: Parameters<typeof toolkit.handle<Name>>[1],
     capabilities: ReadonlyArray<McpInvocationContext.McpCapability> = ["pull-requests"],
+    inThread = true,
   ) =>
     toolkit.handle(name, params).pipe(
       Stream.unwrap,
@@ -386,7 +388,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       ),
       Effect.provideService(
         McpInvocationContext.McpInvocationContext,
-        invocation(capabilities, options.client),
+        invocation(capabilities, options.client, inThread),
       ),
       Effect.provide(layerDependencies),
     );
@@ -407,6 +409,24 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           threadId: THREAD_ID,
         });
         expect(yield* Ref.get(harness.commands)).toEqual([]);
+      }),
+    );
+
+    it.effect("asks a thread-less client for threadId only where the tool takes one", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        const direct = yield* harness
+          .call("pull_request_read", {}, ["pull-requests"], false)
+          .pipe(Effect.flip);
+        expect(direct.message).toBe(
+          "This tool requires a T3 thread: this MCP client is not running inside one.",
+        );
+        const threaded = yield* harness
+          .call("list_thread_pull_requests", {}, ["pull-requests"], false)
+          .pipe(Effect.flip);
+        expect(threaded.message).toBe(
+          "Pass threadId: this MCP client is not running inside a T3 thread.",
+        );
       }),
     );
 
@@ -902,6 +922,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           placeholder: true,
         },
         { name: "Docs", status: "skipped", description: null, url: null },
+        { name: "Preview", status: "neutral", description: null, url: null },
       ],
     };
     const reviewThread = (id: string, isResolved: boolean) => ({
@@ -970,7 +991,14 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         expect(compact).toMatchObject({
           visibility: "private",
           headSha: "abc123",
-          checks: { passed: 2, pending: 1, failed: ["Lint", "E2E"], incomplete: true },
+          checks: {
+            passed: 1,
+            skipped: 1,
+            neutral: 1,
+            pending: 1,
+            failed: ["Lint", "E2E"],
+            incomplete: true,
+          },
           unresolvedThreads: 1,
         });
         expect(compact.body).toBeUndefined();

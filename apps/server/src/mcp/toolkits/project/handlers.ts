@@ -70,6 +70,8 @@ import { ProjectToolkit } from "./tools.ts";
 import * as Schedule from "effect/Schedule";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 
+import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
+
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
 
 function projectFailure(error: Project.ProjectServiceError) {
@@ -382,6 +384,27 @@ const launchesThread = McpToolAccess.startsThreads(
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const context = yield* readCaller();
       const { caller } = context;
+      if (input.reviewPullRequest !== undefined && !scope.capabilities.has("pull-requests")) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "A review thread requires pull request access.",
+        });
+      }
+      const reviewPullRequest =
+        input.reviewPullRequest === undefined
+          ? undefined
+          : yield* resolveTarget({ url: input.reviewPullRequest }, undefined).pipe(
+              Effect.tapError((cause) =>
+                Effect.logDebug("Invalid review pull request URL", { cause }),
+              ),
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: "Pass a recognized pull request URL in reviewPullRequest.",
+                  }),
+              ),
+            );
       // A retry with the same key replays the first launch: the ids derive
       // from the caller and the key, and the launch service replays a
       // command it already accepted.
@@ -693,6 +716,7 @@ const launchesThread = McpToolAccess.startsThreads(
         commandId,
         threadId,
         projectId,
+        ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }),
         title: firstLineTitle(input.title) ?? input.title,
         ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
         ...(input.generateTitle === true ? {} : { titleRenamed: true }),

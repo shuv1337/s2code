@@ -2579,8 +2579,6 @@
   "bfe8496c33b2169d": "バックグラウンド圧縮",
   "c6450b69c3519714": "レポートは S2Code に送信されます。依頼したレポートは、最近のターンの概要とともに、まずカードで表示されます。レポートの対象となるターンのメッセージ本文を加えるには、そこで「会話を含める」をオンにします。",
   "e16a9dad2a2b646f": "ベータ機能を試すには環境を接続してください。",
-  "115808deb6cce3ae": "ベータ: エージェントのフィードバック",
-  "0679c5c182b11ff5": ["ベータ: エージェントのフィードバック · ", ["label"]],
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "タブの順序",
   "2d1af586539c9b77": "非表示",
@@ -13877,5 +13875,9 @@
   "aa0df4eab06f5182": "文字",
   "76d55f86413808ad": "グループの色を背景に表示",
   "908656813038aaad": "アイコンを削除",
-  "b7a6a8d6c37949f6": [["name"], " を別のマシンに移動"]
+  "b7a6a8d6c37949f6": [["name"], " を別のマシンに移動"],
+  "81db114dcfa23e26": "エージェントのフィードバック",
+  "84629ebbe25ce4a5": ["エージェントのフィードバック · ", ["label"]],
+  "f583165987358d39": "再試行を待っています。",
+  "248c22f54b1a8665": "使用量の上限に達しました。再試行を待っています。"
 }

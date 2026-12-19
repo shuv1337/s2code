@@ -1,7 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Tracer from "effect/Tracer";
+import { FetchHttpClient } from "effect/http";
+import { vi } from "vite-plus/test";
 
 import {
   layer,
@@ -102,3 +105,37 @@ describe("withLocalTracing", () => {
     }),
   );
 });
+// S2Code never exports relay client traces; keep upstream's timestamp-repair case identity but
+// assert the zero-telemetry contract across sleep/resync skew.
+it.effect.each([-1, 60])("repairs relay spans across sleep and resync (%i min skew)", () =>
+  Effect.gen(function* () {
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 202 }));
+    yield* Effect.gen(function* () {
+      yield* Effect.void.pipe(Effect.withSpan("relay.request"), withRelayClientTracing);
+      yield* Effect.void.pipe(Effect.withSpan("relay.resumed"), withRelayClientTracing);
+    }).pipe(
+      Layer.effectDiscard,
+      Layer.provide(
+        layer(
+          {
+            tracesUrl: "https://traces.example.com",
+            tracesDataset: "relay",
+            tracesToken: "token",
+          },
+          {
+            serviceName: "s2code-test",
+            runtime: "node",
+            serviceInstanceId: "id",
+            client: "test",
+          },
+          { isEnabled: () => true },
+        ),
+      ),
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchFn)),
+      Layer.build,
+      Effect.scoped,
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+  }),
+);

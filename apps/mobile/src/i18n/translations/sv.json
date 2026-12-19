@@ -2677,8 +2677,6 @@
   "bfe8496c33b2169d": "Komprimering i bakgrunden",
   "c6450b69c3519714": "Rapporter skickas till S2Code. En rapport du ber om visas för dig först i ett kort med en översikt över de senaste omgångarna. Slå på Ta med konversationen där för att lägga till meddelandena från de omgångar rapporten gäller.",
   "e16a9dad2a2b646f": "Anslut en miljö för att prova dess betafunktioner.",
-  "115808deb6cce3ae": "Beta: återkoppling från agenter",
-  "0679c5c182b11ff5": ["Beta: återkoppling från agenter · ", ["label"]],
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Flikordning",
   "2d1af586539c9b77": "Dold",
@@ -14502,5 +14500,9 @@
   "aa0df4eab06f5182": "Bokstäver",
   "76d55f86413808ad": "Gruppfärg som bakgrund",
   "908656813038aaad": "Ta bort ikon",
-  "b7a6a8d6c37949f6": ["Flytta ", ["name"], " till en annan dator"]
+  "b7a6a8d6c37949f6": ["Flytta ", ["name"], " till en annan dator"],
+  "81db114dcfa23e26": "Återkoppling från agenter",
+  "84629ebbe25ce4a5": ["Återkoppling från agenter · ", ["label"]],
+  "f583165987358d39": "Väntar på ett nytt försök.",
+  "248c22f54b1a8665": "Användningsgränsen har nåtts. Väntar på ett nytt försök."
 }

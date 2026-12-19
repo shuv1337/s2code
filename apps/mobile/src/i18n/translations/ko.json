@@ -2602,8 +2602,6 @@
   "bfe8496c33b2169d": "백그라운드 압축",
   "c6450b69c3519714": "보고서는 S2Code에 전송됩니다. 요청한 보고서는 최근 턴의 개요와 함께 먼저 카드로 표시됩니다. 보고서와 관련된 턴의 메시지 본문을 추가하려면 카드에서 '대화 포함'을 켜세요.",
   "e16a9dad2a2b646f": "베타 기능을 사용해 보려면 환경을 연결하세요.",
-  "115808deb6cce3ae": "베타: 에이전트 피드백",
-  "0679c5c182b11ff5": ["베타: 에이전트 피드백 · ", ["label"]],
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "탭 순서",
   "2d1af586539c9b77": "숨김",
@@ -13798,5 +13796,9 @@
   "aa0df4eab06f5182": "글자",
   "76d55f86413808ad": "그룹 색상 배경",
   "908656813038aaad": "아이콘 제거",
-  "b7a6a8d6c37949f6": [["name"], "을(를) 다른 컴퓨터로 이동"]
+  "b7a6a8d6c37949f6": [["name"], "을(를) 다른 컴퓨터로 이동"],
+  "81db114dcfa23e26": "에이전트 피드백",
+  "84629ebbe25ce4a5": ["에이전트 피드백 · ", ["label"]],
+  "f583165987358d39": "다시 시도할 때까지 기다리는 중입니다.",
+  "248c22f54b1a8665": "사용량 한도에 도달했습니다. 다시 시도할 때까지 기다리는 중입니다."
 }
