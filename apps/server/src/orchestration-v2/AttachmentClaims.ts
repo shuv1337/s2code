@@ -149,12 +149,21 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
               ),
             catch: claimFailure,
           }).pipe(
-            Effect.catch(() =>
-              fileSystem
-                .copyFile(claim.currentPath, claim.finalPath)
-                .pipe(Effect.mapError(claimFailure)),
+            Effect.catchIf(
+              (error) =>
+                error.cause !== null &&
+                typeof error.cause === "object" &&
+                "code" in error.cause &&
+                error.cause.code === "ENOENT",
+              () =>
+                fileSystem
+                  .copyFile(claim.currentPath, claim.finalPath)
+                  .pipe(Effect.mapError(claimFailure)),
             ),
             Effect.andThen(Effect.sync(() => claimedPaths.push(claim.finalPath))),
+            Effect.onError(() =>
+              fileSystem.remove(claim.finalPath, { force: true }).pipe(Effect.ignore),
+            ),
             Effect.uninterruptible,
           );
           const sidecar = extractedTextPath(claim.currentPath);
