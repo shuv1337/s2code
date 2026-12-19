@@ -1,9 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as References from "effect/References";
 import * as Tracer from "effect/Tracer";
 import { FetchHttpClient } from "effect/http";
+import { OtlpExporter } from "effect/observability";
+import { TestClock } from "effect/testing";
 import { vi } from "vite-plus/test";
 
 import {
@@ -105,36 +109,75 @@ describe("withLocalTracing", () => {
     }),
   );
 });
-// S2Code never exports relay client traces; keep upstream's timestamp-repair case identity but
-// assert the zero-telemetry contract across sleep/resync skew.
-it.effect.each([-1, 60])("repairs relay spans across sleep and resync (%i min skew)", () =>
+// S2Code never exports relay client traces; keep upstream's timestamp-repair case identity and
+// sleep/resync skew, but assert the zero-telemetry contract across both skew directions.
+it.effect.each([-1, 60])("repairs relay spans across sleep and resync (%i min skew)", (minutes) =>
   Effect.gen(function* () {
+    const date = "Fri, 18 Dec 2026 12:00:00 GMT";
+    const serverMs = Date.parse(date);
+    const skewMs = minutes * 60_000;
+    const clock = yield* Clock.Clock;
+    let wallOffsetMs = skewMs;
     const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 202 }));
+    yield* TestClock.setTime(serverMs);
     yield* Effect.gen(function* () {
-      yield* Effect.void.pipe(Effect.withSpan("relay.request"), withRelayClientTracing);
-      yield* Effect.void.pipe(Effect.withSpan("relay.resumed"), withRelayClientTracing);
+      const flusher = yield* OtlpExporter.Flusher;
+      yield* Effect.void.pipe(
+        Effect.withSpan("untimed"),
+        Effect.provideService(References.TracerTimingEnabled, false),
+        withRelayClientTracing,
+      );
+      yield* flusher.flush.pipe(
+        Effect.andThen(TestClock.adjust("50 millis")),
+        Effect.withSpan("during-sync"),
+        withRelayClientTracing,
+      );
+      yield* TestClock.adjust("6 minutes");
+      yield* TestClock.adjust("50 millis").pipe(Effect.withSpan("timed"), withRelayClientTracing);
+      yield* Effect.sync(() => {
+        wallOffsetMs += 360_000;
+      }).pipe(
+        Effect.andThen(TestClock.adjust("50 millis")),
+        Effect.withSpan("suspended"),
+        withRelayClientTracing,
+      );
+      yield* Effect.void.pipe(Effect.withSpan("awake"), withRelayClientTracing);
+      wallOffsetMs -= skewMs;
+      yield* TestClock.adjust("50 millis").pipe(
+        Effect.withSpan("resynced"),
+        withRelayClientTracing,
+      );
     }).pipe(
       Layer.effectDiscard,
       Layer.provide(
-        layer(
-          {
-            tracesUrl: "https://traces.example.com",
-            tracesDataset: "relay",
-            tracesToken: "token",
-          },
-          {
-            serviceName: "s2code-test",
-            runtime: "node",
-            serviceInstanceId: "id",
-            client: "test",
-          },
-          { isEnabled: () => true },
+        Layer.merge(
+          OtlpExporter.layerFlusher,
+          layer(
+            {
+              tracesUrl: "https://traces.example.com",
+              tracesDataset: "relay",
+              tracesToken: "token",
+            },
+            {
+              serviceName: "s2code-test",
+              runtime: "node",
+              serviceInstanceId: "id",
+              client: "test",
+            },
+            { isEnabled: () => true },
+          ),
         ),
       ),
       Layer.provide(FetchHttpClient.layer),
       Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchFn)),
       Layer.build,
       Effect.scoped,
+      Effect.provideService(Clock.Clock, {
+        ...clock,
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() + wallOffsetMs,
+        currentTimeNanosUnsafe: () =>
+          clock.currentTimeNanosUnsafe() + BigInt(wallOffsetMs) * 1_000_000n,
+      }),
     );
     expect(fetchFn).not.toHaveBeenCalled();
   }),
