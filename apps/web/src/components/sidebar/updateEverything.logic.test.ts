@@ -269,23 +269,28 @@ describe("runUpdateEverything", () => {
 
   it("still updates remote machines when the local download fails", async () => {
     const calls: string[] = [];
+    const running = "0.1.14-nightly.20261201.5530";
+    const offered = "0.1.14-nightly.20261201.5550";
+    const remote = machine("remote", "0.1.14-nightly.20261201.5500", "boot-service");
+    const plan = await prepareFleetUpdate([remote], running, offered, async () => null);
+    expect(plan.localVersion).toBeNull();
     const result = await runUpdateEverything({
-      prepareLocal: async () => null,
-      providerMachineIds: [machineA],
+      prepareLocal: async () => plan.localVersion,
+      providerMachineIds: [remote.environmentId],
       // Never reports the machine: finishing updateProviders must still release its server.
       updateProviders: async () => {
         calls.push("providers");
       },
-      servers: [{ environmentId: machineA }],
-      updateServer: async () => {
+      servers: plan.servers,
+      updateServer: async (server) => {
         calls.push("servers");
-        return "updated";
+        return server.targetVersion;
       },
     });
 
     expect(calls).toEqual(["providers", "servers"]);
     expect(result.localVersion).toBeNull();
-    expect(await Promise.all(result.servers)).toEqual(["updated"]);
+    expect(await Promise.all(result.servers)).toEqual([running]);
   });
 
   it("starts each server once its own machine's providers and staged download finish", async () => {
