@@ -57,21 +57,13 @@ describe("Spec: Command Permissions and Scope Enforcement", () => {
       const other = Commands.host("other", { label: "Other Host" });
       const staticCases = [
         { method: WS_METHODS.serverRefreshProviders, scope: AuthOrchestrationReadScope },
-        { method: WS_METHODS.voiceConfigure, scope: AuthSettingsWriteScope },
         { method: WS_METHODS.serverRunStorageCleanup, scope: AuthSettingsWriteScope },
         { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
         { method: WS_METHODS.providerMcpSignInStart, scope: AuthProvidersManageScope },
         { method: WS_METHODS.workflowsSaveDefinition, scope: AuthTerminalOperateScope },
         { method: WS_METHODS.peerLinksAnswerRequest, scope: AuthAccessWriteScope },
       ] as const;
-      const operateCases = [
-        WS_METHODS.watchIssuePairingCredential,
-        WS_METHODS.voiceStart,
-        WS_METHODS.voiceEnd,
-        WS_METHODS.voiceExecute,
-        WS_METHODS.voiceConfirm,
-        WS_METHODS.voiceReport,
-      ] as const;
+      const operateCases = [WS_METHODS.watchIssuePairingCredential] as const;
       const secretScopes = [AuthSettingsWriteScope, AuthProvidersManageScope] as const;
 
       return Story.make({

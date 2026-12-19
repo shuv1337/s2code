@@ -1,6 +1,3 @@
-import * as VoiceAuditLog from "./voice/VoiceAuditLog.ts";
-import * as VoiceProvider from "./voice/VoiceProvider.ts";
-import * as VoiceTools from "./voice/VoiceTools.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
 import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
@@ -1070,19 +1067,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
-    Ws.layer.pipe(
-      Layer.provide(VoiceProvider.layer),
-      Layer.provide(
-        VoiceTools.layer.pipe(
-          Layer.provide(
-            McpHttpServer.layerToolCaller.pipe(
-              Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
-            ),
-          ),
-        ),
-      ),
-      Layer.provide(VoiceAuditLog.layer),
-    ),
+    Ws.layer,
     speechStreamRouteLayer,
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
   ),

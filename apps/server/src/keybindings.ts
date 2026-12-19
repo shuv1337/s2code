@@ -207,6 +207,11 @@ const RawKeybindingsEntriesPrettyJson = fromJsonStringPretty(Schema.Array(Schema
 const decodeKeybindingRuleExit = Schema.decodeUnknownExit(KeybindingRule);
 const decodeResolvedKeybindingFromConfigExit = Schema.decodeExit(ResolvedKeybindingFromConfig);
 const decodeRawKeybindingsEntriesExit = Schema.decodeUnknownExit(RawKeybindingsEntries);
+
+// Older builds persisted these with the defaults; left in place they make the whole config invalid.
+const RETIRED_KEYBINDING_COMMANDS: ReadonlySet<unknown> = new Set(["voice.open"]);
+const isRetiredKeybindingEntry = (entry: unknown) =>
+  Predicate.hasProperty(entry, "command") && RETIRED_KEYBINDING_COMMANDS.has(entry.command);
 const encodeRawKeybindingsEntriesPrettyJson = Schema.encodeEffect(RawKeybindingsEntriesPrettyJson);
 const isSameResolvedKeybindingRule = Schema.toEquivalence(ResolvedKeybindingRule);
 
@@ -522,6 +527,13 @@ const make = Effect.gen(function* () {
         }
         yield* Cache.invalidate(resolvedConfigCache, resolvedConfigCacheKey);
         return;
+      }
+
+      const rawEntries = decodeRawKeybindingsEntriesExit(yield* readRawConfig);
+      if (rawEntries._tag === "Success" && rawEntries.value.some(isRetiredKeybindingEntry)) {
+        yield* writeConfigAtomically(
+          rawEntries.value.filter((entry) => !isRetiredKeybindingEntry(entry)),
+        );
       }
 
       const runtimeConfig = yield* loadRuntimeCustomKeybindingsConfig();

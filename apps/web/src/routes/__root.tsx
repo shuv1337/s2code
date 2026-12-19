@@ -1,5 +1,3 @@
-import { VoiceProvider } from "../voice/VoiceProvider";
-import { VoiceSurface } from "../voice/VoiceSurface";
 import { useBroadcastMode } from "~/hooks/useBroadcastMode";
 import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -244,33 +242,30 @@ function RootRouteBranch() {
 
   return (
     <>
-      <VoiceProvider>
-        <ChatGptWelcomeCoordinator />
-        {/* Leaving Welcome remounts that branch; keep any activation in flight. */}
-        {primaryEnvironmentAuthenticated || localEnvironmentDisabled ? (
-          <DesktopAppActivationCoordinator />
-        ) : null}
-        {isWelcome ? (
-          <>
-            {appHosts}
-            {appShell}
-          </>
-        ) : (
-          <FirstRunGate
-            enabled={primaryEnvironmentAuthenticated}
-            hostedStatic={authGateState.status === "hosted-static"}
-          >
-            {appHosts}
-            {primaryEnvironmentAuthenticated ? (
-              <EventRouter skipInitialBootstrapNavigation={returningFromWelcome} />
-            ) : null}
-            {appShell}
-          </FirstRunGate>
-        )}
-        {/* Above both shells and the router, so drafts survive navigation, including to /welcome. */}
-        <ThemeEditorHost />
-        <VoiceSurface />
-      </VoiceProvider>
+      <ChatGptWelcomeCoordinator />
+      {/* Leaving Welcome remounts that branch; keep any activation in flight. */}
+      {primaryEnvironmentAuthenticated || localEnvironmentDisabled ? (
+        <DesktopAppActivationCoordinator />
+      ) : null}
+      {isWelcome ? (
+        <>
+          {appHosts}
+          {appShell}
+        </>
+      ) : (
+        <FirstRunGate
+          enabled={primaryEnvironmentAuthenticated}
+          hostedStatic={authGateState.status === "hosted-static"}
+        >
+          {appHosts}
+          {primaryEnvironmentAuthenticated ? (
+            <EventRouter skipInitialBootstrapNavigation={returningFromWelcome} />
+          ) : null}
+          {appShell}
+        </FirstRunGate>
+      )}
+      {/* Above both shells and the router, so drafts survive navigation, including to /welcome. */}
+      <ThemeEditorHost />
     </>
   );
 }

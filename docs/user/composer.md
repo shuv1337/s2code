@@ -218,21 +218,3 @@ Following an agent's file link to a file outside the workspace opens it read-onl
 ## HTML and PDF files in the file viewer
 
 On web and desktop, HTML and PDF files open rendered (HTML previews are sandboxed from your S2Code session; line-specific HTML links open source view). On mobile, PDFs open in the native iOS viewer or an installed Android viewer.
-
-## Voice calls and dictation
-
-Configure an OpenAI API key with GPT-Live access in **Settings → Voice calls** for
-the environment you want to use. Voice audio is sent to OpenAI and billed to that API
-account. Web browsers need HTTPS or localhost and microphone permission.
-
-Use **Call** beside the web or desktop composer, or the headphones action on
-mobile, to talk with the assistant and hear its replies. On web and desktop,
-**Open voice call** is also in the command palette and keyboard shortcut settings.
-The call stays with its starting environment and thread when you navigate.
-**Mute** stops microphone input; **End** closes voice without stopping work
-already sent to an agent. Mobile calls end when the app backgrounds.
-
-**Dictate into draft** beside **Call** uses OpenAI transcription instead of the
-voice input described above and below. Choose **Use transcript** to add cloud dictation to its original draft, then
-review and send it yourself. If the draft changed while you spoke, the transcript
-stays in the voice panel for you to copy. Canceling never submits a message.

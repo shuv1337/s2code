@@ -848,14 +848,6 @@
       "types": "./src/providerClients.ts",
       "default": "./src/providerClients.ts"
     },
-    "./voice/controller": {
-      "types": "./src/voice/controller.ts",
-      "default": "./src/voice/controller.ts"
-    },
-    "./state/voice": {
-      "types": "./src/state/voice.ts",
-      "default": "./src/state/voice.ts"
-    },
     "./state/ios-push": {
       "types": "./src/state/iosPush.ts",
       "default": "./src/state/iosPush.ts"

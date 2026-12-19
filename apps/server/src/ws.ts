@@ -1,7 +1,3 @@
-import * as VoiceSession from "./voice/VoiceSession.ts";
-import * as VoiceAuditLog from "./voice/VoiceAuditLog.ts";
-import * as VoiceProvider from "./voice/VoiceProvider.ts";
-import * as VoiceTools from "./voice/VoiceTools.ts";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -3377,7 +3373,6 @@ const layerWsRpc = (
         const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
         const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
         const deviceService = yield* DeviceService.DeviceService;
-        const voice = yield* VoiceSession.VoiceSession;
         const orchestrationEngine = yield* Orchestrator.OrchestratorV2;
         const random = yield* SecureRandom.SecureRandom;
         const serverCommandId = (tag: string) =>
@@ -4075,13 +4070,6 @@ const layerWsRpc = (
               "provider.instance_id": input.instanceId,
               "project.id": input.projectId,
             }).pipe(Effect.andThen(acpRegistrySessions.importSession(input))),
-          [WS_METHODS.voiceStatus]: () => voice.status,
-          [WS_METHODS.voiceConfigure]: ({ apiKey }) => voice.configure(apiKey),
-          [WS_METHODS.voiceStart]: (input) => voice.start(currentSession, input),
-          [WS_METHODS.voiceEnd]: ({ sessionId }) => voice.end(currentSession, sessionId),
-          [WS_METHODS.voiceExecute]: (input) => voice.execute(currentSession, input),
-          [WS_METHODS.voiceConfirm]: (input) => voice.confirm(currentSession, input),
-          [WS_METHODS.voiceReport]: (input) => voice.report(currentSession, input),
           [WS_METHODS.watchIssuePairingCredential]: (input) =>
             serverAuth
               .issueWatchPairingCredential({
@@ -5212,9 +5200,6 @@ export const layer = Layer.unwrap(
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
-    const voiceTools = yield* VoiceTools.VoiceTools;
-    const voiceProvider = yield* VoiceProvider.VoiceProvider;
-    const voiceAudit = yield* VoiceAuditLog.VoiceAuditLog;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
@@ -5263,17 +5248,6 @@ export const layer = Layer.unwrap(
                 Layer.succeed(
                   PullRequestReviewGuideService.PullRequestReviewGuideService,
                   reviewGuides,
-                ),
-              ),
-              Layer.provide(
-                VoiceSession.layer.pipe(
-                  Layer.provide(
-                    Layer.mergeAll(
-                      Layer.succeed(VoiceTools.VoiceTools, voiceTools),
-                      Layer.succeed(VoiceProvider.VoiceProvider, voiceProvider),
-                      Layer.succeed(VoiceAuditLog.VoiceAuditLog, voiceAudit),
-                    ),
-                  ),
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),

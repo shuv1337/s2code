@@ -1,12 +1,4 @@
 import {
-  VoiceError,
-  VoiceReportInput,
-  VoiceStartInput,
-  VoiceStartResult,
-  VoiceToolInput,
-  VoiceToolResult,
-} from "./voice.ts";
-import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -672,13 +664,6 @@ export const WS_METHODS = {
   serverRunStorageCleanup: "server.runStorageCleanup",
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
-  voiceStatus: "voice.status",
-  voiceConfigure: "voice.configure",
-  voiceStart: "voice.start",
-  voiceEnd: "voice.end",
-  voiceExecute: "voice.execute",
-  voiceConfirm: "voice.confirm",
-  voiceReport: "voice.report",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
@@ -1140,39 +1125,6 @@ const WsThreadHandoffAdoptRpc = Rpc.make(WS_METHODS.threadHandoffAdopt, {
   payload: Schema.Struct({ threadId: ThreadId }),
   success: Schema.Struct({}),
   error: Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]),
-});
-
-const WsVoiceStatusRpc = Rpc.make(WS_METHODS.voiceStatus, {
-  payload: {},
-  success: Schema.Struct({ configured: Schema.Boolean }),
-  error: Schema.Union([VoiceError, EnvironmentAuthorizationError]),
-});
-const WsVoiceConfigureRpc = Rpc.make(WS_METHODS.voiceConfigure, {
-  payload: { apiKey: Schema.String.check(Schema.isMaxLength(1024)) },
-  error: Schema.Union([VoiceError, EnvironmentAuthorizationError]),
-});
-const WsVoiceStartRpc = Rpc.make(WS_METHODS.voiceStart, {
-  payload: VoiceStartInput,
-  success: VoiceStartResult,
-  error: Schema.Union([VoiceError, EnvironmentAuthorizationError]),
-});
-const WsVoiceEndRpc = Rpc.make(WS_METHODS.voiceEnd, {
-  payload: { sessionId: Schema.String },
-  error: Schema.Union([VoiceError, EnvironmentAuthorizationError]),
-});
-const WsVoiceExecuteRpc = Rpc.make(WS_METHODS.voiceExecute, {
-  payload: VoiceToolInput,
-  success: VoiceToolResult,
-  error: Schema.Union([VoiceError, EnvironmentAuthorizationError]),
-});
-const WsVoiceConfirmRpc = Rpc.make(WS_METHODS.voiceConfirm, {
-  payload: { sessionId: Schema.String, callId: Schema.String, accepted: Schema.Boolean },
-  success: VoiceToolResult,
-  error: Schema.Union([VoiceError, EnvironmentAuthorizationError]),
-});
-const WsVoiceReportRpc = Rpc.make(WS_METHODS.voiceReport, {
-  payload: VoiceReportInput,
-  error: Schema.Union([VoiceError, EnvironmentAuthorizationError]),
 });
 
 const WsServerReclaimDatabaseSpaceRpc = Rpc.make(WS_METHODS.serverReclaimDatabaseSpace, {
@@ -2881,13 +2833,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,
-  WsVoiceStatusRpc,
-  WsVoiceConfigureRpc,
-  WsVoiceStartRpc,
-  WsVoiceEndRpc,
-  WsVoiceExecuteRpc,
-  WsVoiceConfirmRpc,
-  WsVoiceReportRpc,
   WsPeerLinksListRpc,
   WsPeerLinksNamesRpc,
   WsThreadHandoffOptionsRpc,
