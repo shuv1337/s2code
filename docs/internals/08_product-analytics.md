@@ -21,7 +21,8 @@ or mobile crash reports.
 - Opt-in [`FeedbackService`](../../apps/server/src/feedback/FeedbackService.ts) and
   [`FeedbackRelayDelivery`](../../apps/server/src/feedback/FeedbackRelayDelivery.ts) remain
   decoupled from `AnalyticsService`, default to `off`, and honor `S2CODE_TELEMETRY_ENABLED=false`
-  and managed policy `limits.telemetry: false`.
+  and managed policy `limits.telemetry: false`. Because `serverSettings` strips defaults on save,
+  keeping `off` as the default also keeps an explicit Off choice in sparse settings files.
 
 ## Upstream merges and guard test
 
