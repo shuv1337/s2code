@@ -431,13 +431,23 @@ describe("PiAdapter", () => {
         "image/jpeg",
         new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       );
+      const oversizedFileImageAttachment: ChatAttachment = {
+        id: ChatAttachmentId.make("oversized-png"),
+        type: "file",
+        name: "oversized.png",
+        mimeType: "image/png",
+        sizeBytes: 15 * 1024 * 1024,
+      };
+      const oversizedFileImagePath = host.resolveAttachmentPath(oversizedFileImageAttachment)!;
+      yield* fs.writeFile(oversizedFileImagePath, new Uint8Array([9, 8, 7]));
       const { fake, thread } = yield* openPi();
       yield* thread.startTurn("Hello pi", {
-        attachments: [png.attachment, mislabelled.attachment],
+        attachments: [png.attachment, mislabelled.attachment, oversizedFileImageAttachment],
       });
       const prompt = yield* fake.takeRequest("prompt");
       assert.include(String(prompt["message"]), png.filePath);
       assert.include(String(prompt["message"]), mislabelled.filePath);
+      assert.include(String(prompt["message"]), oversizedFileImagePath);
       assert.deepEqual(prompt["images"], [
         { type: "image", data: "AQID", mimeType: "image/png" },
         { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },

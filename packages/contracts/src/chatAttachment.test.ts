@@ -2,7 +2,12 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { ChatAttachment, PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "./chatAttachment.ts";
+import {
+  ChatAttachment,
+  getProviderAttachmentLimitError,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+} from "./chatAttachment.ts";
 
 const decodeAttachment = Schema.decodeUnknownEffect(ChatAttachment);
 const encodeAttachment = Schema.encodeEffect(ChatAttachment);
@@ -40,3 +45,26 @@ it.effect("writes a file past the usual cap in a form older readers accept", () 
     assert.deepStrictEqual(yield* decodeAttachment(wire), file);
   }),
 );
+
+it("counts only inline image attachments against the 80 MiB total image budget", () => {
+  assert.strictEqual(
+    getProviderAttachmentLimitError([
+      {
+        type: "file",
+        mimeType: "image/png",
+        sizeBytes: 200 * 1024 * 1024,
+      },
+    ]),
+    undefined,
+  );
+  assert.strictEqual(
+    getProviderAttachmentLimitError(
+      Array.from({ length: 9 }, () => ({
+        type: "image" as const,
+        mimeType: "image/png",
+        sizeBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+      })),
+    ),
+    "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.",
+  );
+});

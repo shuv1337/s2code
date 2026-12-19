@@ -17,8 +17,8 @@ describe("parseServerUrlFromOutput", () => {
 });
 
 it.layer(NodeServices.layer)("toOpenCodeFileParts", (it) => {
-  const attachment = (mimeType: string, sizeBytes = 12) => ({
-    type: "file" as const,
+  const attachment = (mimeType: string, sizeBytes = 12, type: "image" | "file" = "file") => ({
+    type,
     id: "thread-1-00000000-0000-4000-8000-000000000001-bin",
     name: "attachment",
     mimeType,
@@ -32,7 +32,9 @@ it.layer(NodeServices.layer)("toOpenCodeFileParts", (it) => {
         attachments: [
           attachment("application/pdf"),
           attachment("text/plain"),
-          attachment("image/png"),
+          attachment("image/png", 12, "image"),
+          // Oversized images attached as files stay path-only instead of inline vision parts.
+          attachment("image/png", 15 * 1024 * 1024, "file"),
           // ZIP file parts fail Anthropic before turn start; send only the prompt's path line.
           attachment("application/zip"),
           // OpenCode inlines only text/plain; other text MIME parts fail Anthropic/OpenAI.
@@ -40,8 +42,8 @@ it.layer(NodeServices.layer)("toOpenCodeFileParts", (it) => {
           attachment("text/markdown"),
           attachment("application/octet-stream"),
 
-          attachment("image/bmp"),
-          attachment("image/svg+xml"),
+          attachment("image/bmp", 12, "image"),
+          attachment("image/svg+xml", 12, "image"),
 
           attachment("application/pdf", 21 * 1024 * 1024),
         ],
