@@ -178,6 +178,7 @@ const setupServer = Effect.fn(function* (streamConfig: boolean | "empty" | "fail
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const baseDir = yield* fs.makeTempDirectoryScoped();
+  yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "s2code\n");
   const requests: Array<typeof requestSchema.Type> = [];
   const sessions: Array<ReturnType<typeof decodeClaims>> = [];
   const server = yield* Effect.acquireRelease(
