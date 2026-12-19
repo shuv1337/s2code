@@ -110,6 +110,8 @@ export const AssetCreateUrlResult = Schema.Struct({
 export type AssetCreateUrlResult = typeof AssetCreateUrlResult.Type;
 
 export const ATTACHMENT_UPLOAD_URL_TTL_MS = 10 * 60_000;
+export const ATTACHMENT_UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024;
+export const ATTACHMENT_UPLOAD_OFFSET_HEADER = "upload-offset";
 
 const ImageAttachmentCreateUploadUrlInput = Schema.Struct({
   type: Schema.optionalKey(Schema.Literal("image")),

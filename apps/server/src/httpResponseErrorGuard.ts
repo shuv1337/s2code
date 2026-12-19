@@ -74,11 +74,12 @@ export function exemptLongUploadsFromRequestTimeout<T extends NodeHttp.Server>(s
 
 /** Call once an upload is accepted. A socket that goes quiet is closed instead. */
 export function allowLongUpload(request: {
-  readonly socket: NodeStream.Duplex;
-  setTimeout(msecs: number): unknown;
-  once(event: "close", listener: () => void): unknown;
+  readonly socket?: NodeStream.Duplex | undefined;
+  setTimeout?(msecs: number): unknown;
+  once?(event: "close", listener: () => void): unknown;
 }): void {
   const { socket } = request;
+  if (!socket || !request.setTimeout || !request.once) return;
   longUploadSockets.add(socket);
   request.setTimeout(UPLOAD_STALL_TIMEOUT_MS);
   // A kept-alive socket carries other requests next, which keep the usual limit.

@@ -1,6 +1,6 @@
 import {
-  PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
   WS_METHODS,
   type AttachmentCreateUploadUrlInput,
   type AttachmentCreateUploadUrlResult,
@@ -209,15 +209,16 @@ export function clampFileAttachmentUploadBytes(advertisedMaxUploadBytes: number)
 }
 
 /**
- * A server offers more than the usual cap to a client on a direct route. A client takes the
- * offer only when it can stream the file and its own route is direct.
+ * A server offers up to 2 GiB when the client streams chunks (`chunkedUploads`) or reaches an
+ * older server over a direct route with no tunnel or proxy body limit between.
  */
 export function directFileAttachmentUploadBytes(
   advertisedMaxUploadBytes: number,
   directRoute: boolean,
+  chunkedUploads = false,
 ): number {
-  return directRoute
-    ? Math.min(advertisedMaxUploadBytes, PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES)
+  return directRoute || chunkedUploads
+    ? Math.min(advertisedMaxUploadBytes, PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES)
     : clampFileAttachmentUploadBytes(advertisedMaxUploadBytes);
 }
 

@@ -4,29 +4,42 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ChatAttachmentId, PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts";
+import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
+  ATTACHMENT_UPLOAD_OFFSET_HEADER,
+  ChatAttachmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import { HttpRouter } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { extractedTextPath } from "../attachmentPaths.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerHttp from "../http.ts";
 import {
   claimPendingAttachments,
   releaseClaimedAttachments,
 } from "../orchestration-v2/AttachmentClaims.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
+  CHUNK_UPLOAD_RESERVATION_IDLE_MS,
   deletePendingAttachment,
   FreeDiskBytes,
   issueAttachmentUploadUrl,
+  resetChunkUploadReservationStateForTest,
   storeAttachmentUpload,
+  storeAttachmentUploadChunk,
   validateAttachmentUploadToken,
 } from "./AttachmentUpload.ts";
 
@@ -45,6 +58,33 @@ const uploadInput = {
   mimeType: "image/png",
   sizeBytes: 6,
 } as const;
+
+const makeUploadRouteHandler = Effect.gen(function* () {
+  const clock = yield* Clock.Clock;
+  const freeDiskBytes = yield* FreeDiskBytes;
+  const shared = yield* Effect.context<
+    | AssetSigner.AssetSigner
+    | DocumentText.DocumentText
+    | FileSystem.FileSystem
+    | Path.Path
+    | SecureRandom.SecureRandom
+    | ServerConfig.ServerConfig
+  >();
+  const { handler, dispose } = HttpRouter.toWebHandler(
+    Layer.merge(ServerHttp.layerAttachmentUploadRoute, ServerHttp.layerBrowserApiCors).pipe(
+      Layer.provideMerge(Layer.succeedContext(shared)),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          Layer.succeed(Clock.Clock, clock),
+          Layer.succeed(FreeDiskBytes, freeDiskBytes),
+        ),
+      ),
+    ),
+    { disableLogger: true },
+  );
+  yield* Effect.addFinalizer(() => Effect.promise(dispose));
+  return (url: string, init: RequestInit) => Effect.promise(() => handler(new Request(url, init)));
+});
 
 describe("AttachmentUpload", () => {
   it.effect.each([false, true])(
@@ -292,4 +332,361 @@ describe("AttachmentUpload", () => {
       Effect.provide(layerTest),
     );
   });
+
+  it.effect(
+    "accepts >50 MiB multi-chunk uploads over tunneled routes and exposes Upload-Offset",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-19T12:00:00Z"));
+          const config = yield* ServerConfig.ServerConfig;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const send = yield* makeUploadRouteHandler;
+
+          const firstChunk = new Uint8Array(ATTACHMENT_UPLOAD_CHUNK_BYTES);
+          firstChunk[0] = 0x11;
+          firstChunk[firstChunk.byteLength - 1] = 0x22;
+          const secondChunk = new Uint8Array(
+            PROVIDER_SEND_TURN_MAX_FILE_BYTES - ATTACHMENT_UPLOAD_CHUNK_BYTES + 16,
+          );
+          secondChunk[0] = 0x33;
+          secondChunk[secondChunk.byteLength - 1] = 0x44;
+          const sizeBytes = firstChunk.byteLength + secondChunk.byteLength;
+
+          const issued = yield* issueAttachmentUploadUrl({
+            type: "file",
+            name: "capture.mp4",
+            mimeType: "video/mp4",
+            sizeBytes,
+          });
+          const tunnelHeaders = {
+            origin: "https://app.t3.codes",
+            "cf-ray": "8f1-SJC",
+            "x-forwarded-for": "203.0.113.7",
+          };
+
+          const firstResponse = yield* send(
+            `https://tunnel.example${issued.relativeUrl}?offset=0`,
+            {
+              method: "POST",
+              headers: {
+                ...tunnelHeaders,
+                "content-length": String(firstChunk.byteLength),
+              },
+              body: firstChunk,
+            },
+          );
+          expect(firstResponse.status).toBe(202);
+          expect(firstResponse.headers.get(ATTACHMENT_UPLOAD_OFFSET_HEADER)).toBe(
+            String(firstChunk.byteLength),
+          );
+          expect(
+            firstResponse.headers.get("access-control-expose-headers")?.toLowerCase(),
+          ).toContain(ATTACHMENT_UPLOAD_OFFSET_HEADER);
+
+          const finalResponse = yield* send(
+            `https://tunnel.example${issued.relativeUrl}?offset=${firstChunk.byteLength}`,
+            {
+              method: "POST",
+              headers: {
+                ...tunnelHeaders,
+                "content-length": String(secondChunk.byteLength),
+              },
+              body: secondChunk,
+            },
+          );
+          expect(finalResponse.status).toBe(204);
+          expect(finalResponse.headers.get(ATTACHMENT_UPLOAD_OFFSET_HEADER)).toBe(
+            String(sizeBytes),
+          );
+
+          const stored = yield* fileSystem.readFile(
+            path.join(config.attachmentsDir, `${issued.attachmentId}.mp4`),
+          );
+          expect(stored.byteLength).toBe(sizeBytes);
+          expect([
+            stored[0],
+            stored[firstChunk.byteLength - 1],
+            stored[firstChunk.byteLength],
+            stored[sizeBytes - 1],
+          ]).toEqual([0x11, 0x22, 0x33, 0x44]);
+          expect(
+            (yield* fileSystem.readDirectory(config.attachmentsDir)).filter((entry) =>
+              entry.endsWith(".part"),
+            ),
+          ).toEqual([]);
+        }),
+      ).pipe(
+        Effect.provideService(FreeDiskBytes, () => Effect.succeed(Number.POSITIVE_INFINITY)),
+        Effect.provide(layerTest),
+      ),
+  );
+
+  it.effect(
+    "reports 409 offset_mismatch without reading or mutating bytes and replays 204 when finalized",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-19T12:00:00Z"));
+          const config = yield* ServerConfig.ServerConfig;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const send = yield* makeUploadRouteHandler;
+
+          const issued = yield* issueAttachmentUploadUrl({
+            type: "file",
+            name: "archive.bin",
+            mimeType: "application/octet-stream",
+            sizeBytes: 10,
+          });
+          const token = issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length);
+          const claims = yield* validateAttachmentUploadToken(token);
+          if (!claims) throw new Error("Expected upload claims");
+
+          expect(
+            yield* storeAttachmentUploadChunk(
+              claims,
+              4,
+              3,
+              Stream.die("Mismatched chunk offset must not pull the request stream."),
+            ),
+          ).toMatchObject({
+            ok: false,
+            status: 409,
+            uploadOffset: 0,
+          });
+
+          const beforeStartMismatch = yield* send(
+            `https://backend.example${issued.relativeUrl}?offset=4`,
+            {
+              method: "POST",
+              headers: { "content-length": "3" },
+              body: new Uint8Array([9, 9, 9]),
+            },
+          );
+          expect(beforeStartMismatch.status).toBe(409);
+          expect(beforeStartMismatch.headers.get(ATTACHMENT_UPLOAD_OFFSET_HEADER)).toBe("0");
+          expect(yield* Effect.promise(() => beforeStartMismatch.json())).toEqual({
+            error: "offset_mismatch",
+            offset: 0,
+          });
+
+          const firstChunk = yield* send(`https://backend.example${issued.relativeUrl}?offset=0`, {
+            method: "POST",
+            headers: { "content-length": "4" },
+            body: new Uint8Array([1, 2, 3, 4]),
+          });
+          expect(firstChunk.status).toBe(202);
+          expect(firstChunk.headers.get(ATTACHMENT_UPLOAD_OFFSET_HEADER)).toBe("4");
+
+          const partPath = path.join(
+            config.attachmentsDir,
+            `${issued.attachmentId}.bin.10.upload.part`,
+          );
+          for (const wrongOffset of [0, 6]) {
+            const mismatch = yield* send(
+              `https://backend.example${issued.relativeUrl}?offset=${wrongOffset}`,
+              {
+                method: "POST",
+                headers: { "content-length": "2" },
+                body: new Uint8Array([8, 8]),
+              },
+            );
+            expect(mismatch.status).toBe(409);
+            expect(mismatch.headers.get(ATTACHMENT_UPLOAD_OFFSET_HEADER)).toBe("4");
+            expect(yield* Effect.promise(() => mismatch.json())).toEqual({
+              error: "offset_mismatch",
+              offset: 4,
+            });
+          }
+          expect(yield* fileSystem.readFile(partPath)).toEqual(Buffer.from([1, 2, 3, 4]));
+
+          // A truncated chunk rolls back to the previous offset so retries see intact bytes.
+          expect(
+            yield* storeAttachmentUploadChunk(claims, 4, 4, Stream.make(new Uint8Array([7, 7]))),
+          ).toMatchObject({ ok: false, status: 400 });
+          expect(yield* fileSystem.readFile(partPath)).toEqual(Buffer.from([1, 2, 3, 4]));
+
+          const finalChunk = yield* send(`https://backend.example${issued.relativeUrl}?offset=4`, {
+            method: "POST",
+            headers: { "content-length": "6" },
+            body: new Uint8Array([5, 6, 7, 8, 9, 10]),
+          });
+          expect(finalChunk.status).toBe(204);
+          expect(finalChunk.headers.get(ATTACHMENT_UPLOAD_OFFSET_HEADER)).toBe("10");
+
+          const finalizedReplay = yield* send(
+            `https://backend.example${issued.relativeUrl}?offset=4`,
+            {
+              method: "POST",
+              headers: { "content-length": "6" },
+              body: new Uint8Array([9, 9, 9, 9, 9, 9]),
+            },
+          );
+          expect(finalizedReplay.status).toBe(204);
+          expect(finalizedReplay.headers.get(ATTACHMENT_UPLOAD_OFFSET_HEADER)).toBe("10");
+          expect(
+            yield* fileSystem.readFile(
+              path.join(config.attachmentsDir, `${issued.attachmentId}.bin`),
+            ),
+          ).toEqual(Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
+        }),
+      ).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "extends chunk upload token validity while chunks arrive within 10 minutes and expires once idle",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-19T12:00:00Z"));
+          const send = yield* makeUploadRouteHandler;
+
+          const active = yield* issueAttachmentUploadUrl({
+            type: "file",
+            name: "slow-link.bin",
+            mimeType: "application/octet-stream",
+            sizeBytes: 9,
+          });
+          const unused = yield* issueAttachmentUploadUrl({
+            type: "file",
+            name: "unused.bin",
+            mimeType: "application/octet-stream",
+            sizeBytes: 9,
+          });
+
+          yield* TestClock.adjust("6 minutes");
+          const chunk0 = yield* send(`https://backend.example${active.relativeUrl}?offset=0`, {
+            method: "POST",
+            headers: { "content-length": "3" },
+            body: new Uint8Array([1, 2, 3]),
+          });
+          expect(chunk0.status).toBe(202);
+
+          // 12 minutes after issue: unused tokens are expired, while active chunked uploads continue.
+          yield* TestClock.adjust("6 minutes");
+          const expiredUnusedStart = yield* send(
+            `https://backend.example${unused.relativeUrl}?offset=0`,
+            {
+              method: "POST",
+              headers: { "content-length": "3" },
+              body: new Uint8Array([1, 2, 3]),
+            },
+          );
+          expect(expiredUnusedStart.status).toBe(404);
+          const expiredUnusedNonZero = yield* send(
+            `https://backend.example${unused.relativeUrl}?offset=3`,
+            {
+              method: "POST",
+              headers: { "content-length": "3" },
+              body: new Uint8Array([4, 5, 6]),
+            },
+          );
+          expect(expiredUnusedNonZero.status).toBe(404);
+
+          const chunk1 = yield* send(`https://backend.example${active.relativeUrl}?offset=3`, {
+            method: "POST",
+            headers: { "content-length": "3" },
+            body: new Uint8Array([4, 5, 6]),
+          });
+          expect(chunk1.status).toBe(202);
+          expect(chunk1.headers.get(ATTACHMENT_UPLOAD_OFFSET_HEADER)).toBe("6");
+
+          yield* TestClock.adjust("7 minutes");
+          const stillActiveProbe = yield* send(
+            `https://backend.example${active.relativeUrl}?offset=3`,
+            {
+              method: "POST",
+              headers: { "content-length": "3" },
+              body: new Uint8Array([4, 5, 6]),
+            },
+          );
+          expect(stillActiveProbe.status).toBe(409);
+
+          // 11 minutes idle since chunk1 completed at minute 12 -> token is now expired.
+          yield* TestClock.adjust("4 minutes");
+          const idleExpired = yield* send(`https://backend.example${active.relativeUrl}?offset=6`, {
+            method: "POST",
+            headers: { "content-length": "3" },
+            body: new Uint8Array([7, 8, 9]),
+          });
+          expect(idleExpired.status).toBe(404);
+        }),
+      ).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "holds a 5-minute idle disk reservation across restarts and releases on expiry or delete",
+    () => {
+      const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1024;
+      const chunkBytes = 1024;
+      // One byte short of holding one partial upload (after chunk 0) plus a second full upload.
+      const freeDiskBytes = 1024 ** 3 + (sizeBytes - chunkBytes + sizeBytes) + sizeBytes * 2 - 1;
+      return Effect.scoped(
+        Effect.gen(function* () {
+          resetChunkUploadReservationStateForTest();
+          yield* Effect.addFinalizer(() => Effect.sync(resetChunkUploadReservationStateForTest));
+          yield* TestClock.setTime(Date.parse("2026-12-19T12:00:00Z"));
+          expect(CHUNK_UPLOAD_RESERVATION_IDLE_MS).toBe(5 * 60_000);
+
+          const config = yield* ServerConfig.ServerConfig;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const send = yield* makeUploadRouteHandler;
+          const chunk = new Uint8Array(chunkBytes);
+
+          const first = yield* issueAttachmentUploadUrl({
+            type: "file",
+            name: "first.mp4",
+            mimeType: "video/mp4",
+            sizeBytes,
+          });
+          const second = yield* issueAttachmentUploadUrl({
+            type: "file",
+            name: "second.mp4",
+            mimeType: "video/mp4",
+            sizeBytes,
+          });
+          const third = yield* issueAttachmentUploadUrl({
+            type: "file",
+            name: "third.mp4",
+            mimeType: "video/mp4",
+            sizeBytes,
+          });
+
+          const postChunk0 = (relativeUrl: string) =>
+            send(`https://backend.example${relativeUrl}?offset=0`, {
+              method: "POST",
+              headers: { "content-length": String(chunkBytes) },
+              body: chunk,
+            });
+
+          expect((yield* postChunk0(first.relativeUrl)).status).toBe(202);
+          expect((yield* postChunk0(second.relativeUrl)).status).toBe(507);
+
+          // Simulate a server restart: on-disk *.upload.part files re-seed active reservations.
+          resetChunkUploadReservationStateForTest();
+          yield* TestClock.adjust("2 minutes");
+          expect((yield* postChunk0(second.relativeUrl)).status).toBe(507);
+
+          // Once idle past 5 minutes, the abandoned upload stops blocking new large uploads.
+          yield* TestClock.adjust("4 minutes");
+          expect((yield* postChunk0(second.relativeUrl)).status).toBe(202);
+          expect((yield* postChunk0(third.relativeUrl)).status).toBe(507);
+
+          // Deleting a pending upload removes its partial file and frees its reservation immediately.
+          yield* deletePendingAttachment(second.attachmentId);
+          expect(
+            (yield* fileSystem.readDirectory(config.attachmentsDir)).some((entry) =>
+              entry.startsWith(`${second.attachmentId}.`),
+            ),
+          ).toBe(false);
+          expect((yield* postChunk0(third.relativeUrl)).status).toBe(202);
+        }),
+      ).pipe(
+        Effect.provideService(FreeDiskBytes, () => Effect.succeed(freeDiskBytes)),
+        Effect.provide(layerTest),
+      );
+    },
+  );
 });

@@ -1,10 +1,10 @@
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as Mime from "effect/http/Mime";
 import {
+  ATTACHMENT_UPLOAD_OFFSET_HEADER,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import {
@@ -63,11 +63,11 @@ import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/Med
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   storeAttachmentUpload,
+  storeAttachmentUploadChunk,
   validateAttachmentUploadToken,
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import { isDirectRouteRequest } from "./auth/utils.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
 import {
   annotateEnvironmentRequest,
@@ -936,6 +936,12 @@ export const layerAssetRoute = HttpRouter.add(
   SIGNED_URL_ROUTE_OPTIONS,
 );
 
+function parseNonNegativeSafeInt(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
 export const layerAttachmentUploadRoute = HttpRouter.add(
   "POST",
   `${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/*`,
@@ -950,43 +956,91 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
     if (!token) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
+
+    // The store reads the body only after it accepts the upload, so a refused upload is not read
+    // and keeps its time limit. The request stream stays in the route scope until the response
+    // is sent.
+    const scope = yield* Effect.scope;
+    const bodyStream = Stream.fromPull(
+      Effect.suspend(() => {
+        allowLongUpload(NodeHttpServerRequest.toIncomingMessage(request));
+        return Stream.toPull(request.stream);
+      }).pipe(Effect.provideService(Scope.Scope, scope)),
+    );
+
+    const offsetParams = url.value.searchParams.getAll("offset");
+    if (offsetParams.length > 1) {
+      return HttpServerResponse.text("Invalid upload offset.", { status: 400 });
+    }
+    const offsetParam = offsetParams[0];
+    if (offsetParam !== undefined) {
+      const offset = parseNonNegativeSafeInt(offsetParam);
+      if (offset === null) {
+        return HttpServerResponse.text("Invalid upload offset.", { status: 400 });
+      }
+      const claims = yield* validateAttachmentUploadToken(token, {
+        allowActiveChunkedUpload: offset > 0,
+      });
+      if (!claims) {
+        return HttpServerResponse.text("Not Found", { status: 404 });
+      }
+      if (offset >= claims.sizeBytes) {
+        return HttpServerResponse.text("Upload offset exceeds the upload size.", { status: 400 });
+      }
+      const contentLengthHeader = request.headers["content-length"];
+      let expectedChunkBytes: number | undefined;
+      if (contentLengthHeader !== undefined) {
+        const contentLength = parseNonNegativeSafeInt(contentLengthHeader);
+        if (
+          contentLength === null ||
+          contentLength < 1 ||
+          contentLength > claims.sizeBytes - offset
+        ) {
+          return HttpServerResponse.text("Invalid chunk Content-Length.", { status: 400 });
+        }
+        expectedChunkBytes = contentLength;
+      }
+
+      const stored = yield* storeAttachmentUploadChunk(
+        claims,
+        offset,
+        expectedChunkBytes,
+        bodyStream,
+      );
+      if (stored.ok) {
+        return HttpServerResponse.empty({
+          status: stored.complete ? 204 : 202,
+          headers: { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(stored.uploadOffset) },
+        });
+      }
+      if (stored.status === 409 && "uploadOffset" in stored && stored.uploadOffset !== undefined) {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "offset_mismatch", offset: stored.uploadOffset },
+          {
+            status: 409,
+            headers: { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(stored.uploadOffset) },
+          },
+        );
+      }
+      return HttpServerResponse.text(stored.detail, { status: stored.status });
+    }
+
     const claims = yield* validateAttachmentUploadToken(token);
     if (!claims) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
 
     const contentLengthHeader = request.headers["content-length"];
-    if (
-      contentLengthHeader !== undefined &&
-      (!Number.isInteger(Number(contentLengthHeader)) ||
-        Number(contentLengthHeader) !== claims.sizeBytes)
-    ) {
-      return HttpServerResponse.text("Content-Length must match the upload size.", {
-        status: 400,
-      });
+    if (contentLengthHeader !== undefined) {
+      const contentLength = parseNonNegativeSafeInt(contentLengthHeader);
+      if (contentLength === null || contentLength !== claims.sizeBytes) {
+        return HttpServerResponse.text("Content-Length must match the upload size.", {
+          status: 400,
+        });
+      }
     }
 
-    const large = claims.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES;
-    // A relay or tunnel has its own body limit, and the bytes travel on this request.
-    if (large && !isDirectRouteRequest(request)) {
-      return HttpServerResponse.text("This connection accepts files up to 50 MB.", {
-        status: 413,
-      });
-    }
-
-    // The store reads the body only after it accepts the upload, so a refused upload is not read
-    // and keeps its time limit. The request stream stays in the route scope until the response
-    // is sent.
-    const scope = yield* Effect.scope;
-    const stored = yield* storeAttachmentUpload(
-      claims,
-      Stream.fromPull(
-        Effect.suspend(() => {
-          if (large) allowLongUpload(NodeHttpServerRequest.toIncomingMessage(request));
-          return Stream.toPull(request.stream);
-        }).pipe(Effect.provideService(Scope.Scope, scope)),
-      ),
-    );
+    const stored = yield* storeAttachmentUpload(claims, bodyStream);
     return stored.ok
       ? HttpServerResponse.empty({ status: 204 })
       : HttpServerResponse.text(stored.detail, { status: stored.status });

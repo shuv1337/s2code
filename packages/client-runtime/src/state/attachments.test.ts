@@ -10,7 +10,11 @@ import * as Fiber from "effect/Fiber";
 import { AtomRegistry } from "effect/reactivity";
 
 import type { AtomCommand } from "./runtime.ts";
-import { previewFileMimeType, runAttachmentUploadCycle } from "./attachments.ts";
+import {
+  directFileAttachmentUploadBytes,
+  previewFileMimeType,
+  runAttachmentUploadCycle,
+} from "./attachments.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 const registry = {} as AtomRegistry.AtomRegistry;
@@ -123,5 +127,15 @@ describe("previewFileMimeType", () => {
     expect(
       previewFileMimeType({ kind: "video", reportedType: "application/octet-stream", head: png }),
     ).toBe("application/octet-stream");
+  });
+});
+
+describe("directFileAttachmentUploadBytes", () => {
+  it("allows up to 2 GiB on any route when chunkedUploads is supported, and clamps older non-direct routes to 50 MiB", () => {
+    const twoGiB = 2 * 1024 * 1024 * 1024;
+    const fiftyMiB = 50 * 1024 * 1024;
+    expect(directFileAttachmentUploadBytes(twoGiB, false, true)).toBe(twoGiB);
+    expect(directFileAttachmentUploadBytes(twoGiB, false, false)).toBe(fiftyMiB);
+    expect(directFileAttachmentUploadBytes(twoGiB, true, false)).toBe(twoGiB);
   });
 });

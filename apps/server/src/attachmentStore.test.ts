@@ -78,6 +78,10 @@ describe("attachmentStore", () => {
       const legacySidecarPath = `${pendingFilePath}.txt`;
       const threadPath = NodePath.join(attachmentsDir, `thread-1-${uuid}.png`);
       const partialPath = NodePath.join(attachmentsDir, `${uuid}.part`);
+      const chunkPartPath = NodePath.join(
+        attachmentsDir,
+        `pending-${uuid}-rtf.rtf.1024.upload.part`,
+      );
       for (const filePath of [
         pendingPath,
         pendingFilePath,
@@ -85,17 +89,19 @@ describe("attachmentStore", () => {
         legacySidecarPath,
         threadPath,
         partialPath,
+        chunkPartPath,
       ]) {
         NodeFS.writeFileSync(filePath, Buffer.from("pixels"));
         NodeFS.utimesSync(filePath, oldTimeSeconds, oldTimeSeconds);
       }
 
-      expect(sweepStalePendingAttachments({ attachmentsDir, nowMs: now })).toEqual({ deleted: 5 });
+      expect(sweepStalePendingAttachments({ attachmentsDir, nowMs: now })).toEqual({ deleted: 6 });
       expect(NodeFS.existsSync(pendingPath)).toBe(false);
       expect(NodeFS.existsSync(pendingFilePath)).toBe(false);
       expect(NodeFS.existsSync(sidecarPath)).toBe(false);
       expect(NodeFS.existsSync(legacySidecarPath)).toBe(false);
       expect(NodeFS.existsSync(partialPath)).toBe(false);
+      expect(NodeFS.existsSync(chunkPartPath)).toBe(false);
       expect(NodeFS.existsSync(threadPath)).toBe(true);
     } finally {
       NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });

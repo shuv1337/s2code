@@ -995,7 +995,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
               Ws.layerServerConfigWsRpc({
                 currentSession: connection.session,
                 settingsClient: connection.settingsClient,
-                directFileAttachments: connection.directFileAttachments,
+                tailscalePeer: connection.tailscalePeer,
               }),
               Ws.layerServerLifecycleAndTelemetryWsRpc(connection.session.sessionId),
               Ws.layerOrchestrationReadWsRpc,
