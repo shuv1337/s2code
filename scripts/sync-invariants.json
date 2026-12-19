@@ -57,7 +57,7 @@
     },
     {
       "path": "packages/client-runtime/src/state/commandPermissions.test.ts",
-      "reason": "Upstream #57011 migrated client-runtime tests to stories; the fork's watch/voice/storage-cleanup/peer-links scope assertions now live in packages/client-runtime/stories/CommandPermissions.story.ts."
+      "reason": "Upstream #57011 migrated client-runtime tests to stories; the fork's watch/storage-cleanup/peer-links scope assertions now live in packages/client-runtime/stories/CommandPermissions.story.ts."
     }
   ],
   "forkTestRenames": {
