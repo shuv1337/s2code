@@ -2703,8 +2703,6 @@
   "bfe8496c33b2169d": "Compactación en segundo plano",
   "c6450b69c3519714": "Los informes se envían a S2Code. Los que solicitas se te muestran primero en una tarjeta, con un resumen de los turnos recientes. Activa «Incluir la conversación» ahí para añadir los mensajes de los turnos de los que trata el informe.",
   "e16a9dad2a2b646f": "Conecta un entorno para probar sus betas.",
-  "115808deb6cce3ae": "Beta: Comentarios de agentes",
-  "0679c5c182b11ff5": ["Beta: Comentarios de agentes · ", ["label"]],
   "2e9a0d339c3466d9": "La barra inferior muestra las tres primeras secciones activadas junto con Ajustes. Las secciones restantes aparecen en la parte superior de Ajustes. Las secciones ocultas solo aparecen aquí. Ajustes siempre permanece al final. Guardado en este dispositivo.",
   "55e1dbf06069a49a": "Orden de las pestañas",
   "2d1af586539c9b77": "Oculta",
@@ -14657,5 +14655,9 @@
   "aa0df4eab06f5182": "Letras",
   "76d55f86413808ad": "Fondo con el color del grupo",
   "908656813038aaad": "Quitar icono",
-  "b7a6a8d6c37949f6": ["Mover ", ["name"], " a otra máquina"]
+  "b7a6a8d6c37949f6": ["Mover ", ["name"], " a otra máquina"],
+  "81db114dcfa23e26": "Comentarios de agentes",
+  "84629ebbe25ce4a5": ["Comentarios de agentes · ", ["label"]],
+  "f583165987358d39": "Esperando para volver a intentarlo.",
+  "248c22f54b1a8665": "Se alcanzó el límite de uso. Esperando para volver a intentarlo."
 }

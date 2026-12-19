@@ -11474,42 +11474,6 @@
   "af6bc7ae73374c91": "Wczytywanie historii pracy",
   "015a485547489ae6": "Nie ma jeszcze wiadomości",
   "70267e0b78c1df51": "Wyślij wiadomość, aby rozpocząć rozmowę.",
-  "8c2d81e40e6a8454": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    {
-      "t": "ArrowRightIcon",
-      "i": 3
-    },
-    {
-      "i": 4,
-      "v": "v"
-    },
-    " tokenów"
-  ],
-  "1ef62b9636671aea": [
-    "Skompaktowano kontekst ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    {
-      "t": "ArrowRightIcon",
-      "i": 2
-    },
-    {
-      "i": 3,
-      "v": "v"
-    },
-    " tokenów"
-  ],
   "5e304d3afa0b58f1": "Ucięte przez sterowanie",
   "7239a03c39af3e5c": "Aliasy modeli",
   "cf35762d61681368": ["Alias modelu: ", ["alias"]],
@@ -15065,7 +15029,6 @@
   "fd70fd2901ce4695": "Załącz do czatu",
   "f5c8b08a9b00899b": "Nie udało się skopiować ścieżki zrzutu ekranu",
   "a46a40ee11ab130e": "Nie udało się skopiować ścieżki nagrania",
-  "b0f0eb1ac68d5dc8": "Clipboard API jest niedostępne.",
   "409b7b3fddc75973": "Nie udało się zatrzymać nagrywania",
   "cb25da6e6a0ee47f": "Nie udało się rozpocząć nagrywania",
   "51c6114e19228270": "Nie udało się przechwycić zrzutu ekranu",
@@ -21107,7 +21070,6 @@
     " i zarządzaj jego dostawcami sekretów."
   ],
   "13d4f258e93f1dc1": "Połącz środowisko, aby zarządzać dostawcami sekretów, które odczytują jego zmienne dostawcy.",
-  "88466f5a03be2419": "Ustawienie dla całego środowiska. Wybierz środowisko, aby je zmienić.",
   "086f5a6d6476d383": [
     "Usunąć ",
     {
@@ -23300,7 +23262,6 @@
   "ddc3377ea8cd893d": "Wbudowane domyślne",
   "ee3a7b625ec7399d": "To połączenie nie ma uprawnień do zmiany ustawień w głównym środowisku.",
   "68449937bfdab97c": "Połącz ponownie wybrane środowisko, aby zmienić to ustawienie.",
-  "2e31de228d8d4aa6": "Ustawienie dla całego środowiska. Wybierz środowisko, aby je zmienić.",
   "ef28651b439c7ef2": "Zapisane na tym urządzeniu. Wybierz Wszystkie projekty, aby to zmienić.",
   "1ae0f59f32d82ff4": "Zresetuj do domyślnych",
   "2275c11955885196": "Wybierz projekt, aby wybrać jeden z jego checkoutów.",
@@ -25590,5 +25551,28 @@
   "db7510b9fd01d062": "Nadpisania",
   "4b0d04596075e4c8": "Każde repozytorium używa konta domyślnego. Dodaj nadpisanie, aby użyć innego loginu dla właściciela lub repozytorium.",
   "1c62629150f90c20": "Wszystkie repozytoria tego właściciela",
-  "d474542c17ada902": "Dodaj nadpisanie"
+  "d474542c17ada902": "Dodaj nadpisanie",
+  "2f138fe15b316411": "Wczytywanie sum",
+  "34cd7ecdba15034c": "Kontekst skompaktowany",
+  "6e66ea25a61c51a4": [
+    "(",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "ArrowRightIcon",
+      "i": 2
+    },
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " tokenów)"
+  ],
+  "08e4f118ba567126": "Oczekiwanie na ponowną próbę",
+  "fd0322cdd77dacec": "Przygotowywanie pobierania pliku…",
+  "7baeba88b961ec4c": "Ustawienie dla całego środowiska. Wybierz Wszystkie projekty, aby je zmienić.",
+  "613ad09677b05c45": "Ustawienie dla całego środowiska. Wybierz Wszystkie projekty, aby je zmienić.",
+  "8077d6efcae6cf94": "Wczytywanie zgłoszeń"
 }

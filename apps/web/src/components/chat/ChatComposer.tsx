@@ -313,6 +313,8 @@ import { observeResize } from "~/lib/observeResize";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
 
+import { saveVoiceRecording } from "../../lib/voiceRecordingStore";
+
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 
@@ -342,6 +344,7 @@ import {
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
 import {
+  providerSkillHasFile,
   providerSkillInstructions,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
@@ -1602,7 +1605,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProviderSkills:
       composerTrigger &&
       (activePendingProgress?.customAnswer ?? prompt)[composerTrigger.rangeStart] === ":"
-        ? selectedProviderSkills.filter((skill) => !skill.path.startsWith("acp://"))
+        ? selectedProviderSkills.filter(providerSkillHasFile)
         : selectedProviderSkills,
     selectedProviderSlashCommands,
     showSkillsInSlashMenu: settings.showSkillsInSlashMenu,
@@ -2407,8 +2410,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const speechInput = useEnvironmentSpeechInput({
     acceptsAudio,
     attachAudio: async (wav) => {
-      const { staged } = await stageComposerAttachments([recordingFile(wav)]);
+      const file = recordingFile(wav);
+      const { staged } = await stageComposerAttachments([file]);
       if (!staged) throw new Error(gt`Could not finish voice recording.`);
+      saveVoiceRecording(file);
     },
     environmentId,
     projectId: activeProjectId,

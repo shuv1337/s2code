@@ -2673,8 +2673,6 @@
   "bfe8496c33b2169d": "Komprimierung im Hintergrund",
   "c6450b69c3519714": "Berichte gehen an S2Code. Ein von dir angeforderter Bericht wird dir zuerst in einer Karte mit einer Übersicht der letzten Runden angezeigt. Aktiviere dort „Unterhaltung mitsenden“, um die Nachrichten der Runden hinzuzufügen, um die es im Bericht geht.",
   "e16a9dad2a2b646f": "Verbinde eine Umgebung, um ihre Betas auszuprobieren.",
-  "115808deb6cce3ae": "Beta: Agenten-Feedback",
-  "0679c5c182b11ff5": ["Beta: Agenten-Feedback · ", ["label"]],
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Tab-Reihenfolge",
   "2d1af586539c9b77": "Ausgeblendet",
@@ -14683,5 +14681,9 @@
   "aa0df4eab06f5182": "Buchstaben",
   "76d55f86413808ad": "Gruppenfarbe als Hintergrund",
   "908656813038aaad": "Symbol entfernen",
-  "b7a6a8d6c37949f6": [["name"], " auf einen anderen Rechner verschieben"]
+  "b7a6a8d6c37949f6": [["name"], " auf einen anderen Rechner verschieben"],
+  "81db114dcfa23e26": "Agenten-Feedback",
+  "84629ebbe25ce4a5": ["Agenten-Feedback · ", ["label"]],
+  "f583165987358d39": "Warten auf den nächsten Versuch.",
+  "248c22f54b1a8665": "Nutzungslimit erreicht. Warten auf den nächsten Versuch."
 }

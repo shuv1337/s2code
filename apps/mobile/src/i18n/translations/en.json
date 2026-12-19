@@ -2677,8 +2677,6 @@
   "bfe8496c33b2169d": "Background compaction",
   "c6450b69c3519714": "Reports go to S2Code. A report you ask for is shown to you first in a card, with an outline of recent turns. Turn on Include the conversation there to add the messages of the turns the report is about.",
   "e16a9dad2a2b646f": "Connect an environment to try its betas.",
-  "115808deb6cce3ae": "Beta: Agent feedback",
-  "0679c5c182b11ff5": ["Beta: Agent feedback · ", ["label"]],
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Tab order",
   "2d1af586539c9b77": "Hidden",
@@ -14418,5 +14416,9 @@
   "aa0df4eab06f5182": "Letters",
   "76d55f86413808ad": "Group color background",
   "908656813038aaad": "Remove icon",
-  "b7a6a8d6c37949f6": ["Move ", ["name"], " to another machine"]
+  "b7a6a8d6c37949f6": ["Move ", ["name"], " to another machine"],
+  "81db114dcfa23e26": "Agent feedback",
+  "84629ebbe25ce4a5": ["Agent feedback · ", ["label"]],
+  "f583165987358d39": "Waiting to retry.",
+  "248c22f54b1a8665": "Usage limit reached. Waiting to retry."
 }

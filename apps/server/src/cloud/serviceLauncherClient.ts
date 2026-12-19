@@ -42,6 +42,10 @@ import {
 } from "./serviceProtocol.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 
+import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
+import * as DatabaseMigrationProgress from "../persistence/DatabaseMigrationProgress.ts";
+
 export class ServiceLauncherClientError extends Schema.TaggedError<ServiceLauncherClientError>()(
   "ServiceLauncherClientError",
   {
@@ -607,5 +611,31 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
     prepareTrial,
   });
 });
+
+// Well inside the launcher's prepared deadline.
+const MIGRATING_REPORT_INTERVAL = "1 minute";
+
+/**
+ * The launcher restarts its prepared deadline on each report, so a long migration is not rolled
+ * back. Built before persistence, unlike the client, so it runs while migrations do.
+ */
+export const layerReportTrialMigrations = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const { host, context } = yield* resolveStartup();
+    const pending = context?.update?.status === "pending" ? context.update : undefined;
+    if (pending === undefined) return;
+    const migration = yield* DatabaseMigrationProgress.DatabaseMigrationProgress;
+    yield* Ref.get(migration.current).pipe(
+      Effect.flatMap((step) =>
+        step === null
+          ? Effect.void
+          : // A closed channel reaches the callback instead of throwing.
+            Effect.sync(() => host.send({ type: "migrating", updateId: pending.id }, () => {})),
+      ),
+      Effect.repeat(Schedule.spaced(MIGRATING_REPORT_INTERVAL)),
+      Effect.forkScoped,
+    );
+  }).pipe(Effect.ignore),
+);
 
 export const layer = Layer.effect(ServiceLauncherClient, make());

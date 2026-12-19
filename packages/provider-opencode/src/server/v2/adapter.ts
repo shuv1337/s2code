@@ -5462,6 +5462,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         reachable,
         userServers,
       }: Effect.Success<ReturnType<typeof mcpSetupFor>>,
+      variant: string | undefined,
     ) {
       // A configured server on another machine cannot reach T3's loopback endpoint (as in 1.x).
       const wanted: ReadonlyArray<McpRegistration> =
@@ -5515,6 +5516,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
           agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
           harness: "OpenCode",
           model: turnInput.modelSelection.model,
+          reasoningEffort: variant,
           pullRequestWatchTools:
             McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession),
           runtimePolicy: turnInput.runtimePolicy,
@@ -6217,7 +6219,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
               // Old undelivered steers would run first; failed rollback stages would commit on this prompt.
               yield* cancelStrandedSteers(state);
               if (stagedReverts.has(sessionId)) yield* clearRevert(sessionId);
-              yield* prepareTurn(sessionId, state, turnInput, mcp);
+              yield* prepareTurn(sessionId, state, turnInput, mcp, model.variant);
               const turn = yield* begin;
               turn.unsent = true;
               yield* lock.withPermit(takeRunningWake(state));
@@ -6269,7 +6271,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
                     );
                     state.userServers = mcp.userServers;
                     yield* writeRules(state, turnInput.runtimePolicy, mcp.userServers);
-                    yield* prepareTurn(sessionId, state, turnInput, mcp);
+                    yield* prepareTurn(
+                      sessionId,
+                      state,
+                      turnInput,
+                      mcp,
+                      listedModelRef(turnInput.modelSelection, turnInput.runtimePolicy.cwd)
+                        ?.variant,
+                    );
                   }).pipe(Effect.exit);
                   // An execution, Stop or a cancellation may have arrived while preparing, and an
                   // execution keeps the turn even if preparing failed.

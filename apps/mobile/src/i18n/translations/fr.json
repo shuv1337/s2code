@@ -2716,8 +2716,6 @@
   "bfe8496c33b2169d": "Compactage en arrière-plan",
   "c6450b69c3519714": "Les rapports sont envoyés à S2Code. Un rapport demandé vous est d'abord présenté dans une carte, avec un résumé des derniers tours. Activez « Inclure la conversation » dans cette carte pour ajouter les messages des tours concernés par le rapport.",
   "e16a9dad2a2b646f": "Connectez un environnement pour essayer ses bêtas.",
-  "115808deb6cce3ae": "Bêta : Retours des agents",
-  "0679c5c182b11ff5": ["Bêta : Retours des agents · ", ["label"]],
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Ordre des onglets",
   "2d1af586539c9b77": "Masqué",
@@ -14702,5 +14700,9 @@
   "aa0df4eab06f5182": "Lettres",
   "76d55f86413808ad": "Fond à la couleur du groupe",
   "908656813038aaad": "Retirer l’icône",
-  "b7a6a8d6c37949f6": ["Déplacer ", ["name"], " vers une autre machine"]
+  "b7a6a8d6c37949f6": ["Déplacer ", ["name"], " vers une autre machine"],
+  "81db114dcfa23e26": "Retours des agents",
+  "84629ebbe25ce4a5": ["Retours des agents · ", ["label"]],
+  "f583165987358d39": "En attente d’une nouvelle tentative.",
+  "248c22f54b1a8665": "Limite d’utilisation atteinte. En attente d’une nouvelle tentative."
 }

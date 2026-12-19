@@ -21,6 +21,7 @@ import {
   resolveListedAncestorThreadRef,
   createOlderSettledThreadAtoms,
   unloadedOlderSettledCount,
+  startIdleThreadPageSaver,
 } from "@t3tools/client-runtime/state/threads";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -497,3 +498,17 @@ export function warmThread(input: {
 }): () => void {
   return appAtomRegistry.mount(threadStateAtom(input.environmentId, input.threadId));
 }
+
+/** Saves each listed thread's latest page as it stops working, whatever screen shows. */
+export const installIdleThreadPages = () =>
+  startIdleThreadPageSaver({
+    registry: appAtomRegistry,
+    threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+    save: ({ environmentId, threadId }) =>
+      void runAtomCommand(
+        appAtomRegistry,
+        threadEnvironment.saveLatestPage,
+        { environmentId, input: { threadId } },
+        { reportFailure: false },
+      ),
+  });

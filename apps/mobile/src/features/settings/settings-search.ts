@@ -213,7 +213,6 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`fast worktree checkout`,
     msg({ context: "settings search keyword" })`clone cache`,
     msg({ context: "settings search keyword" })`background compaction`,
-    msg({ context: "settings search keyword" })`agent feedback`,
   ],
   SettingsEnvironmentMaintenance: [
     msg({ context: "settings search keyword" })`updates`,
@@ -239,6 +238,7 @@ const termsById: ReadonlyMap<string, readonly (string | Msg)[]> = new Map(
 export interface SettingsSearchRow {
   readonly id: string;
   readonly label: string;
+  readonly terms?: readonly (string | Msg)[];
 }
 
 export interface SettingsSearchSection<Row extends SettingsSearchRow> {
@@ -267,6 +267,7 @@ export function filterSettingsSections<
               row.label,
               ...(section ? [section] : []),
               ...(termsById.get(row.id) ?? []).map((term) => resolve(term)),
+              ...(row.terms ?? []).map((term) => resolve(term)),
             ],
             options,
           ),

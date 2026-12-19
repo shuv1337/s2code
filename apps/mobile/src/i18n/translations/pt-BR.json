@@ -2711,8 +2711,6 @@
   "bfe8496c33b2169d": "Compactação em segundo plano",
   "c6450b69c3519714": "Os relatórios vão para o S2Code. Um relatório que você pede é mostrado primeiro para você em um cartão, com um resumo dos turnos recentes. Ative \"Incluir a conversa\" nele para adicionar as mensagens dos turnos de que o relatório trata.",
   "e16a9dad2a2b646f": "Conecte um ambiente para experimentar os betas dele.",
-  "115808deb6cce3ae": "Beta: Feedback dos agentes",
-  "0679c5c182b11ff5": ["Beta: Feedback dos agentes · ", ["label"]],
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Ordem das abas",
   "2d1af586539c9b77": "Oculta",
@@ -14641,5 +14639,9 @@
   "aa0df4eab06f5182": "Letras",
   "76d55f86413808ad": "Fundo com a cor do grupo",
   "908656813038aaad": "Remover ícone",
-  "b7a6a8d6c37949f6": ["Mover ", ["name"], " para outra máquina"]
+  "b7a6a8d6c37949f6": ["Mover ", ["name"], " para outra máquina"],
+  "81db114dcfa23e26": "Feedback dos agentes",
+  "84629ebbe25ce4a5": ["Feedback dos agentes · ", ["label"]],
+  "f583165987358d39": "Aguardando nova tentativa.",
+  "248c22f54b1a8665": "Limite de uso atingido. Aguardando nova tentativa."
 }

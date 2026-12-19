@@ -2852,8 +2852,6 @@
   "bfe8496c33b2169d": "Kompaktowanie w tle",
   "c6450b69c3519714": "Raporty trafiają do S2Code. Gdy poprosisz o raport, najpierw zobaczysz go na karcie z podsumowaniem ostatnich tur. Włącz na niej opcję „Dołącz rozmowę”, aby dodać wiadomości z tur, których dotyczy raport.",
   "e16a9dad2a2b646f": "Connect an environment to try its betas.",
-  "115808deb6cce3ae": "Beta: Feedback agentów",
-  "0679c5c182b11ff5": ["Beta: Feedback agentów · ", ["label"]],
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Kolejność kart",
   "2d1af586539c9b77": "Ukryte",
@@ -15765,5 +15763,9 @@
   "aa0df4eab06f5182": "Litery",
   "76d55f86413808ad": "Tło w kolorze grupy",
   "908656813038aaad": "Usuń ikonę",
-  "b7a6a8d6c37949f6": ["Przenieś ", ["name"], " na inną maszynę"]
+  "b7a6a8d6c37949f6": ["Przenieś ", ["name"], " na inną maszynę"],
+  "81db114dcfa23e26": "Informacje zwrotne agentów",
+  "84629ebbe25ce4a5": ["Informacje zwrotne agentów · ", ["label"]],
+  "f583165987358d39": "Oczekiwanie na ponowną próbę.",
+  "248c22f54b1a8665": "Osiągnięto limit użycia. Oczekiwanie na ponowną próbę."
 }

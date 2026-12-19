@@ -45,6 +45,7 @@ import { ProjectToolkit } from "./tools.ts";
 
 const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
+  readonly pullRequests?: boolean;
   readonly linked?: boolean;
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
@@ -134,7 +135,10 @@ const clientLaunchHarness = (input: {
             }
           : undefined,
       issuedAt: 0,
-      capabilities: new Set(["orchestration" as const]),
+      capabilities: new Set([
+        "orchestration" as const,
+        ...(input.pullRequests ? ["pull-requests" as const] : []),
+      ]),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
       // A thread exists once a launch started it.
@@ -419,6 +423,51 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
 
     const offered = yield* launchPi("approval-required");
     expect(offered.launched[0]?.runtimeMode).toBe("approval-required");
+  }),
+);
+
+it.effect("launches a review only with PR access and a recognized URL", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const url = "https://github.com/Acme/App/pull/42";
+    for (const pullRequests of [false, true]) {
+      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        pullRequests,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const launch = (reviewPullRequest: string) =>
+        toolkit
+          .handle("t3_thread_launch", {
+            projectId,
+            modelSelection,
+            title: "Review",
+            reviewPullRequest,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      if (!pullRequests) {
+        expect((yield* launch(url)).at(-1)?.result).toMatchObject({ code: "capability_denied" });
+        continue;
+      }
+      expect((yield* launch("https://github.com/Acme/App/issues/42")).at(-1)?.result).toMatchObject(
+        { code: "invalid_request" },
+      );
+      expect(launched).toHaveLength(0);
+      yield* launch(url);
+      expect(launched[0]?.reviewPullRequest).toEqual({
+        host: "github.com",
+        repository: "acme/app",
+        number: 42,
+        url,
+      });
+    }
   }),
 );
 
