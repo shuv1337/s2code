@@ -21,9 +21,9 @@ Agent feedback lets agents report S2Code issues: a tool or `s2code` command that
 expected, a confusing instruction, or a missing capability. Choose a mode in **Agent feedback** in
 **Settings > Maintenance**:
 
-- **When I ask**, the default: agents send a report only when you ask them to, about anything in S2Code.
-- **Off**: agents do not see the feedback tools, and `s2code feedback` stops with a message
-  pointing to Maintenance.
+- **Off**, the default: agents do not see the feedback tools, and `s2code feedback` stops with a
+  message pointing to Maintenance.
+- **When I ask**: agents send a report only when you ask them to, about anything in S2Code.
 - **Automatic**: agents also report S2Code problems they hit on their own, such as a tool that
   failed and made them find another way. These reports carry no outline and no message text, and
   go out without asking you. `s2code feedback --kind bug --subject "s2code thread send" --expected "…" --actual "…"`

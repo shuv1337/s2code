@@ -131,20 +131,28 @@ describe("settingInheritanceLayers", () => {
 
 describe("settingInheritanceLayers agent feedback", () => {
   it("labels agent feedback modes for an explicit opt-out and the built-in default", () => {
-    const settings = { ...DEFAULT_SERVER_SETTINGS, agentFeedback: { mode: "off" as const } };
-    const layers = settingInheritanceLayers(
-      {
-        environmentId,
-        label: "Laptop",
-        projectId: null,
-        ...resolveProjectSettings(settings, projectId),
-      },
-      settings,
-      "agentFeedback",
-    );
-    expect(layers.map((layer) => [layer.key, layer.value, layer.effective])).toEqual([
-      ["environment", "Off", true],
-      ["built-in", "When I ask", false],
+    const layersFor = (mode: "off" | "on-request") =>
+      settingInheritanceLayers(
+        {
+          environmentId,
+          label: "Laptop",
+          projectId: null,
+          ...resolveProjectSettings(
+            { ...DEFAULT_SERVER_SETTINGS, agentFeedback: { mode } },
+            projectId,
+          ),
+        },
+        { ...DEFAULT_SERVER_SETTINGS, agentFeedback: { mode } },
+        "agentFeedback",
+      ).map((layer) => [layer.key, layer.value, layer.effective]);
+
+    expect(layersFor("off")).toEqual([
+      ["environment", "Inherits", false],
+      ["built-in", "Off", true],
+    ]);
+    expect(layersFor("on-request")).toEqual([
+      ["environment", "When I ask", true],
+      ["built-in", "Off", false],
     ]);
   });
 });

@@ -61,7 +61,7 @@ No. S2Code focuses on frontier coding agents.
 
 No. Code and prompts go directly from your machine to your chosen provider. With S2 Connect, the configured relay sets up a Cloudflare tunnel without proxying your HTTP or WebSocket sessions.
 
-S2Code sends no background usage data, fingerprints, mobile crash reports, or relay traces. Agent feedback sends nothing until you ask and approve (or turn on Automatic), and OpenTelemetry export stays off unless you configure a receiver. See [Telemetry and data flows](./telemetry.md).
+S2Code sends no background usage data, fingerprints, mobile crash reports, or relay traces. Agent feedback and OpenTelemetry export stay off unless you enable them. See [Telemetry and data flows](./telemetry.md).
 
 ## Worktrees are eating my disk. How do I clean them up?
 
