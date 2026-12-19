@@ -11,7 +11,6 @@ import { retainThreadOverlaysForThread } from "./chat/threadOverlayRetention";
 import { toastManager } from "./ui/toast";
 import { projectEnvironment } from "../state/projects";
 import { openThreadWorkspaceDialog } from "../state/threadWorkspace";
-import { VoiceProvider } from "../voice/VoiceProvider";
 
 const scopes = vi.hoisted(() => ({
   moveWorkspace: vi.fn(),
@@ -25,7 +24,6 @@ vi.mock("../state/use-atom-command", () => ({
 }));
 vi.mock("../state/environments", async (original) => ({
   ...(await original<typeof import("../state/environments")>()),
-  useEnvironment: () => null,
   useEnvironments: () => ({
     environments: [
       {
@@ -60,11 +58,7 @@ it("closes the picker when leaving its thread and reports a later save failure i
   using toast = vi.spyOn(toastManager, "add");
   const { promise, resolve } = Promise.withResolvers<unknown>();
   scopes.moveWorkspace.mockReset().mockReturnValue(promise);
-  await using _screen = await render(
-    <VoiceProvider>
-      <CommandPalette>{null}</CommandPalette>
-    </VoiceProvider>,
-  );
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
   await act(() => openThreadWorkspaceDialog(threadA, "project-directory"));
   await folderField().fill("/workspace/renamed");
   await userEvent.keyboard("{Enter}");

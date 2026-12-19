@@ -1,4 +1,3 @@
-import { useVoice } from "../voice/VoiceProvider";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -543,7 +542,6 @@ function OpenCommandPaletteDialog(props: {
     highlightClearedRef.current = true;
     setHighlightedItemValue(null);
   }
-  const voice = useVoice();
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const boringSidebarEnabled = useClientSettings((settings) =>
     settings.labsWarningAccepted ? settings.boringSidebarEnabled : null,
@@ -2122,18 +2120,6 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
-
-  actionItems.push({
-    kind: "action",
-    value: "action:voice",
-    searchTerms: ["voice", "call", "microphone", "dictation"],
-    title: gt`Open voice call`,
-    shortcutCommand: "voice.open",
-    icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-    run: async () => {
-      voice.openForCurrent();
-    },
-  });
 
   actionItems.push({
     kind: "action",

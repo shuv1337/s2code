@@ -7,7 +7,6 @@ import { openCommandPalette } from "../commandPaletteBus";
 import { useCommandPaletteStore } from "../commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../hooks/useLocalStorage";
-import { VoiceProvider } from "../voice/VoiceProvider";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Project, Thread } from "../types";
 import { CommandPalette } from "./CommandPalette";
@@ -142,11 +141,7 @@ describe("CommandPalette open intents", () => {
         }),
       ],
     });
-    await using screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({ query: "Acme" });
     await page.getByRole("option", { name: /Acme/ }).first().click();
@@ -157,11 +152,7 @@ describe("CommandPalette open intents", () => {
   it("numbers filtered New thread in... rows from 1 and jumps to them", async () => {
     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     setup({ projects: [makeProject("server"), makeProject("lima")] });
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({ open: "new-thread-in" });
     await userEvent.fill(page.getByPlaceholder("Search..."), "li");
@@ -179,11 +170,7 @@ describe("CommandPalette open intents", () => {
 
   it("lets Shift+Home and Shift+End select text in the search input", async () => {
     setup({ projects: [makeProject("server"), makeProject("lima")] });
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({ query: "lima" });
     const input = page.getByRole("combobox");
@@ -214,11 +201,7 @@ describe("CommandPalette open intents", () => {
         }),
       ],
     });
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({ query: "Scratchpad" });
 
@@ -235,19 +218,17 @@ describe("CommandPalette open intents", () => {
     });
     const onDrop = vi.fn();
     await using screen = await render(
-      <VoiceProvider>
-        <CommandPalette>
-          <div
-            data-thread-context-drop="true"
-            ref={(node) => {
-              node?.addEventListener("t3-thread-context-drop", onDrop);
-            }}
-            style={{ position: "fixed", bottom: 0, width: 300, height: 100 }}
-          >
-            Composer
-          </div>
-        </CommandPalette>
-      </VoiceProvider>,
+      <CommandPalette>
+        <div
+          data-thread-context-drop="true"
+          ref={(node) => {
+            node?.addEventListener("t3-thread-context-drop", onDrop);
+          }}
+          style={{ position: "fixed", bottom: 0, width: 300, height: 100 }}
+        >
+          Composer
+        </div>
+      </CommandPalette>,
     );
     const pathname = screen.router?.state.location.pathname;
     openCommandPalette({ query: "Drag this thread" });
@@ -283,11 +264,7 @@ describe("CommandPalette open intents", () => {
 
   it("opens New thread in... with focus in the search input, not the Back button", async () => {
     setup();
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({ open: "new-thread-in" });
 
@@ -310,11 +287,7 @@ describe("CommandPalette open intents", () => {
     setup({
       projects: [project("acme", "Acme"), project("beta", "Beta"), project("gamma", "Gamma")],
     });
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({});
     await expect
@@ -333,11 +306,7 @@ describe("CommandPalette open intents", () => {
 
   it("opens a search intent with its query in the focused input", async () => {
     setup();
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({ query: "acme" });
 
@@ -372,11 +341,7 @@ describe("CommandPalette open intents", () => {
         projectId: archived.id,
       }),
     });
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({ open: "new-thread-in" });
     await page.getByRole("option", { name: /acme/i }).click();
@@ -391,11 +356,7 @@ describe("CommandPalette open intents", () => {
 
   it("leaves a submenu only on a fresh, unmodified Backspace", async () => {
     setup({ projects: [makeProject("Acme"), makeProject("Beta")] });
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({});
     const rootInput = page.getByPlaceholder("Search commands, projects, and threads...");
@@ -431,11 +392,7 @@ describe("CommandPalette open intents", () => {
 
   it("ignores repeated Escape keydowns after stepping back from file search", async () => {
     setup();
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({});
     const palette = page.getByTestId("command-palette");

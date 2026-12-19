@@ -7,7 +7,6 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { act, render, stubGlobal } from "../../test/render";
 import { CommandPalette } from "./CommandPalette";
-import { VoiceProvider } from "../voice/VoiceProvider";
 import { toastManager } from "./ui/toast";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId } from "../composerDraftStore";
@@ -66,12 +65,7 @@ const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = 
   scopes.isBrowsePending = isBrowsePending;
   scopes.waitForProject.mockReset().mockResolvedValue(undefined);
 };
-const renderPalette = () =>
-  render(
-    <VoiceProvider>
-      <CommandPalette>{null}</CommandPalette>
-    </VoiceProvider>,
-  );
+const renderPalette = () => render(<CommandPalette>{null}</CommandPalette>);
 const githubAvailable = {
   versionControlSystems: [],
   sourceControlProviders: [
@@ -143,8 +137,6 @@ vi.mock("../state/use-atom-query-runner", () => ({
 }));
 vi.mock("../state/environments", async (original) => ({
   ...(await original<typeof import("../state/environments")>()),
-  // VoiceProvider calls this. The atom mock is not an environment presentation.
-  useEnvironment: () => null,
   useEnvironments: () => ({
     environments: [
       {
@@ -232,11 +224,7 @@ it("browses and updates the project on the thread's remote machine", async () =>
   setup();
   scopes.hasRemote = true;
   const thread = scopeThreadRef(EnvironmentId.make("remote"), ThreadId.make("thread-to-repair"));
-  await using _screen = await render(
-    <VoiceProvider>
-      <CommandPalette>{null}</CommandPalette>
-    </VoiceProvider>,
-  );
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
   await act(() => openThreadWorkspaceDialog(thread, "project-directory"));
   const input = page.getByRole("combobox");
   await expect.element(input).toHaveValue("/remote/");
@@ -266,11 +254,7 @@ describe.each(["repository", "folder", "destination"] as const)("add-project %s"
     { isComposing: false, keyCode: 229 },
   ])("keeps Enter in the input during composition: %j", async (composition) => {
     setup();
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
     await act(() => openCommandPalette({ open: "add-project" }));
     await page.getByText(step === "folder" ? "Local folder" : "Git URL", { exact: true }).click();
     const input = () => page.getByRole("combobox");
@@ -348,11 +332,7 @@ it.each([
   "tells screen readers how to submit the $step step",
   async ({ source, keys, deniedScope, description }) => {
     setup(deniedScope);
-    await using _screen = await render(
-      <VoiceProvider>
-        <CommandPalette>{null}</CommandPalette>
-      </VoiceProvider>,
-    );
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
     await act(() => openCommandPalette({ open: "add-project" }));
     await page.getByText(source, { exact: true }).click();
     if (keys) await userEvent.keyboard(keys);
@@ -362,11 +342,7 @@ it.each([
 
 it("keeps the caret in place when an edit briefly makes the folder path not a path", async () => {
   setup();
-  await using _screen = await render(
-    <VoiceProvider>
-      <CommandPalette>{null}</CommandPalette>
-    </VoiceProvider>,
-  );
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
   await act(() => openCommandPalette({ open: "add-project" }));
   await page.getByText("Local folder", { exact: true }).click();
   const input = () => page.getByRole("combobox");
@@ -384,11 +360,7 @@ it.each([
   { flow: "New project", value: "demo-tab-order", submit: /^Create \(/ },
 ])("moves focus from the $flow input to its enabled submit button on Tab", async (step) => {
   setup();
-  await using _screen = await render(
-    <VoiceProvider>
-      <CommandPalette>{null}</CommandPalette>
-    </VoiceProvider>,
-  );
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
   await act(() => openCommandPalette({ open: "add-project" }));
   await page.getByText(step.flow, { exact: true }).click();
   const input = page.getByRole("combobox");
@@ -401,11 +373,7 @@ it.each([
 
 it("tells screen readers whether a new project will be published", async () => {
   setup(undefined, githubAvailable);
-  await using _screen = await render(
-    <VoiceProvider>
-      <CommandPalette>{null}</CommandPalette>
-    </VoiceProvider>,
-  );
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
   await act(() => openCommandPalette({ open: "add-project" }));
   await page.getByText("New project", { exact: true }).click();
   await page.getByRole("combobox").fill("demo-project");
@@ -646,11 +614,7 @@ it("rejects a picked POSIX folder whose name ends in a space instead of adding i
     getWslState: async () => null,
     pickFolder: async () => "/workspace/demo ",
   });
-  await using _screen = await render(
-    <VoiceProvider>
-      <CommandPalette>{null}</CommandPalette>
-    </VoiceProvider>,
-  );
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
   using toast = vi.spyOn(toastManager, "add");
   await act(() => openCommandPalette({ open: "add-project" }));
   await page.getByText("Local folder", { exact: true }).click();
@@ -759,11 +723,7 @@ it("keeps the source list visible after a dismissed repository lookup succeeds",
   });
   const lookup = Promise.withResolvers<typeof repository>();
   scopes.lookupRepository.mockReset().mockReturnValue(lookup.promise);
-  await using _screen = await render(
-    <VoiceProvider>
-      <CommandPalette>{null}</CommandPalette>
-    </VoiceProvider>,
-  );
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
   await act(() => openCommandPalette({ open: "add-project" }));
   await page.getByRole("option", { name: /^GitHub repository/ }).click();
   await page.getByRole("combobox").fill("example/slow");
