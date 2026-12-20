@@ -1230,6 +1230,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           // Forgejo's shape, which GitHub does not serve.
           "https://github.com/group/acme/web/pulls/12",
           "https://github.com:8443/T3Tools/T3Code/pull/123",
+          "https://github.com:443/T3Tools/T3Code/pull/123",
         ]) {
           const refused = yield* harness
             .call("pull_request_read", { repository })

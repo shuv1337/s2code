@@ -402,6 +402,8 @@ const pushHooksRefused = (answer: "declined" | "unconfirmed") =>
 const PUSH_HOOKS_MAX_REQUESTS = 3;
 
 const URL_AS_REPOSITORY = 'Pass repository ("owner/name") and number instead of a URL.';
+// Read from the authority as written: URL drops a default port such as :443.
+const EXPLICIT_PORT = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*:\d+(?:[/?#]|$)/i;
 
 /**
  * Agents often pass a PR's URL as repository. Only a read takes one, and only when its host's own
@@ -421,7 +423,7 @@ const withRepositoryUrl = Effect.fn("PullRequestsToolkit.withRepositoryUrl")(fun
       : sourceControlDefinitions.recognizeRemote(`https://${parsed.link.host}`)?.kind;
   if (
     parsed === null ||
-    URL.parse(url)?.port !== "" ||
+    EXPLICIT_PORT.test(url) ||
     (owner !== undefined && owner !== "unknown" && owner !== parsed.definition.kind)
   ) {
     return yield* new OrchestratorMcpFailure({
