@@ -46,6 +46,7 @@ import * as Stream from "effect/Stream";
 import { McpSchema, type Tool } from "effect/ai";
 
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 
 import * as GitManager from "../../../git/GitManager.ts";
 
@@ -1154,6 +1155,78 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    it.effect("tells an issue's number from a missing PR, asking the host only after a miss", () =>
+      Effect.gen(function* () {
+        const probed: Array<number> = [];
+        let kind: "issue" | "change-request" | null = "issue";
+        const notFound = new PullRequestOperationError({
+          operation: "detail",
+          detail: "Could not resolve to a PullRequest.",
+          reason: "not-found",
+          cause: new PullRequestProviderError({
+            provider: SourceControlProviderKind.make("github"),
+            operation: "getChangeRequest",
+            reason: "not-found",
+            detail: "Could not resolve to a PullRequest.",
+          }),
+        });
+        const harness = yield* makeHarness({
+          pullRequests: {
+            detail: (ref) => (ref.number === 7 ? Effect.succeed(detail) : Effect.fail(notFound)),
+            activity: () => Effect.succeed(activity),
+            referenceKind: (ref) =>
+              Effect.sync(() => probed.push(ref.number)).pipe(Effect.as(kind)),
+          },
+        });
+        yield* harness.call("pull_request_read", { number: 7 });
+        expect(probed).toEqual([]);
+        const issue = yield* harness.call("pull_request_read", { number: 12 }).pipe(Effect.flip);
+        expect(issue).toMatchObject({ _tag: "PullRequestForgeError", reason: "not-found" });
+        expect(issue.message).toBe(
+          "#12 in t3tools/t3code is an issue, not a pull request. Use read_issue instead.",
+        );
+        kind = null;
+        const missing = yield* harness.call("pull_request_read", { number: 13 }).pipe(Effect.flip);
+        expect(missing).toMatchObject({ _tag: "PullRequestForgeError", reason: "not-found" });
+        expect(missing.message).toBe(notFound.message);
+        expect(probed).toEqual([12, 13]);
+      }),
+    );
+
+    it.effect("reads a PR whose URL is passed as repository, refusing other URLs", () =>
+      Effect.gen(function* () {
+        const asked: Array<PullRequestRef> = [];
+        const harness = yield* makeHarness({
+          pullRequests: {
+            detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
+            activity: () => Effect.succeed(activity),
+          },
+        });
+        const url = "https://github.com/T3Tools/T3Code/pull/123/files";
+        expect(yield* harness.call("pull_request_read", { repository: url })).toMatchObject({
+          host: "github.com",
+          repository: "t3tools/t3code",
+          number: 123,
+        });
+        yield* harness.call("pull_request_read", { repository: url, number: 123 });
+        expect(asked).toMatchObject([
+          { host: "github.com", repository: "t3tools/t3code", number: 123 },
+          { host: "github.com", repository: "t3tools/t3code", number: 123 },
+        ]);
+        const conflicting = yield* harness
+          .call("pull_request_read", { repository: url, number: 7 })
+          .pipe(Effect.flip);
+        expect(conflicting.message).toBe(
+          "repository is the URL of PR #123, but number is 7. Pass repository as owner/name and number.",
+        );
+        const notPullRequest = yield* harness
+          .call("pull_request_read", { repository: "https://github.com/T3Tools/T3Code" })
+          .pipe(Effect.flip);
+        expect(notPullRequest._tag).toBe("PullRequestRepositoryInvalidError");
+        expect(asked).toHaveLength(2);
+      }),
+    );
+
     it.effect("pages a long conversation and the PR list through the cursors they return", () =>
       Effect.gen(function* () {
         const comment = (body: string): PullRequestThreadComment => ({
@@ -2188,7 +2261,15 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             number: 42,
           });
           expect(result).toMatchObject({ host: "github.com", number: 42 });
-          expect(asked).toMatchObject([{ projectId: PROJECT_ID, host: "github.com", number: 42 }]);
+          expect(
+            yield* harness.call("pull_request_read", {
+              repository: "https://github.com/T3Tools/T3Code/pull/42",
+            }),
+          ).toMatchObject({ host: "github.com", repository: "t3tools/t3code", number: 42 });
+          expect(asked).toMatchObject([
+            { projectId: PROJECT_ID, host: "github.com", number: 42 },
+            { projectId: PROJECT_ID, host: "github.com", number: 42 },
+          ]);
           expect(
             yield* harness.call("ci_logs", { repository: "T3Tools/T3Code", number: 42 }),
           ).toMatchObject({ number: 42, checks: [] });

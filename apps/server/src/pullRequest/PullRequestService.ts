@@ -200,6 +200,10 @@ export class PullRequestService extends Context.Service<
     readonly filterOptions: (
       input: PullRequestFilterOptionsInput,
     ) => Effect.Effect<PullRequestFilterOptions, PullRequestError>;
+    /** Whether the host knows the number as an issue or a change request; null when it cannot say. */
+    readonly referenceKind: (
+      input: PullRequestRef,
+    ) => Effect.Effect<PullRequestReferenceCandidate["kind"] | null>;
     readonly routing: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestRoutingResult, PullRequestError>;
@@ -3303,6 +3307,24 @@ const make = Effect.gen(function* () {
     return { labels: [], authors: items, references: [], truncated };
   });
 
+  const referenceKind: PullRequestService["Service"]["referenceKind"] = Effect.fn(
+    "PullRequestService.referenceKind",
+  )(
+    function* (input) {
+      const project = yield* requireProject(input);
+      const search = project.api.searchRepositoryReferences;
+      if (search === undefined) return null;
+      const { items } = yield* search({
+        cwd: project.project.workspaceRoot,
+        repository: project.repository,
+        host: project.host,
+        query: String(input.number),
+      });
+      return items.find((item) => item.number === input.number)?.kind ?? null;
+    },
+    Effect.orElseSucceed(() => null),
+  );
+
   const labelCandidates: PullRequestService["Service"]["labelCandidates"] = (input) =>
     requireProject(input).pipe(
       Effect.flatMap((project): Effect.Effect<PullRequestLabelCandidateList, PullRequestError> => {
@@ -5205,6 +5227,7 @@ const make = Effect.gen(function* () {
     withRoutingCredential,
     list,
     filterOptions,
+    referenceKind,
     // The local operation owns the span; this wrapper only canonicalizes refs.
     listStats: Effect.fnUntraced(function* (input) {
       const refs = yield* Effect.forEach(input.refs, (ref) =>

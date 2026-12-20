@@ -34,7 +34,11 @@ import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
-import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
+import {
+  PullRequestRepositoryInvalidError,
+  resolveTarget,
+  type ResolvedTarget,
+} from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { reviewPositionsInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
@@ -334,6 +338,8 @@ const forgeFailureReason = (
 };
 const isPullRequestNotOpened = Schema.is(GitManager.GitPullRequestNotOpenedError);
 const isForgeError = Schema.is(PullRequestForgeError);
+const isForgeNotFound = (error: unknown): error is PullRequestForgeError =>
+  isForgeError(error) && error.reason === "not-found";
 const isGitManagerError = Schema.is(GitManagerError);
 const isGitCommandError = Schema.is(GitCommandError);
 
@@ -397,6 +403,27 @@ const pushHooksRefused = (answer: "declined" | "unconfirmed") =>
 
 // Each request is followed by one push, so the last approval is tried too.
 const PUSH_HOOKS_MAX_REQUESTS = 3;
+
+/**
+ * Agents often pass a PR's URL as repository. A change request URL names that PR on its own
+ * host, as link_pull_request's url does; any other URL is no repository.
+ */
+const withRepositoryUrl = Effect.fn("PullRequestsToolkit.withRepositoryUrl")(function* (
+  input: ThreadPullRequestInput,
+) {
+  const url = input.repository;
+  if (url === undefined || !/^https?:\/\//i.test(url)) return { input, linked: undefined };
+  if (sourceControlDefinitions.parseChangeRequestUrl(url) === null) {
+    return yield* new PullRequestRepositoryInvalidError({});
+  }
+  const linked = yield* resolveTarget({ url }, undefined);
+  if (input.number !== undefined && input.number !== linked.number) {
+    return yield* new PullRequestForgeError({
+      detail: `repository is the URL of PR #${linked.number}, but number is ${input.number}. Pass repository as owner/name and number.`,
+    });
+  }
+  return { input: { ...input, repository: linked.repository, number: linked.number }, linked };
+});
 
 /**
  * A request's state: the digest it asks about and which request of its call this is. A client
@@ -662,6 +689,22 @@ const make = Effect.gen(function* () {
       cause: error,
     });
 
+  // Issues and PRs share numbers on GitHub, so agents read issue numbers as PRs. Asked only after a miss.
+  const issueNotPullRequest = (ref: PullRequestRef) => (error: PullRequestForgeError) =>
+    pullRequests.referenceKind(ref).pipe(
+      Effect.flatMap((kind) =>
+        Effect.fail(
+          kind === "issue"
+            ? new PullRequestForgeError({
+                detail: `#${ref.number} in ${ref.repository} is an issue, not a pull request. Use read_issue instead.`,
+                reason: "not-found",
+                cause: error,
+              })
+            : error,
+        ),
+      ),
+    );
+
   // Layers below the target are pinned to the heads read here; the host refuses if any moved.
   const stackMergeScope = Effect.fnUntraced(function* (
     ref: PullRequestRef,
@@ -795,8 +838,9 @@ const make = Effect.gen(function* () {
    * environment's agent over a link: read through a project here that checks it out.
    */
   const locateOutsideThread = Effect.fn("PullRequestsToolkit.locateOutsideThread")(function* (
-    input: ThreadPullRequestInput,
+    params: ThreadPullRequestInput,
   ) {
+    const { input, linked } = yield* withRepositoryUrl(params);
     if (input.repository === undefined || input.number === undefined) {
       return yield* new PullRequestForgeError({
         detail: "Outside a T3 thread, pass repository and number.",
@@ -819,7 +863,11 @@ const make = Effect.gen(function* () {
       return (
         candidate !== undefined &&
         host != null &&
-        projectForPullRequest([candidate], { host, repository }, undefined) !== undefined
+        projectForPullRequest(
+          [candidate],
+          { host: linked?.host ?? host, repository },
+          undefined,
+        ) !== undefined
       );
     };
     // A cold list carries no identity until it is read, so only those are resolved.
@@ -834,7 +882,7 @@ const make = Effect.gen(function* () {
     if (match === undefined) return yield* new PullRequestProjectNotFoundError({ repository });
     const project =
       (yield* pullRequests.addressedProject(match.id).pipe(Effect.mapError(unreadable))) ?? match;
-    const target = yield* resolveTarget({ repository, number: input.number }, project);
+    const target = linked ?? (yield* resolveTarget({ repository, number: input.number }, project));
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
@@ -846,9 +894,10 @@ const make = Effect.gen(function* () {
 
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (
-    input: ThreadPullRequestInput,
+    params: ThreadPullRequestInput,
     mode: "read" | "write",
   ) {
+    const { input, linked } = yield* withRepositoryUrl(params);
     const thread = yield* requireThread(PullRequestForgeError, undefined, false);
     const project = yield* projectOf(thread, PullRequestForgeError);
     if (project === undefined) {
@@ -917,7 +966,7 @@ const make = Effect.gen(function* () {
           ? { number: input.number, repository: targetRepository }
           : null;
     if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, project);
+    const target = linked ?? (yield* resolveTarget(named, project));
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
@@ -1459,7 +1508,7 @@ const make = Effect.gen(function* () {
             includeResolved,
             cursor,
             cursor === undefined ? input.artifact : undefined,
-          )),
+          ).pipe(Effect.catchIf(isForgeNotFound, issueNotPullRequest(ref)))),
         };
       }),
     ),
