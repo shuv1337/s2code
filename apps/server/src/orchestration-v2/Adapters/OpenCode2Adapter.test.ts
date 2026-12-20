@@ -3041,6 +3041,48 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect("keeps T3 MCP in the directory an agent moved its session to", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpProviderSessions.McpProviderSessions;
+      yield* Effect.addFinalizer(() => mcp.clear(threadId));
+      yield* setMcpSession(mcp);
+      const server = "t3-code-c26f2f1fb6fbbcc2";
+      const worktree = "/work/opencode2-worktree";
+      const addT3 = (directory: string) =>
+        req("mcp.add", {
+          server,
+          "location[directory]": directory,
+          config: {
+            type: "remote",
+            url: "http://127.0.0.1:3773/mcp",
+            headers: { Authorization: "Bearer thread-credential" },
+            oauth: false,
+          },
+        });
+      const { thread } = yield* openResumed([
+        ...addT3(WORK),
+        ...promptSeq(),
+        ev("session.moved", {
+          sessionID: SESSION,
+          location: { directory: worktree },
+          projectID: "global",
+        }),
+        ...addT3(worktree),
+        execOk(),
+        ...req("mcp.remove", { server, "location[directory]": WORK }),
+        ...addT3(worktree),
+        ...promptSeq(),
+        execOk(),
+        ...req("mcp.remove", { server, "location[directory]": worktree }),
+      ]);
+      for (let i = 0; i < 2; i++) {
+        const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
+        if (i === 0) yield* TestClock.adjust("250 millis");
+        assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
+      }
+    }),
+  );
+
   it.effect("keeps a thread's own MCP servers and skill switches in step with settings", () =>
     Effect.gen(function* () {
       const mcp = yield* McpProviderSessions.McpProviderSessions;

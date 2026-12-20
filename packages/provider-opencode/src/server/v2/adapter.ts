@@ -4082,6 +4082,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         yield* syncRosterAncestors(shell.state);
         return;
       }
+      if (event.type === "session.moved") {
+        const state = threads.get(event.data.sessionID);
+        if (state !== undefined) yield* followMove(state, event.data.location.directory);
+        return;
+      }
       const sessionId = sessionOfEvent(event);
       const cleared = sessionId === undefined ? undefined : clearing.get(sessionId);
       if (cleared !== undefined) {
@@ -4709,6 +4714,23 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
             }).pipe(Effect.as(false)),
           ),
         );
+    });
+
+    // An agent can move its own session mid-turn (Shuvcode's session move tool). OpenCode keeps
+    // runtime MCP servers per directory, so T3's server must follow it there.
+    const followMove = Effect.fnUntraced(function* (state: ThreadState, directory: string) {
+      // T3's own resume and fork moves update the directory first, and their turn registers there.
+      if (directoryKey(directory) === directoryKey(state.directory)) return;
+      state.directory = directory;
+      if (state.t3Mcp === undefined) return;
+      const registration = { ...state.t3Mcp, directory };
+      state.t3Mcp = registration;
+      // Tracked before the add, so Stop also removes one an interruption cut short.
+      state.mcp = [
+        ...state.mcp.filter((current) => !sameRegistration(current, registration)),
+        registration,
+      ];
+      yield* Effect.forkIn(addT3Mcp(registration), sessionScope);
     });
 
     const reconnect = Effect.gen(function* () {
@@ -6189,10 +6211,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
                 state.agent = agent;
               }
               // Refresh stale mode rules; running subagent updates are best effort because they outlive this turn.
-              const mcp = yield* mcpSetupFor(
-                turnInput.threadId,
-                directoryOf(turnInput.runtimePolicy.cwd),
-              );
+              // MCP servers go where the session lives, which an agent's own move can take off the thread's cwd.
+              const mcp = yield* mcpSetupFor(turnInput.threadId, state.directory);
               state.userServers = mcp.userServers;
               yield* writeRules(state, turnInput.runtimePolicy, mcp.userServers);
               // A root thread's seed or generated title is left to OpenCode, which titles the session itself.
@@ -6265,10 +6285,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
                   if (turn.prompt === undefined || streamFailure !== undefined) return yield* cause;
                   // A restarted server kept nothing of this turn's setup but the session.
                   const prepared = yield* Effect.gen(function* () {
-                    const mcp = yield* mcpSetupFor(
-                      turnInput.threadId,
-                      directoryOf(turnInput.runtimePolicy.cwd),
-                    );
+                    const mcp = yield* mcpSetupFor(turnInput.threadId, state.directory);
                     state.userServers = mcp.userServers;
                     yield* writeRules(state, turnInput.runtimePolicy, mcp.userServers);
                     yield* prepareTurn(
