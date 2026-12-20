@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect FileSystem has no COPYFILE_FICLONE flag for CoW reflinks.
+import * as NodeFSP from "node:fs/promises";
 import * as FileSystem from "effect/FileSystem";
 import {
   ChatAttachmentId,
@@ -131,17 +133,26 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
               message: `Attachment '${attachment.name}' cannot be sent: attachment type does not match the upload.`,
             });
           }
-          // Copies isolate edits from the retry source. Keep the uncancellable copy and rollback registration
-          // uninterruptible so cleanup always sees completed writes.
-          yield* fileSystem.copyFile(claim.currentPath, claim.finalPath).pipe(
-            Effect.mapError(
-              (cause) =>
-                new AttachmentClaimError({
-                  message: `Failed to claim attachment '${attachment.name}' for this thread.`,
-                  cause,
-                }),
-            ),
+          // Copies isolate edits from the retry source. Use COPYFILE_FICLONE for instant
+          // CoW reflinks on Linux (Btrfs/XFS); libuv falls back to a normal copy elsewhere
+          // (including macOS, where fs.copyFile ignores FICLONE).
+          yield* Effect.tryPromise({
+            try: () =>
+              NodeFSP.copyFile(
+                claim.currentPath,
+                claim.finalPath,
+                NodeFSP.constants.COPYFILE_FICLONE,
+              ),
+            catch: (cause) =>
+              new AttachmentClaimError({
+                message: `Failed to claim attachment '${attachment.name}' for this thread.`,
+                cause,
+              }),
+          }).pipe(
             Effect.andThen(Effect.sync(() => claimedPaths.push(claim.finalPath))),
+            Effect.onError(() =>
+              fileSystem.remove(claim.finalPath, { force: true }).pipe(Effect.ignore),
+            ),
             Effect.uninterruptible,
           );
           const sidecar = extractedTextPath(claim.currentPath);
