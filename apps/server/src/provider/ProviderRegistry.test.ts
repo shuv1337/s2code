@@ -683,15 +683,18 @@ it.layer(
 
     it.effect("returns unauthenticated when app-server requires OpenAI auth", () =>
       Effect.gen(function* () {
-        const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-          Effect.succeed(
-            makeCodexProbeSnapshot({
-              account: {
-                account: null,
-                requiresOpenaiAuth: true,
-              },
-            }),
-          ),
+        const status = yield* checkCodexProviderStatus(
+          defaultCodexSettings,
+          () =>
+            Effect.succeed(
+              makeCodexProbeSnapshot({
+                account: {
+                  account: null,
+                  requiresOpenaiAuth: true,
+                },
+              }),
+            ),
+          {},
         );
 
         assert.strictEqual(status.status, "error");
