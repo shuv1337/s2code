@@ -112,6 +112,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   fileAttachments: Schema.optionalKey(
     Schema.Struct({
       maxUploadBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+      /** Uploads past `ATTACHMENT_UPLOAD_CHUNK_BYTES` may arrive in `?offset=` chunks. */
+      chunkedUploads: Schema.optionalKey(Schema.Literal(true)),
       /** The server sees this socket's peer at a Tailscale address, with no proxy between. */
       tailscalePeer: Schema.optionalKey(Schema.Literal(true)),
     }),

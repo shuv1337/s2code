@@ -41,7 +41,14 @@ export function environmentFileAttachmentBytes(
     : directFileAttachmentUploadBytes(
         advertised.maxUploadBytes,
         isDirectUploadConnection(connection, advertised.tailscalePeer),
+        advertised.chunkedUploads === true,
       );
+}
+
+export function environmentSupportsChunkedAttachmentUploads(
+  config: Pick<ServerConfig, "environment"> | null,
+): boolean {
+  return config?.environment.capabilities.fileAttachments?.chunkedUploads === true;
 }
 
 /**

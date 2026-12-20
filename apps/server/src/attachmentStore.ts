@@ -333,3 +333,20 @@ function parseAttachmentIdFromRelativePath(relativePath: string): string | null 
   const id = normalized.slice(0, extensionIndex);
   return id.length > 0 && !id.includes(".") ? id : null;
 }
+
+const CHUNK_UPLOAD_PART_PATTERN = /^(.+)\.(\d+)\.upload\.part$/;
+
+export function parseChunkUploadPartEntry(entry: string): {
+  readonly attachmentId: string;
+  readonly relativePath: string;
+  readonly sizeBytes: number;
+} | null {
+  const match = CHUNK_UPLOAD_PART_PATTERN.exec(entry);
+  if (!match?.[1] || !match[2]) return null;
+  const attachmentId = parseAttachmentIdFromRelativePath(match[1]);
+  const sizeBytes = Number(match[2]);
+  if (!attachmentId || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1) {
+    return null;
+  }
+  return { attachmentId, relativePath: match[1], sizeBytes };
+}

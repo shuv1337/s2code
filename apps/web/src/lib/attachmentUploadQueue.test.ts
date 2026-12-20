@@ -1,4 +1,10 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
+  ATTACHMENT_UPLOAD_OFFSET_HEADER,
+  EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { Atom, AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -11,32 +17,38 @@ import {
   type ComposerImageAttachment,
 } from "../composerDraftStore";
 
-const mocks = vi.hoisted(() => ({
-  checkHttpOrigin: Symbol("check-http-origin"),
-  connectionStateAtom: vi.fn(),
-  createAssetUrl: vi.fn(),
-  createUploadUrl: Symbol("create-upload-url"),
-  executeAtomQuery: vi.fn(),
-  removeUpload: Symbol("remove-upload"),
-  runAtomCommand: vi.fn(),
-  readEnvironmentScope: vi.fn(),
-  readPreparedConnection: vi.fn(),
-  readVoiceRecording: vi.fn(),
-  // Verification and minting run as Effects; tests steer them with the settled results above.
-  settledEffect: (
-    Effect: typeof import("effect/Effect"),
-    settle: () => Promise<{
-      readonly _tag: string;
-      readonly value?: unknown;
-      readonly error?: object;
-    }>,
-  ) =>
-    Effect.promise(settle).pipe(
-      Effect.flatMap((result) =>
-        result._tag === "Success" ? Effect.succeed(result.value) : Effect.fail(result.error),
-      ),
+const mocks = await vi.hoisted(async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    checkHttpOrigin: Symbol("check-http-origin"),
+    connectionStateAtom: vi.fn(),
+    createAssetUrl: vi.fn(),
+    createUploadUrl: Symbol("create-upload-url"),
+    executeAtomQuery: vi.fn(),
+    removeUpload: Symbol("remove-upload"),
+    runAtomCommand: vi.fn(),
+    readEnvironmentScope: vi.fn(),
+    readPreparedConnection: vi.fn(),
+    readVoiceRecording: vi.fn(),
+    serverConfigsAtom: Atom.make(new Map<EnvironmentId, Pick<ServerConfig, "environment">>()).pipe(
+      Atom.keepAlive,
     ),
-}));
+    // Verification and minting run as Effects; tests steer them with the settled results above.
+    settledEffect: (
+      Effect: typeof import("effect/Effect"),
+      settle: () => Promise<{
+        readonly _tag: string;
+        readonly value?: unknown;
+        readonly error?: object;
+      }>,
+    ) =>
+      Effect.promise(settle).pipe(
+        Effect.flatMap((result) =>
+          result._tag === "Success" ? Effect.succeed(result.value) : Effect.fail(result.error),
+        ),
+      ),
+  };
+});
 
 vi.mock("@t3tools/client-runtime/state/runtime", async () => {
   const Effect = await import("effect/Effect");
@@ -79,6 +91,10 @@ vi.mock("../state/attachments", async () => {
   };
 });
 
+vi.mock("../state/server", () => ({
+  environmentServerConfigsAtom: mocks.serverConfigsAtom,
+}));
+
 vi.mock("../state/session", () => ({
   readEnvironmentScope: mocks.readEnvironmentScope,
   readPreparedConnection: mocks.readPreparedConnection,
@@ -114,7 +130,9 @@ class TestXmlHttpRequest {
   timeout = 0;
   method: string | null = null;
   url: string | null = null;
+  body: Blob | null = null;
   readonly headers = new Map<string, string>();
+  readonly responseHeaders = new Map<string, string>();
   readonly listeners = new Map<string, () => void>();
   progressListener: ProgressListener | null = null;
 
@@ -137,11 +155,17 @@ class TestXmlHttpRequest {
     this.headers.set(name, value);
   }
 
+  getResponseHeader(name: string): string | null {
+    return this.responseHeaders.get(name.toLowerCase()) ?? null;
+  }
+
   addEventListener(event: string, listener: () => void): void {
     this.listeners.set(event, listener);
   }
 
-  send(): void {}
+  send(body: Blob | null = null): void {
+    this.body = body;
+  }
 
   abort(): void {
     this.listeners.get("abort")?.();
@@ -151,8 +175,14 @@ class TestXmlHttpRequest {
     this.progressListener?.({ lengthComputable: true, loaded, total });
   }
 
-  complete(status = 204): void {
+  complete(status = 204, responseHeaders?: Readonly<Record<string, string>>): void {
     this.status = status;
+    this.responseHeaders.clear();
+    if (responseHeaders) {
+      for (const [name, value] of Object.entries(responseHeaders)) {
+        this.responseHeaders.set(name.toLowerCase(), value);
+      }
+    }
     this.listeners.get("load")?.();
   }
 
@@ -202,9 +232,53 @@ function setConnected(environmentId: EnvironmentId, connected: boolean) {
   );
 }
 
+const fullChunkBytes = new Uint8Array(ATTACHMENT_UPLOAD_CHUNK_BYTES);
+
+function makeLargeFile(
+  id: string,
+  parts: ReadonlyArray<BlobPart> = [
+    fullChunkBytes,
+    fullChunkBytes,
+    new Uint8Array([1, 2, 3, 4, 5]),
+  ],
+): ComposerFileAttachment {
+  const file = new File([...parts], `${id}.bin`, {
+    type: "application/octet-stream",
+  });
+  return {
+    type: "file",
+    id,
+    name: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+    file,
+  };
+}
+
+function setServerChunkedUploads(environmentId: EnvironmentId, chunkedUploads: boolean): void {
+  const next = new Map(appAtomRegistry.get(mocks.serverConfigsAtom));
+  next.set(environmentId, {
+    environment: {
+      environmentId,
+      label: "Desk",
+      platform: { os: "linux", arch: "x64" },
+      serverVersion: "0.1.0",
+      capabilities: {
+        repositoryIdentity: true,
+        fileAttachments: {
+          maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+          ...(chunkedUploads ? { chunkedUploads: true as const } : {}),
+        },
+      },
+    },
+  });
+  appAtomRegistry.set(mocks.serverConfigsAtom, next);
+}
+
 describe("attachmentUploadQueue", () => {
   beforeEach(() => {
     mocks.connectionStateAtom.mockImplementation(connectionStates);
+    appAtomRegistry.set(mocks.serverConfigsAtom, new Map());
     setConnected(firstEnvironment, true);
     setConnected(secondEnvironment, true);
     TestXmlHttpRequest.requests = [];
@@ -617,6 +691,198 @@ describe("attachmentUploadQueue", () => {
     expect(readAttachmentUpload(image.id)).toMatchObject({
       status: "ready",
       environmentId: firstEnvironment,
+    });
+  });
+
+  it("uses a single POST for files over 32 MiB when chunkedUploads is absent", async () => {
+    const file = makeLargeFile("legacy-large");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: file });
+    await Promise.resolve();
+
+    expect(TestXmlHttpRequest.requests).toHaveLength(1);
+    const request = TestXmlHttpRequest.requests[0]!;
+    expect(request.url).toBe(
+      "https://environment.test/api/attachments/upload/pending-environment-1-legacy-large.bin",
+    );
+    expect(request.body).toBe(file.file);
+
+    const settled = awaitAttachmentUploads([file.id]);
+    request.complete(204);
+    await settled;
+
+    expect(TestXmlHttpRequest.requests).toHaveLength(1);
+    expect(readAttachmentUpload(file.id)).toEqual({
+      status: "ready",
+      environmentId: firstEnvironment,
+      attachmentId: "pending-environment-1-legacy-large.bin",
+    });
+  });
+
+  it("uploads files over 32 MiB in sequential 32 MiB offset slices with cumulative progress", async () => {
+    setServerChunkedUploads(firstEnvironment, true);
+    const file = makeLargeFile("chunked-large");
+    const totalBytes = file.sizeBytes;
+    const baseUrl =
+      "https://environment.test/api/attachments/upload/pending-environment-1-chunked-large.bin";
+
+    startAttachmentUpload({ environmentId: firstEnvironment, image: file });
+    await Promise.resolve();
+
+    expect(TestXmlHttpRequest.requests).toHaveLength(1);
+    const firstChunk = TestXmlHttpRequest.requests[0]!;
+    expect(firstChunk.url).toBe(`${baseUrl}?offset=0`);
+    expect(firstChunk.headers.get("Content-Type")).toBe("application/octet-stream");
+    expect(firstChunk.body?.size).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES);
+
+    const halfChunk = ATTACHMENT_UPLOAD_CHUNK_BYTES / 2;
+    firstChunk.progress(halfChunk, ATTACHMENT_UPLOAD_CHUNK_BYTES);
+    expect(readAttachmentUpload(file.id)).toMatchObject({
+      status: "uploading",
+      progress: halfChunk / totalBytes,
+    });
+    firstChunk.complete(202, {
+      [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(ATTACHMENT_UPLOAD_CHUNK_BYTES),
+    });
+    await Promise.resolve();
+
+    expect(TestXmlHttpRequest.requests).toHaveLength(2);
+    const secondChunk = TestXmlHttpRequest.requests[1]!;
+    expect(secondChunk.url).toBe(`${baseUrl}?offset=${ATTACHMENT_UPLOAD_CHUNK_BYTES}`);
+    expect(secondChunk.body?.size).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES);
+
+    secondChunk.progress(halfChunk, ATTACHMENT_UPLOAD_CHUNK_BYTES);
+    expect(readAttachmentUpload(file.id)).toMatchObject({
+      status: "uploading",
+      progress: (ATTACHMENT_UPLOAD_CHUNK_BYTES + halfChunk) / totalBytes,
+    });
+    secondChunk.complete(202, {
+      [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(ATTACHMENT_UPLOAD_CHUNK_BYTES * 2),
+    });
+    await Promise.resolve();
+
+    expect(TestXmlHttpRequest.requests).toHaveLength(3);
+    const thirdChunk = TestXmlHttpRequest.requests[2]!;
+    expect(thirdChunk.url).toBe(`${baseUrl}?offset=${ATTACHMENT_UPLOAD_CHUNK_BYTES * 2}`);
+    expect(thirdChunk.body?.size).toBe(5);
+    expect(new Uint8Array(await thirdChunk.body!.arrayBuffer())).toEqual(
+      new Uint8Array([1, 2, 3, 4, 5]),
+    );
+
+    thirdChunk.progress(5, 5);
+    expect(readAttachmentUpload(file.id)).toMatchObject({
+      status: "uploading",
+      progress: 1,
+    });
+    const settled = awaitAttachmentUploads([file.id]);
+    thirdChunk.complete(204);
+    await settled;
+
+    expect(readAttachmentUpload(file.id)).toEqual({
+      status: "ready",
+      environmentId: firstEnvironment,
+      attachmentId: "pending-environment-1-chunked-large.bin",
+    });
+  });
+
+  it("resynchronizes chunked uploads on 409 Upload-Offset and stops after the retry cap", async () => {
+    setServerChunkedUploads(firstEnvironment, true);
+    const prefix = new Uint8Array(1024);
+    const markerAndRest = new Uint8Array(ATTACHMENT_UPLOAD_CHUNK_BYTES);
+    markerAndRest.set([9, 8, 7, 6], 0);
+    const file = makeLargeFile("resync-large", [prefix, markerAndRest, new Uint8Array([42])]);
+    const baseUrl =
+      "https://environment.test/api/attachments/upload/pending-environment-1-resync-large.bin";
+
+    startAttachmentUpload({ environmentId: firstEnvironment, image: file });
+    await Promise.resolve();
+
+    TestXmlHttpRequest.requests[0]!.complete(202, {
+      [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(ATTACHMENT_UPLOAD_CHUNK_BYTES),
+    });
+    await Promise.resolve();
+
+    expect(TestXmlHttpRequest.requests[1]!.url).toBe(
+      `${baseUrl}?offset=${ATTACHMENT_UPLOAD_CHUNK_BYTES}`,
+    );
+    TestXmlHttpRequest.requests[1]!.complete(409, {
+      "Upload-Offset": "1024",
+    });
+    await Promise.resolve();
+
+    const resyncedChunk = TestXmlHttpRequest.requests[2]!;
+    expect(resyncedChunk.url).toBe(`${baseUrl}?offset=1024`);
+    expect(resyncedChunk.body?.size).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES);
+    expect(new Uint8Array(await resyncedChunk.body!.slice(0, 4).arrayBuffer())).toEqual(
+      new Uint8Array([9, 8, 7, 6]),
+    );
+
+    resyncedChunk.complete(202, {
+      [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(1024 + ATTACHMENT_UPLOAD_CHUNK_BYTES),
+    });
+    await Promise.resolve();
+
+    expect(TestXmlHttpRequest.requests[3]!.url).toBe(
+      `${baseUrl}?offset=${1024 + ATTACHMENT_UPLOAD_CHUNK_BYTES}`,
+    );
+    expect(TestXmlHttpRequest.requests[3]!.body?.size).toBe(1);
+    const settled = awaitAttachmentUploads([file.id]);
+    TestXmlHttpRequest.requests[3]!.complete(204);
+    await settled;
+
+    expect(readAttachmentUpload(file.id)).toEqual({
+      status: "ready",
+      environmentId: firstEnvironment,
+      attachmentId: "pending-environment-1-resync-large.bin",
+    });
+
+    const stuck = makeLargeFile("stuck-409");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: stuck });
+    await Promise.resolve();
+
+    const stuckStart = TestXmlHttpRequest.requests.length - 1;
+    const stuckSettled = awaitAttachmentUploads([stuck.id]);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      TestXmlHttpRequest.requests[stuckStart + attempt]!.complete(409, {
+        [ATTACHMENT_UPLOAD_OFFSET_HEADER]: "0",
+      });
+      await Promise.resolve();
+    }
+    expect(TestXmlHttpRequest.requests).toHaveLength(stuckStart + 4);
+    TestXmlHttpRequest.requests[stuckStart + 3]!.complete(409, {
+      [ATTACHMENT_UPLOAD_OFFSET_HEADER]: "0",
+    });
+    await stuckSettled;
+
+    expect(readAttachmentUpload(stuck.id)).toMatchObject({
+      status: "failed",
+      environmentId: firstEnvironment,
+      reason: "Upload rejected (409)",
+    });
+  });
+
+  it.each([
+    { label: "a 200 without Upload-Offset", status: 200, offset: null },
+    { label: "a 202 that reaches the file size", status: 202, offset: "end" },
+    { label: "a 409 at end of file", status: 409, offset: "end" },
+  ] as const)("fails a chunked upload that ends with $label instead of a 204", async (scenario) => {
+    setServerChunkedUploads(firstEnvironment, true);
+    const file = makeLargeFile(`unfinalized-${scenario.status}`);
+    startAttachmentUpload({ environmentId: firstEnvironment, image: file });
+    await Promise.resolve();
+
+    const settled = awaitAttachmentUploads([file.id]);
+    TestXmlHttpRequest.requests[0]!.complete(
+      scenario.status,
+      scenario.offset === null
+        ? undefined
+        : { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(file.sizeBytes) },
+    );
+    await settled;
+
+    expect(TestXmlHttpRequest.requests).toHaveLength(1);
+    expect(readAttachmentUpload(file.id)).toMatchObject({
+      status: "failed",
+      reason: `Upload rejected (${scenario.status})`,
     });
   });
 });

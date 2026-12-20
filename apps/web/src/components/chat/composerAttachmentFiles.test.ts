@@ -1,7 +1,15 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { BearerConnectionTarget, RelayConnectionTarget } from "@t3tools/client-runtime/connection";
+import {
+  EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   classifyComposerAttachmentFile,
+  environmentFileAttachmentBytes,
+  environmentSupportsChunkedAttachmentUploads,
   fileAttachmentCapabilityBlockReason,
   imagesToAttachBesidePastedText,
   normalizeComposerImageFileMimeType,
@@ -123,6 +131,74 @@ describe("composer attachment files", () => {
     expect(reason({ name: "big.zip", sizeBytes: 60 })).toContain("big.zip");
     expect(reason({ ...stored, uploadEnvironmentId: EnvironmentId.make("env-2") })).toContain(
       "big.zip",
+    );
+  });
+
+  it("allows 2 GiB file uploads on every route when the server advertises chunkedUploads", () => {
+    const environmentId = EnvironmentId.make("env-1");
+    const makeServerConfig = (
+      fileAttachments?: ServerConfig["environment"]["capabilities"]["fileAttachments"],
+    ): Pick<ServerConfig, "environment"> => ({
+      environment: {
+        environmentId,
+        label: "Desk",
+        platform: { os: "darwin", arch: "arm64" },
+        serverVersion: "0.1.0",
+        capabilities: {
+          repositoryIdentity: true,
+          ...(fileAttachments ? { fileAttachments } : {}),
+        },
+      },
+    });
+    const relayConnection = {
+      target: new RelayConnectionTarget({ environmentId, label: "Desk" }),
+      httpBaseUrl: "https://relay.example.com/",
+    };
+    const lanConnection = {
+      target: new BearerConnectionTarget({
+        environmentId,
+        label: "Desk",
+        connectionId: "lan",
+      }),
+      httpBaseUrl: "http://192.168.1.10:3773/",
+    };
+    const loopbackConnection = {
+      target: new BearerConnectionTarget({
+        environmentId,
+        label: "Desk",
+        connectionId: "loopback",
+      }),
+      httpBaseUrl: "http://127.0.0.1:3773/",
+    };
+    const legacyConfig = makeServerConfig({
+      maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+    });
+    const chunkedConfig = makeServerConfig({
+      maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+      chunkedUploads: true,
+    });
+
+    expect(environmentSupportsChunkedAttachmentUploads(null)).toBe(false);
+    expect(environmentSupportsChunkedAttachmentUploads(makeServerConfig())).toBe(false);
+    expect(environmentSupportsChunkedAttachmentUploads(legacyConfig)).toBe(false);
+    expect(environmentSupportsChunkedAttachmentUploads(chunkedConfig)).toBe(true);
+
+    expect(environmentFileAttachmentBytes(null, lanConnection)).toBeNull();
+    expect(environmentFileAttachmentBytes(makeServerConfig(), lanConnection)).toBeNull();
+    expect(environmentFileAttachmentBytes(legacyConfig, relayConnection)).toBe(
+      PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+    );
+    expect(environmentFileAttachmentBytes(legacyConfig, lanConnection)).toBe(
+      PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+    );
+    expect(environmentFileAttachmentBytes(legacyConfig, loopbackConnection)).toBe(
+      PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+    );
+    expect(environmentFileAttachmentBytes(chunkedConfig, relayConnection)).toBe(
+      PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+    );
+    expect(environmentFileAttachmentBytes(chunkedConfig, lanConnection)).toBe(
+      PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
     );
   });
 });
