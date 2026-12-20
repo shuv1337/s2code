@@ -9,7 +9,9 @@ import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { extractedTextPath } from "../attachmentPaths.ts";
 import {
+  createAttachmentId,
   createPendingAttachmentId,
   parseThreadSegmentFromAttachmentId,
 } from "../attachmentStore.ts";
@@ -102,6 +104,44 @@ describe("AttachmentClaims", () => {
         expect(claimed.claimedPaths).toHaveLength(2);
         expect(NodeFS.readFileSync(claimed.claimedPaths[1]!, "utf8")).toBe("ії 49 € näme");
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("copies a forwarded attachment and its extracted text only when named", () =>
+    Effect.gen(function* () {
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const source: ChatAttachment = {
+        type: "file",
+        id: ChatAttachmentId.make(createAttachmentId("thread-forward-source", "pdf")!),
+        name: "notes.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 3,
+      };
+      const sourcePath = NodePath.join(attachmentsDir, `${source.id}.pdf`);
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      NodeFS.writeFileSync(sourcePath, "pdf");
+      NodeFS.writeFileSync(extractedTextPath(sourcePath), "extracted");
+
+      const untouched = yield* claimPendingAttachments({
+        threadId: "thread-forward-target",
+        attachments: [source],
+      });
+      expect(untouched).toEqual({ attachments: [source], claimedPaths: [] });
+
+      const claimed = yield* claimPendingAttachments({
+        threadId: "thread-forward-target",
+        attachments: [source],
+        forwardedIds: new Set([source.id]),
+      });
+      const copy = claimed.attachments[0]!;
+      expect(copy).toEqual({ ...source, id: copy.id });
+      expect(parseThreadSegmentFromAttachmentId(copy.id)).toBe("thread-forward-target");
+      const copyPath = NodePath.join(attachmentsDir, `${copy.id}.pdf`);
+      expect(claimed.claimedPaths).toEqual([copyPath, extractedTextPath(copyPath)]);
+      NodeFS.rmSync(sourcePath);
+      NodeFS.rmSync(extractedTextPath(sourcePath));
+      expect(NodeFS.readFileSync(copyPath, "utf8")).toBe("pdf");
+      expect(NodeFS.readFileSync(extractedTextPath(copyPath), "utf8")).toBe("extracted");
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("rejects a size mismatch and cleans up earlier claims from the batch", () =>

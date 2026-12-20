@@ -60,12 +60,21 @@ export const releaseClaimedAttachments = Effect.fn("AttachmentClaims.releaseClai
   },
 );
 
-/** Copies preserve the pending retry source after failed bootstrap; the pending sweep reclaims it. */
+/**
+ * Copies preserve the pending retry source after failed bootstrap; the pending sweep reclaims it.
+ * `forwardedIds` names attachments stored for another thread, which get their own copy here so
+ * neither thread's deletion removes the other's file. The caller checks it may read each one.
+ */
 export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingAttachments")(
   function* (input: {
     readonly threadId: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
+    readonly forwardedIds?: ReadonlySet<string> | undefined;
   }) {
+    const isForwarded = (attachment: ChatAttachment) =>
+      input.forwardedIds?.has(attachment.id) === true;
+    const isClaimed = (attachment: ChatAttachment) =>
+      attachmentIsPendingUpload(attachment) || isForwarded(attachment);
     yield* validateAttachmentLimits(input.attachments);
     if (
       new Set(input.attachments.map((attachment) => attachment.id)).size !==
@@ -75,7 +84,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
         message: "Duplicate attachment ids are not allowed.",
       });
     }
-    if (!input.attachments.some(attachmentIsPendingUpload)) {
+    if (!input.attachments.some(isClaimed)) {
       return { attachments: input.attachments, claimedPaths: [] } satisfies ClaimedAttachments;
     }
     const serverConfig = yield* ServerConfig.ServerConfig;
@@ -86,13 +95,14 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
       input.attachments,
       (attachment) =>
         Effect.gen(function* () {
-          if (!attachmentIsPendingUpload(attachment)) {
+          if (!isClaimed(attachment)) {
             return attachment;
           }
           const claim = planAttachmentClaim({
             attachmentsDir: serverConfig.attachmentsDir,
             threadId: input.threadId,
             attachmentId: attachment.id,
+            forwarded: isForwarded(attachment),
           });
           if (!claim.ok) {
             return yield* new AttachmentClaimError({
@@ -133,7 +143,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
               message: `Attachment '${attachment.name}' cannot be sent: attachment type does not match the upload.`,
             });
           }
-          // Copies isolate edits from the retry source. Use COPYFILE_FICLONE for instant
+          // Copies isolate edits from the retry or forwarded source. Use COPYFILE_FICLONE for instant
           // CoW reflinks on Linux (Btrfs/XFS); libuv falls back to a normal copy elsewhere
           // (including macOS, where fs.copyFile ignores FICLONE).
           yield* Effect.tryPromise({

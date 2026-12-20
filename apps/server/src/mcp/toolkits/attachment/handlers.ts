@@ -1,4 +1,9 @@
-import { type ChatAttachment, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  type ChatAttachment,
+  MessageId,
+  OrchestratorMcpFailure,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+} from "@t3tools/contracts";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -48,24 +53,43 @@ const attachmentSendIds = Effect.fn("mcp.attachmentSendIds")(function* (
   return { commandId, messageId: MessageId.make(`message:mcp:attachments:${Hex.encode(digest)}`) };
 });
 
+/**
+ * A sent attachment is named by id alone: its stored record replaces what the caller wrote, so
+ * an id is usable only where it is stored. One the target lacks is forwarded from the calling
+ * thread, the only other thread the caller is known to hold.
+ */
 export function resolveAttachmentReferences(
   requested: ReadonlyArray<ChatAttachment>,
-  stored: ReadonlyArray<ChatAttachment>,
+  target: ReadonlyArray<ChatAttachment>,
+  calling: ReadonlyArray<ChatAttachment> = [],
 ) {
-  const owned = new Map(stored.map((attachment) => [attachment.id, attachment]));
+  const inTarget = new Map(target.map((attachment) => [attachment.id, attachment]));
+  const inCalling = new Map(calling.map((attachment) => [attachment.id, attachment]));
+  const forwardedIds = new Set<string>();
   return Effect.forEach(requested, (attachment) => {
-    const canonical = Claims.attachmentIsPendingUpload(attachment)
-      ? attachment
-      : owned.get(attachment.id);
-    return canonical === undefined
-      ? Effect.fail(
-          new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "Attachments must be pending uploads or already belong to the target thread.",
-          }),
-        )
-      : Effect.succeed(canonical);
-  });
+    if (Claims.attachmentIsPendingUpload(attachment)) return Effect.succeed(attachment);
+    const owned = inTarget.get(attachment.id);
+    if (owned !== undefined) return Effect.succeed(owned);
+    const forwarded = inCalling.get(attachment.id);
+    if (forwarded === undefined)
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Attachments must be pending uploads, or already sent in the target thread or the calling thread. Upload any other file with `t3_attachment_prepare_upload`.",
+        }),
+      );
+    // Input validation saw the caller's size; a user's upload in the calling thread can be larger.
+    if (forwarded.type === "file" && forwarded.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES)
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Attachment '${forwarded.name}' is larger than the ${PROVIDER_SEND_TURN_MAX_FILE_BYTES / (1024 * 1024)} MiB an agent can send.`,
+        }),
+      );
+    forwardedIds.add(forwarded.id);
+    return Effect.succeed(forwarded);
+  }).pipe(Effect.map((attachments) => ({ attachments, forwardedIds })));
 }
 
 export const layer = McpToolAccess.toLayer(
@@ -118,7 +142,7 @@ export const layer = McpToolAccess.toLayer(
         (input) => [input.threadId],
         (input) =>
           Effect.gen(function* () {
-            const { caller, projection, scope } = yield* readThread(
+            const { caller, projection, scope, threads } = yield* readThread(
               input.threadId,
               ["messages"],
               input.attachments.every(Claims.attachmentIsPendingUpload)
@@ -131,9 +155,28 @@ export const layer = McpToolAccess.toLayer(
                 code: "invalid_request",
                 message: "Unarchive the target thread before sending attachments.",
               });
-            const attachments = yield* resolveAttachmentReferences(
+            const target = projection.messages.flatMap((message) => message.attachments);
+            const targetIds = new Set<string>(target.map((attachment) => attachment.id));
+            // Only a sent attachment the target lacks needs the calling thread's messages.
+            const calling =
+              caller === undefined ||
+              caller.id === projection.thread.id ||
+              input.attachments.every(
+                (attachment) =>
+                  Claims.attachmentIsPendingUpload(attachment) || targetIds.has(attachment.id),
+              )
+                ? []
+                : (yield* threads
+                    .getProjectThreadRecords({ projectId: caller.projectId, threadId: caller.id }, [
+                      "messages",
+                    ])
+                    .pipe(Effect.mapError(unavailable))).messages.flatMap(
+                    (message) => message.attachments,
+                  );
+            const { attachments, forwardedIds } = yield* resolveAttachmentReferences(
               input.attachments,
-              projection.messages.flatMap((message) => message.attachments),
+              target,
+              calling,
             );
             const { commandId, messageId } = yield* attachmentSendIds(
               scope,
@@ -149,6 +192,7 @@ export const layer = McpToolAccess.toLayer(
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
               text: input.message ?? "",
               attachments,
+              forwardedIds,
               mode: "auto",
               createdBy: "agent",
               creationSource: "mcp",
