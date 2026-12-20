@@ -3043,17 +3043,21 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
 
   const movedServer = "t3-code-c26f2f1fb6fbbcc2";
   const movedWorktree = "/work/opencode2-worktree";
-  const addT3At = (directory: string) =>
-    req("mcp.add", {
-      server: movedServer,
-      "location[directory]": directory,
-      config: {
-        type: "remote",
-        url: "http://127.0.0.1:3773/mcp",
-        headers: { Authorization: "Bearer thread-credential" },
-        oauth: false,
+  const addT3At = (directory: string, response: unknown = null) =>
+    req(
+      "mcp.add",
+      {
+        server: movedServer,
+        "location[directory]": directory,
+        config: {
+          type: "remote",
+          url: "http://127.0.0.1:3773/mcp",
+          headers: { Authorization: "Bearer thread-credential" },
+          oauth: false,
+        },
       },
-    });
+      response,
+    );
   const movedTo = (directory: string) =>
     ev("session.moved", { sessionID: SESSION, location: { directory }, projectID: "global" });
 
@@ -3133,6 +3137,28 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         yield* Deferred.await(removedMoved),
         "removed the moved server before its add landed",
       );
+    }),
+  );
+
+  it.effect("removes the moved server on unload even when its add timed out", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpProviderSessions.McpProviderSessions;
+      yield* Effect.addFinalizer(() => mcp.clear(threadId));
+      yield* setMcpSession(mcp);
+      const { harness, thread } = yield* openResumed([
+        ...addT3At(WORK),
+        ...promptSeq(),
+        movedTo(movedWorktree),
+        ...addT3At(movedWorktree, "<hang>"),
+        execOk(),
+        ...req("mcp.remove", { server: movedServer, "location[directory]": movedWorktree }),
+        ...req("mcp.remove", { server: movedServer, "location[directory]": WORK }),
+      ]);
+      const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
+      yield* TestClock.adjust("250 millis");
+      assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
+      yield* TestClock.adjust("5 seconds");
+      yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });
     }),
   );
 

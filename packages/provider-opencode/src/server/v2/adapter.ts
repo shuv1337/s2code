@@ -5375,7 +5375,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         removals.set(`${name}\0${directory}`, { name, directory });
       }
       strandedMcp.set(sessionId, removals);
-      return retryStrandedMcp(sessionId);
     };
 
     yield* Effect.addFinalizer(() =>
@@ -5400,22 +5399,24 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       if (state.t3Mcp === undefined) return;
       const registration = { ...state.t3Mcp, directory };
       state.t3Mcp = registration;
-      // Tracked only once added, so a failed add still counts as new to the next turn.
+      // Tracked as established only once added, so a failed add still counts as new to the next turn.
       const follow = Effect.gen(function* () {
         // Shutdown can interrupt an add that OpenCode still applies.
         const added = yield* addT3Mcp(registration).pipe(
           Effect.onInterrupt(() => removeMcp(registration)),
         );
-        if (!added) return;
-        if (threads.get(state.sessionId) === state) {
+        const live = threads.get(state.sessionId) === state;
+        if (added && live) {
           state.mcp = [
             ...state.mcp.filter((current) => !sameRegistration(current, registration)),
             registration,
           ];
-        } else {
-          // Unloaded while adding, after the unload's own removals.
-          yield* strandMcp(state.sessionId, [registration]);
+          return;
         }
+        // A timed-out add may still land, so unload and shutdown remove it as well.
+        strandMcp(state.sessionId, [registration]);
+        // Unloaded while adding, after the unload's own removals.
+        if (!live) yield* retryStrandedMcp(state.sessionId);
       });
       yield* Effect.forkIn(follow, sessionScope);
     });
@@ -6729,7 +6730,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
           childOwners.delete(child);
           threads.delete(child);
         }
-        if (state.mcp.length > 0) yield* strandMcp(nativeId, state.mcp);
+        strandMcp(nativeId, state.mcp);
+        yield* retryStrandedMcp(nativeId);
         strandedUserMcp.push(
           ...(yield* Effect.filter(
             state.userMcp,
