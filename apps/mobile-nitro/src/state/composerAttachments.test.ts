@@ -35,6 +35,8 @@ const {
   uploadCacheFile,
   uploadCacheFileSlice,
   cacheFilesSize,
+  cachedSizes,
+  runAtomCommand,
 } = vi.hoisted(() => ({
   registry: { current: undefined as unknown },
   phaseAtoms: new Map<string, unknown>(),
@@ -44,8 +46,11 @@ const {
   runAttachmentUploadCycle: vi.fn(),
   uploadCacheFile: vi.fn(),
   uploadCacheFileSlice: vi.fn(),
-  cacheFilesSize: vi.fn(async () => Number.MAX_SAFE_INTEGER),
+  cacheFilesSize: vi.fn(),
+  cachedSizes: new Map<string, number>(),
+  runAtomCommand: vi.fn(),
 }));
+cacheFilesSize.mockImplementation(async (path: string) => cachedSizes.get(path) ?? 0);
 
 vi.mock("app-t3uikit", () => ({
   T3UIKit: class {
@@ -94,6 +99,10 @@ vi.mock("./server.ts", () => ({
   readEnvironmentScope: () => true,
   serverEnvironment: { configValueAtom: (id: string) => configAtoms.get(id) },
   sessionHasScope: () => true,
+}));
+vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>()),
+  runAtomCommand,
 }));
 vi.mock("@t3tools/client-runtime/state/attachments", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@t3tools/client-runtime/state/attachments")>()),
@@ -242,24 +251,33 @@ it("keeps a new chat queued when its upload hits a temporary server error", asyn
       },
     ]);
 
+  cachedSizes.set("composer-attachments/RpcClientError.log", 1);
   uploadCacheFile.mockResolvedValueOnce(503);
   expect(await send()).toMatchObject({ _tag: "Failed", temporary: true });
 
   uploadCacheFile.mockResolvedValueOnce(413);
   expect(await send()).toMatchObject({ _tag: "Failed", temporary: false });
 
-  // A missing cached file fails the same way on every attempt, whatever its name says.
+  // A native rejection fails the same way on every attempt, whatever its name says.
+  runAtomCommand.mockClear();
   uploadCacheFile.mockRejectedValueOnce(new Error("file not found"));
-  expect(await send()).toMatchObject({ _tag: "Failed", temporary: false });
+  expect(await send()).toMatchObject({
+    _tag: "Failed",
+    temporary: false,
+    message: "Could not upload 'RpcClientError.log'. Check the connection and retry.",
+  });
 
   // Only a rejection with the cached file intact blames the connection.
-  cacheFilesSize.mockResolvedValueOnce(0);
+  expect(runAtomCommand).toHaveBeenCalledTimes(1);
+  runAtomCommand.mockClear();
+  cacheFilesSize.mockResolvedValueOnce(2);
   uploadCacheFile.mockRejectedValueOnce(new Error("file not found"));
   expect(await send()).toMatchObject({
     _tag: "Failed",
     temporary: false,
     message: "'RpcClientError.log' is incomplete or could not be read.",
   });
+  expect(runAtomCommand).not.toHaveBeenCalled();
 });
 
 it("keeps a refused send's finished upload when its attachments go back in the draft", async () => {
@@ -333,6 +351,7 @@ it("stages >50 MiB attachments up to 2 GiB on chunked servers and streams 32 MiB
     },
   });
   const totalBytes = ATTACHMENT_UPLOAD_CHUNK_BYTES * 2 + 16 * 1024 * 1024;
+  cachedSizes.set("composer-attachments/demo.mp4", totalBytes);
   importAttachmentFiles.mockReset();
   importAttachmentFiles.mockResolvedValueOnce({
     attachments: [
@@ -531,6 +550,7 @@ it("resynchronizes chunked upload offset on 409 and fails past the 3-resync cap"
       ),
   );
   const totalBytes = ATTACHMENT_UPLOAD_CHUNK_BYTES + 4096;
+  cachedSizes.set("composer-attachments/archive.tar", totalBytes);
   const makeAttachment = (id: string) => ({
     id,
     kind: "file" as const,
@@ -603,6 +623,7 @@ it.each([
         ),
     );
     const totalBytes = ATTACHMENT_UPLOAD_CHUNK_BYTES + 8;
+    cachedSizes.set("composer-attachments/final.bin", totalBytes);
     uploadCacheFileSlice.mockReset();
     if (calls === 2) {
       uploadCacheFileSlice.mockResolvedValueOnce({

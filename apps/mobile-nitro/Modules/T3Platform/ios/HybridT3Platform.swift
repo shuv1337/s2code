@@ -234,6 +234,12 @@ final class HybridT3Platform: HybridT3PlatformSpec {
   func cacheFilesSize(path: String) throws -> any Promise<Double> {
     return .async {
       let url = try Self.cacheURL(path)
+      // A single file reports its exact length: uploads compare it to the size they were minted for.
+      if let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+        values.isRegularFile == true
+      {
+        return Double(values.fileSize ?? 0)
+      }
       let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isRegularFileKey]
       guard let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey]) else {
         let values = try? url.resourceValues(forKeys: keys)

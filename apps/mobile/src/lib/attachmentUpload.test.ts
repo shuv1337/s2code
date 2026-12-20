@@ -854,22 +854,50 @@ describe("prepareTurnAttachments", () => {
     }),
   );
 
-  it.effect("fails a chunked upload whose local file no longer matches the minted size", () =>
+  it.effect.each([
+    {
+      label: "a chunked one",
+      declared: ATTACHMENT_UPLOAD_CHUNK_BYTES + 8,
+      onDisk: ATTACHMENT_UPLOAD_CHUNK_BYTES + 4,
+    },
+    {
+      label: "a chunked one cut to a single-request size",
+      declared: ATTACHMENT_UPLOAD_CHUNK_BYTES + 8,
+      onDisk: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+    },
+    { label: "a single-request one", declared: 42, onDisk: 40 },
+    { label: "a grown one", declared: 42, onDisk: 44 },
+  ])("fails $label whose local file no longer matches the minted size", ({ declared, onDisk }) =>
     Effect.gen(function* () {
-      const largeFile = {
+      const changedFile = {
         ...file,
-        name: "shrunk.bin",
+        name: "changed.bin",
         mimeType: "application/octet-stream",
-        sizeBytes: ATTACHMENT_UPLOAD_CHUNK_BYTES + 8,
-        fileUri: "file:///documents/shrunk.bin",
+        sizeBytes: declared,
+        fileUri: "file:///documents/changed.bin",
       } as const;
-      mocks.fileSizes.set(largeFile.fileUri, ATTACHMENT_UPLOAD_CHUNK_BYTES + 4);
+      mocks.fileSizes.set(changedFile.fileUri, onDisk);
       mocks.chunkedUploads = true;
 
-      const failure = yield* Effect.flip(prepare({ environmentId, attachments: [largeFile] }));
-      expect(failure.message).toContain("'shrunk.bin' is incomplete or could not be read.");
+      const failure = yield* Effect.flip(prepare({ environmentId, attachments: [changedFile] }));
+      expect(failure.message).toContain("'changed.bin' is incomplete or could not be read.");
       expect(shouldRetryThreadOutboxDelivery(failure)).toBe(false);
       expect(mocks.upload).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.effect("fails a single-request upload that a chunk-capable server leaves partial", () =>
+    Effect.gen(function* () {
+      mocks.chunkedUploads = true;
+      mocks.upload.mockResolvedValueOnce({
+        status: 202,
+        body: "",
+        headers: { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: "21" },
+      });
+
+      const failure = yield* Effect.flip(prepare({ environmentId, attachments: [file] }));
+      expect(failure.message).toContain("Upload failed for 'report.pdf' (202).");
+      expect(removeCallsFor(MINTED_ID)).toBe(1);
     }),
   );
 });

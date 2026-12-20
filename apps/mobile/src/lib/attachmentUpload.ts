@@ -315,7 +315,11 @@ async function uploadFileBytes(
         encoding: "base64",
       });
     }
-    const totalSize = file.size ?? attachment.sizeBytes;
+    const unreadable = () =>
+      translatableError(msg`'${{ name: attachment.name }}' is incomplete or could not be read.`);
+    // The upload token was minted for attachment.sizeBytes; any other length can never finalize.
+    const totalSize = attachment.sizeBytes;
+    if (file.size !== null && file.size !== totalSize) throw unreadable();
     const chunkedUploads =
       appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment
         .capabilities.fileAttachments?.chunkedUploads === true;
@@ -323,16 +327,13 @@ async function uploadFileBytes(
       const result = await postFileUpload(file, url, (bytesSent, totalBytes) => {
         if (totalBytes > 0) onProgress?.(bytesSent / totalBytes);
       });
-      if (result.status < 200 || result.status >= 300) {
+      // A chunk-capable server finalizes with 204; its 202 means the upload is still partial.
+      if (chunkedUploads ? result.status !== 204 : result.status < 200 || result.status >= 300) {
         throwUploadStatusError(result.status);
       }
       return;
     }
 
-    const unreadable = () =>
-      translatableError(msg`'${{ name: attachment.name }}' is incomplete or could not be read.`);
-    // The upload token was minted for attachment.sizeBytes; any other length can never finalize.
-    if (totalSize !== attachment.sizeBytes) throw unreadable();
     const chunkFile = new File(Paths.cache, `t3-upload-chunk-${uuidv4()}`);
     let sourceHandle: ReturnType<InstanceType<typeof File>["open"]> | undefined;
     try {

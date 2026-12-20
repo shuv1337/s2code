@@ -218,10 +218,10 @@ function unreadableAttachmentError(name: string, cause?: unknown): Error {
   return new Error(mNow(msg`'${{ name }}' is incomplete or could not be read.`), { cause });
 }
 
-// iOS reports allocated (block-rounded) size, so only a short file is known to be truncated.
+/** Whether the cached copy still has exactly the bytes its upload was minted for. */
 async function cachedFileIsIntact(attachment: DraftAttachment): Promise<boolean> {
   try {
-    return (await t3Platform().cacheFilesSize(attachment.path)) >= attachment.sizeBytes;
+    return (await t3Platform().cacheFilesSize(attachment.path)) === attachment.sizeBytes;
   } catch {
     return false;
   }
@@ -356,7 +356,8 @@ async function transfer(
         onProgress(progress);
       }),
     );
-    if (status < 200 || status >= 300) {
+    // A chunk-capable server finalizes with 204; its 202 means the upload is still partial.
+    if (chunkedUploads ? status !== 204 : status < 200 || status >= 300) {
       throw uploadFailureError(attachment.name, status);
     }
   } finally {
