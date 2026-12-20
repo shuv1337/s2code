@@ -215,6 +215,8 @@ const CHUNK_COPY_BUFFER_BYTES = 2 * 1024 * 1024;
 const MAX_CHUNK_UPLOAD_RESYNCS = 3;
 const RETRYABLE_UPLOAD_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
+const uploadCancelledError = () => translatableError(msg("Upload cancelled."));
+
 function readUploadOffsetHeader(headers: Record<string, string> | undefined): number | null {
   if (!headers) return null;
   for (const [name, value] of Object.entries(headers)) {
@@ -236,7 +238,7 @@ async function uploadFileBytes(
   onTransportFailure?: () => void,
 ): Promise<void> {
   const { File, FileMode, Paths, UploadType } = await import("expo-file-system");
-  if (signal.aborted) throw new Error("Upload cancelled.");
+  if (signal.aborted) throw uploadCancelledError();
   if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
     throw translatableError(msg("This connection cannot upload attachments."));
   }
@@ -327,14 +329,19 @@ async function uploadFileBytes(
       return;
     }
 
+    const unreadable = () =>
+      translatableError(msg`'${{ name: attachment.name }}' is incomplete or could not be read.`);
+    // The upload token was minted for attachment.sizeBytes; any other length can never finalize.
+    if (totalSize !== attachment.sizeBytes) throw unreadable();
     const chunkFile = new File(Paths.cache, `t3-upload-chunk-${uuidv4()}`);
     let sourceHandle: ReturnType<InstanceType<typeof File>["open"]> | undefined;
     try {
       sourceHandle = file.open(FileMode.ReadOnly);
       let offset = 0;
       let resyncCount = 0;
-      while (offset < totalSize) {
-        if (signal.aborted) throw new Error("Upload cancelled.");
+      // Only a 204 finalizes. A 202 must advance and a 409 may resync, both short of the end.
+      for (;;) {
+        if (signal.aborted) throw uploadCancelledError();
         const chunkOffset = offset;
         const chunkLength = Math.min(ATTACHMENT_UPLOAD_CHUNK_BYTES, totalSize - chunkOffset);
         sourceHandle.offset = chunkOffset;
@@ -343,13 +350,11 @@ async function uploadFileBytes(
         try {
           let remaining = chunkLength;
           while (remaining > 0) {
-            if (signal.aborted) throw new Error("Upload cancelled.");
+            if (signal.aborted) throw uploadCancelledError();
             const slice = await sourceHandle.readBytes(
               Math.min(CHUNK_COPY_BUFFER_BYTES, remaining),
             );
-            if (slice.byteLength === 0) {
-              throw new Error(`'${attachment.name}' is incomplete or could not be read.`);
-            }
+            if (slice.byteLength === 0) throw unreadable();
             await chunkHandle.writeBytes(slice);
             remaining -= slice.byteLength;
           }
@@ -362,35 +367,28 @@ async function uploadFileBytes(
         const result = await postFileUpload(chunkFile, chunkUrl, (bytesSent) => {
           onProgress?.(Math.min(1, (chunkOffset + bytesSent) / totalSize));
         });
-        if (result.status === 409) {
-          const serverOffset = readUploadOffsetHeader(result.headers);
-          if (
-            serverOffset !== null &&
-            serverOffset >= 0 &&
-            serverOffset <= totalSize &&
-            resyncCount < MAX_CHUNK_UPLOAD_RESYNCS
-          ) {
-            resyncCount += 1;
-            offset = serverOffset;
-            if (serverOffset === totalSize) {
-              break;
-            }
-            continue;
-          }
-          throwUploadStatusError(result.status);
+        if (result.status === 204) break;
+        const serverOffset = readUploadOffsetHeader(result.headers);
+        if (
+          result.status === 202 &&
+          serverOffset !== null &&
+          serverOffset > chunkOffset &&
+          serverOffset < totalSize
+        ) {
+          offset = serverOffset;
+          continue;
         }
-        if (result.status < 200 || result.status >= 300) {
-          throwUploadStatusError(result.status);
+        if (
+          result.status === 409 &&
+          serverOffset !== null &&
+          serverOffset < totalSize &&
+          resyncCount < MAX_CHUNK_UPLOAD_RESYNCS
+        ) {
+          resyncCount += 1;
+          offset = serverOffset;
+          continue;
         }
-        if (result.status === 204) {
-          break;
-        }
-        const nextOffset = readUploadOffsetHeader(result.headers);
-        if (nextOffset !== null && nextOffset > offset && nextOffset <= totalSize) {
-          offset = nextOffset;
-        } else {
-          offset += chunkLength;
-        }
+        throwUploadStatusError(result.status);
       }
     } finally {
       try {

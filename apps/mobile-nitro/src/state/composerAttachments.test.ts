@@ -34,6 +34,7 @@ const {
   runAttachmentUploadCycle,
   uploadCacheFile,
   uploadCacheFileSlice,
+  cacheFilesSize,
 } = vi.hoisted(() => ({
   registry: { current: undefined as unknown },
   phaseAtoms: new Map<string, unknown>(),
@@ -43,6 +44,7 @@ const {
   runAttachmentUploadCycle: vi.fn(),
   uploadCacheFile: vi.fn(),
   uploadCacheFileSlice: vi.fn(),
+  cacheFilesSize: vi.fn(async () => Number.MAX_SAFE_INTEGER),
 }));
 
 vi.mock("app-t3uikit", () => ({
@@ -60,12 +62,13 @@ vi.mock("../platform/native.ts", () => ({
     writeCacheFile: async () => {},
     uploadCacheFile,
     uploadCacheFileSlice,
+    cacheFilesSize,
     cancelUpload: () => {},
     removeCacheFiles: async () => {},
   }),
 }));
 vi.mock("../ui/uikit.ts", () => ({ showAlert: async () => {} }));
-vi.mock("../i18n/messages.ts", () => ({ m: String }));
+vi.mock("../i18n/messages.ts", async () => ({ m: (await import("gt-i18n")).mSource }));
 vi.mock("../connection/runtime.ts", () => ({ connectionAtomRuntime: {} }));
 vi.mock("./assets.ts", () => ({ assetEnvironment: {} }));
 vi.mock("./registry.ts", () => ({
@@ -248,6 +251,15 @@ it("keeps a new chat queued when its upload hits a temporary server error", asyn
   // A missing cached file fails the same way on every attempt, whatever its name says.
   uploadCacheFile.mockRejectedValueOnce(new Error("file not found"));
   expect(await send()).toMatchObject({ _tag: "Failed", temporary: false });
+
+  // Only a rejection with the cached file intact blames the connection.
+  cacheFilesSize.mockResolvedValueOnce(0);
+  uploadCacheFile.mockRejectedValueOnce(new Error("file not found"));
+  expect(await send()).toMatchObject({
+    _tag: "Failed",
+    temporary: false,
+    message: "'RpcClientError.log' is incomplete or could not be read.",
+  });
 });
 
 it("keeps a refused send's finished upload when its attachments go back in the draft", async () => {
@@ -448,6 +460,56 @@ it("stages >50 MiB attachments up to 2 GiB on chunked servers and streams 32 MiB
   expect(observedProgress).toEqual([0.2, 0.6, 0.9, 1]);
 });
 
+it("keeps a cold-start share above 50 MiB until the server's limit can judge it at send", async () => {
+  type Config = { environment: { capabilities: { fileAttachments: { maxUploadBytes: number } } } };
+  const { environmentId, configAtom } = environment<"connecting", Config>(
+    "cold-share",
+    "connecting",
+    null as unknown as Config,
+  );
+  const sizeBytes = 80 * 1024 * 1024;
+  importAttachmentFiles.mockReset();
+  importAttachmentFiles.mockResolvedValueOnce({
+    attachments: [
+      {
+        kind: "file",
+        path: "composer-attachments/big.zip",
+        name: "big.zip",
+        mimeType: "application/zip",
+        sizeBytes,
+        width: 0,
+        height: 0,
+        thumbnailPath: "",
+      },
+    ],
+    failedNames: [],
+  });
+
+  expect(
+    await addSharedAttachmentFiles({
+      key: "cold-share-draft",
+      environmentId,
+      fileURLs: ["file:///tmp/big.zip"],
+    }),
+  ).toEqual({ addedCount: 1, warnings: [] });
+  expect(importAttachmentFiles).toHaveBeenCalledWith(
+    ["file:///tmp/big.zip"],
+    expect.objectContaining({ maxVideoBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES }),
+  );
+
+  // A server without chunked uploads still refuses it, by size, when the send runs.
+  atoms.set(configAtom, {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: 50 * 1024 * 1024 } } },
+  });
+  expect(
+    await uploadAttachmentsForSend(environmentId, readDraftAttachments("cold-share-draft")),
+  ).toMatchObject({
+    _tag: "Failed",
+    temporary: false,
+    message: expect.stringContaining("big.zip"),
+  });
+});
+
 it("resynchronizes chunked upload offset on 409 and fails past the 3-resync cap", async () => {
   const { environmentId } = environment("chunked-resync", "reconnecting", {
     environment: {
@@ -512,6 +574,69 @@ it("resynchronizes chunked upload offset on 409 and fails past the 3-resync cap"
   });
   expect(uploadCacheFileSlice).toHaveBeenCalledTimes(4);
 });
+
+it.each([
+  { label: "a 202 reaching EOF", status: 202, uploadOffset: "EOF", calls: 2 },
+  { label: "a 409 resync to EOF", status: 409, uploadOffset: "EOF", calls: 2 },
+  { label: "a 200", status: 200, uploadOffset: -1, calls: 2 },
+  { label: "a 202 without Upload-Offset", status: 202, uploadOffset: -1, calls: 1 },
+] as const)(
+  "fails a chunked upload that ends with $label instead of an explicit 204",
+  async ({ label, status, uploadOffset, calls }) => {
+    const { environmentId } = environment(`chunked-final-${label}`, "reconnecting", {
+      environment: {
+        capabilities: {
+          fileAttachments: {
+            maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+            chunkedUploads: true as const,
+          },
+        },
+      },
+    });
+    runAttachmentUploadCycle.mockImplementation(
+      (input: { transport: (url: string) => Effect.Effect<void, Error> }) =>
+        input.transport("http://host/upload").pipe(
+          Effect.match({
+            onSuccess: () => ({ status: "uploaded", attachmentId: "unconfirmed" }),
+            onFailure: (error) => ({ status: "failed", attachmentId: null, error }),
+          }),
+        ),
+    );
+    const totalBytes = ATTACHMENT_UPLOAD_CHUNK_BYTES + 8;
+    uploadCacheFileSlice.mockReset();
+    if (calls === 2) {
+      uploadCacheFileSlice.mockResolvedValueOnce({
+        status: 202,
+        uploadOffset: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+      });
+    }
+    uploadCacheFileSlice.mockResolvedValueOnce({
+      status,
+      uploadOffset: uploadOffset === "EOF" ? totalBytes : uploadOffset,
+    });
+
+    expect(
+      await uploadAttachmentsForSend(environmentId, [
+        {
+          id: `final-${label}`,
+          kind: "file",
+          path: "composer-attachments/final.bin",
+          name: "final.bin",
+          mimeType: "application/octet-stream",
+          sizeBytes: totalBytes,
+          width: 0,
+          height: 0,
+          thumbnailPath: "",
+        },
+      ]),
+    ).toMatchObject({
+      _tag: "Failed",
+      temporary: false,
+      message: `Upload failed for 'final.bin' (${status}).`,
+    });
+    expect(uploadCacheFileSlice).toHaveBeenCalledTimes(calls);
+  },
+);
 
 it("falls back to single-request uploadCacheFile when chunkedUploads is absent", async () => {
   const { environmentId: indirectEnv } = environment("legacy-indirect", "reconnecting", {

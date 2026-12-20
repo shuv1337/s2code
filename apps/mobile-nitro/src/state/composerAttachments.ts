@@ -33,6 +33,7 @@ import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   type ServerConfig,
 } from "@t3tools/contracts";
@@ -207,14 +208,27 @@ const RETRYABLE_UPLOAD_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const isConnectionTransientError = Schema.is(ConnectionTransientError);
 
 function uploadFailureError(name: string, status: number): Error {
-  const detail = `Upload failed for '${name}' (${status}).`;
+  const detail = mNow(msg`Upload failed for '${{ name }}' (${{ status: String(status) }}).`);
   return RETRYABLE_UPLOAD_STATUSES.has(status)
     ? new ConnectionTransientError({ reason: "remote-unavailable", httpStatus: status, detail })
     : new Error(detail);
 }
 
+function unreadableAttachmentError(name: string, cause?: unknown): Error {
+  return new Error(mNow(msg`'${{ name }}' is incomplete or could not be read.`), { cause });
+}
+
+// iOS reports allocated (block-rounded) size, so only a short file is known to be truncated.
+async function cachedFileIsIntact(attachment: DraftAttachment): Promise<boolean> {
+  try {
+    return (await t3Platform().cacheFilesSize(attachment.path)) >= attachment.sizeBytes;
+  } catch {
+    return false;
+  }
+}
+
 async function runNativeUpload<Result>(
-  attachmentName: string,
+  attachment: DraftAttachment,
   signal: AbortSignal,
   onTransportFailure: () => void,
   send: () => Promise<Result>,
@@ -223,12 +237,78 @@ async function runNativeUpload<Result>(
     return await send();
   } catch (cause) {
     if (signal.aborted) throw cause;
+    // A missing or truncated cache file fails the same way on every attempt; the connection is fine.
+    if (!(await cachedFileIsIntact(attachment))) {
+      throw unreadableAttachmentError(attachment.name, cause);
+    }
     onTransportFailure();
     // Native rejections carry the platform's full error dump (NSError userInfo, stack traces).
     throw new Error(
-      mNow(msg`Could not upload '${{ name: attachmentName }}'. Check the connection and retry.`),
+      mNow(msg`Could not upload '${{ name: attachment.name }}'. Check the connection and retry.`),
       { cause },
     );
+  }
+}
+
+/**
+ * Posts the cached file in slices. Only a `204` finalizes; a `202` must advance the offset and a
+ * `409` may resync it, both strictly short of the end, so an upload never "finishes" unconfirmed.
+ */
+async function transferChunked(
+  id: string,
+  url: string,
+  attachment: DraftAttachment,
+  contentType: string,
+  signal: AbortSignal,
+  onProgress: (progress: number) => void,
+  onTransportFailure: () => void,
+  armStallCheck: () => void,
+): Promise<void> {
+  const totalSize = attachment.sizeBytes;
+  if (!(await cachedFileIsIntact(attachment))) throw unreadableAttachmentError(attachment.name);
+  let offset = 0;
+  let resyncCount = 0;
+  for (;;) {
+    signal.throwIfAborted();
+    const sliceOffset = offset;
+    const chunkLength = Math.min(ATTACHMENT_UPLOAD_CHUNK_BYTES, totalSize - sliceOffset);
+    const chunkUrl = `${url}${url.includes("?") ? "&" : "?"}offset=${sliceOffset}`;
+    armStallCheck();
+    const { status, uploadOffset } = await runNativeUpload(
+      attachment,
+      signal,
+      onTransportFailure,
+      () =>
+        t3Platform().uploadCacheFileSlice(
+          id,
+          chunkUrl,
+          attachment.path,
+          sliceOffset,
+          chunkLength,
+          contentType,
+          (fraction) => {
+            armStallCheck();
+            onProgress(Math.min(1, (sliceOffset + fraction * chunkLength) / totalSize));
+          },
+        ),
+    );
+    if (status === 204) return;
+    const validOffset = Number.isInteger(uploadOffset) && uploadOffset >= 0;
+    if (status === 202 && validOffset && uploadOffset > sliceOffset && uploadOffset < totalSize) {
+      offset = uploadOffset;
+      continue;
+    }
+    if (
+      status === 409 &&
+      validOffset &&
+      uploadOffset < totalSize &&
+      resyncCount < MAX_CHUNK_UPLOAD_RESYNCS
+    ) {
+      resyncCount += 1;
+      offset = uploadOffset;
+      continue;
+    }
+    throw uploadFailureError(attachment.name, status);
   }
 }
 
@@ -257,61 +337,20 @@ async function transfer(
   const contentType = attachment.kind === "image" ? imageMimeType(attachment) : attachment.mimeType;
   try {
     if (chunkedUploads && attachment.sizeBytes > ATTACHMENT_UPLOAD_CHUNK_BYTES) {
-      const totalSize = attachment.sizeBytes;
-      let offset = 0;
-      let resyncCount = 0;
-      while (offset < totalSize) {
-        if (signal.aborted) signal.throwIfAborted();
-        const sliceOffset = offset;
-        const chunkLength = Math.min(ATTACHMENT_UPLOAD_CHUNK_BYTES, totalSize - sliceOffset);
-        const chunkUrl = `${url}${url.includes("?") ? "&" : "?"}offset=${sliceOffset}`;
-        armStallCheck();
-        const { status, uploadOffset } = await runNativeUpload(
-          attachment.name,
-          signal,
-          onTransportFailure,
-          () =>
-            t3Platform().uploadCacheFileSlice(
-              id,
-              chunkUrl,
-              attachment.path,
-              sliceOffset,
-              chunkLength,
-              contentType,
-              (fraction) => {
-                armStallCheck();
-                onProgress(Math.min(1, (sliceOffset + fraction * chunkLength) / totalSize));
-              },
-            ),
-        );
-        if (status === 204) break;
-        if (status >= 200 && status < 300) {
-          offset =
-            Number.isInteger(uploadOffset) &&
-            uploadOffset > sliceOffset &&
-            uploadOffset <= totalSize
-              ? uploadOffset
-              : sliceOffset + chunkLength;
-          continue;
-        }
-        if (
-          status === 409 &&
-          Number.isInteger(uploadOffset) &&
-          uploadOffset >= 0 &&
-          uploadOffset <= totalSize &&
-          resyncCount < MAX_CHUNK_UPLOAD_RESYNCS
-        ) {
-          resyncCount += 1;
-          offset = uploadOffset;
-          if (offset === totalSize) break;
-          continue;
-        }
-        throw uploadFailureError(attachment.name, status);
-      }
+      await transferChunked(
+        id,
+        url,
+        attachment,
+        contentType,
+        signal,
+        onProgress,
+        onTransportFailure,
+        armStallCheck,
+      );
       return;
     }
 
-    const status = await runNativeUpload(attachment.name, signal, onTransportFailure, () =>
+    const status = await runNativeUpload(attachment, signal, onTransportFailure, () =>
       t3Platform().uploadCacheFile(id, url, attachment.path, contentType, (progress) => {
         armStallCheck();
         onProgress(progress);
@@ -607,6 +646,14 @@ export async function uploadAttachmentsForSend(
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
   const connection = readPreparedConnection(environmentId);
   const unsupported = attachments.find((attachment) => !canUpload(attachment, config, connection));
+  const fileLimit = maxFileAttachmentBytes(config, connection);
+  if (unsupported !== undefined && unsupported.kind !== "image" && fileLimit !== null) {
+    return {
+      _tag: "Failed",
+      temporary: false,
+      message: fileAttachmentTooLargeMessage(unsupported.name, fileLimit, mNow),
+    };
+  }
   if (unsupported !== undefined) {
     return {
       _tag: "Failed",
@@ -989,7 +1036,13 @@ async function importSharedAttachments(
     config,
     readPreparedConnection(input.environmentId),
   );
-  const fileLimit = configuredLimit ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES;
+  // A cold-start share can import before the server config arrives. Keep anything up to the
+  // protocol ceiling then; the send checks it against the connected server's limit.
+  const fileLimit =
+    configuredLimit ??
+    (config === null
+      ? PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES
+      : PROVIDER_SEND_TURN_MAX_FILE_BYTES);
   const warnings: string[] = [];
   if (input.fileURLs.length > remaining) {
     warnings.push(mNow(ATTACHMENT_LIMIT_MESSAGE));

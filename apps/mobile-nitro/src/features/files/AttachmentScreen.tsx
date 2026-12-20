@@ -49,6 +49,9 @@ class AttachmentTextError extends Schema.TaggedError<AttachmentTextError>()("Att
   cause: Schema.Defect(),
 }) {}
 
+// The native viewers download the whole PDF before showing a page.
+const PDF_PREVIEW_MAX_BYTES = 256 * 1024 * 1024;
+
 async function readAttachmentText(url: string, ranged: boolean, signal: AbortSignal) {
   const response = await fetch(url, {
     signal,
@@ -228,7 +231,16 @@ function AttachmentContent(props: {
           ) : kind === "image" ? (
             <FittedImage url={url} />
           ) : kind === "pdf" || /\.pdf$/i.test(attachment.name) ? (
-            <PdfFilePreview url={url} />
+            attachment.sizeBytes > PDF_PREVIEW_MAX_BYTES ? (
+              <ExternalFilePreview
+                url={url}
+                icon="doc"
+                title={m(msg("This file is too large to preview."))}
+                detail={m(msg("Open it in Safari or share it to another app."))}
+              />
+            ) : (
+              <PdfFilePreview url={url} />
+            )
           ) : kind === "video" ? (
             <VideoFilePreview
               url={url}

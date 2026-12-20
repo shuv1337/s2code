@@ -236,6 +236,7 @@ class HybridT3Platform : HybridT3PlatformSpec() {
         override fun contentLength() = file.length()
         override fun writeTo(sink: BufferedSink) {
           var sent = 0L
+          val progress = ProgressThrottle(onProgress)
           file.source().use { source ->
             val buffer = okio.Buffer()
             while (true) {
@@ -243,7 +244,7 @@ class HybridT3Platform : HybridT3PlatformSpec() {
               if (read == -1L) break
               sink.write(buffer, read)
               sent += read
-              onProgress.callAndForget((sent.toDouble() / total.toDouble()).coerceIn(0.0, 1.0))
+              progress.report(sent.toDouble() / total.toDouble(), sent >= total)
             }
           }
         }
@@ -312,6 +313,7 @@ class HybridT3Platform : HybridT3PlatformSpec() {
         var remaining = sliceLength
         var sent = 0L
         val buffer = ByteArray(16_384)
+        val progress = ProgressThrottle(onProgress)
         RandomAccessFile(file, "r").use { raf ->
           raf.seek(sliceOffset)
           while (remaining > 0L) {
@@ -323,11 +325,23 @@ class HybridT3Platform : HybridT3PlatformSpec() {
             sink.write(buffer, 0, read)
             sent += read
             remaining -= read
-            onProgress.callAndForget((sent.toDouble() / denom).coerceIn(0.0, 1.0))
+            progress.report(sent.toDouble() / denom, remaining == 0L)
           }
         }
       }
     }
+
+  /** Upload bodies write 16 KiB at a time; one JS callback per write floods the bridge. */
+  private class ProgressThrottle(private val onProgress: Callback<(fraction: Double) -> Unit>) {
+    private var lastReportAt = 0L
+
+    fun report(fraction: Double, final: Boolean) {
+      val now = SystemClock.elapsedRealtime()
+      if (!final && now - lastReportAt < PROGRESS_INTERVAL_MS) return
+      lastReportAt = now
+      onProgress.callAndForget(fraction.coerceIn(0.0, 1.0))
+    }
+  }
 
   override fun cancelUpload(id: String) {
     activeUploads.remove(id)?.cancel()
@@ -710,6 +724,7 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     private const val STARTUP_TAG = "T3Startup"
     private const val PERMS_PREFS = "dev.shuv.s2code.nitro.permissions"
     private const val KEY_ASKED_NOTIF = "asked_post_notifications"
+    private const val PROGRESS_INTERVAL_MS = 250L
     private val DIGESTS = setOf("MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512")
     private val mainHandler = Handler(Looper.getMainLooper())
     private val uploadClient = OkHttpClient.Builder()

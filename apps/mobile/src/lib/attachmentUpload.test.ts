@@ -814,4 +814,62 @@ describe("prepareTurnAttachments", () => {
         expect(removeCallsFor(MINTED_ID)).toBe(1);
       }),
   );
+
+  it.effect.each([
+    { label: "a 202 reaching EOF", status: 202, offset: "EOF", requests: 2 },
+    { label: "a 409 resync to EOF", status: 409, offset: "EOF", requests: 2 },
+    { label: "a 200", status: 200, offset: null, requests: 2 },
+    { label: "a 202 without Upload-Offset", status: 202, offset: null, requests: 1 },
+  ])("fails a chunked upload that ends with $label instead of an explicit 204", (step) =>
+    Effect.gen(function* () {
+      const totalSize = ATTACHMENT_UPLOAD_CHUNK_BYTES + 8;
+      const largeFile = {
+        ...file,
+        name: "final.bin",
+        mimeType: "application/octet-stream",
+        sizeBytes: totalSize,
+        fileUri: "file:///documents/final.bin",
+      } as const;
+      mocks.fileSizes.set(largeFile.fileUri, totalSize);
+      mocks.chunkedUploads = true;
+      const reply = {
+        status: step.status,
+        body: "",
+        headers:
+          step.offset === null ? {} : { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(totalSize) },
+      };
+      if (step.requests === 2) {
+        mocks.upload.mockResolvedValueOnce({
+          status: 202,
+          body: "",
+          headers: { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(ATTACHMENT_UPLOAD_CHUNK_BYTES) },
+        });
+      }
+      mocks.upload.mockResolvedValueOnce(reply);
+
+      const failure = yield* Effect.flip(prepare({ environmentId, attachments: [largeFile] }));
+      expect(failure.message).toContain(`Upload failed for 'final.bin' (${step.status}).`);
+      expect(mocks.upload).toHaveBeenCalledTimes(step.requests);
+      expect(removeCallsFor(MINTED_ID)).toBe(1);
+    }),
+  );
+
+  it.effect("fails a chunked upload whose local file no longer matches the minted size", () =>
+    Effect.gen(function* () {
+      const largeFile = {
+        ...file,
+        name: "shrunk.bin",
+        mimeType: "application/octet-stream",
+        sizeBytes: ATTACHMENT_UPLOAD_CHUNK_BYTES + 8,
+        fileUri: "file:///documents/shrunk.bin",
+      } as const;
+      mocks.fileSizes.set(largeFile.fileUri, ATTACHMENT_UPLOAD_CHUNK_BYTES + 4);
+      mocks.chunkedUploads = true;
+
+      const failure = yield* Effect.flip(prepare({ environmentId, attachments: [largeFile] }));
+      expect(failure.message).toContain("'shrunk.bin' is incomplete or could not be read.");
+      expect(shouldRetryThreadOutboxDelivery(failure)).toBe(false);
+      expect(mocks.upload).not.toHaveBeenCalled();
+    }),
+  );
 });
