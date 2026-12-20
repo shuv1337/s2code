@@ -25,6 +25,12 @@ export interface PrefetchedHttpResponse {
   readonly contentType: string;
 }
 
+/** An upload POST response: HTTP `status` and `Upload-Offset` header (`-1` when absent). */
+export interface UploadHttpResult {
+  readonly status: number;
+  readonly uploadOffset: number;
+}
+
 /** A home-screen quick action / launcher shortcut item. */
 export interface AppShortcutItem {
   readonly id: string;
@@ -121,10 +127,29 @@ export declare class T3Platform extends HybridObject {
     onProgress: (fraction: number) => void,
   ): Promise<number>;
 
+  /**
+   * POSTs `length` bytes starting at `offset` of the cache file at `path` to `url` with
+   * `contentType`, reporting the sent fraction of this slice; resolves the HTTP status and
+   * `Upload-Offset` response header (`-1` when absent). {@linkcode cancelUpload} with the
+   * same `id` aborts it.
+   */
+  uploadCacheFileSlice(
+    id: string,
+    url: string,
+    path: string,
+    offset: number,
+    length: number,
+    contentType: string,
+    onProgress: (fraction: number) => void,
+  ): Promise<UploadHttpResult>;
+
   /** Aborts the upload started with `id`; its promise rejects. Unknown ids are fine. */
   cancelUpload(id: string): void;
 
-  /** The total size in bytes of the cache file or directory at `path`; 0 when absent. */
+  /**
+   * The exact length of the cache file at `path`, or the disk usage of the directory there;
+   * 0 when absent.
+   */
   cacheFilesSize(path: string): Promise<number>;
 
   /** The installed binary's version and build, e.g. `1.0 (4)`. */

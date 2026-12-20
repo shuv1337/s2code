@@ -1,10 +1,12 @@
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
 import { TextInputWrapper } from "expo-paste-input";
 import { AppTextInput as TextInput } from "../../components/ui/AppText";
 import { useNativePaste } from "../../lib/useNativePaste";
+import { environmentFileAttachmentUploadBytes } from "../../lib/composerAttachmentFiles";
 import {
   convertPastedImagesToAttachments,
   type ComposerMediaSource,
@@ -23,6 +25,7 @@ import { useMessages, useGT } from "gt-react-native";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { VideoPreviewModal, type VideoPreviewSource } from "../../components/ui/VideoPreviewModal";
 import { useServerConfigs } from "../../state/entities";
+import { usePreparedConnection } from "../../state/session";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   appendComposerDraftAttachments,
@@ -47,6 +50,9 @@ export function QuestionAttachments(props: {
   const m = useMessages();
   const gt = useGT();
   const { selectedThread } = useThreadSelection();
+  const preparedConnection = Option.getOrNull(
+    usePreparedConnection(selectedThread?.environmentId ?? null),
+  );
   const navigation = useNavigation();
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const [previewVideo, setPreviewVideo] = useState<VideoPreviewSource | null>(null);
@@ -149,7 +155,7 @@ export function QuestionAttachments(props: {
       const result = await pickQuestionAttachments({
         key,
         kind,
-        maxUploadBytes: capabilities?.fileAttachments?.maxUploadBytes,
+        maxUploadBytes: environmentFileAttachmentUploadBytes(capabilities, preparedConnection),
         resizeImages: await loadResizeImageAttachments(),
         isActive: () => scope.active,
         append: (attachments) => append(key, attachments),

@@ -204,7 +204,7 @@ export function runAttachmentUploadCycle<E, RE, TE>(input: {
  * The contract caps what a turn may reference, so a larger advertised value must not admit
  * files the send would then refuse.
  */
-export function clampFileAttachmentUploadBytes(advertisedMaxUploadBytes: number): number {
+function clampFileAttachmentUploadBytes(advertisedMaxUploadBytes: number): number {
   return Math.min(advertisedMaxUploadBytes, PROVIDER_SEND_TURN_MAX_FILE_BYTES);
 }
 

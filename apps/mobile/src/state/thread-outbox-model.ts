@@ -1,8 +1,5 @@
 import { type M, msg } from "gt-react-native";
-import {
-  clampFileAttachmentUploadBytes,
-  fileAttachmentTooLargeMessage,
-} from "@t3tools/client-runtime/state/attachments";
+import { fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -39,6 +36,7 @@ export {
 } from "@t3tools/client-runtime/state/thread-outbox";
 
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
+import { clampMobileFileAttachmentBytes } from "../lib/composerAttachmentFiles";
 import { withImplicitFastModeSelection } from "../lib/providerOptions";
 import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { DraftComposerAttachment } from "../lib/composerImages";
@@ -243,7 +241,7 @@ export function resolveThreadOutboxDispatchStep(input: {
       reason: (m) => m(msg("This server does not support file attachments.")),
     };
   }
-  const effectiveMaxBytes = clampFileAttachmentUploadBytes(maxBytes);
+  const effectiveMaxBytes = clampMobileFileAttachmentBytes(maxBytes);
   const oversized = input.fileAttachments.find(
     (attachment) => attachment.sizeBytes > effectiveMaxBytes,
   );

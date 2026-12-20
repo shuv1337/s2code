@@ -1,4 +1,39 @@
+import {
+  isDirectUploadConnection,
+  type PreparedConnection,
+} from "@t3tools/client-runtime/connection";
+import { directFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
+import { PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES } from "@t3tools/contracts";
+
 export const COMPOSER_ATTACHMENT_DIRECTORY = "t3-composer-attachments";
+
+interface FileAttachmentCapabilities {
+  readonly fileAttachments?:
+    | {
+        readonly maxUploadBytes: number;
+        readonly chunkedUploads?: boolean | undefined;
+        readonly tailscalePeer?: boolean | undefined;
+      }
+    | undefined;
+}
+
+export function clampMobileFileAttachmentBytes(maxBytes: number): number {
+  return Math.min(maxBytes, PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES);
+}
+
+export function environmentFileAttachmentUploadBytes(
+  capabilities: FileAttachmentCapabilities | null | undefined,
+  connection?: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null,
+): number | undefined {
+  const fileAttachments = capabilities?.fileAttachments;
+  return fileAttachments === undefined
+    ? undefined
+    : directFileAttachmentUploadBytes(
+        fileAttachments.maxUploadBytes,
+        isDirectUploadConnection(connection ?? null, fileAttachments.tailscalePeer),
+        fileAttachments.chunkedUploads === true,
+      );
+}
 
 const UUID_PATTERN = "[a-f\\d]{8}-[a-f\\d]{4}-[a-f\\d]{4}-[a-f\\d]{4}-[a-f\\d]{12}";
 const GENERATED_FILE_NAME = new RegExp(`^${UUID_PATTERN}-`, "i");

@@ -1,3 +1,5 @@
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { readFilePreviewResponse } from "@t3tools/client-runtime/file-preview";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -5,7 +7,6 @@ import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments"
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { filePreviewDelimiter, parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import {
-  decodeFilePreviewText,
   FILE_TEXT_PREVIEW_MAX_BYTES,
   filePreviewKind,
   isFilePreviewDecodeError,
@@ -48,14 +49,15 @@ class AttachmentTextError extends Schema.TaggedError<AttachmentTextError>()("Att
   cause: Schema.Defect(),
 }) {}
 
+// The native viewers download the whole PDF before showing a page.
+const PDF_PREVIEW_MAX_BYTES = 256 * 1024 * 1024;
+
 async function readAttachmentText(url: string, ranged: boolean, signal: AbortSignal) {
   const response = await fetch(url, {
     signal,
     ...(ranged ? { headers: { Range: `bytes=0-${FILE_TEXT_PREVIEW_MAX_BYTES}` } } : {}),
   });
-  if (!response.ok)
-    throw new Error(mNow(msg("The file could not be loaded. Reconnect and try again.")));
-  return decodeFilePreviewText(new Uint8Array(await response.arrayBuffer()));
+  return readFilePreviewResponse(response, signal);
 }
 
 const attachmentTextAtom = Atom.family((key: { readonly url: string; readonly ranged: boolean }) =>
@@ -64,7 +66,7 @@ const attachmentTextAtom = Atom.family((key: { readonly url: string; readonly ra
       try: (signal) => readAttachmentText(key.url, key.ranged, signal),
       catch: (cause) =>
         new AttachmentTextError({
-          message: cause instanceof Error ? cause.message : mNow(msg("Could not read this file.")),
+          message: errorDisplayMessage(cause, mNow) ?? mNow(msg("Could not read this file.")),
           cause,
         }),
     }),
@@ -229,7 +231,16 @@ function AttachmentContent(props: {
           ) : kind === "image" ? (
             <FittedImage url={url} />
           ) : kind === "pdf" || /\.pdf$/i.test(attachment.name) ? (
-            <PdfFilePreview url={url} />
+            attachment.sizeBytes > PDF_PREVIEW_MAX_BYTES ? (
+              <ExternalFilePreview
+                url={url}
+                icon="doc"
+                title={m(msg("This file is too large to preview."))}
+                detail={m(msg("Open it in Safari or share it to another app."))}
+              />
+            ) : (
+              <PdfFilePreview url={url} />
+            )
           ) : kind === "video" ? (
             <VideoFilePreview
               url={url}

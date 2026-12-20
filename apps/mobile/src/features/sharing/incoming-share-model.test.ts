@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
+import {
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+} from "@t3tools/contracts";
 import type { ResolvedSharePayload, SharePayload } from "expo-sharing";
 
 import {
@@ -396,6 +399,69 @@ describe("incoming native shares", () => {
         },
       }),
     ).toMatchObject({ status: "ready", attachments: [file] });
+  });
+
+  it("stages >50 MiB shared files up to 2 GiB and honors server chunked upload support", async () => {
+    const sizeBytes = 200 * 1024 * 1024;
+    const sharedVideo: SharePayload = {
+      shareType: "video",
+      value: "file:///shared/demo.mp4",
+      mimeType: "video/mp4",
+      originalName: "demo.mp4",
+    };
+    const draft = await buildIncomingShareDraft({
+      id: "share-large-video",
+      createdAt: "2026-12-19T10:00:00.000Z",
+      payloads: [sharedVideo],
+      resolvedPayloads: [],
+      fileReader: {
+        readBase64: async () => "unused",
+        persistFile: async () => "file:///documents/demo.mp4",
+        readSize: async () => sizeBytes,
+        removeOwnedFile: async () => undefined,
+      },
+    });
+    expect(draft.warnings).toEqual([]);
+    expect(draft.attachments).toHaveLength(1);
+
+    expect(
+      selectIncomingShareAttachmentsForServer({
+        attachments: draft.attachments,
+        serverConfig: {
+          environment: {
+            capabilities: {
+              fileAttachments: {
+                maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+                chunkedUploads: true,
+              },
+            },
+          },
+        },
+      }),
+    ).toEqual({
+      status: "ready",
+      attachments: draft.attachments,
+      warnings: [],
+    });
+
+    expect(
+      selectIncomingShareAttachmentsForServer({
+        attachments: draft.attachments,
+        serverConfig: {
+          environment: {
+            capabilities: {
+              fileAttachments: {
+                maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+              },
+            },
+          },
+        },
+      }),
+    ).toEqual({
+      status: "ready",
+      attachments: [],
+      warnings: ["'demo.mp4' exceeds the 50 MB attachment limit."],
+    });
   });
 });
 

@@ -1,10 +1,8 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import {
-  clampFileAttachmentUploadBytes,
-  formatAttachmentSize,
-} from "@t3tools/client-runtime/state/attachments";
+import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import * as Option from "effect/Option";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
@@ -16,11 +14,13 @@ import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/Fi
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { useAttachmentDocument } from "../../lib/attachmentDocument";
 import { nativeViewerErrorMessage } from "../../lib/attachmentDownload";
+import { environmentFileAttachmentUploadBytes } from "../../lib/composerAttachmentFiles";
 import { isFileBackedComposerAttachment } from "../../lib/composerImages";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { removeComposerDraftAttachment, useComposerDraft } from "../../state/use-composer-drafts";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useRefreshAssetUrl } from "../../state/assets";
+import { usePreparedConnection } from "../../state/session";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { isZipFile, ZipArchiveView } from "./ZipArchiveView";
@@ -229,6 +229,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         : gt`Attachment`;
   const refresh = useRefreshAssetUrl(environmentId, resource);
   const capabilities = useEnvironmentServerConfig(environmentId)?.environment.capabilities;
+  const preparedConnection = Option.getOrNull(usePreparedConnection(environmentId));
 
   if (document.kind === "archive" && isZipFile(params) && !document.error) {
     const threadDraftKey =
@@ -247,8 +248,8 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         // Entries go to the thread's chat composer, also from a question-answer draft.
         draftKey={threadDraftKey ?? draftKey}
         maxAttachmentBytes={
-          capabilities?.attachmentUploads && capabilities.fileAttachments
-            ? clampFileAttachmentUploadBytes(capabilities.fileAttachments.maxUploadBytes)
+          capabilities?.attachmentUploads
+            ? environmentFileAttachmentUploadBytes(capabilities, preparedConnection)
             : undefined
         }
         onSave={() => void share()}

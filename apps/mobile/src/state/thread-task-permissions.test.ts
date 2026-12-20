@@ -161,6 +161,7 @@ vi.mock("./query", () => ({ useEnvironmentQuery: () => ({ data: undefined }) }))
 vi.mock("./session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
     scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
+  usePreparedConnection: () => ({ _tag: "None" }),
 }));
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({

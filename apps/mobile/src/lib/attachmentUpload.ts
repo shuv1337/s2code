@@ -15,6 +15,8 @@ import type {
   UploadChatImageAttachment,
 } from "@t3tools/contracts";
 import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
+  ATTACHMENT_UPLOAD_OFFSET_HEADER,
   AuthOrchestrationOperateScope,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
 } from "@t3tools/contracts";
@@ -24,6 +26,7 @@ import * as Option from "effect/Option";
 import { appAtomRegistry } from "../state/atom-registry";
 import { assetEnvironment } from "../state/assets";
 import { attachmentEnvironment } from "../state/attachments";
+import { serverEnvironment } from "../state/server";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { resolveOwnedComposerAttachmentFileUri } from "./composerAttachmentFiles";
 import { retainComposerAttachmentFileForPreview } from "./composerAttachmentPreviewRetention";
@@ -208,7 +211,23 @@ async function composerImageAttachmentDataUrl(
 }
 
 const UPLOAD_STALL_CHECK_MS = 10_000;
+const CHUNK_COPY_BUFFER_BYTES = 2 * 1024 * 1024;
+const MAX_CHUNK_UPLOAD_RESYNCS = 3;
 const RETRYABLE_UPLOAD_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+
+const uploadCancelledError = () => translatableError(msg("Upload cancelled."));
+
+function readUploadOffsetHeader(headers: Record<string, string> | undefined): number | null {
+  if (!headers) return null;
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() !== ATTACHMENT_UPLOAD_OFFSET_HEADER) continue;
+    const trimmed = value.trim();
+    if (!/^\d+$/u.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+}
 
 async function uploadFileBytes(
   environmentId: EnvironmentId,
@@ -219,7 +238,7 @@ async function uploadFileBytes(
   onTransportFailure?: () => void,
 ): Promise<void> {
   const { File, FileMode, Paths, UploadType } = await import("expo-file-system");
-  if (signal.aborted) throw new Error("Upload cancelled.");
+  if (signal.aborted) throw uploadCancelledError();
   if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
     throw translatableError(msg("This connection cannot upload attachments."));
   }
@@ -232,13 +251,23 @@ async function uploadFileBytes(
     fileUri === undefined
       ? new File(Paths.cache, `t3-upload-${uuidv4()}`)
       : new File(resolveOwnedComposerAttachmentFileUri(fileUri, Paths.document.uri) ?? fileUri);
-  try {
-    if (fileUri === undefined && inlineDataUrl !== undefined) {
-      file.create();
-      await file.write(inlineDataUrl.slice(inlineDataUrl.indexOf(",") + 1), {
-        encoding: "base64",
+  const contentType = composerAttachmentWireMimeType(attachment);
+  const throwUploadStatusError = (status: number): never => {
+    const detail = msg`Upload failed for '${{ name: attachment.name }}' (${{ status: String(status) }}).`;
+    if (RETRYABLE_UPLOAD_STATUSES.has(status)) {
+      throw new ConnectionTransientError({
+        reason: "remote-unavailable",
+        httpStatus: status,
+        ...translatableDetail(detail),
       });
     }
+    throw translatableError(detail);
+  };
+  const postFileUpload = async (
+    targetFile: InstanceType<typeof File>,
+    targetUrl: string,
+    reportBytesSent: (bytesSent: number, totalBytes: number) => void,
+  ) => {
     // Native uploads to an origin that stopped accepting connections can hang without rejecting.
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
     const armStallCheck = () => {
@@ -249,18 +278,16 @@ async function uploadFileBytes(
       }, UPLOAD_STALL_CHECK_MS);
     };
     armStallCheck();
-    let result: Awaited<ReturnType<typeof file.upload>>;
     try {
-      result = await file.upload(url, {
+      return await targetFile.upload(targetUrl, {
         httpMethod: "POST",
         uploadType: UploadType.BINARY_CONTENT,
-        headers: { "Content-Type": composerAttachmentWireMimeType(attachment) },
+        headers: { "Content-Type": contentType },
         signal,
         // Native events carry Int64 counts, which expo-modules-jsi delivers as BigInt despite the `number` type.
         onProgress: ({ bytesSent, totalBytes }) => {
           armStallCheck();
-          const total = Number(totalBytes);
-          if (total > 0) onProgress?.(Number(bytesSent) / total);
+          reportBytesSent(Number(bytesSent), Number(totalBytes));
         },
       });
     } catch (cause) {
@@ -280,16 +307,97 @@ async function uploadFileBytes(
     } finally {
       clearTimeout(stallTimer);
     }
-    if (result.status < 200 || result.status >= 300) {
-      const detail = msg`Upload failed for '${{ name: attachment.name }}' (${{ status: String(result.status) }}).`;
-      if (RETRYABLE_UPLOAD_STATUSES.has(result.status)) {
-        throw new ConnectionTransientError({
-          reason: "remote-unavailable",
-          httpStatus: result.status,
-          ...translatableDetail(detail),
-        });
+  };
+  try {
+    if (fileUri === undefined && inlineDataUrl !== undefined) {
+      file.create();
+      await file.write(inlineDataUrl.slice(inlineDataUrl.indexOf(",") + 1), {
+        encoding: "base64",
+      });
+    }
+    const unreadable = () =>
+      translatableError(msg`'${{ name: attachment.name }}' is incomplete or could not be read.`);
+    // The upload token was minted for attachment.sizeBytes; any other length can never finalize.
+    const totalSize = attachment.sizeBytes;
+    if (file.size !== null && file.size !== totalSize) throw unreadable();
+    const chunkedUploads =
+      appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment
+        .capabilities.fileAttachments?.chunkedUploads === true;
+    if (!chunkedUploads || totalSize <= ATTACHMENT_UPLOAD_CHUNK_BYTES) {
+      const result = await postFileUpload(file, url, (bytesSent, totalBytes) => {
+        if (totalBytes > 0) onProgress?.(bytesSent / totalBytes);
+      });
+      // A chunk-capable server finalizes with 204; its 202 means the upload is still partial.
+      if (chunkedUploads ? result.status !== 204 : result.status < 200 || result.status >= 300) {
+        throwUploadStatusError(result.status);
       }
-      throw translatableError(detail);
+      return;
+    }
+
+    const chunkFile = new File(Paths.cache, `t3-upload-chunk-${uuidv4()}`);
+    let sourceHandle: ReturnType<InstanceType<typeof File>["open"]> | undefined;
+    try {
+      sourceHandle = file.open(FileMode.ReadOnly);
+      let offset = 0;
+      let resyncCount = 0;
+      // Only a 204 finalizes. A 202 must advance and a 409 may resync, both short of the end.
+      for (;;) {
+        if (signal.aborted) throw uploadCancelledError();
+        const chunkOffset = offset;
+        const chunkLength = Math.min(ATTACHMENT_UPLOAD_CHUNK_BYTES, totalSize - chunkOffset);
+        sourceHandle.offset = chunkOffset;
+        chunkFile.create({ overwrite: true });
+        const chunkHandle = chunkFile.open(FileMode.WriteOnly);
+        try {
+          let remaining = chunkLength;
+          while (remaining > 0) {
+            if (signal.aborted) throw uploadCancelledError();
+            const slice = await sourceHandle.readBytes(
+              Math.min(CHUNK_COPY_BUFFER_BYTES, remaining),
+            );
+            if (slice.byteLength === 0) throw unreadable();
+            await chunkHandle.writeBytes(slice);
+            remaining -= slice.byteLength;
+          }
+        } finally {
+          try {
+            chunkHandle.close();
+          } catch {}
+        }
+        const chunkUrl = `${url}${url.includes("?") ? "&" : "?"}offset=${chunkOffset}`;
+        const result = await postFileUpload(chunkFile, chunkUrl, (bytesSent) => {
+          onProgress?.(Math.min(1, (chunkOffset + bytesSent) / totalSize));
+        });
+        if (result.status === 204) break;
+        const serverOffset = readUploadOffsetHeader(result.headers);
+        if (
+          result.status === 202 &&
+          serverOffset !== null &&
+          serverOffset > chunkOffset &&
+          serverOffset < totalSize
+        ) {
+          offset = serverOffset;
+          continue;
+        }
+        if (
+          result.status === 409 &&
+          serverOffset !== null &&
+          serverOffset < totalSize &&
+          resyncCount < MAX_CHUNK_UPLOAD_RESYNCS
+        ) {
+          resyncCount += 1;
+          offset = serverOffset;
+          continue;
+        }
+        throwUploadStatusError(result.status);
+      }
+    } finally {
+      try {
+        if (sourceHandle) sourceHandle.close();
+      } catch {}
+      try {
+        if (chunkFile.exists) chunkFile.delete();
+      } catch {}
     }
   } finally {
     if (fileUri === undefined && file.exists) file.delete();

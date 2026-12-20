@@ -99,11 +99,24 @@ const ZipFailure = Schema.Struct({
 });
 type ZipFailure = typeof ZipFailure.Type;
 
+// Hermes holds the whole ZIP ArrayBuffer in memory before JSZip reads its directory.
+const ARCHIVE_LOAD_ANYWAY_MAX_BYTES = 256 * 1024 * 1024;
+
 const TOO_LARGE: ZipFailure = {
   title: msg("This file is too large to preview."),
   retry: false,
   canLoadAnyway: true,
 };
+
+function tooLargeFailure(limit: number, knownSizeBytes?: number): ZipFailure {
+  return {
+    ...TOO_LARGE,
+    canLoadAnyway:
+      limit < ARCHIVE_LOAD_ANYWAY_MAX_BYTES &&
+      (knownSizeBytes === undefined || knownSizeBytes <= ARCHIVE_LOAD_ANYWAY_MAX_BYTES),
+    ...(knownSizeBytes !== undefined && knownSizeBytes > 0 ? { sizeBytes: knownSizeBytes } : {}),
+  };
+}
 const CANCELLED: ZipFailure = {
   title: msg("Download cancelled"),
   detail: msg("The ZIP wasn't downloaded. Try again to list its files."),
@@ -146,7 +159,7 @@ async function readArchiveBody(
       const { value, done } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > limit) throw new ZipFailureError({ failure: TOO_LARGE });
+      if (size > limit) throw new ZipFailureError({ failure: tooLargeFailure(limit) });
       chunks.push(value);
       onProgress(size);
     }
@@ -230,7 +243,7 @@ function useZipArchive(input: {
   const [loadAnyway, setLoadAnyway] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const { uri, isLocal, sizeBytes } = input;
-  const limit = isLocal || loadAnyway ? Infinity : ARCHIVE_MAX_BYTES;
+  const limit = loadAnyway ? ARCHIVE_LOAD_ANYWAY_MAX_BYTES : ARCHIVE_MAX_BYTES;
   // The parent mints a new refresh callback on every render; it must not reload the archive.
   const refresh = useEffectEvent(input.refresh);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load archive bytes and cancel the stream on cleanup.
@@ -244,9 +257,15 @@ function useZipArchive(input: {
     setState({ status: "loading", receivedBytes: 0, timeLeft: null });
     void (async () => {
       const m = await getMessages();
-      if (sizeBytes > limit) throw new ZipFailureError({ failure: { ...TOO_LARGE, sizeBytes } });
+      if (sizeBytes > limit) {
+        throw new ZipFailureError({ failure: tooLargeFailure(limit, sizeBytes) });
+      }
       if (isLocal) {
         const file = new File(uri);
+        const localSize = file.size ?? sizeBytes;
+        if (localSize > limit) {
+          throw new ZipFailureError({ failure: tooLargeFailure(limit, localSize) });
+        }
         return openArchive(await file.arrayBuffer(), abort.signal);
       }
       downloadUrl = (await refresh()) ?? uri;
@@ -255,11 +274,7 @@ function useZipArchive(input: {
       if (response.status === 413 || (headerSize ?? 0) > limit) {
         void response.body?.cancel().catch(() => undefined);
         throw new ZipFailureError({
-          failure: {
-            ...TOO_LARGE,
-            canLoadAnyway: limit !== Infinity,
-            ...(headerSize === undefined ? {} : { sizeBytes: headerSize }),
-          },
+          failure: tooLargeFailure(limit, headerSize),
         });
       }
       if (!response.ok || !response.body) throw new ZipFailureError({ failure: NETWORK });
@@ -290,7 +305,14 @@ function useZipArchive(input: {
         if (failure.canLoadAnyway && failure.sizeBytes === undefined) {
           void readFilePreviewSize(downloadUrl, abort.signal, fetch).then((size) => {
             if (!abort.signal.aborted && size !== undefined)
-              setState({ status: "failed", failure: { ...failure, sizeBytes: size } });
+              setState({
+                status: "failed",
+                failure: {
+                  ...failure,
+                  sizeBytes: size,
+                  canLoadAnyway: size <= ARCHIVE_LOAD_ANYWAY_MAX_BYTES,
+                },
+              });
           });
         }
       });

@@ -1,3 +1,4 @@
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { trimMessageText } from "@t3tools/shared/model";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
@@ -31,11 +32,13 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { type M, getMessages, msg, select } from "gt-react-native";
 
 import { createDebugLogger } from "../lib/debugLog";
+import { environmentFileAttachmentUploadBytes } from "../lib/composerAttachmentFiles";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { buildProjectThreadStartTurnInput } from "../lib/projectThreadStartTurn";
@@ -677,6 +680,7 @@ const preserveUploadedAttachmentsForEditor = Effect.fn(
 const deliveryInputsAtom = Atom.make((get) => {
   const connectedEnvironments = get(workspaceConnections.environmentsAtom);
   const operableEnvironments = new Set<EnvironmentId>();
+  const connections = new Map<EnvironmentId, PreparedConnection | null>();
   for (const { environmentId } of connectedEnvironments) {
     if (
       sessionHasScope(
@@ -686,6 +690,12 @@ const deliveryInputsAtom = Atom.make((get) => {
     ) {
       operableEnvironments.add(environmentId);
     }
+    connections.set(
+      environmentId,
+      environmentSession.preparedConnectionValueAtom
+        ? Option.getOrNull(get(environmentSession.preparedConnectionValueAtom(environmentId)))
+        : null,
+    );
   }
   return {
     editingQueuedMessageIds: get(editingQueuedMessageIdsAtom),
@@ -696,6 +706,7 @@ const deliveryInputsAtom = Atom.make((get) => {
     serverConfigs: get(environmentServerConfigsAtom),
     connectedEnvironments,
     operableEnvironments,
+    connections,
   };
 }).pipe(Atom.withLabel("mobile:thread-outbox:delivery-inputs"));
 
@@ -1312,6 +1323,7 @@ export function createThreadOutboxDelivery(): {
       serverConfigs,
       connectedEnvironments,
       operableEnvironments,
+      connections,
     } = inputs;
     const nextQueuedMessage = queuedMessages[0];
     if (!nextQueuedMessage) {
@@ -1427,8 +1439,10 @@ export function createThreadOutboxDelivery(): {
       ),
       serverConfig: serverConfig
         ? {
-            maxFileUploadBytes:
-              serverConfig.environment.capabilities.fileAttachments?.maxUploadBytes,
+            maxFileUploadBytes: environmentFileAttachmentUploadBytes(
+              serverConfig.environment.capabilities,
+              connections.get(nextQueuedMessage.environmentId),
+            ),
           }
         : null,
     });

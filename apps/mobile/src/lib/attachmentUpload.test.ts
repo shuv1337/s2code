@@ -1,4 +1,9 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
+  ATTACHMENT_UPLOAD_OFFSET_HEADER,
+  EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+} from "@t3tools/contracts";
 import { shouldRetryThreadOutboxDelivery } from "@t3tools/client-runtime/state/thread-outbox";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "@effect/vitest";
@@ -6,8 +11,11 @@ import { beforeEach, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
   canOperate: true,
+  chunkedUploads: false,
   fileExists: true,
   fileReadable: true,
+  fileSizes: new Map<string, number>(),
+  stagedChunkSizes: new Map<string, { size: number; firstByte: number; lastByte: number }>(),
   checkHttpOrigin: Symbol("check-http-origin"),
   documentUri: "file:///documents",
   createAssetUrl: vi.fn(),
@@ -15,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   executeAtomQuery: vi.fn(),
   removeUpload: Symbol("remove-upload"),
   preparedConnection: Symbol("prepared-connection"),
+  serverConfig: Symbol("server-config"),
   runAtomCommand: vi.fn(),
   readAtom: vi.fn(),
   upload: vi.fn(),
@@ -76,6 +85,12 @@ vi.mock("../state/attachments", async () => {
   };
 });
 
+vi.mock("../state/server", () => ({
+  serverEnvironment: {
+    configValueAtom: () => mocks.serverConfig,
+  },
+}));
+
 vi.mock("../state/session", () => ({
   readEnvironmentScope: () => mocks.canOperate,
   environmentSession: {
@@ -92,16 +107,24 @@ vi.mock("expo-file-system", () => ({
   File: class {
     readonly uri: string;
     get exists() {
-      return mocks.fileExists;
+      return mocks.stagedChunkSizes.has(this.uri) || mocks.fileExists;
+    }
+    get size() {
+      return mocks.stagedChunkSizes.get(this.uri)?.size ?? mocks.fileSizes.get(this.uri) ?? null;
     }
     constructor(uri: string, name?: string) {
       this.uri = name ? `${uri}/${name}` : uri;
     }
-    create() {}
+    create() {
+      if (this.uri.startsWith("file:///cache/t3-upload-chunk-")) {
+        mocks.stagedChunkSizes.set(this.uri, { size: 0, firstByte: -1, lastByte: -1 });
+      }
+    }
     write(bytes: string, options: unknown) {
       mocks.writeFile(this.uri, bytes, options);
     }
     delete() {
+      mocks.stagedChunkSizes.delete(this.uri);
       mocks.deleteFile(this.uri);
     }
 
@@ -113,9 +136,39 @@ vi.mock("expo-file-system", () => ({
       return mocks.upload(this.uri, url, options);
     }
 
-    open() {
+    open(mode?: string) {
       if (!mocks.fileReadable) throw new Error("EACCES: permission denied");
-      return { close() {} };
+      if (mode === "w") {
+        let size = 0;
+        let firstByte = -1;
+        let lastByte = -1;
+        return {
+          offset: 0,
+          writeBytes: async (slice: Uint8Array) => {
+            if (size === 0 && slice.byteLength > 0) firstByte = slice[0]!;
+            if (slice.byteLength > 0) lastByte = slice[slice.byteLength - 1]!;
+            size += slice.byteLength;
+            mocks.stagedChunkSizes.set(this.uri, { size, firstByte, lastByte });
+          },
+          close() {},
+        };
+      }
+      const total = mocks.fileSizes.get(this.uri) ?? 0;
+      const handle = {
+        offset: 0,
+        readBytes: async (length: number) => {
+          const count = Math.max(0, Math.min(length, total - handle.offset));
+          const bytes = new Uint8Array(count);
+          if (count > 0) {
+            bytes[0] = (handle.offset * 31 + 7) & 0xff;
+            bytes[count - 1] = ((handle.offset + count - 1) * 31 + 7) & 0xff;
+          }
+          handle.offset += count;
+          return bytes;
+        },
+        close() {},
+      };
+      return handle;
     }
   },
   Paths: {
@@ -124,7 +177,7 @@ vi.mock("expo-file-system", () => ({
       return { uri: mocks.documentUri };
     },
   },
-  FileMode: { ReadOnly: "r" },
+  FileMode: { ReadOnly: "r", WriteOnly: "w" },
   UploadType: { BINARY_CONTENT: 0 },
 }));
 
@@ -199,8 +252,11 @@ function removeCallsFor(attachmentId: string): number {
 describe("prepareTurnAttachments", () => {
   beforeEach(() => {
     mocks.canOperate = true;
+    mocks.chunkedUploads = false;
     mocks.fileExists = true;
     mocks.fileReadable = true;
+    mocks.fileSizes.clear();
+    mocks.stagedChunkSizes.clear();
     mocks.documentUri = "file:///documents";
     mocks.createAssetUrl.mockReset();
     mocks.createAssetUrl.mockImplementation((target: unknown) => target);
@@ -213,7 +269,22 @@ describe("prepareTurnAttachments", () => {
     mocks.deleteFile.mockReset();
     mocks.readBase64.mockReset();
     mocks.readBase64.mockResolvedValue("YWJj");
-    mocks.readAtom.mockReturnValue(Option.some({ httpBaseUrl: "https://environment.example/" }));
+    mocks.readAtom.mockImplementation((atom: unknown) =>
+      atom === mocks.serverConfig
+        ? mocks.chunkedUploads
+          ? {
+              environment: {
+                capabilities: {
+                  fileAttachments: {
+                    maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+                    chunkedUploads: true,
+                  },
+                },
+              },
+            }
+          : null
+        : Option.some({ httpBaseUrl: "https://environment.example/" }),
+    );
     mocks.runAtomCommand.mockImplementation(async (_registry: unknown, command: unknown) =>
       command === mocks.createUploadUrl
         ? {
@@ -568,6 +639,265 @@ describe("prepareTurnAttachments", () => {
         expect.anything(),
         expect.anything(),
       );
+    }),
+  );
+
+  it.effect(
+    "streams >32 MiB files in 32 MiB ?offset= chunks with cumulative progress and falls back to single POST on older servers",
+    () =>
+      Effect.gen(function* () {
+        const totalSize = ATTACHMENT_UPLOAD_CHUNK_BYTES * 2 + 5;
+        const largeFile = {
+          ...file,
+          name: "bundle.bin",
+          mimeType: "application/octet-stream",
+          sizeBytes: totalSize,
+          fileUri: "file:///documents/bundle.bin",
+        } as const;
+        mocks.fileSizes.set(largeFile.fileUri, totalSize);
+        mocks.chunkedUploads = true;
+
+        const uploadedChunks: Array<{ url: string; size: number; firstByte: number }> = [];
+        const progress: Array<number> = [];
+        mocks.upload.mockImplementation(
+          async (
+            uri: string,
+            url: string,
+            options: { onProgress?: (event: { bytesSent: unknown; totalBytes: unknown }) => void },
+          ) => {
+            const staged = mocks.stagedChunkSizes.get(uri)!;
+            uploadedChunks.push({ url, size: staged.size, firstByte: staged.firstByte });
+            options.onProgress?.({
+              bytesSent: BigInt(Math.floor(staged.size / 2)),
+              totalBytes: BigInt(staged.size),
+            });
+            options.onProgress?.({
+              bytesSent: BigInt(staged.size),
+              totalBytes: BigInt(staged.size),
+            });
+            const nextOffset = uploadedChunks.reduce((sum, item) => sum + item.size, 0);
+            return nextOffset >= totalSize
+              ? { status: 204, body: "", headers: {} }
+              : {
+                  status: 202,
+                  body: "",
+                  headers: { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(nextOffset) },
+                };
+          },
+        );
+
+        const prepared = yield* prepare({
+          environmentId,
+          attachments: [largeFile],
+          onUploadProgress: (_, value) => progress.push(value),
+        });
+
+        expect(prepared.status).toBe("ready");
+        const baseUrl = "https://environment.example/api/attachments/upload/signed";
+        expect(uploadedChunks).toEqual([
+          {
+            url: `${baseUrl}?offset=0`,
+            size: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+            firstByte: 7,
+          },
+          {
+            url: `${baseUrl}?offset=${ATTACHMENT_UPLOAD_CHUNK_BYTES}`,
+            size: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+            firstByte: (ATTACHMENT_UPLOAD_CHUNK_BYTES * 31 + 7) & 0xff,
+          },
+          {
+            url: `${baseUrl}?offset=${ATTACHMENT_UPLOAD_CHUNK_BYTES * 2}`,
+            size: 5,
+            firstByte: (ATTACHMENT_UPLOAD_CHUNK_BYTES * 2 * 31 + 7) & 0xff,
+          },
+        ]);
+        expect(progress).toEqual([
+          ATTACHMENT_UPLOAD_CHUNK_BYTES / 2 / totalSize,
+          ATTACHMENT_UPLOAD_CHUNK_BYTES / totalSize,
+          (ATTACHMENT_UPLOAD_CHUNK_BYTES * 1.5) / totalSize,
+          (ATTACHMENT_UPLOAD_CHUNK_BYTES * 2) / totalSize,
+          (ATTACHMENT_UPLOAD_CHUNK_BYTES * 2 + 2) / totalSize,
+          1,
+        ]);
+        expect(mocks.deleteFile).toHaveBeenCalledExactlyOnceWith(
+          "file:///cache/t3-upload-chunk-uuid",
+        );
+
+        // Older servers without chunkedUploads keep the single-POST upload path.
+        mocks.chunkedUploads = false;
+        mocks.upload.mockReset();
+        mocks.deleteFile.mockReset();
+        mocks.upload.mockResolvedValueOnce({ status: 204, body: "", headers: {} });
+        const fallback = yield* prepare({ environmentId, attachments: [largeFile] });
+        expect(fallback.status).toBe("ready");
+        expect(mocks.upload).toHaveBeenCalledExactlyOnceWith(
+          largeFile.fileUri,
+          baseUrl,
+          expect.objectContaining({ headers: { "Content-Type": "application/octet-stream" } }),
+        );
+        expect(mocks.deleteFile).not.toHaveBeenCalled();
+      }),
+  );
+
+  it.effect(
+    "resynchronizes chunked uploads on 409 Upload-Offset and stops after the retry cap",
+    () =>
+      Effect.gen(function* () {
+        const totalSize = ATTACHMENT_UPLOAD_CHUNK_BYTES + 2048;
+        const largeFile = {
+          ...file,
+          name: "resync.bin",
+          mimeType: "application/octet-stream",
+          sizeBytes: totalSize,
+          fileUri: "file:///documents/resync.bin",
+        } as const;
+        mocks.fileSizes.set(largeFile.fileUri, totalSize);
+        mocks.chunkedUploads = true;
+
+        const requests: Array<{ url: string; size: number; firstByte: number }> = [];
+        mocks.upload.mockImplementation(async (uri: string, url: string) => {
+          const staged = mocks.stagedChunkSizes.get(uri)!;
+          requests.push({ url, size: staged.size, firstByte: staged.firstByte });
+          if (requests.length === 1) {
+            return {
+              status: 202,
+              body: "",
+              headers: { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(ATTACHMENT_UPLOAD_CHUNK_BYTES) },
+            };
+          }
+          if (requests.length === 2) {
+            return { status: 409, body: "", headers: { "Upload-Offset": "1024" } };
+          }
+          if (requests.length === 3) {
+            return {
+              status: 202,
+              body: "",
+              headers: {
+                [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(1024 + ATTACHMENT_UPLOAD_CHUNK_BYTES),
+              },
+            };
+          }
+          return { status: 204, body: "", headers: {} };
+        });
+
+        const prepared = yield* prepare({ environmentId, attachments: [largeFile] });
+        expect(prepared.status).toBe("ready");
+        const baseUrl = "https://environment.example/api/attachments/upload/signed";
+        expect(requests).toEqual([
+          { url: `${baseUrl}?offset=0`, size: ATTACHMENT_UPLOAD_CHUNK_BYTES, firstByte: 7 },
+          {
+            url: `${baseUrl}?offset=${ATTACHMENT_UPLOAD_CHUNK_BYTES}`,
+            size: 2048,
+            firstByte: (ATTACHMENT_UPLOAD_CHUNK_BYTES * 31 + 7) & 0xff,
+          },
+          {
+            url: `${baseUrl}?offset=1024`,
+            size: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+            firstByte: (1024 * 31 + 7) & 0xff,
+          },
+          {
+            url: `${baseUrl}?offset=${1024 + ATTACHMENT_UPLOAD_CHUNK_BYTES}`,
+            size: 1024,
+            firstByte: ((1024 + ATTACHMENT_UPLOAD_CHUNK_BYTES) * 31 + 7) & 0xff,
+          },
+        ]);
+
+        mocks.upload.mockReset();
+        mocks.upload.mockResolvedValue({
+          status: 409,
+          body: "",
+          headers: { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: "0" },
+        });
+        const failure = yield* Effect.flip(prepare({ environmentId, attachments: [largeFile] }));
+        expect(failure.message).toContain("Upload failed for 'resync.bin' (409).");
+        expect(mocks.upload).toHaveBeenCalledTimes(4);
+        expect(removeCallsFor(MINTED_ID)).toBe(1);
+      }),
+  );
+
+  it.effect.each([
+    { label: "a 202 reaching EOF", status: 202, offset: "EOF", requests: 2 },
+    { label: "a 409 resync to EOF", status: 409, offset: "EOF", requests: 2 },
+    { label: "a 200", status: 200, offset: null, requests: 2 },
+    { label: "a 202 without Upload-Offset", status: 202, offset: null, requests: 1 },
+  ])("fails a chunked upload that ends with $label instead of an explicit 204", (step) =>
+    Effect.gen(function* () {
+      const totalSize = ATTACHMENT_UPLOAD_CHUNK_BYTES + 8;
+      const largeFile = {
+        ...file,
+        name: "final.bin",
+        mimeType: "application/octet-stream",
+        sizeBytes: totalSize,
+        fileUri: "file:///documents/final.bin",
+      } as const;
+      mocks.fileSizes.set(largeFile.fileUri, totalSize);
+      mocks.chunkedUploads = true;
+      const reply = {
+        status: step.status,
+        body: "",
+        headers:
+          step.offset === null ? {} : { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(totalSize) },
+      };
+      if (step.requests === 2) {
+        mocks.upload.mockResolvedValueOnce({
+          status: 202,
+          body: "",
+          headers: { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(ATTACHMENT_UPLOAD_CHUNK_BYTES) },
+        });
+      }
+      mocks.upload.mockResolvedValueOnce(reply);
+
+      const failure = yield* Effect.flip(prepare({ environmentId, attachments: [largeFile] }));
+      expect(failure.message).toContain(`Upload failed for 'final.bin' (${step.status}).`);
+      expect(mocks.upload).toHaveBeenCalledTimes(step.requests);
+      expect(removeCallsFor(MINTED_ID)).toBe(1);
+    }),
+  );
+
+  it.effect.each([
+    {
+      label: "a chunked one",
+      declared: ATTACHMENT_UPLOAD_CHUNK_BYTES + 8,
+      onDisk: ATTACHMENT_UPLOAD_CHUNK_BYTES + 4,
+    },
+    {
+      label: "a chunked one cut to a single-request size",
+      declared: ATTACHMENT_UPLOAD_CHUNK_BYTES + 8,
+      onDisk: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+    },
+    { label: "a single-request one", declared: 42, onDisk: 40 },
+    { label: "a grown one", declared: 42, onDisk: 44 },
+  ])("fails $label whose local file no longer matches the minted size", ({ declared, onDisk }) =>
+    Effect.gen(function* () {
+      const changedFile = {
+        ...file,
+        name: "changed.bin",
+        mimeType: "application/octet-stream",
+        sizeBytes: declared,
+        fileUri: "file:///documents/changed.bin",
+      } as const;
+      mocks.fileSizes.set(changedFile.fileUri, onDisk);
+      mocks.chunkedUploads = true;
+
+      const failure = yield* Effect.flip(prepare({ environmentId, attachments: [changedFile] }));
+      expect(failure.message).toContain("'changed.bin' is incomplete or could not be read.");
+      expect(shouldRetryThreadOutboxDelivery(failure)).toBe(false);
+      expect(mocks.upload).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.effect("fails a single-request upload that a chunk-capable server leaves partial", () =>
+    Effect.gen(function* () {
+      mocks.chunkedUploads = true;
+      mocks.upload.mockResolvedValueOnce({
+        status: 202,
+        body: "",
+        headers: { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: "21" },
+      });
+
+      const failure = yield* Effect.flip(prepare({ environmentId, attachments: [file] }));
+      expect(failure.message).toContain("Upload failed for 'report.pdf' (202).");
+      expect(removeCallsFor(MINTED_ID)).toBe(1);
     }),
   );
 });

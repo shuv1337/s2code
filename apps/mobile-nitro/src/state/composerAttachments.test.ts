@@ -1,6 +1,9 @@
 import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
   AuthOrchestrationOperateScope,
   EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -11,26 +14,49 @@ import { expect, it, vi } from "vite-plus/test";
 
 import {
   addPastedTextAttachment,
+  addSharedAttachmentFiles,
   clearDraftAttachments,
   draftImportsPending,
   readDraftAttachments,
   restoreDraftAttachments,
   takeDraftAttachments,
   uploadAttachmentsForSend,
+  uploadStatusesAtom,
 } from "./composerAttachments.ts";
 import { readComposerDraft, setNewChatTarget } from "./composerDrafts.ts";
 
-const { registry, phaseAtoms, configAtoms, runAttachmentUploadCycle, uploadCacheFile } = vi.hoisted(
-  () => ({
-    registry: { current: undefined as unknown },
-    phaseAtoms: new Map<string, unknown>(),
-    configAtoms: new Map<string, unknown>(),
-    runAttachmentUploadCycle: vi.fn(),
-    uploadCacheFile: vi.fn(),
-  }),
-);
+const {
+  registry,
+  phaseAtoms,
+  configAtoms,
+  connectionAtoms,
+  importAttachmentFiles,
+  runAttachmentUploadCycle,
+  uploadCacheFile,
+  uploadCacheFileSlice,
+  cacheFilesSize,
+  cachedSizes,
+  runAtomCommand,
+} = vi.hoisted(() => ({
+  registry: { current: undefined as unknown },
+  phaseAtoms: new Map<string, unknown>(),
+  configAtoms: new Map<string, unknown>(),
+  connectionAtoms: new Map<string, unknown>(),
+  importAttachmentFiles: vi.fn(),
+  runAttachmentUploadCycle: vi.fn(),
+  uploadCacheFile: vi.fn(),
+  uploadCacheFileSlice: vi.fn(),
+  cacheFilesSize: vi.fn(),
+  cachedSizes: new Map<string, number>(),
+  runAtomCommand: vi.fn(),
+}));
+cacheFilesSize.mockImplementation(async (path: string) => cachedSizes.get(path) ?? 0);
 
-vi.mock("app-t3uikit", () => ({ T3UIKit: vi.fn() }));
+vi.mock("app-t3uikit", () => ({
+  T3UIKit: class {
+    importAttachmentFiles = importAttachmentFiles;
+  },
+}));
 vi.mock("./preferences.ts", () => ({
   readPreferences: () => ({ resizeImageAttachments: true }),
 }));
@@ -40,12 +66,14 @@ vi.mock("../platform/native.ts", () => ({
     readCacheFile: async () => undefined,
     writeCacheFile: async () => {},
     uploadCacheFile,
+    uploadCacheFileSlice,
+    cacheFilesSize,
     cancelUpload: () => {},
     removeCacheFiles: async () => {},
   }),
 }));
 vi.mock("../ui/uikit.ts", () => ({ showAlert: async () => {} }));
-vi.mock("../i18n/messages.ts", () => ({ m: String }));
+vi.mock("../i18n/messages.ts", async () => ({ m: (await import("gt-i18n")).mSource }));
 vi.mock("../connection/runtime.ts", () => ({ connectionAtomRuntime: {} }));
 vi.mock("./assets.ts", () => ({ assetEnvironment: {} }));
 vi.mock("./registry.ts", () => ({
@@ -59,11 +87,22 @@ vi.mock("./environments.ts", () => ({
 vi.mock("./server.ts", () => ({
   environmentSession: {
     sessionStateAtom: () => Atom.make({ scopes: [AuthOrchestrationOperateScope] }),
-    preparedConnectionValueAtom: () => Atom.make(Option.some({ httpBaseUrl: "http://host" })),
+    preparedConnectionValueAtom: (id: string) =>
+      connectionAtoms.get(id) ??
+      Atom.make(
+        Option.some({
+          target: { _tag: "PrimaryConnectionTarget" as const },
+          httpBaseUrl: "http://host",
+        }),
+      ),
   },
   readEnvironmentScope: () => true,
   serverEnvironment: { configValueAtom: (id: string) => configAtoms.get(id) },
   sessionHasScope: () => true,
+}));
+vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>()),
+  runAtomCommand,
 }));
 vi.mock("@t3tools/client-runtime/state/attachments", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@t3tools/client-runtime/state/attachments")>()),
@@ -78,13 +117,23 @@ vi.mock("@t3tools/client-runtime/state/attachments", async (importOriginal) => (
 const atoms = AtomRegistry.make();
 registry.current = atoms;
 
-function environment<Phase extends string, Config>(name: string, phase: Phase, config: Config) {
+function environment<Phase extends string, Config>(
+  name: string,
+  phase: Phase,
+  config: Config,
+  connection = {
+    target: { _tag: "PrimaryConnectionTarget" as const },
+    httpBaseUrl: "http://host",
+  },
+) {
   const environmentId = EnvironmentId.make(name);
   const phaseAtom = Atom.make<Phase>(phase).pipe(Atom.keepAlive);
   const configAtom = Atom.make<Config | null>(config).pipe(Atom.keepAlive);
+  const connectionAtom = Atom.make(Option.some(connection)).pipe(Atom.keepAlive);
   phaseAtoms.set(environmentId, phaseAtom);
   configAtoms.set(environmentId, configAtom);
-  return { environmentId, phaseAtom, configAtom };
+  connectionAtoms.set(environmentId, connectionAtom);
+  return { environmentId, phaseAtom, configAtom, connectionAtom };
 }
 
 it("uploads a picked attachment once, after its environment has reconnected", () => {
@@ -202,15 +251,33 @@ it("keeps a new chat queued when its upload hits a temporary server error", asyn
       },
     ]);
 
+  cachedSizes.set("composer-attachments/RpcClientError.log", 1);
   uploadCacheFile.mockResolvedValueOnce(503);
   expect(await send()).toMatchObject({ _tag: "Failed", temporary: true });
 
   uploadCacheFile.mockResolvedValueOnce(413);
   expect(await send()).toMatchObject({ _tag: "Failed", temporary: false });
 
-  // A missing cached file fails the same way on every attempt, whatever its name says.
+  // A native rejection fails the same way on every attempt, whatever its name says.
+  runAtomCommand.mockClear();
   uploadCacheFile.mockRejectedValueOnce(new Error("file not found"));
-  expect(await send()).toMatchObject({ _tag: "Failed", temporary: false });
+  expect(await send()).toMatchObject({
+    _tag: "Failed",
+    temporary: false,
+    message: "Could not upload 'RpcClientError.log'. Check the connection and retry.",
+  });
+
+  // Only a rejection with the cached file intact blames the connection.
+  expect(runAtomCommand).toHaveBeenCalledTimes(1);
+  runAtomCommand.mockClear();
+  cacheFilesSize.mockResolvedValueOnce(2);
+  uploadCacheFile.mockRejectedValueOnce(new Error("file not found"));
+  expect(await send()).toMatchObject({
+    _tag: "Failed",
+    temporary: false,
+    message: "'RpcClientError.log' is incomplete or could not be read.",
+  });
+  expect(runAtomCommand).not.toHaveBeenCalled();
 });
 
 it("keeps a refused send's finished upload when its attachments go back in the draft", async () => {
@@ -270,4 +337,386 @@ it("keeps a late paste saved with the draft while the outbox takes it", async ()
     runtimeMode: "approval-required",
     attachments,
   });
+});
+
+it("stages >50 MiB attachments up to 2 GiB on chunked servers and streams 32 MiB slices with cumulative progress", async () => {
+  const { environmentId } = environment("chunked-upload", "reconnecting", {
+    environment: {
+      capabilities: {
+        fileAttachments: {
+          maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+          chunkedUploads: true as const,
+        },
+      },
+    },
+  });
+  const totalBytes = ATTACHMENT_UPLOAD_CHUNK_BYTES * 2 + 16 * 1024 * 1024;
+  cachedSizes.set("composer-attachments/demo.mp4", totalBytes);
+  importAttachmentFiles.mockReset();
+  importAttachmentFiles.mockResolvedValueOnce({
+    attachments: [
+      {
+        kind: "video",
+        path: "composer-attachments/demo.mp4",
+        name: "demo.mp4",
+        mimeType: "video/mp4",
+        sizeBytes: totalBytes,
+        width: 1920,
+        height: 1080,
+        thumbnailPath: "",
+      },
+    ],
+    failedNames: [],
+  });
+
+  const shared = await addSharedAttachmentFiles({
+    key: "chunked-draft",
+    environmentId,
+    fileURLs: ["file:///tmp/demo.mp4"],
+  });
+  expect(shared).toEqual({ addedCount: 1, warnings: [] });
+  expect(importAttachmentFiles).toHaveBeenCalledWith(
+    ["file:///tmp/demo.mp4"],
+    expect.objectContaining({ maxVideoBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES }),
+  );
+
+  runAttachmentUploadCycle.mockImplementation(
+    (input: { transport: (url: string) => Effect.Effect<void, Error> }) =>
+      input.transport("http://host/upload").pipe(
+        Effect.match({
+          onSuccess: () => ({ status: "uploaded", attachmentId: "chunked-id" }),
+          onFailure: (error) => ({ status: "failed", attachmentId: null, error }),
+        }),
+      ),
+  );
+  uploadCacheFile.mockClear();
+  uploadCacheFileSlice.mockReset();
+  const observedProgress: number[] = [];
+  const draft = readDraftAttachments("chunked-draft");
+  const statusKey = `${environmentId}:${draft[0]!.id}`;
+
+  uploadCacheFileSlice
+    .mockImplementationOnce(
+      async (
+        _id: string,
+        _url: string,
+        _path: string,
+        _offset: number,
+        _length: number,
+        _contentType: string,
+        onProgress: (fraction: number) => void,
+      ) => {
+        onProgress(0.5);
+        const status = atoms.get(uploadStatusesAtom)[statusKey];
+        if (status?.status === "uploading") observedProgress.push(status.progress);
+        return { status: 202, uploadOffset: ATTACHMENT_UPLOAD_CHUNK_BYTES };
+      },
+    )
+    .mockImplementationOnce(
+      async (
+        _id: string,
+        _url: string,
+        _path: string,
+        _offset: number,
+        _length: number,
+        _contentType: string,
+        onProgress: (fraction: number) => void,
+      ) => {
+        onProgress(0.5);
+        const status = atoms.get(uploadStatusesAtom)[statusKey];
+        if (status?.status === "uploading") observedProgress.push(status.progress);
+        return { status: 202, uploadOffset: ATTACHMENT_UPLOAD_CHUNK_BYTES * 2 };
+      },
+    )
+    .mockImplementationOnce(
+      async (
+        _id: string,
+        _url: string,
+        _path: string,
+        _offset: number,
+        _length: number,
+        _contentType: string,
+        onProgress: (fraction: number) => void,
+      ) => {
+        onProgress(0.5);
+        const mid = atoms.get(uploadStatusesAtom)[statusKey];
+        if (mid?.status === "uploading") observedProgress.push(mid.progress);
+        onProgress(1);
+        const done = atoms.get(uploadStatusesAtom)[statusKey];
+        if (done?.status === "uploading") observedProgress.push(done.progress);
+        return { status: 204, uploadOffset: -1 };
+      },
+    );
+
+  const result = await uploadAttachmentsForSend(environmentId, draft);
+  expect(result).toEqual({
+    _tag: "Ready",
+    references: [
+      {
+        type: "file",
+        id: "chunked-id",
+        name: "demo.mp4",
+        mimeType: "video/mp4",
+        sizeBytes: totalBytes,
+      },
+    ],
+  });
+  expect(uploadCacheFile).not.toHaveBeenCalled();
+  expect(uploadCacheFileSlice).toHaveBeenCalledTimes(3);
+  expect(uploadCacheFileSlice.mock.calls.map((call) => [call[1], call[3], call[4]])).toEqual([
+    ["http://host/upload?offset=0", 0, ATTACHMENT_UPLOAD_CHUNK_BYTES],
+    [
+      `http://host/upload?offset=${ATTACHMENT_UPLOAD_CHUNK_BYTES}`,
+      ATTACHMENT_UPLOAD_CHUNK_BYTES,
+      ATTACHMENT_UPLOAD_CHUNK_BYTES,
+    ],
+    [
+      `http://host/upload?offset=${ATTACHMENT_UPLOAD_CHUNK_BYTES * 2}`,
+      ATTACHMENT_UPLOAD_CHUNK_BYTES * 2,
+      16 * 1024 * 1024,
+    ],
+  ]);
+  expect(observedProgress).toEqual([0.2, 0.6, 0.9, 1]);
+});
+
+it("keeps a cold-start share above 50 MiB until the server's limit can judge it at send", async () => {
+  type Config = { environment: { capabilities: { fileAttachments: { maxUploadBytes: number } } } };
+  const { environmentId, configAtom } = environment<"connecting", Config>(
+    "cold-share",
+    "connecting",
+    null as unknown as Config,
+  );
+  const sizeBytes = 80 * 1024 * 1024;
+  importAttachmentFiles.mockReset();
+  importAttachmentFiles.mockResolvedValueOnce({
+    attachments: [
+      {
+        kind: "file",
+        path: "composer-attachments/big.zip",
+        name: "big.zip",
+        mimeType: "application/zip",
+        sizeBytes,
+        width: 0,
+        height: 0,
+        thumbnailPath: "",
+      },
+    ],
+    failedNames: [],
+  });
+
+  expect(
+    await addSharedAttachmentFiles({
+      key: "cold-share-draft",
+      environmentId,
+      fileURLs: ["file:///tmp/big.zip"],
+    }),
+  ).toEqual({ addedCount: 1, warnings: [] });
+  expect(importAttachmentFiles).toHaveBeenCalledWith(
+    ["file:///tmp/big.zip"],
+    expect.objectContaining({ maxVideoBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES }),
+  );
+
+  // A server without chunked uploads still refuses it, by size, when the send runs.
+  atoms.set(configAtom, {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: 50 * 1024 * 1024 } } },
+  });
+  expect(
+    await uploadAttachmentsForSend(environmentId, readDraftAttachments("cold-share-draft")),
+  ).toMatchObject({
+    _tag: "Failed",
+    temporary: false,
+    message: expect.stringContaining("big.zip"),
+  });
+});
+
+it("resynchronizes chunked upload offset on 409 and fails past the 3-resync cap", async () => {
+  const { environmentId } = environment("chunked-resync", "reconnecting", {
+    environment: {
+      capabilities: {
+        fileAttachments: {
+          maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+          chunkedUploads: true as const,
+        },
+      },
+    },
+  });
+  runAttachmentUploadCycle.mockImplementation(
+    (input: { transport: (url: string) => Effect.Effect<void, Error> }) =>
+      input.transport("http://host/upload?token=1").pipe(
+        Effect.match({
+          onSuccess: () => ({ status: "uploaded", attachmentId: "resynced-id" }),
+          onFailure: (error) => ({ status: "failed", attachmentId: null, error }),
+        }),
+      ),
+  );
+  const totalBytes = ATTACHMENT_UPLOAD_CHUNK_BYTES + 4096;
+  cachedSizes.set("composer-attachments/archive.tar", totalBytes);
+  const makeAttachment = (id: string) => ({
+    id,
+    kind: "file" as const,
+    path: "composer-attachments/archive.tar",
+    name: "archive.tar",
+    mimeType: "application/x-tar",
+    sizeBytes: totalBytes,
+    width: 0,
+    height: 0,
+    thumbnailPath: "",
+  });
+
+  uploadCacheFileSlice.mockReset();
+  uploadCacheFileSlice
+    .mockResolvedValueOnce({ status: 409, uploadOffset: 1024 })
+    .mockResolvedValueOnce({ status: 202, uploadOffset: 1024 + ATTACHMENT_UPLOAD_CHUNK_BYTES })
+    .mockResolvedValueOnce({ status: 204, uploadOffset: -1 });
+
+  expect(
+    await uploadAttachmentsForSend(environmentId, [makeAttachment("ok-resync")]),
+  ).toMatchObject({ _tag: "Ready" });
+  expect(uploadCacheFileSlice.mock.calls.map((call) => [call[1], call[3], call[4]])).toEqual([
+    ["http://host/upload?token=1&offset=0", 0, ATTACHMENT_UPLOAD_CHUNK_BYTES],
+    ["http://host/upload?token=1&offset=1024", 1024, ATTACHMENT_UPLOAD_CHUNK_BYTES],
+    [
+      `http://host/upload?token=1&offset=${1024 + ATTACHMENT_UPLOAD_CHUNK_BYTES}`,
+      1024 + ATTACHMENT_UPLOAD_CHUNK_BYTES,
+      3072,
+    ],
+  ]);
+
+  uploadCacheFileSlice.mockReset();
+  uploadCacheFileSlice.mockResolvedValue({ status: 409, uploadOffset: 0 });
+
+  expect(
+    await uploadAttachmentsForSend(environmentId, [makeAttachment("too-many-resyncs")]),
+  ).toMatchObject({
+    _tag: "Failed",
+    temporary: false,
+    message: "Upload failed for 'archive.tar' (409).",
+  });
+  expect(uploadCacheFileSlice).toHaveBeenCalledTimes(4);
+});
+
+it.each([
+  { label: "a 202 reaching EOF", status: 202, uploadOffset: "EOF", calls: 2 },
+  { label: "a 409 resync to EOF", status: 409, uploadOffset: "EOF", calls: 2 },
+  { label: "a 200", status: 200, uploadOffset: -1, calls: 2 },
+  { label: "a 202 without Upload-Offset", status: 202, uploadOffset: -1, calls: 1 },
+] as const)(
+  "fails a chunked upload that ends with $label instead of an explicit 204",
+  async ({ label, status, uploadOffset, calls }) => {
+    const { environmentId } = environment(`chunked-final-${label}`, "reconnecting", {
+      environment: {
+        capabilities: {
+          fileAttachments: {
+            maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+            chunkedUploads: true as const,
+          },
+        },
+      },
+    });
+    runAttachmentUploadCycle.mockImplementation(
+      (input: { transport: (url: string) => Effect.Effect<void, Error> }) =>
+        input.transport("http://host/upload").pipe(
+          Effect.match({
+            onSuccess: () => ({ status: "uploaded", attachmentId: "unconfirmed" }),
+            onFailure: (error) => ({ status: "failed", attachmentId: null, error }),
+          }),
+        ),
+    );
+    const totalBytes = ATTACHMENT_UPLOAD_CHUNK_BYTES + 8;
+    cachedSizes.set("composer-attachments/final.bin", totalBytes);
+    uploadCacheFileSlice.mockReset();
+    if (calls === 2) {
+      uploadCacheFileSlice.mockResolvedValueOnce({
+        status: 202,
+        uploadOffset: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+      });
+    }
+    uploadCacheFileSlice.mockResolvedValueOnce({
+      status,
+      uploadOffset: uploadOffset === "EOF" ? totalBytes : uploadOffset,
+    });
+
+    expect(
+      await uploadAttachmentsForSend(environmentId, [
+        {
+          id: `final-${label}`,
+          kind: "file",
+          path: "composer-attachments/final.bin",
+          name: "final.bin",
+          mimeType: "application/octet-stream",
+          sizeBytes: totalBytes,
+          width: 0,
+          height: 0,
+          thumbnailPath: "",
+        },
+      ]),
+    ).toMatchObject({
+      _tag: "Failed",
+      temporary: false,
+      message: `Upload failed for 'final.bin' (${status}).`,
+    });
+    expect(uploadCacheFileSlice).toHaveBeenCalledTimes(calls);
+  },
+);
+
+it("falls back to single-request uploadCacheFile when chunkedUploads is absent", async () => {
+  const { environmentId: indirectEnv } = environment("legacy-indirect", "reconnecting", {
+    environment: {
+      capabilities: {
+        fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES },
+      },
+    },
+  });
+  const { environmentId: directEnv } = environment(
+    "legacy-direct",
+    "reconnecting",
+    {
+      environment: {
+        capabilities: {
+          fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES },
+        },
+      },
+    },
+    {
+      target: { _tag: "PrimaryConnectionTarget" as const },
+      httpBaseUrl: "http://127.0.0.1:3773",
+    },
+  );
+  const largeFile = {
+    id: "large-legacy",
+    kind: "file" as const,
+    path: "composer-attachments/bundle.bin",
+    name: "bundle.bin",
+    mimeType: "application/octet-stream",
+    sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1024,
+    width: 0,
+    height: 0,
+    thumbnailPath: "",
+  };
+
+  // Non-direct connection without chunkedUploads clamps at 50 MiB.
+  expect(await uploadAttachmentsForSend(indirectEnv, [largeFile])).toMatchObject({
+    _tag: "Failed",
+    temporary: false,
+  });
+
+  // Direct loopback connection without chunkedUploads allows >50 MiB via single-request uploadCacheFile.
+  runAttachmentUploadCycle.mockImplementation(
+    (input: { transport: (url: string) => Effect.Effect<void, Error> }) =>
+      input.transport("http://127.0.0.1:3773/upload").pipe(
+        Effect.match({
+          onSuccess: () => ({ status: "uploaded", attachmentId: "legacy-direct-id" }),
+          onFailure: (error) => ({ status: "failed", attachmentId: null, error }),
+        }),
+      ),
+  );
+  uploadCacheFile.mockClear();
+  uploadCacheFileSlice.mockReset();
+  uploadCacheFile.mockResolvedValueOnce(204);
+
+  expect(await uploadAttachmentsForSend(directEnv, [largeFile])).toMatchObject({
+    _tag: "Ready",
+  });
+  expect(uploadCacheFile).toHaveBeenCalledTimes(1);
+  expect(uploadCacheFileSlice).not.toHaveBeenCalled();
 });

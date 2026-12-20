@@ -49,7 +49,9 @@ final class HybridPdfView: HybridPdfViewSpec {
 
 final class PdfHostView: UIView, PDFViewDelegate {
   private let pdfView = PDFView()
-  private var downloadTask: URLSessionDataTask?
+  private var downloadTask: URLSessionDownloadTask?
+  /// PDFKit reads a URL-backed document lazily, so its downloaded copy lives as long as it does.
+  private var downloadedFile: URL?
   private var lockedDocument: PDFDocument?
   private var loadGeneration: UInt64 = 0
 
@@ -75,6 +77,7 @@ final class PdfHostView: UIView, PDFViewDelegate {
 
   deinit {
     downloadTask?.cancel()
+    if let downloadedFile { try? FileManager.default.removeItem(at: downloadedFile) }
   }
 
   override func layoutSubviews() {
@@ -87,43 +90,55 @@ final class PdfHostView: UIView, PDFViewDelegate {
     downloadTask = nil
     lockedDocument = nil
     pdfView.document = nil
+    discardDownloadedFile()
     loadGeneration &+= 1
     let generation = loadGeneration
 
     guard !urlString.isEmpty, let url = URL(string: urlString) else { return }
 
     if url.isFileURL {
-      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-        let data = try? Data(contentsOf: url)
-        DispatchQueue.main.async {
-          guard let self, self.loadGeneration == generation else { return }
-          guard let data else {
-            self.onError?.callAndForget("Could not read PDF file.")
-            return
-          }
-          self.openDocument(data: data, password: password, initialPage: initialPage)
-        }
-      }
+      openDocument(url: url, password: password, initialPage: initialPage)
       return
     }
 
-    let task = URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
+    // Stream to disk instead of buffering: attachments can be up to 2 GiB.
+    let task = URLSession.shared.downloadTask(with: url) { [weak self] location, response, error in
+      // The system deletes `location` when this handler returns, so claim it first.
+      var claimed: URL?
+      if let location, error == nil {
+        let destination = FileManager.default.temporaryDirectory
+          .appendingPathComponent("t3pdf-\(UUID().uuidString).pdf")
+        if (try? FileManager.default.moveItem(at: location, to: destination)) != nil {
+          claimed = destination
+        }
+      }
       DispatchQueue.main.async {
-        guard let self, self.loadGeneration == generation else { return }
+        guard let self, self.loadGeneration == generation else {
+          if let claimed { try? FileManager.default.removeItem(at: claimed) }
+          return
+        }
         if let error = error as NSError?, error.code == NSURLErrorCancelled { return }
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+          if let claimed { try? FileManager.default.removeItem(at: claimed) }
           self.onError?.callAndForget("HTTP \(http.statusCode)")
           return
         }
-        guard let data, error == nil else {
+        guard let claimed, error == nil else {
           self.onError?.callAndForget(error?.localizedDescription ?? "Could not download PDF.")
           return
         }
-        self.openDocument(data: data, password: password, initialPage: initialPage)
+        self.downloadedFile = claimed
+        self.openDocument(url: claimed, password: password, initialPage: initialPage)
       }
     }
     downloadTask = task
     task.resume()
+  }
+
+  private func discardDownloadedFile() {
+    guard let downloadedFile else { return }
+    self.downloadedFile = nil
+    try? FileManager.default.removeItem(at: downloadedFile)
   }
 
   func unlock(password: String, initialPage: Int) {
@@ -140,8 +155,8 @@ final class PdfHostView: UIView, PDFViewDelegate {
     }
   }
 
-  private func openDocument(data: Data, password: String, initialPage: Int) {
-    guard let document = PDFDocument(data: data) else {
+  private func openDocument(url: URL, password: String, initialPage: Int) {
+    guard let document = PDFDocument(url: url) else {
       onError?.callAndForget("The PDF could not be opened. It may be damaged.")
       return
     }

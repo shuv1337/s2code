@@ -233,7 +233,7 @@ function ComposerCamera({ request }: { request: Capture }) {
       const clip = await recorder.recordAsync({
         progressUpdateInterval: 0.1,
         // The container still needs room for metadata after the recorder reaches the limit.
-        maxFileSize: Math.max(1, Math.floor(request.maxVideoBytes * 0.95)),
+        maxFileSize: Math.min(2_000_000_000, Math.max(1, Math.floor(request.maxVideoBytes * 0.95))),
       });
       if (discarded) {
         if (clip) await removeTemporaryCapture(clip.uri);

@@ -4,10 +4,10 @@ import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { saveMobilePreferences } from "../../state/preferences";
 import { useAtomValue } from "@effect/atom-react";
-import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
 import { pastedTextDisposition, replaceTextSelection } from "@t3tools/client-runtime/text-paste";
 import {
   AuthOrchestrationOperateScope,
@@ -81,7 +81,7 @@ import type { ComposerDocumentAttachment } from "../../lib/composerContext";
 import { useProject, useProjects, useVisibleThreadShells } from "../../state/entities";
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
-import { useEnvironmentScopeDenied } from "../../state/session";
+import { useEnvironmentScopeDenied, usePreparedConnection } from "../../state/session";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -110,6 +110,7 @@ import {
   type DraftComposerFileAttachment,
   type ComposerMediaSource,
 } from "../../lib/composerImages";
+import { environmentFileAttachmentUploadBytes } from "../../lib/composerAttachmentFiles";
 import { composerAttachmentUploadKey } from "../../lib/composerAttachmentUploadQueue";
 import {
   buildModelOptions,
@@ -504,8 +505,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const showingAudioHint = useRef(false);
   const closeInspectorSheet = use(InspectorSheetContext);
   const savePreferences = useAtomCommand(saveMobilePreferences);
-  const maxAudioBytes =
-    props.serverConfig?.environment.capabilities.fileAttachments?.maxUploadBytes;
+  const preparedConnection = Option.getOrNull(usePreparedConnection(props.environmentId));
+  const maxFileUploadBytes = environmentFileAttachmentUploadBytes(
+    props.serverConfig?.environment.capabilities,
+    preparedConnection,
+  );
+  const maxAudioBytes = maxFileUploadBytes;
   // An alias picks the model at dispatch, so raw audio could reach a model that cannot read it.
   const acceptsAudio =
     modelAlias === undefined &&
@@ -653,6 +658,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       attachments: draftAttachments,
       connected: props.connectionState === "connected",
       serverConfig: props.serverConfig,
+      connection: preparedConnection,
       states: uploadStates,
     },
     messages,
@@ -1199,12 +1205,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       props.onChangeDraftMessage(insertion.value);
                       composerMenu.onSelectionChange(selection);
                     };
-                    const capabilities = props.serverConfig?.environment.capabilities;
-                    const advertisedMax = capabilities?.fileAttachments?.maxUploadBytes;
-                    const maxBytes =
-                      advertisedMax === undefined
-                        ? null
-                        : clampFileAttachmentUploadBytes(advertisedMax);
+                    const maxBytes = maxFileUploadBytes ?? null;
                     const wouldExceedInputLimit =
                       paste.value.length -
                         Math.max(0, paste.selection.end - paste.selection.start) +

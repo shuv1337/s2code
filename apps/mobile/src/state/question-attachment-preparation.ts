@@ -1,3 +1,4 @@
+import { clampMobileFileAttachmentBytes } from "../lib/composerAttachmentFiles";
 import {
   pickComposerFiles,
   pickComposerMedia,
@@ -108,18 +109,22 @@ export async function pickQuestionAttachments(
   try {
     const existingCount = getComposerDraftSnapshot(input.key).attachments.length;
     const acceptSelection = () => input.isActive() && preparation.acceptSelection();
+    const maxUploadBytes =
+      input.maxUploadBytes === undefined
+        ? undefined
+        : clampMobileFileAttachmentBytes(input.maxUploadBytes);
     const result =
       input.kind === "files"
         ? await pickComposerFiles({
             existingCount,
-            maxBytes: input.maxUploadBytes,
+            maxBytes: maxUploadBytes,
             acceptSelection,
             resizeImages: input.resizeImages,
           })
         : await pickComposerMedia({
             existingCount,
             source: input.kind,
-            maxVideoBytes: input.maxUploadBytes,
+            maxVideoBytes: maxUploadBytes,
             acceptSelection,
             resizeImages: input.resizeImages,
           });
