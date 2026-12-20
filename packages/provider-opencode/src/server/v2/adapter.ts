@@ -4716,23 +4716,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         );
     });
 
-    // An agent can move its own session mid-turn (Shuvcode's session move tool). OpenCode keeps
-    // runtime MCP servers per directory, so T3's server must follow it there.
-    const followMove = Effect.fnUntraced(function* (state: ThreadState, directory: string) {
-      // T3's own resume and fork moves update the directory first, and their turn registers there.
-      if (directoryKey(directory) === directoryKey(state.directory)) return;
-      state.directory = directory;
-      if (state.t3Mcp === undefined) return;
-      const registration = { ...state.t3Mcp, directory };
-      state.t3Mcp = registration;
-      // Tracked before the add, so Stop also removes one an interruption cut short.
-      state.mcp = [
-        ...state.mcp.filter((current) => !sameRegistration(current, registration)),
-        registration,
-      ];
-      yield* Effect.forkIn(addT3Mcp(registration), sessionScope);
-    });
-
     const reconnect = Effect.gen(function* () {
       // Release the borrow on every failure, including reconnect interruption, so spawned servers can idle-stop.
       const scope = yield* Scope.make();
@@ -5386,6 +5369,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       );
       if (removals.size === 0) strandedMcp.delete(sessionId);
     });
+    const strandMcp = (sessionId: string, servers: ReadonlyArray<McpAddress>) => {
+      const removals = strandedMcp.get(sessionId) ?? new Map<string, McpAddress>();
+      for (const { name, directory } of servers) {
+        removals.set(`${name}\0${directory}`, { name, directory });
+      }
+      strandedMcp.set(sessionId, removals);
+      return retryStrandedMcp(sessionId);
+    };
 
     yield* Effect.addFinalizer(() =>
       Effect.forEach(
@@ -5398,6 +5389,36 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         { concurrency: 8, discard: true },
       ),
     );
+
+    // An agent can move its own session mid-turn (Shuvcode's session move tool). OpenCode keeps
+    // runtime MCP servers per directory, so T3's server must follow it there.
+    const followMove = Effect.fnUntraced(function* (state: ThreadState, directory: string) {
+      if (directory.trim().length === 0) return;
+      // T3's own resume and fork moves update the directory first, and their turn registers there.
+      if (directoryKey(directory) === directoryKey(state.directory)) return;
+      state.directory = directory;
+      if (state.t3Mcp === undefined) return;
+      const registration = { ...state.t3Mcp, directory };
+      state.t3Mcp = registration;
+      // Tracked only once added, so a failed add still counts as new to the next turn.
+      const follow = Effect.gen(function* () {
+        // Shutdown can interrupt an add that OpenCode still applies.
+        const added = yield* addT3Mcp(registration).pipe(
+          Effect.onInterrupt(() => removeMcp(registration)),
+        );
+        if (!added) return;
+        if (threads.get(state.sessionId) === state) {
+          state.mcp = [
+            ...state.mcp.filter((current) => !sameRegistration(current, registration)),
+            registration,
+          ];
+        } else {
+          // Unloaded while adding, after the unload's own removals.
+          yield* strandMcp(state.sessionId, [registration]);
+        }
+      });
+      yield* Effect.forkIn(follow, sessionScope);
+    });
 
     /**
      * Registers the thread's MCP servers every turn, since idle Location
@@ -6708,14 +6729,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
           childOwners.delete(child);
           threads.delete(child);
         }
-        if (state.mcp.length > 0) {
-          const removals = strandedMcp.get(nativeId) ?? new Map<string, McpAddress>();
-          for (const { name, directory } of state.mcp) {
-            removals.set(`${name}\0${directory}`, { name, directory });
-          }
-          strandedMcp.set(nativeId, removals);
-          yield* retryStrandedMcp(nativeId);
-        }
+        if (state.mcp.length > 0) yield* strandMcp(nativeId, state.mcp);
         strandedUserMcp.push(
           ...(yield* Effect.filter(
             state.userMcp,
