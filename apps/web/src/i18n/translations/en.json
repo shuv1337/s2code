@@ -9777,7 +9777,6 @@
   "0ebf9046d78c81e0": "Attach files or a folder",
   "3e04fb123bbf31b4": "Draft attachment could not be saved locally and may be lost on navigation.",
   "81709882b9996586": "Attach files",
-  "4b560e8031503fc3": "Attach files or a folder",
   "5f1018e6ac1d0b37": "Files…",
   "5170ee5a3814cc69": "Folder…",
   "7f8baa751c911108": "Notice details",
@@ -23607,5 +23606,33 @@
   "fd0322cdd77dacec": "Preparing file download…",
   "7baeba88b961ec4c": "Environment-wide setting. Select All projects to change it.",
   "613ad09677b05c45": "Environment-wide setting. Select All projects to change it.",
-  "8077d6efcae6cf94": "Loading issues"
+  "8077d6efcae6cf94": "Loading issues",
+  "d6064ab3de2ceb9b": "Forget this send attempt?",
+  "95f6e6eb39eb739a": "Delivery is unconfirmed. The original message may still arrive.",
+  "5862b59a59f2ffb3": "Your draft will stay here. If you forget this attempt, sending again starts a separate side chat.",
+  "9934be8a15d616f3": [["amount"], " (partial)"],
+  "2c9a9539e606d4fd": "No threads in the selected environments",
+  "7bac7ac07f4f49f6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Unpin ", ["count"], " thread?"],
+        "other": ["Unpin ", ["count"], " threads?"]
+      }
+    ]
+  ],
+  "d6c1accd646153b4": "This will move these threads out of your pinned section.",
+  "b2df1f5aabfaddb7": "Add to message",
+  "27418c5d14b935cf": "Use letters, digits and underscores, starting with a letter or underscore.",
+  "706af922fb7e59d9": "This message already has a key with that name.",
+  "cabc718fa1a5c436": "Value",
+  "34aabf4a37fed1e5": "Add a secret",
+  "6b9a9acebe42c1e4": "Attach",
+  "e5c66582b2bd9e12": "Attach files or a secret",
+  "faa1b39d65f7cb62": "Secret…",
+  "d081e3732b61a373": "Add a key or password, kept out of chat",
+  "ddadb39f4b251309": [["count"], "+ files"],
+  "cd87cdd348f8dc82": "Could not load issues",
+  "8d152cc8a5489b5d": "Value"
 }

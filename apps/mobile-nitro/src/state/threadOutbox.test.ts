@@ -7,9 +7,11 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import type { EnvironmentThread } from "@t3tools/client-runtime/state/shell";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
+import { OutboxPairings } from "../connection/storage.ts";
 import type { QueuedNewChat } from "./threadOutbox.ts";
 
 const mocks = vi.hoisted(() => ({
@@ -37,7 +39,11 @@ vi.mock("./composerAttachments.ts", () => ({
 vi.mock("./composerDrafts.ts", () => ({
   setComposerDraftModelAlias: mocks.setComposerDraftModelAlias,
 }));
-vi.mock("../connection/runtime.ts", () => ({ connectionAtomRuntime: Atom.runtime(Layer.empty) }));
+vi.mock("../connection/runtime.ts", () => ({
+  connectionAtomRuntime: Atom.runtime(
+    Layer.succeed(OutboxPairings, Effect.succeed(new Map([[EnvironmentId.make("env"), null]]))),
+  ),
+}));
 vi.mock("./registry.ts", () => ({ appAtomRegistry: AtomRegistry.make() }));
 vi.mock("./environments.ts", () => ({
   environmentCatalog: { catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }) },
@@ -176,7 +182,11 @@ it("retries a rejected offline alias launch with a concrete model and its origin
     modelSelection: secondReplacement,
     message: { text: chat.text, attachments: [uploaded] },
   });
-  expect(mocks.uploadAttachmentsForSend).toHaveBeenCalledWith(environmentId, chat.attachments);
+  expect(mocks.uploadAttachmentsForSend).toHaveBeenCalledWith(
+    environmentId,
+    chat.attachments,
+    expect.any(AbortSignal),
+  );
 
   using _thread = vi.spyOn(environmentThreadDetails, "threadAtom").mockReturnValue(
     Atom.make({

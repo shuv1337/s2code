@@ -14661,5 +14661,35 @@
   "81db114dcfa23e26": "Comentarios de agentes",
   "84629ebbe25ce4a5": ["Comentarios de agentes · ", ["label"]],
   "f583165987358d39": "Esperando para volver a intentarlo.",
-  "248c22f54b1a8665": "Se alcanzó el límite de uso. Esperando para volver a intentarlo."
+  "248c22f54b1a8665": "Se alcanzó el límite de uso. Esperando para volver a intentarlo.",
+  "bb79a7ca8beeecaf": "Añadir secreto",
+  "d081e3732b61a373": "Añadir una clave o contraseña, fuera del chat",
+  "cc40fa7b1a0a2f5b": "¿Guardar esta clave en privado?",
+  "2cb9e12025a5b275": "¿Guardar estas claves en privado?",
+  "be73d131bed13c80": [
+    ["names"],
+    " parece una clave de API. Guárdala en un archivo privado y el chat solo mostrará su nombre. Los comandos del agente podrán leerla durante 24 horas."
+  ],
+  "fc14e544fd463669": [
+    ["names"],
+    " parecen claves de API. Guárdalas en archivos privados y el chat solo mostrará sus nombres. Los comandos del agente podrán leerlas durante 24 horas."
+  ],
+  "701a74d85479226f": "Añadir un secreto",
+  "2006d0a0a9f8ebcb": "Nombre",
+  "8952c7b5414527c2": "Añadir al mensaje",
+  "6ea1dcffff0db492": "Este mensaje ya tiene una clave con ese nombre.",
+  "f5a4f5ff72463432": "Usa letras, dígitos y guiones bajos, empezando por una letra o un guion bajo.",
+  "045c9363e47784ef": "No se pudo guardar el secreto. Inténtalo de nuevo.",
+  "3e18133e696d7e8c": "Pegar como texto",
+  "f68ff0d3f701cb10": "Guardar en privado",
+  "be8d454af1a073e6": "La clave se quitó de tu borrador. Pégala de nuevo para reintentarlo.",
+  "d6064ab3de2ceb9b": "¿Olvidar este intento de envío?",
+  "95f6e6eb39eb739a": "No se ha confirmado la entrega. El mensaje original aún podría llegar.",
+  "5862b59a59f2ffb3": "Tu borrador se conservará aquí. Si olvidas este intento, al volver a enviar se iniciará un chat lateral aparte.",
+  "15166c1be00d83be": "No disponible",
+  "9934be8a15d616f3": [["amount"], " (parcial)"],
+  "624eea0e74492d5d": "Este archivo se abre en el visor de archivos.",
+  "6d55f7af5d5b5d2c": "Abrir",
+  "8d152cc8a5489b5d": "Valor",
+  "69b9a667f6add019": ["Referencia en ", ["source"]]
 }

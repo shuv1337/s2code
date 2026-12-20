@@ -55,11 +55,18 @@ const makeHarness = Effect.fn(function* (options: {
   readonly previousSession?: TerminalSessionSnapshot;
   readonly shell?: string | null;
   readonly trigger?: "setup" | "settle";
+  readonly distinctPids?: boolean;
 }) {
   const listeners = new Set<(event: TerminalEvent) => Effect.Effect<void>>();
   const opens: TerminalOpenInput[] = [];
   const closed: Array<string | undefined> = [];
   const openedSessions: TerminalSessionSnapshot[] = [];
+  const closeIdleInputs: Array<{
+    readonly threadId: string;
+    readonly terminalId?: string;
+    readonly expectedPid?: number;
+  }> = [];
+  let nextPid = 123;
   let session = options.previousSession;
   const writes = yield* Queue.unbounded<string>();
   const outputLines = yield* Queue.unbounded<string>();
@@ -72,7 +79,10 @@ const makeHarness = Effect.fn(function* (options: {
             : Effect.void,
         ),
         Effect.map(() => {
-          session ??= openSnapshot(options.history ?? "");
+          session ??= {
+            ...openSnapshot(options.history ?? ""),
+            ...(options.distinctPids ? { pid: nextPid++ } : {}),
+          };
           openedSessions.push(session);
           return session;
         }),
@@ -105,7 +115,17 @@ const makeHarness = Effect.fn(function* (options: {
         ),
       ),
     // As if a prompt hook were still running: the idle check keeps the shell.
-    closeIdle: () => Effect.void,
+    closeIdle: (input) =>
+      Effect.sync(() => {
+        closeIdleInputs.push(input);
+        if (
+          options.distinctPids &&
+          (input.expectedPid === undefined || input.expectedPid === session?.pid)
+        ) {
+          closed.push(input.terminalId);
+          session = undefined;
+        }
+      }),
     closeOnSettle: () => Effect.void,
   });
   const runner = yield* ProjectSetupScriptRunner.make.pipe(
@@ -144,7 +164,17 @@ const makeHarness = Effect.fn(function* (options: {
   });
   const emit = (terminalEvent: TerminalEvent) =>
     Effect.forEach([...listeners], (listener) => listener(terminalEvent), { discard: true });
-  return { start, listeners, writes, outputLines, emit, openedSessions, opens, closed };
+  return {
+    start,
+    listeners,
+    writes,
+    outputLines,
+    emit,
+    openedSessions,
+    opens,
+    closed,
+    closeIdleInputs,
+  };
 });
 
 const setup = Effect.fn(function* (
@@ -347,6 +377,32 @@ describe("ProjectSetupScriptRunner", () => {
       yield* TestClock.adjust("1 minute");
       expect(yield* Queue.size(writes)).toBe(0);
       expect(listeners.size).toBe(0);
+    }),
+  );
+
+  it.effect("does not close a replacement setup terminal when an earlier run completes", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ distinctPids: true });
+      const run1 = yield* harness.start;
+      if (run1.status !== "started" || !run1.completion) return yield* Effect.die("no run1");
+      yield* harness.emit({ ...event, type: "output", data: "% \x1b[?2004h" });
+      const sentinel = (yield* Queue.take(harness.writes)).match(
+        /__T3_SETUP_DONE___[a-f0-9]+:/,
+      )?.[0];
+      yield* harness.emit({ ...event, type: "output", data: `${sentinel}0\r\n% ` });
+      const run2 = yield* harness.start;
+      expect(run2.status).toBe("started");
+      expect(harness.openedSessions).toHaveLength(2);
+      expect(harness.openedSessions[0]?.pid).not.toBe(harness.openedSessions[1]?.pid);
+      const closedBeforeCompletion = harness.closed.length;
+      expect(yield* run1.completion).toMatchObject({ exitCode: 0 });
+      expect(harness.closeIdleInputs).toContainEqual({
+        threadId,
+        terminalId,
+        expectedPid: harness.openedSessions[0]?.pid,
+      });
+      // The old completion's closeIdle targets its own pid, so the replacement stays open.
+      expect(harness.closed).toHaveLength(closedBeforeCompletion);
     }),
   );
 });

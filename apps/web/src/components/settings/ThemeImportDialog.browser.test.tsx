@@ -7,11 +7,12 @@ import {
   CUSTOM_THEMES_STORAGE_KEY,
   THEME_FILE_VERSION,
   getCustomThemes,
+  installCustomTheme,
   invalidateCustomThemes,
   themeColorToHex,
 } from "../../themePalette";
+import { parseVsCodeThemeFile } from "@t3tools/shared/vscodeThemeImport";
 import { ThemeImportDialog } from "./ThemeImportDialog";
-import { installCustomTheme } from "../../themePalette";
 import { parseThemeFile } from "../../themePalette";
 import { useThemeEditorStore } from "./themeEditorStore";
 import { SharedTooltipProvider } from "../ui/shared-tooltip";
@@ -321,4 +322,61 @@ describe("ThemeImportDialog JSONC imports", () => {
     expect(getCustomThemes().map((theme) => theme.label)).toEqual(["JSONC Night"]);
     expect(themeColorToHex(getCustomThemes()[0]!.colors.canvas)).toBe("#002b36");
   });
+});
+
+function vsCodeThemeFile(
+  fileName: string,
+  name: string,
+  type: "light" | "dark",
+  background: string,
+) {
+  return new File(
+    [JSON.stringify({ name, type, colors: { "editor.background": background }, tokenColors: [] })],
+    fileName,
+    { type: "application/json" },
+  );
+}
+
+const githubBatch = [
+  vsCodeThemeFile("github-dark.json", "GitHub Dark", "dark", "#0d1117"),
+  vsCodeThemeFile("github-light.json", "GitHub Light", "light", "#ffffff"),
+  vsCodeThemeFile("github.json", "GitHub", "dark", "#111827"),
+];
+
+describe("ThemeImportDialog batch imports", () => {
+  it.each([false, true])(
+    "numbers a paired theme that collides within the batch (installed: %s)",
+    async (alreadyInstalled) => {
+      using _themes = isolateThemes();
+      if (alreadyInstalled) {
+        installCustomTheme(
+          parseVsCodeThemeFile({ name: "GitHub", colors: { "editor.background": "#222222" } }),
+        );
+      }
+      const onOpenChange = vi.fn();
+      await using _screen = await render(
+        <ThemeImportDialog
+          open
+          onOpenChange={onOpenChange}
+          onImported={() => true}
+          onImportedMany={() => {}}
+        />,
+      );
+      await userEvent.upload(
+        document.querySelector<HTMLInputElement>('input[type="file"]')!,
+        githubBatch,
+      );
+
+      if (alreadyInstalled) {
+        await expect.element(page.getByText("Already installed")).toBeVisible();
+      } else {
+        await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      }
+      expect(getCustomThemes().map((theme) => [theme.id, theme.label])).toEqual([
+        ["github", "GitHub"],
+        ["github-2", "GitHub 2"],
+      ]);
+      if (!alreadyInstalled) expect(getCustomThemes()[0]!.variants?.dark).toBeDefined();
+    },
+  );
 });

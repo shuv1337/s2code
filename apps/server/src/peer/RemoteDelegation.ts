@@ -66,7 +66,11 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
-import { remoteQuestionNotice } from "./remoteQuestion.ts";
+import {
+  REMOTE_QUESTION_MESSAGE_PREFIX,
+  remoteQuestionNotice,
+  remoteQuestionPrefix,
+} from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** How long a follower waits on an ordinary child thread before checking again. */
@@ -1108,7 +1112,7 @@ const make = Effect.gen(function* () {
     known: Set<RuntimeRequestId>,
     pending: readonly RuntimeRequestId[],
   ) {
-    const prefix = `remote-question:${encodeURIComponent(taskId)}:`;
+    const prefix = remoteQuestionPrefix(taskId);
     for (const id of known) {
       if (pending.includes(id)) continue;
       const messageId = MessageId.make(`message:${prefix}${id}`);
@@ -1411,7 +1415,10 @@ const make = Effect.gen(function* () {
       Effect.map(({ task }) => task?.remoteChild?.stoppedThere === true),
     );
 
-  const following = new Map<NodeId, { again: boolean }>();
+  const following = new Map<
+    NodeId,
+    { again: boolean; readonly questions: Set<RuntimeRequestId> }
+  >();
 
   /**
    * `follow`, at most once per task. Asked again while it runs, say by a
@@ -1426,12 +1433,13 @@ const make = Effect.gen(function* () {
     Effect.suspend(() => {
       const running = following.get(taskId);
       if (running !== undefined) {
+        for (const id of questions) running.questions.add(id);
         running.again = true;
         return Effect.void;
       }
-      const state = { again: false };
+      const state = { again: false, questions: new Set(questions) };
       following.set(taskId, state);
-      return follow(parentThreadId, taskId, questions).pipe(
+      return follow(parentThreadId, taskId, state.questions).pipe(
         // Checked and released in one step, so a request between them is never lost.
         Effect.repeat({
           while: () => {
@@ -1564,7 +1572,7 @@ const make = Effect.gen(function* () {
                 runStatuses: ["queued"],
               })
               .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-            const prefix = "message:remote-question:";
+            const prefix = REMOTE_QUESTION_MESSAGE_PREFIX;
             const queued = new Map<string, Set<RuntimeRequestId>>();
             for (const { userMessageId } of runs) {
               if (!userMessageId?.startsWith(prefix)) continue;

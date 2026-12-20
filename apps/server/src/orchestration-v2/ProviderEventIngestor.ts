@@ -49,6 +49,8 @@ import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 import { boundFileChangeForStorage } from "./WireProjection.ts";
 import { toolOutputStorageCap } from "./toolOutputStorageCap.ts";
 
+import { isLaunchNoticeItem } from "./NotificationMailbox.ts";
+
 export class ProviderEventNormalizeError extends Schema.TaggedError<ProviderEventNormalizeError>()(
   "ProviderEventNormalizeError",
   {
@@ -831,7 +833,9 @@ export const layer: Layer.Layer<
                 (item?.type !== "user_message" && item?.type !== "notification") ||
                 item.runId !== input.event.runId ||
                 item.status === input.event.status ||
-                (item.status !== "pending" && item.status !== "completed")
+                (item.status !== "pending" && item.status !== "completed") ||
+                // A launch notice the provider dropped unread stays pending so it is requeued.
+                (input.event.status === "cancelled" && isLaunchNoticeItem(item))
               ) {
                 return [];
               }

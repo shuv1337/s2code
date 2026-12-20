@@ -10,9 +10,15 @@ export const browserApiCorsAllowedHeaders = [
   "dpop",
   "if-none-match",
   "if-modified-since",
+  // Disk-image previews probe with a suffix range (`bytes=-512`), which is not CORS-safelisted.
+  "range",
   ORCHESTRATION_PROTOCOL_HEADER,
 ] as const;
-export const browserApiCorsExposedHeaders = ["etag", ATTACHMENT_UPLOAD_OFFSET_HEADER] as const;
+export const browserApiCorsExposedHeaders = [
+  "etag",
+  "content-range",
+  ATTACHMENT_UPLOAD_OFFSET_HEADER,
+] as const;
 
 /** Origins of the Electron renderer, packaged and dev. */
 export const DESKTOP_RENDERER_ORIGINS = [

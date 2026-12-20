@@ -241,6 +241,7 @@ interface ChunkUploadReservation {
 const chunkUploadReservations = new Map<string, ChunkUploadReservation>();
 /** Attachments with a chunk being written; their reservation cannot go idle mid-transfer. */
 const activeChunkWriters = new Set<string>();
+const largeUploadCumulativeClaimedBytes = new Map<string, number>();
 const seededChunkReservationDirectories = new Set<string>();
 const reservationSeedGate = Semaphore.makeUnsafe(1);
 
@@ -318,17 +319,17 @@ function pruneAndSumClaimedBytes(
  */
 const reserveLargeUploadSpace = (directory: string, sizeBytes: number) => {
   const claimBytes = sizeBytes * 2;
+  const cumulativeClaimedBytes = () => largeUploadCumulativeClaimedBytes.get(directory) ?? 0;
   return Effect.acquireRelease(
     Effect.gen(function* () {
       yield* seedDirectoryChunkReservations(directory);
       const readFreeDiskBytes = yield* FreeDiskBytes;
       const claimedAtSample = pruneAndSumClaimedBytes(directory, yield* Clock.currentTimeMillis);
+      const cumulativeAtSample = cumulativeClaimedBytes();
       const freeBytes = yield* readFreeDiskBytes(directory);
-      // An upload that ended during the sample may not show in it, so its claim still counts.
-      const claimed = Math.max(
-        claimedAtSample,
-        pruneAndSumClaimedBytes(directory, yield* Clock.currentTimeMillis),
-      );
+      // An upload active at the sample or reserved during it may not show in the snapshot,
+      // so its whole claim counts.
+      const claimed = claimedAtSample + (cumulativeClaimedBytes() - cumulativeAtSample);
       if (freeBytes < LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES + claimed + claimBytes) {
         return false;
       }
@@ -336,6 +337,7 @@ const reserveLargeUploadSpace = (directory: string, sizeBytes: number) => {
         directory,
         (largeUploadClaimedBytes.get(directory) ?? 0) + claimBytes,
       );
+      largeUploadCumulativeClaimedBytes.set(directory, cumulativeClaimedBytes() + claimBytes);
       return true;
     }),
     (reserved) =>

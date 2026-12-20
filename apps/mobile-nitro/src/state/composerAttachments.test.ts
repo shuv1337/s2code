@@ -1,12 +1,19 @@
+import type { EditQueuedRunInput } from "@t3tools/client-runtime/operations";
 import {
   ATTACHMENT_UPLOAD_CHUNK_BYTES,
   AuthOrchestrationOperateScope,
+  ChatAttachmentId,
+  ComposerContextId,
+  MessageId,
+  ProviderInstanceId,
+  RunId,
   EnvironmentId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -23,7 +30,12 @@ import {
   uploadAttachmentsForSend,
   uploadStatusesAtom,
 } from "./composerAttachments.ts";
-import { readComposerDraft, setNewChatTarget } from "./composerDrafts.ts";
+import {
+  composerDraftContext,
+  readComposerDraft,
+  setComposerDraftText,
+  setNewChatTarget,
+} from "./composerDrafts.ts";
 
 const {
   registry,
@@ -719,4 +731,73 @@ it("falls back to single-request uploadCacheFile when chunkedUploads is absent",
   });
   expect(uploadCacheFile).toHaveBeenCalledTimes(1);
   expect(uploadCacheFileSlice).not.toHaveBeenCalled();
+});
+
+vi.mock("../features/notifications/pushRegistration.ts", () => ({}));
+vi.mock("../features/voice/voiceSession.ts", () => ({ globalVoiceSession: { cancel: vi.fn() } }));
+vi.mock("./threads.ts", () => ({
+  threadEnvironment: {
+    snapshotAtom: () => Atom.make(null),
+    editQueuedRun: {
+      run: (_: unknown, { input }: { input: EditQueuedRunInput }) =>
+        Effect.sync(() => {
+          saved = input;
+        }),
+    },
+  },
+  environmentThreadDetails: {
+    statusAtom: () => Atom.make("live"),
+    quietThreadAtom: () => Atom.make({ projection: { runs: [{ id: runId, status: "queued" }] } }),
+  },
+}));
+
+const runId = RunId.make("queued");
+let saved: EditQueuedRunInput | undefined;
+
+it("saves without the queued file after deleting its last inline chip", async () => {
+  const { beginQueuedRunEdit, composerDraftKey, saveQueuedRunEdit } =
+    await import("./threadRun.ts");
+  const { environmentId } = environment("backspace", "connected", {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: 1_000_000 } } },
+  });
+  const ref = { environmentId, threadId: ThreadId.make("thread") };
+  const file = {
+    type: "file",
+    id: ChatAttachmentId.make("notes"),
+    name: "notes.txt",
+    mimeType: "text/plain",
+    sizeBytes: 12,
+  } as const;
+  const record = {
+    version: 1,
+    kind: "file",
+    contextId: ComposerContextId.make("ctx-notes"),
+    attachmentId: file.id,
+    label: file.name,
+    name: file.name,
+    mimeType: file.mimeType,
+    sizeBytes: file.sizeBytes,
+  } as const;
+  const originalText = "Summarize " + formatComposerContextReference(record);
+  beginQueuedRunEdit(ref, {
+    runId,
+    messageId: MessageId.make("message"),
+    originalText,
+    existingAttachments: [file],
+    context: { version: 1, records: [record] },
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    followsThreadSelection: true,
+  });
+  const key = composerDraftKey(ref);
+  expect(readComposerDraft(key).text).toBe(originalText);
+  setComposerDraftText(key, "Summarize ");
+  const text = readComposerDraft(key).text.trim();
+  expect(text).toBe("Summarize");
+  runAtomCommand.mockImplementationOnce((_registry, _command, request) => {
+    saved = request.input;
+    return Promise.resolve({ _tag: "Success", value: undefined });
+  });
+  expect(await saveQueuedRunEdit(ref, text, [], composerDraftContext(key, text))).toBeNull();
+  expect(saved?.edit?.attachments).toEqual([]);
+  expect(saved?.edit?.context?.records).toEqual([]);
 });
