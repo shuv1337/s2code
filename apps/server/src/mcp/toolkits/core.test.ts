@@ -19,6 +19,7 @@ import {
   MessageId,
   NodeId,
   OrchestratorMcpThreadReadResult,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -594,6 +595,20 @@ it.effect("resolves reused attachment references from stored metadata", () =>
       [stored],
     ).pipe(Effect.flip);
     expect(failure.code).toBe("invalid_request");
+    // A user's upload past the agent cap stays in its thread even though the caller named it small.
+    const large = {
+      type: "file" as const,
+      id: "calling-large-file",
+      name: "large.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1,
+    };
+    const oversized = yield* AttachmentHandlers.resolveAttachmentReferences(
+      [{ ...large, sizeBytes: 1 }],
+      [],
+      [large],
+    ).pipe(Effect.flip);
+    expect(oversized.code).toBe("invalid_request");
   }),
 );
 
@@ -1297,6 +1312,7 @@ it.effect("replays an attachment send after the client loses the reply", () => {
 it.effect("forwards the calling thread's sent attachment to another thread as its own copy", () => {
   const targetThreadId = ThreadId.make("mcp-core-forward-target");
   const strangerThreadId = ThreadId.make("mcp-core-forward-stranger");
+  const archivedRaceThreadId = ThreadId.make("mcp-core-forward-archived-race");
   const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
@@ -1364,6 +1380,20 @@ it.effect("forwards the calling thread's sent attachment to another thread as it
       messages: [{ attachments: [own] }],
     });
 
+    // A target archived while its copy is made keeps nothing; the source is untouched.
+    const raced = yield* call(
+      "t3_thread_send_attachments",
+      { threadId: archivedRaceThreadId, attachments: [own] },
+      scope,
+    );
+    expect(declaredFailure(raced)).toMatchObject({ code: "thread_not_sendable" });
+    expect(
+      (yield* fs.readDirectory(config.attachmentsDir)).filter((entry) =>
+        entry.startsWith(`${archivedRaceThreadId}-`),
+      ),
+    ).toEqual([]);
+    expect(yield* fs.exists(stored(own.id))).toBe(true);
+
     yield* fs.remove(stored(own.id));
     expect(new Uint8Array(yield* fs.readFile(stored(copy.id)))).toEqual(bytes);
     yield* worker.drain();
@@ -1383,9 +1413,20 @@ it.effect("forwards the calling thread's sent attachment to another thread as it
         Layer.provideMerge(
           layerCoreSupport({
             prefix: "t3-mcp-attachment-forward-",
-            seedThreads: [threadId, targetThreadId, strangerThreadId].map((id) =>
-              McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null }),
+            seedThreads: [threadId, targetThreadId, strangerThreadId, archivedRaceThreadId].map(
+              (id) => McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null }),
             ),
+            // The handler saw the target unarchived; it is archived before the send commits.
+            wrapThreads: (real) => ({
+              sendToThread: (input) =>
+                input.threadId === archivedRaceThreadId
+                  ? Effect.fail(
+                      new ThreadManagement.ThreadManagementThreadArchivedError({
+                        threadId: input.threadId,
+                      }),
+                    )
+                  : real.sendToThread(input),
+            }),
             adapterRegistry: ProviderAdapterRegistry.layerSingle(
               McpToolkitSupport.makeScriptedProviderAdapter({
                 instanceId: ProviderInstanceId.make("codex"),

@@ -47,6 +47,7 @@ function dispatchWasNotAccepted(
     case "ThreadManagementProviderInstanceUnavailableError":
     case "ThreadManagementModelAliasUnavailableError":
     case "ThreadManagementWorktreeRestoreError":
+    case "ThreadManagementThreadArchivedError":
       return true;
     default:
       return false;

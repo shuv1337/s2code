@@ -1,4 +1,9 @@
-import { type ChatAttachment, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  type ChatAttachment,
+  MessageId,
+  OrchestratorMcpFailure,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+} from "@t3tools/contracts";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -72,6 +77,14 @@ export function resolveAttachmentReferences(
           code: "invalid_request",
           message:
             "Attachments must be pending uploads, or already sent in the target thread or the calling thread. Upload any other file with `t3_attachment_prepare_upload`.",
+        }),
+      );
+    // Input validation saw the caller's size; a user's upload in the calling thread can be larger.
+    if (forwarded.type === "file" && forwarded.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES)
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Attachment '${forwarded.name}' is larger than the ${PROVIDER_SEND_TURN_MAX_FILE_BYTES / (1024 * 1024)} MiB an agent can send.`,
         }),
       );
     forwardedIds.add(forwarded.id);
