@@ -2453,6 +2453,19 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
     );
 
+    it.effect("search lists every model named by its exact id, across providers", () =>
+      Effect.gen(function* () {
+        assert.deepEqual(listing(yield* capabilitiesWith("GPT-6 oc/m05 oc/m02")), [
+          { id: codexInstanceId, models: ["gpt-6"], omitted: 0 },
+          { id: opencodeInstanceId, models: ["oc/m05"], omitted: 0 },
+        ]);
+        assert.deepEqual(listing(yield* capabilitiesWith("gpt 6")), [
+          { id: codexInstanceId, models: ["gpt-6"], omitted: 0 },
+          { id: opencodeInstanceId, models: [], omitted: 0 },
+        ]);
+      }),
+    );
+
     it.effect("search matches accents written precomposed or with combining marks", () =>
       Effect.gen(function* () {
         // The name is decomposed (NFD); searches arrive in either form, or as an unaccented prefix.

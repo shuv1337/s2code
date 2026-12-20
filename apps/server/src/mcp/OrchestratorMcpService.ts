@@ -465,9 +465,13 @@ function listCapabilityModels(input: {
       (!providerText.includes(term) || visible.some((model) => modelText(model).includes(term))),
   );
   if (modelTerms.length > 0) {
+    // An exact id also matches alone, so one search can name several models.
     const matches = visible.filter((model) => {
       const text = modelText(model);
-      return modelTerms.every((term) => text.includes(term));
+      const slug = model.slug.normalize("NFD").toLowerCase();
+      return (
+        modelTerms.some((term) => term === slug) || modelTerms.every((term) => text.includes(term))
+      );
     });
     const listed = matches.slice(0, LISTED_MODEL_LIMIT);
     return { listed, omitted: matches.length - listed.length };
