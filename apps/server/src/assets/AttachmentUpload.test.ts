@@ -689,4 +689,181 @@ describe("AttachmentUpload", () => {
       );
     },
   );
+
+  it.effect(
+    "caps each chunk at 32 MiB with or without Content-Length and rolls back overflow",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const send = yield* makeUploadRouteHandler;
+          const sizeBytes = ATTACHMENT_UPLOAD_CHUNK_BYTES * 2 + 16;
+          const issued = yield* issueAttachmentUploadUrl({
+            type: "file",
+            name: "oversized.bin",
+            mimeType: "application/octet-stream",
+            sizeBytes,
+          });
+          const claims = yield* validateAttachmentUploadToken(
+            issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
+          );
+          if (!claims) throw new Error("Expected upload claims");
+          const partPath = path.join(
+            config.attachmentsDir,
+            `${issued.attachmentId}.bin.${sizeBytes}.upload.part`,
+          );
+          const fullChunk = new Uint8Array(ATTACHMENT_UPLOAD_CHUNK_BYTES);
+          const overflow = () => Stream.make(fullChunk, new Uint8Array(1));
+
+          const declaredOverflow = yield* send(
+            `https://backend.example${issued.relativeUrl}?offset=0`,
+            {
+              method: "POST",
+              headers: { "content-length": String(ATTACHMENT_UPLOAD_CHUNK_BYTES + 1) },
+              body: new Uint8Array(ATTACHMENT_UPLOAD_CHUNK_BYTES + 1),
+            },
+          );
+          expect(declaredOverflow.status).toBe(400);
+          expect(yield* fileSystem.exists(partPath)).toBe(false);
+
+          expect(yield* storeAttachmentUploadChunk(claims, 0, undefined, overflow())).toMatchObject(
+            { ok: false, status: 400 },
+          );
+          expect(yield* fileSystem.exists(partPath)).toBe(false);
+
+          expect(
+            yield* storeAttachmentUploadChunk(claims, 0, undefined, Stream.make(fullChunk)),
+          ).toMatchObject({
+            ok: true,
+            complete: false,
+            uploadOffset: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+          });
+          expect(
+            yield* storeAttachmentUploadChunk(
+              claims,
+              ATTACHMENT_UPLOAD_CHUNK_BYTES,
+              undefined,
+              overflow(),
+            ),
+          ).toMatchObject({ ok: false, status: 400 });
+          expect((yield* fileSystem.stat(partPath)).size).toBe(
+            BigInt(ATTACHMENT_UPLOAD_CHUNK_BYTES),
+          );
+        }),
+      ).pipe(
+        Effect.provideService(FreeDiskBytes, () => Effect.succeed(Number.POSITIVE_INFINITY)),
+        Effect.provide(layerTest),
+      ),
+  );
+
+  it.effect("deletes a pending upload only after its in-flight final chunk settles", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const issued = yield* issueAttachmentUploadUrl({
+        type: "file",
+        name: "racing.bin",
+        mimeType: "application/octet-stream",
+        sizeBytes: 4,
+      });
+      const claims = yield* validateAttachmentUploadToken(
+        issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
+      );
+      if (!claims) throw new Error("Expected upload claims");
+
+      const reading = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const chunk = yield* storeAttachmentUploadChunk(
+        claims,
+        0,
+        4,
+        Stream.make(new Uint8Array([1, 2, 3, 4])).pipe(
+          Stream.concat(
+            Stream.fromEffect(
+              Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(release))),
+            ).pipe(Stream.drain),
+          ),
+        ),
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(reading);
+
+      const deletion = yield* deletePendingAttachment(issued.attachmentId).pipe(Effect.forkChild);
+      yield* Deferred.succeed(release, undefined);
+      expect(yield* Fiber.join(chunk)).toMatchObject({ ok: true, complete: true });
+      yield* Fiber.join(deletion);
+
+      expect(
+        yield* fileSystem.exists(path.join(config.attachmentsDir, `${issued.attachmentId}.bin`)),
+      ).toBe(false);
+      expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "keeps the disk reservation of a chunk still being written past the idle window",
+    () => {
+      const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1024;
+      // One byte short of holding a whole second upload next to the first.
+      const freeDiskBytes = 1024 ** 3 + sizeBytes * 4 - 1;
+      return Effect.scoped(
+        Effect.gen(function* () {
+          resetChunkUploadReservationStateForTest();
+          yield* Effect.addFinalizer(() => Effect.sync(resetChunkUploadReservationStateForTest));
+          yield* TestClock.setTime(Date.parse("2026-12-19T12:00:00Z"));
+          const largeClaims = Effect.fn(function* (name: string) {
+            const issued = yield* issueAttachmentUploadUrl({
+              type: "file",
+              name,
+              mimeType: "video/mp4",
+              sizeBytes,
+            });
+            const claims = yield* validateAttachmentUploadToken(
+              issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
+            );
+            if (!claims) throw new Error("Expected upload claims");
+            return claims;
+          });
+          const first = yield* largeClaims("slow.mp4");
+          const second = yield* largeClaims("second.mp4");
+
+          const reading = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const slowChunk = yield* storeAttachmentUploadChunk(
+            first,
+            0,
+            1024,
+            Stream.make(new Uint8Array(1024)).pipe(
+              Stream.concat(
+                Stream.fromEffect(
+                  Deferred.succeed(reading, undefined).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                  ),
+                ).pipe(Stream.drain),
+              ),
+            ),
+          ).pipe(Effect.forkChild);
+          yield* Deferred.await(reading);
+
+          yield* TestClock.adjust(CHUNK_UPLOAD_RESERVATION_IDLE_MS + 60_000);
+          expect(
+            yield* storeAttachmentUploadChunk(
+              second,
+              0,
+              1024,
+              Stream.die("A refused chunk must not be read."),
+            ),
+          ).toMatchObject({ ok: false, status: 507 });
+
+          yield* Deferred.succeed(release, undefined);
+          expect(yield* Fiber.join(slowChunk)).toMatchObject({ ok: true, uploadOffset: 1024 });
+        }),
+      ).pipe(
+        Effect.provideService(FreeDiskBytes, () => Effect.succeed(freeDiskBytes)),
+        Effect.provide(layerTest),
+      );
+    },
+  );
 });

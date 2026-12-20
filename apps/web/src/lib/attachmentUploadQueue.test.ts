@@ -859,4 +859,30 @@ describe("attachmentUploadQueue", () => {
       reason: "Upload rejected (409)",
     });
   });
+
+  it.each([
+    { label: "a 200 without Upload-Offset", status: 200, offset: null },
+    { label: "a 202 that reaches the file size", status: 202, offset: "end" },
+    { label: "a 409 at end of file", status: 409, offset: "end" },
+  ] as const)("fails a chunked upload that ends with $label instead of a 204", async (scenario) => {
+    setServerChunkedUploads(firstEnvironment, true);
+    const file = makeLargeFile(`unfinalized-${scenario.status}`);
+    startAttachmentUpload({ environmentId: firstEnvironment, image: file });
+    await Promise.resolve();
+
+    const settled = awaitAttachmentUploads([file.id]);
+    TestXmlHttpRequest.requests[0]!.complete(
+      scenario.status,
+      scenario.offset === null
+        ? undefined
+        : { [ATTACHMENT_UPLOAD_OFFSET_HEADER]: String(file.sizeBytes) },
+    );
+    await settled;
+
+    expect(TestXmlHttpRequest.requests).toHaveLength(1);
+    expect(readAttachmentUpload(file.id)).toMatchObject({
+      status: "failed",
+      reason: `Upload rejected (${scenario.status})`,
+    });
+  });
 });

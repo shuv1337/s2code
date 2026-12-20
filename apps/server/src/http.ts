@@ -1,6 +1,7 @@
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as Mime from "effect/http/Mime";
 import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
   ATTACHMENT_UPLOAD_OFFSET_HEADER,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -994,7 +995,7 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
         if (
           contentLength === null ||
           contentLength < 1 ||
-          contentLength > claims.sizeBytes - offset
+          contentLength > Math.min(claims.sizeBytes - offset, ATTACHMENT_UPLOAD_CHUNK_BYTES)
         ) {
           return HttpServerResponse.text("Invalid chunk Content-Length.", { status: 400 });
         }

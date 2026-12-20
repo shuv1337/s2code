@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
   ATTACHMENT_UPLOAD_URL_TTL_MS,
   type AttachmentCreateUploadUrlInput,
   AttachmentUploadSigningKeyError,
@@ -238,11 +239,14 @@ interface ChunkUploadReservation {
 }
 
 const chunkUploadReservations = new Map<string, ChunkUploadReservation>();
+/** Attachments with a chunk being written; their reservation cannot go idle mid-transfer. */
+const activeChunkWriters = new Set<string>();
 const seededChunkReservationDirectories = new Set<string>();
 const reservationSeedGate = Semaphore.makeUnsafe(1);
 
 export function resetChunkUploadReservationStateForTest(): void {
   chunkUploadReservations.clear();
+  activeChunkWriters.clear();
   seededChunkReservationDirectories.clear();
 }
 
@@ -292,7 +296,10 @@ function pruneAndSumClaimedBytes(
 ): number {
   let total = largeUploadClaimedBytes.get(directory) ?? 0;
   for (const [attachmentId, reservation] of chunkUploadReservations) {
-    if (nowMs - reservation.updatedAtMs > CHUNK_UPLOAD_RESERVATION_IDLE_MS) {
+    if (
+      !activeChunkWriters.has(attachmentId) &&
+      nowMs - reservation.updatedAtMs > CHUNK_UPLOAD_RESERVATION_IDLE_MS
+    ) {
       chunkUploadReservations.delete(attachmentId);
       continue;
     }
@@ -620,6 +627,7 @@ export const storeAttachmentUploadChunk = Effect.fn("AttachmentUpload.storeChunk
   return yield* withAttachmentChunkGate(
     claims.attachmentId,
     Effect.gen(function* () {
+      activeChunkWriters.add(claims.attachmentId);
       yield* fileSystem.makeDirectory(directory, { recursive: true });
 
       const finalStat = yield* statOrNull(finalPath);
@@ -653,7 +661,7 @@ export const storeAttachmentUploadChunk = Effect.fn("AttachmentUpload.storeChunk
         } satisfies StoreAttachmentUploadChunkResult;
       }
 
-      const maxChunkBytes = claims.sizeBytes - offset;
+      const maxChunkBytes = Math.min(claims.sizeBytes - offset, ATTACHMENT_UPLOAD_CHUNK_BYTES);
       if (
         offset < 0 ||
         maxChunkBytes <= 0 ||
@@ -829,7 +837,7 @@ export const storeAttachmentUploadChunk = Effect.fn("AttachmentUpload.storeChunk
         complete: true,
         uploadOffset: claims.sizeBytes,
       } satisfies StoreAttachmentUploadChunkResult;
-    }),
+    }).pipe(Effect.ensuring(Effect.sync(() => activeChunkWriters.delete(claims.attachmentId)))),
   ).pipe(
     Effect.catch((cause) =>
       Effect.logError("Failed to persist attachment upload chunk.", {
@@ -847,46 +855,52 @@ export const storeAttachmentUploadChunk = Effect.fn("AttachmentUpload.storeChunk
   );
 });
 
+const removePendingAttachmentFiles =
+  /* Shares the enclosing AttachmentUpload.deletePending span. */
+  Effect.fnUntraced(function* (attachmentId: string) {
+    chunkUploadReservations.delete(attachmentId);
+    const config = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const attachmentPath = resolveAttachmentPathById({
+      attachmentsDir: config.attachmentsDir,
+      attachmentId,
+    });
+    if (attachmentPath) {
+      yield* Effect.forEach(
+        attachmentStoragePaths(attachmentPath),
+        (storedPath) => fileSystem.remove(storedPath, { force: true }).pipe(Effect.ignore),
+        { discard: true },
+      );
+    }
+
+    const entries = yield* fileSystem
+      .readDirectory(config.attachmentsDir)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+    yield* Effect.forEach(
+      entries,
+      (entry) => {
+        if (parseChunkUploadPartEntry(entry)?.attachmentId !== attachmentId) {
+          return Effect.void;
+        }
+        const partPath = resolveAttachmentRelativePath({
+          attachmentsDir: config.attachmentsDir,
+          relativePath: entry,
+        });
+        return partPath
+          ? fileSystem.remove(partPath, { force: true }).pipe(Effect.ignore)
+          : Effect.void;
+      },
+      { discard: true },
+    );
+    chunkUploadReservations.delete(attachmentId);
+  });
+
 export const deletePendingAttachment = Effect.fn("AttachmentUpload.deletePending")(function* (
   attachmentId: string,
 ) {
   if (parseThreadSegmentFromAttachmentId(attachmentId) !== PENDING_ATTACHMENT_THREAD_SEGMENT) {
     return;
   }
-
-  chunkUploadReservations.delete(attachmentId);
-  const config = yield* ServerConfig.ServerConfig;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const attachmentPath = resolveAttachmentPathById({
-    attachmentsDir: config.attachmentsDir,
-    attachmentId,
-  });
-  if (attachmentPath) {
-    yield* Effect.forEach(
-      attachmentStoragePaths(attachmentPath),
-      (storedPath) => fileSystem.remove(storedPath, { force: true }).pipe(Effect.ignore),
-      { discard: true },
-    );
-  }
-
-  const entries = yield* fileSystem
-    .readDirectory(config.attachmentsDir)
-    .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-  yield* Effect.forEach(
-    entries,
-    (entry) => {
-      if (parseChunkUploadPartEntry(entry)?.attachmentId !== attachmentId) {
-        return Effect.void;
-      }
-      const partPath = resolveAttachmentRelativePath({
-        attachmentsDir: config.attachmentsDir,
-        relativePath: entry,
-      });
-      return partPath
-        ? fileSystem.remove(partPath, { force: true }).pipe(Effect.ignore)
-        : Effect.void;
-    },
-    { discard: true },
-  );
-  chunkUploadReservations.delete(attachmentId);
+  // Waits out an in-flight chunk so a final chunk cannot publish the file after this returns.
+  yield* withAttachmentChunkGate(attachmentId, removePendingAttachmentFiles(attachmentId));
 });

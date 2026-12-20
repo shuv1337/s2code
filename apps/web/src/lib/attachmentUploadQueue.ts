@@ -251,7 +251,8 @@ async function uploadBytes(input: {
 
   let offset = 0;
   let resyncCount = 0;
-  while (offset < input.file.size) {
+  // Only a 204 means the server published the file; any other path to EOF is a failure.
+  for (;;) {
     const chunkOffset = offset;
     const chunk = input.file.slice(
       chunkOffset,
@@ -269,32 +270,30 @@ async function uploadBytes(input: {
       },
       onTransportFailure: input.onTransportFailure,
     });
-    if (response.status === 409) {
-      const serverOffset = response.uploadOffset;
-      if (
-        serverOffset !== null &&
-        serverOffset >= 0 &&
-        serverOffset <= input.file.size &&
-        resyncCount < MAX_CHUNK_UPLOAD_RESYNCS
-      ) {
-        resyncCount += 1;
-        offset = serverOffset;
-        if (serverOffset === input.file.size) {
-          break;
-        }
-        continue;
-      }
-      throw uploadRejectedError(response.status);
-    }
     if (response.status === 204) {
-      break;
+      return;
     }
-    const nextOffset = response.uploadOffset;
-    if (nextOffset !== null && nextOffset > offset && nextOffset <= input.file.size) {
-      offset = nextOffset;
-    } else {
-      offset += chunk.size;
+    const serverOffset = response.uploadOffset;
+    if (
+      response.status === 409 &&
+      serverOffset !== null &&
+      serverOffset < input.file.size &&
+      resyncCount < MAX_CHUNK_UPLOAD_RESYNCS
+    ) {
+      resyncCount += 1;
+      offset = serverOffset;
+      continue;
     }
+    if (
+      response.status === 202 &&
+      serverOffset !== null &&
+      serverOffset > chunkOffset &&
+      serverOffset < input.file.size
+    ) {
+      offset = serverOffset;
+      continue;
+    }
+    throw uploadRejectedError(response.status);
   }
 }
 
