@@ -3320,7 +3320,11 @@ const make = Effect.gen(function* () {
         host: project.host,
         query: String(input.number),
       });
-      return items.find((item) => item.number === input.number)?.kind ?? null;
+      // GitLab numbers issues and merge requests apart, so one number can name both.
+      const kinds = new Set(
+        items.filter((item) => item.number === input.number).map((item) => item.kind),
+      );
+      return kinds.has("change-request") ? "change-request" : kinds.has("issue") ? "issue" : null;
     },
     Effect.orElseSucceed(() => null),
   );

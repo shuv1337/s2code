@@ -197,6 +197,15 @@ it.effect("names a number the host knows as an issue, and nothing when it cannot
                         state: "open",
                       },
                       { reference: "#12", kind: "issue", number: 12, title: "Bug", state: "open" },
+                      // GitLab lists an issue before the merge request that shares its number.
+                      { reference: "#13", kind: "issue", number: 13, title: "Bug", state: "open" },
+                      {
+                        reference: "!13",
+                        kind: "change-request",
+                        number: 13,
+                        title: "Fix",
+                        state: "open",
+                      },
                     ] as const,
                     truncated: false,
                   }),
@@ -206,10 +215,11 @@ it.effect("names a number the host knows as an issue, and nothing when it cannot
     });
     const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 12 };
     assert.strictEqual(yield* service.referenceKind(ref), "issue");
-    assert.strictEqual(yield* service.referenceKind({ ...ref, number: 13 }), null);
+    assert.strictEqual(yield* service.referenceKind({ ...ref, number: 13 }), "change-request");
+    assert.strictEqual(yield* service.referenceKind({ ...ref, number: 14 }), null);
     unreachable = true;
     assert.strictEqual(yield* service.referenceKind(ref), null);
-    assert.deepStrictEqual(queries, ["12", "13"]);
+    assert.deepStrictEqual(queries, ["12", "13", "14"]);
   }),
 );
 

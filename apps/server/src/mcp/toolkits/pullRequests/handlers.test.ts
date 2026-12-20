@@ -1196,10 +1196,14 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
     it.effect("reads a PR whose URL is passed as repository, refusing other URLs", () =>
       Effect.gen(function* () {
         const asked: Array<PullRequestRef> = [];
+        const mutations: Array<string> = [];
         const harness = yield* makeHarness({
           pullRequests: {
             detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
             activity: () => Effect.succeed(activity),
+            update: () => Effect.sync(() => void mutations.push("update")),
+            runAction: () => Effect.sync(() => mutations.push("merge")).pipe(Effect.as(undefined)),
+            checkLogs: () => Effect.sync(() => mutations.push("checkLogs")).pipe(Effect.as([])),
           },
         });
         const url = "https://github.com/T3Tools/T3Code/pull/123/files";
@@ -1213,17 +1217,39 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           { host: "github.com", repository: "t3tools/t3code", number: 123 },
           { host: "github.com", repository: "t3tools/t3code", number: 123 },
         ]);
+        const refusal = 'Pass repository ("owner/name") and number instead of a URL.';
         const conflicting = yield* harness
           .call("pull_request_read", { repository: url, number: 7 })
           .pipe(Effect.flip);
-        expect(conflicting.message).toBe(
-          "repository is the URL of PR #123, but number is 7. Pass repository as owner/name and number.",
-        );
-        const notPullRequest = yield* harness
-          .call("pull_request_read", { repository: "https://github.com/T3Tools/T3Code" })
-          .pipe(Effect.flip);
-        expect(notPullRequest._tag).toBe("PullRequestRepositoryInvalidError");
+        expect(conflicting).toMatchObject({
+          code: "invalid_request",
+          message: `repository is the URL of PR #123, but number is 7. ${refusal}`,
+        });
+        for (const repository of [
+          "https://github.com/T3Tools/T3Code",
+          // Forgejo's shape, which GitHub does not serve.
+          "https://github.com/group/acme/web/pulls/12",
+          "https://github.com:8443/T3Tools/T3Code/pull/123",
+        ]) {
+          const refused = yield* harness
+            .call("pull_request_read", { repository })
+            .pipe(Effect.flip);
+          expect(refused).toMatchObject({ code: "invalid_request", message: refusal });
+        }
+        const writes = [
+          harness.call("pull_request_merge", { repository: url, expectedHeadSha: "head-1" }),
+          harness.call("pull_request_update", { repository: url, title: "Retitled" }),
+          harness.call("ci_logs", { repository: url }),
+        ];
+        for (const write of writes) {
+          expect(yield* Effect.flip(write)).toMatchObject({
+            code: "invalid_request",
+            message: refusal,
+          });
+        }
         expect(asked).toHaveLength(2);
+        expect(mutations).toEqual([]);
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
       }),
     );
 
