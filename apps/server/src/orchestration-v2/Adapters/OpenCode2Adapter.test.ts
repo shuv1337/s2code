@@ -3041,6 +3041,127 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  const movedServer = "t3-code-c26f2f1fb6fbbcc2";
+  const movedWorktree = "/work/opencode2-worktree";
+  const addT3At = (directory: string, response: unknown = null) =>
+    req(
+      "mcp.add",
+      {
+        server: movedServer,
+        "location[directory]": directory,
+        config: {
+          type: "remote",
+          url: "http://127.0.0.1:3773/mcp",
+          headers: { Authorization: "Bearer thread-credential" },
+          oauth: false,
+        },
+      },
+      response,
+    );
+  const movedTo = (directory: string) =>
+    ev("session.moved", { sessionID: SESSION, location: { directory }, projectID: "global" });
+
+  it.effect("keeps T3 MCP in the directory the session moved to", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpProviderSessions.McpProviderSessions;
+      yield* Effect.addFinalizer(() => mcp.clear(threadId));
+      yield* setMcpSession(mcp);
+      const { thread } = yield* openResumed([
+        ...addT3At(WORK),
+        ...promptSeq(),
+        movedTo(" "),
+        movedTo(movedWorktree),
+        ...addT3At(movedWorktree),
+        execOk(),
+        ...req("mcp.remove", { server: movedServer, "location[directory]": WORK }),
+        ...addT3At(movedWorktree),
+        ...promptSeq(),
+        execOk(),
+        ...req("mcp.remove", { server: movedServer, "location[directory]": movedWorktree }),
+      ]);
+      for (let i = 0; i < 2; i++) {
+        const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
+        if (i === 0) yield* TestClock.adjust("250 millis");
+        assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
+      }
+    }),
+  );
+
+  it.effect("removes the moved server once an add the unload outran lands", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpProviderSessions.McpProviderSessions;
+      yield* Effect.addFinalizer(() => mcp.clear(threadId));
+      yield* setMcpSession(mcp);
+      const adding = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const removedMoved = yield* Deferred.make<boolean>();
+      let calls = 0;
+      const { harness, thread } = yield* openResumed(
+        [
+          ...addT3At(WORK),
+          ...promptSeq(),
+          movedTo(movedWorktree),
+          ...addT3At(movedWorktree),
+          execOk(),
+          ...req("mcp.remove", { server: movedServer, "location[directory]": WORK }),
+          ...req("mcp.remove", { server: movedServer, "location[directory]": movedWorktree }),
+          ...req("mcp.remove", { server: movedServer, "location[directory]": movedWorktree }),
+        ],
+        {
+          // Calls to the server's path: both adds, the unload's removal, then the moved one's,
+          // held open so shutdown deterministically retries it.
+          beforeResponse: (path) => {
+            if (!path.endsWith(movedServer)) return Effect.void;
+            calls += 1;
+            if (calls === 2) {
+              return Deferred.succeed(adding, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+              );
+            }
+            return calls === 4
+              ? Deferred.isDone(release).pipe(
+                  Effect.tap((afterAdd) => Deferred.succeed(removedMoved, afterAdd)),
+                  Effect.flatMap((afterAdd) => (afterAdd ? Effect.never : Effect.void)),
+                )
+              : Effect.void;
+          },
+        },
+      );
+      const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
+      yield* TestClock.adjust("250 millis");
+      assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
+      yield* Deferred.await(adding);
+      yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });
+      yield* Deferred.succeed(release, undefined);
+      assert.isTrue(
+        yield* Deferred.await(removedMoved),
+        "removed the moved server before its add landed",
+      );
+    }),
+  );
+
+  it.effect("removes the moved server on unload even when its add timed out", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpProviderSessions.McpProviderSessions;
+      yield* Effect.addFinalizer(() => mcp.clear(threadId));
+      yield* setMcpSession(mcp);
+      const { harness, thread } = yield* openResumed([
+        ...addT3At(WORK),
+        ...promptSeq(),
+        movedTo(movedWorktree),
+        ...addT3At(movedWorktree, "<hang>"),
+        execOk(),
+        ...req("mcp.remove", { server: movedServer, "location[directory]": movedWorktree }),
+        ...req("mcp.remove", { server: movedServer, "location[directory]": WORK }),
+      ]);
+      const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
+      yield* TestClock.adjust("250 millis");
+      assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
+      yield* TestClock.adjust("5 seconds");
+      yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });
+    }),
+  );
+
   it.effect("keeps a thread's own MCP servers and skill switches in step with settings", () =>
     Effect.gen(function* () {
       const mcp = yield* McpProviderSessions.McpProviderSessions;

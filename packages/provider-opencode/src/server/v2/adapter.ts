@@ -4082,6 +4082,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         yield* syncRosterAncestors(shell.state);
         return;
       }
+      if (event.type === "session.moved") {
+        const state = threads.get(event.data.sessionID);
+        if (state !== undefined) yield* followMove(state, event.data.location.directory);
+        return;
+      }
       const sessionId = sessionOfEvent(event);
       const cleared = sessionId === undefined ? undefined : clearing.get(sessionId);
       if (cleared !== undefined) {
@@ -5364,6 +5369,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       );
       if (removals.size === 0) strandedMcp.delete(sessionId);
     });
+    const strandMcp = (sessionId: string, servers: ReadonlyArray<McpAddress>) => {
+      const removals = strandedMcp.get(sessionId) ?? new Map<string, McpAddress>();
+      for (const { name, directory } of servers) {
+        removals.set(`${name}\0${directory}`, { name, directory });
+      }
+      strandedMcp.set(sessionId, removals);
+    };
 
     yield* Effect.addFinalizer(() =>
       Effect.forEach(
@@ -5376,6 +5388,38 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         { concurrency: 8, discard: true },
       ),
     );
+
+    // An agent can move its own session mid-turn (Shuvcode's session move tool). OpenCode keeps
+    // runtime MCP servers per directory, so T3's server must follow it there.
+    const followMove = Effect.fnUntraced(function* (state: ThreadState, directory: string) {
+      if (directory.trim().length === 0) return;
+      // T3's own resume and fork moves update the directory first, and their turn registers there.
+      if (directoryKey(directory) === directoryKey(state.directory)) return;
+      state.directory = directory;
+      if (state.t3Mcp === undefined) return;
+      const registration = { ...state.t3Mcp, directory };
+      state.t3Mcp = registration;
+      // Tracked as established only once added, so a failed add still counts as new to the next turn.
+      const follow = Effect.gen(function* () {
+        // Shutdown can interrupt an add that OpenCode still applies.
+        const added = yield* addT3Mcp(registration).pipe(
+          Effect.onInterrupt(() => removeMcp(registration)),
+        );
+        const live = threads.get(state.sessionId) === state;
+        if (added && live) {
+          state.mcp = [
+            ...state.mcp.filter((current) => !sameRegistration(current, registration)),
+            registration,
+          ];
+          return;
+        }
+        // A timed-out add may still land, so unload and shutdown remove it as well.
+        strandMcp(state.sessionId, [registration]);
+        // Unloaded while adding, after the unload's own removals.
+        if (!live) yield* retryStrandedMcp(state.sessionId);
+      });
+      yield* Effect.forkIn(follow, sessionScope);
+    });
 
     /**
      * Registers the thread's MCP servers every turn, since idle Location
@@ -6189,10 +6233,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
                 state.agent = agent;
               }
               // Refresh stale mode rules; running subagent updates are best effort because they outlive this turn.
-              const mcp = yield* mcpSetupFor(
-                turnInput.threadId,
-                directoryOf(turnInput.runtimePolicy.cwd),
-              );
+              // MCP servers go where the session lives, which an agent's own move can take off the thread's cwd.
+              const mcp = yield* mcpSetupFor(turnInput.threadId, state.directory);
               state.userServers = mcp.userServers;
               yield* writeRules(state, turnInput.runtimePolicy, mcp.userServers);
               // A root thread's seed or generated title is left to OpenCode, which titles the session itself.
@@ -6265,10 +6307,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
                   if (turn.prompt === undefined || streamFailure !== undefined) return yield* cause;
                   // A restarted server kept nothing of this turn's setup but the session.
                   const prepared = yield* Effect.gen(function* () {
-                    const mcp = yield* mcpSetupFor(
-                      turnInput.threadId,
-                      directoryOf(turnInput.runtimePolicy.cwd),
-                    );
+                    const mcp = yield* mcpSetupFor(turnInput.threadId, state.directory);
                     state.userServers = mcp.userServers;
                     yield* writeRules(state, turnInput.runtimePolicy, mcp.userServers);
                     yield* prepareTurn(
@@ -6691,14 +6730,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
           childOwners.delete(child);
           threads.delete(child);
         }
-        if (state.mcp.length > 0) {
-          const removals = strandedMcp.get(nativeId) ?? new Map<string, McpAddress>();
-          for (const { name, directory } of state.mcp) {
-            removals.set(`${name}\0${directory}`, { name, directory });
-          }
-          strandedMcp.set(nativeId, removals);
-          yield* retryStrandedMcp(nativeId);
-        }
+        strandMcp(nativeId, state.mcp);
+        yield* retryStrandedMcp(nativeId);
         strandedUserMcp.push(
           ...(yield* Effect.filter(
             state.userMcp,
