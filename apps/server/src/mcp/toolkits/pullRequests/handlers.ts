@@ -1,6 +1,7 @@
 import {
   CommandId,
   NonNegativeInt,
+  OrchestratorMcpFailure,
   type ProviderApprovalPushHooks,
   type PullRequestActivity,
   PullRequestListCursors,
@@ -334,6 +335,8 @@ const forgeFailureReason = (
 };
 const isPullRequestNotOpened = Schema.is(GitManager.GitPullRequestNotOpenedError);
 const isForgeError = Schema.is(PullRequestForgeError);
+const isForgeNotFound = (error: unknown): error is PullRequestForgeError =>
+  isForgeError(error) && error.reason === "not-found";
 const isGitManagerError = Schema.is(GitManagerError);
 const isGitCommandError = Schema.is(GitCommandError);
 
@@ -397,6 +400,46 @@ const pushHooksRefused = (answer: "declined" | "unconfirmed") =>
 
 // Each request is followed by one push, so the last approval is tried too.
 const PUSH_HOOKS_MAX_REQUESTS = 3;
+
+const URL_AS_REPOSITORY = 'Pass repository ("owner/name") and number instead of a URL.';
+// Read from the authority as written: URL drops a default port such as :443.
+const EXPLICIT_PORT = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*:\d+(?:[/?#]|$)/i;
+
+/**
+ * Agents often pass a PR's URL as repository. Only a read takes one, and only when its host's own
+ * forge parses it: the first forge to claim a path may not be the host's, and a link drops the
+ * port. Any other URL is refused, so no call falls back to the branch's PR or acts on another.
+ */
+const withRepositoryUrl = Effect.fn("PullRequestsToolkit.withRepositoryUrl")(function* (
+  input: ThreadPullRequestInput,
+  readsUrl: boolean,
+) {
+  const url = input.repository;
+  if (url === undefined || !url.includes("://")) return { input, linked: undefined };
+  const parsed = readsUrl ? sourceControlDefinitions.parseChangeRequestUrl(url) : null;
+  const owner =
+    parsed === null
+      ? undefined
+      : sourceControlDefinitions.recognizeRemote(`https://${parsed.link.host}`)?.kind;
+  if (
+    parsed === null ||
+    EXPLICIT_PORT.test(url) ||
+    (owner !== undefined && owner !== "unknown" && owner !== parsed.definition.kind)
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: URL_AS_REPOSITORY,
+    });
+  }
+  const linked = yield* resolveTarget({ url }, undefined);
+  if (input.number !== undefined && input.number !== linked.number) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: `repository is the URL of PR #${linked.number}, but number is ${input.number}. ${URL_AS_REPOSITORY}`,
+    });
+  }
+  return { input: { ...input, repository: linked.repository, number: linked.number }, linked };
+});
 
 /**
  * A request's state: the digest it asks about and which request of its call this is. A client
@@ -662,6 +705,22 @@ const make = Effect.gen(function* () {
       cause: error,
     });
 
+  // Issues and PRs share numbers on GitHub, so agents read issue numbers as PRs. Asked only after a miss.
+  const issueNotPullRequest = (ref: PullRequestRef) => (error: PullRequestForgeError) =>
+    pullRequests.referenceKind(ref).pipe(
+      Effect.flatMap((kind) =>
+        Effect.fail(
+          kind === "issue"
+            ? new PullRequestForgeError({
+                detail: `#${ref.number} in ${ref.repository} is an issue, not a pull request. Use read_issue instead.`,
+                reason: "not-found",
+                cause: error,
+              })
+            : error,
+        ),
+      ),
+    );
+
   // Layers below the target are pinned to the heads read here; the host refuses if any moved.
   const stackMergeScope = Effect.fnUntraced(function* (
     ref: PullRequestRef,
@@ -795,8 +854,10 @@ const make = Effect.gen(function* () {
    * environment's agent over a link: read through a project here that checks it out.
    */
   const locateOutsideThread = Effect.fn("PullRequestsToolkit.locateOutsideThread")(function* (
-    input: ThreadPullRequestInput,
+    params: ThreadPullRequestInput,
+    readsUrl: boolean,
   ) {
+    const { input, linked } = yield* withRepositoryUrl(params, readsUrl);
     if (input.repository === undefined || input.number === undefined) {
       return yield* new PullRequestForgeError({
         detail: "Outside a T3 thread, pass repository and number.",
@@ -819,7 +880,11 @@ const make = Effect.gen(function* () {
       return (
         candidate !== undefined &&
         host != null &&
-        projectForPullRequest([candidate], { host, repository }, undefined) !== undefined
+        projectForPullRequest(
+          [candidate],
+          { host: linked?.host ?? host, repository },
+          undefined,
+        ) !== undefined
       );
     };
     // A cold list carries no identity until it is read, so only those are resolved.
@@ -834,7 +899,7 @@ const make = Effect.gen(function* () {
     if (match === undefined) return yield* new PullRequestProjectNotFoundError({ repository });
     const project =
       (yield* pullRequests.addressedProject(match.id).pipe(Effect.mapError(unreadable))) ?? match;
-    const target = yield* resolveTarget({ repository, number: input.number }, project);
+    const target = linked ?? (yield* resolveTarget({ repository, number: input.number }, project));
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
@@ -846,9 +911,11 @@ const make = Effect.gen(function* () {
 
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (
-    input: ThreadPullRequestInput,
+    params: ThreadPullRequestInput,
     mode: "read" | "write",
+    readsUrl = false,
   ) {
+    const { input, linked } = yield* withRepositoryUrl(params, readsUrl);
     const thread = yield* requireThread(PullRequestForgeError, undefined, false);
     const project = yield* projectOf(thread, PullRequestForgeError);
     if (project === undefined) {
@@ -917,7 +984,7 @@ const make = Effect.gen(function* () {
           ? { number: input.number, repository: targetRepository }
           : null;
     if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, project);
+    const target = linked ?? (yield* resolveTarget(named, project));
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
@@ -935,11 +1002,12 @@ const make = Effect.gen(function* () {
   /** Reads need no thread when the PR is named; writes still act as the calling thread. */
   const locateForRead = Effect.fn("PullRequestsToolkit.locateForRead")(function* (
     input: ThreadPullRequestInput,
+    readsUrl = false,
   ) {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
     return scope.thread === undefined
-      ? yield* locateOutsideThread(input)
-      : yield* locate(input, "read");
+      ? yield* locateOutsideThread(input, readsUrl)
+      : yield* locate(input, "read", readsUrl);
   });
 
   const identityOf = (target: ResolvedTarget) => ({
@@ -1433,7 +1501,8 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const cursor =
           input.cursor === undefined ? undefined : yield* readCursors.decode(input.cursor);
-        const { thread, project, target, ref } = yield* locateForRead(input);
+        // pull_request_read alone takes a PR's URL as repository.
+        const { thread, project, target, ref } = yield* locateForRead(input, true);
         // A cursor continues the one section it came from, with that read's options.
         const sections: ReadonlyArray<PullRequestReadSection> =
           cursor === undefined
@@ -1459,7 +1528,7 @@ const make = Effect.gen(function* () {
             includeResolved,
             cursor,
             cursor === undefined ? input.artifact : undefined,
-          )),
+          ).pipe(Effect.catchIf(isForgeNotFound, issueNotPullRequest(ref)))),
         };
       }),
     ),

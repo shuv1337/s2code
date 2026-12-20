@@ -868,6 +868,21 @@ it.effect(
       expect(denied.content).toEqual([
         { type: "text", text: "MCP credential does not grant the pull-requests capability." },
       ]);
+
+      const byUrl = yield* server
+        .callTool({
+          name: "pull_request_read",
+          arguments: { url: "https://github.com/t3tools/t3code/pull/12" },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.flip,
+        );
+      expect(byUrl).toBeInstanceOf(McpSchema.InvalidParams);
+      expect(byUrl.message).toMatch(
+        /Unknown argument "url"\. Accepted arguments: [^.]*\bnumber\b[^.]*\. Pass repository \("owner\/name"\) and number instead of url\.$/,
+      );
     }).pipe(Effect.provide(layerPullRequestsTest)),
 );
 

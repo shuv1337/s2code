@@ -168,6 +168,61 @@ it.effect("reads maintainer edits and changes them through the update command", 
   }),
 );
 
+it.effect("names a number the host knows as an issue, and nothing when it cannot say", () =>
+  Effect.gen(function* () {
+    const queries: Array<string | undefined> = [];
+    let unreachable = false;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          searchRepositoryReferences: (input) =>
+            unreachable
+              ? Effect.fail(
+                  new PullRequestProviderError({
+                    provider: SourceControlProviderKind.make("github"),
+                    operation: "searchRepositoryReferences",
+                    reason: "failed",
+                    detail: "Offline.",
+                  }),
+                )
+              : Effect.sync(() => queries.push(input.query)).pipe(
+                  Effect.as({
+                    items: [
+                      {
+                        reference: "#120",
+                        kind: "change-request",
+                        number: 120,
+                        title: "12",
+                        state: "open",
+                      },
+                      { reference: "#12", kind: "issue", number: 12, title: "Bug", state: "open" },
+                      // GitLab lists an issue before the merge request that shares its number.
+                      { reference: "#13", kind: "issue", number: 13, title: "Bug", state: "open" },
+                      {
+                        reference: "!13",
+                        kind: "change-request",
+                        number: 13,
+                        title: "Fix",
+                        state: "open",
+                      },
+                    ] as const,
+                    truncated: false,
+                  }),
+                ),
+        }),
+      ],
+    });
+    const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 12 };
+    assert.strictEqual(yield* service.referenceKind(ref), "issue");
+    assert.strictEqual(yield* service.referenceKind({ ...ref, number: 13 }), "change-request");
+    assert.strictEqual(yield* service.referenceKind({ ...ref, number: 14 }), null);
+    unreachable = true;
+    assert.strictEqual(yield* service.referenceKind(ref), null);
+    assert.deepStrictEqual(queries, ["12", "13", "14"]);
+  }),
+);
+
 it.effect.each(["notes", "web"] as const)(
   "shows a description an agent of a project without a remote edited during its turn (%s ref)",
   (refProject) =>

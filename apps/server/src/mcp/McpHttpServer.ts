@@ -722,6 +722,11 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
   const { properties } = advertisedJsonSchema(tool);
   const accepted = new Set(Predicate.isObject(properties) ? Object.keys(properties) : []);
   const acceptedText = [...accepted].join(", ") || "none";
+  // Agents pass a PR's URL to the tools that name it by repository and number.
+  const urlHint =
+    !accepted.has("url") && accepted.has("repository") && accepted.has("number")
+      ? ' Pass repository ("owner/name") and number instead of url.'
+      : "";
   return Schema.Record(Schema.String, Schema.Unknown).check(
     Schema.makeFilter((input) => {
       const unknown = Object.keys(input).filter((key) => !accepted.has(key));
@@ -731,7 +736,7 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
         .map((key) => JSON.stringify(cutText(key, MAX_ARGUMENT_NAME_CHARS)));
       const more =
         unknown.length > named.length ? ` and ${unknown.length - named.length} more` : "";
-      return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.`;
+      return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.${unknown.includes("url") ? urlHint : ""}`;
     }),
   );
 };
