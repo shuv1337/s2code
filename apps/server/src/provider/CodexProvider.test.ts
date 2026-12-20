@@ -212,6 +212,47 @@ it.effect("closing the provider stops a probed Codex during or after the probe",
   }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
 );
 
+const customHomeCodexSettings = Schema.decodeSync(CodexSettings)({ homePath: "/srv/codex-home" });
+
+it.effect("explains that app-server ignores an API key set only in the environment", () =>
+  Effect.gen(function* () {
+    const signedOut = (settings: CodexSettings, environment: NodeJS.ProcessEnv) =>
+      checkCodexProviderStatus(
+        settings,
+        () =>
+          Effect.succeed({
+            account: { account: null, requiresOpenaiAuth: true },
+            version: "1.0.0",
+            models: [],
+            skills: [],
+          }),
+        environment,
+      ).pipe(Effect.map((status) => status.message ?? ""));
+
+    const key = "sk-test-secret-value";
+    const withCodexKey = yield* signedOut(defaultCodexSettings, { CODEX_API_KEY: key });
+    assert.include(withCodexKey, "CODEX_API_KEY is set");
+    assert.include(withCodexKey, "`codex login --with-api-key`");
+    assert.notInclude(withCodexKey, key);
+
+    const withOpenaiKeyAndHome = yield* signedOut(customHomeCodexSettings, {
+      OPENAI_API_KEY: key,
+      CODEX_API_KEY: " ",
+    });
+    assert.include(withOpenaiKeyAndHome, "OPENAI_API_KEY is set");
+    assert.include(
+      withOpenaiKeyAndHome,
+      '`codex login --with-api-key` with CODEX_HOME set to "/srv/codex-home".',
+    );
+    assert.notInclude(withOpenaiKeyAndHome, key);
+
+    assert.strictEqual(
+      yield* signedOut(defaultCodexSettings, {}),
+      "Codex CLI is not signed in. Sign in from Codex's provider settings, or run `codex login`.",
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it("maps current Codex model capability fields", () => {
   const capabilities = mapCodexModelCapabilities({
     additionalSpeedTiers: [],

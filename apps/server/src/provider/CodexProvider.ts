@@ -1187,9 +1187,14 @@ const makePendingCodexProvider = Effect.fn("CodexProvider.makePendingCodexProvid
 
 const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
+// Only `codex exec` reads API keys from the environment; app-server needs them saved in auth.json.
+const codexApiKeyVariable = (environment: NodeJS.ProcessEnv) =>
+  ["CODEX_API_KEY", "OPENAI_API_KEY"].find((name) => environment[name]?.trim());
+
 function accountProbeStatus(
   { account, rateLimits }: CodexAppServerProviderSnapshot,
   codexHome: string | undefined,
+  apiKeyVariable: string | undefined,
 ): {
   readonly status: Exclude<ServerProviderState, "disabled">;
   readonly auth: ServerProvider["auth"];
@@ -1215,12 +1220,16 @@ function accountProbeStatus(
   }
 
   if (account.requiresOpenaiAuth) {
+    const login = (command: string) =>
+      codexHome
+        ? `\`${command}\` with CODEX_HOME set to ${quotePath(codexHome)}`
+        : `\`${command}\``;
     return {
       status: "error",
       auth: { status: "unauthenticated" },
-      message: codexHome
-        ? `Codex CLI is not signed in. Sign in from Codex's provider settings, or run \`codex login\` with CODEX_HOME set to ${quotePath(codexHome)}.`
-        : "Codex CLI is not signed in. Sign in from Codex's provider settings, or run `codex login`.",
+      message: apiKeyVariable
+        ? `Codex CLI is not signed in. ${apiKeyVariable} is set, but \`codex app-server\` only reads credentials saved in auth.json. Sign in with an API key from Codex's provider settings, or pipe the key into ${login("codex login --with-api-key")}.`
+        : `Codex CLI is not signed in. Sign in from Codex's provider settings, or run ${login("codex login")}.`,
     };
   }
 
@@ -1352,6 +1361,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
         codexSettings.homePath
           ? expandHomePath(codexSettings.homePath, yield* HostProcess.HomeDirectory)
           : undefined,
+        codexApiKeyVariable(resolvedEnvironment),
       );
   // Sign-in guidance still applies when Codex itself says it needs an OpenAI login.
   const usageLimits =
