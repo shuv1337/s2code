@@ -307,11 +307,21 @@ class AttachmentSendConflictError extends Schema.TaggedError<AttachmentSendConfl
   }
 }
 
-const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(function* (
-  input: ThreadManagement.ThreadManagementSendInput,
-) {
+interface AttachmentSendInput extends ThreadManagement.ThreadManagementSendInput {
+  /** Attachments stored for another thread that the sender may read; the target gets copies. */
+  readonly forwardedIds?: ReadonlySet<string> | undefined;
+}
+
+const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(function* ({
+  forwardedIds,
+  ...input
+}: AttachmentSendInput) {
   const threads = yield* ThreadManagement.ThreadManagementService;
-  const claimed = yield* AttachmentClaims.claimPendingAttachments(input);
+  const claimed = yield* AttachmentClaims.claimPendingAttachments({
+    threadId: input.threadId,
+    attachments: input.attachments,
+    forwardedIds,
+  });
   return yield* threads.sendToThread({ ...input, attachments: claimed.attachments }).pipe(
     Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
     Effect.tapError((error) =>
@@ -327,7 +337,7 @@ export const makeAttachmentSender = Effect.gen(function* () {
   return Effect.fn("ThreadMessageIntake.sendAttachments")(function* ({
     retryable,
     ...input
-  }: ThreadManagement.ThreadManagementSendInput & { readonly retryable: boolean }) {
+  }: AttachmentSendInput & { readonly retryable: boolean }) {
     if (!retryable) return yield* sendToThread(input);
     // Claims happen before dispatch takes the thread lock. Only the first call needs the pending files.
     return yield* sends.withLock(

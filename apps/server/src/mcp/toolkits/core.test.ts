@@ -578,9 +578,19 @@ it.effect("resolves reused attachment references from stored metadata", () =>
       sizeBytes: 99,
     });
     const result = yield* AttachmentHandlers.resolveAttachmentReferences([forged], [stored]);
-    expect(result).toEqual([stored]);
+    expect(result).toEqual({ attachments: [stored], forwardedIds: new Set() });
+    // The calling thread's record is forwarded; the target's own is reused in place.
+    expect(yield* AttachmentHandlers.resolveAttachmentReferences([forged], [], [stored])).toEqual({
+      attachments: [stored],
+      forwardedIds: new Set([stored.id]),
+    });
+    expect(
+      (yield* AttachmentHandlers.resolveAttachmentReferences([forged], [stored], [stored]))
+        .forwardedIds.size,
+    ).toBe(0);
     const failure = yield* AttachmentHandlers.resolveAttachmentReferences(
       [{ ...forged, id: "other-image" }],
+      [stored],
       [stored],
     ).pipe(Effect.flip);
     expect(failure.code).toBe("invalid_request");
@@ -1268,6 +1278,114 @@ it.effect("replays an attachment send after the client loses the reply", () => {
         Layer.provideMerge(
           layerCoreSupport({
             seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null })],
+            adapterRegistry: ProviderAdapterRegistry.layerSingle(
+              McpToolkitSupport.makeScriptedProviderAdapter({
+                instanceId: ProviderInstanceId.make("codex"),
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5",
+                cwd: process.cwd(),
+                capabilities: CodexProviderCapabilities,
+                turns,
+              }),
+            ),
+          }),
+        ),
+      ),
+    ),
+  );
+});
+it.effect("forwards the calling thread's sent attachment to another thread as its own copy", () => {
+  const targetThreadId = ThreadId.make("mcp-core-forward-target");
+  const strangerThreadId = ThreadId.make("mcp-core-forward-stranger");
+  const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    const call = (
+      name: string,
+      args: Record<string, unknown>,
+      invocation = clientScope("full-access"),
+    ) =>
+      server
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const bytes = new Uint8Array([7, 6, 5, 4]);
+    const stored = (id: string) => path.join(config.attachmentsDir, `${id}.png`);
+    const sendUpload = Effect.fn("test.sendUpload")(function* (to: ThreadId) {
+      const upload = { type: "image", name: "shot.png", mimeType: "image/png", sizeBytes: 4 };
+      const prepared = yield* call("t3_attachment_prepare_upload", { upload });
+      const { attachmentId } = prepared.structuredContent as { readonly attachmentId: string };
+      yield* fs.writeFile(stored(attachmentId), bytes);
+      const sent = yield* call("t3_thread_send_attachments", {
+        threadId: to,
+        attachments: [{ ...upload, id: attachmentId }],
+      });
+      expect(sent.isError).toBe(false);
+      const { messages } = yield* threads.getThreadRecords(to, ["messages"]);
+      const { type, id, name, mimeType, sizeBytes } = messages[0]!.attachments[0]!;
+      return { type, id, name, mimeType, sizeBytes };
+    });
+    const own = yield* sendUpload(threadId);
+    const strangers = yield* sendUpload(strangerThreadId);
+    // The calling thread's run must be live before its agent may send.
+    yield* worker.drain();
+    const forward = (attachments: ReadonlyArray<unknown>, caller = scope) =>
+      call("t3_thread_send_attachments", { threadId: targetThreadId, attachments }, caller);
+    const copies = () =>
+      Effect.map(fs.readDirectory(config.attachmentsDir), (entries) =>
+        entries.filter((entry) => entry.startsWith(`${targetThreadId}-`)),
+      );
+
+    // Another thread's attachment, an id stored nowhere, and a caller with no thread of its own.
+    for (const refused of [
+      forward([strangers]),
+      forward([{ ...own, id: `${threadId}-00000000-0000-4000-8000-000000000000` }]),
+      forward([own], clientScope("full-access")),
+    ]) {
+      expect(declaredFailure(yield* refused)).toMatchObject({ code: "invalid_request" });
+    }
+    expect(yield* copies()).toEqual([]);
+
+    // The stored record wins over what the caller wrote about it.
+    const forwarded = yield* forward([{ ...own, name: "renamed.png", sizeBytes: 1 }]);
+    expect(forwarded.isError).toBe(false);
+    const target = yield* threads.getThreadRecords(targetThreadId, ["messages"]);
+    const copy = target.messages[0]!.attachments[0]!;
+    expect(copy).toEqual({ ...own, id: copy.id });
+    expect(yield* copies()).toEqual([`${copy.id}.png`]);
+    expect(yield* threads.getThreadRecords(threadId, ["messages"])).toMatchObject({
+      messages: [{ attachments: [own] }],
+    });
+
+    yield* fs.remove(stored(own.id));
+    expect(new Uint8Array(yield* fs.readFile(stored(copy.id)))).toEqual(bytes);
+    yield* worker.drain();
+    const { runId } = forwarded.structuredContent as { readonly runId: string };
+    expect(turns.find(({ turn }) => turn.runId === runId)?.turn.message.attachments).toEqual([
+      copy,
+    ]);
+
+    // A source file that is gone fails the send and leaves no partial copy behind.
+    expect(declaredFailure(yield* forward([own]))).toMatchObject({ code: "orchestration_error" });
+    expect(yield* copies()).toEqual([`${copy.id}.png`]);
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerAttachmentToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(AssetSigner.layer),
+        Layer.provideMerge(
+          layerCoreSupport({
+            prefix: "t3-mcp-attachment-forward-",
+            seedThreads: [threadId, targetThreadId, strangerThreadId].map((id) =>
+              McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null }),
+            ),
             adapterRegistry: ProviderAdapterRegistry.layerSingle(
               McpToolkitSupport.makeScriptedProviderAdapter({
                 instanceId: ProviderInstanceId.make("codex"),

@@ -232,6 +232,8 @@ export function planAttachmentClaim(input: {
   readonly attachmentsDir: string;
   readonly threadId: string;
   readonly attachmentId: string;
+  /** A stored attachment, which the caller has checked may be copied into this thread. */
+  readonly forwarded?: boolean;
 }): AttachmentClaimPlan {
   const uuid = parseAttachmentUuid(input.attachmentId);
   const requestedSegment = parseThreadSegmentFromAttachmentId(input.attachmentId);
@@ -242,7 +244,7 @@ export function planAttachmentClaim(input: {
   if (!toSafeThreadAttachmentSegment(input.threadId)) {
     return { ok: false, reason: "invalid thread id" };
   }
-  if (requestedSegment !== PENDING_ATTACHMENT_THREAD_SEGMENT) {
+  if (requestedSegment !== PENDING_ATTACHMENT_THREAD_SEGMENT && input.forwarded !== true) {
     return { ok: false, reason: "attachment must be a pending upload" };
   }
 
