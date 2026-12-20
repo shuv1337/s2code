@@ -14506,5 +14506,35 @@
   "81db114dcfa23e26": "Återkoppling från agenter",
   "84629ebbe25ce4a5": ["Återkoppling från agenter · ", ["label"]],
   "f583165987358d39": "Väntar på ett nytt försök.",
-  "248c22f54b1a8665": "Användningsgränsen har nåtts. Väntar på ett nytt försök."
+  "248c22f54b1a8665": "Användningsgränsen har nåtts. Väntar på ett nytt försök.",
+  "bb79a7ca8beeecaf": "Lägg till hemlighet",
+  "d081e3732b61a373": "Lägg till en nyckel eller ett lösenord, hålls utanför chatten",
+  "cc40fa7b1a0a2f5b": "Spara den här nyckeln privat?",
+  "2cb9e12025a5b275": "Spara de här nycklarna privat?",
+  "be73d131bed13c80": [
+    ["names"],
+    " ser ut som en API-nyckel. Spara den i en privat fil så visar chatten bara dess namn. Agentens kommandon kan läsa den i 24 timmar."
+  ],
+  "fc14e544fd463669": [
+    ["names"],
+    " ser ut som API-nycklar. Spara dem i privata filer så visar chatten bara deras namn. Agentens kommandon kan läsa dem i 24 timmar."
+  ],
+  "701a74d85479226f": "Lägg till en hemlighet",
+  "2006d0a0a9f8ebcb": "Namn",
+  "8952c7b5414527c2": "Lägg till i meddelandet",
+  "6ea1dcffff0db492": "Det här meddelandet har redan en nyckel med det namnet.",
+  "f5a4f5ff72463432": "Använd bokstäver, siffror och understreck, och börja med en bokstav eller ett understreck.",
+  "045c9363e47784ef": "Det gick inte att spara hemligheten. Försök igen.",
+  "3e18133e696d7e8c": "Klistra in som text",
+  "f68ff0d3f701cb10": "Spara privat",
+  "be8d454af1a073e6": "Nyckeln togs bort från ditt utkast. Klistra in den igen för att försöka på nytt.",
+  "d6064ab3de2ceb9b": "Glöm det här sändningsförsöket?",
+  "95f6e6eb39eb739a": "Leveransen har inte bekräftats. Det ursprungliga meddelandet kan fortfarande komma fram.",
+  "5862b59a59f2ffb3": "Ditt utkast finns kvar här. Om du glömmer det här försöket startar en ny sidochatt nästa gång du skickar meddelandet.",
+  "15166c1be00d83be": "Inte tillgänglig",
+  "9934be8a15d616f3": [["amount"], " (delvis)"],
+  "624eea0e74492d5d": "Den här filen öppnas i filvisaren.",
+  "6d55f7af5d5b5d2c": "Öppna",
+  "8d152cc8a5489b5d": "Värde",
+  "69b9a667f6add019": ["Referens i ", ["source"]]
 }

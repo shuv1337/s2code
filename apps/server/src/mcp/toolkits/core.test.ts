@@ -70,6 +70,8 @@ import * as ServerConfig from "../../config.ts";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 
+import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
+
 const environmentId = EnvironmentId.make("mcp-core-environment");
 const threadId = ThreadId.make("mcp-core-thread");
 const fullAccessThreadId = ThreadId.make("mcp-core-full-access-thread");
@@ -1285,6 +1287,35 @@ it.effect("replays an attachment send after the client loses the reply", () => {
     expect((yield* send(fresh)).isError).toBe(false);
     const after = yield* threads.getThreadRecords(threadId, ["messages"]);
     expect(after.messages.filter((message) => message.createdBy === "agent")).toHaveLength(5);
+
+    // A send dispatch rejected replays that rejection on a retry with the same key.
+    const quote = `[Assistant quote](${formatAssistantCitationHref({
+      version: 1,
+      environmentId,
+      threadId,
+      messageId: MessageId.make("mcp-core-quoted"),
+      text: "quoted",
+      start: 0,
+      end: 6,
+      prefix: "",
+      suffix: "",
+    })})`;
+    const tooLongPrepared = yield* call("t3_attachment_prepare_upload", { upload });
+    const tooLongId = (tooLongPrepared.structuredContent as { readonly attachmentId: string })
+      .attachmentId;
+    yield* fs.writeFile(path.join(config.attachmentsDir, `${tooLongId}.png`), new Uint8Array(4));
+    const tooLong = {
+      threadId,
+      clientRequestId: "too-long",
+      message: quote + "x".repeat(120_000 - quote.length),
+      attachments: [{ ...upload, id: tooLongId }],
+    };
+    const rejected = declaredFailure(yield* send(tooLong));
+    expect(rejected).toMatchObject({
+      code: "orchestration_error",
+      message: expect.stringContaining("after expanding quotes"),
+    });
+    expect(declaredFailure(yield* send(tooLong))).toEqual(rejected);
   }).pipe(
     Effect.provide(
       McpHttpServer.layerAttachmentToolkit.pipe(

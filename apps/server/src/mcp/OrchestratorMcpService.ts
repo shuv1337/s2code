@@ -1,3 +1,4 @@
+import { graphemePrefix, graphemeSegmenter } from "../utils/graphemePrefix.ts";
 import {
   CommandId,
   ProviderDriverKind,
@@ -190,8 +191,6 @@ import * as SpawnGroup from "./spawnGroup.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
-
-import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { fileChangeOperation } from "@t3tools/shared/toolActivity";
@@ -1117,6 +1116,12 @@ function threadSnooze(
   };
 }
 
+// Providers report whole shell commands here; uncut, one row can outgrow THREAD_RESULT_MAX_BYTES.
+function backgroundTaskDescription(description: string): string {
+  if (description.length <= DEFAULT_THREAD_ITEM_MAX_CHARS) return description;
+  return `${graphemePrefix(description, DEFAULT_THREAD_ITEM_MAX_CHARS - 3).trimEnd()}...`;
+}
+
 // Provider-internal links (parentTaskId, providerInstanceId) stay out of agent results.
 function threadBackgroundWork(
   thread: Pick<OrchestrationV2ThreadShell, "blockedOnThreadWait" | "pendingBackgroundTasks">,
@@ -1127,7 +1132,9 @@ function threadBackgroundWork(
       taskId: task.taskId,
       ...(task.runId === undefined ? {} : { runId: task.runId }),
       kind: task.kind,
-      ...(task.description === undefined ? {} : { description: task.description }),
+      ...(task.description === undefined
+        ? {}
+        : { description: backgroundTaskDescription(task.description) }),
       ...(task.awaited === undefined ? {} : { awaited: task.awaited }),
       ...(task.kind === "subagent" && task.childThreadId !== undefined
         ? { childThreadId: task.childThreadId }
@@ -2000,12 +2007,16 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => undefined),
         );
 
-  const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string, fresh = false) =>
+  const scanWorkspace = (
+    instanceId: ServerProvider["instanceId"],
+    cwd: string,
+    options?: { readonly fresh?: boolean; readonly modelsOnly?: boolean },
+  ) =>
     projects
       .workspaceScanDirectory(cwd)
       .pipe(
         Effect.flatMap((scanCwd) =>
-          providerRegistry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd, fresh }),
+          providerRegistry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd, ...options }),
         ),
       );
 
@@ -3405,22 +3416,18 @@ const make = Effect.gen(function* () {
           // `fresh: true` drops sibling snapshots for `cwd`; run it once first so concurrent scans don't drop each other.
           const [first, ...rest] = toScan;
           if (first !== undefined) {
-            yield* scanWorkspace(first.instanceId, cwd, true);
+            yield* scanWorkspace(first.instanceId, cwd, { fresh: true });
           }
           if (rest.length > 0) {
-            yield* Effect.forEach(
-              rest,
-              (provider) => scanWorkspace(provider.instanceId, cwd, false),
-              {
-                concurrency: "unbounded",
-                discard: true,
-              },
-            );
+            yield* Effect.forEach(rest, (provider) => scanWorkspace(provider.instanceId, cwd), {
+              concurrency: "unbounded",
+              discard: true,
+            });
           }
         } else {
           yield* Effect.forEach(
             toScan,
-            (provider) => scanWorkspace(provider.instanceId, cwd, false),
+            (provider) => scanWorkspace(provider.instanceId, cwd, { modelsOnly: true }),
             {
               concurrency: "unbounded",
               discard: true,

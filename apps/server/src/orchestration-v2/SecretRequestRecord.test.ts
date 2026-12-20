@@ -848,6 +848,11 @@ it.effect.each(["provider switch", "project move", "wake failover"] as const)(
         Layer.mock(ServerSecretStore.ServerSecretStore)({
           directory: "/unused",
           getOrCreateRandom: () => Effect.succeed(new Uint8Array(32)),
+          set: (name, value) =>
+            Effect.sync(() => void stored.set(name, value)).pipe(
+              Effect.andThen(moveOrSwitch),
+              Effect.orDie,
+            ),
           create: (name, value) =>
             Effect.sync(() => void stored.set(name, value)).pipe(
               Effect.andThen(moveOrSwitch),

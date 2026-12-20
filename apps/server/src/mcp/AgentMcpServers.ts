@@ -14,6 +14,7 @@ import {
   type ProviderInstanceConfigMap,
   resolveProviderInstanceEnabled,
 } from "@t3tools/contracts";
+import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   type AgentMcpReferenceStyle,
@@ -443,7 +444,9 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
   // An instance's own environment can move its home, as it does when T3 starts the agent.
   const variable = (instance: ProviderInstanceConfig, name: string) => {
     const value = instance.environment?.findLast((entry) => entry.name === name)?.value;
-    return (typeof value === "string" ? value : env[name])?.trim() ?? "";
+    return (
+      (typeof value === "string" ? expandHomeVariable(name, value, home) : env[name])?.trim() ?? ""
+    );
   };
   const claudeFiles: Array<string> = [];
   for (const instance of enabledInstances(providerInstances, "claudeAgent")) {

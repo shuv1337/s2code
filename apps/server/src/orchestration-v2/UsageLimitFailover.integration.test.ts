@@ -444,6 +444,7 @@ const runPool = <A, E, R>(
       Layer.provide(layerInstances),
       Layer.provide(
         Layer.mock(GitWorkflow.GitWorkflowService)({
+          repositoryRoot: (cwd) => Effect.succeed(cwd),
           pruneWorktrees: () => Effect.void,
           createWorktree: () => Effect.succeed({} as never),
         }),

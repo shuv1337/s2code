@@ -288,14 +288,15 @@ describe("ssh tunnel scripts", () => {
       script,
       'T3_LOCK="$T3_PRODUCT_HOME/runtime/versions/.$T3_ARCHIVE_VERSION.install.lock"',
     );
-    assert.include(script, 'if ! kill -0 "$T3_LOCK_OWNER" 2>/dev/null; then');
-    assert.include(script, 'if [ "$T3_LOCK_UNOWNED" -ge 5 ]; then');
-    assert.include(script, 'if [ "$T3_LOCK_WAITED" -ge 360 ]; then');
+    assert.include(script, '! t3_pid_alive "$T3_OWNER"');
+    assert.include(script, 't3_acquire_lock "$T3_LOCK"');
+    assert.include(script, 't3_acquire_lock "$T3_LOCK" 360');
     assert.include(script, '"$T3_STAGING/SHA256SUMS" 30');
     assert.include(script, '"$T3_STAGING/$T3_ARCHIVE" 240');
     assert.notInclude(script, "T3_LOCK_CANDIDATE");
     assert.notInclude(script, "-mmin");
-    assert.equal(script.split("if ! t3_runtime_ready; then").length - 1, 2);
+    assert.include(script, 'if t3_runtime_ready; then exec "$T3_RUNTIME_DIR/t3" "$@"');
+    assert.equal(script.split("if ! t3_runtime_ready; then").length - 1, 1);
     assert.isBelow(
       script.indexOf('"$T3_STAGING/t3" --version'),
       script.indexOf('> "$T3_STAGING/.install-complete"'),
@@ -2060,6 +2061,53 @@ describe("archive runner script", () => {
     return `file://${root}/mirror`;
   });
 
+  it.effect.skipIf(windowsHost)(
+    "releases the install lock when another process makes the runtime ready while acquiring it",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "s2code-ssh-lock-ready-" });
+        const home = `${root}/home`;
+        const bin = `${root}/bin`;
+        const versions = `${home}/.s2code-v2/runtime/versions`;
+        const runtime = `${versions}/1.2.3`;
+        const lock = `${versions}/.1.2.3.install.lock`;
+        yield* fs.makeDirectory(`${home}/.s2code-v2`, { recursive: true });
+        yield* fs.writeFileString(`${home}/.s2code-v2/.product-identity`, "s2code\n");
+        yield* fs.makeDirectory(bin);
+        yield* fs.writeFileString(
+          `${bin}/flock`,
+          [
+            "#!/bin/sh",
+            `mkdir -p '${runtime}'`,
+            `cat > '${runtime}/t3' <<'T3'`,
+            "#!/bin/sh",
+            "echo installed-runtime",
+            "T3",
+            `chmod +x '${runtime}/t3'`,
+            `printf '1.2.3\\n' > '${runtime}/.install-complete'`,
+            `printf 's2code\\n' > '${runtime}/.install-product'`,
+            "exit 0",
+          ].join("\n") + "\n",
+        );
+        yield* fs.chmod(`${bin}/flock`, 0o755);
+        const runner = `${root}/run.sh`;
+        yield* fs.writeFileString(
+          runner,
+          SshTunnel.buildRemoteT3RunnerScript({
+            archiveVersion: "1.2.3",
+            releaseBaseUrl: "https://fixture.invalid",
+          }),
+        );
+        const hostPath = (yield* HostProcess.Environment).PATH ?? "";
+        const result = yield* runRunner(home, runner, `${bin}:${hostPath}`);
+        assert.equal(result.exitCode, 0, result.stderr);
+        assert.include(result.stdout, "installed-runtime");
+        assert.isFalse(yield* fs.exists(lock));
+        assert.isFalse(yield* fs.exists(`${lock}.break`));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect.skipIf(windowsHost)("reuses a legacy owned remote cache and rejects ambiguity", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -2228,7 +2276,9 @@ describe("archive runner script", () => {
           const hostPath = (yield* HostProcess.Environment).PATH ?? "";
           const result = yield* runRunner(home, runner, `${root}/bin:${hostPath}`);
           assert.notEqual(result.exitCode, 0);
-          const entries = yield* fs.readDirectory(versions);
+          const entries = (yield* fs.readDirectory(versions)).filter(
+            (name) => !name.endsWith(".install.lock.guard"),
+          );
           if (!failRestore) {
             assert.equal(yield* fs.readFileString(`${cache}/t3`), "old-runtime");
             assert.deepEqual(entries, [archiveVersion]);
@@ -2707,6 +2757,70 @@ describe("SSH launch during desktop update", () => {
     }),
   );
 
+  // The claim names a boot and PID namespace, which only Linux exposes.
+  const noMachineId = !NodeFS.existsSync("/proc/self/ns/pid");
+  const bothLaunchers = Effect.gen(function* () {
+    return [
+      { archive: false, script: yield* captureLauncher },
+      { archive: true, script: yield* captureLauncherFor({ archiveVersion: "1.2.3" }) },
+    ];
+  });
+
+  it.effect.skipIf(noMachineId)(
+    "names the other machine whose server holds a shared home instead of waiting",
+    () =>
+      Effect.gen(function* () {
+        for (const { archive, script } of yield* bothLaunchers) {
+          const result = runLauncher(script, {
+            archive,
+            serverOwner: { machine: "another-boot-pid1@host-a.sqlite", held: true },
+            allowFailure: true,
+          });
+          assert.equal(result.status, 1);
+          assert.include(result.stderr, "runs on host-a, which shares this home directory");
+          assert.equal(result.now, 0);
+          assert.isFalse(result.events.some((event) => event.startsWith("start ")));
+        }
+      }),
+  );
+
+  it.effect.skipIf(noMachineId)(
+    "waits for a local server beside the claim a crashed machine left in a shared home",
+    () =>
+      Effect.gen(function* () {
+        for (const { archive, script } of yield* bothLaunchers) {
+          const result = runLauncher(script, {
+            archive,
+            serverOwner: { machine: "another-boot-pid1@host-a.sqlite", held: false },
+            readyAt: 3_000,
+          });
+          assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
+          assert.equal(result.now, 3_000);
+        }
+      }),
+  );
+
+  it.effect.skipIf(noMachineId)(
+    "waits for this machine's server when it claimed the home under an earlier hostname",
+    () =>
+      Effect.gen(function* () {
+        const machine =
+          `${NodeFS.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}-${NodeFS.readlinkSync("/proc/self/ns/pid")}`.replace(
+            /[^a-z0-9-]/gi,
+            "",
+          );
+        for (const { archive, script } of yield* bothLaunchers) {
+          const result = runLauncher(script, {
+            archive,
+            serverOwner: { machine: `${machine}@earlier-name.sqlite`, held: true },
+            readyAt: 3_000,
+          });
+          assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
+          assert.equal(result.now, 3_000);
+        }
+      }),
+  );
+
   it.effect("starts immediately without a marker", () =>
     Effect.gen(function* () {
       const result = runLauncher(yield* captureLauncher, {});
@@ -2722,18 +2836,15 @@ describe("SSH launch during desktop update", () => {
     ["dead owner", "99999999\n", 0],
     ["empty file", "", 4_000],
   ] as const)(
-    "fails fast without deleting an abandoned recovery lock (%s)",
+    "launches without deleting an abandoned recovery lock (%s)",
     ([, breakLock, expectedNow]) =>
       Effect.gen(function* () {
         const result = runLauncher(yield* captureLauncher, {
           launchLocks: { lock: "99999999\n", breakLock },
-          allowFailure: true,
         });
-        assert.equal(result.status, 1);
+        assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
         assert.equal(result.now, expectedNow);
         assert.isTrue(result.breakLockExists);
-        assert.include(result.stderr, "An S2Code server launch stopped while recovering");
-        assert.include(result.stderr, ".launch.lock.break");
       }),
   );
 

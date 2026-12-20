@@ -70,9 +70,10 @@ export function queuedEditDraftKey(threadKey: string, runId: string): string {
   return `${threadKey}${QUEUED_EDIT_MARKER}${runId}`;
 }
 
-const isEmptyDraft = (draft: ComposerDraft | undefined) =>
-  draft === undefined ||
-  (draft.text.trim() === "" && draft.records.length === 0 && draft.modelAlias === undefined);
+/** Records only back mention chips inside `text`, so whitespace-only text has no live draft. */
+export function isEmptyComposerDraft(draft: ComposerDraft | undefined): boolean {
+  return draft === undefined || (draft.text.trim() === "" && draft.modelAlias === undefined);
+}
 
 const DraftsDocument = Schema.Struct({
   version: Schema.Literal(1),
@@ -96,6 +97,7 @@ const state = Atom.make<{
 }>({ drafts: {}, ready: false }).pipe(Atom.keepAlive, Atom.withLabel("nitro:composer-drafts"));
 
 export const composerDraftsAtom = Atom.map(state, (value) => value.drafts);
+export const composerDraftsReadyAtom = Atom.map(state, (value) => value.ready);
 
 let loading: Promise<void> | undefined;
 let writes: Promise<void> = Promise.resolve();
@@ -139,7 +141,7 @@ function load() {
             ? ""
             : reference.source,
         );
-        if (isEmptyDraft(drafts[threadKey])) drafts[threadKey] = { ...draft, text };
+        if (isEmptyComposerDraft(drafts[threadKey])) drafts[threadKey] = { ...draft, text };
       }
       appAtomRegistry.set(state, { drafts, ready: true });
     });
@@ -154,7 +156,7 @@ function save() {
       const drafts = Object.fromEntries(
         Object.entries(appAtomRegistry.get(state).drafts).flatMap(
           ([key, { records, newChatFromCache: _newChatFromCache, ...draft }]) =>
-            isEmptyDraft({ ...draft, records }) && !draft.newChatPicks?.attachments.length
+            isEmptyComposerDraft({ ...draft, records }) && !draft.newChatPicks?.attachments.length
               ? []
               : [
                   [

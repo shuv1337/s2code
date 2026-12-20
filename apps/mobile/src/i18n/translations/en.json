@@ -14422,5 +14422,35 @@
   "81db114dcfa23e26": "Agent feedback",
   "84629ebbe25ce4a5": ["Agent feedback · ", ["label"]],
   "f583165987358d39": "Waiting to retry.",
-  "248c22f54b1a8665": "Usage limit reached. Waiting to retry."
+  "248c22f54b1a8665": "Usage limit reached. Waiting to retry.",
+  "bb79a7ca8beeecaf": "Add Secret",
+  "d081e3732b61a373": "Add a key or password, kept out of chat",
+  "cc40fa7b1a0a2f5b": "Save this key privately?",
+  "2cb9e12025a5b275": "Save these keys privately?",
+  "be73d131bed13c80": [
+    ["names"],
+    " looks like an API key. Save it to a private file and the chat shows only its name. The agent's commands can read it for 24 hours."
+  ],
+  "fc14e544fd463669": [
+    ["names"],
+    " look like API keys. Save them to private files and the chat shows only their names. The agent's commands can read them for 24 hours."
+  ],
+  "701a74d85479226f": "Add a secret",
+  "2006d0a0a9f8ebcb": "Name",
+  "8952c7b5414527c2": "Add to message",
+  "6ea1dcffff0db492": "This message already has a key with that name.",
+  "f5a4f5ff72463432": "Use letters, digits and underscores, starting with a letter or underscore.",
+  "045c9363e47784ef": "Could not save the secret. Try again.",
+  "3e18133e696d7e8c": "Paste as text",
+  "f68ff0d3f701cb10": "Save privately",
+  "be8d454af1a073e6": "The key was taken out of your draft. Paste it again to retry.",
+  "d6064ab3de2ceb9b": "Forget this send attempt?",
+  "95f6e6eb39eb739a": "Delivery is unconfirmed. The original message may still arrive.",
+  "5862b59a59f2ffb3": "Your draft will stay here. If you forget this attempt, sending again starts a separate side chat.",
+  "15166c1be00d83be": "Unavailable",
+  "9934be8a15d616f3": [["amount"], " (partial)"],
+  "624eea0e74492d5d": "This file opens in the file viewer.",
+  "6d55f7af5d5b5d2c": "Open",
+  "8d152cc8a5489b5d": "Value",
+  "69b9a667f6add019": ["Reference in ", ["source"]]
 }

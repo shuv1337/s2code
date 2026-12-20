@@ -386,7 +386,9 @@ if (-not "s2code".StartsWith($product, [StringComparison]::Ordinal) -and -not "s
 $completion = $version
 $installedMarker = if (Test-Path -LiteralPath $marker) { [IO.File]::ReadAllText($marker).Trim().Replace("`r`n", "`n") } else { "" }
 
-if ((Test-Path (Join-Path $targetDir "t3.exe")) -and $product -cin @("s2code", "shuv2code") -and $installedMarker -eq $completion) {
+if ((Test-Path -LiteralPath (Join-Path $targetDir "t3.exe") -PathType Leaf) -and
+    $product -cin @("s2code", "shuv2code") -and
+    (Test-Path -LiteralPath $marker -PathType Leaf) -and $installedMarker -eq $completion) {
   Step "Version $version is already downloaded."
 } else {
   New-Item -ItemType Directory -Force -Path $versionsDir | Out-Null

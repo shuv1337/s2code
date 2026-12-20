@@ -241,6 +241,7 @@ interface ChunkUploadReservation {
 const chunkUploadReservations = new Map<string, ChunkUploadReservation>();
 /** Attachments with a chunk being written; their reservation cannot go idle mid-transfer. */
 const activeChunkWriters = new Set<string>();
+const uploadReservationCumulativeClaimedBytes = new Map<string, number>();
 const seededChunkReservationDirectories = new Set<string>();
 const reservationSeedGate = Semaphore.makeUnsafe(1);
 
@@ -310,6 +311,27 @@ function pruneAndSumClaimedBytes(
   return total;
 }
 
+const cumulativeClaimedBytes = (directory: string) =>
+  uploadReservationCumulativeClaimedBytes.get(directory) ?? 0;
+
+const recordCumulativeClaim = (directory: string, claimBytes: number) => {
+  if (claimBytes <= 0) return;
+  uploadReservationCumulativeClaimedBytes.set(
+    directory,
+    cumulativeClaimedBytes(directory) + claimBytes,
+  );
+};
+
+// A reservation acquired after the free-space sample may not appear in its snapshot,
+// so count it even if it finished before the check. Decreases stay conservative.
+function claimedBytesSinceSample(
+  directory: string,
+  claimedAtSample: number,
+  cumulativeAtSample: number,
+): number {
+  return claimedAtSample + (cumulativeClaimedBytes(directory) - cumulativeAtSample);
+}
+
 /**
  * Holds disk room for a large upload until the scope closes, or gives false when there is none.
  * A send copies the upload into its thread, so a file needs its size twice, plus a reserve.
@@ -323,12 +345,9 @@ const reserveLargeUploadSpace = (directory: string, sizeBytes: number) => {
       yield* seedDirectoryChunkReservations(directory);
       const readFreeDiskBytes = yield* FreeDiskBytes;
       const claimedAtSample = pruneAndSumClaimedBytes(directory, yield* Clock.currentTimeMillis);
+      const cumulativeAtSample = cumulativeClaimedBytes(directory);
       const freeBytes = yield* readFreeDiskBytes(directory);
-      // An upload that ended during the sample may not show in it, so its claim still counts.
-      const claimed = Math.max(
-        claimedAtSample,
-        pruneAndSumClaimedBytes(directory, yield* Clock.currentTimeMillis),
-      );
+      const claimed = claimedBytesSinceSample(directory, claimedAtSample, cumulativeAtSample);
       if (freeBytes < LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES + claimed + claimBytes) {
         return false;
       }
@@ -336,6 +355,7 @@ const reserveLargeUploadSpace = (directory: string, sizeBytes: number) => {
         directory,
         (largeUploadClaimedBytes.get(directory) ?? 0) + claimBytes,
       );
+      recordCumulativeClaim(directory, claimBytes);
       return true;
     }),
     (reserved) =>
@@ -366,15 +386,23 @@ const reserveChunkUploadSpace =
       yield* Clock.currentTimeMillis,
       input.attachmentId,
     );
+    const previousReservation = chunkUploadReservations.get(input.attachmentId);
+    const previousClaimBytes =
+      previousReservation?.directory === input.directory
+        ? previousReservation.remainingClaimBytes
+        : 0;
+    const cumulativeAtSample = cumulativeClaimedBytes(input.directory);
     const freeBytes = yield* readFreeDiskBytes(input.directory);
     const nowMs = yield* Clock.currentTimeMillis;
-    const otherClaimed = Math.max(
+    const otherClaimed = claimedBytesSinceSample(
+      input.directory,
       claimedAtSample,
-      pruneAndSumClaimedBytes(input.directory, nowMs, input.attachmentId),
+      cumulativeAtSample,
     );
     if (freeBytes < LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES + otherClaimed + neededBytes) {
       return false;
     }
+    recordCumulativeClaim(input.directory, neededBytes - previousClaimBytes);
     chunkUploadReservations.set(input.attachmentId, {
       directory: input.directory,
       remainingClaimBytes: neededBytes,

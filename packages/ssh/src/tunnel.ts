@@ -500,13 +500,13 @@ const REMOTE_HOME_SELECTION_SCRIPT = `t3_owned_product() {
 T3_PRODUCT_HOME="$HOME/@@T3_HOME_DIRECTORY@@"
 T3_LEGACY_HOME="$HOME/@@T3_LEGACY_HOME_DIRECTORY@@"
 if [ -e "$T3_LEGACY_HOME" ] || [ -L "$T3_LEGACY_HOME" ]; then
-  [ ! -L "$T3_LEGACY_HOME" ] && [ ! -L "$T3_LEGACY_HOME/.product-identity" ] || { printf 'Refusing linked legacy product state.\\n' >&2; exit 1; }
+  [ ! -L "$T3_LEGACY_HOME" ] && [ ! -L "$T3_LEGACY_HOME/.product-identity" ] || { printf 'Refusing linked legacy product state.\n' >&2; exit 1; }
   if [ -n "$(ls -A "$T3_LEGACY_HOME" | grep -v '^\\.product-identity$')" ]; then
     if [ "$T3_LEGACY_HOME" != "$HOME/.shuv2code-v2" ] || [ -e "$T3_LEGACY_HOME/.product-identity" ]; then
-      [ -f "$T3_LEGACY_HOME/.product-identity" ] && t3_owned_product "$(cat "$T3_LEGACY_HOME/.product-identity")" || { printf 'Cannot verify legacy V2 home ownership. Verify existing data offline.\\n' >&2; exit 1; }
+      [ -f "$T3_LEGACY_HOME/.product-identity" ] && t3_owned_product "$(cat "$T3_LEGACY_HOME/.product-identity")" || { printf 'Cannot verify legacy V2 home ownership. Verify existing data offline.\n' >&2; exit 1; }
     fi
     if [ -d "$T3_PRODUCT_HOME" ] && [ -n "$(ls -A "$T3_PRODUCT_HOME" | grep -v '^\\.product-identity$')" ]; then
-      printf 'Both s2code and shuv2code homes contain state. Select the intended home before connecting.\\n' >&2; exit 1
+      printf 'Both s2code and shuv2code homes contain state. Select the intended home before connecting.\n' >&2; exit 1
     fi
     T3_PRODUCT_HOME="$T3_LEGACY_HOME"
   fi
@@ -516,18 +516,18 @@ fi
 // Claim before cache, SSH bookkeeping or server state can populate a fresh home.
 const REMOTE_HOME_OWNERSHIP_SCRIPT = `${REMOTE_HOME_SELECTION_SCRIPT}
 for T3_PATH in "$T3_PRODUCT_HOME" "$T3_PRODUCT_HOME/.product-identity" "$T3_PRODUCT_HOME/userdata" "$T3_PRODUCT_HOME/runtime" "$T3_PRODUCT_HOME/runtime/versions" "$T3_PRODUCT_HOME/ssh-launch"; do
-  if [ -L "$T3_PATH" ]; then printf 'Refusing linked product ownership metadata or state.\\n' >&2; exit 1; fi
+  if [ -L "$T3_PATH" ]; then printf 'Refusing linked product ownership metadata or state.\n' >&2; exit 1; fi
 done
 T3_HOME_PRODUCT=
 if [ -e "$T3_PRODUCT_HOME/.product-identity" ]; then
-  [ -f "$T3_PRODUCT_HOME/.product-identity" ] || { printf 'Home belongs to another product.\\n' >&2; exit 1; }
+  [ -f "$T3_PRODUCT_HOME/.product-identity" ] || { printf 'Home belongs to another product.\n' >&2; exit 1; }
   T3_HOME_PRODUCT="$(cat "$T3_PRODUCT_HOME/.product-identity")"
-  case s2code in "$T3_HOME_PRODUCT"*) ;; *) t3_owned_product "$T3_HOME_PRODUCT" || { printf 'Home belongs to another product.\\n' >&2; exit 1; } ;; esac
+  case s2code in "$T3_HOME_PRODUCT"*) ;; *) t3_owned_product "$T3_HOME_PRODUCT" || { printf 'Home belongs to another product.\n' >&2; exit 1; } ;; esac
 fi
 if ! t3_owned_product "$T3_HOME_PRODUCT"; then
   if [ "$T3_PRODUCT_HOME" != "$HOME/.shuv2code-v2" ] && [ -d "$T3_PRODUCT_HOME" ] && [ -n "$(ls -A "$T3_PRODUCT_HOME" | grep -v '^\\.product-identity$')" ]; then
     if [ -L "$T3_PRODUCT_HOME/.product-identity" ] || [ ! -f "$T3_PRODUCT_HOME/.product-identity" ] || ! t3_owned_product "$(cat "$T3_PRODUCT_HOME/.product-identity")"; then
-      printf 'Cannot establish product ownership of an existing unmarked home. Choose an empty S2CODE_HOME or verify ownership offline.\\n' >&2; exit 1
+      printf 'Cannot establish product ownership of an existing unmarked home. Choose an empty S2CODE_HOME or verify ownership offline.\n' >&2; exit 1
     fi
   fi
   mkdir -p "$T3_PRODUCT_HOME"
@@ -535,18 +535,195 @@ if ! t3_owned_product "$T3_HOME_PRODUCT"; then
     T3_OWNERSHIP_TEMP="$(mktemp "$HOME/.s2code-home-owner.XXXXXX")"
     trap 'rm -f "$T3_OWNERSHIP_TEMP"' EXIT
     if [ "$T3_PRODUCT_HOME" = "$HOME/.shuv2code-v2" ]; then T3_HOME_PRODUCT=shuv2code; else T3_HOME_PRODUCT=s2code; fi
-    printf '%s\\n' "$T3_HOME_PRODUCT" > "$T3_OWNERSHIP_TEMP"
+    printf '%s\n' "$T3_HOME_PRODUCT" > "$T3_OWNERSHIP_TEMP"
     if [ -f "$T3_PRODUCT_HOME/.product-identity" ] && ! t3_owned_product "$(cat "$T3_PRODUCT_HOME/.product-identity")"; then
       mv "$T3_OWNERSHIP_TEMP" "$T3_PRODUCT_HOME/.product-identity"
     else
       ln "$T3_OWNERSHIP_TEMP" "$T3_PRODUCT_HOME/.product-identity" 2>/dev/null || true
     fi
     if [ -L "$T3_PRODUCT_HOME/.product-identity" ] || [ ! -f "$T3_PRODUCT_HOME/.product-identity" ] || ! t3_owned_product "$(cat "$T3_PRODUCT_HOME/.product-identity")"; then
-      printf 'Cannot establish product ownership.\\n' >&2; exit 1
+      printf 'Cannot establish product ownership.\n' >&2; exit 1
     fi
   )
 fi
 `;
+
+const REMOTE_LOCK_SCRIPT = `t3_claim_guard() {
+  if command -v flock >/dev/null 2>&1; then
+    flock -n 9
+  elif command -v perl >/dev/null 2>&1; then
+    # macOS ships Perl but no flock command.
+    perl -MFcntl=:flock -e 'flock(STDOUT, LOCK_EX | LOCK_NB) or do {
+      exit 1 if $!{EWOULDBLOCK};
+      die "Failed to lock $ARGV[0]: $!\n";
+    }' "$1" >&9
+  else
+    T3_GUARDED=0
+  fi
+}
+T3_LOCK_HELD=0
+T3_BREAK_HELD=0
+t3_release_lock() {
+  if [ "$T3_LOCK_HELD" = 1 ] && [ "$(cat "$1" 2>/dev/null || true)" = "$$" ]; then
+    if [ "$T3_GUARDED" = 1 ]; then
+      rm -f "$1"
+    else
+      # A waiter with a different PATH may have flock. Keep it from
+      # reclaiming our PID while this unguarded unlink is pending.
+      : >> "$1.releasing.$$"
+      rm -f "$1"
+      rm -f "$1.releasing.$$"
+    fi
+  fi
+  T3_LOCK_HELD=0
+  if [ "$T3_BREAK_HELD" = 1 ]; then
+    rm -f "$1.break"
+    T3_BREAK_HELD=0
+  fi
+  exec 9>&-
+}
+t3_pid_alive() {
+  case "$1" in "" | 0* | *[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null
+}
+t3_acquire_lock() {
+  # Keep the guard inode in place. Even if the shell dies mid-release, its
+  # rm inherits fd 9 and excludes the next owner until the unlink completes.
+  exec 9>>"$1.guard"
+  T3_GUARDED=1
+  T3_LOCK_WAITED=0
+  T3_LOCK_UNOWNED=0
+  T3_BREAK_UNOWNED=0
+  T3_WRITE_FAILURES=0
+  while true; do
+    T3_RC=0
+    t3_claim_guard "$1" || T3_RC=$?
+    if [ "$T3_RC" -gt 1 ]; then exit 1; fi
+    # Older launchers serialize stale removal only on .break. Claim it
+    # before reading the PID, or leave an abandoned marker in place.
+    if [ "$T3_RC" = 0 ] && [ "$T3_BREAK_HELD" = 0 ]; then
+      if (umask 077; set -C; { printf '%s\n' "$$" || { rm -f "$1.break"; exit 3; }; } >"$1.break") 2>/dev/null; then
+        T3_BREAK_HELD=1
+      elif [ "$?" = 3 ] || ! T3_BREAK_OWNER="$(cat "$1.break" 2>/dev/null)"; then
+        T3_RC=3
+        T3_WRITE_PATH="$1.break"
+      elif [ -z "$T3_BREAK_OWNER" ]; then
+        T3_BREAK_UNOWNED=$((T3_BREAK_UNOWNED + 1))
+        if [ "$T3_BREAK_UNOWNED" -lt 5 ]; then T3_RC=1; fi
+      else
+        T3_BREAK_UNOWNED=0
+        if t3_pid_alive "$T3_BREAK_OWNER"; then T3_RC=1; fi
+      fi
+    fi
+    if [ "$T3_RC" = 0 ]; then
+      if [ "$T3_GUARDED" = 0 ] && [ "$T3_BREAK_HELD" = 0 ]; then
+        printf 'Cannot safely recover %s.break. If no %s is running, remove %s.break and retry.\n' "$1" "$4" "$1" >&2
+        exit 1
+      fi
+      T3_UNSAFE=0
+      if [ -d "$1" ] && [ ! -L "$1" ] && [ "$4" = installation ]; then
+        # Older installers rename pid.tmp to pid and never take the guard.
+        T3_ENTRY=
+        if [ -e "$1/pid" ]; then T3_ENTRY=pid
+        elif [ -e "$1/pid.tmp" ]; then T3_ENTRY=pid.tmp
+        fi
+        T3_OWNER=
+        T3_STALE=0
+        if [ -n "$T3_ENTRY" ] && { [ ! -f "$1/$T3_ENTRY" ] ||
+          ! T3_OWNER="$(cat "$1/$T3_ENTRY" 2>/dev/null)" || t3_pid_alive "$T3_OWNER"; }; then
+          T3_LOCK_UNOWNED=0
+        elif [ "$T3_ENTRY" != pid ]; then
+          T3_LOCK_UNOWNED=$((T3_LOCK_UNOWNED + 1))
+          if [ "$T3_LOCK_UNOWNED" -ge 5 ]; then T3_STALE=1; fi
+        else
+          T3_LOCK_UNOWNED=0
+          case "$T3_OWNER" in "" | 0* | *[!0-9]*) ;; *) T3_STALE=1 ;; esac
+        fi
+        if [ "$T3_STALE" = 1 ]; then
+          if [ "$T3_GUARDED" = 0 ]; then
+            T3_UNSAFE=1
+          else
+            # Pin the directory across the reread and unlink. A replacement
+            # directory keeps its own pid, and rmdir refuses a late publication.
+            (
+              cd "$1" 2>/dev/null || exit 0
+              if [ "$T3_ENTRY" != pid ] && [ -e pid ]; then exit 0; fi
+              if [ -f "$T3_ENTRY" ] && T3_CURRENT_OWNER="$(cat "$T3_ENTRY" 2>/dev/null)" &&
+                [ "$T3_CURRENT_OWNER" = "$T3_OWNER" ] && ! t3_pid_alive "$T3_CURRENT_OWNER"; then
+                rm -f "$T3_ENTRY"
+              fi
+              if [ . -ef "$1" ]; then rmdir "$1" 2>/dev/null || true; fi
+            )
+          fi
+        fi
+      elif [ -f "$1" ] && T3_OWNER="$(cat "$1" 2>/dev/null)"; then
+        if [ -z "$T3_OWNER" ]; then
+          T3_LOCK_UNOWNED=$((T3_LOCK_UNOWNED + 1))
+        else
+          T3_LOCK_UNOWNED=0
+        fi
+        if { [ -n "$T3_OWNER" ] || [ "$T3_LOCK_UNOWNED" -ge 5 ]; } && ! t3_pid_alive "$T3_OWNER"; then
+          if [ "$T3_GUARDED" = 0 ] || [ -e "$1.releasing.$T3_OWNER" ]; then T3_UNSAFE=1; fi
+          if ! T3_CURRENT_OWNER="$(cat "$1" 2>/dev/null)" || [ "$T3_CURRENT_OWNER" != "$T3_OWNER" ]; then
+            T3_UNSAFE=0
+          elif [ "$T3_UNSAFE" = 0 ] && [ "$4" = installation ]; then
+            # Old installers can replace the file without taking either guard.
+            # Update the opened inode only. Trailing newlines cover a longer old PID.
+            if [ ! -L "$1" ] && (
+              [ "$(cat "$1" 2>/dev/null)" = "$T3_OWNER" ] || exit 1
+              printf '%s\n\n\n\n\n\n\n\n\n\n' "$$" >&8 || exit 3
+            ) 8<>"$1"; then
+              if [ "$(cat "$1" 2>/dev/null)" = "$$" ]; then
+                T3_LOCK_HELD=1
+                return 0
+              fi
+            elif [ "$?" = 3 ]; then
+              T3_RC=3
+              T3_WRITE_PATH="$1"
+            fi
+          elif [ "$T3_UNSAFE" = 0 ]; then
+            rm -f "$1"
+          fi
+        fi
+      else
+        T3_LOCK_UNOWNED=0
+      fi
+      if [ "$T3_UNSAFE" = 1 ]; then
+        printf 'Cannot safely recover %s. If no %s is running, remove %s and retry.\n' "$1" "$4" "$1" >&2
+        exit 1
+      fi
+      # Desktop also claims the PID file with exclusive create.
+      if [ ! -e "$1" ]; then
+        if (umask 077; set -C; { printf '%s\n' "$$" || exit 3; } >"$1") 2>/dev/null; then
+          T3_LOCK_HELD=1
+          return 0
+        elif [ "$?" = 3 ]; then
+          if [ "$T3_GUARDED" = 0 ]; then
+            printf 'Failed to write lock %s. If no %s is running, remove %s and retry.\n' "$1" "$4" "$1" >&2
+            exit 1
+          fi
+          rm -f "$1"
+          T3_RC=3
+        elif [ ! -e "$1" ]; then
+          T3_RC=3
+        fi
+        T3_WRITE_PATH="$1"
+      fi
+    fi
+    if [ "$T3_RC" = 3 ]; then
+      T3_WRITE_FAILURES=$((T3_WRITE_FAILURES + 1))
+      if [ "$T3_WRITE_FAILURES" -gt 5 ] || [ "$T3_LOCK_WAITED" -ge "$2" ]; then
+        printf 'Failed to write lock %s.\n' "$T3_WRITE_PATH" >&2
+        exit 1
+      fi
+    fi
+    if [ "$T3_LOCK_WAITED" -ge "$2" ]; then break; fi
+    sleep 1
+    T3_LOCK_WAITED=$((T3_LOCK_WAITED + 1))
+  done
+  printf 'Another %s %s has held %s for too long.\n' "$3" "$4" "$1" >&2
+  exit 1
+}`;
 
 const REMOTE_RUNNER_SCRIPT = `#!/bin/sh
 set -eu
@@ -583,39 +760,22 @@ t3_runtime_ready() {
 }
 if [ -e "$T3_RUNTIME_DIR/.install-product" ]; then
   T3_PRODUCT="$(cat "$T3_RUNTIME_DIR/.install-product")"
-  case s2code in "$T3_PRODUCT"*) ;; *) t3_owned_product "$T3_PRODUCT" || { printf 'Refusing to reuse or replace a foreign runtime cache.\\n' >&2; exit 1; } ;; esac
+  case s2code in "$T3_PRODUCT"*) ;; *) t3_owned_product "$T3_PRODUCT" || { printf 'Refusing to reuse or replace a foreign runtime cache.\n' >&2; exit 1; } ;; esac
 fi
-if ! t3_runtime_ready; then
-  mkdir -p "$T3_PRODUCT_HOME/runtime/versions"
-  T3_LOCK="$T3_PRODUCT_HOME/runtime/versions/.$T3_ARCHIVE_VERSION.install.lock"
-  # uutils mkdir can report success on EEXIST, so use shell noclobber.
-  # An empty lock gets a short grace period for its owner to publish a PID.
-  T3_LOCK_WAITED=0
-  T3_LOCK_UNOWNED=0
-  while ! (set -C; printf '%s\\n' "$$" > "$T3_LOCK") 2>/dev/null; do
-    T3_LOCK_OWNER="$(cat "$T3_LOCK" 2>/dev/null || true)"
-    if [ -n "$T3_LOCK_OWNER" ]; then
-      T3_LOCK_UNOWNED=0
-      if ! kill -0 "$T3_LOCK_OWNER" 2>/dev/null; then
-        rm -rf "$T3_LOCK"
-        continue
-      fi
-    else
-      T3_LOCK_UNOWNED=$((T3_LOCK_UNOWNED + 1))
-      if [ "$T3_LOCK_UNOWNED" -ge 5 ]; then
-        rm -rf "$T3_LOCK"
-        continue
-      fi
-    fi
-    if [ "$T3_LOCK_WAITED" -ge @@T3_ARCHIVE_LOCK_WAIT_SECONDS@@ ]; then
-      printf 'Another S2Code %s installation has held %s for too long.\\n' "$T3_ARCHIVE_VERSION" "$T3_LOCK" >&2
-      exit 1
-    fi
-    sleep 1
-    T3_LOCK_WAITED=$((T3_LOCK_WAITED + 1))
-  done
-  trap 'rm -rf "$T3_LOCK"' EXIT
-fi
+export S2CODE_HOME="$T3_PRODUCT_HOME"
+export SHUV2CODE_HOME="$T3_PRODUCT_HOME"
+if t3_runtime_ready; then exec "$T3_RUNTIME_DIR/t3" "$@"; fi
+mkdir -p "$T3_PRODUCT_HOME/runtime/versions"
+T3_LOCK="$T3_PRODUCT_HOME/runtime/versions/.$T3_ARCHIVE_VERSION.install.lock"
+T3_STAGING=
+${REMOTE_LOCK_SCRIPT}
+t3_cleanup_install() {
+  if [ -n "$T3_STAGING" ]; then rm -rf "$T3_STAGING"; fi
+  t3_release_lock "$T3_LOCK"
+}
+trap t3_cleanup_install EXIT
+trap 'exit 1' HUP INT PIPE TERM
+t3_acquire_lock "$T3_LOCK" @@T3_ARCHIVE_LOCK_WAIT_SECONDS@@ "s2code $T3_ARCHIVE_VERSION" installation
 if ! t3_runtime_ready; then
   # Keep aligned with CLI_ARCHIVE_PLATFORM_KEYS in packages/shared/src/cliRelease.ts.
   case "$(uname -s) $(uname -m)" in
@@ -638,18 +798,18 @@ if ! t3_runtime_ready; then
   t3_runtime_cleanup() {
     if [ "$T3_PUBLISHED" != true ] && [ -n "$T3_PREVIOUS" ] && [ -d "$T3_PREVIOUS" ]; then
       if [ -e "$T3_RUNTIME_DIR" ] || ! mv "$T3_PREVIOUS" "$T3_RUNTIME_DIR"; then
-        printf 'Could not restore runtime. Previous copy: %s; validated replacement: %s\\n' "$T3_PREVIOUS" "$T3_STAGING" >&2
-        rm -rf "$T3_LOCK"
+        printf 'Could not restore runtime. Previous copy: %s; validated replacement: %s\n' "$T3_PREVIOUS" "$T3_STAGING" >&2
+        t3_release_lock "$T3_LOCK"
         return
       fi
     fi
     if [ "$T3_VALIDATED" = true ] && [ ! -d "$T3_RUNTIME_DIR" ]; then
-      printf 'Validated runtime retained at %s; retry installation or recover it manually.\\n' "$T3_STAGING" >&2
+      printf 'Validated runtime retained at %s; retry installation or recover it manually.\n' "$T3_STAGING" >&2
     else
       rm -rf "$T3_STAGING"
-      [ -z "$T3_PREVIOUS_PARENT" ] || rm -rf "$T3_PREVIOUS_PARENT" || printf 'Could not remove previous backup: %s\\n' "$T3_PREVIOUS_PARENT" >&2
+      [ -z "$T3_PREVIOUS_PARENT" ] || rm -rf "$T3_PREVIOUS_PARENT" || printf 'Could not remove previous backup: %s\n' "$T3_PREVIOUS_PARENT" >&2
     fi
-    rm -rf "$T3_LOCK"
+    t3_release_lock "$T3_LOCK"
   }
   trap t3_runtime_cleanup EXIT
   trap 'exit 130' INT
@@ -704,10 +864,8 @@ if ! t3_runtime_ready; then
   T3_PUBLISHED=true
   t3_runtime_cleanup
 fi
-if [ -n "\${T3_LOCK:-}" ]; then
-  rm -rf "$T3_LOCK"
-  trap - EXIT
-fi
+t3_release_lock "$T3_LOCK"
+trap - EXIT HUP INT PIPE TERM
 export S2CODE_HOME="$T3_PRODUCT_HOME"
 export SHUV2CODE_HOME="$T3_PRODUCT_HOME"
 exec "$T3_RUNTIME_DIR/t3" "$@"
@@ -771,17 +929,13 @@ LOG_FILE="$STATE_DIR/server.log"
 RUNNER_FILE="$STATE_DIR/run-t3.sh"
 RUNNER_NEXT="$STATE_DIR/run-t3.next.$$"
 LAUNCH_LOCK="$DEFAULT_SERVER_HOME/ssh-launch/.launch.lock"
-LAUNCH_BREAK_LOCK="$LAUNCH_LOCK.break"
+${REMOTE_LOCK_SCRIPT}
 mkdir -p "$STATE_DIR"
 # The state directory and log are for their owner only. A umask set here would reach the server.
 chmod 700 "$STATE_DIR"
 cleanup_launch() {
   rm -f "$RUNNER_NEXT"
-  for OWNED_LOCK in "$LAUNCH_LOCK" "$LAUNCH_BREAK_LOCK"; do
-    if [ "$(cat "$OWNED_LOCK" 2>/dev/null || true)" = "$$" ]; then
-      rm -f "$OWNED_LOCK"
-    fi
-  done
+  t3_release_lock "$LAUNCH_LOCK"
 }
 trap cleanup_launch EXIT
 # A dropped SSH session signals the launch (PIPE on its next write); exit so
@@ -803,76 +957,8 @@ elif ! ensure_remote_node_path; then
   fi
   exit 1
 fi
-# Writing the owner runs only once noclobber has created the file, so a failed
-# write (a full disk) removes this launch's own empty lock and never another's.
-claim_launch_lock() {
-  (set -C; { printf '%s\\n' "$$" || { rm -f "$1"; exit 1; }; } >"$1") 2>/dev/null
-}
-# Recovery runs under its own lock and re-reads the owner there, so a waiter
-# that judged an earlier lock stale cannot remove its successor's lock. No
-# launch removes another's recovery lock: only SIGKILL inside these lines
-# leaves one behind, and the wait below then fails naming it.
-discard_stale_launch_lock() {
-  claim_launch_lock "$LAUNCH_BREAK_LOCK" || return 1
-  if [ "$(cat "$LAUNCH_LOCK" 2>/dev/null || true)" = "$1" ]; then
-    rm -f "$LAUNCH_LOCK"
-  fi
-  rm -f "$LAUNCH_BREAK_LOCK"
-}
-launch_pid_alive() {
-  case "$1" in "" | 0* | *[!0-9]*) return 1 ;; esac
-  kill -0 "$1" 2>/dev/null
-}
-# Concurrent launches share this home's owner lock and may share this record.
-# Hold the lock from comparing the runner until the server is recorded and
-# ready, so a waiting launch reuses that server instead of starting or
-# replacing one.
-LAUNCH_BREAK_UNOWNED=0
-LAUNCH_LOCK_WAITED=0
-LAUNCH_LOCK_UNOWNED=0
-while ! claim_launch_lock "$LAUNCH_LOCK"; do
-  LAUNCH_LOCK_OWNER="$(cat "$LAUNCH_LOCK" 2>/dev/null || true)"
-  if [ -n "$LAUNCH_LOCK_OWNER" ]; then
-    LAUNCH_LOCK_UNOWNED=0
-  else
-    LAUNCH_LOCK_UNOWNED=$((LAUNCH_LOCK_UNOWNED + 1))
-  fi
-  LAUNCH_BREAK_ABANDONED=0
-  if { [ -n "$LAUNCH_LOCK_OWNER" ] && ! launch_pid_alive "$LAUNCH_LOCK_OWNER"; } || [ "$LAUNCH_LOCK_UNOWNED" -ge 5 ]; then
-    if discard_stale_launch_lock "$LAUNCH_LOCK_OWNER"; then
-      LAUNCH_LOCK_UNOWNED=0
-      LAUNCH_BREAK_UNOWNED=0
-      continue
-    fi
-    if LAUNCH_BREAK_OWNER="$(cat "$LAUNCH_BREAK_LOCK" 2>/dev/null)"; then
-      if [ -n "$LAUNCH_BREAK_OWNER" ]; then
-        LAUNCH_BREAK_UNOWNED=0
-        if ! launch_pid_alive "$LAUNCH_BREAK_OWNER" && [ "$(cat "$LAUNCH_BREAK_LOCK" 2>/dev/null || true)" = "$LAUNCH_BREAK_OWNER" ]; then
-          LAUNCH_BREAK_ABANDONED=1
-        fi
-      else
-        LAUNCH_BREAK_UNOWNED=$((LAUNCH_BREAK_UNOWNED + 1))
-        if [ "$LAUNCH_BREAK_UNOWNED" -ge 5 ]; then
-          LAUNCH_BREAK_ABANDONED=1
-        fi
-      fi
-    else
-      LAUNCH_BREAK_UNOWNED=0
-    fi
-  else
-    LAUNCH_BREAK_UNOWNED=0
-  fi
-  if [ "$LAUNCH_BREAK_ABANDONED" = "1" ] || [ "$LAUNCH_LOCK_WAITED" -ge @@T3_LAUNCH_LOCK_WAIT_SECONDS@@ ]; then
-    if [ "$LAUNCH_BREAK_ABANDONED" = "1" ] || [ -e "$LAUNCH_BREAK_LOCK" ]; then
-      printf 'An S2Code server launch stopped while recovering %s. If no launch is running, delete %s.\\n' "$LAUNCH_LOCK" "$LAUNCH_BREAK_LOCK" >&2
-    else
-      printf 'Another S2Code server launch has held %s for too long.\\n' "$LAUNCH_LOCK" >&2
-    fi
-    exit 1
-  fi
-  sleep 1
-  LAUNCH_LOCK_WAITED=$((LAUNCH_LOCK_WAITED + 1))
-done
+# Hold the home lock until the server is recorded and ready for other launches to reuse.
+t3_acquire_lock "$LAUNCH_LOCK" @@T3_LAUNCH_LOCK_WAIT_SECONDS@@ "S2Code server" launch
 RUNNER_CHANGED=0
 if [ ! -f "$RUNNER_FILE" ] || ! cmp -s "$RUNNER_NEXT" "$RUNNER_FILE"; then
   RUNNER_CHANGED=1
@@ -980,6 +1066,43 @@ process.exitCode =
   held(path.join(home, "userdata", "server-owner.sqlite"))
     ? 0
     : 1;
+NODE
+}
+# A home shared between machines has one owner lock for all of them. The server
+# also locks a file named <boot and PID namespace>@<hostname> (serverOwnerMachine.ts),
+# so one held under another machine's name is a server that no PID or loopback
+# port here reaches. Prints that hostname. Linux only.
+owner_elsewhere() {
+  if [ "$T3_ARCHIVE_MODE" = "1" ]; then
+    "$RUNNER_FILE" __ssh-helper owner-elsewhere "$DEFAULT_SERVER_HOME" 2>/dev/null
+    return
+  fi
+  node - "$DEFAULT_SERVER_HOME/userdata/server-owner-machines" 2>/dev/null <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+const { DatabaseSync } = require("node:sqlite");
+const dir = process.argv[2];
+const machine = (
+  fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() +
+  "-" +
+  fs.readlinkSync("/proc/self/ns/pid")
+).replace(/[^a-z0-9-]/gi, "");
+for (const entry of fs.readdirSync(dir)) {
+  const at = entry.indexOf("@");
+  if (at <= 0 || !entry.endsWith(".sqlite") || entry.slice(0, at) === machine) continue;
+  let db;
+  try {
+    db = new DatabaseSync(path.join(dir, entry), { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 0; SELECT 1 FROM sqlite_schema;");
+  } catch (error) {
+    if (error?.errcode === 5) {
+      process.stdout.write(entry.slice(at + 1, -".sqlite".length));
+      break;
+    }
+  } finally {
+    db?.close();
+  }
+}
 NODE
 }
 resolve_default_runtime_port() {
@@ -1224,6 +1347,11 @@ while [ -z "$REMOTE_PORT" ] && ! managed_server_running "$(cat "$PID_FILE" 2>/de
   REMOTE_PID=""
   REMOTE_PORT=""
   REMOTE_MANAGED=""
+  OWNER_HOST="$(owner_elsewhere || true)"
+  if [ -n "$OWNER_HOST" ]; then
+    printf 'The S2Code server that holds %s runs on %s, which shares this home directory, so no server was started here. To use S2Code on both machines, stop that server and replace %s with a symlink to a directory on a disk the machines do not share. Each machine then has its own S2Code home.\\n' "$DEFAULT_SERVER_HOME" "$OWNER_HOST" "$DEFAULT_SERVER_HOME" >&2
+    exit 1
+  fi
   if [ "$OWNER_WAITED" -ge @@T3_READY_TIMEOUT_SECONDS@@ ] || [ "$(date +%s)" -ge "$OWNER_DEADLINE" ]; then
     printf 'An S2Code server or boot service holds %s but did not become ready, so no second server was started. Retry once it has started.\\n' "$DEFAULT_SERVER_HOME" >&2
     exit 1
@@ -1246,7 +1374,7 @@ if [ -z "$REMOTE_PORT" ]; then
   # earlier launch can still hold the old log open and keep writing to it.
   rm -f "$LOG_FILE"
   (umask 077 && : >"$LOG_FILE")
-  nohup env T3CODE_NO_BROWSER=1 "$RUNNER_FILE" serve --host 127.0.0.1 --port "$REMOTE_PORT" --base-dir "$DEFAULT_SERVER_HOME" >>"$LOG_FILE" 2>&1 < /dev/null &
+  nohup env T3CODE_NO_BROWSER=1 "$RUNNER_FILE" serve --host 127.0.0.1 --port "$REMOTE_PORT" --base-dir "$DEFAULT_SERVER_HOME" 9>&- >>"$LOG_FILE" 2>&1 < /dev/null &
   REMOTE_PID="$!"
   printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
   printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"

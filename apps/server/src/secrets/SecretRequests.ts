@@ -93,14 +93,15 @@ export class SecretRequests extends Context.Service<
       { readonly file: string } | { readonly files: { readonly [name: string]: string } },
       SecretRequestError
     >;
-    /** Writes a secret the user pasted in chat to an owner-only file and returns its path. */
-    readonly savePasted: (input: {
-      readonly threadId: ThreadId;
-      /** The provider session's namespace, so two sessions' keys never share a file. */
-      readonly requestNamespace: string;
-      readonly requestKey: string;
-      readonly value: string;
-    }) => Effect.Effect<string, SecretRequestError>;
+    /** Writes a secret the user pasted in chat, or one read through `reference`, to an owner-only file and returns its path. */
+    readonly savePasted: (
+      input: {
+        readonly threadId: ThreadId;
+        /** The provider session's namespace, so two sessions' keys never share a file. */
+        readonly requestNamespace: string;
+        readonly requestKey: string;
+      } & ({ readonly value: string } | { readonly reference: SecretReference }),
+    ) => Effect.Effect<string, SecretRequestError>;
   }
 >()("t3/secrets/SecretRequests") {}
 
@@ -206,7 +207,7 @@ const make = Effect.gen(function* () {
       item.providerInstanceId !== undefined &&
       (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(item.startedAt ?? item.updatedAt) >=
         SECRET_REF_TTL_MS;
-    // Create before recording so racing answers cannot overwrite values or show saved before storage.
+    // Overwrite before recording under answerLock so retries replace stale values from failed attempts.
     const values =
       expired || input.answer.type === "decline"
         ? undefined
@@ -214,31 +215,42 @@ const make = Effect.gen(function* () {
           ? [[undefined, yield* readReference(input.answer.reference)] as const]
           : (answerValues(item, input.answer) ??
             (yield* new SecretRequestError({ reason: "fields_mismatch" })));
-    // A pending card can only have values left from an answer a crash cut short.
-    const removed = yield* removeAnswered(input.threadId, item);
-    if (removed.includes(false)) return yield* new SecretRequestError({ reason: "store_failed" });
-    if (values !== undefined) {
+    const removeField = (field: FieldName) =>
+      refFor(input.threadId, item.id, field).pipe(
+        Effect.flatMap((ref) => store.remove(storeName(ref))),
+        Effect.mapError(
+          (error) => new SecretRequestError({ reason: "store_failed", cause: error }),
+        ),
+      );
+    if (values === undefined) {
+      yield* Effect.forEach(fieldNames(item), removeField);
+    } else {
       const savedAt = yield* Clock.currentTimeMillis;
+      const answeredFields = new Set(values.map(([field]) => field));
+      const omittedFields = fieldNames(item).filter((field) => !answeredFields.has(field));
       // Cleared when interrupted too, or a retry would keep these values beside its own.
-      yield* Effect.forEach(values, ([field, value]) =>
-        Effect.gen(function* () {
-          const encoded = yield* encodeStored({
-            projectId,
-            value,
-            savedAt,
-          }).pipe(Effect.orDie);
-          yield* store
-            .create(
-              storeName(yield* refFor(input.threadId, item.id, field)),
-              new TextEncoder().encode(encoded),
-            )
-            .pipe(
-              Effect.mapError(
-                (error) => new SecretRequestError({ reason: "store_failed", cause: error }),
-              ),
-            );
-        }),
-      ).pipe(Effect.onError(() => removeAnswered(input.threadId, item)));
+      yield* Effect.gen(function* () {
+        yield* Effect.forEach(values, ([field, value]) =>
+          Effect.gen(function* () {
+            const encoded = yield* encodeStored({
+              projectId,
+              value,
+              savedAt,
+            }).pipe(Effect.orDie);
+            yield* store
+              .set(
+                storeName(yield* refFor(input.threadId, item.id, field)),
+                new TextEncoder().encode(encoded),
+              )
+              .pipe(
+                Effect.mapError(
+                  (error) => new SecretRequestError({ reason: "store_failed", cause: error }),
+                ),
+              );
+          }),
+        );
+        yield* Effect.forEach(omittedFields, removeField);
+      }).pipe(Effect.onError(() => removeAnswered(input.threadId, item)));
     }
     const secretStatus = expired ? "cancelled" : values === undefined ? "declined" : "saved";
     // Each attempt has its own command: a rejected one, say a wake the queue refused, records its
@@ -442,11 +454,13 @@ const make = Effect.gen(function* () {
       `pasted\u0000${input.requestNamespace}\u0000${input.requestKey}`,
     );
     const file = path.join(filesDir, ref.slice(SECRET_REF_PREFIX.length));
+    // Read outside the lock: a locked provider can wait on an unlock prompt.
+    const value = "reference" in input ? yield* readReference(input.reference) : input.value;
     // A retry with the same clientRequestId gets the file the first call wrote, unchanged, so a
     // command already holding that path never reads another value.
     return yield* Effect.gen(function* () {
       if (yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false))) return file;
-      yield* writeSecretFile(filesDir, file, input.value);
+      yield* writeSecretFile(filesDir, file, value);
       return file;
     }).pipe(consumeLock.withPermits(1));
   });

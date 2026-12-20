@@ -429,7 +429,7 @@ marker=
 if [ -e "${target_dir}/.install-complete" ]; then
   marker="$(tr -d '\r' < "${target_dir}/.install-complete")" || fail "Could not read runtime metadata; refusing to replace the cache."
 fi
-if [ -x "${target_dir}/t3" ] && { [ "$product" = s2code ] || [ "$product" = shuv2code ]; } && [ "$marker" = "$version" ]; then
+if [ -f "${target_dir}/t3" ] && [ -x "${target_dir}/t3" ] && { [ "$product" = s2code ] || [ "$product" = shuv2code ]; } && [ "$marker" = "$version" ]; then
   step "Version ${version} is already downloaded."
 else
   mkdir -p "$versions_dir"
