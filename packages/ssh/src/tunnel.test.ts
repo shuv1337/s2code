@@ -2061,6 +2061,53 @@ describe("archive runner script", () => {
     return `file://${root}/mirror`;
   });
 
+  it.effect.skipIf(windowsHost)(
+    "releases the install lock when another process makes the runtime ready while acquiring it",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "s2code-ssh-lock-ready-" });
+        const home = `${root}/home`;
+        const bin = `${root}/bin`;
+        const versions = `${home}/.s2code-v2/runtime/versions`;
+        const runtime = `${versions}/1.2.3`;
+        const lock = `${versions}/.1.2.3.install.lock`;
+        yield* fs.makeDirectory(`${home}/.s2code-v2`, { recursive: true });
+        yield* fs.writeFileString(`${home}/.s2code-v2/.product-identity`, "s2code\n");
+        yield* fs.makeDirectory(bin);
+        yield* fs.writeFileString(
+          `${bin}/flock`,
+          [
+            "#!/bin/sh",
+            `mkdir -p '${runtime}'`,
+            `cat > '${runtime}/t3' <<'T3'`,
+            "#!/bin/sh",
+            "echo installed-runtime",
+            "T3",
+            `chmod +x '${runtime}/t3'`,
+            `printf '1.2.3\\n' > '${runtime}/.install-complete'`,
+            `printf 's2code\\n' > '${runtime}/.install-product'`,
+            "exit 0",
+          ].join("\n") + "\n",
+        );
+        yield* fs.chmod(`${bin}/flock`, 0o755);
+        const runner = `${root}/run.sh`;
+        yield* fs.writeFileString(
+          runner,
+          SshTunnel.buildRemoteT3RunnerScript({
+            archiveVersion: "1.2.3",
+            releaseBaseUrl: "https://fixture.invalid",
+          }),
+        );
+        const hostPath = (yield* HostProcess.Environment).PATH ?? "";
+        const result = yield* runRunner(home, runner, `${bin}:${hostPath}`);
+        assert.equal(result.exitCode, 0, result.stderr);
+        assert.include(result.stdout, "installed-runtime");
+        assert.isFalse(yield* fs.exists(lock));
+        assert.isFalse(yield* fs.exists(`${lock}.break`));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect.skipIf(windowsHost)("reuses a legacy owned remote cache and rejects ambiguity", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

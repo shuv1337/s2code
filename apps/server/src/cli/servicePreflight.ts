@@ -16,7 +16,7 @@ import { databaseLiveBytes } from "../persistence/databaseMigrationHead.ts";
 import { migrationPrefetchBytes } from "../persistence/Migrations.ts";
 import { AGENT_THREAD_ENV } from "../preview/PortScanner.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { hostShellWord } from "./invocation.ts";
+import { forkCliCommand, hostShellWord } from "./invocation.ts";
 
 // Remote and local updates pass the same arguments. Only the server's own request runs here
 // with its launcher's context and no agent thread. T3 terminals and most agents name their thread.
@@ -37,7 +37,9 @@ export const trialUnderLauncher = Effect.fn("cli.service_preflight.trial")(funct
   const path = yield* Path.Path;
   const baseDir = path.dirname(path.dirname(databasePath));
   return {
-    updateCommand: `t3 update --yes --base-dir ${hostShellWord(yield* HostProcess.Platform, baseDir)}`,
+    updateCommand: forkCliCommand(
+      `update --yes --base-dir ${hostShellWord(yield* HostProcess.Platform, baseDir)}`,
+    ),
     launcherVersion:
       launcherProtocol === 3
         ? yield* installedLauncherVersion().pipe(Effect.provide(ProcessRunner.layer))

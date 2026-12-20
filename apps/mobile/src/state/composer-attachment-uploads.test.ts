@@ -53,6 +53,9 @@ vi.mock("expo-file-system", () => {
     get exists() {
       return native.files.has(this.uri);
     }
+    get size() {
+      return native.files.get(this.uri)?.byteLength ?? null;
+    }
     create() {
       native.files.set(this.uri, new Uint8Array());
     }

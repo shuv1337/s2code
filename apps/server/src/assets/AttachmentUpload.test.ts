@@ -359,6 +359,133 @@ describe("AttachmentUpload", () => {
   });
 
   it.effect(
+    "counts a chunk reservation acquired while a large upload samples free disk space",
+    () => {
+      const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1024;
+      const freeDiskBytes = 1024 ** 3 + sizeBytes * 4 - 1;
+      return Effect.gen(function* () {
+        let pauseNextSample = false;
+        const sampling = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const freeDisk = () => {
+          if (!pauseNextSample) return Effect.succeed(freeDiskBytes);
+          pauseNextSample = false;
+          return Deferred.succeed(sampling, undefined).pipe(
+            Effect.andThen(Deferred.await(resume)),
+            Effect.as(freeDiskBytes),
+          );
+        };
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            resetChunkUploadReservationStateForTest();
+            yield* Effect.addFinalizer(() => Effect.sync(resetChunkUploadReservationStateForTest));
+            const claimsFor = (name: string) =>
+              Effect.gen(function* () {
+                const issued = yield* issueAttachmentUploadUrl({
+                  type: "file",
+                  name,
+                  mimeType: "video/mp4",
+                  sizeBytes,
+                });
+                const claims = yield* validateAttachmentUploadToken(
+                  issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
+                );
+                if (!claims) throw new Error("Expected valid upload claims.");
+                return claims;
+              });
+
+            const large = yield* claimsFor("large.mp4");
+            pauseNextSample = true;
+            const largeUpload = yield* storeAttachmentUpload(
+              large,
+              Stream.die("A refused upload must not be read."),
+            ).pipe(Effect.forkChild);
+            yield* Deferred.await(sampling);
+
+            const chunked = yield* claimsFor("chunked.mp4");
+            expect(
+              yield* storeAttachmentUploadChunk(
+                chunked,
+                0,
+                undefined,
+                Stream.make(new Uint8Array(4)),
+              ),
+            ).toMatchObject({ ok: true, complete: false, uploadOffset: 4 });
+            yield* Deferred.succeed(resume, undefined);
+            expect(yield* Fiber.join(largeUpload)).toMatchObject({ ok: false, status: 507 });
+            yield* deletePendingAttachment(chunked.attachmentId);
+          }),
+        ).pipe(Effect.provideService(FreeDiskBytes, freeDisk), Effect.provide(layerTest));
+      });
+    },
+  );
+
+  it.effect(
+    "counts a large upload finishing while a chunked upload samples free disk space",
+    () => {
+      const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1024;
+      const freeDiskBytes = 1024 ** 3 + sizeBytes * 4 - 1;
+      return Effect.gen(function* () {
+        let pauseNextSample = false;
+        const sampling = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const freeDisk = () => {
+          if (!pauseNextSample) return Effect.succeed(freeDiskBytes);
+          pauseNextSample = false;
+          return Deferred.succeed(sampling, undefined).pipe(
+            Effect.andThen(Deferred.await(resume)),
+            Effect.as(freeDiskBytes),
+          );
+        };
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            resetChunkUploadReservationStateForTest();
+            yield* Effect.addFinalizer(() => Effect.sync(resetChunkUploadReservationStateForTest));
+            const claimsFor = (name: string) =>
+              Effect.gen(function* () {
+                const issued = yield* issueAttachmentUploadUrl({
+                  type: "file",
+                  name,
+                  mimeType: "video/mp4",
+                  sizeBytes,
+                });
+                const claims = yield* validateAttachmentUploadToken(
+                  issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
+                );
+                if (!claims) throw new Error("Expected valid upload claims.");
+                return claims;
+              });
+
+            const chunked = yield* claimsFor("chunked.mp4");
+            pauseNextSample = true;
+            const chunkUpload = yield* storeAttachmentUploadChunk(
+              chunked,
+              0,
+              undefined,
+              Stream.make(new Uint8Array(4)),
+            ).pipe(Effect.forkChild);
+            yield* Deferred.await(sampling);
+
+            const large = yield* claimsFor("large.mp4");
+            const reserved = yield* Deferred.make<void>();
+            const largeUpload = yield* storeAttachmentUpload(
+              large,
+              Stream.fromEffect(Deferred.succeed(reserved, undefined)).pipe(
+                Stream.drain,
+                Stream.concat(Stream.never),
+              ),
+            ).pipe(Effect.forkChild);
+            yield* Deferred.await(reserved);
+            yield* Fiber.interrupt(largeUpload);
+            yield* Deferred.succeed(resume, undefined);
+            expect(yield* Fiber.join(chunkUpload)).toMatchObject({ ok: false, status: 507 });
+          }),
+        ).pipe(Effect.provideService(FreeDiskBytes, freeDisk), Effect.provide(layerTest));
+      });
+    },
+  );
+
+  it.effect(
     "accepts >50 MiB multi-chunk uploads over tunneled routes and exposes Upload-Offset",
     () =>
       Effect.scoped(
