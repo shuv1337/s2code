@@ -197,7 +197,7 @@ describe("composer attachment files", () => {
       PROVIDER_SEND_TURN_MAX_FILE_BYTES,
     );
     expect(environmentFileAttachmentBytes(legacyConfig, lanConnection)).toBe(
-      PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+      PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
     );
     expect(environmentFileAttachmentBytes(legacyConfig, loopbackConnection)).toBe(
       PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
