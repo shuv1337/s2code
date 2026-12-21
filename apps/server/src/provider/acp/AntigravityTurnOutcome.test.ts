@@ -77,12 +77,19 @@ const nativeErrorStep = (...fields: ReadonlyArray<readonly [number, string]>) =>
     ),
   );
 const FRAMED_INVALID_ARGUMENT_ERROR = nativeErrorStep([2, BARE_STATUS_INVALID_ARGUMENT]);
-// Native error steps can also carry an HTTP JSON body with structured error.details at 24.3.9.
+// Native error steps carry HTTP responses/JSON bodies in fields 3/5 and google.rpc details in 10.
 const FRAMED_INVALID_ARGUMENT_WITH_JSON_DETAILS = nativeErrorStep(
   [2, BARE_STATUS_INVALID_ARGUMENT],
   [
-    9,
+    5,
     'HTTP 400 Bad Request\n\n{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[{"field":"contents","description":"Invalid value"}]}]}}',
+  ],
+);
+const FRAMED_INVALID_ARGUMENT_WITH_RPC_DETAILS = nativeErrorStep(
+  [2, BARE_STATUS_INVALID_ARGUMENT],
+  [
+    10,
+    "type.googleapis.com/google.rpc.BadRequest fieldViolations:map[field:contents description:Invalid value]",
   ],
 );
 const GO_DETAILS_INVALID_ARGUMENT_ERROR = errorPayload(
@@ -121,6 +128,72 @@ const verificationError = (url: string | undefined, compact = false) => {
     `Verification Required\u0012PERMISSION_DENIED (code 403): Verify your account to continue.\u001aHTTP 403 Forbidden\n\n${body}\n`,
   );
 };
+// Framed 24.3 payloads keep HTTP responses/bodies in fields 3/5 and google.rpc details in 10.
+const FRAMED_VERIFICATION_ERROR = nativeErrorStep(
+  [2, "PERMISSION_DENIED (code 403): Verify your account to continue."],
+  [3, "HTTP 403 Forbidden"],
+  [
+    5,
+    JSON.stringify({
+      error: {
+        code: 403,
+        details: [
+          { "@type": "type.googleapis.com/google.rpc.Help", links: [] },
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            domain: "cloudcode-pa.googleapis.com",
+            metadata: { validation_url: VERIFICATION_URL },
+            reason: "VALIDATION_REQUIRED",
+          },
+        ],
+        message: "Verify your account to continue.",
+        status: "PERMISSION_DENIED",
+      },
+    }),
+  ],
+  [
+    10,
+    "type.googleapis.com/google.rpc.ErrorInfo domain:cloudcode-pa.googleapis.com reason:VALIDATION_REQUIRED",
+  ],
+);
+const FRAMED_QUOTA_ERRORS = [
+  nativeErrorStep(
+    [2, "RESOURCE_EXHAUSTED (code 429): Quota exhausted for test model."],
+    [
+      5,
+      JSON.stringify({
+        error: {
+          code: 429,
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              domain: "googleapis.com",
+              metadata: {
+                quotaResetDelay: "3600s",
+                quotaResetTimeStamp: "2026-11-09T01:05:00Z",
+              },
+              reason: "QUOTA_EXHAUSTED",
+            },
+            { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "42s" },
+          ],
+          message: "Quota exhausted for test model.",
+          status: "RESOURCE_EXHAUSTED",
+        },
+      }),
+    ],
+  ),
+  nativeErrorStep(
+    [2, "RESOURCE_EXHAUSTED (code 429): Quota exhausted for test model."],
+    [
+      10,
+      "type.googleapis.com/google.rpc.ErrorInfo reason:QUOTA_EXHAUSTED metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2026-11-09T01:05:00Z]",
+    ],
+  ),
+];
+const FRAMED_NETWORK_BANNER_ERROR = nativeErrorStep([
+  1,
+  "There was a network issue connecting to the server, please try again.",
+]);
 // Vertex Claude rejects a resumed history whose saved thinking block lost its signature.
 const MISSING_SIGNATURE_ERROR = errorPayload(
   'Error 400, Message: {"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.thinking.signature: Field required"},"request_id":"req_vrtx_test"}, Status: INVALID_ARGUMENT, Details: []',
@@ -442,6 +515,7 @@ describe("watchAntigravityPromptOutcome", () => {
       for (const error of [
         GO_DETAILS_INVALID_ARGUMENT_ERROR,
         FRAMED_INVALID_ARGUMENT_WITH_JSON_DETAILS,
+        FRAMED_INVALID_ARGUMENT_WITH_RPC_DETAILS,
       ]) {
         const outcome = yield* turn([
           [USER_INPUT, input],
@@ -457,6 +531,52 @@ describe("watchAntigravityPromptOutcome", () => {
         });
         assert.equal(outcome?.threadDisposition, "reusable");
         assert.isUndefined(outcome?.resumeWith);
+      }
+      // Framed 24.3 errors preserve every length-delimited field, not only the status line.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+          [TOOL, reply],
+          [ERROR_MESSAGE, FRAMED_NETWORK_BANNER_ERROR],
+        ]),
+        {
+          ...reusable({
+            class: "transport_error",
+            message: "There was a network issue connecting to Antigravity. Retry this turn.",
+            code: "NETWORK_ERROR",
+            retryable: true,
+          }),
+          resumeWith: "continue",
+        },
+      );
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, FRAMED_VERIFICATION_ERROR],
+        ]),
+        reusable({
+          class: "permission_error",
+          message: "Verify your Google account, then retry this turn.",
+          code: "VALIDATION_REQUIRED",
+          retryable: false,
+          verificationUrl: VERIFICATION_URL,
+        }),
+      );
+      for (const error of FRAMED_QUOTA_ERRORS) {
+        assert.deepEqual(
+          yield* turn([
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, error],
+          ]),
+          reusable({
+            class: "usage_limit",
+            message: "You have reached your Antigravity quota for this period.",
+            code: "RESOURCE_EXHAUSTED",
+            retryable: true,
+            resetAt: "2026-11-09T01:05:00.000Z",
+          }),
+        );
       }
       assert.deepInclude(
         (yield* turn([

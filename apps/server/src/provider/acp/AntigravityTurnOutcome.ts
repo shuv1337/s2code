@@ -21,10 +21,9 @@ const USER_INPUT_STEP_TYPE = 14;
 const ERROR_STEP_TYPE = 17;
 // CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn.
 const PLANNER_RESPONSE_STEP_TYPE = 15;
-// Error steps carry their rendered strings at native protobuf paths 24.3.2 and 24.3.9.
+// Error steps carry their rendered strings as length-delimited fields under native path 24.3.
 const ERROR_STEP_DETAIL = 24;
 const ERROR_DETAIL = 3;
-const ERROR_DETAIL_TEXT_FIELDS = new Set([2, 9]);
 // CORTEX_STEP_STATUS_DONE.
 const DONE_STEP_STATUS = 3;
 // The harness error text leads the payload; a Go stack trace follows it.
@@ -283,9 +282,7 @@ function decodeNativeErrorStepText(payload: Uint8Array): string {
       protoFields(bytes).flatMap(([number, value]) => (number === field ? [value] : []));
     const texts = fields(payload, ERROR_STEP_DETAIL).flatMap((step) =>
       fields(step, ERROR_DETAIL).flatMap((detail) =>
-        protoFields(detail).flatMap(([field, value]) =>
-          ERROR_DETAIL_TEXT_FIELDS.has(field) ? [new TextDecoder().decode(value)] : [],
-        ),
+        protoFields(detail).map(([, value]) => new TextDecoder().decode(value)),
       ),
     );
     if (texts.length > 0) return texts.join("\n");
