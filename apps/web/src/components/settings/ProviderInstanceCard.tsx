@@ -72,7 +72,7 @@ import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayo
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   type CustomModelSave,
   customModelsKey,
@@ -1486,7 +1486,7 @@ export function ProviderInstanceCard({
         />
         {instance.usageLimitDisabled && instance.enabled === false ? (
           <SettingsRow
-            title={gt`Turned off automatically ${{ time: formatRelativeTimeLabel(instance.usageLimitDisabled.at) }}`}
+            title={gt`Turned off automatically ${{ time: formatRelativeTimeLabel(instance.usageLimitDisabled.at, m) }}`}
             description={
               instance.usageLimitDisabled.reportedBy === undefined
                 ? instance.usageLimitDisabled.message

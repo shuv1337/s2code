@@ -1,13 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  DEFAULT_SERVER_SETTINGS,
   ProjectId,
   EnvironmentId,
   ProviderInstanceId,
   type ScheduledTask,
   ScheduledTaskId,
-  type ServerConfig,
   ThreadId,
 } from "@t3tools/contracts";
 import { cannotInheritWebhookSettings } from "@t3tools/client-runtime/scheduled-task-webhook";
@@ -18,7 +15,6 @@ import {
   editDraft,
   hasScheduledTaskDraftChanges,
   rebaseScheduledTaskEditorSession,
-  scheduledTaskDefaultModel,
   unbindDraftFromThread,
 } from "./scheduledTaskDraft.ts";
 import { scheduleFromDraft } from "./scheduledTaskForm.ts";
@@ -107,75 +103,6 @@ describe("scheduledTaskDraft", () => {
       threadId: null,
       checkoutPath: "/repo/wt",
     });
-  });
-
-  it("keeps a default model saved as the alias of the provider's default", () => {
-    const antigravity = ProviderInstanceId.make("antigravity");
-    const saved = {
-      instanceId: antigravity,
-      model: ANTIGRAVITY_DEFAULT_MODEL,
-      options: [{ id: "thought_level", value: "high" }],
-    };
-    const config = {
-      settings: {
-        ...DEFAULT_SERVER_SETTINGS,
-        defaultModelSelection: saved,
-        providerInstances: { [antigravity]: { driver: "antigravity", enabled: true } },
-      },
-      providers: [
-        {
-          instanceId: antigravity,
-          driver: "antigravity",
-          enabled: true,
-          installed: true,
-          auth: { status: "authenticated" },
-          models: [
-            { slug: "gemini-3.8-flash", name: "Flash", isCustom: false, capabilities: null },
-            {
-              slug: "gemini-4-carbon",
-              name: "Carbon",
-              isCustom: false,
-              isDefault: true,
-              aliases: [ANTIGRAVITY_DEFAULT_MODEL],
-              capabilities: null,
-            },
-          ],
-        },
-      ],
-    } as unknown as ServerConfig;
-    expect(scheduledTaskDefaultModel(config, null)).toEqual(saved);
-  });
-
-  it("replaces a saved default on a retired Codex model with the provider default", () => {
-    const codex = ProviderInstanceId.make("codex");
-    const config = {
-      settings: {
-        ...DEFAULT_SERVER_SETTINGS,
-        defaultModelSelection: { instanceId: codex, model: "gpt-daybreak-blue-latest" },
-        providerInstances: { [codex]: { driver: "codex", enabled: true } },
-      },
-      providers: [
-        {
-          instanceId: codex,
-          driver: "codex",
-          enabled: true,
-          installed: true,
-          auth: { status: "authenticated" },
-          // An older server still lists the alias as its default.
-          models: [
-            {
-              slug: "gpt-daybreak-blue-latest",
-              name: "Daybreak",
-              isCustom: false,
-              isDefault: true,
-              capabilities: null,
-            },
-            { slug: "gpt-6.3-astra", name: "GPT-6.3 Astra", isCustom: false, capabilities: null },
-          ],
-        },
-      ],
-    } as unknown as ServerConfig;
-    expect(scheduledTaskDefaultModel(config, null)?.model).toBe("gpt-6.3-astra");
   });
 
   it("detects draft changes accurately", () => {

@@ -672,13 +672,21 @@ it.each([
 );
 
 it("falls back to single-request uploadCacheFile when chunkedUploads is absent", async () => {
-  const { environmentId: indirectEnv } = environment("legacy-indirect", "reconnecting", {
-    environment: {
-      capabilities: {
-        fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES },
+  const { environmentId: indirectEnv } = environment(
+    "legacy-indirect",
+    "reconnecting",
+    {
+      environment: {
+        capabilities: {
+          fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES },
+        },
       },
     },
-  });
+    {
+      target: { _tag: "PrimaryConnectionTarget" as const },
+      httpBaseUrl: "http://example.com",
+    },
+  );
   const { environmentId: directEnv } = environment(
     "legacy-direct",
     "reconnecting",

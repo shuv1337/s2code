@@ -86,6 +86,22 @@ the defaults. Without a terminal:
 `s2code status --json` prints the settings. `s2code up --help` lists every flag with
 examples.
 
+### Add a machine without signing in on it
+
+On the machine you want to add, run this command with a verified email address on your S2 Connect account. Check the address carefully. Whoever owns it can approve the request and control this machine.
+
+```sh
+s2code connect --for you@example.com
+```
+
+Save the code the command prints. You can close the terminal. In the S2Code desktop app, click the S2 Connect notification to review the request. The machine supplies its own name. Only select **Add machine** if the code matches the one you saved. The background service connects it automatically.
+
+Closing the notification, selecting **Not now**, or rejecting a request mutes join notifications for this account on this desktop for 24 hours. Requests made during that time stay silent. To turn off these notifications, go to **Settings → General → Notifications → S2 Connect join requests**.
+
+To review pending requests on any signed-in device, open your account menu → **S2 Connect**. Requests last up to 7 days and can expire earlier if the list fills up. If your request disappears before you approve it, run the command again and compare the new code.
+
+Run `s2code connect request status` to check progress or `s2code connect request cancel` to withdraw the request. If setup fails after the machine uses your approval, run the command again and approve the new code.
+
 ## Pair over a LAN or private network
 
 Use direct pairing when the other device can reach the host's network address.

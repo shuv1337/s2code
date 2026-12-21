@@ -42,6 +42,7 @@ import {
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_ISSUER_SECRET,
   RELAY_URL_SECRET,
+  AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
 } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ApnsClient from "../iosPush/ApnsClient.ts";
@@ -51,6 +52,8 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 import { type OrchestrationV2TurnItem } from "@t3tools/contracts";
+
+import * as Option from "effect/Option";
 
 const THREAD_ID = ThreadId.make("relay-thread");
 const SECOND_THREAD_ID = ThreadId.make("relay-thread-2");
@@ -176,7 +179,7 @@ describe("startup agent activity", () => {
 
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
-    readonly respond?: (attempt: number) => Response;
+    readonly respond?: (attempt: number) => Response | Promise<Response>;
     readonly linked?: boolean;
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
@@ -237,7 +240,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
             Effect.andThen(options.readShell?.(threadId) ?? Ref.get(currentShell)),
             Effect.map((thread) => ({ threads: thread === null ? [] : [thread] })),
           ),
-    streamDomainEvents: options.domainEvents ?? Stream.empty,
+    streamReactorEvents: () => options.domainEvents ?? Stream.empty,
   };
   const publications: Array<{
     readonly url: string;
@@ -1570,6 +1573,115 @@ it.effect("sends a deleted thread's failed removal after a restart", () =>
     yield* again.relay.drain;
     assert.equal(again.publications.length, 0);
   }),
+);
+
+it.effect.each([
+  { removal: "rate limited", status: 429 },
+  { removal: "failed", status: 503 },
+  { removal: "unconfirmed", status: null },
+] as const)("does not send an unlinked link's $removal removal to the next link", ({ status }) =>
+  Effect.gen(function* () {
+    let relayAccepts = true;
+    const { relay, secrets, currentShell, publications } = yield* makeTestRelay({
+      respond: () =>
+        relayAccepts
+          ? Response.json({ ok: true, deliveries: [] })
+          : status === 429
+            ? Response.json(
+                {
+                  _tag: "RelayAgentActivityPublishRateLimitedError",
+                  code: "agent_activity_publish_rate_limited",
+                  retryAfterSeconds: 60,
+                  traceId: "trace",
+                },
+                { status },
+              )
+            : new Response("unavailable", { status: 503 }),
+    });
+    yield* relay.publishThread(THREAD_ID);
+    relayAccepts = false;
+    yield* Ref.set(currentShell, null);
+    yield* relay.publishThread(THREAD_ID);
+    if (status !== null) {
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+    }
+    assert.deepEqual(
+      publications.map((publication) => publication.state?.phase ?? null),
+      status === null ? ["running"] : ["running", null],
+    );
+
+    yield* secrets.remove(RELAY_ENVIRONMENT_CREDENTIAL_SECRET);
+    yield* relay.forgetLink;
+    assert.isTrue(Option.isNone(yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET)));
+    yield* secrets.set(
+      RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
+      new TextEncoder().encode("credential-2"),
+    );
+    relayAccepts = true;
+    yield* relay.start();
+    // Past the catch-up, the rate limit, every retry delay and the confirmation that follows.
+    for (const step of ["1 second", "60 seconds", "5 seconds"] as const) {
+      yield* TestClock.adjust(step);
+      yield* relay.drain;
+    }
+    assert.equal(publications.length, status === null ? 1 : 2);
+    assert.isTrue(Option.isNone(yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET)));
+  }),
+);
+
+it.effect.each([429, 503] as const)(
+  "forgets the link without waiting for a publish the relay answers later with %i",
+  (status) =>
+    Effect.gen(function* () {
+      let answer = (_response: Response) => {};
+      let reached = () => {};
+      const held = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      const { relay, secrets, currentShell, publications } = yield* makeTestRelay({
+        respond: (attempt) => {
+          if (attempt !== 2) return Response.json({ ok: true, deliveries: [] });
+          reached();
+          return new Promise<Response>((resolve) => {
+            answer = resolve;
+          });
+        },
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(currentShell, null);
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* Effect.promise(() => held);
+
+      yield* secrets.remove(RELAY_ENVIRONMENT_CREDENTIAL_SECRET);
+      yield* relay.forgetLink;
+      yield* secrets.set(
+        RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
+        new TextEncoder().encode("credential-2"),
+      );
+      answer(
+        status === 429
+          ? Response.json(
+              {
+                _tag: "RelayAgentActivityPublishRateLimitedError",
+                code: "agent_activity_publish_rate_limited",
+                retryAfterSeconds: 60,
+                traceId: "trace",
+              },
+              { status },
+            )
+          : new Response("unavailable", { status }),
+      );
+      yield* relay.drain;
+      yield* relay.start();
+      for (const step of ["1 second", "60 seconds", "5 seconds"] as const) {
+        yield* TestClock.adjust(step);
+        yield* relay.drain;
+      }
+      assert.equal(publications.length, 2);
+      assert.isTrue(Option.isNone(yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET)));
+    }),
 );
 
 const runTerminalRestartCase = (phase: "completed" | "failed") =>

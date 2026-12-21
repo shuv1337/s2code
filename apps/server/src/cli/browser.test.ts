@@ -83,9 +83,13 @@ const runSetupAsRoot = (input: {
           ? "error while loading shared libraries: libasound.so.2: cannot open shared object file\n"
           : "Chrome 154\n";
       }
-      if (name === "apt-cache" && args[1] === "libasound2") {
+      if (name === "apt-cache") {
         const locale = options.env?.LC_ALL ?? environment.LC_ALL;
-        output = locale === "C" ? "Candidate: 1.2.8-1\n" : "Candidat : 1.2.8-1\n";
+        const field = locale === "C" ? "Candidate:" : "Candidat :";
+        output = args
+          .slice(1)
+          .map((pkg) => `${pkg}:\n  ${field} ${pkg === "libasound2" ? "1.2.8-1" : "(none)"}\n`)
+          .join("");
       }
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
@@ -113,6 +117,7 @@ const runSetupAsRoot = (input: {
       output: (yield* TestConsole.logLines).join("\n"),
       profile: files.get(PreviewBrowserHost.APPARMOR_PROFILE_PATH),
       loads: commands.filter((command) => command.startsWith("apparmor_parser")),
+      aptCacheCalls: commands.filter((command) => command.startsWith("apt-cache ")),
       audioPackages: commands
         .find((command) => command.startsWith("apt-get install "))
         ?.split(" ")
@@ -170,6 +175,21 @@ it.effect.each(["stable", "nightly", "preview"])(
 it.effect("selects the available library alias under a French apt locale", () =>
   Effect.gen(function* () {
     const result = yield* runSetupAsRoot({ profile: undefined, missingAudioLibrary: true });
+    expect(result.audioPackages).toEqual(["libasound2"]);
+  }),
+);
+
+it.effect("t3 browser setup asks apt once, only about libraries with a t64 alternative", () =>
+  Effect.gen(function* () {
+    const result = yield* runSetupAsRoot({
+      profile: PreviewBrowserHost.APPARMOR_PROFILE,
+      missingAudioLibrary: true,
+    });
+    expect(result.aptCacheCalls).toEqual([
+      `apt-cache policy ${PreviewBrowserHost.DEBIAN_PACKAGES.filter((names) => names.length > 1)
+        .flat()
+        .join(" ")}`,
+    ]);
     expect(result.audioPackages).toEqual(["libasound2"]);
   }),
 );

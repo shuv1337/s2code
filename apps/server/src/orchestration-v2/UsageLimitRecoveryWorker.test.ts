@@ -228,6 +228,7 @@ it.effect("skips arming and resuming threads on usage-limit-disabled instances",
                 }),
                 Layer.mock(Orchestrator.OrchestratorV2)({
                   streamDomainEvents: Stream.never,
+                  streamReactorEvents: () => Stream.never,
                   autoArmLimitRecovery: () =>
                     Effect.sync(() => {
                       actions.push("arm");

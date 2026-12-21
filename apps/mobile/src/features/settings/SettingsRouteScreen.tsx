@@ -37,6 +37,8 @@ import { usePaneRole } from "../../components/ui/Pane";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { openAccount } from "../layout/account-presentation";
 
+import { hasToolsSettings } from "@t3tools/client-runtime/tools-settings";
+
 export function SettingsRouteScreen() {
   const list = useSettingsListPlacement();
   return <SettingsListScreen sidebar={list.sidebar} selected={list.selected} />;
@@ -279,6 +281,10 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
+        // As on web, only once an environment has MCP servers or the Labs gateway on.
+        ...(selectedTargets.some((target) => hasToolsSettings(target.serverConfig.settings))
+          ? [serverPage("SettingsTools", "wrench.and.screwdriver", gt`Tools`)]
+          : []),
       ],
     },
     {

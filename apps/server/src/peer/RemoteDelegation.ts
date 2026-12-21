@@ -45,6 +45,7 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -212,6 +213,7 @@ const make = Effect.gen(function* () {
 
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
+  const resultLocks = yield* KeyedLock.make<string>();
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -681,6 +683,7 @@ const make = Effect.gen(function* () {
       mayStillBeRunning,
       resultRunId,
       settledRunId,
+      remoteResultRunId,
     }: {
       readonly stoppedThere?: "ran-out" | "stopped" | undefined;
       readonly stopCount?: number | undefined;
@@ -688,6 +691,7 @@ const make = Effect.gen(function* () {
       readonly mayStillBeRunning?: boolean;
       readonly resultRunId?: RunId | undefined;
       readonly settledRunId?: RunId | undefined;
+      readonly remoteResultRunId?: RunId | undefined;
     } = {},
   ) {
     const attempt = yield* random.uuidV4();
@@ -705,6 +709,7 @@ const make = Effect.gen(function* () {
         ...(mayStillBeRunning ? { mayStillBeRunning: true } : {}),
         ...(resultRunId === undefined ? {} : { resultRunId }),
         ...(settledRunId === undefined ? {} : { settledRunId }),
+        ...(remoteResultRunId === undefined ? {} : { remoteResultRunId }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -1382,24 +1387,30 @@ const make = Effect.gen(function* () {
       waited.resultRun !== undefined && !sharedThread
         ? waited.resultRun
         : { runId: waited.runId, status: waited.status };
-    const result = yield* lastReply(
-      scope,
-      remote,
-      resultRun.runId,
-      resultRun.status === "failed",
-      resultRun.status === "completed",
-    );
-    yield* complete(
-      parentThreadId,
-      taskId,
-      terminalStatus(resultRun.status),
-      result.text ?? noReply,
-      {
-        stoppedThere: result.mayStillBeRunning ? undefined : "ran-out",
-        executedModel: result.executedModel,
-        mayStillBeRunning: result.mayStillBeRunning === true,
-        resultRunId: resultRun.runId,
-      },
+    // Promoting queued sends can give several tasks one answer. Serialize only that answer
+    // through the first commit so late followers (including after restart) can reuse it.
+    const { environmentId, threadId } = remote;
+    const { runId, status } = resultRun;
+    yield* resultLocks.withLock(
+      canonicalJsonDigest([parentThreadId, environmentId, threadId, runId]),
+      Effect.gen(function* () {
+        const {
+          subagents: [owner],
+        } = yield* projections.getThreadRecords(parentThreadId, ["subagents"], {
+          subagentRemoteResult: { environmentId, threadId, runId },
+        });
+        const reply =
+          owner?.result == null
+            ? yield* lastReply(scope, remote, runId, status === "failed", status === "completed")
+            : { text: owner.result, executedModel: owner.executedModel, mayStillBeRunning: false };
+        yield* complete(parentThreadId, taskId, terminalStatus(status), reply.text ?? noReply, {
+          stoppedThere: reply.mayStillBeRunning ? undefined : "ran-out",
+          executedModel: reply.executedModel,
+          mayStillBeRunning: reply.mayStillBeRunning === true,
+          resultRunId: runId,
+          remoteResultRunId: runId,
+        });
+      }),
     );
     return yield* settled(parentThreadId, taskId);
   });
@@ -1552,7 +1563,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Local wakes can record a task directly; follow it after the commit. Also restart
         // finished followers when a Stop here marks a stop owed there.
-        yield* Stream.runForEach(threads.streamDomainEvents, (event) =>
+        yield* Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) =>
           event.type === "subagent.updated" &&
           (event.payload.remoteChild?.stoppedThere === false ||
             (event.payload.remoteChild?.environmentId === hereId && event.payload.result === null))

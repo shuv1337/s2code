@@ -25,6 +25,29 @@ import {
 } from "../cloud/pinnedRuntime.ts";
 
 const PINNED_RUNTIME_ENTRY = /^(.*)\/runtime\/versions\/[^/]+\/t3$/;
+const MAX_SYMLINK_HOPS = 40;
+
+/** Follows a chain of links to the one that points into a runtime/versions dir, like the kernel would. */
+const followLauncherSymlinks = Effect.fn("invocation.followLauncherSymlinks")(function* (
+  launchedAs: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  let current = launchedAs;
+  for (let hop = 0; hop < MAX_SYMLINK_HOPS; hop++) {
+    const link = yield* fs.readLink(current).pipe(Effect.option);
+    if (Option.isNone(link)) return undefined;
+    // A relative target resolves from the link's real directory, not the spelling that reached it.
+    const realDir = yield* fs.realPath(path.dirname(current)).pipe(Effect.option);
+    if (Option.isNone(realDir)) return undefined;
+    const target = path.resolve(realDir.value, link.value);
+    if (PINNED_RUNTIME_ENTRY.test(target)) {
+      return { launcher: path.join(realDir.value, path.basename(current)), target };
+    }
+    current = target;
+  }
+  return undefined;
+});
 
 export type CliRunner = "npx" | "pnpm dlx" | "bunx";
 
@@ -102,6 +125,18 @@ const npmGlobalBin = (
   return platform === "win32" ? path.join(prefix, `${name}.cmd`) : path.join(prefix, "bin", name);
 };
 
+/** A launcher script execs the runtime itself, so look for the script that runs it. */
+const findLauncherScript = Effect.fn("invocation.findLauncherScript")(function* (
+  launchedAs: string,
+  versionsDir: string,
+) {
+  const launcher = yield* findPosixLauncher({ launchedAs, versionsDir });
+  // None for a runtime started directly, as SSH launches do, or through a copy.
+  if (launcher === undefined) return undefined;
+  const target = yield* readPosixLauncherTarget(launcher);
+  return target === undefined ? undefined : { launcher, target };
+});
+
 /** Prove the running package and its global bin belong together before suggesting an update. */
 const resolveOwnedServerInstallation = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -112,31 +147,48 @@ const resolveOwnedServerInstallation = Effect.gen(function* () {
   if (runtime) {
     const launchedAs = yield* resolveLauncherPath;
     if (launchedAs === undefined) return null;
-    const link = yield* fs.readLink(launchedAs).pipe(Effect.option);
-    // A launcher script execs the runtime itself, so look for the script that runs it.
-    const launcher = Option.isSome(link)
-      ? launchedAs
-      : yield* findPosixLauncher({
-          launchedAs,
-          versionsDir: path.join(runtime[1] || "/", "runtime/versions"),
-        });
-    // None for a runtime started directly, as SSH launches do, or through a copy.
-    if (launcher === undefined) return null;
-    let target = Option.isSome(link)
-      ? path.resolve(path.dirname(launcher), link.value)
-      : yield* readPosixLauncherTarget(launcher);
-    const legacyLauncher = path.join(
-      path.dirname(launcher),
-      resolveLegacyChannelIdentity(packageJson.version).executableName,
-    );
-    if (target === legacyLauncher) {
-      target = yield* fs.readLink(legacyLauncher).pipe(
-        Effect.map((link) => path.resolve(path.dirname(legacyLauncher), link)),
-        Effect.catch(() => readPosixLauncherTarget(legacyLauncher)),
-      );
+    const isLink = yield* fs.readLink(launchedAs).pipe(Effect.isSuccess);
+    const versionsDir = path.join(runtime[1] || "/", "runtime/versions");
+    let found = isLink
+      ? yield* followLauncherSymlinks(launchedAs)
+      : yield* findLauncherScript(launchedAs, versionsDir);
+    const legacyLauncherName = resolveLegacyChannelIdentity(packageJson.version).executableName;
+    if (
+      found !== undefined &&
+      path.basename(found.launcher) === legacyLauncherName &&
+      path.basename(launchedAs) !== legacyLauncherName
+    ) {
+      found = { launcher: launchedAs, target: found.target };
     }
+    if (found !== undefined) {
+      const legacyLauncher = path.join(path.dirname(found.launcher), legacyLauncherName);
+      if (found.target === legacyLauncher) {
+        const legacyLink = yield* fs.readLink(legacyLauncher).pipe(Effect.option);
+        const legacyTarget = Option.isSome(legacyLink)
+          ? path.resolve(path.dirname(legacyLauncher), legacyLink.value)
+          : yield* readPosixLauncherTarget(legacyLauncher);
+        if (legacyTarget !== undefined) found = { launcher: found.launcher, target: legacyTarget };
+      }
+    }
+    if (found === undefined) {
+      const legacyLauncher = path.join(path.dirname(launchedAs), legacyLauncherName);
+      if (legacyLauncher !== launchedAs) {
+        const legacyLink = yield* fs.readLink(legacyLauncher).pipe(Effect.option);
+        const legacyFound = Option.isSome(legacyLink)
+          ? {
+              launcher: legacyLauncher,
+              target: path.resolve(path.dirname(legacyLauncher), legacyLink.value),
+            }
+          : yield* findLauncherScript(legacyLauncher, versionsDir);
+        if (legacyFound !== undefined && PINNED_RUNTIME_ENTRY.test(legacyFound.target)) {
+          found = legacyFound;
+        }
+      }
+    }
+    if (found === undefined) return null;
+    const { launcher, target } = found;
     // Keep the home as the launcher spells it; `t3 update` only repoints launchers into that spelling.
-    const linked = target === undefined ? null : PINNED_RUNTIME_ENTRY.exec(target);
+    const linked = PINNED_RUNTIME_ENTRY.exec(target);
     if (!linked || (yield* fs.realPath(linked[1] || "/")) !== (runtime[1] || "/")) return null;
     return {
       kind: "t3-launcher",
@@ -186,40 +238,6 @@ const resolveOwnedServerInstallation = Effect.gen(function* () {
   }
   return { kind: "npm-global", prefix, packageName } as const;
 }).pipe(Effect.orElseSucceed(() => null));
-
-export const resolveServerInstallation = resolveOwnedServerInstallation;
-
-/**
- * The fork package spec to suggest. The literal spec the user typed (e.g.
- * `shuv2code@nightly`) is resolved away before our process starts, so re-derive it
- * from the running version: nightly keeps its tag, stable uses the bare package,
- * and preview/PR builds pin their installed version.
- */
-function suggestedPackageSpec(version: string): string {
-  const channel = resolveChannelIdentity(version).channel;
-  // Preview/PR recovery stays on the installed version, never a mutable tag or stable.
-  return channel === "preview"
-    ? `${NPM_PACKAGE_NAME}@${version}`
-    : channel === "nightly"
-      ? `${NPM_PACKAGE_NAME}@nightly`
-      : NPM_PACKAGE_NAME;
-}
-
-export function formatCliCommand(input: {
-  readonly subcommand: string;
-  readonly entryPath: string;
-  readonly version: string;
-}): string {
-  const runner = detectCliRunner(input.entryPath);
-  if (runner === null) {
-    return forkCliCommand(input.subcommand, input.version);
-  }
-  return `${runner} ${suggestedPackageSpec(input.version)} ${input.subcommand}`;
-}
-
-/** Safe fallback for messages that have no runtime invocation context. */
-export const forkCliCommand = (subcommand: string, version = packageJson.version) =>
-  `${resolveChannelIdentity(version).executableName} ${subcommand}`;
 
 /**
  * Proven npm bin, current fork executable/shim, or source runtime and entry;
@@ -283,6 +301,40 @@ const resolveCliInvocation = Effect.fnUntraced(function* (
   }
   return { command: forkCliCommand(commandArgs), pathCommand: false, launcher: false };
 });
+
+export const resolveServerInstallation = resolveOwnedServerInstallation;
+
+/**
+ * The fork package spec to suggest. The literal spec the user typed (e.g.
+ * `shuv2code@nightly`) is resolved away before our process starts, so re-derive it
+ * from the running version: nightly keeps its tag, stable uses the bare package,
+ * and preview/PR builds pin their installed version.
+ */
+function suggestedPackageSpec(version: string): string {
+  const channel = resolveChannelIdentity(version).channel;
+  // Preview/PR recovery stays on the installed version, never a mutable tag or stable.
+  return channel === "preview"
+    ? `${NPM_PACKAGE_NAME}@${version}`
+    : channel === "nightly"
+      ? `${NPM_PACKAGE_NAME}@nightly`
+      : NPM_PACKAGE_NAME;
+}
+
+export function formatCliCommand(input: {
+  readonly subcommand: string;
+  readonly entryPath: string;
+  readonly version: string;
+}): string {
+  const runner = detectCliRunner(input.entryPath);
+  if (runner === null) {
+    return forkCliCommand(input.subcommand, input.version);
+  }
+  return `${runner} ${suggestedPackageSpec(input.version)} ${input.subcommand}`;
+}
+
+/** Safe fallback for messages that have no runtime invocation context. */
+export const forkCliCommand = (subcommand: string, version = packageJson.version) =>
+  `${resolveChannelIdentity(version).executableName} ${subcommand}`;
 
 /** The fork command for POSIX shells and service files. */
 export const resolveCliCommand = Effect.fnUntraced(function* (

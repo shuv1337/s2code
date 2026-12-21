@@ -73,6 +73,7 @@ it("opens full command details for short labels and keeps pending tasks current"
         backgroundWorkNowItems({
           environmentId: EnvironmentId.make("test"),
           threadId: ThreadId.make("thread"),
+          locale: undefined,
           tasks: [
             {
               taskId: "native-task",
@@ -136,6 +137,7 @@ it("counts child threads in the banner and groups their follow-ups in the dialog
         backgroundWorkNowItems({
           environmentId: EnvironmentId.make("test"),
           threadId: ThreadId.make("thread"),
+          locale: undefined,
           tasks: [
             {
               taskId: "subagent-task",
@@ -192,6 +194,7 @@ it("offers to open a subagent running in a linked environment", async () => {
         backgroundWorkNowItems({
           environmentId: EnvironmentId.make("mac"),
           threadId: ThreadId.make("parent"),
+          locale: undefined,
           tasks: [
             {
               taskId: "remote-task",
@@ -258,6 +261,7 @@ it("offers Details for a task the line already shows only when the line is cut o
           backgroundWorkNowItems({
             environmentId: EnvironmentId.make("test"),
             threadId: ThreadId.make("thread"),
+            locale: undefined,
             tasks: [
               {
                 taskId: "shell-task",

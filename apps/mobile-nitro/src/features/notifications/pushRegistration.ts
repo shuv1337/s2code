@@ -27,6 +27,8 @@ import {
   publishAgentActivityWidget,
 } from "../../widgets/agentActivityWidget.ts";
 
+import { resolveThreadAlertKinds } from "@t3tools/client-runtime/state/thread-alert-kinds";
+
 export interface PushRegistrationState {
   readonly status: "unknown" | "pending" | "registered" | "failed";
   /** The relay holds this device's APNs / FCM token, so it can deliver notifications. */
@@ -164,7 +166,7 @@ async function registerOnce(overrideLiveActivities?: boolean): Promise<boolean> 
   // Android FCM data delivery is independent of notification permission; iOS requires permission.
   const pushToken = permission === "granted" || isAndroid ? await readPushToken() : null;
   // Read after the waits above so a switch flipped meanwhile is what gets sent.
-  const notifyOnCompletion = readPreferences().notificationsOnlyWhenNeeded !== true;
+  const alertKinds = resolveThreadAlertKinds(readPreferences().notificationsOnlyWhenNeeded);
   const parsedMajor = Number.parseInt(build.systemVersion.split(".")[0] ?? "", 10);
   const payload: RelayDeviceRegistrationRequest = isAndroid
     ? {
@@ -179,10 +181,7 @@ async function registerOnce(overrideLiveActivities?: boolean): Promise<boolean> 
         preferences: {
           liveActivitiesEnabled: liveActivitiesEnabled && permission === "granted",
           notificationsEnabled: permission === "granted",
-          notifyOnApproval: true,
-          notifyOnInput: true,
-          notifyOnCompletion,
-          notifyOnFailure: true,
+          ...alertKinds,
         },
       }
     : {
@@ -198,10 +197,7 @@ async function registerOnce(overrideLiveActivities?: boolean): Promise<boolean> 
         preferences: {
           liveActivitiesEnabled,
           notificationsEnabled: permission === "granted",
-          notifyOnApproval: true,
-          notifyOnInput: true,
-          notifyOnCompletion,
-          notifyOnFailure: true,
+          ...alertKinds,
         },
       };
   const signature = JSON.stringify(payload);
