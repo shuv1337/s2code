@@ -13283,6 +13283,8 @@
   "f86e7e678621647e": "Nie udało się dodać komputera",
   "8b883c038d6b98a6": "Nie udało się odrzucić komputera",
   "d87189f4efe88d9a": "Spróbuj ponownie za chwilę.",
+  "8a779075630098b7": "Add machine to S2 Connect?",
+  "fda9033d2f0c726c": "Review",
   "cd54512f1e4f9f95": "Komputery czekające na dołączenie",
   "e68641b96cc3941d": [
     "Widziane z ",
@@ -25580,6 +25582,7 @@
     ]
   ],
   "652e3e4292197762": "Tylko gdy wątek Cię potrzebuje",
+  "e990990bfd50cc90": "S2 Connect join requests",
   "80a5a5cada75eaa6": "Zatwierdzenia, pytania i niepowodzenia. Zakończone tury nie wysyłają powiadomień.",
   "0aa70bdc67e51816": "powiadomienie dźwięk cisza zakończenie zakończone zatwierdzenie wejście niepowodzenie",
   "49a7a4ee4cebf518": "Mapowania modeli nie mogą tworzyć cyklu.",
@@ -25730,9 +25733,6 @@
   ],
   "945d51eefb352167": "Gość wysłał wiadomość do tego wątku. Przejrzyj ją, zanim uśpisz wątek.",
   "1e7db752035af50b": "Ten wątek wciąż rozpoczyna turę. Spróbuj ponownie, gdy będzie działał.",
-  "0a3aced20df43c2c": "Dodać maszynę do T3 Connect?",
-  "a45e9ac0fee48bf8": "Sprawdź",
-  "c92bbabf1eecd3d7": "Prośby o dołączenie do T3 Connect",
   "af82430ae1f4707a": "Wyświetl powiadomienie, gdy maszyna poprosi o dołączenie. Zamknięcie powiadomienia lub odrzucenie prośby wycisza nowe powiadomienia na 24 godziny.",
   "01a419e11bbdf6df": "Dodaj maszynę",
   "db97f5806fa2df30": "Zgłoszona nazwa",

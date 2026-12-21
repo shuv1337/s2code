@@ -12326,6 +12326,8 @@
   "f86e7e678621647e": "Rechner konnte nicht hinzugefügt werden",
   "8b883c038d6b98a6": "Rechner konnte nicht abgelehnt werden",
   "d87189f4efe88d9a": "Versuche es gleich noch einmal.",
+  "8a779075630098b7": "Add machine to S2 Connect?",
+  "fda9033d2f0c726c": "Review",
   "cd54512f1e4f9f95": "Rechner, die beitreten möchten",
   "e68641b96cc3941d": [
     "Gesehen aus ",
@@ -23952,6 +23954,7 @@
     ]
   ],
   "652e3e4292197762": "Nur wenn ein Thread dich braucht",
+  "e990990bfd50cc90": "S2 Connect join requests",
   "80a5a5cada75eaa6": "Genehmigungen, Fragen und Fehler. Fertige Durchläufe bleiben still.",
   "0aa70bdc67e51816": "benachrichtigung ton still abschluss fertig genehmigung eingabe fehler",
   "49a7a4ee4cebf518": "Modellzuordnungen dürfen keinen Zyklus bilden.",
@@ -24094,9 +24097,6 @@
   ],
   "945d51eefb352167": "Ein Gast hat diesem Thread eine Nachricht geschickt. Sieh sie dir an, bevor du den Thread zurückstellst.",
   "1e7db752035af50b": "Dieser Thread startet noch eine Runde. Versuch es erneut, sobald er läuft.",
-  "0a3aced20df43c2c": "Maschine zu T3 Connect hinzufügen?",
-  "a45e9ac0fee48bf8": "Prüfen",
-  "c92bbabf1eecd3d7": "Beitrittsanfragen für T3 Connect",
   "af82430ae1f4707a": "Benachrichtigen, wenn eine Maschine beitreten möchte. Wenn du die Benachrichtigung schließt oder die Anfrage ablehnst, erhältst du 24 Stunden lang keine neuen Benachrichtigungen.",
   "01a419e11bbdf6df": "Maschine hinzufügen",
   "db97f5806fa2df30": "Gemeldeter Name",

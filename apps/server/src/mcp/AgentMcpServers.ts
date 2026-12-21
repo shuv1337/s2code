@@ -381,7 +381,7 @@ function openCodeEntry(name: string, entry: Record<string, unknown>): FoundMcpSe
     entry.headers,
     valuesToEnter,
     (header) => `${header} header`,
-    undefined,
+    headerKey,
     openCodeReference,
   );
   const secret = stringOf(oauth.client_secret) ?? stringOf(oauth.clientSecret);

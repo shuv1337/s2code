@@ -281,6 +281,43 @@ it("reads OpenCode's servers under mcp.servers and as older configs write them",
   );
 });
 
+it("deduplicates OpenCode HTTP headers case-insensitively and keeps environment references", () => {
+  const servers = parseOpenCodeJson(
+    JSON.stringify({
+      mcp: {
+        servers: {
+          api: {
+            type: "remote",
+            url: "https://api.example/mcp",
+            headers: {
+              Authorization: "Bearer {env:API_TOKEN}",
+              "X-Api-Key": "sk-live-123",
+              "x-api-key": "{env:OTHER_KEY}",
+            },
+          },
+        },
+      },
+    }),
+  );
+  assert.deepStrictEqual(servers, [
+    {
+      name: "api",
+      transport: {
+        type: "http",
+        url: "https://api.example/mcp",
+        headers: [
+          { name: "Authorization", value: "Bearer ${API_TOKEN}", sensitive: false },
+          { name: "X-Api-Key", value: "", sensitive: true },
+        ],
+      },
+      valuesToEnter: ["X-Api-Key header"],
+      withheld: [],
+      dropped: [],
+      disabled: false,
+    },
+  ]);
+});
+
 it("keeps each parser's compatible references and withholds references whose meaning would change", () => {
   const stdio = (servers: ReadonlyArray<AgentMcpServers.FoundMcpServer>) => {
     const transport = servers.find(({ name }) => name === "local")?.transport;

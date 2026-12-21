@@ -12163,6 +12163,8 @@
   "f86e7e678621647e": "Det gick inte att lägga till datorn",
   "8b883c038d6b98a6": "Det gick inte att avvisa datorn",
   "d87189f4efe88d9a": "Försök igen om en stund.",
+  "8a779075630098b7": "Add machine to S2 Connect?",
+  "fda9033d2f0c726c": "Review",
   "cd54512f1e4f9f95": "Datorer som väntar på att ansluta",
   "e68641b96cc3941d": [
     "Sett från ",
@@ -23737,6 +23739,7 @@
     ]
   ],
   "652e3e4292197762": "Bara när en tråd behöver dig",
+  "e990990bfd50cc90": "S2 Connect join requests",
   "80a5a5cada75eaa6": "Godkännanden, frågor och fel. Avslutade turer förblir tysta.",
   "0aa70bdc67e51816": "avisering ljud tyst slutförd klar godkännande indata fel",
   "49a7a4ee4cebf518": "Modellmappningar får inte bilda en cykel.",
@@ -23879,9 +23882,6 @@
   ],
   "945d51eefb352167": "En gäst har skickat ett meddelande till tråden. Läs det innan du snoozar tråden.",
   "1e7db752035af50b": "Tråden håller fortfarande på att starta en omgång. Försök igen när den körs.",
-  "0a3aced20df43c2c": "Lägg till maskin i T3 Connect?",
-  "a45e9ac0fee48bf8": "Granska",
-  "c92bbabf1eecd3d7": "Förfrågningar om att gå med i T3 Connect",
   "af82430ae1f4707a": "Visa en avisering när en maskin vill ansluta. Om du stänger aviseringen eller avslår förfrågan tystas nya aviseringar i 24 timmar.",
   "01a419e11bbdf6df": "Lägg till maskin",
   "db97f5806fa2df30": "Rapporterat namn",

@@ -12299,6 +12299,8 @@
   "f86e7e678621647e": "Impossible d'ajouter la machine",
   "8b883c038d6b98a6": "Impossible de refuser la machine",
   "d87189f4efe88d9a": "Réessayez dans un instant.",
+  "8a779075630098b7": "Add machine to S2 Connect?",
+  "fda9033d2f0c726c": "Review",
   "cd54512f1e4f9f95": "Machines en attente d'ajout",
   "e68641b96cc3941d": [
     "Vu depuis ",
@@ -24012,6 +24014,7 @@
     ]
   ],
   "652e3e4292197762": "Seulement quand un fil a besoin de vous",
+  "e990990bfd50cc90": "S2 Connect join requests",
   "80a5a5cada75eaa6": "Approbations, questions et échecs. Les tours terminés restent silencieux.",
   "0aa70bdc67e51816": "notification son silencieux fin terminé approbation saisie échec",
   "49a7a4ee4cebf518": "Les correspondances de modèles ne peuvent pas former de cycle.",
@@ -24154,9 +24157,6 @@
   ],
   "945d51eefb352167": "Un invité a envoyé un message à ce fil. Consultez-le avant de reporter le fil.",
   "1e7db752035af50b": "Ce fil est encore en train de démarrer un tour. Réessayez une fois qu’il est en cours.",
-  "0a3aced20df43c2c": "Ajouter une machine à T3 Connect ?",
-  "a45e9ac0fee48bf8": "Vérifier",
-  "c92bbabf1eecd3d7": "Demandes d’accès à T3 Connect",
   "af82430ae1f4707a": "Afficher une notification lorsqu’une machine demande à rejoindre T3 Connect. Fermer la notification ou refuser la demande suspend les notifications pendant 24 heures.",
   "01a419e11bbdf6df": "Ajouter une machine",
   "db97f5806fa2df30": "Nom déclaré",

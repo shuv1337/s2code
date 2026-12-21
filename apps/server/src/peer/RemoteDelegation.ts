@@ -1402,7 +1402,11 @@ const make = Effect.gen(function* () {
         const reply =
           owner?.result == null
             ? yield* lastReply(scope, remote, runId, status === "failed", status === "completed")
-            : { text: owner.result, executedModel: owner.executedModel, mayStillBeRunning: false };
+            : {
+                text: owner.result,
+                executedModel: owner.executedModel,
+                mayStillBeRunning: owner.mayStillBeRunning === true,
+              };
         yield* complete(parentThreadId, taskId, terminalStatus(status), reply.text ?? noReply, {
           stoppedThere: reply.mayStillBeRunning ? undefined : "ran-out",
           executedModel: reply.executedModel,

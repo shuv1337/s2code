@@ -12251,6 +12251,8 @@
   "f86e7e678621647e": "Não foi possível adicionar a máquina",
   "8b883c038d6b98a6": "Não foi possível rejeitar a máquina",
   "d87189f4efe88d9a": "Tente novamente em instantes.",
+  "8a779075630098b7": "Add machine to S2 Connect?",
+  "fda9033d2f0c726c": "Review",
   "cd54512f1e4f9f95": "Máquinas aguardando entrada",
   "e68641b96cc3941d": [
     "Visto de ",
@@ -23905,6 +23907,7 @@
     ]
   ],
   "652e3e4292197762": "Só quando uma thread precisar de você",
+  "e990990bfd50cc90": "S2 Connect join requests",
   "80a5a5cada75eaa6": "Aprovações, perguntas e falhas. Turnos concluídos ficam em silêncio.",
   "0aa70bdc67e51816": "notificação som silêncio conclusão concluído aprovação resposta falha",
   "49a7a4ee4cebf518": "Os mapeamentos de modelos não podem formar um ciclo.",
@@ -24047,9 +24050,6 @@
   ],
   "945d51eefb352167": "Um convidado enviou uma mensagem para esta thread. Revise-a antes de adiar a thread.",
   "1e7db752035af50b": "Esta thread ainda está iniciando um turno. Tente novamente quando ela estiver em execução.",
-  "0a3aced20df43c2c": "Adicionar máquina ao T3 Connect?",
-  "a45e9ac0fee48bf8": "Revisar",
-  "c92bbabf1eecd3d7": "Solicitações de entrada no T3 Connect",
   "af82430ae1f4707a": "Mostrar uma notificação quando uma máquina solicitar acesso. Dispensar a notificação ou rejeitar a solicitação silencia novas notificações por 24 horas.",
   "01a419e11bbdf6df": "Adicionar máquina",
   "db97f5806fa2df30": "Nome informado",
