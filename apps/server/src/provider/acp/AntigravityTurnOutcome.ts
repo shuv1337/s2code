@@ -91,6 +91,9 @@ const NETWORK_ISSUE_BANNER =
   /There was a network issue connecting to the server, please try again\./;
 const TRANSPORT_ERROR_LINE =
   /\b(?:stream reading error|request failed: (?:Post|Get) "https?:\/\/[^"\n]{1,512}"): [^\n]{0,256}(?:unexpected EOF|(?<![A-Za-z0-9_])EOF|connection reset by peer|broken pipe|network is unreachable|no such host|TLS handshake timeout|i\/o timeout|context deadline exceeded|connection refused|use of closed network connection)(?![A-Za-z_])/;
+// A mid-stream SSE abort can surface a bare transport INVALID_ARGUMENT (400) after output streamed.
+const TRANSPORT_INVALID_ARGUMENT = /\btransport error \(InvalidArgument, HTTP 400\)/;
+const BARE_INVALID_ARGUMENT = "Request contains an invalid argument.";
 const NATIVE_SESSION_ID = /^[\w-]+$/;
 
 interface LastStep {
@@ -361,14 +364,22 @@ function turnFailure(
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
+  // A bare INVALID_ARGUMENT (400) that aborts mid-stream is a transient transport drop; the native
+  // session stays reusable. Pre-model, detailed, and structured 400s remain permanent request errors.
+  const transientInvalidArgument =
+    httpStatus === "400" &&
+    status === "INVALID_ARGUMENT" &&
+    message?.trim() === BARE_INVALID_ARGUMENT &&
+    (step?.reachedModel === true || TRANSPORT_INVALID_ARGUMENT.test(text));
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
     message: message!.trim(),
     code: status ?? null,
-    retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
+    retryable:
+      rateLimited || transientNotFound || transientInvalidArgument || Number(httpStatus) >= 500,
     resetAt: resetAtFrom(text, now) ?? null,
   });
-  return transientNotFound
+  return transientNotFound || transientInvalidArgument
     ? { failure, threadDisposition: "reusable", resumeWith: "continue" }
     : reusable(failure);
 }

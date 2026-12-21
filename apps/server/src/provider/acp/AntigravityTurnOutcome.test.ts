@@ -36,6 +36,20 @@ const RETIRED_QUOTA_ERROR = errorPayload(
 const INVALID_ARGUMENT_ERROR = errorPayload(
   "Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT, Details: []",
 );
+// Mid-stream SSE transport abort trimmed from Antigravity on gemini-4-neon-high: the request was
+// accepted and streamed output before failing with the bare INVALID_ARGUMENT (400).
+const TRANSPORT_INVALID_ARGUMENT_ERROR = Buffer.from(
+  "API error (attempt 1): transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+);
+const STATUS_INVALID_ARGUMENT_ERROR = Buffer.from(
+  "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+);
+const DETAILED_INVALID_ARGUMENT_ERROR = errorPayload(
+  'Error 400, Message: Invalid JSON payload received. Unknown name "contents": Cannot find field., Status: INVALID_ARGUMENT, Details: []',
+);
+const STRUCTURED_INVALID_ARGUMENT_ERROR = errorPayload(
+  'Error 400, Message: {"type":"error","error":{"type":"invalid_request_error","message":"messages.0.content is required"},"request_id":"req_vrtx_test"}, Status: INVALID_ARGUMENT, Details: []',
+);
 // The harness renders a gateway failure with its HTTP status line in place of a gRPC status.
 const BAD_GATEWAY_ERROR = Buffer.concat([
   errorPayload(
@@ -305,6 +319,79 @@ describe("watchAntigravityPromptOutcome", () => {
           retryable: false,
         }),
       );
+      // A bare mid-stream transport INVALID_ARGUMENT (400) abort is retryable and auto-resumes
+      // once after the turn reached the model or carries the transport abort marker.
+      const midStreamInvalidArgumentSteps: ReadonlyArray<
+        ReadonlyArray<readonly [number, Uint8Array]>
+      > = [
+        [
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+          [ERROR_MESSAGE, INVALID_ARGUMENT_ERROR],
+        ],
+        [
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, TRANSPORT_INVALID_ARGUMENT_ERROR],
+        ],
+        [
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+          [TOOL, reply],
+          [ERROR_MESSAGE, TRANSPORT_INVALID_ARGUMENT_ERROR],
+        ],
+      ];
+      for (const steps of midStreamInvalidArgumentSteps) {
+        assert.deepEqual(yield* turn(steps), {
+          ...reusable({
+            class: "provider_error",
+            message: "Request contains an invalid argument.",
+            code: "INVALID_ARGUMENT",
+            retryable: true,
+          }),
+          resumeWith: "continue",
+        });
+      }
+      // A bare 400 before the model answered, or without the transport abort marker, fails fast.
+      for (const error of [INVALID_ARGUMENT_ERROR, STATUS_INVALID_ARGUMENT_ERROR]) {
+        assert.deepEqual(
+          yield* turn([
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, error],
+          ]),
+          reusable({
+            class: "provider_error",
+            message: "Request contains an invalid argument.",
+            code: "INVALID_ARGUMENT",
+            retryable: false,
+          }),
+        );
+      }
+      // Detailed or structured 400s stay fail-fast even after the model answered.
+      for (const [error, message] of [
+        [
+          DETAILED_INVALID_ARGUMENT_ERROR,
+          'Invalid JSON payload received. Unknown name "contents": Cannot find field.',
+        ],
+        [
+          STRUCTURED_INVALID_ARGUMENT_ERROR,
+          '{"type":"error","error":{"type":"invalid_request_error","message":"messages.0.content is required"},"request_id":"req_vrtx_test"}',
+        ],
+      ] as const) {
+        assert.deepEqual(
+          yield* turn([
+            [USER_INPUT, input],
+            [PLANNER_RESPONSE, reply],
+            [TOOL, reply],
+            [ERROR_MESSAGE, error],
+          ]),
+          reusable({
+            class: "provider_error",
+            message,
+            code: "INVALID_ARGUMENT",
+            retryable: false,
+          }),
+        );
+      }
       assert.deepInclude(
         (yield* turn([
           [USER_INPUT, input],
@@ -535,6 +622,7 @@ describe("watchAntigravityPromptOutcome", () => {
         ]);
         assert.equal(outcome?.failure.code, code);
         assert.equal(outcome?.threadDisposition, "broken");
+        assert.isUndefined(outcome?.resumeWith);
       }
       // A completed tool keeps its usage, and the turn still fails.
       assert.equal(
