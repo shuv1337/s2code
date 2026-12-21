@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { antigravityPlannerStepHasToolCalls } from "./AntigravityChildWork.ts";
+import { protoFields } from "./AntigravityConfig.ts";
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
 
 // CORTEX_STEP_TYPE_USER_INPUT in the native trajectory.
@@ -20,6 +21,10 @@ const USER_INPUT_STEP_TYPE = 14;
 const ERROR_STEP_TYPE = 17;
 // CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn.
 const PLANNER_RESPONSE_STEP_TYPE = 15;
+// Error steps carry their rendered strings at native protobuf paths 24.3.2 and 24.3.9.
+const ERROR_STEP_DETAIL = 24;
+const ERROR_DETAIL = 3;
+const ERROR_DETAIL_TEXT_FIELDS = new Set([2, 9]);
 // CORTEX_STEP_STATUS_DONE.
 const DONE_STEP_STATUS = 3;
 // The harness error text leads the payload; a Go stack trace follows it.
@@ -91,8 +96,10 @@ const NETWORK_ISSUE_BANNER =
   /There was a network issue connecting to the server, please try again\./;
 const TRANSPORT_ERROR_LINE =
   /\b(?:stream reading error|request failed: (?:Post|Get) "https?:\/\/[^"\n]{1,512}"): [^\n]{0,256}(?:unexpected EOF|(?<![A-Za-z0-9_])EOF|connection reset by peer|broken pipe|network is unreachable|no such host|TLS handshake timeout|i\/o timeout|context deadline exceeded|connection refused|use of closed network connection)(?![A-Za-z_])/;
-// A mid-stream SSE abort can surface a bare transport INVALID_ARGUMENT (400) after output streamed.
-const TRANSPORT_INVALID_ARGUMENT = /\btransport error \(InvalidArgument, HTTP 400\)/;
+// A bare INVALID_ARGUMENT (400) after the model answered can be a mid-stream transport abort;
+// pre-model, detailed, and structured 400s remain permanent request errors.
+const STRUCTURED_INVALID_ARGUMENT =
+  /\bgoogle\.rpc\.BadRequest\b|\bfieldViolations\b|\bDetails:\s*\[(?!\s*\])|"details"\s*:\s*\[(?!\s*\])/;
 const BARE_INVALID_ARGUMENT = "Request contains an invalid argument.";
 const NATIVE_SESSION_ID = /^[\w-]+$/;
 
@@ -270,6 +277,24 @@ function verificationErrorInfo(text: string) {
   return undefined;
 }
 
+function decodeNativeErrorStepText(payload: Uint8Array): string {
+  try {
+    const fields = (bytes: Uint8Array, field: number) =>
+      protoFields(bytes).flatMap(([number, value]) => (number === field ? [value] : []));
+    const texts = fields(payload, ERROR_STEP_DETAIL).flatMap((step) =>
+      fields(step, ERROR_DETAIL).flatMap((detail) =>
+        protoFields(detail).flatMap(([field, value]) =>
+          ERROR_DETAIL_TEXT_FIELDS.has(field) ? [new TextDecoder().decode(value)] : [],
+        ),
+      ),
+    );
+    if (texts.length > 0) return texts.join("\n");
+  } catch {
+    // Fall back to the raw payload for unframed error text.
+  }
+  return new TextDecoder().decode(payload);
+}
+
 function turnFailure(
   stopReason: EffectAcpSchema.StopReason,
   step: LastStep | undefined,
@@ -283,7 +308,7 @@ function turnFailure(
   | undefined {
   const errorText =
     step?.type === ERROR_STEP_TYPE
-      ? new TextDecoder().decode(step.payload ?? new Uint8Array())
+      ? decodeNativeErrorStepText(step.payload ?? new Uint8Array())
       : undefined;
   // The agent maps only the SDK's QUOTA_EXHAUSTED stop reason to `refusal`.
   if (errorText === undefined && stopReason !== "refusal") return undefined;
@@ -364,13 +389,14 @@ function turnFailure(
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
-  // A bare INVALID_ARGUMENT (400) that aborts mid-stream is a transient transport drop; the native
-  // session stays reusable. Pre-model, detailed, and structured 400s remain permanent request errors.
+  // A bare INVALID_ARGUMENT (400) after the model answered is a transient mid-stream transport
+  // drop; the native session stays reusable. Pre-model, detailed, and structured 400s stay fail-fast.
   const transientInvalidArgument =
     httpStatus === "400" &&
     status === "INVALID_ARGUMENT" &&
     message?.trim() === BARE_INVALID_ARGUMENT &&
-    (step?.reachedModel === true || TRANSPORT_INVALID_ARGUMENT.test(text));
+    step?.reachedModel === true &&
+    !STRUCTURED_INVALID_ARGUMENT.test(text);
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
     message: message!.trim(),

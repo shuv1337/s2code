@@ -15,6 +15,20 @@ const PLANNER_RESPONSE = 15;
 const TOOL = 8;
 const ERROR_MESSAGE = 17;
 
+const varint = (value: number) => {
+  const bytes: number[] = [];
+  let remaining = value;
+  do {
+    let byte = remaining & 0x7f;
+    remaining >>>= 7;
+    if (remaining > 0) byte |= 0x80;
+    bytes.push(byte);
+  } while (remaining > 0);
+  return Buffer.from(bytes);
+};
+const protoField = (field: number, body: Uint8Array) =>
+  Buffer.concat([varint((field << 3) | 2), varint(body.length), body]);
+
 // Error-step payloads trimmed from Antigravity 1.4.5 against a local Gemini endpoint.
 const errorPayload = (error: string) =>
   Buffer.concat([
@@ -49,6 +63,30 @@ const DETAILED_INVALID_ARGUMENT_ERROR = errorPayload(
 );
 const STRUCTURED_INVALID_ARGUMENT_ERROR = errorPayload(
   'Error 400, Message: {"type":"error","error":{"type":"invalid_request_error","message":"messages.0.content is required"},"request_id":"req_vrtx_test"}, Status: INVALID_ARGUMENT, Details: []',
+);
+// Antigravity 1.5 frames the native status line at protobuf path 24.3.2; the 66-byte line's
+// field-2 length byte is 0x42 ("B"), which must not leak into the parsed status code.
+const BARE_STATUS_INVALID_ARGUMENT =
+  "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+const nativeErrorStep = (...fields: ReadonlyArray<readonly [number, string]>) =>
+  protoField(
+    24,
+    protoField(
+      3,
+      Buffer.concat(fields.map(([field, text]) => protoField(field, Buffer.from(text)))),
+    ),
+  );
+const FRAMED_INVALID_ARGUMENT_ERROR = nativeErrorStep([2, BARE_STATUS_INVALID_ARGUMENT]);
+// Native error steps can also carry an HTTP JSON body with structured error.details at 24.3.9.
+const FRAMED_INVALID_ARGUMENT_WITH_JSON_DETAILS = nativeErrorStep(
+  [2, BARE_STATUS_INVALID_ARGUMENT],
+  [
+    9,
+    'HTTP 400 Bad Request\n\n{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[{"field":"contents","description":"Invalid value"}]}]}}',
+  ],
+);
+const GO_DETAILS_INVALID_ARGUMENT_ERROR = errorPayload(
+  "Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.BadRequest fieldViolations:map[field:contents description:Invalid value]]]",
 );
 // The harness renders a gateway failure with its HTTP status line in place of a gRPC status.
 const BAD_GATEWAY_ERROR = Buffer.concat([
@@ -319,8 +357,8 @@ describe("watchAntigravityPromptOutcome", () => {
           retryable: false,
         }),
       );
-      // A bare mid-stream transport INVALID_ARGUMENT (400) abort is retryable and auto-resumes
-      // once after the turn reached the model or carries the transport abort marker.
+      // A bare INVALID_ARGUMENT (400) after the model answered is retryable and auto-resumes
+      // once, including when the native status line is protobuf-framed with a 0x42 ("B") length.
       const midStreamInvalidArgumentSteps: ReadonlyArray<
         ReadonlyArray<readonly [number, Uint8Array]>
       > = [
@@ -331,13 +369,14 @@ describe("watchAntigravityPromptOutcome", () => {
         ],
         [
           [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+          [TOOL, reply],
           [ERROR_MESSAGE, TRANSPORT_INVALID_ARGUMENT_ERROR],
         ],
         [
           [USER_INPUT, input],
           [PLANNER_RESPONSE, reply],
-          [TOOL, reply],
-          [ERROR_MESSAGE, TRANSPORT_INVALID_ARGUMENT_ERROR],
+          [ERROR_MESSAGE, FRAMED_INVALID_ARGUMENT_ERROR],
         ],
       ];
       for (const steps of midStreamInvalidArgumentSteps) {
@@ -351,8 +390,14 @@ describe("watchAntigravityPromptOutcome", () => {
           resumeWith: "continue",
         });
       }
-      // A bare 400 before the model answered, or without the transport abort marker, fails fast.
-      for (const error of [INVALID_ARGUMENT_ERROR, STATUS_INVALID_ARGUMENT_ERROR]) {
+      // A bare 400 before the model answered fails fast, even with the generic transport error
+      // marker or protobuf framing; the marker alone does not prove mid-stream output.
+      for (const error of [
+        INVALID_ARGUMENT_ERROR,
+        STATUS_INVALID_ARGUMENT_ERROR,
+        TRANSPORT_INVALID_ARGUMENT_ERROR,
+        FRAMED_INVALID_ARGUMENT_ERROR,
+      ]) {
         assert.deepEqual(
           yield* turn([
             [USER_INPUT, input],
@@ -391,6 +436,27 @@ describe("watchAntigravityPromptOutcome", () => {
             retryable: false,
           }),
         );
+      }
+      // Structured google.rpc validation details stay fail-fast even with the bare generic
+      // message and reachedModel, whether encoded as Go Details or HTTP JSON error.details.
+      for (const error of [
+        GO_DETAILS_INVALID_ARGUMENT_ERROR,
+        FRAMED_INVALID_ARGUMENT_WITH_JSON_DETAILS,
+      ]) {
+        const outcome = yield* turn([
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+          [TOOL, reply],
+          [ERROR_MESSAGE, error],
+        ]);
+        assert.deepEqual(outcome?.failure, {
+          class: "provider_error",
+          message: "Request contains an invalid argument.",
+          code: "INVALID_ARGUMENT",
+          retryable: false,
+        });
+        assert.equal(outcome?.threadDisposition, "reusable");
+        assert.isUndefined(outcome?.resumeWith);
       }
       assert.deepInclude(
         (yield* turn([
@@ -669,19 +735,6 @@ describe("watchAntigravityPromptOutcome", () => {
         const sessionId = "b8c4a0d2-3d17-42b0-9a14-0e7d6c5b4a32";
         const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
         yield* fs.makeDirectory(conversations, { recursive: true });
-        const varint = (value: number) => {
-          const bytes: number[] = [];
-          let remaining = value;
-          do {
-            let byte = remaining & 0x7f;
-            remaining >>>= 7;
-            if (remaining > 0) byte |= 0x80;
-            bytes.push(byte);
-          } while (remaining > 0);
-          return Buffer.from(bytes);
-        };
-        const protoField = (field: number, body: Uint8Array) =>
-          Buffer.concat([varint((field << 3) | 2), varint(body.length), body]);
         const finalPlannerPayload = protoField(20, protoField(1, Buffer.from("All done.")));
         const toolCallPlannerPayload = protoField(
           20,
