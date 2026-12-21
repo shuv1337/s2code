@@ -171,6 +171,9 @@ import {
 
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 
+import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
+import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
+
 function firstRouteParam(value: string | string[] | undefined): string | null {
   const first = Array.isArray(value) ? value[0] : value;
   return first === undefined || first.trim().length === 0 ? null : first;
@@ -712,12 +715,14 @@ function ThreadRouteHeader(
     readonly originLabel: string | null;
   },
 ) {
+  const m = useMessages();
   const projects = useProjects();
   const projectGroupingSettings = useMobileProjectGroupingSettings();
   const { project, statusLabel, statusAccent, environmentLabel, originLabel, ...headerProps } =
     props;
   const projectTitle = project
-    ? resolveProjectDisplayTitle(project, projects, projectGroupingSettings)
+    ? (scratchProjectDefaultLabel(project, m) ??
+      resolveProjectDisplayTitle(project, projects, projectGroupingSettings))
     : null;
   const subtitle =
     statusLabel ?? [projectTitle, environmentLabel, originLabel].filter(Boolean).join(" · ");
@@ -1074,7 +1079,9 @@ function ThreadRouteContent(
     const params = {
       environmentId: String(selectedThread.environmentId),
       threadId: String(selectedThread.id),
-      path: path.split("/").filter((segment) => segment.length > 0),
+      path: projectPanelPath(path)
+        .split("/")
+        .filter((segment) => segment.length > 0),
     };
     navigation.navigate("ThreadFile", params);
   };

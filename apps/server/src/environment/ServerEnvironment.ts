@@ -36,6 +36,8 @@ import * as Option from "effect/Option";
 
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 
+import { findVoiceDecoder } from "@t3tools/shared/m4a";
+
 export class ServerEnvironmentIdPersistenceError extends Schema.TaggedError<ServerEnvironmentIdPersistenceError>()(
   "ServerEnvironmentIdPersistenceError",
   {
@@ -313,6 +315,7 @@ export const make = Effect.gen(function* () {
       voiceTranscription: isSpeechPlatformSupported(hostPlatform, hostArchitecture, hostLibc),
       cloudVoiceTranscription: true,
       voicePcm16: true,
+      voiceM4a: (yield* findVoiceDecoder) ? "decode" : "passthrough",
       ...(serverSelfUpdate === null ? {} : { serverSelfUpdate }),
       ...(serverInstallation === null ? {} : { serverInstallation }),
       ...(serverSelfUpdate === "boot-service" || desktopAppUpdate

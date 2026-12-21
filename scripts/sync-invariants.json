@@ -58,6 +58,15 @@
     {
       "path": "packages/client-runtime/src/state/commandPermissions.test.ts",
       "reason": "Upstream #57011 migrated client-runtime tests to stories; the fork's watch/storage-cleanup/peer-links scope assertions now live in packages/client-runtime/stories/CommandPermissions.story.ts."
+    },
+    {
+      "path": "apps/mobile-nitro/src/features/settings/scheduledTaskDraft.test.ts",
+      "name": "[\"scheduledTaskDraft\",\"replaces a saved default on a retired Codex model with the provider default\"]",
+      "reason": "Upstream moved scheduledTaskDefaultModel to packages/client-runtime/src/scheduledTaskModel.ts; the fork's retired-model coverage now lives in packages/client-runtime/src/scheduledTaskModel.test.ts."
+    },
+    {
+      "path": "apps/web/src/components/settings/toolsSettings.logic.test.ts",
+      "reason": "Upstream moved the MCP tools settings logic and tests to packages/client-runtime/src/toolsSettings.ts and toolsSettings.test.ts; the fork's added coverage now lives in packages/client-runtime/src/toolsSettings.test.ts."
     }
   ],
   "forkTestRenames": {
@@ -101,6 +110,9 @@
       "[\"CursorAdapterV2\",\"loads mcp.json from a workspace whose name ends in whitespace\"]": "[\"CursorAdapter\",\"loads mcp.json from a workspace whose name ends in whitespace\"]",
       "[\"CursorAdapterV2\",\"recognizes direct and SDK-wrapped abort failures as cancellation\"]": "[\"CursorAdapter\",\"recognizes direct and SDK-wrapped abort failures as cancellation\"]",
       "[\"CursorAdapterV2\",\"preserves failed nested read calls when Cursor omits their path\"]": "[\"CursorAdapter\",\"preserves failed nested read calls when Cursor omits their path\"]"
+    },
+    "apps/server/src/processRunner.test.ts": {
+      "[\"ProcessRunner.layer\",\"runs in the server's working directory and fails stdin a command never reads\"]": "[\"ProcessRunner.layer\",\"runs in the server's working directory and reports a child that exits with unread stdin\"]"
     }
   },
   "forkTestMoves": {

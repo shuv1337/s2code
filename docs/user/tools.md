@@ -24,6 +24,8 @@ Servers saved by an older S2Code's **MCP servers** settings move into this list 
 start after updating, with their tokens and keys, and **Settings → Labs → MCP gateway** turns on.
 A server that reached only some projects becomes each of those projects' own server, and a
 server whose name is already taken gets a free one, such as `executor-2`.
+The mobile app's Settings → Tools lists the same servers: sign in or out, turn a server back on, or
+remove it there. Adding or editing a server is on web and desktop.
 
 If the file isn't valid JSON or holds a value S2Code can't read, S2Code runs on default settings
 until the file is fixed. The server log says what it couldn't read.

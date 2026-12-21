@@ -22,6 +22,8 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { hasMcpFailuresAtom } from "~/state/presentation";
 
+import { hasToolsSettings } from "@t3tools/client-runtime/tools-settings";
+
 /** Any environment whose server enables secret providers; gates the Secrets page, nav and search. */
 export function useHasSecretProvidersEnvironment() {
   const { environments } = useEnvironments();
@@ -37,11 +39,7 @@ export function useHasMcpGatewayEnvironment() {
   return (
     hasFailures ||
     environments.some(
-      ({ serverConfig }) =>
-        serverConfig !== null &&
-        (serverConfig.settings.mcpGatewayEnabled ||
-          serverConfig.settings.disabledAgentMcpServers.length > 0 ||
-          Object.keys(serverConfig.settings.mcpServers).length > 0),
+      ({ serverConfig }) => serverConfig !== null && hasToolsSettings(serverConfig.settings),
     )
   );
 }

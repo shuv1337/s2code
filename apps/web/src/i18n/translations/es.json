@@ -3831,10 +3831,6 @@
   "b194c0c461e28712": ["Comentarios enviados a OpenAI.\n\nID del hilo: `", ["feedbackId"], "`"],
   "a1dbcb6bfbe48af8": ["No se pudieron enviar los comentarios a OpenAI.\n\n", ["errorMessage"]],
   "4f6f8b15315d1da7": "Se produjo un error.",
-  "7c3356f5c9b20257": "<1 min",
-  "be0b1613de92e6ea": [["count"], " min"],
-  "2623428ac6566efa": [["count"], " h"],
-  "0494da6b334ce1dc": [["count"], " d"],
   "41c31c6ea26aba37": "Organizar",
   "cdba86ce40c29852": "Transferir",
   "99176868269d7231": "Más",
@@ -6316,36 +6312,6 @@
   "6201064c845571c1": "Vuelve a conectarte al entorno e inténtalo de nuevo.",
   "973ddef4f49f2163": "Dispositivo",
   "8d7d4c2cb1e435e6": ["Reintentando con el proveedor (", ["progress"], ")"],
-  "bbcaa620cee86923": [
-    [
-      "attempt",
-      "plural",
-      {
-        "one": ["El proveedor se recuperó (", ["progress"], " reintentos)"],
-        "other": ["El proveedor se recuperó (", ["progress"], " reintentos)"]
-      }
-    ]
-  ],
-  "4eabca0c205a03e4": [
-    [
-      "attempt",
-      "plural",
-      {
-        "one": ["Límite de uso alcanzado tras ", ["progress"], " reintentos"],
-        "other": ["Límite de uso alcanzado tras ", ["progress"], " reintentos"]
-      }
-    ]
-  ],
-  "16c4ec04bb4ced1f": [
-    [
-      "attempt",
-      "plural",
-      {
-        "one": ["Error del proveedor tras ", ["progress"], " reintentos"],
-        "other": ["Error del proveedor tras ", ["progress"], " reintentos"]
-      }
-    ]
-  ],
   "aa136a6a72e0aa8b": ["Se detuvieron los reintentos con el proveedor (", ["progress"], ")"],
   "e30ed48a0b98a0ca": ["Reintentando en ", ["delay"], " ms."],
   "6a566abbb26c0730": ["Reintentando en ", ["delay"], " s."],
@@ -12253,24 +12219,9 @@
   "f86e7e678621647e": "No se pudo añadir el equipo",
   "8b883c038d6b98a6": "No se pudo rechazar el equipo",
   "d87189f4efe88d9a": "Inténtalo de nuevo en un momento.",
+  "8a779075630098b7": "Add machine to S2 Connect?",
+  "fda9033d2f0c726c": "Review",
   "cd54512f1e4f9f95": "Equipos que esperan unirse",
-  "6d44073cb7c77ddb": [
-    "Reported: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ", S2Code ",
-    {
-      "i": 3,
-      "v": "v"
-    }
-  ],
   "e68641b96cc3941d": [
     "Visto desde ",
     {
@@ -21404,13 +21355,7 @@
   "dd2e77252c30ab9d": "No hay servidores MCP configurados en este entorno.",
   "d2186474e9a34805": "Servidor",
   "e0f1789c4964d62c": "Dirección o comando",
-  "27e7ad8e58037a82": "La pasarela MCP está desactivada, así que no puedes iniciar sesión aquí.",
-  "19eb5d33bba23381": "La pasarela MCP está desactivada, así que los agentes no usan estos inicios de sesión.",
-  "412211be51fc42c1": "La pasarela MCP está desactivada. Actívala en Experimentos para usar los inicios de sesión aquí.",
   "96a93da2b0cbb58c": "Abrir Experimentos",
-  "1513719fec2eab1c": "Con sesión iniciada",
-  "09699211838572a5": "Requiere inicio de sesión",
-  "4cfc9c05b5b568d7": "Otros servidores",
   "07f89bfa51e2e1a9": "Agents in S2Code will stop loading this server. The original config stays in place. You can turn it back on under Found in your agents.",
   "bd93cd4454a856c0": "S2Code signs out unless another configuration uses this sign-in.",
   "87ae1649ee9a1e3d": "Los agentes dejan de recibirlo de S2Code.",
@@ -22865,12 +22810,8 @@
   "df402692553d8fd4": "Otra salida",
   "713e62905a105d79": "Rápida",
   "b451c62a2d45932a": "Ultrarrápida",
-  "f8bfe6b9e3a7d662": [
-    ["target"],
-    " asigna este modelo. Quítalo de \"Aplicar a\" o borra antes su asignación."
-  ],
   "bb2db27d3ed868e3": "Asígnalo a un modelo distinto.",
-  "71d97f138542bbf4": [["field"], " es obligatorio en ", ["target"], "."],
+  "71d97f138542bbf4": [["field"], " es obligatoria en ", ["target"], "."],
   "e54f751c41b4342b": "Usa números no negativos para los precios.",
   "ffcc98184d347eb2": [
     "Las asignaciones de modelos no pueden formar un ciclo en ",
@@ -23920,5 +23861,206 @@
   "d081e3732b61a373": "Añadir una clave o contraseña, fuera del chat",
   "ddadb39f4b251309": [["count"], "+ archivos"],
   "cd87cdd348f8dc82": "No se pudieron cargar las issues",
-  "8d152cc8a5489b5d": "Valor"
+  "8d152cc8a5489b5d": "Valor",
+  "cbf47c59b0ae22c4": "Sesión iniciada",
+  "a41f942a5d5544d7": "Requiere inicio de sesión",
+  "c7b3ae5f93e6f973": "Otros servidores",
+  "e68dd637d9cfef4e": "La pasarela MCP está desactivada, así que no puedes iniciar sesión aquí.",
+  "ebdbdde697bb064d": "La pasarela MCP está desactivada, así que los agentes no usan estos inicios de sesión.",
+  "8fe865d8891b046f": "La pasarela MCP está desactivada. Actívala en Experimentos para usar los inicios de sesión aquí.",
+  "263afa19a3ef31de": [
+    [
+      "attempt",
+      "plural",
+      {
+        "one": ["El proveedor se recuperó (", ["progress"], " reintento)"],
+        "other": ["El proveedor se recuperó (", ["progress"], " reintentos)"]
+      }
+    ]
+  ],
+  "52d574b7f1eaf3ce": [
+    [
+      "attempt",
+      "plural",
+      {
+        "one": ["Límite de uso alcanzado tras ", ["progress"], " reintento"],
+        "other": ["Límite de uso alcanzado tras ", ["progress"], " reintentos"]
+      }
+    ]
+  ],
+  "a0b431fe56ba143a": [
+    [
+      "attempt",
+      "plural",
+      {
+        "one": ["Error del proveedor tras ", ["progress"], " reintento"],
+        "other": ["Error del proveedor tras ", ["progress"], " reintentos"]
+      }
+    ]
+  ],
+  "652e3e4292197762": "Solo cuando un hilo te necesita",
+  "e990990bfd50cc90": "S2 Connect join requests",
+  "80a5a5cada75eaa6": "Aprobaciones, preguntas y fallos. Los turnos terminados no avisan.",
+  "0aa70bdc67e51816": "notificación sonido silencio finalización terminado aprobación respuesta fallo",
+  "49a7a4ee4cebf518": "Las asignaciones de modelos no pueden formar un ciclo.",
+  "479fd7841e2bcf7c": [["field"], " es obligatoria."],
+  "c3de9d2c72180c5a": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": [
+          ["target"],
+          " asigna este modelo. Quítalo de \"Aplicar a\" o borra antes su asignación."
+        ],
+        "other": [
+          ["target"],
+          " asignan este modelo. Quítalos de \"Aplicar a\" o borra antes sus asignaciones."
+        ]
+      }
+    ]
+  ],
+  "9f42ea1a264a99bd": [
+    "Abierto ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["hace ", ["count"], " h"],
+        "minutes": ["hace ", ["count"], " min"],
+        "now": "ahora mismo",
+        "other": ["hace ", ["count"], " d"]
+      }
+    ]
+  ],
+  "dd64ea6549b72a54": [
+    "Cerrado ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["hace ", ["count"], " h"],
+        "minutes": ["hace ", ["count"], " min"],
+        "now": "ahora mismo",
+        "other": ["hace ", ["count"], " d"]
+      }
+    ]
+  ],
+  "0ae5631a48a3f69f": [
+    "Actualizado ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["hace ", ["count"], " h"],
+        "minutes": ["hace ", ["count"], " min"],
+        "now": "ahora mismo",
+        "other": ["hace ", ["count"], " d"]
+      }
+    ]
+  ],
+  "9da2c420fd6b4f71": [
+    "Solicitado ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["hace ", ["count"], " h"],
+        "minutes": ["hace ", ["count"], " min"],
+        "now": "ahora mismo",
+        "other": ["hace ", ["count"], " d"]
+      }
+    ]
+  ],
+  "6788f89a9d8b676d": [
+    "preguntado ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["hace ", ["count"], " h"],
+        "minutes": ["hace ", ["count"], " min"],
+        "now": "ahora mismo",
+        "other": ["hace ", ["count"], " d"]
+      }
+    ]
+  ],
+  "82db057fe2984d62": [
+    "respondido ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["hace ", ["count"], " h"],
+        "minutes": ["hace ", ["count"], " min"],
+        "now": "ahora mismo",
+        "other": ["hace ", ["count"], " d"]
+      }
+    ]
+  ],
+  "87b26e723e2264c4": [
+    "por ti, ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["hace ", ["count"], " h"],
+        "minutes": ["hace ", ["count"], " min"],
+        "now": "ahora mismo",
+        "other": ["hace ", ["count"], " d"]
+      }
+    ]
+  ],
+  "f1acf6250b2122a1": [
+    "por ",
+    ["who"],
+    ", ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["hace ", ["count"], " h"],
+        "minutes": ["hace ", ["count"], " min"],
+        "now": "ahora mismo",
+        "other": ["hace ", ["count"], " d"]
+      }
+    ]
+  ],
+  "0423fedc1a75d222": [
+    ["workflow"],
+    " · iniciado ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["hace ", ["count"], " h"],
+        "minutes": ["hace ", ["count"], " min"],
+        "now": "ahora mismo",
+        "other": ["hace ", ["count"], " d"]
+      }
+    ]
+  ],
+  "945d51eefb352167": "Un invitado envió un mensaje a este hilo. Revísalo antes de posponer el hilo.",
+  "1e7db752035af50b": "Este hilo aún está iniciando un turno. Vuelve a intentarlo cuando esté en ejecución.",
+  "af82430ae1f4707a": "Recibe una notificación cuando una máquina solicite unirse. Si descartas la notificación o rechazas la solicitud, se silenciarán las notificaciones durante 24 horas.",
+  "01a419e11bbdf6df": "Añadir máquina",
+  "db97f5806fa2df30": "Nombre declarado",
+  "0e312d1180e0dbb8": [
+    "Reported: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ", S2Code",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    }
+  ]
 }

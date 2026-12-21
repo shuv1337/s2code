@@ -661,6 +661,8 @@ describe("presentProviderGoal", () => {
       presentProviderGoal(
         { objective: "Ship the feature", status: "active", tokensUsed, tokenBudget: 2_000_000 },
         true,
+        undefined,
+        undefined,
       ).usage;
     expect(usage(999_499)).toBe("999k / 2m tokens");
     expect(usage(999_500)).toBe("1m / 2m tokens");
@@ -675,6 +677,8 @@ describe("presentProviderGoal", () => {
           tokenBudget: 999_500,
         },
         false,
+        undefined,
+        undefined,
       ).usage,
     ).toBe("1m / 1m tokens");
   });
@@ -773,6 +777,7 @@ describe("duration units follow the app language", () => {
         { objective: "Ship the feature", status: "paused", timeUsedSeconds: 125 },
         false,
         japaneseUnits,
+        undefined,
       ).usage,
     ).toBe("2分5秒");
   });

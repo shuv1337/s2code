@@ -71,3 +71,21 @@ it.effect("never creates an anonymous-id file in the server state directory", ()
     ),
   ),
 );
+
+it.effect.each([true, false])("refreshes the cached desktop telemetry setting %s", (cached) =>
+  Effect.gen(function* () {
+    const analytics = yield* AnalyticsService.AnalyticsService;
+    assert.isFalse(yield* analytics.record("test.cached", { cached }));
+    yield* analytics.flush;
+  }).pipe(
+    Effect.provide(
+      AnalyticsService.layer.pipe(
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({ T3CODE_TELEMETRY_ENABLED: String(cached) }),
+          ),
+        ),
+      ),
+    ),
+  ),
+);

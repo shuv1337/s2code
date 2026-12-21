@@ -281,6 +281,43 @@ it("reads OpenCode's servers under mcp.servers and as older configs write them",
   );
 });
 
+it("deduplicates OpenCode HTTP headers case-insensitively and keeps environment references", () => {
+  const servers = parseOpenCodeJson(
+    JSON.stringify({
+      mcp: {
+        servers: {
+          api: {
+            type: "remote",
+            url: "https://api.example/mcp",
+            headers: {
+              Authorization: "Bearer {env:API_TOKEN}",
+              "X-Api-Key": "sk-live-123",
+              "x-api-key": "{env:OTHER_KEY}",
+            },
+          },
+        },
+      },
+    }),
+  );
+  assert.deepStrictEqual(servers, [
+    {
+      name: "api",
+      transport: {
+        type: "http",
+        url: "https://api.example/mcp",
+        headers: [
+          { name: "Authorization", value: "Bearer ${API_TOKEN}", sensitive: false },
+          { name: "X-Api-Key", value: "", sensitive: true },
+        ],
+      },
+      valuesToEnter: ["X-Api-Key header"],
+      withheld: [],
+      dropped: [],
+      disabled: false,
+    },
+  ]);
+});
+
 it("keeps each parser's compatible references and withholds references whose meaning would change", () => {
   const stdio = (servers: ReadonlyArray<AgentMcpServers.FoundMcpServer>) => {
     const transport = servers.find(({ name }) => name === "local")?.transport;
@@ -1042,6 +1079,49 @@ it.effect("reads managed Codex's own home, not an instance CODEX_HOME it overrid
     assert.deepStrictEqual(names, ["managed-home"]);
   }),
 );
+
+it("keeps a Codex server with blank names, asking only for the header it keeps", () => {
+  const servers = parseCodexToml(`
+[mcp_servers.notes]
+command = "notes-mcp"
+env_vars = ["   ", " NOTES_HOME "]
+
+[mcp_servers.api]
+url = "https://api.example/mcp"
+
+[mcp_servers.api.http_headers]
+"   " = "sk-blank"
+" X-Api-Key " = "sk-one"
+"x-api-key" = "sk-two"
+
+[mcp_servers.api.env_http_headers]
+"" = "TENANT_ID"
+`);
+  assert.deepStrictEqual(
+    servers.map(({ name, transport, valuesToEnter }) => ({ name, transport, valuesToEnter })),
+    [
+      {
+        name: "notes",
+        transport: {
+          type: "stdio",
+          command: "notes-mcp",
+          args: [],
+          env: [{ name: "NOTES_HOME", value: "${NOTES_HOME:-}", sensitive: false }],
+        },
+        valuesToEnter: [],
+      },
+      {
+        name: "api",
+        transport: {
+          type: "http",
+          url: "https://api.example/mcp",
+          headers: [{ name: "X-Api-Key", value: "", sensitive: true }],
+        },
+        valuesToEnter: ["X-Api-Key header"],
+      },
+    ],
+  );
+});
 
 it.effect("expands ~/ in an instance CLAUDE_CONFIG_DIR as Claude's launch does", () =>
   Effect.gen(function* () {

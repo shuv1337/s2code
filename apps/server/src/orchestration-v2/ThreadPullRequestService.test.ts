@@ -235,6 +235,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         return Orchestrator.OrchestratorV2.of({
           ...orchestrator,
           streamDomainEvents: options.domainEvents ?? Stream.never,
+          streamReactorEvents: () => options.domainEvents ?? Stream.never,
           getPullRequestSnapshot: (snapshotOptions) =>
             Effect.gen(function* () {
               if (options.beforePullRequestSnapshot !== undefined) {

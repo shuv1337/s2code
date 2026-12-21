@@ -187,8 +187,7 @@ interface BoxThread {
   readonly releaseStop: Deferred.Deferred<void>;
   /** Messages sent to the thread there after its launch, each starting a later run. */
   readonly sent: Ref.Ref<ReadonlyArray<string>>;
-  /** The queued run started there; one wait on it then ends without it, as a timed-out wait does. */
-  readonly queuedStarted: Deferred.Deferred<void>;
+  readonly queuedStarted: Deferred.Deferred<"started" | "promoted">;
   /** Runs as the launch there is answered, before the laptop hears back. */
   readonly afterLaunch: Ref.Ref<Effect.Effect<void>>;
   /** Where the thread there runs instead of where it was asked to, as a box older than pools. */
@@ -240,7 +239,7 @@ const makeBoxThread = Effect.gen(function* () {
     stopStarted: yield* Deferred.make<void>(),
     releaseStop: yield* Deferred.make<void>(),
     sent: yield* Ref.make<ReadonlyArray<string>>([]),
-    queuedStarted: yield* Deferred.make<void>(),
+    queuedStarted: yield* Deferred.make<"started" | "promoted">(),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     ranOn: yield* Ref.make<ModelSelection | null>(null),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
@@ -339,9 +338,9 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
         ...(linkOrigin === null ? {} : { linkOrigin }),
       };
     });
-  const runOf = (status: OrchestrationV2Run["status"]) =>
+  const runOf = (status: OrchestrationV2Run["status"], id: RunId = runId) =>
     ({
-      id: runId,
+      id,
       threadId: ThreadId.make("thread:box"),
       ordinal: 1,
       status,
@@ -382,7 +381,9 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
                     ? []
                     : [
                         {
-                          ...runOf(laterEnded ? "completed" : "running"),
+                          ...runOf(
+                            laterEnded ? (status === "failed" ? "failed" : "completed") : "running",
+                          ),
                           id: boxLaterRunId,
                           ordinal: 2,
                         },
@@ -478,7 +479,15 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
         }
         // The queued run's own task stays open while the follow-up ahead of it settles.
         if (input.runId === boxQueuedRunId) {
-          yield* Deferred.await(thread.queuedStarted);
+          if ((yield* Deferred.await(thread.queuedStarted)) === "promoted") {
+            yield* Deferred.await(thread.laterFinished);
+            const status = yield* Ref.get(thread.status);
+            return {
+              threadId: input.threadId,
+              run: runOf(status === "failed" ? "failed" : "completed", boxLaterRunId),
+              timedOut: false,
+            };
+          }
           if (queuedStartSeen) return yield* Effect.never;
           queuedStartSeen = true;
           return {
@@ -511,7 +520,11 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean) => {
             threadId: input.threadId,
             run: {
               id: latest(boxLaterRunId),
-              status: Option.isSome(laterDone) ? "completed" : "running",
+              status: Option.isSome(laterDone)
+                ? (yield* Ref.get(thread.status)) === "failed"
+                  ? "failed"
+                  : "completed"
+                : "running",
             } as OrchestrationV2Run,
             timedOut: Option.isNone(laterDone),
             ...(woke
@@ -3813,7 +3826,7 @@ it.effect("a follow-up queued there runs here once its run starts there", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { thread, a, queued } = yield* followUpsBehindEachOther();
-      yield* Deferred.succeed(thread.queuedStarted, undefined);
+      yield* Deferred.succeed(thread.queuedStarted, "started");
       const started = yield* a.orchestrator
         .streamStoredEventsFrom({
           threadId: parentThreadId,
@@ -3838,6 +3851,63 @@ it.effect("a follow-up queued there runs here once its run starts there", () =>
       ).toBe("running");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("remote follow-ups promoted into one turn read and deliver its answer once", () =>
+  Effect.gen(function* () {
+    const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a, started, queued } = yield* followUpsBehindEachOther();
+        reads.length = 0;
+        yield* Ref.set(thread.pageSize, 100);
+        // A different turn gave the same answer. It still gets its own delivery.
+        yield* Ref.set(thread.laterReply, "All green.");
+        yield* Deferred.succeed(thread.queuedStarted, "promoted");
+        yield* Deferred.succeed(thread.laterFinished, undefined);
+        const tasks = yield* Effect.all([taskResult(a, started), taskResult(a, queued!)]);
+        for (const task of tasks) {
+          expect(task).toMatchObject({ status: "completed", result: "All green." });
+        }
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const deliveries = parent.runs.flatMap(
+          (run) => run.delegatedCompletion?.delivery?.taskIds ?? [],
+        );
+        expect(deliveries.filter((id) => id === started || id === queued)).toHaveLength(1);
+        expect(reads).toHaveLength(1);
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a failed shared-result wake transfer keeps mayStillBeRunning on its promoted sibling",
+  () =>
+    Effect.gen(function* () {
+      const { thread, a, started, queued } = yield* followUpsBehindEachOther();
+      yield* Ref.set(thread.pageSize, 100);
+      // Both follow-ups are promoted into one failed run whose turn may still be running there.
+      yield* Ref.set(thread.status, "failed");
+      yield* Ref.set(thread.orphanedTurn, true);
+      yield* Ref.set(thread.laterReply, "The provider failed while its turn kept running.");
+      yield* Deferred.succeed(thread.queuedStarted, "promoted");
+      yield* Deferred.succeed(thread.laterFinished, undefined);
+      const tasks = yield* Effect.all([taskResult(a, started), taskResult(a, queued!)]);
+      for (const task of tasks) {
+        expect(task).toMatchObject({
+          status: "failed",
+          result: "The provider failed while its turn kept running.",
+          mayStillBeRunning: true,
+        });
+      }
+      const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      const shared = parent.subagents.filter((task) => task.id === started || task.id === queued);
+      expect(shared).toHaveLength(2);
+      expect(shared.every((task) => task.mayStillBeRunning === true)).toBe(true);
+      expect(shared.some((task) => task.completionDelivery?.sharedRemoteResult === true)).toBe(
+        true,
+      );
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a follow-up ends here when its own run ends there, with another queued behind it", () =>

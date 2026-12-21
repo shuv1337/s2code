@@ -1010,11 +1010,6 @@
       }
     ]
   ],
-  "2c48d0c6ee3cc9ec": "now",
-  "be0b1613de92e6ea": [["count"], "m"],
-  "2623428ac6566efa": [["count"], "h"],
-  "0494da6b334ce1dc": [["count"], "d"],
-  "740d0e527a516259": [["count"], "w"],
   "b4ccae094c938f64": "Settled thread",
   "a8fc51f0b2663813": "Snoozed thread",
   "01d4c303ea0528cd": "Unpinned thread",
@@ -1072,8 +1067,6 @@
   "49e9fd60a80f16b4": ["Issue state, ", ["state"]],
   "10970e64555d9978": "Issue state",
   "dba9c00ab2c89e1a": "Unknown author",
-  "1f2a1a01291a134d": ["Closed ", ["time"], " ago"],
-  "e6b4b5bdcd6e1fdd": ["Opened ", ["time"], " ago"],
   "da726a0e478a93bd": "Edit",
   "c250e7baa84197cf": "Add labels",
   "f44329dc97a47c84": "none",
@@ -1535,7 +1528,6 @@
     " that reverses these changes?"
   ],
   "f1a92226021b1db2": "Private",
-  "635cf59a04929016": ["Updated ", ["time"], " ago"],
   "d87f14c8d9a1e099": "Overview",
   "1fbb9b3b758e0d32": "Guide",
   "abe99a26b344810d": "Approve workflows",
@@ -3374,7 +3366,6 @@
     ["version"]
   ],
   "e126665a344fb619": ["Seen from ", ["observed"]],
-  "ae12614ead202764": ["Requested ", ["time"]],
   "7edc09b5a4d33940": "Add it only if the machine shows this code.",
   "e302302d2510a1fc": "Waiting for the machine to connect",
   "b62ac288a6997417": "This request's key does not match. Reject it.",
@@ -4463,7 +4454,6 @@
   "71c5c59d780cc21a": "Voice transcription failed.",
   "d5c3087874b4aaba": "Could not send the answer",
   "a39bd5adbd093b60": "Needs you",
-  "d468c34ed4d4c170": ["asked ", ["time"]],
   "b309ef79a47395cb": "Why, in a sentence. It goes with whichever answer you pick.",
   "2aba4111ef8b63ea": [["choice"], " needs a reason."],
   "c1b3a8d67bf48697": "Ask the agent first",
@@ -4479,7 +4469,6 @@
   "c5b5baa12282ba8b": "It cannot go on until its workflow version is registered again.",
   "3c1a42111c032ddc": "It waits for you to resume it.",
   "a5c7dbc7c3a4452d": "It tries again by itself, or resume it now.",
-  "9c37dfce9fdbb448": [["workflow"], " · started ", ["time"]],
   "cc1e7cb932c643db": "Loading the run's steps…",
   "2f5a7fc2b59e90be": "Loading the run…",
   "1560ba9b106abab6": "Could not load the run",
@@ -4492,9 +4481,6 @@
   "6f9212ed860d178f": "Done",
   "8594db67359d5fac": ["Answered ", ["choice"]],
   "65ce18ed9e68a629": ["Answered ", ["choice"], ": ", ["reason"]],
-  "366e81c3514df129": ["by you, ", ["time"]],
-  "71c95a5976a3f601": ["answered ", ["time"]],
-  "2f09590a7f4f03e3": ["by ", ["who"], ", ", ["time"]],
   "cd29db2808e23bcb": ["Withdrawn by ", ["by"], "."],
   "f6f26af74f5e9ec3": ["Withdrawn by ", ["by"], ": ", ["reason"]],
   "5cf1711f75abaf49": "Watch live",
@@ -8495,7 +8481,6 @@
   "dd07bcf545851ad4": "Could not send feedback to OpenAI",
   "b194c0c461e28712": ["Feedback sent to OpenAI.\n\nThread ID: `", ["feedbackId"], "`"],
   "a1dbcb6bfbe48af8": ["Could not send feedback to OpenAI.\n\n", ["errorMessage"]],
-  "7c3356f5c9b20257": "<1m",
   "41c31c6ea26aba37": "Organize",
   "cdba86ce40c29852": "Hand off",
   "99176868269d7231": "More",
@@ -11759,26 +11744,6 @@
   "c8d9ad531533cb32": [["status"], " pull request ", ["number"], ", ", ["title"]],
   "ef739f0494c3851b": ["Open thread ", ["title"]],
   "ccb1bd8c7385aa66": "Loading issue",
-  "dd9fcfe87ea82d44": [
-    "Closed",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "ago"
-  ],
-  "a2660cb34c30e67d": [
-    "Opened",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "ago"
-  ],
   "115e0df4e8da2704": "Assignees",
   "7dd58ad67a6de5ba": "none",
   "325276a3fe4e9d12": "Linked pull requests",
@@ -12092,16 +12057,6 @@
   ],
   "14ef7f4326f2df8f": "Retry loading remaining files",
   "129a5cce3c991555": "No activity matches these filters.",
-  "eee7d2e73ea2c1eb": [
-    "Updated",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "ago"
-  ],
   "624da266e73f125b": "Select a current line, then choose “Move draft to this line” from its menu.",
   "8731a3896978fa9f": "The branch changed. Reload before adding line comments.",
   "099f09dc56979b98": "Loading more files…",
@@ -12706,6 +12661,8 @@
   "c47dc3908b63dd1e": "Wrap to two lines",
   "e829707b333ba513": ["Show ", ["item"], " as"],
   "7eb7d22f232d5a47": ["Hide ", ["item"]],
+  "d4fe257654797313": "S2Code signs out unless another configuration uses this sign-in.",
+  "70395a15018b4824": "Agents stop getting it from S2Code.",
   "8fad9df87dfc16db": "Search models or languages",
   "840f960ceb691cbb": "Close transcription models",
   "0a70d902051d79b2": "Clear model search",
@@ -12736,6 +12693,7 @@
   "1c86fec6cd534e04": ["Move ", ["item"], " later"],
   "7a9aecbb0df4bf6b": ["Move ", ["item"], " to ", ["line"]],
   "2c1b72057929c0eb": ["Remove ", ["item"]],
+  "e06fefc52219ffad": "Agents reach HTTP MCP servers through S2Code, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.",
   "c8c52fccfab3ed12": "Inactive days",
   "bd1801b4c1402c9f": "Auto-settle defaults differ",
   "a39859173ceced06": "Fold working and monitoring threads into a Working section. They return to the top of the list when they need you. While this is on, active threads are ordered by time and cannot be moved.",
@@ -13717,14 +13675,6 @@
   "136e886dfbe5951a": "The voice recorder isn’t ready. Try again.",
   "06d19c09eb54854c": "Update S2Code to transcribe on an environment.",
   "60fbd9ca94b40a70": ["Reason for ", ["title"]],
-  "5609160185fd6322": [
-    "asked",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "15cf3d003cde7ed7": [
     {
       "i": 1,
@@ -13733,47 +13683,6 @@
     " needs a reason."
   ],
   "9de4e24c9273b496": "This connection can read runs but not answer them.",
-  "de0fac3298075778": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · started",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "4706e84535c91ec9": [
-    "by you,",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "182751b6ee839a4a": [
-    "answered",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "9697d26849df3c8d": [
-    "by ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ",",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
   "f86e230035fbc5eb": "Filter issues",
   "34bb3200495d37ad": "Filter pull requests",
   "51e4c77f8ed218f0": [
@@ -14452,5 +14361,253 @@
   "624eea0e74492d5d": "This file opens in the file viewer.",
   "6d55f7af5d5b5d2c": "Open",
   "8d152cc8a5489b5d": "Value",
-  "69b9a667f6add019": ["Reference in ", ["source"]]
+  "69b9a667f6add019": ["Reference in ", ["source"]],
+  "55d6547d5a55c878": "This audio could not be played. Try again or save it to open in another app.",
+  "e7f5f1c91048079e": "Open it in your browser or share it to another app.",
+  "7a5fe3b80532692e": "Snooze group",
+  "41a56c46e2dd681d": "Unpin group",
+  "4da8560a17b4d404": "Pin group",
+  "11808094777900f8": "Reopen group",
+  "6e8a03b314b28718": "Settle group",
+  "66029954dc3532cb": "MCP servers",
+  "889c35cc22f62748": "MCP gateway",
+  "6c58d7f5133ae3a8": "Start from an example",
+  "ab8c13ed56c1c28b": "Suggest next prompt",
+  "8c876bf61f962449": "Show a predicted next message in the empty composer after a turn, for providers that support it. Tab uses it on web and desktop, Space on mobile. Each is an extra cached request on your plan. Open threads may need a restart to pick up a change.",
+  "df8a013dbb54d56e": "suggest next prompt",
+  "a68b70b8c6e78dfc": "tab complete",
+  "04e194d3cc7ae81e": "autocomplete",
+  "6d094f19f872ffda": "Tools",
+  "ee8e6f38359d106a": "MCP servers",
+  "5eaae12d8b0208db": "gateway",
+  "57f61620a52a9a16": "connector",
+  "eeb001ea5e6cefc8": "Could not unload the model",
+  "dc6f407ba5e69d41": "Model memory",
+  "64b7380f4187297c": "The speech engine is busy.",
+  "0f9626425493a0bf": "No speech model is loaded.",
+  "7a04546cd84a02fd": "The model reloads the next time you transcribe.",
+  "4e571ddcd370f1fc": "Unload now",
+  "0019e97b2f3494a0": "Turn on",
+  "9f91196ac3d30cab": "Reading your agents' configs…",
+  "8deba54eb5e045d1": "Couldn't read your agents' configs",
+  "c0de756bfd28035a": "No MCP servers found",
+  "db6d9be9e4adf903": "None of Claude, Codex, Grok Build, Kiro, Antigravity or fx names one in its config.",
+  "5b58929ccaaf1135": "SSE transport",
+  "cef1b6a90a93731d": "Unsupported",
+  "cbf47c59b0ae22c4": "Signed in",
+  "a41f942a5d5544d7": "Needs sign-in",
+  "c7b3ae5f93e6f973": "Other servers",
+  "e68dd637d9cfef4e": "The MCP gateway is off, so you can't sign in here.",
+  "ebdbdde697bb064d": "The MCP gateway is off, so agents don't use these sign-ins.",
+  "8fe865d8891b046f": "The MCP gateway is off. Turn it on in Labs to use sign-ins here.",
+  "62f675cebd956a18": "Turned off",
+  "3c2c23785a4b08b6": "Turned off in settings. S2Code still holds its sign-in.",
+  "0462bb0803bc46c8": "Local",
+  "9d54ebfcba85e9ef": "Runs on this machine. S2Code still holds its sign-in.",
+  "4fb23f60717d69d3": "Plain HTTP",
+  "e9cb5fb6da35b800": "Plain HTTP to another machine; S2Code won't send it a sign-in. S2Code still holds its sign-in.",
+  "eb18941d08cbd941": "Unreachable",
+  "56f2dbd498ad43c7": "Couldn't reach it to check for a sign-in.",
+  "6e26e63dc5feafca": "Uses headers",
+  "2c61b7165fa9c4bb": "Uses the headers set here. Every agent in this project gets it.",
+  "f32721eb9465ffc3": "Uses the headers set here. Every agent gets it.",
+  "599789f783e8fee1": "No sign-in",
+  "c81395b5770debd2": "Needs no sign-in. Every agent in this project gets it.",
+  "9eac33b5dfe37339": "Needs no sign-in. Every agent gets it.",
+  "df44fd2648fe2216": "Runs on this machine; agents start it themselves.",
+  "4695e92fa4fe3902": "Plain HTTP to another machine; S2Code won't send it a sign-in.",
+  "87f474254f5564fe": "Turned off in settings.",
+  "945d51eefb352167": "A guest sent this thread a message. Review it before snoozing the thread.",
+  "8d7d4c2cb1e435e6": ["Retrying provider (", ["progress"], ")"],
+  "263afa19a3ef31de": [
+    [
+      "attempt",
+      "plural",
+      {
+        "one": ["Provider recovered (", ["progress"], " retry)"],
+        "other": ["Provider recovered (", ["progress"], " retries)"]
+      }
+    ]
+  ],
+  "52d574b7f1eaf3ce": [
+    [
+      "attempt",
+      "plural",
+      {
+        "one": ["Usage limit reached after ", ["progress"], " retry"],
+        "other": ["Usage limit reached after ", ["progress"], " retries"]
+      }
+    ]
+  ],
+  "a0b431fe56ba143a": [
+    [
+      "attempt",
+      "plural",
+      {
+        "one": ["Provider error after ", ["progress"], " retry"],
+        "other": ["Provider error after ", ["progress"], " retries"]
+      }
+    ]
+  ],
+  "aa136a6a72e0aa8b": ["Provider retry stopped (", ["progress"], ")"],
+  "e30ed48a0b98a0ca": ["Retrying in ", ["delay"], "ms."],
+  "6a566abbb26c0730": ["Retrying in ", ["delay"], "s."],
+  "0a669d9783403000": "Open diff",
+  "a36c546f930bd744": "Start from an example",
+  "44b60fcd0e8fdf12": "This connection lacks permission to change settings on the selected environment.",
+  "a9a28873cfcc18bd": "These servers apply to the whole environment. Select All projects to change them.",
+  "b8b32c36a22b96b2": [["title"], " · ", ["label"]],
+  "ed16b7112186fcee": "Found in your agents",
+  "8459848bb2b3b3ec": "Checking your MCP servers…",
+  "01d3bf21b276a7dc": "Couldn't check your MCP servers",
+  "ab2634e4754978dc": "No MCP servers",
+  "474caea13d8fc842": "No MCP servers configured on this environment.",
+  "68175de4e6df4d1d": ["Remove ", ["server"], "?"],
+  "3945df5ce3096fc9": ["Sign out of ", ["server"]],
+  "ca1bdac0c5379462": ["Check ", ["server"], " again"],
+  "1ae3f48694144f86": ["Turn ", ["server"], " back on for agents in S2Code"],
+  "4eb39d57341d7d68": ["Remove ", ["server"], " from S2Code"],
+  "e37908094dd5faa5": "Servers from your agents' own configs. Add one to S2Code from web or desktop.",
+  "06c8a465e110a332": "Added",
+  "dabce79473702a2b": "Wake group",
+  "eb14d290369ac632": "Snooze group…",
+  "4c8a1ee83d5e3939": "Could not snooze group",
+  "e91952ce5869d80c": "now",
+  "a97d902d2ae15d65": [["count"], "m"],
+  "0cb3ef0a31d378bd": [["count"], "h"],
+  "1c5bbc27975de5fd": [["count"], "d"],
+  "b14f3ea04823081f": "just now",
+  "e8218ab1e3f848fe": [["count"], "m ago"],
+  "2ca22ce96f00d9a1": [["count"], "h ago"],
+  "fa500368c74b6c98": [["count"], "d ago"],
+  "72cd46bcad05b934": "ago",
+  "9f42ea1a264a99bd": [
+    "Opened ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": [["count"], "h ago"],
+        "minutes": [["count"], "m ago"],
+        "now": "just now",
+        "other": [["count"], "d ago"]
+      }
+    ]
+  ],
+  "dd64ea6549b72a54": [
+    "Closed ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": [["count"], "h ago"],
+        "minutes": [["count"], "m ago"],
+        "now": "just now",
+        "other": [["count"], "d ago"]
+      }
+    ]
+  ],
+  "0ae5631a48a3f69f": [
+    "Updated ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": [["count"], "h ago"],
+        "minutes": [["count"], "m ago"],
+        "now": "just now",
+        "other": [["count"], "d ago"]
+      }
+    ]
+  ],
+  "9da2c420fd6b4f71": [
+    "Requested ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": [["count"], "h ago"],
+        "minutes": [["count"], "m ago"],
+        "now": "just now",
+        "other": [["count"], "d ago"]
+      }
+    ]
+  ],
+  "6788f89a9d8b676d": [
+    "asked ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": [["count"], "h ago"],
+        "minutes": [["count"], "m ago"],
+        "now": "just now",
+        "other": [["count"], "d ago"]
+      }
+    ]
+  ],
+  "82db057fe2984d62": [
+    "answered ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": [["count"], "h ago"],
+        "minutes": [["count"], "m ago"],
+        "now": "just now",
+        "other": [["count"], "d ago"]
+      }
+    ]
+  ],
+  "87b26e723e2264c4": [
+    "by you, ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": [["count"], "h ago"],
+        "minutes": [["count"], "m ago"],
+        "now": "just now",
+        "other": [["count"], "d ago"]
+      }
+    ]
+  ],
+  "f1acf6250b2122a1": [
+    "by ",
+    ["who"],
+    ", ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": [["count"], "h ago"],
+        "minutes": [["count"], "m ago"],
+        "now": "just now",
+        "other": [["count"], "d ago"]
+      }
+    ]
+  ],
+  "0423fedc1a75d222": [
+    ["workflow"],
+    " · started ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": [["count"], "h ago"],
+        "minutes": [["count"], "m ago"],
+        "now": "just now",
+        "other": [["count"], "d ago"]
+      }
+    ]
+  ],
+  "e28153207f21dbf5": "Daily at 02:00",
+  "c7ad0565a997b609": "Nightly dependency check",
+  "a9578aef80c2bf95": "Update outdated dependencies and open a PR if tests pass.",
+  "e8026bc1ecebaeb9": "Weekdays at 09:30",
+  "6e3e60deba762662": "Triage new issues",
+  "4d9fd9a664938601": "Label and summarize issues opened since yesterday.",
+  "3a213909e52af774": "Every 6 hours",
+  "6cb54d08789d796f": "Watch flaky tests",
+  "0b56144cfba079e9": "Rerun the flaky suite and report tests that failed twice."
 }
