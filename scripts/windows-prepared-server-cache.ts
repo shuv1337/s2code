@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-export const WINDOWS_PREPARED_SERVER_CACHE_ENTRY_LIMIT = 256;
+export const WINDOWS_PREPARED_SERVER_CACHE_ENTRY_LIMIT = 1024;
 
 const CACHE_FILE_PATTERN = /^[a-f0-9]{8}$/;
 const CACHE_MODULE_PATTERN = /^server\.asar\/apps\/server\/dist\/([^/\\]+\.mjs)$/;

@@ -312,10 +312,10 @@ it.layer(NodeServices.layer)("windows-prepared-server-cache", (it) => {
       ),
   );
 
-  it.effect("enforces WINDOWS_PREPARED_SERVER_CACHE_ENTRY_LIMIT = 256 and custom entryLimit", () =>
+  it.effect("enforces WINDOWS_PREPARED_SERVER_CACHE_ENTRY_LIMIT = 1024 and custom entryLimit", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        assert.equal(WINDOWS_PREPARED_SERVER_CACHE_ENTRY_LIMIT, 256);
+        assert.equal(WINDOWS_PREPARED_SERVER_CACHE_ENTRY_LIMIT, 1024);
 
         const smallFixture = yield* makePreparedCacheFixture({ moduleCount: 3 });
         const customLimitError = yield* validateWindowsPreparedServerCache({

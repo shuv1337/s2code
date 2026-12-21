@@ -70,6 +70,9 @@
     }
   ],
   "forkTestRenames": {
+    "scripts/windows-prepared-server-cache.test.ts": {
+      "[\"enforces WINDOWS_PREPARED_SERVER_CACHE_ENTRY_LIMIT = 256 and custom entryLimit\"]": "[\"enforces WINDOWS_PREPARED_SERVER_CACHE_ENTRY_LIMIT = 1024 and custom entryLimit\"]"
+    },
     "apps/server/src/vcs/GitVcsDriverCore.test.ts": {
       "[\"refName operations\",\"refuses exhausted automatic suffixes without changing existing branches\"]": "[\"refName operations\",\"continues past 100 occupied automatic suffixes without changing existing branches\"]"
     },
