@@ -28,11 +28,10 @@ import { syncAgentHomesManifest } from "../project/AgentHomesManifest.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
-import { serializeThreadExport } from "./ThreadExportFormat.ts";
+import { serializeThreadExport, THREAD_EXPORT_DIRECTORY } from "./ThreadExportFormat.ts";
 import { readThreadExportSnapshot } from "./ThreadExportSnapshot.ts";
 import { removeStaleThreadExportTemp, writeThreadExport } from "./ThreadExportWriter.ts";
 
-const TRANSCRIPTS_DIRECTORY = "transcripts";
 const STATE_FILE = "thread-export-state.json";
 const STATE_SCHEMA = "s2code-thread-export-state.v1";
 const QUIET_MILLIS = 10 * 60_000;
@@ -50,8 +49,12 @@ const COHORTS = [
 ] as const;
 type ThreadExportCohort = (typeof COHORTS)[number];
 
-// These change nothing an export holds, so they never queue one.
-const VIEW_STATE_EVENTS = new Set<OrchestrationV2DomainEvent["type"]>([
+/**
+ * These change nothing an export holds, so they never queue one.
+ *
+ * @public Restoring archived bodies will skip the same events.
+ */
+export const VIEW_STATE_EVENTS = new Set<OrchestrationV2DomainEvent["type"]>([
   "thread.active-reordered",
   "thread.pinned",
   "thread.unpinned",
@@ -225,7 +228,7 @@ const make = Effect.gen(function* () {
     // Keep the caller's scope: provide must not swap it for the layer's build scope.
     Effect.map((context) => Context.omit(Scope.Scope)(context)),
   );
-  const transcriptsDir = path.join(config.stateDir, TRANSCRIPTS_DIRECTORY);
+  const transcriptsDir = path.join(config.stateDir, THREAD_EXPORT_DIRECTORY);
   const statePath = path.join(config.stateDir, STATE_FILE);
   const followLock = yield* Semaphore.make(1);
   let run: Run | undefined;

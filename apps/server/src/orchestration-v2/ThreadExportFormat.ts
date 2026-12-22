@@ -5,7 +5,9 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-const THREAD_EXPORT_SCHEMA_VERSION = "s2code-thread-export.v1";
+/** Where exports live, under the server's state folder. */
+export const THREAD_EXPORT_DIRECTORY = "transcripts";
+export const THREAD_EXPORT_SCHEMA_VERSION = "s2code-thread-export.v1";
 const THREAD_EXPORT_FILE_SUFFIX = ".jsonl.zst";
 
 const ZERO_REVISION = "0".repeat(64);
@@ -89,6 +91,8 @@ export interface ThreadExportSnapshot {
     readonly status: string;
     readonly updatedAt: string;
     readonly payload: unknown;
+    /** The stored text `payload` came from, when the reader was asked for it. Never exported. */
+    readonly payloadJson?: string;
   }>;
 }
 
@@ -231,7 +235,7 @@ function writeCanonical(value: unknown, out: Array<string>, state: CanonicalStat
 
 function canonicalLine(
   recordType: ThreadExportRecordType,
-  record: JsonRecord,
+  record: unknown,
 ): Result.Result<string, Failure> {
   const out: Array<string> = [];
   const state: CanonicalState = { category: undefined };
@@ -240,6 +244,14 @@ function canonicalLine(
     ? Result.succeed(out.join(""))
     : Result.fail({ recordType, category: state.category });
 }
+
+/** A turn item payload as an export writes it, or none when an export cannot hold it. */
+export const canonicalThreadExportPayload = (payload: unknown): Option.Option<string> =>
+  Result.getSuccess(canonicalLine("turn_item", payload));
+
+/** The header line `exportRevision` was hashed over: the same line with that value zeroed. */
+export const zeroThreadExportRevision = (headerLine: string, exportRevision: string): string =>
+  headerLine.replace(`${REVISION_SLOT}${exportRevision}"`, `${REVISION_SLOT}${ZERO_REVISION}"`);
 
 const epochMillisOf = (value: string): number | undefined =>
   RFC_3339.test(value)

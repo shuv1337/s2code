@@ -225,6 +225,17 @@ it.effect("reads one thread's stored rows in a form the serializer exports whole
       Object.fromEntries(items.map((record) => [record.turnItemId, record.payload])),
       Object.fromEntries(stored.map((row) => [row.turn_item_id, JSON.parse(row.payload_json)])),
     );
+
+    // Asked for, the stored text comes along byte for byte and changes nothing in the export.
+    const raw = yield* readThreadExportSnapshot(threadId, { includeRaw: true }).pipe(
+      Effect.map(Option.getOrThrow),
+    );
+    assert.deepStrictEqual(
+      Object.fromEntries(raw.turnItems.map((item) => [item.turnItemId, item.payloadJson])),
+      Object.fromEntries(stored.map((row) => [row.turn_item_id, row.payload_json])),
+    );
+    assert.isFalse(snapshot.turnItems.some((item) => "payloadJson" in item));
+    assert.deepStrictEqual(yield* serializeThreadExport(raw), result);
   }).pipe(Effect.provide(layerTest)),
 );
 

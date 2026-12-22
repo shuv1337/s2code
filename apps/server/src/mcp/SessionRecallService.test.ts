@@ -42,7 +42,7 @@ const [command, flag] = process.argv.slice(2);
 const req = JSON.parse(fs.readFileSync(0, "utf8"));
 fs.appendFileSync(path.join(__dirname, "calls.jsonl"), JSON.stringify({ argv: [command, flag], req }) + "\\n");
 fs.writeFileSync(path.join(__dirname, "pid"), String(process.pid));
-const key = command === "search" ? req.query : req.conversationId;
+const key = command === "search" ? req.query : command === "verify" ? req.logicalPath.slice(5) : req.conversationId;
 const fail = (code, message, exit = 2) => {
   process.stdout.write(JSON.stringify({ error: { code, message } }));
   process.exit(exit);
@@ -53,6 +53,12 @@ else if (key === "garbage") process.stdout.write("not json");
 else if (key === "stderr") { process.stderr.write("SECRET-STDERR " + __filename); process.exit(1); }
 else if (key.startsWith("error:")) fail(key.slice(6), "failed at /var/private/index.db and " + __filename);
 else if (key === "central:missing") fail("not_found", null, 4);
+else if (command === "verify") {
+  const [verified, location, reason, exit, schema = "sess-verify.v1"] = key.split(",").map((part) => part === "null" ? null : part);
+  process.stdout.write(JSON.stringify({ schema, corpus: "central", verified: verified === "true", location,
+    firstVerifiedAt: location && "2026-12-22T08:00:00.000Z", indexedDigestMatch: false, reason, path: "/nas/secret" }));
+  process.exitCode = Number(exit);
+}
 else if (command === "search") process.stdout.write(JSON.stringify({
   corpus: "local", query: req.query, totalHits: 3, queryTimeMs: 4, truncated: false,
   results: [
@@ -106,6 +112,8 @@ const layerService = (options: SessionRecall.SessionRecallOptions = { binaryPath
     Layer.provide(ProcessRunner.layer),
     Layer.provide(NodeServices.layer),
   );
+
+const digest = "0123456789abcdef".repeat(4);
 
 const recallError = <A>(effect: Effect.Effect<A, SessionRecall.SessionRecallError>) =>
   Effect.flip(effect);
@@ -324,6 +332,98 @@ it.layer(layerService())("SessionRecallService", (it) => {
     }),
   );
 
+  it.effect("verifies an archived file, reading the exit-1 unverified answer as an answer", () =>
+    Effect.gen(function* () {
+      takeCalls();
+      const recall = yield* SessionRecall.SessionRecallService;
+      const verify = (answer: string) =>
+        recall.verify({ host: "shuvdev", logicalPath: `home/${answer}`, sha256: digest });
+
+      for (const location of ["live", "versions"]) {
+        expect(yield* verify(`true,${location},null,0`)).toEqual({
+          schema: "sess-verify.v1",
+          corpus: "central",
+          verified: true,
+          location,
+          firstVerifiedAt: "2026-12-22T08:00:00.000Z",
+          indexedDigestMatch: false,
+          reason: null,
+        });
+      }
+      expect(takeCalls()[0]).toEqual({
+        argv: ["verify", "--json"],
+        req: { host: "shuvdev", logicalPath: "home/true,live,null,0", sha256: digest },
+      });
+      for (const reason of [
+        "digest_or_file_missing",
+        "nas_guard_failed",
+        "archive_unavailable",
+        "invalid_request",
+      ]) {
+        expect(yield* verify(`false,null,${reason},1`)).toMatchObject({
+          verified: false,
+          location: null,
+          reason,
+        });
+      }
+
+      // Nothing but a consistent answer may count as proof.
+      for (const answer of [
+        "true,live,null,1",
+        "false,null,digest_or_file_missing,0",
+        "true,null,null,0",
+        "true,live,nas_guard_failed,0",
+        "true,live,null,0,sess-verify.v2",
+        "garbage",
+        "stderr",
+      ]) {
+        expect(yield* recallError(verify(answer))).toMatchObject({ code: "backend_unavailable" });
+      }
+      const error = yield* recallError(verify("error:invalid_request"));
+      expect(error.code).toBe("invalid_request");
+      expect(error.message).not.toContain("/var/private/index.db");
+    }),
+  );
+
+  it.effect("refuses a verify request the archive could not have filed, before spawning", () =>
+    Effect.gen(function* () {
+      takeCalls();
+      const recall = yield* SessionRecall.SessionRecallService;
+      const valid = { host: "shuvdev", logicalPath: "home/a.jsonl.zst", sha256: digest };
+      for (const change of [
+        { host: "" },
+        { host: "Shuvdev" },
+        { host: "../other" },
+        { logicalPath: "" },
+        { logicalPath: "home" },
+        { logicalPath: "/home/a" },
+        { logicalPath: "etc/a" },
+        { logicalPath: "home/../a" },
+        { logicalPath: "home/a/.." },
+        { logicalPath: "home/./a" },
+        { logicalPath: "home//a" },
+        { logicalPath: "home/a\u0000b" },
+        { logicalPath: "home/a\nb" },
+        { logicalPath: "home/a\n" },
+        { logicalPath: "home/a\\b" },
+        { logicalPath: `home/${"a".repeat(4096)}` },
+        { sha256: digest.toUpperCase() },
+        { sha256: digest.slice(1) },
+        { sha256: `${digest}\n` },
+      ]) {
+        expect(yield* recallError(recall.verify({ ...valid, ...change }))).toMatchObject({
+          code: "invalid_request",
+        });
+      }
+      expect(takeCalls()).toEqual([]);
+      yield* recall
+        .verify({ ...valid, logicalPath: "ext/pi-2/true,live,null,0" })
+        .pipe(Effect.ignore);
+      yield* recall.verify({ ...valid, logicalPath: "home/.hidden/..a" }).pipe(Effect.ignore);
+      expect(takeCalls()).toHaveLength(2);
+    }),
+  );
+
   it.effect("kills a child whose stdout passes 1 MiB", () =>
     Effect.gen(function* () {
       NodeFS.rmSync(pidPath, { force: true });
@@ -341,9 +441,13 @@ it.live("kills a child that does not answer in time", () =>
   Effect.gen(function* () {
     NodeFS.rmSync(pidPath, { force: true });
     const recall = yield* SessionRecall.SessionRecallService;
-    const error = yield* recallError(recall.search({ query: "hang" }, caller));
-    expect(error).toMatchObject({ code: "timeout" });
-    expect(isAlive(Number(NodeFS.readFileSync(pidPath, "utf8")))).toBe(false);
+    for (const call of [
+      Effect.asVoid(recall.search({ query: "hang" }, caller)),
+      Effect.asVoid(recall.verify({ host: "shuvdev", logicalPath: "home/hang", sha256: digest })),
+    ]) {
+      expect(yield* recallError(call)).toMatchObject({ code: "timeout" });
+      expect(isAlive(Number(NodeFS.readFileSync(pidPath, "utf8")))).toBe(false);
+    }
   }).pipe(Effect.provide(layerService({ binaryPath, timeout: "1 second" }))),
 );
 
@@ -351,9 +455,14 @@ it.effect("reports a missing binary as unavailable", () =>
   Effect.gen(function* () {
     const recall = yield* SessionRecall.SessionRecallService;
     expect(recall.available).toBe(false);
-    const error = yield* recallError(recall.search({ query: "q" }, caller));
-    expect(error).toMatchObject({ code: "backend_unavailable" });
-    expect(error.message).not.toContain(fixtureDir);
+    for (const call of [
+      Effect.asVoid(recall.search({ query: "q" }, caller)),
+      Effect.asVoid(recall.verify({ host: "shuvdev", logicalPath: "home/a", sha256: digest })),
+    ]) {
+      const error = yield* recallError(call);
+      expect(error).toMatchObject({ code: "backend_unavailable" });
+      expect(error.message).not.toContain(fixtureDir);
+    }
   }).pipe(
     Effect.provide(layerService({ binaryPath: NodePath.join(fixtureDir, "missing-binary") })),
   ),

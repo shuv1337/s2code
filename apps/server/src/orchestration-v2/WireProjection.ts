@@ -36,7 +36,7 @@ const MAX_DETAIL_STRING_BYTES = 32_768;
 const MAX_DYNAMIC_VALUE_BYTES = 16_384;
 const MAX_ON_DEMAND_BYTES = 256 * 1024;
 const COMPACT_REASONING_THRESHOLD_CHARS = 240;
-const COMPACT_REASONING_PREVIEW_CHARS = 200;
+export const COMPACT_REASONING_PREVIEW_CHARS = 200;
 const COMPACT_SUBAGENT_PROMPT_PREVIEW_CHARS = 280;
 const COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS = 320;
 // Same link shape clients strip from subagent card text.
@@ -77,7 +77,7 @@ function compactSingleLinePreview(value: string, maxChars: number): string {
 }
 
 // Preserve a leading `**Heading**\n` boundary so `liveThoughtLine` still extracts the heading.
-function compactReasoningPreview(value: string, maxChars: number): string {
+export function compactReasoningPreview(value: string, maxChars: number): string {
   const headingMatch = /^\s*(\*\*[^*\r\n]+\*\*)[ \t]*\r?\n/.exec(value);
   if (headingMatch === null) return compactSingleLinePreview(value, maxChars);
   const heading = headingMatch[1]!;
@@ -370,14 +370,14 @@ export function boundFileChangeForStorage(item: OrchestrationV2TurnItem): Orches
     : bounded;
 }
 
-function summarizeDynamicValue(value: unknown): unknown {
+export function summarizeDynamicValue(value: unknown, maxBytes = MAX_DYNAMIC_VALUE_BYTES): unknown {
   let serialized: string;
   try {
-    if (typeof value === "string" && value.length > MAX_DYNAMIC_VALUE_BYTES) {
+    if (typeof value === "string" && value.length > maxBytes) {
       serialized = value;
     } else {
       const json = JSON.stringify(value) ?? String(value);
-      if (Buffer.byteLength(json, "utf8") <= MAX_DYNAMIC_VALUE_BYTES) {
+      if (Buffer.byteLength(json, "utf8") <= maxBytes) {
         return value;
       }
       serialized = typeof value === "string" ? value : json;
