@@ -13,6 +13,7 @@ import {
 import {
   toolCallLines,
   turnItemDetailRevision,
+  turnItemArchiveState,
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import {
@@ -100,12 +101,22 @@ function ActivityRow(props: {
         : fetchedItem
           ? formatItemFullDetail(row, fetchedItem)
           : (activity.getFullDetail() ?? activity.detail);
+  const archiveUnavailable =
+    fetchedItem != null && turnItemArchiveState(fetchedItem) === "unavailable";
   const output = !open
     ? null
     : !activity.fetchesDetail
       ? turnItemOutputText(row.item)
       : fetchedItem
-        ? (turnItemOutputText(fetchedItem) ?? (call === null && body ? null : gt`No output.`))
+        ? [
+            turnItemOutputText(fetchedItem) ??
+              ((call === null && body) || archiveUnavailable ? null : gt`No output.`),
+            archiveUnavailable
+              ? gt`The full output was archived and is unavailable. Only a preview is left.`
+              : null,
+          ]
+            .filter(Boolean)
+            .join("\n\n")
         : fetched.error
           ? gt`Couldn't load output: ${{ error: fetched.error }}`
           : fetched.data

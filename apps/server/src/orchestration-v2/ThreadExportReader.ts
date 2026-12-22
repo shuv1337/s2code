@@ -285,23 +285,34 @@ export const verifyThreadExport = Effect.fn("ThreadExportReader.verify")(functio
 /**
  * The exported payloads of the named turn items; an ID the export lacks is absent. The file must
  * still hash to `exportSha256`, recorded when it was verified, so nothing else is trusted.
- * Memory is bounded by the payloads asked for, so ask for many items in batches.
+ * Memory is bounded by the payloads asked for, so ask for many items in batches. `spareBytes`
+ * also keeps other turn items while they fit, for a caller that will want more of the file.
  */
 export const readThreadExportTurnItems = Effect.fn("ThreadExportReader.readTurnItems")(function* (
   source: ThreadExportSource & {
     readonly exportSha256: string;
     readonly turnItemIds: ReadonlySet<string>;
+    readonly spareBytes?: number;
   },
 ) {
   const found = new Map<string, unknown>();
+  let missing = source.turnItemIds.size;
+  let spareBytes = source.spareBytes ?? 0;
   const { exportSha256, fail } = yield* scanThreadExport(source, (line, index, failLine) =>
     Effect.suspend(() => {
-      if (index === 0 || found.size === source.turnItemIds.size) return Effect.void;
+      if (index === 0 || (missing === 0 && line.length > spareBytes)) return Effect.void;
       const record = parseJson(line);
       if (Option.isNone(record)) return Effect.fail(failLine("corrupt"));
-      if (isTurnItem(record.value) && source.turnItemIds.has(record.value.turnItemId)) {
-        found.set(record.value.turnItemId, record.value.payload);
+      if (!isTurnItem(record.value)) return Effect.void;
+      const { turnItemId, payload } = record.value;
+      if (source.turnItemIds.has(turnItemId)) {
+        if (!found.has(turnItemId)) missing -= 1;
+      } else if (line.length <= spareBytes) {
+        spareBytes -= line.length;
+      } else {
+        return Effect.void;
       }
+      found.set(turnItemId, payload);
       return Effect.void;
     }),
   );

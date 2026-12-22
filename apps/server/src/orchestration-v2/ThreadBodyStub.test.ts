@@ -128,11 +128,13 @@ describe("ThreadBodyStub", () => {
       [stub, { ...tool }],
       // The same IDs, but another version of the item.
       [stub, { ...command, status: "failed" }],
-      [stub, { ...command, output: `changed ${long}` }],
       [{ ...stub, title: "Renamed since" }, command],
       [{ ...stub, evicted: null }, command],
     ]) {
       assert.isTrue(Option.isNone(restoreEvictedTurnItem(from, archived)));
     }
+    // A stub from before its preview format changed.
+    const older = { ...stub, input: "pnpm…", output: "[archived]", outputIndicatesFailure: true };
+    assert.deepStrictEqual(Option.getOrThrow(restoreEvictedTurnItem(older, command)), command);
   });
 });

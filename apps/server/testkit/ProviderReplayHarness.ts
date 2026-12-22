@@ -227,6 +227,8 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
+  /** Shares the server's config, and so its state folder, with the caller. */
+  readonly serverConfig?: Layer.Layer<ServerConfig.ServerConfig>;
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -284,6 +286,12 @@ export function layerProviderReplay<Transcript extends ProviderReplayTranscript,
   return layerWithRegistry(scenario, layerRegistry, options);
 }
 
+export const layerReplayServerConfig = (scenarioName: string) =>
+  Layer.effect(
+    ServerConfig.ServerConfig,
+    makeReplayServerConfig(scenarioName).pipe(Effect.orDie),
+  ).pipe(Layer.provide(NodeServices.layer));
+
 export function layerWithRegistry<Error>(
   scenario: Pick<OrchestratorV2ProviderReplayScenario, "name" | "runtimePolicyOverride">,
   registryLayer: Layer.Layer<
@@ -293,10 +301,7 @@ export function layerWithRegistry<Error>(
   >,
   options: ProviderReplayLayerOptions = {},
 ) {
-  const layerServerConfig = Layer.effect(
-    ServerConfig.ServerConfig,
-    makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
-  ).pipe(Layer.provide(NodeServices.layer));
+  const layerServerConfig = options.serverConfig ?? layerReplayServerConfig(scenario.name);
   // A thread without a worktree would otherwise fall back to process.cwd(), so checkpoints
   // would run git against the checkout running the tests and race its other users.
   const layerScenarioWorkspacePolicy = Layer.effect(
@@ -369,7 +374,13 @@ export function layerWithRegistry<Error>(
     ),
     layerProjectionStore,
     CommandOutputRecorder.layer.pipe(
-      Layer.provide(Layer.merge(RuntimeLayer.layerEventSink, ProjectionStore.layer)),
+      Layer.provide(
+        Layer.mergeAll(
+          RuntimeLayer.layerEventSink,
+          ProjectionStore.layer,
+          RuntimeLayer.layerThreadBodyRestore,
+        ),
+      ),
     ),
     (options.textGeneration === undefined
       ? TextGeneration.layer

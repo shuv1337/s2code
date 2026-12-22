@@ -24,6 +24,7 @@ import {
 import { t3ToolResultIndicatesFailure } from "@t3tools/client-runtime/t3ToolSummary";
 import {
   threadReadTarget,
+  turnItemArchiveState,
   turnItemDetailRevision,
   turnItemNeedsDetailFetch,
 } from "@t3tools/client-runtime/work-log/item-detail";
@@ -69,7 +70,12 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import type { MessageResolver } from "~/i18n/messages";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
-import { FetchedToolOutput, TurnItemDetailStatus, V2ItemInspector } from "./V2ItemInspector";
+import {
+  ArchivedOutputNotice,
+  FetchedToolOutput,
+  TurnItemDetailStatus,
+  V2ItemInspector,
+} from "./V2ItemInspector";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
 import {
   TimelineRowCtx,
@@ -329,6 +335,9 @@ function ReasoningTraceEntry({
       ) : null}
       {pending || error || unavailable ? (
         <TurnItemDetailStatus pending={pending} error={error} unavailable={unavailable} />
+      ) : null}
+      {fetchedReasoning !== null && turnItemArchiveState(fetchedReasoning) === "unavailable" ? (
+        <ArchivedOutputNotice />
       ) : null}
     </>
   );

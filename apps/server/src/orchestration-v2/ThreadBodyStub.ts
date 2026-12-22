@@ -164,20 +164,34 @@ export function makeEvictedTurnItemStub(
   return jsonBytes(stub) < jsonBytes(rawPayload) ? Option.some(stub) : Option.none();
 }
 
+/** What a stub previews or derives from the body, so the only fields it may hold differently. */
+function withoutBody(payload: StoredPayload): StoredPayload {
+  const {
+    input: _input,
+    output: _output,
+    text: _text,
+    outputIndicatesFailure: _outputIndicatesFailure,
+    evicted: _evicted,
+    ...envelope
+  } = payload;
+  return envelope;
+}
+
 /**
- * The payload to store again in place of a stub: the archived one, whole. None unless that
- * payload makes this very stub, since matching IDs alone could overwrite the row's other fields.
- * So changing what a stub holds needs a way to restore the stubs already stored.
+ * The payload to store again in place of a stub: the archived one, whole. None unless every other
+ * field is unchanged, since matching IDs alone could overwrite what the row has since become.
+ * The previews are not compared, so stubs from before a change to their format still restore.
  */
 export function restoreEvictedTurnItem(
   stub: unknown,
   archivedPayload: unknown,
 ): Option.Option<StoredPayload> {
-  if (!isStoredPayload(stub) || !isStoredPayload(stub.evicted)) return Option.none();
-  const remade = makeEvictedTurnItemStub(archivedPayload, stub.evicted as unknown as EvictedBody);
-  return isStoredPayload(archivedPayload) &&
-    Option.isSome(remade) &&
-    NodeUtil.isDeepStrictEqual(remade.value, stub)
+  return isStoredPayload(stub) &&
+    isStoredPayload(stub.evicted) &&
+    isStoredPayload(archivedPayload) &&
+    hasEvictableShape(archivedPayload) &&
+    !Object.hasOwn(archivedPayload, "evicted") &&
+    NodeUtil.isDeepStrictEqual(withoutBody(stub), withoutBody(archivedPayload))
     ? Option.some(archivedPayload)
     : Option.none();
 }

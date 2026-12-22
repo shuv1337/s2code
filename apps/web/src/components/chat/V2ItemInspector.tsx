@@ -13,6 +13,7 @@ import {
   isJsonToolText,
   toolArgumentLanguage,
   toolCallLines,
+  turnItemArchiveState,
   turnItemDetailRevision,
   turnItemNeedsDetailFetch,
   turnItemOutputImages,
@@ -170,6 +171,7 @@ function useFetchedTurnItem(
             ? gt`Output is no longer available.`
             : detail.error,
       empty: fetches && item !== wireItem,
+      archiveUnavailable: turnItemArchiveState(item) === "unavailable",
     },
   };
 }
@@ -181,6 +183,7 @@ interface ToolOutputState {
   readonly pending: boolean;
   readonly error: string | null;
   readonly empty: boolean;
+  readonly archiveUnavailable: boolean;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }
 
@@ -196,6 +199,14 @@ function ToolOutputImages(props: ToolOutputState) {
       onImageExpand={props.onImageExpand}
     />
   ));
+}
+
+export function ArchivedOutputNotice() {
+  return (
+    <div className="font-sans text-muted-foreground text-xs italic">
+      <T>The full output was archived and is unavailable. Only a preview is left.</T>
+    </div>
+  );
 }
 
 export function TurnItemDetailStatus(props: {
@@ -231,6 +242,14 @@ export function TurnItemDetailStatus(props: {
 }
 
 function ToolOutput(props: ToolOutputState) {
+  if (props.archiveUnavailable) {
+    return (
+      <div className="space-y-1.5">
+        {props.output ? <StructuredValue value={props.output} highlightJson /> : null}
+        <ArchivedOutputNotice />
+      </div>
+    );
+  }
   return props.output ? (
     <StructuredValue value={props.output} highlightJson />
   ) : props.pending ? (
@@ -374,7 +393,8 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
     (props.source === undefined
       ? environmentStreamsOutput
       : props.source.commandOutput !== undefined) &&
-    props.projectedItem.item.type === "command_execution";
+    props.projectedItem.item.type === "command_execution" &&
+    turnItemArchiveState(props.projectedItem.item) === null;
   const fetched = useFetchedTurnItem(
     props.projectedItem,
     props.environmentId,
@@ -395,7 +415,8 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       className={cn("space-y-2 text-xs", item.type === "command_execution" && "pt-1")}
       data-v2-item-inspector={item.type}
     >
-      {item.type === "reasoning" && (item.text || outputState.pending || outputState.error) ? (
+      {item.type === "reasoning" &&
+      (item.text || outputState.pending || outputState.error || outputState.archiveUnavailable) ? (
         <div className="space-y-1.5">
           {item.text ? (
             <div className="rounded-md border border-border/45 bg-muted/15 p-2 italic text-muted-foreground">
@@ -410,7 +431,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
               />
             </div>
           ) : null}
-          {outputState.pending || outputState.error ? (
+          {outputState.pending || outputState.error || outputState.archiveUnavailable ? (
             <ToolOutput {...outputState} output={null} empty={false} />
           ) : null}
         </div>

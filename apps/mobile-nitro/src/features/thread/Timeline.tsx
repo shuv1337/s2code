@@ -25,6 +25,7 @@ import {
   toolCallLines,
   turnItemDetailRevision,
   turnItemOutputText,
+  turnItemArchiveState,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import {
   formatItemFullDetail,
@@ -1335,6 +1336,10 @@ function WorkRowDetail(props: {
   const fetched = props.fetched ?? AsyncResult.initial();
   const fetchedItem =
     AsyncResult.isSuccess(fetched) && fetched.value !== null ? (fetched.value.item ?? null) : null;
+  const archiveNotice =
+    fetchedItem !== null && turnItemArchiveState(fetchedItem) === "unavailable"
+      ? m(msg("The full output was archived and is unavailable. Only a preview is left."))
+      : null;
   const reasoning = row.projectedItem.item.type === "reasoning" ? row.projectedItem.item : null;
   if (reasoning) {
     const fetchedReasoning = fetchedItem?.type === "reasoning" ? fetchedItem : null;
@@ -1361,6 +1366,7 @@ function WorkRowDetail(props: {
           />
         ) : null}
         {status ? <DetailText text={status} /> : null}
+        {archiveNotice ? <DetailText text={archiveNotice} /> : null}
       </View>
     );
   }
@@ -1389,7 +1395,7 @@ function WorkRowDetail(props: {
         ? (turnItemOutputText(fetchedItem) ??
           (fetchedItem.type === "notification"
             ? fetchedItem.summary
-            : fullDetail
+            : fullDetail || archiveNotice
               ? null
               : m(msg("No output."))))
         : AsyncResult.isFailure(fetched)
@@ -1417,6 +1423,7 @@ function WorkRowDetail(props: {
       ))}
       {fullDetail ? <DetailText text={fullDetail} /> : null}
       {output ? <DetailText text={output} /> : null}
+      {archiveNotice ? <DetailText text={archiveNotice} /> : null}
       {exitCode === null ? null : <DetailText text={`exit ${exitCode}`} tone="danger" />}
     </View>
   );

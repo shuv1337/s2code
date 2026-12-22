@@ -325,7 +325,20 @@ export function turnItemDetailRevision(item: OrchestrationV2TurnItem): string {
   return LIVE_TURN_ITEM_STATUSES.has(item.status) ? "live" : DateTime.formatIso(item.updatedAt);
 }
 
+/**
+ * Where a turn item's body is when the server archived it to save space: "archived" can still be
+ * fetched, "unavailable" means the server could not read it back and only this preview is left.
+ * An archived command's output is fetched too, since only its item can say it is unavailable.
+ */
+export function turnItemArchiveState(
+  item: OrchestrationV2TurnItem,
+): "archived" | "unavailable" | null {
+  if (!("evicted" in item) || item.evicted === undefined) return null;
+  return item.evicted.unavailable ? "unavailable" : "archived";
+}
+
 export function turnItemNeedsDetailFetch(item: OrchestrationV2TurnItem): boolean {
+  if (turnItemArchiveState(item) === "unavailable") return false;
   switch (item.type) {
     case "reasoning":
       return item.textOmitted === true;

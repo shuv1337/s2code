@@ -7,6 +7,7 @@ import type {
   OrchestrationV2CheckpointFileTotals,
   OrchestrationV2DomainEvent,
   OrchestrationV2ContextHandoff,
+  OrchestrationV2EvictedBody,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2StoredEvent,
   OrchestrationV2Subagent,
@@ -468,6 +469,15 @@ function capCheckpointItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2T
   return item.type === "checkpoint" ? capCheckpointFiles(item) : item;
 }
 
+/** Clients learn that a body is archived, never which export holds it. */
+function evictedForWire({ evicted }: { readonly evicted?: OrchestrationV2EvictedBody }): {
+  readonly evicted?: OrchestrationV2EvictedBody;
+} {
+  if (evicted === undefined) return {};
+  const { evictedAt, unavailable } = evicted;
+  return { evicted: { evictedAt, ...(unavailable === undefined ? {} : { unavailable }) } };
+}
+
 function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "notification": {
@@ -488,8 +498,9 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
       const failed = commandIndicatesFailure(item);
       return {
         ...projected,
+        ...evictedForWire(item),
         ...(failed ? { outputIndicatesFailure: true } : {}),
-        ...(output?.trim() ? { outputOmitted: true } : {}),
+        ...(output?.trim() || item.evicted !== undefined ? { outputOmitted: true } : {}),
       };
     }
     case "file_change": {
@@ -510,11 +521,18 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
       const output = compactDynamicToolOutput(rawOutput, item.toolName);
       return {
         ...projected,
+        ...evictedForWire(item),
         input: summarizeDynamicValue(item.input),
         ...(output === undefined ? {} : { output }),
-        ...(hasDynamicValue(rawOutput) ? { outputOmitted: true } : {}),
+        ...(hasDynamicValue(rawOutput) || item.evicted !== undefined
+          ? { outputOmitted: true }
+          : {}),
       };
     }
+    case "reasoning":
+      return item.evicted === undefined
+        ? item
+        : { ...item, ...evictedForWire(item), textOmitted: true };
     default:
       return item;
   }
@@ -635,19 +653,21 @@ export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): Orchest
     case "command_execution":
       return {
         ...item,
+        ...evictedForWire(item),
         input: truncateDetail(item.input, MAX_ON_DEMAND_BYTES) ?? "",
         output: truncateDetail(item.output, MAX_ON_DEMAND_BYTES),
       };
     case "dynamic_tool":
       return {
         ...item,
+        ...evictedForWire(item),
         input: boundDynamicValue(item.input),
         output: boundToolOutput(item.output),
       };
     case "reasoning": {
-      if (item.textOmitted === undefined) return item;
+      if (item.textOmitted === undefined && item.evicted === undefined) return item;
       const { textOmitted: _textOmitted, ...detail } = item;
-      return detail;
+      return { ...detail, ...evictedForWire(item) };
     }
     case "checkpoint": {
       if (item.filesOmitted === undefined) return item;

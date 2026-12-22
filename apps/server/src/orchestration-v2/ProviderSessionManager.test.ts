@@ -59,6 +59,7 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ThreadBodyRestore from "./ThreadBodyRestoreService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
@@ -833,7 +834,9 @@ function layerTest(input: {
   const layerCommandOutputHub =
     input.commandOutputLayer ??
     CommandOutputHub.layer.pipe(
-      Layer.provide(Layer.merge(layerConfiguredEventSink, layerTestStores)),
+      Layer.provide(
+        Layer.mergeAll(layerConfiguredEventSink, layerTestStores, ThreadBodyRestore.layerNone),
+      ),
     );
   return Layer.mergeAll(
     layerTestStores,

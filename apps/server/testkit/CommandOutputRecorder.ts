@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as CommandOutputHub from "../src/orchestration-v2/CommandOutputHub.ts";
 import type * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import type * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
+import type * as ThreadBodyRestore from "../src/orchestration-v2/ThreadBodyRestoreService.ts";
 
 export interface RecordedCommandOutput {
   readonly chunks: number;
@@ -25,7 +26,7 @@ export class CommandOutputRecorder extends Context.Service<
 export const layer: Layer.Layer<
   CommandOutputHub.CommandOutputHub | CommandOutputRecorder,
   never,
-  EventSink.EventSinkV2 | ProjectionStore.ProjectionStoreV2
+  EventSink.EventSinkV2 | ProjectionStore.ProjectionStoreV2 | ThreadBodyRestore.ThreadBodyRestore
 > = Layer.effectContext(
   Effect.gen(function* () {
     const hub = yield* CommandOutputHub.make;

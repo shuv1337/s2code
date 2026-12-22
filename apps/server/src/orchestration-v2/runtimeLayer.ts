@@ -65,6 +65,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
+import * as ThreadBodyRestoreService from "./ThreadBodyRestoreService.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
@@ -115,6 +116,10 @@ export const layerEventSink = EventSink.layerFromStores.pipe(
 );
 const layerProjectionMaintenanceProvided = ProjectionMaintenance.layer.pipe(
   Layer.provide(layerStores),
+);
+// One value, so every reader and restorer shares its per-thread lock.
+export const layerThreadBodyRestore = ThreadBodyRestoreService.layer.pipe(
+  Layer.provide(layerProjectionMaintenanceProvided),
 );
 const layerLegacyV1ThreadImporterProvided = LegacyV1ThreadImporter.layer.pipe(
   Layer.provide(layerEventSink),
@@ -252,6 +257,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerProviderSessionManagerProvided,
       ProviderSwitchService.layer,
       layerRunExecutionServiceProvided,
+      layerThreadBodyRestore,
       ThreadForkService.layer,
     ),
   ),
@@ -281,6 +287,7 @@ const layerThreadManagementProvided = ThreadManagementService.layerWithLegacyImp
     Layer.mergeAll(
       layerOrchestratorProvided,
       layerLegacyV1ThreadImporterProvided,
+      layerThreadBodyRestore,
       layerCommandReceiptStoreProvided,
       layerProviderSessionManagerProvided,
     ),
@@ -422,6 +429,7 @@ export const layerCoreWithoutContinuationWorker = Layer.mergeAll(
   layerProviderAuthServiceProvided,
   layerProviderRuntimeRecoveryProvided,
   layerProjectionMaintenanceProvided,
+  layerThreadBodyRestore,
   layerLegacyV1ThreadImporterProvided,
   layerThreadTitleRegenerationProvided,
 );
@@ -437,7 +445,9 @@ const layerLeaves = Layer.mergeAll(
   ProviderContinuationRequests.layer,
   layerRuntimePolicyProvided,
   ProjectionStore.layer,
-  CommandOutputHub.layer.pipe(Layer.provide(Layer.merge(layerEventSink, ProjectionStore.layer))),
+  CommandOutputHub.layer.pipe(
+    Layer.provide(Layer.mergeAll(layerEventSink, ProjectionStore.layer, layerThreadBodyRestore)),
+  ),
   TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer)),
   // Terminal launch restores through it, so turn start still runs setup.
   layerThreadWorktreeRestore,

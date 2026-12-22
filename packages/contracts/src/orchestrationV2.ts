@@ -1214,6 +1214,19 @@ const OrchestrationV2RemoteTaskChildField = Schema.optional(StoredRemoteTaskChil
  */
 const DedupedBodyMarker = Schema.optionalKey(Schema.Literal(true));
 
+/**
+ * Marks a turn item whose body moved to the thread's export, leaving a preview. The digests name
+ * that export and stay on the server; clients only see when it happened.
+ */
+export const OrchestrationV2EvictedBody = Schema.Struct({
+  exportSha256: Schema.optionalKey(Schema.String),
+  exportRevision: Schema.optionalKey(Schema.String),
+  evictedAt: IsoDateTime,
+  /** Set by `getTurnItem` when the export cannot be read, so the preview is all there is. */
+  unavailable: Schema.optionalKey(Schema.Boolean),
+});
+export type OrchestrationV2EvictedBody = typeof OrchestrationV2EvictedBody.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -2295,6 +2308,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       text: Schema.String,
       /** Set on the wire when settled reasoning was clipped to a preview; fetch full text via `getTurnItem`. */
       textOmitted: DedupedBodyMarker,
+      evicted: Schema.optionalKey(OrchestrationV2EvictedBody),
       streaming: Schema.Boolean,
     }),
     Schema.Struct({
@@ -2340,6 +2354,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       output: Schema.optional(Schema.String),
       /** Set on the wire when output was withheld; fetch it with getTurnItem. */
       outputOmitted: Schema.optional(Schema.Boolean),
+      evicted: Schema.optionalKey(OrchestrationV2EvictedBody),
       outputIndicatesFailure: Schema.optional(Schema.Boolean),
       exitCode: Schema.optional(Schema.Int),
       /** Set when the command is a monitor, so background work lists it as a monitor. */
@@ -2497,6 +2512,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       output: Schema.optional(Schema.Unknown),
       /** Set on the wire when output was withheld; fetch it with getTurnItem. */
       outputOmitted: Schema.optional(Schema.Boolean),
+      evicted: Schema.optionalKey(OrchestrationV2EvictedBody),
     }),
   ]);
 }

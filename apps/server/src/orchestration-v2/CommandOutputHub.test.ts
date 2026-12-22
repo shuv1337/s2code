@@ -30,6 +30,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadBodyRestore from "./ThreadBodyRestoreService.ts";
 
 const layerTestDatabase = SqlitePersistence.layerMemory;
 const layerTestStores = Layer.merge(
@@ -42,7 +43,9 @@ const layerTestEventSink = EventSink.layer.pipe(
 const layerTest = Layer.mergeAll(
   layerTestEventSink,
   IdAllocator.layer,
-  CommandOutputHub.layer.pipe(Layer.provide(Layer.merge(layerTestEventSink, layerTestStores))),
+  CommandOutputHub.layer.pipe(
+    Layer.provide(Layer.mergeAll(layerTestEventSink, layerTestStores, ThreadBodyRestore.layerNone)),
+  ),
 ).pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 const modelSelection = {

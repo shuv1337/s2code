@@ -47,6 +47,23 @@ The event log retains only a bounded replay window, so projections cannot be reb
 from the log. Retained events must remain decodable across upgrades: schema changes affect stored
 history at startup, not just live RPC traffic.
 
+### Archived bodies
+
+An old thread's large tool and reasoning bodies can be moved out of the database, leaving a preview
+in each row. From then on the thread's local export is the only copy the server reads, so it is the
+source of truth for those bodies and is trusted only while it matches the digest stored in the row.
+
+Reads fill bodies in from the export and leave the rows alone. Work on the thread's history puts
+them back first: [Orchestrator](../../apps/server/src/orchestration-v2/Orchestrator.ts) restores
+the thread before it takes any lock or receipt, so a missing or damaged export refuses the command,
+changes nothing, and the same command can be retried. Commands that only organize or stop a thread
+never need the export. A restore also follows any other event that changes the thread, which covers
+writers that do not go through a command.
+
+[ProjectionMaintenance](../../apps/server/src/orchestration-v2/ProjectionMaintenance.ts) is the only
+writer of previews and restored bodies. Neither is an event, and neither may touch `updated_at`:
+clients cache fetched bodies by it.
+
 ## Turn completion and checkpoints
 
 A provider turn ending and follow-up work settling (checkpoints, diffs, PR sync) are separate

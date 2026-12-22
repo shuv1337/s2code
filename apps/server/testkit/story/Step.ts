@@ -7,14 +7,15 @@ import type {
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Duration from "effect/Duration";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
 import { summarize } from "./Match.ts";
+import type { StoryServices } from "./Runner.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
-import type { StepFailed } from "./Report.ts";
+import { StepFailed } from "./Report.ts";
 import {
   type CallReply,
   type CallView,
@@ -68,6 +69,11 @@ export type Step =
     }
   | { readonly _tag: "ResumeQueuedRuns" }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
+  | {
+      readonly _tag: "Perform";
+      readonly summary: string;
+      readonly effect: Effect.Effect<void, StepFailed, StoryServices>;
+    }
   | {
       readonly _tag: "Reconcile";
       readonly trigger: "startup" | "shutdown";
@@ -162,6 +168,16 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
 });
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
+
+/** Reads or changes the server where no command or provider event reaches, or checks a service. */
+export const perform = <E>(
+  summary: string,
+  effect: Effect.Effect<void, E, StoryServices>,
+): Step => ({
+  _tag: "Perform",
+  summary,
+  effect: Effect.mapError(effect, (cause) => new StepFailed({ message: String(cause) })),
+});
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 
