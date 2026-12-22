@@ -23,9 +23,11 @@ import {
 const READ_CHUNK_BYTES = 1 << 20;
 // The session indexer refuses longer lines too, so no reader of an export accepts one.
 const MAX_LINE_BYTES = 32 * 1024 * 1024;
+// Over ten times the largest export seen; past it a thread is left alone rather than read.
+const MAX_COMPRESSED_BYTES = 256 * 1024 * 1024;
 const NEWLINE = 0x0a;
-const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd] as const;
-const ZSTD_CHECKSUM_FLAG = 0x04;
+const ZSTD_MAGIC = 0xfd2fb528;
+const ZSTD_CHECKSUM_BYTES = 4;
 
 const ThreadExportReadReason = Schema.Literals([
   "invalid_thread_id",
@@ -33,6 +35,7 @@ const ThreadExportReadReason = Schema.Literals([
   /** A link or anything else that is not the plain file or folder an export writer makes. */
   "unsafe_path",
   "unreadable",
+  "too_large",
   "sha256_mismatch",
   "corrupt",
   "line_too_long",
@@ -52,6 +55,7 @@ export class ThreadExportReadError extends Schema.TaggedError<ThreadExportReadEr
   }
 }
 
+const isThreadExportReadError = Schema.is(ThreadExportReadError);
 const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const isHeader = Schema.is(
   Schema.Struct({
@@ -81,11 +85,76 @@ interface ThreadExportSource {
 }
 
 /**
- * The compressed file, held whole so that what was hashed is what gets parsed even if the
- * exporter publishes a new file meanwhile.
+ * Follows the compressed bytes through the one checksummed frame the writer makes (RFC 8878).
+ * The decoder ignores bytes after a frame and decodes a second one, so it cannot tell.
+ * `accept` returns false once the bytes stop being that frame.
  */
-const loadThreadExport = Effect.fn("ThreadExportReader.load")(function* (
-  source: Pick<ThreadExportSource, "stateDir" | "threadId">,
+function makeFrameCheck() {
+  let header: Array<number> = [];
+  let expected: "frame" | "block" | "end" = "frame";
+  let skip = 0;
+
+  const readHeader = (): boolean => {
+    if (expected === "frame") {
+      const [a = 0, b = 0, c = 0, d = 0, descriptor = 0] = header;
+      const checksum = (descriptor & 0x04) !== 0;
+      const dictionary = (descriptor & 0x03) !== 0;
+      if ((a | (b << 8) | (c << 16) | (d << 24)) >>> 0 !== ZSTD_MAGIC) return false;
+      if (!checksum || dictionary) return false;
+      const singleSegment = (descriptor & 0x20) !== 0;
+      const sizeFlag = descriptor >>> 6;
+      skip = (singleSegment ? 0 : 1) + (sizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << sizeFlag);
+      expected = "block";
+      return true;
+    }
+    const [a = 0, b = 0, c = 0] = header;
+    const block = a | (b << 8) | (c << 16);
+    const type = (block >>> 1) & 3;
+    if (type === 3) return false;
+    // A run-length block stores one byte, whatever size it expands to.
+    skip = type === 1 ? 1 : block >>> 3;
+    if ((block & 1) === 1) {
+      skip += ZSTD_CHECKSUM_BYTES;
+      expected = "end";
+    }
+    return true;
+  };
+
+  return {
+    accept: (chunk: Uint8Array): boolean => {
+      let at = 0;
+      while (at < chunk.length) {
+        if (skip > 0) {
+          const step = Math.min(skip, chunk.length - at);
+          skip -= step;
+          at += step;
+          continue;
+        }
+        if (expected === "end") return false;
+        header.push(chunk[at] ?? 0);
+        at += 1;
+        if (header.length < (expected === "frame" ? 5 : 3)) continue;
+        if (!readHeader()) return false;
+        header = [];
+      }
+      return true;
+    },
+    isComplete: () => expected === "end" && skip === 0,
+  };
+}
+
+/**
+ * Hands each line to `onLine`, first checking the header against the thread and revision the
+ * caller expects. One pass over one open file hashes the very bytes it decodes, holding a line at
+ * a time, so trust nothing from `onLine` until this returns and the digest is the expected one.
+ */
+const scanThreadExport = Effect.fn("ThreadExportReader.scan")(function* (
+  source: ThreadExportSource,
+  onLine: (
+    line: string,
+    index: number,
+    fail: (reason: ThreadExportReadReason) => ThreadExportReadError,
+  ) => Effect.Effect<void, ThreadExportReadError>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -106,50 +175,32 @@ const loadThreadExport = Effect.fn("ThreadExportReader.load")(function* (
   if (folder.type !== "Directory") return yield* fail("unsafe_path");
   const entry = yield* fs.lstat(filePath).pipe(Effect.mapError(unreadable));
   if (entry.type !== "File") return yield* fail("unsafe_path");
+  // Windows cannot refuse a link at open, so there the check above is the only one.
+  const file = yield* fs
+    .open(filePath, { flag: "r", ...(posix ? { noFollow: true } : {}) })
+    .pipe(Effect.mapError(unreadable));
+  const opened = yield* file.stat.pipe(Effect.mapError(unreadable));
+  if (opened.size > MAX_COMPRESSED_BYTES) return yield* fail("too_large");
 
   const hash = NodeCrypto.createHash("sha256");
-  const chunks: Array<Uint8Array> = [];
+  const frame = makeFrameCheck();
   let compressedBytes = 0;
-  yield* Effect.scoped(
-    Effect.gen(function* () {
-      // Windows cannot refuse a link at open, so there the check above is the only one.
-      const file = yield* fs.open(filePath, { flag: "r", ...(posix ? { noFollow: true } : {}) });
-      while (true) {
-        const chunk = yield* file.readAlloc(READ_CHUNK_BYTES);
-        if (Option.isNone(chunk)) return;
-        hash.update(chunk.value);
-        chunks.push(chunk.value);
-        compressedBytes += chunk.value.byteLength;
-      }
+  // Uninterruptible, so a chunk taken from the file is always counted: the decoder can finish, and
+  // interrupt its input, before the end of the file.
+  const nextChunk = file.readAlloc(READ_CHUNK_BYTES).pipe(
+    Effect.mapError(unreadable),
+    Effect.flatMap((chunk) => {
+      if (Option.isNone(chunk)) return Effect.undefined;
+      hash.update(chunk.value);
+      compressedBytes += chunk.value.byteLength;
+      return frame.accept(chunk.value) ? Effect.succeed(chunk.value) : Effect.fail(fail("corrupt"));
     }),
-  ).pipe(Effect.mapError(unreadable));
+    Effect.uninterruptible,
+  );
 
-  const head = chunks[0] ?? new Uint8Array();
-  // Without the frame checksum zstd accepts damaged content, and the writer always sets it.
-  if (
-    ZSTD_MAGIC.some((byte, index) => head[index] !== byte) ||
-    ((head[ZSTD_MAGIC.length] ?? 0) & ZSTD_CHECKSUM_FLAG) === 0
-  ) {
-    return yield* fail("corrupt");
-  }
-  return { filePath, chunks, compressedBytes, exportSha256: hash.digest("hex"), fail };
-});
-
-type LoadedThreadExport = Effect.Success<ReturnType<typeof loadThreadExport>>;
-
-/**
- * Hands each line to `onLine`, first checking the header against the thread and revision the
- * caller expects. Holds one line at a time; `onLine` returns false to stop early.
- */
-const scanThreadExport = Effect.fn("ThreadExportReader.scan")(function* (
-  source: ThreadExportSource,
-  { chunks, fail }: LoadedThreadExport,
-  onLine: (line: string, index: number) => Effect.Effect<boolean, ThreadExportReadError>,
-) {
   let pending: Array<Uint8Array> = [];
   let pendingBytes = 0;
   let index = 0;
-  let stopped = false;
 
   // Untraced: it runs for every line inside the scan's span.
   const takeLine = Effect.fnUntraced(function* (bytes: Uint8Array) {
@@ -164,9 +215,8 @@ const scanThreadExport = Effect.fn("ThreadExportReader.scan")(function* (
         return yield* fail("revision_mismatch");
       }
     }
-    const more = yield* onLine(line.value, index);
+    yield* onLine(line.value, index, fail);
     index += 1;
-    return more;
   });
 
   // Untraced: it runs for every decompressed chunk inside the scan's span.
@@ -178,27 +228,29 @@ const scanThreadExport = Effect.fn("ThreadExportReader.scan")(function* (
       pending.push(chunk.subarray(start, end));
       pendingBytes += end - start;
       if (pendingBytes > MAX_LINE_BYTES) return yield* fail("line_too_long");
-      if (newline === -1) return true;
+      if (newline === -1) return;
       const bytes = Buffer.concat(pending, pendingBytes);
       pending = [];
       pendingBytes = 0;
       start = newline + 1;
-      if (!(yield* takeLine(bytes))) {
-        stopped = true;
-        return false;
-      }
+      yield* takeLine(bytes);
     }
-    return true;
   });
 
-  yield* Stream.fromIterable(chunks).pipe(
+  yield* Stream.unfold(undefined, () =>
+    Effect.map(nextChunk, (chunk) =>
+      chunk === undefined ? undefined : ([chunk, undefined] as const),
+    ),
+  ).pipe(
     NodeStream.pipeThroughSimple(() => NodeZlib.createZstdDecompress()),
-    Stream.mapError(() => fail("corrupt")),
-    Stream.runForEachWhile(takeChunk),
+    Stream.mapError((error) => (isThreadExportReadError(error) ? error : fail("corrupt"))),
+    Stream.runForEach(takeChunk),
   );
+  while ((yield* nextChunk) !== undefined);
   // Every line ends in a newline, so leftover bytes or no header at all mean a cut stream.
-  if (!stopped && (pendingBytes > 0 || index === 0)) return yield* fail("corrupt");
-});
+  if (!frame.isComplete() || pendingBytes > 0 || index === 0) return yield* fail("corrupt");
+  return { filePath, compressedBytes, exportSha256: hash.digest("hex"), fail };
+}, Effect.scoped);
 
 export interface VerifiedThreadExport {
   readonly filePath: string;
@@ -215,17 +267,16 @@ export interface VerifiedThreadExport {
 export const verifyThreadExport = Effect.fn("ThreadExportReader.verify")(function* (
   source: ThreadExportSource,
 ) {
-  const loaded = yield* loadThreadExport(source);
   const hash = NodeCrypto.createHash("sha256");
-  yield* scanThreadExport(source, loaded, (line, index) =>
-    Effect.sync(() => {
-      hash.update(index === 0 ? zeroThreadExportRevision(line, source.exportRevision) : line);
-      hash.update("\n");
-      return true;
-    }),
+  const { filePath, exportSha256, compressedBytes, fail } = yield* scanThreadExport(
+    source,
+    (line, index) =>
+      Effect.sync(() => {
+        hash.update(index === 0 ? zeroThreadExportRevision(line, source.exportRevision) : line);
+        hash.update("\n");
+      }),
   );
-  if (hash.digest("hex") !== source.exportRevision) return yield* loaded.fail("corrupt");
-  const { filePath, exportSha256, compressedBytes } = loaded;
+  if (hash.digest("hex") !== source.exportRevision) return yield* fail("corrupt");
   return { filePath, exportSha256, compressedBytes } satisfies VerifiedThreadExport;
 });
 
@@ -241,18 +292,17 @@ export const readThreadExportTurnItems = Effect.fn("ThreadExportReader.readTurnI
   },
 ) {
   const found = new Map<string, unknown>();
-  const loaded = yield* loadThreadExport(source);
-  if (loaded.exportSha256 !== source.exportSha256) return yield* loaded.fail("sha256_mismatch");
-  yield* scanThreadExport(source, loaded, (line, index) =>
+  const { exportSha256, fail } = yield* scanThreadExport(source, (line, index, failLine) =>
     Effect.suspend(() => {
-      if (index === 0) return Effect.succeed(source.turnItemIds.size > 0);
+      if (index === 0 || found.size === source.turnItemIds.size) return Effect.void;
       const record = parseJson(line);
-      if (Option.isNone(record)) return Effect.fail(loaded.fail("corrupt"));
+      if (Option.isNone(record)) return Effect.fail(failLine("corrupt"));
       if (isTurnItem(record.value) && source.turnItemIds.has(record.value.turnItemId)) {
         found.set(record.value.turnItemId, record.value.payload);
       }
-      return Effect.succeed(found.size < source.turnItemIds.size);
+      return Effect.void;
     }),
   );
+  if (exportSha256 !== source.exportSha256) return yield* fail("sha256_mismatch");
   return found as ReadonlyMap<string, unknown>;
 });

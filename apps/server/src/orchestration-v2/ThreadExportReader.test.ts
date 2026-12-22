@@ -120,14 +120,22 @@ it.layer(layerTest)("ThreadExportReader", (it) => {
       flipped[flipped.length - 1] = (flipped[flipped.length - 1] ?? 0) ^ 0xff;
       const other = yield* serialized(child);
 
+      const changedBody = yield* zstd(text.replace("pnpm test", "pnpm rest"));
+      const turnItemIds = new Set(["turn-item:run:fixture-top-level:1:3"]);
+      const lookup = readThreadExportTurnItems({ ...source, exportSha256, turnItemIds });
+
       const cases: ReadonlyArray<readonly [reason: string, file: Uint8Array]> = [
         ["corrupt", flipped],
         ["corrupt", good.subarray(0, good.length >> 1)],
         ["corrupt", new Uint8Array()],
+        // The decoder accepts all of these: bytes after the frame, near or far, or an empty second frame.
+        ["corrupt", Buffer.concat([good, Buffer.from("garbage")])],
+        ["corrupt", Buffer.concat([good, new Uint8Array(3 * 1024 * 1024)])],
+        ["corrupt", Buffer.concat([good, yield* compressThreadExport(new Uint8Array())])],
         // No frame checksum, so damage inside it could go unnoticed.
         ["corrupt", NodeZlib.zstdCompressSync(bytes)],
         // A body changed under an untouched header.
-        ["corrupt", yield* zstd(text.replace("pnpm test", "pnpm rest"))],
+        ["corrupt", changedBody],
         ["corrupt", yield* zstd(text.slice(0, -1))],
         ["unsupported_header", yield* zstd(text.replace("export.v1", "export.v2"))],
         ["thread_mismatch", yield* compressThreadExport(other.bytes)],
@@ -139,12 +147,15 @@ it.layer(layerTest)("ThreadExportReader", (it) => {
         const error = yield* Effect.flip(verifyThreadExport(source));
         assert.strictEqual(error.reason, reason);
         assert.notInclude(JSON.stringify(error), threadId);
-        // A lookup trusts only the bytes that were verified, whatever they decode to.
-        const lookup = yield* Effect.flip(
-          readThreadExportTurnItems({ ...source, exportSha256, turnItemIds: new Set(["any"]) }),
-        );
-        assert.include(["sha256_mismatch", "corrupt"], lookup.reason);
+        yield* Effect.flip(lookup);
       }
+
+      // A whole export of the same thread and revision still is not the file that was verified.
+      yield* fs.writeFile(filePath, changedBody);
+      assert.strictEqual((yield* Effect.flip(lookup)).reason, "sha256_mismatch");
+
+      yield* fs.truncate(filePath, 256 * 1024 * 1024 + 1);
+      assert.strictEqual((yield* Effect.flip(verifyThreadExport(source))).reason, "too_large");
 
       yield* fs.writeFile(filePath, good);
       const stale = yield* Effect.flip(verifyThreadExport({ ...source, exportRevision: ZERO }));

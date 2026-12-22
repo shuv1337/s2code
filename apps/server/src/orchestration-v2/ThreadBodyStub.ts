@@ -165,20 +165,19 @@ export function makeEvictedTurnItemStub(
 }
 
 /**
- * The payload to store again in place of a stub: the archived one, whole. None unless the stub is
- * one and the archived payload is the same item with its body.
+ * The payload to store again in place of a stub: the archived one, whole. None unless that
+ * payload makes this very stub, since matching IDs alone could overwrite the row's other fields.
+ * So changing what a stub holds needs a way to restore the stubs already stored.
  */
 export function restoreEvictedTurnItem(
   stub: unknown,
   archivedPayload: unknown,
 ): Option.Option<StoredPayload> {
-  return isStoredPayload(stub) &&
-    Object.hasOwn(stub, "evicted") &&
-    isStoredPayload(archivedPayload) &&
-    !Object.hasOwn(archivedPayload, "evicted") &&
-    hasEvictableShape(archivedPayload) &&
-    typeof stub.id === "string" &&
-    (["id", "threadId", "type"] as const).every((key) => stub[key] === archivedPayload[key])
+  if (!isStoredPayload(stub) || !isStoredPayload(stub.evicted)) return Option.none();
+  const remade = makeEvictedTurnItemStub(archivedPayload, stub.evicted as unknown as EvictedBody);
+  return isStoredPayload(archivedPayload) &&
+    Option.isSome(remade) &&
+    NodeUtil.isDeepStrictEqual(remade.value, stub)
     ? Option.some(archivedPayload)
     : Option.none();
 }

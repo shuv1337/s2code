@@ -126,6 +126,11 @@ describe("ThreadBodyStub", () => {
       [stub, { ...command, id: "turn-item:2" }],
       [stub, { ...command, threadId: "thread:2" }],
       [stub, { ...tool }],
+      // The same IDs, but another version of the item.
+      [stub, { ...command, status: "failed" }],
+      [stub, { ...command, output: `changed ${long}` }],
+      [{ ...stub, title: "Renamed since" }, command],
+      [{ ...stub, evicted: null }, command],
     ]) {
       assert.isTrue(Option.isNone(restoreEvictedTurnItem(from, archived)));
     }
