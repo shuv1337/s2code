@@ -191,8 +191,10 @@ const scanThreadExport = Effect.fn("ThreadExportReader.scan")(function* (
     Effect.mapError(unreadable),
     Effect.flatMap((chunk) => {
       if (Option.isNone(chunk)) return Effect.undefined;
-      hash.update(chunk.value);
       compressedBytes += chunk.value.byteLength;
+      // Again here, since the file can grow after the size was read.
+      if (compressedBytes > MAX_COMPRESSED_BYTES) return Effect.fail(fail("too_large"));
+      hash.update(chunk.value);
       return frame.accept(chunk.value) ? Effect.succeed(chunk.value) : Effect.fail(fail("corrupt"));
     }),
     Effect.uninterruptible,
