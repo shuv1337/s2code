@@ -80,12 +80,13 @@ interface TurnItemRow {
 }
 
 /**
- * Everything the serializer needs for one thread, from one short read transaction: each query is
- * an indexed lookup by thread, unordered because the serializer sorts. Parsing happens after the
- * transaction closes so a large thread does not hold the WAL snapshot open.
+ * One thread's rows from one short read transaction, parsed after it closes so a large thread does
+ * not hold the WAL snapshot open. Unordered: the serializer sorts. `includeRaw` keeps each turn
+ * item's stored text, so a later compare-and-swap can prove the row has not changed since.
  */
 export const readThreadExportSnapshot = Effect.fn("ThreadExportSnapshot.read")(function* (
   threadId: ThreadId,
+  options: { readonly includeRaw?: boolean } = {},
 ) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql
@@ -191,6 +192,7 @@ export const readThreadExportSnapshot = Effect.fn("ThreadExportSnapshot.read")(f
         status: row.status,
         updatedAt: row.updated_at,
         payload,
+        ...(options.includeRaw === true ? { payloadJson: row.payload_json } : {}),
       })),
     ),
   };

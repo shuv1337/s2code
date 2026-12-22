@@ -12,6 +12,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ProcessRunner from "../processRunner.ts";
 
 const MAX_STDIN_BYTES = 16 * 1024;
+const MAX_VERIFY_STDIN_BYTES = 4096;
 const MAX_QUERY_BYTES = 1024;
 const MAX_STDOUT_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT = Duration.seconds(10);
@@ -20,6 +21,10 @@ export const VIEW_LIMIT = { min: 1, max: 50, default: 20 } as const;
 export const VIEW_MAX_CHARS = 500_000;
 // Reject whitespace, path separators, and ASCII control bytes before spawning.
 const CONVERSATION_ID = /^(local|central):[^\s/\\\x00-\x1f\x7f]+$/;
+// The archive's own rules for a host and a path, checked here so a bad one never spawns.
+const ARCHIVE_HOST = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const ARCHIVE_PATH = /^(?:home|ext\/[A-Za-z0-9_-]+)(?:\/(?!\.{1,2}(?:\/|$))[^/\\\x00-\x1f\x7f]+)+$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 export const SessionRecallErrorCode = Schema.Literals([
   "unredacted_local_index",
@@ -156,6 +161,39 @@ export const SessionRecallViewResult = Schema.Struct({
 });
 export type SessionRecallViewResult = typeof SessionRecallViewResult.Type;
 
+export interface SessionRecallVerifyInput {
+  /** The machine name the archive filed the file under. */
+  readonly host: string;
+  /** Where the archive keeps it: `home/…` or `ext/<id>/…`. */
+  readonly logicalPath: string;
+  readonly sha256: string;
+}
+
+/**
+ * Whether the central archive holds these exact bytes now. `indexedDigestMatch` says only that
+ * search has caught up with them.
+ */
+export const SessionRecallVerifyResult = Schema.Struct({
+  schema: Schema.Literal("sess-verify.v1"),
+  corpus: Schema.Literal("central"),
+  verified: Schema.Boolean,
+  location: Schema.NullOr(Schema.Literals(["live", "versions"])),
+  firstVerifiedAt: Schema.NullOr(Schema.String),
+  indexedDigestMatch: Schema.Boolean,
+  reason: Schema.NullOr(
+    Schema.Literals([
+      "archive_unavailable",
+      "nas_guard_failed",
+      "digest_or_file_missing",
+      "invalid_request",
+    ]),
+  ),
+});
+export type SessionRecallVerifyResult = typeof SessionRecallVerifyResult.Type;
+
+const decodeVerifyResult = Schema.decodeUnknownOption(
+  Schema.fromJsonString(SessionRecallVerifyResult),
+);
 const decodeSearchResult = Schema.decodeUnknownOption(
   Schema.fromJsonString(SessionRecallSearchResult),
 );
@@ -191,6 +229,10 @@ export class SessionRecallService extends Context.Service<
       input: SessionRecallViewInput,
       caller: SessionRecallCaller,
     ) => Effect.Effect<SessionRecallViewResult, SessionRecallError>;
+    /** Server-only: no agent tool reaches it, because it takes a path. */
+    readonly verify: (
+      input: SessionRecallVerifyInput,
+    ) => Effect.Effect<SessionRecallVerifyResult, SessionRecallError>;
   }
 >()("t3/mcp/SessionRecallService") {}
 
@@ -293,17 +335,18 @@ const make = Effect.fn("SessionRecallService.make")(function* (options: SessionR
     }
   };
 
-  const invoke = Effect.fn("SessionRecallService.invoke")(function* (
-    command: "search" | "view",
+  const run = Effect.fn("SessionRecallService.run")(function* (
+    command: "search" | "view" | "verify",
     request: Record<string, unknown>,
+    maxStdinBytes: number,
   ) {
     const stdin = yield* encodeRequest(request).pipe(
       Effect.mapError(() => invalid("The request could not be encoded.")),
     );
-    if (Buffer.byteLength(stdin, "utf8") > MAX_STDIN_BYTES) {
-      return yield* invalid("The request is larger than 16 KiB.");
+    if (Buffer.byteLength(stdin, "utf8") > maxStdinBytes) {
+      return yield* invalid(`The request is larger than ${maxStdinBytes / 1024} KiB.`);
     }
-    const output = yield* runner
+    return yield* runner
       .run({
         command: binaryPath,
         args: [command, "--json"],
@@ -313,14 +356,27 @@ const make = Effect.fn("SessionRecallService.make")(function* (options: SessionR
         outputMode: "error",
       })
       .pipe(Effect.mapError(processFailure));
-    // stderr is dropped on purpose: it can carry paths and raw index contents.
-    if (output.code === 0 && !output.stdoutInvalidUtf8) return output.stdout;
+  });
+
+  // stderr is dropped on purpose: it can carry paths and raw index contents.
+  const reportedFailure = (output: ProcessRunner.ProcessRunOutput) => {
     const envelope = decodeErrorEnvelope(output.stdout);
-    if (output.code !== 0 && Option.isSome(envelope) && isErrorCode(envelope.value.error.code)) {
+    return new SessionRecallError({
       // Use fixed messages per code so arbitrary backend paths never leak to agents.
-      return yield* new SessionRecallError({ code: envelope.value.error.code });
-    }
-    return yield* new SessionRecallError({ code: "backend_unavailable" });
+      code:
+        output.code !== 0 && Option.isSome(envelope) && isErrorCode(envelope.value.error.code)
+          ? envelope.value.error.code
+          : "backend_unavailable",
+    });
+  };
+
+  const invoke = Effect.fn("SessionRecallService.invoke")(function* (
+    command: "search" | "view",
+    request: Record<string, unknown>,
+  ) {
+    const output = yield* run(command, request, MAX_STDIN_BYTES);
+    if (output.code === 0 && !output.stdoutInvalidUtf8) return output.stdout;
+    return yield* reportedFailure(output);
   });
 
   const malformed = () =>
@@ -388,7 +444,35 @@ const make = Effect.fn("SessionRecallService.make")(function* (options: SessionR
     return yield* Effect.fromOption(decodeViewResult(stdout)).pipe(Effect.mapError(malformed));
   });
 
-  return SessionRecallService.of({ available, search, view });
+  const verify = Effect.fn("SessionRecallService.verify")(function* (
+    input: SessionRecallVerifyInput,
+  ) {
+    if (!ARCHIVE_HOST.test(input.host)) return yield* invalid("`host` is not an archive host.");
+    if (!ARCHIVE_PATH.test(input.logicalPath)) {
+      return yield* invalid("`logicalPath` is not a path inside the archive.");
+    }
+    if (!SHA256_HEX.test(input.sha256)) {
+      return yield* invalid("`sha256` must be 64 lowercase hex characters.");
+    }
+    const { host, logicalPath, sha256 } = input;
+    const output = yield* run("verify", { host, logicalPath, sha256 }, MAX_VERIFY_STDIN_BYTES);
+    const decoded = output.stdoutInvalidUtf8
+      ? Option.none<SessionRecallVerifyResult>()
+      : decodeVerifyResult(output.stdout);
+    if (Option.isNone(decoded)) {
+      return yield* output.code === 0 ? malformed() : reportedFailure(output);
+    }
+    const result = decoded.value;
+    // An unverified answer exits 1. Callers may drop the only other copy on a verified one, so an
+    // answer that disagrees with its exit code or with itself is no answer.
+    const consistent =
+      output.code === (result.verified ? 0 : 1) &&
+      (result.location !== null) === result.verified &&
+      (result.reason === null) === result.verified;
+    return consistent ? result : yield* malformed();
+  });
+
+  return SessionRecallService.of({ available, search, view, verify });
 });
 
 export const layer = Layer.effect(SessionRecallService, make());

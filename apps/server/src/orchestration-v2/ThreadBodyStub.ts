@@ -1,0 +1,184 @@
+import * as NodeUtil from "node:util";
+
+import type { OrchestrationV2TurnItemStatus } from "@t3tools/contracts";
+import {
+  commandIndicatesFailure,
+  compactDynamicToolOutput,
+  compactT3McpToolOutput,
+} from "@t3tools/shared/toolOutput";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+
+import { canonicalThreadExportPayload } from "./ThreadExportFormat.ts";
+import {
+  COMPACT_REASONING_PREVIEW_CHARS,
+  compactReasoningPreview,
+  isSettledTurnItemStatus,
+  summarizeDynamicValue,
+} from "./WireProjection.ts";
+
+const MIN_EVICTABLE_BYTES = 1024;
+const MAX_INPUT_BYTES = 4 * 1024;
+const PREVIEW_HEAD_BYTES = 1024;
+const PREVIEW_TAIL_BYTES = 1024;
+
+/** The verified export a stub's body can be read back from. */
+export interface EvictedBody {
+  readonly exportSha256: string;
+  readonly exportRevision: string;
+  readonly evictedAt: string;
+}
+
+// Payloads are the stored JSON, not decoded contract items: decoding would drop unknown fields.
+type StoredPayload = { readonly [key: string]: unknown };
+
+type EvictablePayload = StoredPayload &
+  (
+    | { readonly type: "command_execution"; readonly input: string; readonly output?: string }
+    | { readonly type: "dynamic_tool"; readonly toolName: string | null }
+    | { readonly type: "reasoning"; readonly text: string }
+  );
+
+const isStoredPayload = (value: unknown): value is StoredPayload =>
+  Predicate.isObject(value) && !Array.isArray(value);
+
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+
+function hasEvictableShape(payload: StoredPayload): payload is EvictablePayload {
+  switch (payload.type) {
+    case "command_execution":
+      return (
+        typeof payload.input === "string" &&
+        (payload.output === undefined || typeof payload.output === "string")
+      );
+    case "dynamic_tool":
+      return payload.toolName === null || typeof payload.toolName === "string";
+    case "reasoning":
+      return typeof payload.text === "string";
+    default:
+      return false;
+  }
+}
+
+/** Whether a stored turn item payload is finished work of an evictable type with a body to move. */
+export const isEvictableTurnItem = (payload: unknown): payload is EvictablePayload =>
+  isStoredPayload(payload) &&
+  hasEvictableShape(payload) &&
+  isSettledTurnItemStatus(payload.status as OrchestrationV2TurnItemStatus) &&
+  payload.streaming !== true &&
+  !Object.hasOwn(payload, "evicted") &&
+  jsonBytes(payload) >= MIN_EVICTABLE_BYTES;
+
+/**
+ * Whether an export gives this payload back unchanged. The canonical form rewrites a lone
+ * surrogate to U+FFFD and `-0` to `0`, so such a body must stay in the database.
+ */
+export const isLosslessCanonicalPayload = (payload: unknown): boolean =>
+  Option.match(canonicalThreadExportPayload(payload), {
+    onNone: () => false,
+    onSome: (canonical) => NodeUtil.isDeepStrictEqual(JSON.parse(canonical), payload),
+  });
+
+/** The first `maxBytes` of UTF-8, without a split character. */
+const headOf = (text: string, maxBytes: number) =>
+  new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    Buffer.from(text.slice(0, maxBytes), "utf8").subarray(0, maxBytes),
+    { stream: true },
+  );
+
+/** The last `maxBytes` of UTF-8, without a split character. */
+function tailOf(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text.slice(-maxBytes), "utf8").subarray(-maxBytes);
+  let start = 0;
+  while (start < bytes.length && ((bytes[start] ?? 0) & 0xc0) === 0x80) start += 1;
+  return bytes.toString("utf8", start);
+}
+
+function previewOf(text: string, headBytes: number, tailBytes: number): string {
+  const totalBytes = Buffer.byteLength(text, "utf8");
+  if (totalBytes <= headBytes + tailBytes) return text;
+  const head = headOf(text, headBytes);
+  const tail = tailBytes === 0 ? "" : tailOf(text, tailBytes);
+  const removed = totalBytes - Buffer.byteLength(head, "utf8") - Buffer.byteLength(tail, "utf8");
+  return `${head}\n… [${Math.ceil(removed / 1024)} KB archived] …${tail === "" ? "" : `\n${tail}`}`;
+}
+
+const bodyPreview = (text: string) => previewOf(text, PREVIEW_HEAD_BYTES, PREVIEW_TAIL_BYTES);
+
+function stubCommand(payload: Extract<EvictablePayload, { type: "command_execution" }>) {
+  const stub = {
+    ...payload,
+    input: previewOf(payload.input, MAX_INPUT_BYTES, 0),
+    ...(payload.output === undefined ? {} : { output: bodyPreview(payload.output) }),
+  };
+  const failed = commandIndicatesFailure(payload);
+  // Without an exit code the output text decides, and the preview may not hold the part that did.
+  const marked =
+    failed && payload.exitCode === undefined ? { ...stub, outputIndicatesFailure: true } : stub;
+  return commandIndicatesFailure(marked) === failed ? marked : undefined;
+}
+
+function stubDynamicTool(payload: Extract<EvictablePayload, { type: "dynamic_tool" }>) {
+  const { toolName, input, output } = payload;
+  const read = (value: unknown) => compactDynamicToolOutput(value, toolName);
+  // Cards and links read these fields without opening the item, so they outlive the body.
+  const metadata = compactT3McpToolOutput(toolName, output) ?? read(output);
+  const text = typeof output === "string" ? output : JSON.stringify(output);
+  const stub = {
+    ...payload,
+    ...(input === undefined ? {} : { input: summarizeDynamicValue(input, MAX_INPUT_BYTES) }),
+    ...(text === undefined ? {} : { output: metadata ?? bodyPreview(text) }),
+  };
+  return NodeUtil.isDeepStrictEqual(read(stub.output), read(output)) ? stub : undefined;
+}
+
+function stubBody(payload: EvictablePayload): StoredPayload | undefined {
+  switch (payload.type) {
+    case "command_execution":
+      return stubCommand(payload);
+    case "dynamic_tool":
+      return stubDynamicTool(payload);
+    case "reasoning":
+      return {
+        ...payload,
+        text: compactReasoningPreview(payload.text, COMPACT_REASONING_PREVIEW_CHARS),
+      };
+  }
+}
+
+/**
+ * The payload that stands in for an archived one: every field but the body, a preview, and where
+ * the body went. None when the item must keep its body: not evictable, not exactly restorable,
+ * reading differently as a stub, or no smaller for it.
+ */
+export function makeEvictedTurnItemStub(
+  rawPayload: unknown,
+  { exportSha256, exportRevision, evictedAt }: EvictedBody,
+): Option.Option<StoredPayload & { readonly evicted: EvictedBody }> {
+  if (!isEvictableTurnItem(rawPayload) || !isLosslessCanonicalPayload(rawPayload)) {
+    return Option.none();
+  }
+  const body = stubBody(rawPayload);
+  if (body === undefined) return Option.none();
+  const stub = { ...body, evicted: { exportSha256, exportRevision, evictedAt } };
+  return jsonBytes(stub) < jsonBytes(rawPayload) ? Option.some(stub) : Option.none();
+}
+
+/**
+ * The payload to store again in place of a stub: the archived one, whole. None unless the stub is
+ * one and the archived payload is the same item with its body.
+ */
+export function restoreEvictedTurnItem(
+  stub: unknown,
+  archivedPayload: unknown,
+): Option.Option<StoredPayload> {
+  return isStoredPayload(stub) &&
+    Object.hasOwn(stub, "evicted") &&
+    isStoredPayload(archivedPayload) &&
+    !Object.hasOwn(archivedPayload, "evicted") &&
+    hasEvictableShape(archivedPayload) &&
+    typeof stub.id === "string" &&
+    (["id", "threadId", "type"] as const).every((key) => stub[key] === archivedPayload[key])
+    ? Option.some(archivedPayload)
+    : Option.none();
+}
