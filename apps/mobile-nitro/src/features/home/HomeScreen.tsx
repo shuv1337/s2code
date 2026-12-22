@@ -177,6 +177,7 @@ import {
   ProjectFolderMoreRow,
   SHELF_MIN_HEIGHT,
   ShelfHeader,
+  InboxHeader,
   ShowMoreRow,
   ThreadGroupHeader,
 } from "./ThreadListParts.tsx";
@@ -207,6 +208,7 @@ const NO_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 // Card and slim rows are different view trees; separate cell types let UIKit reuse a cell that
 // already holds the right one, so React updates it instead of rebuilding it mid-scroll.
 type Rows = {
+  inbox: { readonly sidebarPane: boolean };
   shelfGap: null;
   chips: { readonly groups: ReadonlyArray<FilterGroup | ChipButton> };
   group: Parameters<typeof ThreadGroupHeader>[0] & { readonly sidebarPane: boolean };
@@ -259,6 +261,7 @@ const SHELF_PREFERENCE = {
 } as const;
 
 const chatRenderers: ListRenderers<Rows> = {
+  inbox: ({ item }) => <InboxHeader sidebarPane={item.data.sidebarPane} />,
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
   group: ({ item }) => <ThreadGroupHeader {...item.data} />,
@@ -354,6 +357,7 @@ function measureChatRows(
     projectFolder: measured("projectFolder"),
     projectFolderMore: measured("projectFolderMore"),
     shelf: measured("shelf"),
+    inbox: measured("inbox"),
     showMore: measured("showMore"),
   };
   function subscribe() {
@@ -379,6 +383,7 @@ function threadRowCellType(
 }
 
 const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]> = {
+  inbox: (left, right) => left.data.sidebarPane === right.data.sidebarPane,
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
   group: (left, right) =>
@@ -801,6 +806,7 @@ function ChatsContent() {
   const now = useThreadListNow(threads, focused);
   const layoutTime = threadListLayoutTime({ threads, now, searchQuery: query });
   const workingShelfEnabled = preferences.workingShelfEnabled;
+  const { workingShelfIncludeGrouped, workingShelfFirst } = preferences;
   const boringSidebarEnabled = preferences.boringSidebarEnabled;
   const activeReorderDisabled = workingShelfEnabled || boringSidebarEnabled;
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -933,6 +939,7 @@ function ChatsContent() {
         settledLimit: settledVisibleCount,
         now: layoutTime,
         workingShelfEnabled,
+        workingShelfIncludeGrouped,
         workingShelfExpanded,
         projectFolders,
         inboxReturnAt: inbox.returnedAt,
@@ -957,6 +964,7 @@ function ChatsContent() {
       settledVisibleCount,
       layoutTime,
       workingShelfEnabled,
+      workingShelfIncludeGrouped,
       workingShelfExpanded,
       projectFolders,
       inbox,
@@ -993,6 +1001,7 @@ function ChatsContent() {
         pendingTasks,
         projectFolders: layout.projectFolders,
         workingCount: layout.workingCount,
+        workingShelfFirst,
         workingShelfExpanded,
         workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
         snoozedCount: layout.snoozedCount,
@@ -1010,6 +1019,7 @@ function ChatsContent() {
     [
       layout,
       pendingTasks,
+      workingShelfFirst,
       workingShelfExpanded,
       snoozedShelfExpanded,
       settledShelfExpanded,
@@ -1329,7 +1339,9 @@ function ChatsContent() {
   // avoiding re-renders at cold launch and on every navigation-bar collapse frame while scrolling.
   const mightFitShelves =
     items.length * SHELF_MIN_HEIGHT < height &&
-    (layout.workingCount > 0 || layout.snoozedCount > 0 || layout.settledCount > 0);
+    ((!workingShelfFirst && layout.workingCount > 0) ||
+      layout.snoozedCount > 0 ||
+      layout.settledCount > 0);
   const topInset = useSafeArea(
     ...(Platform.OS === "ios" && mightFitShelves ? ["top" as const] : []),
   ).top;
@@ -1486,6 +1498,8 @@ function ChatsContent() {
             onPress: () => toggleProjectFolderShowAll(entry.folderKey),
           },
         });
+      } else if (entry.type === "list-inbox-header") {
+        listRows.push({ type: "inbox", key: entry.key, data: { sidebarPane: inSidebar } });
       } else {
         const kind: ShelfKind =
           entry.type === "list-working-shelf"
@@ -1526,7 +1540,9 @@ function ChatsContent() {
     }
     const next: ListItem<Rows>[] = [...chips, ...listRows];
     if (gap > 0) {
-      const firstShelf = next.findIndex((row) => row.type === "shelf");
+      const firstShelf = next.findIndex(
+        (row) => row.type === "shelf" && (!workingShelfFirst || row.data.kind !== "working"),
+      );
       if (firstShelf >= 0) {
         next.splice(firstShelf, 0, { type: "shelfGap", key: "shelf-gap", height: gap, data: null });
       }
@@ -1559,6 +1575,7 @@ function ChatsContent() {
     rowChipsKey,
     rowChips,
     gap,
+    workingShelfFirst,
     items,
     contextFor,
     labelByEnvironmentId,

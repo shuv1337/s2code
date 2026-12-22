@@ -93,6 +93,7 @@ import {
   ThreadListShowMoreRow,
   ThreadListSnoozedShelfHeader,
   ThreadListWorkingShelfHeader,
+  ThreadListInboxHeader,
 } from "./thread-list-items";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
@@ -326,6 +327,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,
+    workingShelfIncludeGrouped,
+    workingShelfFirst,
     workingShelfExpanded,
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
@@ -397,6 +400,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     pendingOrder,
     shelfPreferencesLoaded,
     workingShelfEnabled,
+    workingShelfIncludeGrouped,
+    workingShelfFirst,
     workingShelfExpanded,
     projectFolders,
     snoozedShelfExpanded,
@@ -437,7 +442,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           },
         ]
       : threadListItems;
-  const listItems: readonly SidebarListItem[] = insertThreadListShelfSpacer(baseListItems);
+  const listItems: readonly SidebarListItem[] = insertThreadListShelfSpacer(
+    baseListItems,
+    workingShelfFirst,
+  );
   const iosListPaddingBottom = Math.max(noticeClearance, Math.max(insets.bottom, 16) + 16);
   const androidListPaddingBottom = Math.max(
     // The list ends this inset above the bottom the notice measures from.
@@ -725,6 +733,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           onToggleShowAll: toggleProjectFolderShowAll,
           pane: "sidebar",
         });
+      case "list-inbox-header":
+        return <ThreadListInboxHeader sidebar />;
       case "list-working-shelf":
         return (
           <ThreadListWorkingShelfHeader

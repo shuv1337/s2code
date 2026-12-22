@@ -50,7 +50,8 @@ import {
   useServerConfigEnvironmentIds,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
-import { useEnvironmentIdentities } from "../state/environments";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -1546,6 +1547,134 @@ describe("sidebar thread card layout", () => {
     expect(badge?.textContent).toBe("4");
     expect(withoutBadgeRow.querySelector('[role="img"][aria-label*="subagent"]')).toBeNull();
   });
+});
+
+it("keeps a dragged group below its neighbor when its first thread returns from collapsed Working", async () => {
+  await using _viewport = await useDesktopViewport();
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  const previousSettings = getClientSettings();
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  const shelf = "t3code:sidebar:working-expanded";
+  const previous = window.localStorage.getItem(shelf);
+  stack.defer(() =>
+    previous === null
+      ? window.localStorage.removeItem(shelf)
+      : window.localStorage.setItem(shelf, previous),
+  );
+  window.localStorage.setItem(shelf, "false");
+  const proj = project("web");
+  const threads = ["g1", "g2", "h1", "h2"].map((id, index) => ({
+    ...threadShell(proj.id, index),
+    id: ThreadId.make(id),
+    group: { id: id[0]!, name: id[0]! },
+    createdAt: `2026-01-0${index + 1}T00:00:00.000Z`,
+    activeOrderKey: ["b", "d", "m", "p"][index]!,
+    activeOrderAt: "2026-01-05T00:00:00.000Z",
+    runtime:
+      index === 0
+        ? {
+            status: "running" as const,
+            activeRunId: RunId.make("run"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerName: "codex",
+            lastError: null,
+            updatedAt: "2026-01-06T00:00:00.000Z",
+          }
+        : null,
+  }));
+  const writes = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+  vi.mocked(useProjects).mockReturnValue([proj]);
+  vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+  vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+  vi.mocked(useConnectedEnvironmentIds).mockReturnValue([proj.environmentId]);
+  vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+  vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+  vi.mocked(useEnvironmentsWithScope).mockReturnValue(new Set([proj.environmentId]));
+  vi.mocked(readEnvironmentScope).mockReturnValue(true);
+  vi.mocked(useOrchestrationCommand).mockReturnValue(writes);
+  stack.defer(() => {
+    for (const hook of [
+      useProjects,
+      useQuietThreadShells,
+      useThreadRouteTarget,
+      useConnectedEnvironmentIds,
+      useServerConfigEnvironmentIds,
+      readEnvironmentServerConfigLoaded,
+      useEnvironmentsWithScope,
+      readEnvironmentScope,
+      useOrchestrationCommand,
+    ])
+      vi.mocked(hook).mockReset();
+  });
+  const ui = () => (
+    <SidebarProvider>
+      <div className="flex h-[600px] w-64 min-w-0 flex-col overflow-hidden">
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </div>
+    </SidebarProvider>
+  );
+  await using screen = await render(ui());
+  const rows = () =>
+    Array.from(
+      screen.container.querySelectorAll<HTMLElement>("[data-thread-item]"),
+      (row) => row.dataset.threadItem,
+    );
+  const heading = (id: string) =>
+    screen.container.querySelector<HTMLElement>(`[data-sidebar-row="group:active:${id}"]`)!;
+  const pointer = async (type: string, at: HTMLElement, y: number) => {
+    const event = new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      isPrimary: true,
+      pointerId: 1,
+      buttons: 1,
+      clientX: at.getBoundingClientRect().x + 10,
+      clientY: y + 10,
+    });
+    await act(() => {
+      at.dispatchEvent(event);
+    });
+    return event.defaultPrevented;
+  };
+  expect(rows()).toEqual(["local:g2", "local:h1", "local:h2"]);
+  const g = heading("g");
+  const h = heading("h");
+  const destination = h.getBoundingClientRect().y;
+  await pointer("pointerdown", g, g.getBoundingClientRect().y);
+  await pointer("pointermove", g, destination);
+  await pointer("pointerup", g, destination);
+  expect(rows()).toEqual(["local:h1", "local:h2", "local:g2"]);
+  const keys = new Map<ThreadId, string>(
+    writes.mock.calls.map(([{ input }]) => [input.threadId, input.orderKey]),
+  );
+  expect([...keys.keys()]).toEqual(["g1", "g2"]);
+  const moved = threads.map((thread) =>
+    keys.has(thread.id)
+      ? {
+          ...thread,
+          activeOrderKey: keys.get(thread.id)!,
+          activeOrderAt: "2026-01-07T00:00:00.000Z",
+        }
+      : thread,
+  );
+  vi.mocked(useQuietThreadShells).mockReturnValue(moved);
+  await screen.rerender(ui());
+  expect(rows()).toEqual(["local:h1", "local:h2", "local:g2"]);
+  // The acknowledged move must unlock dragging while g1 is still hidden.
+  const start = h.getBoundingClientRect().y;
+  await pointer("pointerdown", h, start);
+  expect(await pointer("pointermove", h, start + 12)).toBe(true);
+  await pointer("pointercancel", h, start + 12);
+  vi.mocked(useQuietThreadShells).mockReturnValue(
+    moved.map((thread) => ({ ...thread, hasPendingUserInput: thread.id === "g1" })),
+  );
+  await screen.rerender(ui());
+  expect(rows()).toEqual(["local:h1", "local:h2", "local:g1", "local:g2"]);
 });
 
 describe("sidebar thread group collapse", () => {

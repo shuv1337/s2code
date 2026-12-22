@@ -436,6 +436,13 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
+    ...(settings.sidebarWorkingShelfIncludeGrouped !==
+    DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfIncludeGrouped
+      ? [gt`Include grouped threads`]
+      : []),
+    ...(settings.sidebarWorkingShelfFirst !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfFirst
+      ? [gt`Show Working first`]
+      : []),
     ...(settings.sidebarRowDensity !== DEFAULT_UNIFIED_SETTINGS.sidebarRowDensity
       ? ["Sidebar density"]
       : []),
@@ -621,6 +628,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+      sidebarWorkingShelfIncludeGrouped: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfIncludeGrouped,
+      sidebarWorkingShelfFirst: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfFirst,
       sidebarRowDensity: DEFAULT_UNIFIED_SETTINGS.sidebarRowDensity,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
@@ -934,8 +943,8 @@ export function GeneralSettingsPanel() {
           {...setting("working-shelf")}
           description={
             <T>
-              Fold working and monitoring threads into a Working section. They return to the top of
-              the inbox when they need you. The boring sidebar in Labs has no Working section.
+              Fold working and monitoring threads into a Working section. They return to the inbox
+              when they need you. The boring sidebar in Labs has no Working section.
             </T>
           }
           resetAction={
@@ -958,6 +967,34 @@ export function GeneralSettingsPanel() {
                 updateSettings({ sidebarWorkingShelfEnabled: Boolean(checked) })
               }
               aria-label={gt`Working section`}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("working-shelf-grouped")}
+          description={<T>Move grouped threads to Working until they finish or need you.</T>}
+          control={
+            <Switch
+              disabled={!settings.sidebarWorkingShelfEnabled}
+              checked={settings.sidebarWorkingShelfIncludeGrouped}
+              onCheckedChange={(sidebarWorkingShelfIncludeGrouped) =>
+                updateSettings({ sidebarWorkingShelfIncludeGrouped })
+              }
+              aria-label={gt`Include grouped threads`}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("working-shelf-first")}
+          description={<T>Place Working above pinned and active threads.</T>}
+          control={
+            <Switch
+              disabled={!settings.sidebarWorkingShelfEnabled}
+              checked={settings.sidebarWorkingShelfFirst}
+              onCheckedChange={(sidebarWorkingShelfFirst) =>
+                updateSettings({ sidebarWorkingShelfFirst })
+              }
+              aria-label={gt`Show Working first`}
             />
           }
         />

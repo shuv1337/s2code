@@ -563,6 +563,23 @@ function ThreadListShelfHeader(
   );
 }
 
+export function ThreadListInboxHeader({ sidebar = false }: { sidebar?: boolean }) {
+  const m = useMessages();
+  return (
+    <View className={cn("min-h-8 justify-center", sidebar ? "px-3" : "px-5")}>
+      <Text
+        accessibilityRole="header"
+        className={cn(
+          "text-xs font-t3-medium",
+          sidebar ? "text-drawer-foreground-muted" : "text-foreground-muted",
+        )}
+      >
+        {m(msg("Inbox"))}
+      </Text>
+    </View>
+  );
+}
+
 export const ThreadListWorkingShelfHeader = memo(function ThreadListWorkingShelfHeader(
   props: ThreadListShelfHeaderProps,
 ) {

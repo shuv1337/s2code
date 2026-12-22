@@ -199,6 +199,8 @@ export interface Preferences {
   readonly threadRowLayoutSetAt?: string;
   readonly sidebarThreadGroupTint?: boolean;
   readonly workingShelfEnabled?: boolean;
+  readonly workingShelfIncludeGrouped?: boolean;
+  readonly workingShelfFirst?: boolean;
   readonly boringSidebarEnabled?: boolean;
   /** Set once the Labs page's unstable-features warning is accepted. */
   readonly labsWarningAccepted?: boolean;
@@ -318,6 +320,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadRowLayoutSetAt?: string;
     sidebarThreadGroupTint?: boolean;
     workingShelfEnabled?: boolean;
+    workingShelfIncludeGrouped?: boolean;
+    workingShelfFirst?: boolean;
     boringSidebarEnabled?: boolean;
     labsWarningAccepted?: boolean;
     workflowQuestionKind?: string;
@@ -516,6 +520,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.workingShelfEnabled === "boolean") {
     preferences.workingShelfEnabled = parsed.workingShelfEnabled;
+  }
+  if (typeof parsed.workingShelfIncludeGrouped === "boolean") {
+    preferences.workingShelfIncludeGrouped = parsed.workingShelfIncludeGrouped;
+  }
+  if (typeof parsed.workingShelfFirst === "boolean") {
+    preferences.workingShelfFirst = parsed.workingShelfFirst;
   }
   if (typeof parsed.boringSidebarEnabled === "boolean") {
     preferences.boringSidebarEnabled = parsed.boringSidebarEnabled;

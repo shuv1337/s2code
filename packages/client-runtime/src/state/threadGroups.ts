@@ -251,10 +251,9 @@ const threadGroupStartsCollapsed = (section: ThreadListSection) =>
 
 // A saved key is a group toggled away from how its section starts. Pinned and Active cannot
 // list the same group together, so sharing the bare group id preserves the state across
-// pin/unpin. Parked shelves keep section-scoped keys so toggling there never collapses or
-// expands the same group above.
+// pin/unpin. The other sections can each show part of the same group.
 function threadGroupCollapseKey(section: ThreadListSection, groupId: string) {
-  return threadGroupStartsCollapsed(section) ? `${section}:${groupId}` : groupId;
+  return section === "pinned" || section === "active" ? groupId : `${section}:${groupId}`;
 }
 
 export function threadGroupCollapsed(

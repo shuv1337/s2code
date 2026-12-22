@@ -33,6 +33,8 @@ import {
   layoutThreadGroupSection,
   layoutThreadListRowMenuActions,
   partitionThreadList,
+  placeThreadListWorkingRows,
+  type ThreadListInboxHeader,
   threadGroupHeadingsEqual,
   withThreadGroupHeadings,
   type ThreadListSection,
@@ -410,6 +412,7 @@ export interface ThreadListSettledShelfListItem {
 }
 
 export type ThreadListRowItem =
+  | ThreadListInboxHeader
   | ThreadListThreadRow
   | ThreadListGroupListItem
   | ThreadListPendingListItem
@@ -426,6 +429,7 @@ export function isThreadListRowItem(value: { readonly type: string }): value is 
     value.type === "list-pending" ||
     value.type === "list-project-folder" ||
     value.type === "list-project-folder-more" ||
+    value.type === "list-inbox-header" ||
     value.type === "list-working-shelf" ||
     value.type === "list-snoozed-shelf" ||
     value.type === "list-settled-shelf"
@@ -476,6 +480,8 @@ export function threadListRowsAreEqual(
     case "list-project-folder":
     case "list-project-folder-more":
       return projectFolderListItemsAreEqual(previous, item);
+    case "list-inbox-header":
+      return previous.type === "list-inbox-header";
     case "list-working-shelf":
       return (
         previous.type === "list-working-shelf" &&
@@ -505,6 +511,7 @@ export function buildThreadListRowItems(input: {
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly projectFolders?: ThreadListLayout["projectFolders"];
   readonly workingCount?: number;
+  readonly workingShelfFirst?: boolean | undefined;
   readonly workingShelfExpanded?: boolean;
   readonly workingShelfHeaderIndex?: number | null;
   readonly snoozedCount?: number;
@@ -604,8 +611,7 @@ export function buildThreadListRowItems(input: {
   const folders = input.projectFolders;
   // Folders list only the active section, whose rows have no headings.
   const pinnedEnd = folders?.[0]?.startIndex ?? activeEnd;
-  const result: ThreadListRowItem[] = [
-    ...pendingItems,
+  const inbox: ThreadListRowItem[] = [
     ...(folders != null
       ? [
           ...section(0, pinnedEnd, ["pinned"]),
@@ -615,16 +621,19 @@ export function buildThreadListRowItems(input: {
         ]
       : section(0, activeEnd, ["pinned", "active"])),
   ];
+  const working: ThreadListRowItem[] = [];
   if (workingShelfHeaderIndex !== null && workingCount > 0) {
-    result.push({
+    working.push({
       type: "list-working-shelf",
       key: "list-working-shelf",
       count: workingCount,
       expanded: input.workingShelfExpanded === true,
       disabled: shelfDisabled,
     });
-    result.push(...section(workingShelfHeaderIndex, workingEnd, ["working"]));
+    working.push(...section(workingShelfHeaderIndex, workingEnd, ["working"]));
   }
+  const result = placeThreadListWorkingRows(inbox, working, input.workingShelfFirst);
+  result.unshift(...pendingItems);
   if (snoozedShelfHeaderIndex !== null && snoozedCount > 0) {
     result.push({
       type: "list-snoozed-shelf",
@@ -675,6 +684,7 @@ export function buildThreadListItems(input: {
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
+  readonly workingShelfIncludeGrouped?: boolean | undefined;
   readonly projectFolders?: ThreadListProjectFolders | null;
   readonly isWorking?: (thread: EnvironmentThreadShell) => boolean;
   readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
@@ -714,6 +724,7 @@ export function buildThreadListItems(input: {
     delegatedUnderParent: input.delegatedUnderParent,
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
     workingShelfEnabled,
+    workingShelfIncludeGrouped: input.workingShelfIncludeGrouped,
     sortActiveBySend: projectFolders !== null,
     isWorking: input.isWorking,
     inboxReturnAt: input.inboxReturnAt,

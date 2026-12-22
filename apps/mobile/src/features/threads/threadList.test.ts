@@ -1327,14 +1327,22 @@ describe("Working section beta", () => {
     });
     const phases = [
       { runtime: running, latestRun: run("running") },
+      { runtime: running, latestRun: run("running"), blockedOnThreadWait: true },
       { runtime: running, latestRun: run("running"), hasPendingApprovals: true },
       { runtime: running, latestRun: run("running") },
       { runtime: null, latestRun: run("completed") },
     ];
     for (const phase of phases) {
-      const layout = build({ threads: [older, { ...child, ...phase }, newer, remote, origin] });
+      const threads = [older, { ...child, ...phase }, newer, remote, origin];
+      const layout = build({ threads, workingShelfIncludeGrouped: false });
       expect(layout.workingCount).toBe(0);
       expect(ids(layout)).toEqual(["origin", "child", "remote", "newer", "older"]);
+      const included = build({ threads, workingShelfExpanded: true });
+      const working = phase.runtime !== null && !phase.hasPendingApprovals;
+      expect(included.workingCount).toBe(working ? 1 : 0);
+      expect(ids(included)).toEqual(
+        working ? ["origin", "remote", "newer", "older", "child"] : ids(layout),
+      );
     }
     const listed = build({
       threads: [older, child, newer, remote, origin, member("latest", NOW)],
@@ -1347,7 +1355,9 @@ describe("Working section beta", () => {
     });
     expect(ids(settled).slice(0, 4)).toEqual(["child", "remote", "newer", "older"]);
     // A pin keeps the whole group in Pinned.
-    const pinnedGroup = build({ threads: [older, child, newer, { ...origin, pinnedAt: NOW }] });
+    const pinnedGroup = build({
+      threads: [older, { ...child, runtime: running }, newer, { ...origin, pinnedAt: NOW }],
+    });
     expect(pinnedGroup.items.map((item) => [item.thread.id, item.pinned])).toEqual([
       ["origin", true],
       ["child", false],
