@@ -16,10 +16,12 @@ import {
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { McpSchema, McpServer } from "effect/ai";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -544,7 +546,8 @@ const layerMcp = (options: SessionRecall.SessionRecallOptions = { binaryPath }) 
   McpHttpServer.layerSessionRecallToolkit.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerService(options)),
-    Layer.provide(
+    Layer.provide(ThreadViewers.layer),
+    Layer.provideMerge(
       layerSeed.pipe(
         Layer.provideMerge(
           McpToolkitSupport.makeMcpTestBaseLayer({
@@ -577,6 +580,7 @@ it.layer(layerMcp())("t3_session_search and t3_session_view", (it) => {
       takeCalls();
       const server = yield* McpServer.McpServer;
       expect(server.tools.map(({ tool }) => tool.name).sort()).toEqual([
+        "t3_history_eviction_report",
         "t3_session_search",
         "t3_session_view",
       ]);
@@ -603,6 +607,36 @@ it.layer(layerMcp())("t3_session_search and t3_session_view", (it) => {
       expect(gone?.s2code).toEqual({ threadId: "thread-gone", evicted: false });
       expect(cli?.s2code).toBeUndefined();
       expect(JSON.stringify(result.structuredContent)).not.toMatch(/source_?path/i);
+    }),
+  );
+
+  it.effect("reports the eviction ledger, and marks only threads whose bodies are out", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const liveIsEvicted = Effect.map(
+        callTool("t3_session_view", { conversationId: "local:live" }),
+        ({ structuredContent }) =>
+          (structuredContent as { s2code?: { evicted?: boolean } }).s2code?.evicted,
+      );
+      yield* sql`
+        INSERT INTO orchestration_v2_body_archive (
+          thread_id, export_file_name, export_sha256, export_revision, archive_host,
+          archive_logical_path, verified_at, verified_location, state, updated_at
+        )
+        VALUES (${liveThread.id}, 'f', 's', 'r', 'h', 'home/f', 't', 'live', 'evicted', 't')
+      `;
+      expect(yield* liveIsEvicted).toBe(true);
+      const result = yield* callTool("t3_history_eviction_report", {});
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        mode: "off",
+        ledger: { evicted: 1 },
+        skipped: { already_evicted: 1, not_settled: 1 },
+        verification: null,
+      });
+
+      yield* sql`UPDATE orchestration_v2_body_archive SET state = 'restored'`;
+      expect(yield* liveIsEvicted).toBe(false);
     }),
   );
 

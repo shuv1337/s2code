@@ -40,6 +40,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
+import * as ThreadBodyEviction from "../orchestration-v2/ThreadBodyEvictionService.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -1646,6 +1647,7 @@ export const layerSessionRecallToolkit = Layer.unwrap(
   Effect.map(Effect.serviceOption(SessionRecall.SessionRecallService), (service) =>
     Option.isSome(service) && service.value.available
       ? servedToolkitRegistration(SessionRecallToolkit, ThreadHandlers.layerSessionRecall).pipe(
+          Layer.provide(ThreadBodyEviction.layer),
           Layer.provide(Layer.succeed(SessionRecall.SessionRecallService, service.value)),
         )
       : Layer.empty,

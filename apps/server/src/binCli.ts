@@ -24,6 +24,7 @@ import type { mcpCommand } from "./cli/connect.ts";
 import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
+import type { historyCommand } from "./cli/history.ts";
 import type { installCommand } from "./cli/install.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
@@ -146,6 +147,7 @@ type LoadedCliSubcommand =
   | typeof themeCommand
   | typeof traceCommand
   | typeof doctorCommand
+  | typeof historyCommand
   | typeof policyCommand
   | typeof poolCommand
   | typeof triageCommand
@@ -319,6 +321,11 @@ function makeSubcommandEntries(
       description:
         "Inspect this S2Code data directory and repair it. Pauses and restarts the background service as needed.",
       load: () => import("./cli/doctor.ts").then((m) => m.doctorCommand),
+    },
+    {
+      name: "history",
+      description: "Report what moving old thread history out of the database would free.",
+      load: () => import("./cli/history.ts").then((m) => m.historyCommand),
     },
     {
       name: "policy",
