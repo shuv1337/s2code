@@ -754,7 +754,8 @@ export function HomeScreen(props: HomeScreenProps) {
         pane: sidebarSurface ? "sidebar" : "screen",
       });
     }
-    if (item.type === "list-inbox-header") return <ThreadListInboxHeader />;
+    if (item.type === "list-inbox-header")
+      return <ThreadListInboxHeader sidebar={sidebarSurface} />;
     if (item.type === "list-working-shelf") {
       return (
         <ThreadListWorkingShelfHeader
