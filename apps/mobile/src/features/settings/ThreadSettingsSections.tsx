@@ -329,12 +329,30 @@ export function WorkingSectionSettings() {
             void savePreferences({ workingShelfEnabled: value });
           }}
         />
+        <SettingsSwitchRow
+          icon="folder"
+          label={gt`Include grouped threads`}
+          disabled={!workingShelfEnabled}
+          value={
+            AsyncResult.isSuccess(preferences) &&
+            preferences.value.workingShelfIncludeGrouped !== false
+          }
+          onValueChange={(workingShelfIncludeGrouped) =>
+            void savePreferences({ workingShelfIncludeGrouped })
+          }
+        />
+        <SettingsSwitchRow
+          icon="arrow.up.circle"
+          label={gt`Show Working first`}
+          disabled={!workingShelfEnabled}
+          value={AsyncResult.isSuccess(preferences) && preferences.value.workingShelfFirst === true}
+          onValueChange={(workingShelfFirst) => void savePreferences({ workingShelfFirst })}
+        />
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">
         <T>
-          Fold working and monitoring threads into a Working section. They return to the top of the
-          list when they need you. While this is on, active threads are ordered by time and cannot
-          be moved.
+          Fold working and monitoring threads into a Working section. They return to the inbox when
+          they need you. While this is on, active threads are ordered by time and cannot be moved.
         </T>
       </Text>
     </View>

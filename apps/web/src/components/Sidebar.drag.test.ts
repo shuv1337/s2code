@@ -455,6 +455,16 @@ describe("sidebar drag projection", () => {
     // The heading drags both members above the card.
     const lifted = preview(input, "heading", "a");
     expect(["a", "g1", "g2"].map((id) => lifted.get(id)?.y)).toEqual([111, -83, -83]);
+    const workingFirst = preview(
+      {
+        ...input,
+        items: [marker("working-header"), thread("w", "working"), ...items],
+      },
+      "heading",
+      "a",
+    );
+    expect(workingFirst.get("w")).toEqual(stationary);
+    for (const [id, transform] of lifted) expect(workingFirst.get(id)).toEqual(transform);
   });
 
   // regression: #52953 a group drag counted an empty shelf's hint and lifted the bottom shelves

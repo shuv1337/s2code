@@ -130,6 +130,24 @@ describe("buildThreadListItems", () => {
         settledOpen!.id,
       ],
     );
+    const first = buildThreadListRowItems({
+      ...layout,
+      pendingTasks: [],
+      workingShelfFirst: true,
+      workingShelfExpanded: true,
+      settledShelfExpanded: false,
+    });
+    expect(
+      first.map((row) => (row.type === "list-thread" ? row.item.thread.id : row.type)),
+    ).toEqual([
+      "list-working-shelf",
+      working!.id,
+      "list-inbox-header",
+      pinned!.id,
+      active!.id,
+      "list-settled-shelf",
+      settledOpen!.id,
+    ]);
   });
 
   it("lays out collapsible group headings and shares snooze wake labels", () => {

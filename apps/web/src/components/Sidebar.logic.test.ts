@@ -600,6 +600,12 @@ describe("Working shelf (beta)", () => {
         activeOrder: ["a1", "a2", "p1"],
       });
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
+      const first = [...items.slice(5, 7), ...items.slice(0, 5), ...items.slice(7)];
+      expect(resolveSidebarDropTarget(first, "a1", "w1")).toBeNull();
+      expect(resolveSidebarDropTarget(first, "w1", "a1")).toBeNull();
+      expect(resolveSidebarDropTarget(first, "p1", "a2")).toEqual(
+        resolveSidebarDropTarget(items, "p1", "a2"),
+      );
     });
 
     describe("thread groups", () => {

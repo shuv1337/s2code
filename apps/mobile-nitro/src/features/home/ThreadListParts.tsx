@@ -42,6 +42,28 @@ const SHELF_LABELS = {
 const SIDEBAR_EDGE_INSET = 18.5;
 export const SHELF_MIN_HEIGHT = 32;
 
+export function InboxHeader({ sidebarPane }: { sidebarPane: boolean }) {
+  const theme = useTheme();
+  const m = useMessages();
+  return (
+    <View
+      layout={{
+        justifyContent: "center",
+        minHeight: SHELF_MIN_HEIGHT,
+        paddingLeft: sidebarPane ? SIDEBAR_EDGE_INSET : 20,
+      }}
+    >
+      <Text
+        fontSize={13}
+        fontWeight="medium"
+        color={sidebarPane ? theme.drawerForegroundMuted : theme.muted}
+      >
+        {m(msg("Inbox"))}
+      </Text>
+    </View>
+  );
+}
+
 /** apps/mobile's ThreadListShelfHeader: a label, the shelf's count, and a disclosure chevron. */
 export function ShelfHeader(props: {
   readonly kind: keyof typeof SHELF_LABELS;

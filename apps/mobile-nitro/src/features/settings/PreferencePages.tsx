@@ -137,7 +137,7 @@ export function GeneralScreen() {
         title={m(msg("Sidebar"))}
         footer={m(
           msg(
-            "Fold working and monitoring threads into a Working section. They return to the top of the list when they need you. While this is on, active threads are ordered by time and cannot be moved.",
+            "Fold working and monitoring threads into a Working section. They return to the inbox when they need you. While this is on, active threads are ordered by time and cannot be moved.",
           ),
         )}
       >
@@ -145,6 +145,20 @@ export function GeneralScreen() {
           title={m(msg("Working section"))}
           value={preferences.workingShelfEnabled}
           onChange={(workingShelfEnabled) => void savePreferences({ workingShelfEnabled })}
+        />
+        <ToggleRow
+          title={m(msg("Include grouped threads"))}
+          disabled={!preferences.workingShelfEnabled}
+          value={preferences.workingShelfIncludeGrouped}
+          onChange={(workingShelfIncludeGrouped) =>
+            void savePreferences({ workingShelfIncludeGrouped })
+          }
+        />
+        <ToggleRow
+          title={m(msg("Show Working first"))}
+          disabled={!preferences.workingShelfEnabled}
+          value={preferences.workingShelfFirst}
+          onChange={(workingShelfFirst) => void savePreferences({ workingShelfFirst })}
         />
       </GroupedSection>
       <GroupedSection title={m(msg("New threads"))}>

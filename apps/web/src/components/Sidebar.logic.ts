@@ -248,6 +248,13 @@ export function sidebarListItemId(item: SidebarListItem): string {
   return item.kind === "marker" ? sidebarMarkerId(item.marker) : item.key;
 }
 
+/** A leading Working shelf is outside every drop zone, including the first pin's bounds. */
+export function sidebarDropStart(items: readonly SidebarListItem[]) {
+  return items[0]?.kind === "marker" && items[0].marker === "working-header"
+    ? items.findIndex((item) => item.kind === "marker" && item.marker === "pinned-header")
+    : 0;
+}
+
 function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number): SidebarSection {
   let section: SidebarSection = "pinned";
   for (let i = 0; i < index && i < items.length; i += 1) {
@@ -295,10 +302,12 @@ const hiddenIn = (item: SidebarListItem | undefined, group: string) =>
  * In Active, groups list above ungrouped threads, so a drop across that line returns null.
  */
 export function resolveSidebarDropTarget(
-  items: readonly SidebarListItem[],
+  list: readonly SidebarListItem[],
   activeKey: string,
   overId: string,
 ): SidebarDropTarget | null {
+  const start = sidebarDropStart(list);
+  const items = start > 0 ? list.slice(start) : list;
   const activeIndex = items.findIndex((item) => sidebarListItemId(item) === activeKey);
   const overIndex = items.findIndex((item) => sidebarListItemId(item) === overId);
   const active = items[activeIndex];

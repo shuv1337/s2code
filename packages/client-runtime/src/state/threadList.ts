@@ -30,6 +30,12 @@ export const THREAD_LIST_SETTLED_PAGE_COUNT = 25;
 
 export type ThreadListSection = "pinned" | "active" | "working" | "snoozed" | "settled";
 
+/** Keep Pinned and Active together, ahead of Snoozed and Settled in either order. */
+export function placeWorkingShelf<T>(inbox: T[], working: readonly T[], first = false) {
+  if (first) inbox.unshift(...working);
+  else inbox.push(...working);
+}
+
 export type VisibleThreadListThread = Pick<
   EnvironmentThreadShell,
   "archivedAt" | "environmentId" | "id" | "lineage"
@@ -173,6 +179,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   /** Settled threads with queued offline outbox messages stay out of Settled. */
   readonly queuedThreadKeys?: ReadonlySet<string> | undefined;
   readonly workingShelfEnabled?: boolean | undefined;
+  readonly workingShelfIncludeGrouped?: boolean | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
@@ -209,7 +216,7 @@ export function partitionThreadList<T extends PartitionableThread>(
   const checkWorking = input.isWorking ?? isThreadWorking;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
   const pinned: T[] = [];
-  const active: T[] = [];
+  const inbox: T[] = [];
   const working: T[] = [];
   const snoozed: T[] = [];
   const settled: T[] = [];
@@ -222,7 +229,7 @@ export function partitionThreadList<T extends PartitionableThread>(
         overridden.section,
         overridden.thread,
         pinned,
-        active,
+        inbox,
         working,
         snoozed,
         settled,
@@ -236,19 +243,20 @@ export function partitionThreadList<T extends PartitionableThread>(
       snoozed: isSnoozed,
       settled: isSettled,
       pinned: isPinned,
-      // A group stays in place while its members work, so its threads never wait in Working.
-      working:
-        !isSnoozed &&
-        !isSettled &&
-        !isPinned &&
-        workingShelfEnabled &&
-        !thread.group &&
-        checkWorking(thread),
     });
-    pushToSection(section, thread, pinned, active, working, snoozed, settled);
+    pushToSection(section, thread, pinned, inbox, working, snoozed, settled);
   }
 
-  placePinnedGroups(pinned, active);
+  // A pin holds the whole group. Apply the same shelf rule to optimistic drops into Active.
+  placePinnedGroups(pinned, inbox);
+  const active = workingShelfEnabled
+    ? inbox.filter((thread) => {
+        if (thread.group && input.workingShelfIncludeGrouped === false) return true;
+        if (!checkWorking(thread)) return true;
+        working.push(thread);
+        return false;
+      })
+    : inbox;
   const pinnedThreads = adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned));
   // Project folders show flat rows, so hidden groups must not change send order.
   const activeThreads = input.sortActiveBySend

@@ -64,7 +64,7 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
         item.type !== "list-project-folder" &&
         item.type !== "list-project-folder-more"
       ) {
-        seenShelf = true;
+        seenShelf = item.type !== "list-inbox-header";
       }
       i++;
     } else if (
