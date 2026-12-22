@@ -17,6 +17,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
+import { FORK_MIGRATIONS_TABLE } from "./ForkMigrations.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
@@ -202,6 +203,45 @@ describe("runMigrations", () => {
       const details = rows.map((row) => row.detail).join("\n");
       assert.include(details, "orchestration_v2_projection_provider_threads_native_id_idx");
       assert.include(details, "<expr>=?");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("adds the body archive ledger to a database from before it", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* sql`DROP TABLE orchestration_v2_body_archive`;
+      yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 9`;
+
+      yield* runMigrations();
+
+      const write = (threadId: string, state: string) => sql`
+        INSERT INTO orchestration_v2_body_archive (
+          thread_id, export_file_name, export_sha256, export_revision, archive_host,
+          archive_logical_path, verified_at, verified_location, state, updated_at
+        )
+        VALUES (${threadId}, 'f', 's', 'r', 'h', 'home/f', 't', 'live', ${state}, 't')
+      `;
+      for (const state of [
+        "evicting",
+        "evicted",
+        "aborted",
+        "restoring",
+        "restored",
+        "restore_failed",
+      ]) {
+        yield* write(`thread-${state}`, state);
+      }
+      // A thread has one ledger row, and a state no reader knows is refused.
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(write("thread-evicted", "restored"))));
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(write("thread-other", "gone"))));
+      assert.deepStrictEqual(
+        yield* sql`
+          SELECT evicted_items, evicted_bytes FROM orchestration_v2_body_archive
+          WHERE thread_id = 'thread-evicting'
+        `,
+        [{ evicted_items: 0, evicted_bytes: 0 }],
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

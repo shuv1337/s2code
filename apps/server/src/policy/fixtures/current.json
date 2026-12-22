@@ -59,7 +59,21 @@
     "guestSharingEnabled": { "value": false, "locked": true },
     "hiddenThreadTags": { "value": [], "locked": true },
     "hideTaggedThreads": { "value": false, "locked": true },
-    "history": { "value": { "offload": { "enabled": false } }, "locked": true },
+    "history": {
+      "value": {
+        "offload": {
+          "enabled": false,
+          "eviction": {
+            "mode": "off",
+            "childAfterDays": 7,
+            "topLevelAfterDays": 30,
+            "quietHours": 24,
+            "maxThreads": 50
+          }
+        }
+      },
+      "locked": true
+    },
     "idleCompaction": { "value": "off", "locked": true },
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
     "mcpGatewayEnabled": { "value": false, "locked": true },

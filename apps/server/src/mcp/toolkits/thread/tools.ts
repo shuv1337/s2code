@@ -20,6 +20,7 @@ import {
   NonNegativeInt,
   ProjectId,
   clampedPositiveInt,
+  HistoryEvictionReport,
   ThreadGroup,
   OrchestratorMcpModelSelection,
   PositiveInt,
@@ -28,6 +29,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as ThreadBodyEviction from "../../../orchestration-v2/ThreadBodyEvictionService.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -268,6 +270,7 @@ const sessionTool = {
     ThreadManagementService.ThreadManagementService,
     ProjectService.ProjectService,
     SessionRecall.SessionRecallService,
+    ThreadBodyEviction.ThreadBodyEviction,
   ],
 };
 
@@ -314,6 +317,16 @@ const SessionViewTool = Tool.make("t3_session_view", {
     ...SessionRecall.SessionRecallViewResult.fields,
     s2code: sessionThread,
   }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+const HistoryEvictionReportTool = Tool.make("t3_history_eviction_report", {
+  ...sessionTool,
+  description:
+    "Report what moving old settled threads' large tool output out of T3 Code's database would free, and why other threads keep theirs. It changes nothing. `verify` also checks up to 50 threads' archived copies, which is slower.",
+  parameters: Schema.Struct({ verify: Schema.optional(Schema.Boolean) }),
+  success: HistoryEvictionReport,
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
@@ -367,4 +380,8 @@ export const ThreadToolkit = Toolkit.make(
 );
 
 // Separate so it is registered only where sess-recall is installed (McpHttpServer.ts).
-export const SessionRecallToolkit = Toolkit.make(SessionSearchTool, SessionViewTool);
+export const SessionRecallToolkit = Toolkit.make(
+  SessionSearchTool,
+  SessionViewTool,
+  HistoryEvictionReportTool,
+);

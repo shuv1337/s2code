@@ -33,6 +33,7 @@ import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedT
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadBodyEviction from "../../../orchestration-v2/ThreadBodyEvictionService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
@@ -247,11 +248,12 @@ const withLiveThread = Effect.fn("mcp.sessionRecallLiveThread")(function* (
     ? yield* context.threads.getThreadShell(ref.threadId).pipe(Effect.orElseSucceed(() => null))
     : null;
   if (shell === null || shell.deletedAt !== null) return { ...ref, evicted: false };
+  const eviction = yield* ThreadBodyEviction.ThreadBodyEviction;
   return {
     ...ref,
     projectId: shell.projectId,
     link: McpInvocationContext.threadLinkFor(context.scope, shell.id, shell.title),
-    evicted: false,
+    evicted: yield* eviction.isEvicted(shell.id).pipe(Effect.orElseSucceed(() => false)),
   };
 });
 
@@ -283,6 +285,12 @@ export const layerSessionRecall = McpToolAccess.toLayer(SessionRecallToolkit, {
         .pipe(Effect.mapError(sessionRecallFailure));
       const s2code = yield* withLiveThread(context, ref);
       return s2code === undefined ? result : { ...result, s2code };
+    }),
+  ),
+  t3_history_eviction_report: McpToolAccess.readsHistory(({ verify = false }) =>
+    Effect.gen(function* () {
+      const eviction = yield* ThreadBodyEviction.ThreadBodyEviction;
+      return yield* eviction.report({ verify }).pipe(Effect.mapError(unavailable));
     }),
   ),
 });
