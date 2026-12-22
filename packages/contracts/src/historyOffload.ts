@@ -58,13 +58,8 @@ export const HistoryOffloadSettingsPatchFields = {
 /** Why a thread keeps its bodies. A thread counts once, under the first that applies. */
 export const HistoryEvictionSkipReason = Schema.Literals([
   "unreadable",
-  "already_evicted",
   "override_active",
   "not_settled",
-  "pinned",
-  "preserved",
-  "snoozed",
-  "guest_shared",
   "limit_recovery",
   "handoff_pending",
   "pr_watched",
@@ -72,10 +67,15 @@ export const HistoryEvictionSkipReason = Schema.Literals([
   "active_work",
   "pending_effect",
   "live_parent_task",
+  "quiet_window",
+  "already_evicted",
+  "pinned",
+  "preserved",
+  "snoozed",
+  "guest_shared",
   "shown_by_fork",
   "top_level_off",
   "too_recent",
-  "quiet_window",
   "viewed",
   "nothing_to_evict",
   "descendant_pending",
@@ -89,6 +89,8 @@ export const HistoryEvictionVerifyFailure = Schema.Literals([
   "archive_path_unsupported",
   "not_archived",
   "archive_unavailable",
+  /** The archive refused the question itself, such as for a bad host name. */
+  "invalid_request",
 ]);
 export type HistoryEvictionVerifyFailure = typeof HistoryEvictionVerifyFailure.Type;
 
@@ -105,9 +107,14 @@ export const HistoryEvictionReport = Schema.Struct({
   cohorts: Schema.Array(
     Schema.Struct({
       cohort: Schema.Literals(["children", "top_level"]),
-      eligibleThreads: NonNegativeInt,
-      /** The eligible threads `maxThreads` still has room for. Everything below counts only these. */
+      /** The threads to evict next, as many as `maxThreads` still has room for. */
       threads: NonNegativeInt,
+      /**
+       * Threads no rule excludes so far, left unread once `maxThreads` was reached. Some may still
+       * have nothing to evict or wait for a descendant.
+       */
+      unreadThreads: NonNegativeInt,
+      /** From here on, only what `threads` counts. */
       items: NonNegativeInt,
       payloadBytes: NonNegativeInt,
       estStubBytes: NonNegativeInt,
@@ -134,7 +141,7 @@ export const HistoryEvictionReport = Schema.Struct({
       checked: NonNegativeInt,
       verified: NonNegativeInt,
       failed: Schema.Record(HistoryEvictionVerifyFailure, NonNegativeInt),
-      /** Left out by the per-report limit, or because the archive stopped answering. */
+      /** Left out by the per-report limit, or after an answer that ends the check. */
       unchecked: NonNegativeInt,
     }),
   ),

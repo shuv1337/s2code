@@ -27,7 +27,7 @@ const describeReport = (report: HistoryEvictionReport) => {
     `Dry run: nothing changed. Eviction is ${report.mode === "off" ? "off" : `set to ${report.mode}`}.`,
     ...report.cohorts.map(
       (cohort) =>
-        `${COHORT_LABELS[cohort.cohort]}: ${cohort.eligibleThreads} eligible. The next ${cohort.threads} would free ${formatDatabaseBytes(cohort.reclaimableBytes)} from ${cohort.items} items.`,
+        `${COHORT_LABELS[cohort.cohort]}: the next ${cohort.threads} would free ${formatDatabaseBytes(cohort.reclaimableBytes)} from ${cohort.items} items. ${cohort.unreadThreads} more not read.`,
     ),
     ...(skipped.length === 0
       ? []

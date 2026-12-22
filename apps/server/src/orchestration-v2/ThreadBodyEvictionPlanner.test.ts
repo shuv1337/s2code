@@ -119,7 +119,7 @@ type Report = Effect.Success<ReturnType<typeof report>>;
 
 /** How many threads are eligible, and the rules that kept the rest. */
 const outcome = ({ cohorts, skipped }: Report) => ({
-  eligible: cohorts.reduce((sum, cohort) => sum + cohort.eligibleThreads, 0),
+  eligible: cohorts.reduce((sum, cohort) => sum + cohort.threads, 0),
   skipped: Object.fromEntries(Object.entries(skipped).filter(([, count]) => count > 0)),
 });
 
@@ -155,6 +155,19 @@ const delegatedTask = (status: string, delivery: string | null) =>
         updated_at, payload_json, completion_delivery_state
       )
       VALUES ('task', ${OTHER}, 'n', 'codex', ${TARGET}, 'app_owned', ${status}, 't', '{}', ${delivery})
+    `,
+  );
+const subagentOf = (parent: ThreadId, child: string | null, payload: Record<string, unknown>) =>
+  run(
+    (sql) => sql`
+      INSERT INTO orchestration_v2_projection_subagents (
+        subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status,
+        updated_at, payload_json
+      )
+      VALUES (
+        'task', ${parent}, 'n', 'codex', ${child}, 'app_owned', 'completed', 't',
+        ${JSON.stringify(payload)}
+      )
     `,
   );
 const outboxEffect = (status: string) =>
@@ -216,13 +229,11 @@ const rules: ReadonlyArray<RuleCase> = [
     arrange: patchThread({ pullRequests: [{ ...pullRequest, endedWatch: { until: "merged" } }] }),
   },
   { rule: "eligible", when: "a restore finished", arrange: writeLedger(TARGET, "restored") },
-  { rule: "already_evicted", when: "evicted", arrange: writeLedger(TARGET, "evicted") },
-  { rule: "already_evicted", when: "evicting", arrange: writeLedger(TARGET, "evicting") },
-  {
+  ...["evicting", "evicted", "aborted", "restoring", "restore_failed"].map((state): RuleCase => ({
     rule: "already_evicted",
-    when: "a restore left stubs behind",
-    arrange: writeLedger(TARGET, "restore_failed"),
-  },
+    when: `its ledger row is ${state}`,
+    arrange: writeLedger(TARGET, state),
+  })),
   { rule: "override_active", when: "kept active", thread: { settledOverride: "active" } },
   { rule: "not_settled", when: "never settled", thread: active },
   { rule: "pinned", when: "pinned", thread: { pinnedAt: LONG_AGO } },
@@ -332,13 +343,13 @@ const rules: ReadonlyArray<RuleCase> = [
     arrange: Effect.andThen(seed(OTHER, active), delegatedTask("running", null)),
     others: { skipped: { not_settled: 1 } },
   },
-  {
+  ...["pending", "claimed"].map((delivery): RuleCase => ({
     rule: "live_parent_task",
-    when: "its result is being delivered",
+    when: `its result is not delivered (${delivery})`,
     thread: childOf(OTHER),
-    arrange: Effect.andThen(seed(OTHER, active), delegatedTask("completed", "claimed")),
+    arrange: Effect.andThen(seed(OTHER, active), delegatedTask("completed", delivery)),
     others: { skipped: { not_settled: 1 } },
-  },
+  })),
   {
     rule: "shown_by_fork",
     when: "a live fork shows its history",
@@ -417,9 +428,50 @@ const rules: ReadonlyArray<RuleCase> = [
   },
   {
     rule: "eligible",
-    when: "its child has nothing to evict",
-    arrange: seed(OTHER, { ...active, ...childOf(TARGET) }, "short"),
+    when: "its settled child has nothing to evict",
+    arrange: seed(OTHER, childOf(TARGET), "short"),
+    others: { skipped: { nothing_to_evict: 1 } },
+  },
+  {
+    rule: "eligible",
+    when: "its only child is deleted",
+    arrange: seed(OTHER, { ...childOf(TARGET), deletedAt: LONG_AGO }),
+  },
+  {
+    rule: "descendant_pending",
+    when: "a child with nothing to evict is still active",
+    arrange: seed(OTHER, { ...childOf(TARGET), ...active }, "short"),
     others: { skipped: { not_settled: 1 } },
+  },
+  {
+    rule: "descendant_pending",
+    when: "a child is active again, though evicted and pinned",
+    arrange: Effect.andThen(
+      seed(OTHER, { ...childOf(TARGET), ...active, pinnedAt: LONG_AGO }),
+      writeLedger(OTHER, "evicted"),
+    ),
+    others: { skipped: { not_settled: 1 } },
+  },
+  {
+    rule: "descendant_pending",
+    when: "a child's restore is unfinished",
+    arrange: Effect.andThen(seed(OTHER, childOf(TARGET), "short"), writeLedger(OTHER, "restoring")),
+    others: { skipped: { already_evicted: 1 } },
+  },
+  {
+    rule: "descendant_pending",
+    when: "a child's thread is not in this database",
+    arrange: subagentOf(TARGET, "thread:unknown", {}),
+  },
+  {
+    rule: "descendant_pending",
+    when: "a child ran in another environment",
+    arrange: subagentOf(TARGET, null, { remoteChild: { environmentId: "env" } }),
+  },
+  {
+    rule: "eligible",
+    when: "a provider's own subagent has no thread",
+    arrange: subagentOf(TARGET, null, {}),
   },
 ];
 
@@ -440,14 +492,15 @@ it.effect.each(rules)("$rule: $when", (rule) =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("fills the cap with children first, and prices them as the stubs they become", () =>
+it.effect("fills the cap with children first, prices their real stubs, and reads no further", () =>
   Effect.gen(function* () {
     const child = ThreadId.make("thread:child");
-    // The top-level thread is far older, so age alone would put it first.
-    yield* seed(TARGET, { settledAt: ago({ days: 300 }) });
+    // Far older, so age alone would put it first. It has nothing to evict, but the cap is reached
+    // before anything reads it to find that out.
+    yield* seed(TARGET, { settledAt: ago({ days: 300 }) }, "short");
     yield* seed(child, { ...childOf(OTHER), settledAt: ago({ days: 10 }) });
     yield* seed(OTHER, { ...active });
-    yield* writeLedger(OTHER, "evicted");
+    yield* writeLedger(OTHER, "aborted");
 
     const sql = yield* SqlClient.SqlClient;
     const [stored] = yield* sql<{ readonly payload_json: string }>`
@@ -462,12 +515,12 @@ it.effect("fills the cap with children first, and prices them as the stubs they 
     });
     const stubBytes = Buffer.byteLength(JSON.stringify(Option.getOrThrow(stub)));
 
-    // One of the two places is already taken by the evicted thread.
+    // An unfinished eviction can hold stubs, so it takes one of the two places.
     assert.deepEqual((yield* report({ maxThreads: 2 })).cohorts, [
       {
         cohort: "children",
-        eligibleThreads: 1,
         threads: 1,
+        unreadThreads: 0,
         items: 1,
         payloadBytes,
         estStubBytes: stubBytes,
@@ -475,8 +528,8 @@ it.effect("fills the cap with children first, and prices them as the stubs they 
       },
       {
         cohort: "top_level",
-        eligibleThreads: 1,
         threads: 0,
+        unreadThreads: 1,
         items: 0,
         payloadBytes: 0,
         estStubBytes: 0,
@@ -568,5 +621,17 @@ it.effect("counts a thread as verified only with a current export the archive ho
       ),
       { checked: 1, verified: 0, failed: { archive_unavailable: 1 }, unchecked: 3 },
     );
+    // A refused request is a fault here, not an outage to wait out.
+    for (const refuse of [
+      Effect.fail(new SessionRecall.SessionRecallError({ code: "invalid_request" })),
+      Effect.succeed(recallAnswer({ reason: "invalid_request" })),
+    ]) {
+      assert.deepEqual(yield* verification(() => refuse), {
+        checked: 1,
+        verified: 0,
+        failed: { invalid_request: 1 },
+        unchecked: 3,
+      });
+    }
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

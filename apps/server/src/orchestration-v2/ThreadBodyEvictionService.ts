@@ -13,7 +13,10 @@ import type * as SqlError from "effect/sql/SqlError";
 import * as ServerConfig from "../config.ts";
 import * as SessionRecall from "../mcp/SessionRecallService.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
-import { makeHistoryEvictionReport } from "./ThreadBodyEvictionPlanner.ts";
+import {
+  LEDGER_STATES_WITH_STUBS,
+  makeHistoryEvictionReport,
+} from "./ThreadBodyEvictionPlanner.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
 class HistoryEvictionReportError extends Schema.TaggedError<HistoryEvictionReportError>()(
@@ -32,7 +35,7 @@ export class ThreadBodyEviction extends Context.Service<
     readonly report: (options: {
       readonly verify: boolean;
     }) => Effect.Effect<HistoryEvictionReport, HistoryEvictionReportError>;
-    /** Whether the thread's large bodies are only in its export now. */
+    /** Whether any of the thread's large bodies may be only in its export now. */
     readonly isEvicted: (threadId: ThreadId) => Effect.Effect<boolean, SqlError.SqlError>;
   }
 >()("t3/orchestration-v2/ThreadBodyEvictionService/ThreadBodyEviction") {}
@@ -64,7 +67,7 @@ const make = Effect.gen(function* () {
   const isEvicted = Effect.fn("ThreadBodyEviction.isEvicted")(function* (threadId: ThreadId) {
     const rows = yield* sql`
       SELECT 1 FROM orchestration_v2_body_archive
-      WHERE thread_id = ${threadId} AND state = 'evicted'
+      WHERE thread_id = ${threadId} AND state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
     `;
     return rows.length > 0;
   }, NodeSqliteClient.readOnly);

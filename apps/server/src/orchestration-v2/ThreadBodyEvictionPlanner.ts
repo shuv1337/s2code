@@ -31,13 +31,8 @@ const PLACEHOLDER_DIGEST = "0".repeat(64);
 
 const SKIP_REASONS = {
   unreadable: 0,
-  already_evicted: 0,
   override_active: 0,
   not_settled: 0,
-  pinned: 0,
-  preserved: 0,
-  snoozed: 0,
-  guest_shared: 0,
   limit_recovery: 0,
   handoff_pending: 0,
   pr_watched: 0,
@@ -45,14 +40,40 @@ const SKIP_REASONS = {
   active_work: 0,
   pending_effect: 0,
   live_parent_task: 0,
+  quiet_window: 0,
+  already_evicted: 0,
+  pinned: 0,
+  preserved: 0,
+  snoozed: 0,
+  guest_shared: 0,
   shown_by_fork: 0,
   top_level_off: 0,
   too_recent: 0,
-  quiet_window: 0,
   viewed: 0,
   nothing_to_evict: 0,
   descendant_pending: 0,
 } satisfies Record<HistoryEvictionSkipReason, number>;
+
+/** Rules that keep a settled, quiet thread's bodies. Any other rule means it may still change. */
+const AT_REST_REASONS: ReadonlySet<HistoryEvictionSkipReason> = new Set([
+  "already_evicted",
+  "pinned",
+  "preserved",
+  "snoozed",
+  "guest_shared",
+  "shown_by_fork",
+  "top_level_off",
+  "too_recent",
+]);
+
+/** Ledger states in which stubs may be stored. Only a finished restore proves there are none. */
+export const LEDGER_STATES_WITH_STUBS = [
+  "evicting",
+  "evicted",
+  "aborted",
+  "restoring",
+  "restore_failed",
+] as const;
 
 const VERIFY_FAILURES = {
   export_missing: 0,
@@ -61,6 +82,7 @@ const VERIFY_FAILURES = {
   archive_path_unsupported: 0,
   not_archived: 0,
   archive_unavailable: 0,
+  invalid_request: 0,
 } satisfies Record<HistoryEvictionVerifyFailure, number>;
 
 const parsePayload = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -87,8 +109,10 @@ interface PlannedThread {
 }
 
 interface EvictionPlan {
-  /** Every eligible thread, in the order to evict them. */
-  readonly eligible: ReadonlyArray<PlannedThread>;
+  /** The threads to evict next, in order. */
+  readonly batch: ReadonlyArray<PlannedThread>;
+  /** Threads that pass every rule in the query, left unread because the batch was full. */
+  readonly unread: ReadonlyArray<PlannedThread>;
   readonly skipped: Readonly<Record<HistoryEvictionSkipReason, number>>;
 }
 
@@ -121,7 +145,10 @@ const readLedger = Effect.fn("ThreadBodyEviction.readLedger")(function* () {
 }, NodeSqliteClient.readOnly);
 type Ledger = Effect.Success<ReturnType<typeof readLedger>>;
 
-/** Every thread that is not deleted, with the first thread-level rule that keeps its bodies. */
+/**
+ * Every thread that is not deleted, with the first thread-level rule that keeps its bodies. The
+ * rules about activity come first, so that no other rule hides from a parent that this is active.
+ */
 const classifyThreads = Effect.fn("ThreadBodyEviction.classifyThreads")(function* (
   cutoffs: EvictionCutoffs,
   ledger: Ledger,
@@ -145,15 +172,8 @@ const classifyThreads = Effect.fn("ThreadBodyEviction.classifyThreads")(function
     SELECT thread.thread_id, is_child, ledger.state AS ledger_state,
       CASE
         WHEN p IS NULL THEN 'unreadable'
-        -- Each of these can still hold stubs, and only a restore may touch those.
-        WHEN ledger.state IN ('evicting', 'evicted', 'restoring', 'restore_failed')
-          THEN 'already_evicted'
         WHEN json_extract(p, '$.settledOverride') = 'active' THEN 'override_active'
         WHEN settled_at IS NULL THEN 'not_settled'
-        WHEN json_extract(p, '$.pinnedAt') IS NOT NULL THEN 'pinned'
-        WHEN json_extract(p, '$.autoSettleDisabledAt') IS NOT NULL THEN 'preserved'
-        WHEN json_extract(p, '$.snoozedUntil') > ${cutoffs.now} THEN 'snoozed'
-        WHEN json_extract(p, '$.guestShare') IS NOT NULL THEN 'guest_shared'
         WHEN json_extract(p, '$.limitRecovery.autoResume') = 1 THEN 'limit_recovery'
         WHEN json_extract(p, '$.handoff.state') IN ('pending', 'departing') THEN 'handoff_pending'
         WHEN EXISTS (
@@ -196,17 +216,22 @@ const classifyThreads = Effect.fn("ThreadBodyEviction.classifyThreads")(function
           WHERE task.child_thread_id = thread.thread_id
             AND (
               task.status IN ('idle', 'pending', 'running', 'waiting')
-              OR task.completion_delivery_state = 'claimed'
+              OR task.completion_delivery_state IN ('pending', 'claimed')
             )
             AND parent.deleted_at IS NULL
         ) THEN 'live_parent_task'
+        WHEN thread.updated_at >= ${cutoffs.unchangedSince} THEN 'quiet_window'
+        WHEN ledger.state IN ${sql.in(LEDGER_STATES_WITH_STUBS)} THEN 'already_evicted'
+        WHEN json_extract(p, '$.pinnedAt') IS NOT NULL THEN 'pinned'
+        WHEN json_extract(p, '$.autoSettleDisabledAt') IS NOT NULL THEN 'preserved'
+        WHEN json_extract(p, '$.snoozedUntil') > ${cutoffs.now} THEN 'snoozed'
+        WHEN json_extract(p, '$.guestShare') IS NOT NULL THEN 'guest_shared'
         WHEN thread.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
           THEN 'shown_by_fork'
         WHEN NOT is_child AND ${cutoffs.topLevelSettledBefore} IS NULL THEN 'top_level_off'
         WHEN settled_at >= CASE WHEN is_child
           THEN ${cutoffs.childSettledBefore} ELSE ${cutoffs.topLevelSettledBefore} END
           THEN 'too_recent'
-        WHEN thread.updated_at >= ${cutoffs.unchangedSince} THEN 'quiet_window'
       END AS reason
     FROM thread
     LEFT JOIN ledger ON ledger.thread_id = thread.thread_id
@@ -214,20 +239,31 @@ const classifyThreads = Effect.fn("ThreadBodyEviction.classifyThreads")(function
   `;
 }, NodeSqliteClient.readOnly);
 
+interface ChildEdge {
+  readonly parent: string;
+  /** Null for a task that ran in another environment, whose thread this server cannot see. */
+  readonly child: ThreadId | null;
+  readonly deleted: number;
+}
+
 const readChildren = Effect.fn("ThreadBodyEviction.readChildren")(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const edges = yield* sql<{ readonly parent: string; readonly child: ThreadId }>`
-    SELECT thread_id AS parent, child_thread_id AS child
-    FROM orchestration_v2_projection_subagents
-    WHERE child_thread_id IS NOT NULL
-    UNION
-    SELECT parent, child FROM (
+  const edges = yield* sql<ChildEdge>`
+    SELECT edge.parent, edge.child, thread.deleted_at IS NOT NULL AS deleted
+    FROM (
+      SELECT thread_id AS parent, child_thread_id AS child
+      FROM orchestration_v2_projection_subagents
+      WHERE child_thread_id IS NOT NULL
+        OR CASE WHEN json_valid(payload_json)
+          THEN json_type(payload_json, '$.remoteChild') = 'object' END
+      UNION
       SELECT CASE WHEN json_valid(payload_json)
           THEN json_extract(payload_json, '$.lineage.parentThreadId') END AS parent,
         thread_id AS child
       FROM orchestration_v2_projection_threads
-    )
-    WHERE parent IS NOT NULL
+    ) AS edge
+    LEFT JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = edge.child
+    WHERE edge.parent IS NOT NULL
   `;
   return Map.groupBy(edges, (edge) => edge.parent);
 }, NodeSqliteClient.readOnly);
@@ -300,14 +336,16 @@ const makeStubSizes = Effect.fn("ThreadBodyEviction.makeStubSizes")(function* (e
 type StubSizes = Effect.Success<ReturnType<typeof makeStubSizes>>;
 
 /**
- * Splits every thread that is not deleted into those whose bodies may be evicted and those that
- * keep them. Leaves come first: a parent waits until no descendant has a body left to evict.
+ * Picks up to `room` threads whose bodies may be evicted, and counts why others keep theirs. It
+ * reads no more bodies once the batch is full. Leaves come first: a parent waits until every
+ * descendant is known to be at rest with no body left to evict.
  */
 const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
   cutoffs: EvictionCutoffs,
   ledger: Ledger,
   stubs: StubSizes,
   isViewed: (threadId: ThreadId) => boolean,
+  room: number,
 ) {
   const rows = yield* classifyThreads(cutoffs, ledger);
   const children = yield* readChildren();
@@ -325,36 +363,38 @@ const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
     const seen = new Set<string>([threadId]);
     const queue: Array<string> = [threadId];
     for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
-      for (const { child } of children.get(next) ?? []) {
+      for (const { child, deleted } of children.get(next) ?? []) {
+        if (child === null) return true;
         if (seen.has(child)) continue;
         seen.add(child);
         queue.push(child);
+        // A deleted descendant has no bodies to wait for, but its own children still count.
+        if (deleted !== 0) continue;
         const row = byId.get(child);
-        // A deleted descendant has no row here, but its own children still count.
-        if (row === undefined || row.ledger_state === "evicted") continue;
+        if (row === undefined) return true;
+        if (row.reason !== null && !AT_REST_REASONS.has(row.reason)) return true;
+        if (row.ledger_state === "evicted") continue;
+        // Bodies may be on their way in or out.
+        if (row.reason === "already_evicted") return true;
         if (yield* hasBodies(child)) return true;
       }
     }
     return false;
   });
 
-  const eligible: Array<PlannedThread> = [];
+  const batch: Array<PlannedThread> = [];
+  const unread: Array<PlannedThread> = [];
   const skipped = { ...SKIP_REASONS };
   for (const row of rows) {
-    const threadId = row.thread_id;
-    const reason =
-      row.reason ??
-      (isViewed(threadId)
-        ? "viewed"
-        : !(yield* hasBodies(threadId))
-          ? "nothing_to_evict"
-          : (yield* waitsForDescendant(threadId))
-            ? "descendant_pending"
-            : undefined);
-    if (reason === undefined) eligible.push({ threadId, isChild: row.is_child !== 0 });
-    else skipped[reason] += 1;
+    const thread = { threadId: row.thread_id, isChild: row.is_child !== 0 };
+    if (row.reason !== null) skipped[row.reason] += 1;
+    else if (batch.length >= room) unread.push(thread);
+    else if (isViewed(thread.threadId)) skipped.viewed += 1;
+    else if (!(yield* hasBodies(thread.threadId))) skipped.nothing_to_evict += 1;
+    else if (yield* waitsForDescendant(thread.threadId)) skipped.descendant_pending += 1;
+    else batch.push(thread);
   }
-  return { eligible, skipped } satisfies EvictionPlan;
+  return { batch, unread, skipped } satisfies EvictionPlan;
 });
 
 /** Where the archive files the export, or none when it lies outside the archived home folder. */
@@ -392,10 +432,16 @@ const verifyArchive = Effect.fn("ThreadBodyEviction.verifyArchive")(
       sha256: exported.exportSha256,
     });
     if (answer.verified) return "verified";
-    return answer.reason === "digest_or_file_missing" ? "not_archived" : "archive_unavailable";
+    if (answer.reason === "digest_or_file_missing") return "not_archived";
+    return answer.reason === "invalid_request" ? "invalid_request" : "archive_unavailable";
   },
   Effect.catchTags({
-    SessionRecallError: () => Effect.succeed("archive_unavailable" as const),
+    SessionRecallError: ({ code }) =>
+      Effect.succeed(
+        code === "invalid_request"
+          ? ("invalid_request" as const)
+          : ("archive_unavailable" as const),
+      ),
     ThreadExportReadError: ({ reason }) =>
       Effect.succeed(
         reason === "missing"
@@ -424,8 +470,8 @@ const verifyBatch = Effect.fn("ThreadBodyEviction.verifyBatch")(function* (
     checked += 1;
     if (outcome === "verified") verified += 1;
     else failed[outcome] += 1;
-    // It will not answer for the next thread either.
-    if (outcome === "archive_unavailable") break;
+    // Neither an outage nor a request it refuses will go better for the next thread.
+    if (outcome === "archive_unavailable" || outcome === "invalid_request") break;
   }
   return { checked, verified, failed, unchecked: batch.length - checked };
 });
@@ -459,14 +505,12 @@ export const makeHistoryEvictionReport = Effect.fn("ThreadBodyEviction.report")(
   };
   const ledger = yield* readLedger();
   const stubs = yield* makeStubSizes(generatedAt);
-  const plan = yield* planEviction(cutoffs, ledger, stubs, isViewed);
-
-  const { evicting, evicted, restoring, restoreFailed } = ledger.counts;
+  const { evicting, evicted, aborted, restoring, restoreFailed } = ledger.counts;
   const room =
     settings.maxThreads === null
-      ? plan.eligible.length
-      : Math.max(0, settings.maxThreads - evicting - evicted - restoring - restoreFailed);
-  const batch = plan.eligible.slice(0, room);
+      ? Number.POSITIVE_INFINITY
+      : settings.maxThreads - evicting - evicted - aborted - restoring - restoreFailed;
+  const { batch, unread, skipped } = yield* planEviction(cutoffs, ledger, stubs, isViewed, room);
   const cohort = Effect.fnUntraced(function* (name: "children" | "top_level") {
     const mine = (thread: PlannedThread) => thread.isChild === (name === "children");
     const threads = batch.filter(mine);
@@ -475,8 +519,8 @@ export const makeHistoryEvictionReport = Effect.fn("ThreadBodyEviction.report")(
       sizes.reduce((total, size) => total + size[key], 0);
     return {
       cohort: name,
-      eligibleThreads: plan.eligible.filter(mine).length,
       threads: threads.length,
+      unreadThreads: unread.filter(mine).length,
       items: sum("items"),
       payloadBytes: sum("payloadBytes"),
       estStubBytes: sum("estStubBytes"),
@@ -495,7 +539,7 @@ export const makeHistoryEvictionReport = Effect.fn("ThreadBodyEviction.report")(
     },
     maxThreads: settings.maxThreads,
     cohorts,
-    skipped: plan.skipped,
+    skipped,
     ledger: ledger.counts,
     storage: yield* readStorage.pipe(NodeSqliteClient.readOnly),
     verification:

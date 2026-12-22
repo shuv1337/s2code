@@ -610,7 +610,7 @@ it.layer(layerMcp())("t3_session_search and t3_session_view", (it) => {
     }),
   );
 
-  it.effect("reports the eviction ledger, and marks only threads whose bodies are out", () =>
+  it.effect("reports the eviction ledger, and marks a thread evicted while stubs may remain", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const liveIsEvicted = Effect.map(
@@ -631,10 +631,14 @@ it.layer(layerMcp())("t3_session_search and t3_session_view", (it) => {
       expect(result.structuredContent).toMatchObject({
         mode: "off",
         ledger: { evicted: 1 },
-        skipped: { already_evicted: 1, not_settled: 1 },
+        skipped: { not_settled: 2 },
         verification: null,
       });
 
+      for (const state of ["evicting", "aborted", "restoring", "restore_failed"]) {
+        yield* sql`UPDATE orchestration_v2_body_archive SET state = ${state}`;
+        expect(yield* liveIsEvicted, state).toBe(true);
+      }
       yield* sql`UPDATE orchestration_v2_body_archive SET state = 'restored'`;
       expect(yield* liveIsEvicted).toBe(false);
     }),
