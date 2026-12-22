@@ -478,6 +478,7 @@ export const ProviderEvents = {
       readonly id: string;
       readonly command: string;
       readonly status?: "running" | "completed" | "failed" | "interrupted";
+      readonly output?: string;
     },
   ) =>
     builder(
@@ -506,6 +507,7 @@ export const ProviderEvents = {
                 status,
                 title: null,
                 input: input.command,
+                ...(input.output === undefined ? {} : { output: input.output }),
                 startedAt: now,
                 completedAt: status === "running" ? null : now,
                 updatedAt: now,

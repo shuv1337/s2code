@@ -8,6 +8,8 @@ import {
   ProviderInstanceId,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -74,6 +76,31 @@ const rejectionText = (error: Orchestrator.OrchestratorV2Error) =>
     ? `${error.message} (${String(error.cause)})`
     : error.message;
 
+const layerRuntime = (
+  storyName: string,
+  registry: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>,
+  options: ProviderReplayHarness.ProviderReplayLayerOptions,
+) => {
+  const layerDatabase = SqlitePersistence.layerMemory;
+  const layerServerConfig = ProviderReplayHarness.layerReplayServerConfig(storyName);
+  return Layer.mergeAll(
+    layerDatabase,
+    layerServerConfig,
+    NodeServices.layer,
+    NodeCrypto.layer,
+    // Stories drive the effect worker one claim at a time instead of running its daemon.
+    ProviderReplayHarness.layerWithRegistry({ name: storyName }, registry, {
+      ...options,
+      databaseLayer: layerDatabase,
+      serverConfig: layerServerConfig,
+      runEffectWorker: false,
+    }),
+  );
+};
+
+/** What `Story.perform` can use. */
+export type StoryServices = Layer.Success<ReturnType<typeof layerRuntime>>;
+
 const run = Effect.fn("Story.run")(function* (
   {
     name,
@@ -102,29 +129,22 @@ const run = Effect.fn("Story.run")(function* (
       )
     : undefined;
 
-  const layerDatabase = SqlitePersistence.layerMemory;
   const runtime = yield* Layer.build(
-    Layer.merge(
-      layerDatabase,
-      ProviderReplayHarness.layerWithRegistry(
-        { name: storyName },
-        ProviderAdapterRegistry.layerFromAdapters(
-          adapters,
-          continuationKeys === undefined ? undefined : { continuationKeys },
-        ),
-        // Stories drive the effect worker one claim at a time instead of running its daemon.
-        {
-          ...harnessOptions,
-          databaseLayer: layerDatabase,
-          runEffectWorker: false,
-          settings: {
-            ...settings,
-            providerInstances: Object.fromEntries(
-              adapters.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),
-            ),
-          },
-        },
+    layerRuntime(
+      storyName,
+      ProviderAdapterRegistry.layerFromAdapters(
+        adapters,
+        continuationKeys === undefined ? undefined : { continuationKeys },
       ),
+      {
+        ...harnessOptions,
+        settings: {
+          ...settings,
+          providerInstances: Object.fromEntries(
+            adapters.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),
+          ),
+        },
+      },
     ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
   ).pipe(Effect.orDie);
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
@@ -418,6 +438,10 @@ const run = Effect.fn("Story.run")(function* (
       }
       case "Advance": {
         yield* TestClock.adjust(step.by);
+        return yield* settle;
+      }
+      case "Perform": {
+        yield* step.effect.pipe(Effect.provide(runtime));
         return yield* settle;
       }
       case "Reconcile": {

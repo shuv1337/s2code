@@ -275,7 +275,13 @@ const layerStartupDependencies = (options: {
         McpSessionRegistryTestkit.layer,
         ProviderInstanceRegistry.layerEmpty,
         CommandOutputHub.layer.pipe(
-          Layer.provide(Layer.merge(RuntimeLayer.layerEventSink, ProjectionStore.layer)),
+          Layer.provide(
+            Layer.mergeAll(
+              RuntimeLayer.layerEventSink,
+              ProjectionStore.layer,
+              RuntimeLayer.layerThreadBodyRestore,
+            ),
+          ),
         ),
         TextGeneration.layer.pipe(
           Layer.provide(

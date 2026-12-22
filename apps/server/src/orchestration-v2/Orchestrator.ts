@@ -286,6 +286,7 @@ import { cancelledSecretRequest, planThreadDeletion } from "./ThreadDeletion.ts"
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import { isSpentInstance, makeSpentInstanceResolver } from "../provider/spentInstanceResolver.ts";
+import * as ThreadBodyRestore from "./ThreadBodyRestoreService.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
@@ -505,6 +506,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
   OrchestratorSteerBlockedByQuestionError,
+  ThreadBodyRestore.ThreadBodyRestoreError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
@@ -1980,6 +1982,52 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
       isOrchestrationV2WorkActive(task.status),
   );
 
+/**
+ * The threads whose history a command starts work on or hands on. Anything else leaves archived
+ * bodies where they are, so a lost export never blocks archiving, deleting or stopping a thread.
+ */
+const threadIdsNeedingBodies = (command: DispatchCommand): ReadonlyArray<ThreadId> => {
+  switch (command.type) {
+    case "message.dispatch":
+    case "provider.switch":
+    case "checkpoint.rollback":
+    case "prepared-run.release":
+    case "prepared-run.retry":
+    case "queued-run.start":
+    case "queued-message.promote-to-steer":
+    case "queue.resume":
+    // An answer or a watched change can wake an idle thread.
+    case "runtime-request.respond":
+    case "secret_request.record":
+    case "link_request.record":
+    case "handoff_request.record":
+    case "feedback_request.record":
+    case "thread.pull-request-watch.sync":
+    // These can release a queued run.
+    case "thread.pull-request.watch":
+    case "thread.pull-request.unlink":
+    case "thread.runtime-mode.set":
+      return [command.threadId];
+    case "thread.metadata.update":
+      return command.continuation === undefined ? [] : [command.threadId];
+    case "thread.handoff.update":
+      return command.expected === "pending" ||
+        command.handoff?.state === "pending" ||
+        command.handoff?.state === "departing"
+        ? [command.threadId]
+        : [];
+    case "thread.fork":
+      return [command.sourceThreadId];
+    case "thread.merge_back":
+      return [command.sourceThreadId, command.targetThreadId];
+    case "delegated_task.request":
+    case "delegated_task.remote.request":
+      return [command.parentThreadId];
+    default:
+      return [];
+  }
+};
+
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const identity = Option.getOrUndefined(yield* Effect.serviceOption(ServerEnvironmentIdentity));
   const localEnvironmentId = yield* identity?.getEnvironmentId ?? Effect.undefined;
@@ -1997,6 +2045,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
+  const bodyRestore = yield* ThreadBodyRestore.ThreadBodyRestore;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
   const nextTurnItemOrdinal = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread"> &
@@ -20375,6 +20424,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: DispatchCommand) {
+    // Before any lock or write, so a failed restore refuses the command and leaves no receipt.
+    yield* Effect.forEach(threadIdsNeedingBodies(command), bodyRestore.ensureRestored, {
+      discard: true,
+    });
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
     // outside the locks its commit takes, so a fork right after a turn starts from that turn.
     if (
@@ -21356,9 +21409,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ),
     getTimelinePage: Effect.fn("OrchestratorV2.getTimelinePage")(function (threadId, options) {
-      return projectionStore
-        .getTimelinePage(threadId, options)
-        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      return projectionStore.getTimelinePage(threadId, options).pipe(
+        Effect.flatMap((page) =>
+          bodyRestore
+            .withArchivedBodies(page.items)
+            .pipe(Effect.map((items) => ({ ...page, items }))),
+        ),
+        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+      );
     }),
     getMessageCount: Effect.fn("OrchestratorV2.getMessageCount")(function (threadId) {
       return projectionStore
@@ -21383,13 +21441,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ),
     getTurnItem: Effect.fn("OrchestratorV2.getTurnItem")(function (input) {
-      return projectionStore
-        .getTurnItem(input)
-        .pipe(
-          Effect.mapError(
-            (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
-          ),
-        );
+      return projectionStore.getTurnItem(input).pipe(
+        Effect.filterOrElse(
+          (item) => item === null || !ThreadBodyRestore.isEvictedTurnItem(item),
+          () => bodyRestore.readArchivedItem(input),
+        ),
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
+        ),
+      );
     }),
     getThreadRecords: Effect.fn("OrchestratorV2.getThreadRecords")(
       function (threadId, fields, filter) {
@@ -21572,6 +21632,7 @@ export const layer: Layer.Layer<
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService
   | TaskFolderStore.TaskFolderStore
+  | ThreadBodyRestore.ThreadBodyRestore
   | ThreadForkServiceV2
 > = Layer.effect(OrchestratorV2, makeOrchestrator()).pipe(
   // Layers memoize by reference, so this is the tracker ThreadLaunchService holds workspaces in.

@@ -18,7 +18,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as SessionRecall from "../mcp/SessionRecallService.ts";
 import { readStorage } from "../persistence/DatabaseMaintenance.ts";
 import { threadsShownByLiveForks } from "./ProjectionMaintenance.ts";
-import { makeEvictedTurnItemStub } from "./ThreadBodyStub.ts";
+import { LEDGER_STATES_WITH_STUBS, makeEvictedTurnItemStub } from "./ThreadBodyStub.ts";
 import { serializeThreadExport } from "./ThreadExportFormat.ts";
 import { verifyThreadExport } from "./ThreadExportReader.ts";
 import { readThreadExportSnapshot } from "./ThreadExportSnapshot.ts";
@@ -65,15 +65,6 @@ const AT_REST_REASONS: ReadonlySet<HistoryEvictionSkipReason> = new Set([
   "top_level_off",
   "too_recent",
 ]);
-
-/** Ledger states in which stubs may be stored. Only a finished restore proves there are none. */
-export const LEDGER_STATES_WITH_STUBS = [
-  "evicting",
-  "evicted",
-  "aborted",
-  "restoring",
-  "restore_failed",
-] as const;
 
 const VERIFY_FAILURES = {
   export_missing: 0,

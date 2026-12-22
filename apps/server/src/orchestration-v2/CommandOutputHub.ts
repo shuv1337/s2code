@@ -27,6 +27,7 @@ import * as Stream from "effect/Stream";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadBodyRestore from "./ThreadBodyRestoreService.ts";
 
 /** Output bypasses orchestration events; expanded rows receive tails, coalesced appends, then persisted output. */
 
@@ -117,6 +118,7 @@ export const make = Effect.gen(function* () {
   const observeRead = yield* HistoryReads.HistoryReads;
   const eventSink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const bodies = yield* ThreadBodyRestore.ThreadBodyRestore;
   const tails = new Map<string, TerminalOutputScreenState>();
   const finished = new Map<string, TerminalOutputScreenState>();
   const subscribers = new Map<string, Set<Subscriber>>();
@@ -236,7 +238,11 @@ export const make = Effect.gen(function* () {
             ),
             Effect.forkScoped,
           );
-        const item = yield* projections.getTurnItem(target);
+        const stored = yield* projections.getTurnItem(target);
+        const item =
+          stored !== null && ThreadBodyRestore.isEvictedTurnItem(stored)
+            ? yield* bodies.readArchivedItem(target)
+            : stored;
         // Non-command rows would hold output subscriptions open forever.
         if (item === null || item.type !== "command_execution") {
           return yield* new OrchestrationV2CommandOutputError({
@@ -332,5 +338,5 @@ export const make = Effect.gen(function* () {
 export const layer: Layer.Layer<
   CommandOutputHub,
   never,
-  EventSink.EventSinkV2 | ProjectionStore.ProjectionStoreV2
+  EventSink.EventSinkV2 | ProjectionStore.ProjectionStoreV2 | ThreadBodyRestore.ThreadBodyRestore
 > = Layer.effect(CommandOutputHub, make);

@@ -512,6 +512,14 @@ describe("compacted item detail fetch predicates", () => {
     expect(turnItemHasDetail(compactedReasoning)).toBe(true);
     expect(turnItemHasDetail({ ...compactedReasoning, text: "" })).toBe(true);
     expect(turnItemNeedsDetailFetch(fullReasoning)).toBe(false);
+    const evicted = { evictedAt: "2026-07-20T00:00:00.000Z" };
+    expect(turnItemNeedsDetailFetch({ ...compactedReasoning, evicted })).toBe(true);
+    expect(
+      turnItemNeedsDetailFetch({
+        ...compactedReasoning,
+        evicted: { ...evicted, unavailable: true },
+      }),
+    ).toBe(false);
 
     expect(turnItemNeedsDetailFetch(omittedSubagent)).toBe(true);
     expect(turnItemNeedsDetailFetch(fullSubagent)).toBe(false);

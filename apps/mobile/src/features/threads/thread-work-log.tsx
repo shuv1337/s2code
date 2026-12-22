@@ -96,6 +96,7 @@ import {
   toolCallLines,
   turnItemOutputImages,
   turnItemOutputText,
+  turnItemArchiveState,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { useTurnItemDetail } from "../../state/queries";
 import {
@@ -630,13 +631,15 @@ function ThreadReasoningGroupEntry(props: {
       ? fetchedReasoning.text
       : (liveReasoningText ?? props.row.workEntry.detail ?? "");
   const status =
-    !props.row.fetchesDetail || fetchedReasoning !== null
-      ? null
-      : fetchedDetail.error
-        ? gt`Couldn't load output: ${{ error: fetchedDetail.error }}`
-        : fetchedDetail.data
-          ? gt`Output is no longer available.`
-          : gt`Loading output…`;
+    fetchedReasoning !== null && turnItemArchiveState(fetchedReasoning) === "unavailable"
+      ? gt`The full output was archived and is unavailable. Only a preview is left.`
+      : !props.row.fetchesDetail || fetchedReasoning !== null
+        ? null
+        : fetchedDetail.error
+          ? gt`Couldn't load output: ${{ error: fetchedDetail.error }}`
+          : fetchedDetail.data
+            ? gt`Output is no longer available.`
+            : gt`Loading output…`;
   return (
     <View>
       {text ? props.renderReasoning(text, { copyThought: status === null }) : null}
@@ -1099,7 +1102,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     isAgentMcpServerOff(noticeSettings, signInNotice.mcpSignIn.server);
   const streamsOutput =
     useCommandOutputStreaming(props.environmentId) &&
-    row.projectedItem.item.type === "command_execution";
+    row.projectedItem.item.type === "command_execution" &&
+    turnItemArchiveState(row.projectedItem.item) === null;
   const fetchedDetail = useTurnItemDetail(
     expanded && row.fetchesDetail && !streamsOutput
       ? { environmentId: props.environmentId, row: row.projectedItem }
@@ -1239,6 +1243,10 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     liveReasoningText !== null && liveReasoningText !== row.workEntry.detail
       ? { ...row.workEntry, detail: liveReasoningText }
       : row.workEntry;
+  const archiveNotice =
+    expanded && fetchedItem !== null && turnItemArchiveState(fetchedItem) === "unavailable"
+      ? gt`The full output was archived and is unavailable. Only a preview is left.`
+      : null;
   const reasoningStatus =
     !expanded || reasoning === null || !row.fetchesDetail || fetchedReasoning !== null
       ? null
@@ -1284,7 +1292,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           ? (turnItemOutputText(fetchedItem) ??
             (fetchedItem.type === "notification"
               ? fetchedItem.summary
-              : fullDetail || outputImages.length > 0 || viewedImagePath
+              : fullDetail || outputImages.length > 0 || viewedImagePath || archiveNotice
                 ? null
                 : gt`No output.`))
           : fetchedDetail.error
@@ -1547,6 +1555,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         fullDetail ||
         call ||
         fetchedOutput ||
+        archiveNotice ||
         viewedImagePath ||
         outputImages.length > 0 ||
         row.workEntry.questionAnswer) ? (
@@ -1683,6 +1692,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                 ) : (
                   fetchedOutput
                 )}
+              </Text>
+            ) : null}
+            {archiveNotice ? (
+              <Text className="mt-1.5 text-2xs leading-normal text-foreground-muted">
+                {archiveNotice}
               </Text>
             ) : null}
             {streamsOutput ? null : exitLine}

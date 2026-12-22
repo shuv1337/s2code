@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -14,6 +15,7 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { LEDGER_STATES_WITH_STUBS } from "./ThreadBodyStub.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
   "ProjectionMaintenanceError",
@@ -47,6 +49,45 @@ export interface ProjectionMaintenanceV2Shape {
   readonly purgeDeletedThread: (
     threadId: ThreadId,
   ) => Effect.Effect<number, ProjectionMaintenanceError>;
+  /**
+   * Puts stubs in place of archived bodies and records where the bodies went, in one transaction.
+   * A row that no longer holds the `payloadJson` the archive proved keeps its body. Returns the
+   * number of stubs stored: none for a thread that may already hold some, since a new record would
+   * replace the one that says which export those came from.
+   */
+  readonly installBodyStubs: (input: {
+    readonly threadId: ThreadId;
+    readonly archive: BodyArchive;
+    readonly items: ReadonlyArray<BodySwap>;
+  }) => Effect.Effect<number, ProjectionMaintenanceError>;
+  /**
+   * Puts every archived body of a thread back, in short transactions so other writers get a turn,
+   * then closes its archive record. Fails if a stub remains. The record says `restoring` until
+   * then, and the bodies already back stay, so a restore that stops halfway can run again.
+   */
+  readonly restoreBodyStubs: (input: {
+    readonly threadId: ThreadId;
+    readonly items: ReadonlyArray<BodySwap>;
+  }) => Effect.Effect<void, ProjectionMaintenanceError>;
+}
+
+/** One turn item's stored JSON with its body, and the stub that stands in for it. */
+export interface BodySwap {
+  readonly itemId: string;
+  readonly payloadJson: string;
+  readonly stubJson: string;
+}
+
+/** The verified export that holds a thread's bodies while its rows hold stubs. */
+export interface BodyArchive {
+  readonly exportFileName: string;
+  readonly exportSha256: string;
+  readonly exportRevision: string;
+  readonly archiveHost: string;
+  readonly archiveLogicalPath: string;
+  readonly verifiedAt: string;
+  readonly verifiedLocation: string;
+  readonly evictedAt: string;
 }
 
 export class ProjectionMaintenanceV2 extends Context.Service<
@@ -114,6 +155,18 @@ export const threadsShownByLiveForks = (sql: SqlClient.SqlClient) => sql`
         JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = shown.thread_id
         WHERE json_extract(fork.payload_json, '$.forkedFrom.type') = 'run'
       `;
+
+const RESTORE_BATCH_SIZE = 50;
+
+/** A thread's turn items whose bodies are only in its export now, as stored. */
+export const readBodyStubs = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  sql<{ readonly turn_item_id: string; readonly payload_json: string }>`
+    SELECT turn_item_id, payload_json FROM orchestration_v2_projection_turn_items
+    WHERE thread_id = ${threadId}
+      AND type IN ('command_execution', 'dynamic_tool', 'reasoning')
+      AND CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.evicted') END
+        IS NOT NULL
+  `;
 
 type MetadataRow = {
   readonly projection_name: string;
@@ -813,6 +866,103 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       );
     });
 
+    // The row's other columns and `updated_at` stay: moving a body is not a change to the item,
+    // and clients cache a fetched body by that time.
+    const swapPayload = (threadId: ThreadId, itemId: string, from: string, to: string) =>
+      sql`
+        UPDATE orchestration_v2_projection_turn_items SET payload_json = ${to}
+        WHERE turn_item_id = ${itemId} AND thread_id = ${threadId} AND payload_json = ${from}
+        RETURNING 1 AS swapped
+      `;
+
+    const installBodyStubs = Effect.fn("ProjectionMaintenance.installBodyStubs")(
+      function* ({
+        threadId,
+        archive,
+        items,
+      }: Parameters<ProjectionMaintenanceV2Shape["installBodyStubs"]>[0]) {
+        return yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const held = yield* sql`
+              SELECT 1 FROM orchestration_v2_body_archive
+              WHERE thread_id = ${threadId} AND state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
+            `;
+            if (held.length > 0 || (yield* readBodyStubs(sql, threadId)).length > 0) return 0;
+            let installed = 0;
+            let evictedBytes = 0;
+            for (const { itemId, payloadJson, stubJson } of items) {
+              const swapped = yield* swapPayload(threadId, itemId, payloadJson, stubJson);
+              if (swapped.length === 0) continue;
+              installed += 1;
+              evictedBytes += Buffer.byteLength(payloadJson) - Buffer.byteLength(stubJson);
+            }
+            if (installed === 0) return 0;
+            yield* sql`
+              INSERT OR REPLACE INTO orchestration_v2_body_archive ${sql.insert({
+                thread_id: threadId,
+                export_file_name: archive.exportFileName,
+                export_sha256: archive.exportSha256,
+                export_revision: archive.exportRevision,
+                archive_host: archive.archiveHost,
+                archive_logical_path: archive.archiveLogicalPath,
+                verified_at: archive.verifiedAt,
+                verified_location: archive.verifiedLocation,
+                state: "evicted",
+                evicted_at: archive.evictedAt,
+                evicted_items: installed,
+                evicted_bytes: evictedBytes,
+                updated_at: archive.evictedAt,
+              })}
+            `;
+            return installed;
+          }),
+        );
+      },
+      Effect.mapError(
+        (cause) => new ProjectionMaintenanceError({ operation: "install body stubs", cause }),
+      ),
+    );
+
+    const restoreBodyStubs = Effect.fn("ProjectionMaintenance.restoreBodyStubs")(
+      function* ({
+        threadId,
+        items,
+      }: Parameters<ProjectionMaintenanceV2Shape["restoreBodyStubs"]>[0]) {
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          UPDATE orchestration_v2_body_archive SET state = 'restoring', updated_at = ${now}
+          WHERE thread_id = ${threadId} AND state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
+        `;
+        for (const batch of Arr.chunksOf(items, RESTORE_BATCH_SIZE)) {
+          yield* sql.withTransaction(
+            Effect.forEach(
+              batch,
+              ({ itemId, payloadJson, stubJson }) =>
+                swapPayload(threadId, itemId, stubJson, payloadJson),
+              { discard: true },
+            ),
+          );
+        }
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const left = yield* readBodyStubs(sql, threadId);
+            if (left.length > 0) {
+              return yield* new ProjectionMaintenanceError({ operation: "restore every stub" });
+            }
+            yield* sql`
+              UPDATE orchestration_v2_body_archive
+              SET state = 'restored', restored_at = ${now}, last_error_category = NULL,
+                updated_at = ${now}
+              WHERE thread_id = ${threadId}
+            `;
+          }),
+        );
+      },
+      Effect.mapError(
+        (cause) => new ProjectionMaintenanceError({ operation: "restore body stubs", cause }),
+      ),
+    );
+
     const purgeDeletedThread: ProjectionMaintenanceV2Shape["purgeDeletedThread"] = (threadId) =>
       purgeThreads(threadId, Effect.void).pipe(
         Effect.withSpan("ProjectionMaintenance.purgeDeletedThread"),
@@ -901,6 +1051,11 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       ),
     );
 
-    return ProjectionMaintenanceV2.of({ pruneEventStore, purgeDeletedThread });
+    return ProjectionMaintenanceV2.of({
+      pruneEventStore,
+      purgeDeletedThread,
+      installBodyStubs,
+      restoreBodyStubs,
+    });
   }),
 );

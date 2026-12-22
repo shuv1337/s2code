@@ -50,9 +50,7 @@ const COHORTS = [
 type ThreadExportCohort = (typeof COHORTS)[number];
 
 /**
- * These change nothing an export holds, so they never queue one.
- *
- * @public Restoring archived bodies will skip the same events.
+ * These change nothing an export holds, so they never queue one, nor restore archived bodies.
  */
 export const VIEW_STATE_EVENTS = new Set<OrchestrationV2DomainEvent["type"]>([
   "thread.active-reordered",
