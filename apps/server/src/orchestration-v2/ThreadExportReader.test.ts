@@ -98,7 +98,10 @@ it.layer(layerTest)("ThreadExportReader", (it) => {
         turnItems: evicted.turnItems.map((item) => ({
           ...item,
           payload: Option.getOrElse(
-            restoreEvictedTurnItem(item.payload, archived.get(item.turnItemId)),
+            restoreEvictedTurnItem(item.payload, archived.get(item.turnItemId), {
+              exportSha256,
+              exportRevision: source.exportRevision,
+            }),
             () => item.payload,
           ),
         })),

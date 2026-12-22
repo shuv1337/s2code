@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -14,6 +15,7 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { LEDGER_STATES_WITH_STUBS } from "./ThreadBodyStub.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
   "ProjectionMaintenanceError",
@@ -50,7 +52,8 @@ export interface ProjectionMaintenanceV2Shape {
   /**
    * Puts stubs in place of archived bodies and records where the bodies went, in one transaction.
    * A row that no longer holds the `payloadJson` the archive proved keeps its body. Returns the
-   * number of stubs stored.
+   * number of stubs stored: none for a thread that may already hold some, since a new record would
+   * replace the one that says which export those came from.
    */
   readonly installBodyStubs: (input: {
     readonly threadId: ThreadId;
@@ -58,8 +61,9 @@ export interface ProjectionMaintenanceV2Shape {
     readonly items: ReadonlyArray<BodySwap>;
   }) => Effect.Effect<number, ProjectionMaintenanceError>;
   /**
-   * Puts every archived body of a thread back and closes its archive record, in one transaction.
-   * Fails, changing nothing, if a stub would remain.
+   * Puts every archived body of a thread back, in short transactions so other writers get a turn,
+   * then closes its archive record. Fails if a stub remains. The record says `restoring` until
+   * then, and the bodies already back stay, so a restore that stops halfway can run again.
    */
   readonly restoreBodyStubs: (input: {
     readonly threadId: ThreadId;
@@ -151,6 +155,8 @@ export const threadsShownByLiveForks = (sql: SqlClient.SqlClient) => sql`
         JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = shown.thread_id
         WHERE json_extract(fork.payload_json, '$.forkedFrom.type') = 'run'
       `;
+
+const RESTORE_BATCH_SIZE = 50;
 
 /** A thread's turn items whose bodies are only in its export now, as stored. */
 export const readBodyStubs = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
@@ -877,6 +883,11 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       }: Parameters<ProjectionMaintenanceV2Shape["installBodyStubs"]>[0]) {
         return yield* sql.withTransaction(
           Effect.gen(function* () {
+            const held = yield* sql`
+              SELECT 1 FROM orchestration_v2_body_archive
+              WHERE thread_id = ${threadId} AND state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
+            `;
+            if (held.length > 0 || (yield* readBodyStubs(sql, threadId)).length > 0) return 0;
             let installed = 0;
             let evictedBytes = 0;
             for (const { itemId, payloadJson, stubJson } of items) {
@@ -918,11 +929,22 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         items,
       }: Parameters<ProjectionMaintenanceV2Shape["restoreBodyStubs"]>[0]) {
         const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          UPDATE orchestration_v2_body_archive SET state = 'restoring', updated_at = ${now}
+          WHERE thread_id = ${threadId} AND state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
+        `;
+        for (const batch of Arr.chunksOf(items, RESTORE_BATCH_SIZE)) {
+          yield* sql.withTransaction(
+            Effect.forEach(
+              batch,
+              ({ itemId, payloadJson, stubJson }) =>
+                swapPayload(threadId, itemId, stubJson, payloadJson),
+              { discard: true },
+            ),
+          );
+        }
         yield* sql.withTransaction(
           Effect.gen(function* () {
-            for (const { itemId, payloadJson, stubJson } of items) {
-              yield* swapPayload(threadId, itemId, stubJson, payloadJson);
-            }
             const left = yield* readBodyStubs(sql, threadId);
             if (left.length > 0) {
               return yield* new ProjectionMaintenanceError({ operation: "restore every stub" });

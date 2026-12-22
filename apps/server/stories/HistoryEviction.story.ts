@@ -32,20 +32,17 @@ import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 const OUTPUT = Array.from({ length: 2_000 }, (_, line) => `line ${line}: ünïcode ✓`).join("\n");
 const EVICTED_AT = "2026-12-01T00:00:00.000Z";
 const itemId = TurnItemId.make("item:build");
+const otherItemId = TurnItemId.make("item:test");
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-/** `t3_thread_read` over the story's own threads. */
-const layerMcp = OrchestratorMcpService.layer.pipe(
-  Layer.provide(
-    Layer.effect(
-      ThreadManagementService.ThreadManagementService,
-      ThreadManagementService.ThreadManagementService,
-    ),
-  ),
-  Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ prefix: "t3-history-eviction-" })),
-);
+/** `t3_thread_read` over the story's own threads; the base layer's own service has another store. */
+const layerMcp = (threads: ThreadManagementService.ThreadManagementService["Service"]) =>
+  OrchestratorMcpService.layer.pipe(
+    Layer.provide(Layer.succeed(ThreadManagementService.ThreadManagementService, threads)),
+    Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ prefix: "t3-history-eviction-" })),
+  );
 const scopeOf = (threadId: ThreadId): McpInvocationScope => ({
   environmentId: EnvironmentId.make("env-local"),
   requestNamespace: "history-eviction",
@@ -81,7 +78,7 @@ const ledgerState = (threadId: ThreadId) =>
     `.pipe(Effect.map((rows) => rows[0]?.state)),
   );
 
-/** A thread whose one long command output is only in its export, and the rows from before. */
+/** A thread whose two long command outputs are only in its export, and the rows from before. */
 const makeEvicted = (threadId: ThreadId) => {
   let before: Effect.Success<ReturnType<typeof storedItems>> = [];
   let after = before;
@@ -96,9 +93,17 @@ const makeEvicted = (threadId: ThreadId) => {
         output: OUTPUT,
       }),
     ),
+    Story.emit(
+      Provider.commandItem(threadId, {
+        id: otherItemId,
+        command: "pnpm test",
+        status: "completed",
+        output: OUTPUT,
+      }),
+    ),
     Story.emit(Provider.turnCompleted(threadId)),
     Story.perform(
-      "export the thread and evict the command's output",
+      "export the thread and evict both outputs",
       Effect.gen(function* () {
         const { stateDir } = yield* ServerConfig.ServerConfig;
         const { join } = yield* Path.Path;
@@ -111,14 +116,17 @@ const makeEvicted = (threadId: ThreadId) => {
         const { exportSha256 } = yield* writeThreadExport({ transcriptsDir, ...exported });
         exportPath = join(transcriptsDir, exported.fileName);
         const { exportRevision, fileName: exportFileName } = exported;
-        const row = before.find((item) => item.turn_item_id === itemId);
-        assert.isDefined(row);
-        const stub = Option.getOrThrow(
-          makeEvictedTurnItemStub(row.payload, {
-            exportSha256,
-            exportRevision,
-            evictedAt: EVICTED_AT,
-          }),
+        const evicted = { exportSha256, exportRevision, evictedAt: EVICTED_AT };
+        const items = yield* Effect.forEach(
+          before.filter((item) => [itemId, otherItemId].some((id) => id === item.turn_item_id)),
+          ({ turn_item_id, payload, payload_json }) =>
+            encodeJson(Option.getOrThrow(makeEvictedTurnItemStub(payload, evicted))).pipe(
+              Effect.map((stubJson) => ({
+                itemId: turn_item_id,
+                payloadJson: payload_json,
+                stubJson,
+              })),
+            ),
         );
         const installed = yield* maintenance.installBodyStubs({
           threadId,
@@ -132,9 +140,9 @@ const makeEvicted = (threadId: ThreadId) => {
             verifiedLocation: "local",
             evictedAt: EVICTED_AT,
           },
-          items: [{ itemId, payloadJson: row.payload_json, stubJson: yield* encodeJson(stub) }],
+          items,
         });
-        assert.equal(installed, 1);
+        assert.equal(installed, 2);
         after = yield* storedItems(threadId);
         assert.notInclude(yield* encodeJson(after), "line 1000:");
       }),
@@ -166,6 +174,23 @@ const makeEvicted = (threadId: ThreadId) => {
             .readFile(exportPath)
             .pipe(Effect.flatMap((bytes) => fs.writeFile(exportPath, change(bytes)))),
         ),
+      ),
+    /** Rewrites the second stub's marker, as a bug or a manual edit might. */
+    changeOtherMarker: (summary: string, marker: unknown) =>
+      Story.perform(
+        summary,
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`
+            UPDATE orchestration_v2_projection_turn_items
+            SET payload_json = json_set(
+              payload_json, '$.evicted',
+              json_patch(json_extract(payload_json, '$.evicted'), ${yield* encodeJson(marker)})
+            )
+            WHERE turn_item_id = ${otherItemId}
+          `;
+          after = yield* storedItems(threadId);
+        }),
       ),
     removeExport: Story.perform(
       "lose the export",
@@ -201,7 +226,7 @@ describe("Spec: History eviction", () => {
           assert.equal(item.output, OUTPUT);
           assert.isUndefined(item.evicted);
           const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
-            Effect.provide(layerMcp),
+            Effect.provide(layerMcp(threads)),
           );
           let output = "";
           let textOffset: number | null | undefined = "pnpm build\n".length;
@@ -250,7 +275,7 @@ describe("Spec: History eviction", () => {
       evicted.steps,
       evicted.writeExport("damage the export", flipLastByte),
       Story.when(Thread.send(thread, "again")),
-      Story.rejected("ThreadBodyRestoreError", /nothing was changed\. Try again/),
+      Story.rejected("ThreadBodyRestoreError", /not carried out\. Try again/),
       Story.runs(thread, ["completed"]),
       evicted.isEvictedAs("restore_failed"),
       evicted.writeExport("repair the export", flipLastByte),
@@ -258,6 +283,36 @@ describe("Spec: History eviction", () => {
       Story.call(Provider.startTurn, { threadId: thread, text: /again/ }),
       evicted.isRestored,
       Story.succeed(Provider.startTurn),
+    );
+  });
+
+  it.effect.each([
+    ["another file", { exportSha256: "c".repeat(64) }],
+    ["another revision", { exportRevision: "c".repeat(64) }],
+    // A null in a JSON merge patch removes the field.
+    ["no file", { exportSha256: null }],
+  ] as const)("restores nothing when one stub names %s", ([name, marker]) => {
+    const thread = Thread.ref("evicted-mixed");
+    const evicted = makeEvicted(thread);
+    return story(
+      evicted.steps,
+      evicted.changeOtherMarker(`the second stub names ${name}`, marker),
+      Story.perform(
+        "only the stub that names the export reads whole",
+        Effect.gen(function* () {
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const read = (id: TurnItemId) => threads.getTurnItem({ threadId: thread, itemId: id });
+          const [whole, other] = [yield* read(itemId), yield* read(otherItemId)];
+          assert(whole.item?.type === "command_execution");
+          assert(other.item?.type === "command_execution");
+          assert.equal(whole.item.output, OUTPUT);
+          assert.deepEqual(other.item.evicted, { evictedAt: EVICTED_AT, unavailable: true });
+        }),
+      ),
+      Story.when(Thread.send(thread, "again")),
+      Story.rejected("ThreadBodyRestoreError", /item_mismatch/),
+      Story.runs(thread, ["completed"]),
+      evicted.isEvictedAs("restore_failed"),
     );
   });
 

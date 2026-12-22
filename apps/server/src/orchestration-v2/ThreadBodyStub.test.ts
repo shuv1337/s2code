@@ -64,7 +64,7 @@ describe("ThreadBodyStub", () => {
       assert.isTrue(isLosslessCanonicalPayload(stub), name);
       assert.isFalse(isEvictableTurnItem(stub), name);
       assert.deepStrictEqual(
-        Option.getOrThrow(restoreEvictedTurnItem(stub, structuredClone(payload))),
+        Option.getOrThrow(restoreEvictedTurnItem(stub, structuredClone(payload), evicted)),
         payload,
         name,
       );
@@ -130,11 +130,18 @@ describe("ThreadBodyStub", () => {
       [stub, { ...command, status: "failed" }],
       [{ ...stub, title: "Renamed since" }, command],
       [{ ...stub, evicted: null }, command],
+      // Its body is in another export, or the marker does not say which.
+      [{ ...stub, evicted: { ...evicted, exportSha256: "c".repeat(64) } }, command],
+      [{ ...stub, evicted: { ...evicted, exportRevision: "c".repeat(64) } }, command],
+      [{ ...stub, evicted: { evictedAt: evicted.evictedAt } }, command],
     ]) {
-      assert.isTrue(Option.isNone(restoreEvictedTurnItem(from, archived)));
+      assert.isTrue(Option.isNone(restoreEvictedTurnItem(from, archived, evicted)));
     }
     // A stub from before its preview format changed.
     const older = { ...stub, input: "pnpm…", output: "[archived]", outputIndicatesFailure: true };
-    assert.deepStrictEqual(Option.getOrThrow(restoreEvictedTurnItem(older, command)), command);
+    assert.deepStrictEqual(
+      Option.getOrThrow(restoreEvictedTurnItem(older, command, evicted)),
+      command,
+    );
   });
 });

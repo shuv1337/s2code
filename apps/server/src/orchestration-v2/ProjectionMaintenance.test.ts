@@ -507,6 +507,64 @@ it.effect("a deleted thread keeps only its tombstone", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "a thread's record of where its bodies went is only replaced once they are all back",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const { write } = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const thread = makeThread(ThreadId.make("thread:body-stubs"), now);
+      const [command, , , commanded] = itemSpecs;
+      yield* write({
+        events: [
+          threadCreated(thread, now),
+          itemEvent(thread.id, now, command, 69),
+          itemEvent(thread.id, now, commanded, 69),
+        ],
+      });
+      const rows = yield* sql<{ readonly turn_item_id: string; readonly payload_json: string }>`
+      SELECT turn_item_id, payload_json FROM orchestration_v2_projection_turn_items
+      ORDER BY ordinal
+    `;
+      const swaps = rows.map((row) => ({
+        itemId: row.turn_item_id,
+        payloadJson: row.payload_json,
+        stubJson: `{"evicted":{},${row.payload_json.slice(1)}`,
+      }));
+      const install = (exportSha256: string, items: typeof swaps) =>
+        maintenance.installBodyStubs({
+          threadId: thread.id,
+          archive: {
+            exportFileName: "thread.jsonl.zst",
+            exportSha256,
+            exportRevision: exportSha256,
+            archiveHost: "archive",
+            archiveLogicalPath: "thread.jsonl.zst",
+            verifiedAt: DateTime.formatIso(now),
+            verifiedLocation: "local",
+            evictedAt: DateTime.formatIso(now),
+          },
+          items,
+        });
+      const record = sql`SELECT state, export_sha256 AS sha FROM orchestration_v2_body_archive`;
+
+      assert.equal(yield* install("first", swaps.slice(0, 1)), 1);
+      assert.equal(yield* install("second", swaps.slice(1)), 0);
+      assert.deepEqual(yield* record, [{ state: "evicted", sha: "first" }]);
+
+      yield* Effect.flip(maintenance.restoreBodyStubs({ threadId: thread.id, items: [] }));
+      assert.deepEqual(yield* record, [{ state: "restoring", sha: "first" }]);
+      assert.equal(yield* install("second", swaps.slice(1)), 0);
+
+      yield* maintenance.restoreBodyStubs({ threadId: thread.id, items: swaps.slice(0, 1) });
+      assert.deepEqual(yield* record, [{ state: "restored", sha: "first" }]);
+      assert.equal(yield* install("second", swaps), 2);
+      assert.deepEqual(yield* record, [{ state: "evicted", sha: "second" }]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a deleted run-fork source stays until its last live fork is deleted", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;

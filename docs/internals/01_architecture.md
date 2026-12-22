@@ -54,11 +54,12 @@ in each row. From then on the thread's local export is the only copy the server 
 source of truth for those bodies and is trusted only while it matches the digest stored in the row.
 
 Reads fill bodies in from the export and leave the rows alone. Work on the thread's history puts
-them back first: [Orchestrator](../../apps/server/src/orchestration-v2/Orchestrator.ts) restores
-the thread before it takes any lock or receipt, so a missing or damaged export refuses the command,
-changes nothing, and the same command can be retried. Commands that only organize or stop a thread
-never need the export. A restore also follows any other event that changes the thread, which covers
-writers that do not go through a command.
+them back first: [Orchestrator](../../apps/server/src/orchestration-v2/Orchestrator.ts) restores the
+thread before it takes any lock or receipt, so a missing or damaged export refuses the command with
+every preview still in place, and the same command can be retried. Commands that cannot start work
+on a thread, such as archiving, deleting or stopping it, never need the export. A restore also
+follows any other event that changes the thread, which covers writers that do not go through a
+command.
 
 [ProjectionMaintenance](../../apps/server/src/orchestration-v2/ProjectionMaintenance.ts) is the only
 writer of previews and restored bodies. Neither is an event, and neither may touch `updated_at`:

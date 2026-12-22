@@ -26,8 +26,11 @@ import type * as SqlError from "effect/sql/SqlError";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import { decodeTurnItemPayload } from "./ProjectionStore.ts";
-import { LEDGER_STATES_WITH_STUBS } from "./ThreadBodyEvictionPlanner.ts";
-import { restoreEvictedTurnItem } from "./ThreadBodyStub.ts";
+import {
+  evictedBodyOf,
+  LEDGER_STATES_WITH_STUBS,
+  restoreEvictedTurnItem,
+} from "./ThreadBodyStub.ts";
 import { readThreadExportTurnItems, ThreadExportReadError } from "./ThreadExportReader.ts";
 import { VIEW_STATE_EVENTS } from "./ThreadExportService.ts";
 
@@ -53,7 +56,7 @@ export class ThreadBodyRestoreError extends Schema.TaggedError<ThreadBodyRestore
   },
 ) {
   override get message(): string {
-    return `Could not restore this thread's archived tool output (${this.category}), so nothing was changed. Try again.`;
+    return `Could not restore this thread's archived tool output (${this.category}), so the request was not carried out. Try again.`;
   }
 }
 
@@ -97,15 +100,6 @@ export class ThreadBodyRestore extends Context.Service<
 >()("t3/orchestration-v2/ThreadBodyRestoreService/ThreadBodyRestore") {}
 
 const parsePayload = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
-const decodeStub = Schema.decodeUnknownOption(
-  Schema.Struct({
-    evicted: Schema.Struct({
-      exportSha256: Schema.String,
-      exportRevision: Schema.String,
-      evictedAt: Schema.String,
-    }),
-  }),
-);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const isExportReadError = Schema.is(ThreadExportReadError);
 
@@ -118,8 +112,12 @@ interface ExportSource {
 interface Stub {
   readonly itemId: TurnItemId;
   readonly payload: unknown;
-  readonly evictedAt: string;
 }
+
+const withUnavailableBody = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem =>
+  "evicted" in item && item.evicted !== undefined
+    ? { ...item, evicted: { evictedAt: item.evicted.evictedAt, unavailable: true } }
+    : item;
 
 const make = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
@@ -178,32 +176,32 @@ const make = Effect.gen(function* () {
     const items = new Map<TurnItemId, OrchestrationV2TurnItem>();
     const bySource = new Map<string, { source: ExportSource; stubs: Array<Stub> }>();
     for (const row of rows) {
-      items.set(row.turn_item_id, yield* decodeTurnItemPayload(row.payload_json));
+      // Unavailable until its export gives the body back, so a marker naming none stays that way.
+      items.set(
+        row.turn_item_id,
+        withUnavailableBody(yield* decodeTurnItemPayload(row.payload_json)),
+      );
       const payload = Option.getOrUndefined(parsePayload(row.payload_json));
-      const marker = decodeStub(payload);
-      if (Option.isNone(marker)) continue;
-      const { exportSha256, exportRevision, evictedAt } = marker.value.evicted;
-      const source = { threadId, exportSha256, exportRevision };
-      const group = bySource.get(exportSha256) ?? { source, stubs: [] };
-      group.stubs.push({ itemId: row.turn_item_id, payload, evictedAt });
-      bySource.set(exportSha256, group);
+      const evicted = evictedBodyOf(payload);
+      if (evicted === undefined) continue;
+      const { exportSha256, exportRevision } = evicted;
+      const key = `${exportSha256}:${exportRevision}`;
+      const group = bySource.get(key) ?? {
+        source: { threadId, exportSha256, exportRevision },
+        stubs: [],
+      };
+      group.stubs.push({ itemId: row.turn_item_id, payload });
+      bySource.set(key, group);
     }
     for (const { source, stubs } of bySource.values()) {
       const archived = yield* readArchivedPayloads(
         source,
         new Set(stubs.map(({ itemId }) => itemId)),
       );
-      for (const { itemId, payload, evictedAt } of stubs) {
-        const whole = restoreEvictedTurnItem(payload, archived?.get(itemId));
-        items.set(
-          itemId,
-          Option.isSome(whole)
-            ? yield* decodeTurnItemPayload(yield* encodeJson(whole.value))
-            : ({
-                ...items.get(itemId),
-                evicted: { evictedAt, unavailable: true },
-              } as OrchestrationV2TurnItem),
-        );
+      for (const { itemId, payload } of stubs) {
+        const whole = restoreEvictedTurnItem(payload, archived?.get(itemId), source);
+        if (Option.isNone(whole)) continue;
+        items.set(itemId, yield* decodeTurnItemPayload(yield* encodeJson(whole.value)));
       }
     }
     return items as ReadonlyMap<TurnItemId, OrchestrationV2TurnItem>;
@@ -244,19 +242,19 @@ const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly,
     );
     if (rows[0] === undefined) return [];
-    const marker = decodeStub(Option.getOrUndefined(parsePayload(rows[0].payload_json)));
-    if (Option.isNone(marker)) return yield* mismatch;
     // A thread has one export file, so stubs that name two versions of it cannot all come back.
+    const source = evictedBodyOf(Option.getOrUndefined(parsePayload(rows[0].payload_json)));
+    if (source === undefined) return yield* mismatch;
     const archived = yield* readExport({
       threadId,
-      exportSha256: marker.value.evicted.exportSha256,
-      exportRevision: marker.value.evicted.exportRevision,
+      exportSha256: source.exportSha256,
+      exportRevision: source.exportRevision,
       turnItemIds: new Set(rows.map((row) => row.turn_item_id)),
     });
     const bodies: Array<ProjectionMaintenance.BodySwap> = [];
     for (const { turn_item_id: itemId, payload_json: stubJson } of rows) {
       const stub = Option.getOrUndefined(parsePayload(stubJson));
-      const whole = restoreEvictedTurnItem(stub, archived.get(itemId));
+      const whole = restoreEvictedTurnItem(stub, archived.get(itemId), source);
       if (Option.isNone(whole)) return yield* mismatch;
       bodies.push({ itemId, stubJson, payloadJson: yield* encodeJson(whole.value) });
     }
@@ -269,7 +267,7 @@ const make = Effect.gen(function* () {
       yield* sql`
         UPDATE orchestration_v2_body_archive
         SET state = 'restore_failed', last_error_category = ${error.category}, updated_at = ${now}
-        WHERE thread_id = ${error.threadId}
+        WHERE thread_id = ${error.threadId} AND state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
       `;
     },
     Effect.ignore({ log: "Warn", message: "Could not record a failed restore." }),

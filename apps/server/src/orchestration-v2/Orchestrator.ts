@@ -2003,11 +2003,17 @@ const threadIdsNeedingBodies = (command: DispatchCommand): ReadonlyArray<ThreadI
     case "handoff_request.record":
     case "feedback_request.record":
     case "thread.pull-request-watch.sync":
+    // These can release a queued run.
+    case "thread.pull-request.watch":
+    case "thread.pull-request.unlink":
+    case "thread.runtime-mode.set":
       return [command.threadId];
     case "thread.metadata.update":
       return command.continuation === undefined ? [] : [command.threadId];
     case "thread.handoff.update":
-      return command.handoff?.state === "pending" || command.handoff?.state === "departing"
+      return command.expected === "pending" ||
+        command.handoff?.state === "pending" ||
+        command.handoff?.state === "departing"
         ? [command.threadId]
         : [];
     case "thread.fork":

@@ -8,6 +8,7 @@ import {
 } from "@t3tools/shared/toolOutput";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
 
 import { canonicalThreadExportPayload } from "./ThreadExportFormat.ts";
 import {
@@ -28,6 +29,15 @@ export interface EvictedBody {
   readonly exportRevision: string;
   readonly evictedAt: string;
 }
+
+/** Ledger states in which stubs may be stored. Only a finished restore proves there are none. */
+export const LEDGER_STATES_WITH_STUBS = [
+  "evicting",
+  "evicted",
+  "aborted",
+  "restoring",
+  "restore_failed",
+] as const;
 
 // Payloads are the stored JSON, not decoded contract items: decoding would drop unknown fields.
 type StoredPayload = { readonly [key: string]: unknown };
@@ -164,6 +174,18 @@ export function makeEvictedTurnItemStub(
   return jsonBytes(stub) < jsonBytes(rawPayload) ? Option.some(stub) : Option.none();
 }
 
+const isEvictedBody = Schema.is(
+  Schema.Struct({
+    exportSha256: Schema.String,
+    exportRevision: Schema.String,
+    evictedAt: Schema.String,
+  }),
+);
+
+/** Where a stub's body went. Undefined for a payload that does not fully say, or is no stub. */
+export const evictedBodyOf = (payload: unknown): EvictedBody | undefined =>
+  isStoredPayload(payload) && isEvictedBody(payload.evicted) ? payload.evicted : undefined;
+
 /** What a stub previews or derives from the body, so the only fields it may hold differently. */
 function withoutBody(payload: StoredPayload): StoredPayload {
   const {
@@ -179,15 +201,19 @@ function withoutBody(payload: StoredPayload): StoredPayload {
 
 /**
  * The payload to store again in place of a stub: the archived one, whole. None unless every other
- * field is unchanged, since matching IDs alone could overwrite what the row has since become.
+ * field is unchanged, since matching IDs alone could overwrite what the row has since become, and
+ * the stub names the export the body was read from.
  * The previews are not compared, so stubs from before a change to their format still restore.
  */
 export function restoreEvictedTurnItem(
   stub: unknown,
   archivedPayload: unknown,
+  source: Pick<EvictedBody, "exportSha256" | "exportRevision">,
 ): Option.Option<StoredPayload> {
+  const evicted = evictedBodyOf(stub);
   return isStoredPayload(stub) &&
-    isStoredPayload(stub.evicted) &&
+    evicted?.exportSha256 === source.exportSha256 &&
+    evicted.exportRevision === source.exportRevision &&
     isStoredPayload(archivedPayload) &&
     hasEvictableShape(archivedPayload) &&
     !Object.hasOwn(archivedPayload, "evicted") &&

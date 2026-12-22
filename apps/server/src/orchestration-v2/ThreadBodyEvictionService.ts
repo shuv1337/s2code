@@ -13,10 +13,8 @@ import type * as SqlError from "effect/sql/SqlError";
 import * as ServerConfig from "../config.ts";
 import * as SessionRecall from "../mcp/SessionRecallService.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
-import {
-  LEDGER_STATES_WITH_STUBS,
-  makeHistoryEvictionReport,
-} from "./ThreadBodyEvictionPlanner.ts";
+import { makeHistoryEvictionReport } from "./ThreadBodyEvictionPlanner.ts";
+import { LEDGER_STATES_WITH_STUBS } from "./ThreadBodyStub.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
 class HistoryEvictionReportError extends Schema.TaggedError<HistoryEvictionReportError>()(

@@ -300,15 +300,17 @@ export const readThreadExportTurnItems = Effect.fn("ThreadExportReader.readTurnI
   let spareBytes = source.spareBytes ?? 0;
   const { exportSha256, fail } = yield* scanThreadExport(source, (line, index, failLine) =>
     Effect.suspend(() => {
-      if (index === 0 || (missing === 0 && line.length > spareBytes)) return Effect.void;
+      if (index === 0) return Effect.void;
+      const lineBytes = Buffer.byteLength(line, "utf8");
+      if (missing === 0 && lineBytes > spareBytes) return Effect.void;
       const record = parseJson(line);
       if (Option.isNone(record)) return Effect.fail(failLine("corrupt"));
       if (!isTurnItem(record.value)) return Effect.void;
       const { turnItemId, payload } = record.value;
       if (source.turnItemIds.has(turnItemId)) {
         if (!found.has(turnItemId)) missing -= 1;
-      } else if (line.length <= spareBytes) {
-        spareBytes -= line.length;
+      } else if (lineBytes <= spareBytes) {
+        spareBytes -= lineBytes;
       } else {
         return Effect.void;
       }
