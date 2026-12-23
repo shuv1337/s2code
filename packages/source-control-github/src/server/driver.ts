@@ -13,6 +13,7 @@ import { definition } from "../shared/definition.ts";
 import * as GitHubAgentEnvironment from "./gitHubAgentEnvironment.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
+import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubMediaFetch from "./gitHubMediaFetch.ts";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
 import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
@@ -32,11 +33,13 @@ const services = GitHubPullRequestApi.layer.pipe(
 const makeSignIn = Effect.gen(function* () {
   const appSignIn = yield* GitHubAppSignIn.GitHubAppSignIn;
   const appAccess = yield* GitHubAppAccess.GitHubAppAccess;
+  const credentials = yield* GitHubCredentials.GitHubCredentials;
   const kind: SourceControlProviderKind = definition.kind;
   return {
     start: appSignIn.start,
     wait: (host) =>
       appSignIn.wait(host).pipe(
+        Effect.tap(() => credentials.invalidate(host)),
         Effect.andThen(
           appAccess.viewer(host).pipe(
             Effect.mapError(
