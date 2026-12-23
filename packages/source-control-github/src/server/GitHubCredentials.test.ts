@@ -67,9 +67,11 @@ function harness(
           stderrTruncated: false,
         };
       }
-      if (!input.args.includes("--user")) activeLogin = loginAtDefaultLookup;
-      const user = input.args[input.args.indexOf("--user") + 1];
-      if (input.args.includes("--user") && user !== undefined && signedOut.includes(user)) {
+      const hasUser = input.args.includes("--user");
+      if (!hasUser) activeLogin = loginAtDefaultLookup;
+      const userIndex = input.args.indexOf("--user");
+      const user = hasUser ? input.args[userIndex + 1] : undefined;
+      if (user !== undefined && signedOut.includes(user)) {
         return {
           exitCode: ChildProcessSpawner.ExitCode(0),
           stdout: "",
@@ -397,19 +399,20 @@ describe("GitHubCredentials", () => {
     );
     return Effect.gen(function* () {
       const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const authCalls = () => calls.filter((args) => args[0] === "auth").length;
       expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe("GitHubCliFailedError");
-      expect(calls).toHaveLength(1);
+      expect(authCalls()).toBe(1);
 
       yield* TestClock.adjust("29 seconds");
       expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe("GitHubCliFailedError");
-      expect(calls).toHaveLength(1);
+      expect(authCalls()).toBe(1);
 
       mode = "signed-out";
       yield* TestClock.adjust("1 second");
       expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
         "GitHubNotSignedInError",
       );
-      expect(calls).toHaveLength(2);
+      expect(authCalls()).toBe(2);
     }).pipe(Effect.provide(layer));
   });
 
@@ -879,6 +882,9 @@ describe("GitHubCredentials", () => {
           }),
           process: {
             run: (input) => {
+              if (input.args[0] === "config") {
+                return Effect.succeed(TestSourceControlHost.processOutput("personal\n"));
+              }
               authRuns += 1;
               if (authRuns <= 2) {
                 return Effect.succeed({
@@ -940,6 +946,9 @@ describe("GitHubCredentials", () => {
         TestSourceControlHost.layer({
           process: {
             run: (input) => {
+              if (input.args[0] === "config") {
+                return Effect.succeed(TestSourceControlHost.processOutput("personal\n"));
+              }
               authRuns += 1;
               return Effect.fail(
                 new VcsProcessTimeoutError({
