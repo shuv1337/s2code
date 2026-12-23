@@ -272,7 +272,7 @@ const Preferences = Schema.Struct({
   workingShelfIncludeGrouped: Schema.Boolean,
   workingShelfFirst: Schema.Boolean,
   boringSidebarEnabled: Schema.Boolean,
-  /** Set once the Labs page's unstable-features warning is accepted. */
+  /** Set once the Labs page's experimental-features notice is dismissed. */
   labsWarningAccepted: Schema.Boolean,
   useLastProjectForNewThreads: Schema.Boolean,
   lastThreadProject: Schema.NullOr(ThreadProjectRef),

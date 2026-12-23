@@ -39,6 +39,9 @@ import { openAccount } from "../layout/account-presentation";
 
 import { hasToolsSettings } from "@t3tools/client-runtime/tools-settings";
 
+import { useAtomValue } from "@effect/atom-react";
+import { mcpFailuresByEnvironmentAtom } from "../../state/presentation";
+
 export function SettingsRouteScreen() {
   const list = useSettingsListPlacement();
   return <SettingsListScreen sidebar={list.sidebar} selected={list.selected} />;
@@ -238,6 +241,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
+  const mcpFailures = useAtomValue(mcpFailuresByEnvironmentAtom);
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
@@ -281,8 +285,12 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
-        // As on web, only once an environment has MCP servers or the Labs gateway on.
-        ...(selectedTargets.some((target) => hasToolsSettings(target.serverConfig.settings))
+        // As on web, only once an environment has MCP servers, one that failed, or the gateway on.
+        ...(selectedTargets.some(
+          (target) =>
+            hasToolsSettings(target.serverConfig.settings) ||
+            mcpFailures.some((entry) => entry.environmentId === target.environmentId),
+        )
           ? [serverPage("SettingsTools", "wrench.and.screwdriver", gt`Tools`)]
           : []),
       ],

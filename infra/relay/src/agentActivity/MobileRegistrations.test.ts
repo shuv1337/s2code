@@ -153,6 +153,7 @@ const config = RelayConfiguration.RelayConfiguration.of({
   apnsDeliveryJobSigningSecret: Redacted.make("apns-job-secret"),
   cloudMintPrivateKey: Redacted.make("cloud-private-key"),
   cloudMintPublicKey: "cloud-public-key",
+  managedEndpointConnectorTokenKey: Redacted.make("managed-endpoint-connector-token-key"),
   managedEndpointBaseDomain: undefined,
   managedEndpointNamespace: undefined,
 });

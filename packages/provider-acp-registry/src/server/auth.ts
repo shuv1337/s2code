@@ -1,14 +1,15 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   ProviderSetupError,
   type ProviderAuthMethod,
   type ProviderInstanceId,
 } from "@t3tools/contracts";
 import type { AcpRegistrySettings } from "../settings.ts";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeUtil from "node:util";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -29,17 +30,11 @@ import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSession
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
 const MAX_ERROR_MESSAGE_LENGTH = 500;
-const errorGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 const appendDetail = (detail: string, reason: string): string => {
   let message = reason.trim();
   if (message.length > MAX_ERROR_MESSAGE_LENGTH) {
-    let end = 0;
-    for (const { index, segment } of errorGraphemes.segment(message)) {
-      if (index + segment.length > MAX_ERROR_MESSAGE_LENGTH) break;
-      end = index + segment.length;
-    }
-    message = `${message.slice(0, end).trimEnd()}…`;
+    message = `${graphemePrefix(message, MAX_ERROR_MESSAGE_LENGTH).trimEnd()}…`;
   }
   if (message.length === 0) return detail;
   const trimmed = detail.trimEnd();

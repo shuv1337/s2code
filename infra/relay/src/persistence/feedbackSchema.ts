@@ -1,4 +1,5 @@
-import type { AgentFeedbackKind, AgentFeedbackTrace, ClientOs } from "@t3tools/contracts";
+import type { AgentFeedbackKind, AgentFeedbackTrace } from "@t3tools/contracts/agentFeedback";
+import type { ClientOs } from "@t3tools/contracts/baseSchemas";
 import type { RelayAgentFeedbackSource } from "@t3tools/contracts/relay";
 import { sql } from "drizzle-orm";
 import { boolean, index, integer, jsonb, pgTable, text, varchar } from "drizzle-orm/pg-core";

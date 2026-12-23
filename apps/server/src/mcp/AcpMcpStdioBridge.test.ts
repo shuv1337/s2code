@@ -209,6 +209,7 @@ describe("AcpMcpStdioBridge", () => {
     }),
   );
 
+  // refused_by: statement_fold · collision: none (no common ancestor text)
   it.effect("stops a slow request and ends the upstream session once stdin closes", () =>
     Effect.gen(function* () {
       const input = new NodeStream.PassThrough();
@@ -362,6 +363,49 @@ describe("AcpMcpStdioBridge", () => {
         id: "fallback",
         result: { protocolVersion: "2025-06-18" },
       });
+    }),
+  );
+
+  it.effect("drops the prior session id and protocol version when the client re-initializes", () =>
+    Effect.gen(function* () {
+      const replies = new Map([1, 2, 3, 4].map((id) => [id, Promise.withResolvers<void>()]));
+      const input = new NodeStream.PassThrough();
+      const headers = new Map<number, Headers>();
+      const fiber = yield* Effect.forkChild(
+        runAcpMcpStdioBridge({
+          endpoint: "http://127.0.0.1:1/mcp",
+          authorization: "Bearer bridge-test",
+          input,
+          output: { write: (chunk) => replies.get(JSON.parse(chunk).id)?.resolve() },
+          fetchImplementation: async (_url, init) => {
+            const { id } = JSON.parse(String(init?.body)) as { id: number };
+            headers.set(id, new Request("http://127.0.0.1:1/mcp", init).headers);
+            const [session, version] =
+              id < 3 ? ["session-1", "2025-06-18"] : ["session-2", "2025-03-26"];
+            return Response.json(
+              { jsonrpc: "2.0", id, result: { protocolVersion: version } },
+              { headers: { "mcp-session-id": session } },
+            );
+          },
+        }),
+      );
+      for (const [id, method] of [
+        [1, "initialize"],
+        [2, "tools/list"],
+        [3, "initialize"],
+        [4, "tools/list"],
+      ] as const) {
+        input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method })}\n`);
+        yield* Effect.promise(() => replies.get(id)!.promise);
+      }
+      input.end();
+      yield* Fiber.join(fiber);
+
+      // MCP rejects an initialize that carries a session id.
+      expect(headers.get(3)?.has("mcp-session-id")).toBe(false);
+      expect(headers.get(3)?.has("mcp-protocol-version")).toBe(false);
+      expect(headers.get(4)?.get("mcp-session-id")).toBe("session-2");
+      expect(headers.get(4)?.get("mcp-protocol-version")).toBe("2025-03-26");
     }),
   );
 

@@ -1703,3 +1703,97 @@ describe("extractMcpToolCallIdentity", () => {
     });
   });
 });
+
+describe("AcpRuntimeModel", () => {
+  it("keeps modes that have null descriptions", () => {
+    expect(
+      parseSessionModeState({
+        modes: {
+          currentModeId: "code",
+          availableModes: [
+            { id: "ask", name: "Ask", description: null },
+            { id: "code", name: "Code", description: "Edit files", _meta: null },
+          ],
+          _meta: null,
+        },
+      } satisfies EffectAcpSchema.LoadSessionResponse),
+    ).toEqual({
+      currentModeId: "code",
+      availableModes: [
+        { id: "ask", name: "Ask" },
+        { id: "code", name: "Code", description: "Edit files" },
+      ],
+    });
+  });
+
+  it("projects typed ACP plan updates", () => {
+    const planResult = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "plan",
+        entries: [
+          { content: " Inspect state ", priority: "high", status: "completed" },
+          { content: "", priority: "medium", status: "in_progress" },
+        ],
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+
+    expect(planResult.events).toMatchObject([
+      {
+        _tag: "PlanUpdated",
+        payload: {
+          nativePlanId: "legacy",
+          kind: "items",
+          plan: [
+            { step: "Inspect state", status: "completed" },
+            { step: "Step 2", status: "inProgress" },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("preserves usage, metadata, and non-text output", () => {
+    const link = acpContentBlockDisplayText({
+      type: "resource_link",
+      name: "report.txt",
+      title: "Report",
+      description: "Generated artifact",
+      uri: "file:///workspace/report.txt",
+    });
+    const usage = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 2_500,
+        size: 10_000,
+        cost: { amount: 0.42, currency: "USD" },
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+    const metadata = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "session_info_update",
+        title: " Native session ",
+        updatedAt: " 2026-08-23T00:00:00Z ",
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+
+    expect(link).toBe("Report: Generated artifact\nfile:///workspace/report.txt");
+    expect(usage.events[0]).toMatchObject({
+      _tag: "UsageUpdated",
+      usage: {
+        usedTokens: 2_500,
+        maxTokens: 10_000,
+        cost: { amount: 0.42, currency: "USD" },
+      },
+    });
+    expect(metadata.events[0]).toMatchObject({
+      _tag: "SessionInfoUpdated",
+      metadata: {
+        title: "Native session",
+        updatedAt: "2026-08-23T00:00:00Z",
+      },
+    });
+  });
+});

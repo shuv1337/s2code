@@ -5068,6 +5068,62 @@ describe("AcpAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each(["joined", "abandoned"] as const)(
+    "a stalled Stop holds the next turn when its caller %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const cancelStarted = yield* Deferred.make<void>();
+        const releaseCancel = yield* Deferred.make<void>();
+        const promptGate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+        let promptCount = 0;
+        let resumeCalls = 0;
+        const onReopen = (id: string) => {
+          resumeCalls += 1;
+          return Effect.succeed(acpStartResult(id));
+        };
+        const acp = yield* openAcpHarness({
+          flavor: { restartRuntimeAfterInterrupt: true },
+          runtime: (index) => ({
+            sessionId: `mock-session-${index + 1}`,
+            onCancel: () =>
+              Deferred.succeed(cancelStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseCancel)),
+                Effect.uninterruptible,
+              ),
+            onLoadSession: onReopen,
+            onResumeSession: onReopen,
+            onPrompt: () =>
+              promptCount++ === 0 ? Deferred.await(promptGate) : Effect.succeed(END_TURN),
+          }),
+        });
+        const t1 = yield* acp.thread.startTurn("turn 1");
+        yield* t1.awaitStarted();
+        const interruptFiber = yield* t1
+          .interrupt({ requestRuntimeRestart: true })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(cancelStarted);
+
+        if (mode === "abandoned") yield* Fiber.interrupt(interruptFiber);
+        yield* Deferred.succeed(promptGate, { stopReason: "cancelled" });
+        assert.equal((yield* t1.awaitTerminal()).status, "interrupted");
+        // Runs turn 2 inside the fork until it suspends: at the barrier, or finished without one.
+        const startFiber = yield* acp.thread
+          .startTurn("turn 2")
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        const startedDuringStop = startFiber.pollUnsafe() !== undefined;
+        const spawnsDuringStop = acp.spawnCount();
+        yield* Deferred.succeed(releaseCancel, undefined);
+        assert.isFalse(startedDuringStop);
+        assert.equal(spawnsDuringStop, 1);
+        if (mode === "joined") yield* Fiber.join(interruptFiber);
+        assert.equal((yield* (yield* Fiber.join(startFiber)).awaitTerminal()).status, "completed");
+        if (mode === "joined") {
+          assert.equal(acp.spawnCount(), 2);
+          assert.equal(resumeCalls, 1);
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect(
     "delivers MCP appContext once per session, skips slash commands, and resends after unsuccessful turns, compaction, or runtime restart",
     () =>
@@ -7193,7 +7249,7 @@ describe("AcpAdapter", () => {
         yield* agentText("B_DONE");
         assert.lengthOf(continuationRequests, 2);
         assert.deepEqual(continuationRequests[1]?.notification, {
-          source: { kind: "command" },
+          source: { kind: "command", commandCount: 1 },
           outcome: "completed",
           summary: 'Command "sleep b" finished',
         });

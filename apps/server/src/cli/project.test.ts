@@ -510,6 +510,43 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
     }).pipe(Effect.provide(layerCliRuntime)),
 );
 
+it.effect("adding an archived project's folder again unarchives it and keeps its title", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+    const kept = { path: NodePath.join(baseDir, "..", "cli-kept"), name: "Kept" };
+    yield* fs.makeDirectory(kept.path);
+    yield* withProjectService(baseDir, (projects) =>
+      projects.update({
+        commandId: CommandId.make("project-cli-archive"),
+        projectId: project.id,
+        archived: true,
+        trackedFolders: [kept],
+      }),
+    );
+
+    yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]);
+
+    const projects = (yield* readProjects(baseDir)).projects;
+    assert.deepEqual(
+      projects.map((entry) => ({
+        id: entry.id,
+        title: entry.title,
+        archivedAt: entry.archivedAt,
+        trackedFolders: entry.trackedFolders,
+      })),
+      [
+        {
+          id: project.id,
+          title: project.title,
+          archivedAt: null,
+          trackedFolders: [kept],
+        },
+      ],
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
+);
+
 it.effect.each([
   { label: "keeps its title", args: [], expectedTitle: undefined, named: false },
   {
@@ -654,13 +691,13 @@ const readNativeThreadState = Effect.fn("ProjectCliTest.readNativeThreadState")(
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "project deletion with native V2 threads",
   (it) => {
-    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-      "does not remove a project from a sibling whose name ends in a space",
+    it.effect(
+      "does not delete a project's threads from a sibling folder whose name ends in whitespace",
       () =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
-          const sibling = `${workspaceRoot} `;
+          const sibling = workspaceRoot + ((yield* HostProcess.isWindows) ? "\u00a0" : " ");
           yield* fs.makeDirectory(sibling);
           const threadId = ThreadId.make("sibling-thread");
           yield* seedNativeThreads(baseDir, [
@@ -849,6 +886,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           [project.id],
         );
         assert.isTrue(NodeFS.existsSync(workspaceRoot));
+      }),
+    );
+
+    it.effect("removes an empty project by stored path after its directory is gone", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { baseDir, workspaceRoot } = yield* makeProjectLookupFixture();
+        yield* fs.rename(workspaceRoot, `${workspaceRoot}-removed`);
+        yield* runCli(["project", "remove", workspaceRoot, "--base-dir", baseDir]);
+        assert.deepEqual((yield* readProjects(baseDir)).projects, []);
+        assert.isFalse(yield* fs.exists(workspaceRoot));
       }),
     );
   },

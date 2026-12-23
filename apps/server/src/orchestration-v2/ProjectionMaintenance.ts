@@ -17,6 +17,8 @@ import {
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { LEDGER_STATES_WITH_STUBS } from "./ThreadBodyStub.ts";
 
+import { expiredOutputMark, makeStepRetention, shownThreads } from "./StepRetention.ts";
+
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
   "ProjectionMaintenanceError",
   {
@@ -75,6 +77,18 @@ export interface ProjectionMaintenanceV2Shape {
       | ((info: { readonly installed: number }) => Effect.Effect<void>)
       | undefined;
   }) => Effect.Effect<InstallBodyStubsResult, ProjectionMaintenanceError>;
+  /**
+   * Deletes the steps of idle threads, the tool output from before a compaction, and the nodes of
+   * finished steps, which repeat their items.
+   */
+  readonly pruneSteps: (options?: { readonly betweenPages?: Effect.Effect<void> }) => Effect.Effect<
+    {
+      readonly deletedStepCount: number;
+      readonly expiredOutputCount: number;
+      readonly deletedNodeCount: number;
+    },
+    ProjectionMaintenanceError
+  >;
   /**
    * Puts every archived body of a thread back, in short transactions so other writers get a turn,
    * then closes its archive record. Fails if a stub remains. The record says `restoring` until
@@ -584,7 +598,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       sql<{
         readonly thread_id: string;
       }>`
-      WITH RECURSIVE shown(thread_id) AS (${threadsShownByLiveForks(sql)}),
+      WITH RECURSIVE ${shownThreads(sql)},
       candidate(thread_id) AS (${
         deletedThreadId === undefined
           ? sql`SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NOT NULL`
@@ -780,6 +794,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             last_error = NULL
           WHERE thread_id = ${threadId} AND status = 'failed' AND ${stillDeleted}
         `;
+        yield* sql`
+          DELETE FROM orchestration_v2_projection_metadata
+          WHERE projection_name = ${expiredOutputMark(threadId)} AND ${stillDeleted}
+        `;
         // Its v1 events then go with the imported-history prune, and no import refills it.
         yield* sql`
           UPDATE orchestration_v2_legacy_imports
@@ -871,6 +889,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               END,
                 last_error = NULL
               WHERE thread_id = ${threadId} AND status = 'failed'
+            `;
+            yield* sql`
+              DELETE FROM orchestration_v2_projection_metadata
+              WHERE projection_name = ${expiredOutputMark(threadId)}
             `;
             yield* sql`
               UPDATE orchestration_v2_legacy_imports
@@ -1329,11 +1351,31 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       ),
     );
 
+    const steps = makeStepRetention(sql);
+    const pruneSteps = Effect.fn("ProjectionMaintenance.pruneSteps")(
+      function* ({
+        betweenPages = Effect.void,
+      }: {
+        readonly betweenPages?: Effect.Effect<void>;
+      } = {}) {
+        const now = yield* DateTime.now;
+        return {
+          deletedStepCount: yield* steps.deleteIdleSteps(now, betweenPages),
+          expiredOutputCount: yield* steps.expireCompactedOutput(now, betweenPages),
+          deletedNodeCount: yield* steps.deleteStepNodes(betweenPages),
+        };
+      },
+      Effect.mapError(
+        (cause) => new ProjectionMaintenanceError({ operation: "prune steps", cause }),
+      ),
+    );
+
     return ProjectionMaintenanceV2.of({
       pruneEventStore,
       purgeDeletedThread,
       installBodyStubs,
       restoreBodyStubs,
+      pruneSteps,
     });
   }),
 );

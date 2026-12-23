@@ -102,6 +102,8 @@ To review pending requests on any signed-in device, open your account menu → *
 
 Run `s2code connect request status` to check progress or `s2code connect request cancel` to withdraw the request. If setup fails after the machine uses your approval, run the command again and approve the new code.
 
+— heading `T3 Connect (recommended)` (S+F, confidence: low)
+
 ## Pair over a LAN or private network
 
 Use direct pairing when the other device can reach the host's network address.
@@ -193,7 +195,7 @@ shown there apply only to the route marked **In use**; other routes are not
 checked. Direct pairing and S2 Connect have separate sessions and may grant
 different permissions.
 
-Routes S2Code finds for a machine you added through S2 Connect still sign in through S2 Connect, so they stop working if S2 Connect is unreachable. To make one independent, choose **Pair directly** on that route while you are connected through S2 Connect. The button appears only when the machine runs a S2Code version that supports it; update the machine if you don't see it. The host then lists this device under **Sharing & access** like any paired device, and you can revoke it there. Signing out of S2 Connect, or switching accounts, removes these routes from the device.
+Routes S2Code finds for a machine you added through S2 Connect still sign in through S2 Connect, so they stop working within an hour if S2 Connect is unreachable. To make one independent, choose **Pair directly** on that route while you are connected through S2 Connect. The button appears only when the machine runs a S2Code version that supports it; update the machine if you don't see it. The host then lists this device under **Sharing & access** like any paired device, and you can revoke it there. Signing out of S2 Connect, or switching accounts, removes these routes from the device.
 
 ### Balance new threads across machines
 

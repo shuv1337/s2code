@@ -63,11 +63,37 @@ export const withLocalTracing = <A, E, R>(effect: Effect.Effect<A, E, R>): Effec
     ),
   );
 
+/**
+ * Whether relay traces may leave, as numbered intervals. An interval ends for good when consent
+ * is withdrawn, so nothing recorded in it can be sent after consent returns.
+ */
+export interface RelayTracingConsent {
+  /** The current interval, or null while tracing is not allowed. */
+  readonly current: () => number | null;
+  /** Call right after an input of `isAllowed` changes, so a short opt-out is not missed. */
+  readonly update: () => void;
+}
+
+export function makeConsent(isAllowed: () => boolean): RelayTracingConsent {
+  let interval = 0;
+  // Every denied read ends the interval, so an input changed without `update` still counts.
+  const current = () => {
+    if (isAllowed()) return interval;
+    interval += 1;
+    return null;
+  };
+  return { current, update: current };
+}
+
 // S2Code never exports relay client traces; keep the layer signature so call sites merge cleanly.
+
 export function layer(
   _config: RelayClientTracingConfig | null,
   _resource: RelayClientTracingResource,
-  _options?: { readonly isEnabled?: () => boolean },
+  _options?: {
+    readonly isEnabled?: () => boolean;
+    readonly consent?: RelayTracingConsent;
+  },
 ): Layer.Layer<never> {
   return Layer.succeed(RelayClientTracer, Option.none());
 }

@@ -33,6 +33,8 @@ import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
 import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 
+import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
+
 type Reply = { readonly status?: number; readonly body: unknown };
 interface Sent {
   readonly host: string;
@@ -405,6 +407,11 @@ describe("GitHub requests with the app sign-in", () => {
       yield* readUser.pipe(Effect.provide(withToken.layer));
       expect(signedIn.requests.map((sent) => sent.token)).toEqual(["ghu_current"]);
       expect(withToken.requests.map((sent) => sent.token)).toEqual(["saved-pat"]);
+      const admitsRead = Effect.flatMap(GitHubRequestPolicy.GitHubRequestPolicy, (policy) =>
+        policy.admitsRead("github.com", "acme/web"),
+      );
+      expect(yield* admitsRead.pipe(Effect.provide(signedIn.layer))).toBe(false);
+      expect(yield* admitsRead.pipe(Effect.provide(withToken.layer))).toBe(true);
     });
   });
 

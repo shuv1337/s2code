@@ -31,6 +31,9 @@ export const zh: Messages = {
     downloadForLinux: "下载 Linux 版",
     downloadForIos: "下载 iOS 版",
     downloadForAndroid: "下载 Android 版",
+    desktop: "桌面版",
+    heroSource: "来偷我们的代码",
+    appOfTheYear: "年度应用",
     sourceLink: "来偷我们的代码（合法地）",
     alsoOnPhone: "手机上也能用：",
     screenshotAlt: "S2Code 在同一个线程中运行 Claude、Codex、Muse 和 Gemini 子智能体",
@@ -63,6 +66,7 @@ export const zh: Messages = {
       "沿用你现有的 GitHub 授权",
     ],
     openTitle: "哪里不喜欢，就 fork 它。",
+    openLead: "每一行代码都开源。",
     openPoints: [
       { lead: "改 UI。", rest: "按你的喜好重新设计每个界面。" },
       { lead: "加智能体。", rest: "接入你自己的工具、模型和工作流。" },

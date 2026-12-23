@@ -31,8 +31,11 @@ export const ja: Messages = {
     downloadForLinux: "Linux 版をダウンロード",
     downloadForIos: "iOS 版をダウンロード",
     downloadForAndroid: "Android 版をダウンロード",
-    sourceLink: "コードを盗もう（合法的に）",
+    desktop: "デスクトップ",
     alsoOnPhone: "スマホでも使えます：",
+    heroSource: "コードを盗もう",
+    appOfTheYear: "今年のベストアプリ",
+    sourceLink: "コードを盗もう（合法的に）",
     screenshotAlt:
       "ひとつのスレッドで Claude、Codex、Muse、Gemini のサブエージェントを動かす S2Code",
     endorsementsTitle: "{users}人以上の開発者たちが「悪くない」と言っています",
@@ -65,12 +68,13 @@ export const ja: Messages = {
       "既存の GitHub 認証をそのまま利用",
     ],
     openTitle: "気に入らなければ、フォークすればいい。",
+    openLead: "コードはすべてオープンソース。",
     openPoints: [
       { lead: "UI を変える。", rest: "あらゆる画面を好みのスタイルに。" },
       { lead: "エージェントを追加する。", rest: "独自のツール、モデル、フローを組み込めます。" },
       {
         lead: "自分のビルドを出す。",
-        rest: "セルフホストも、自分のアプリとして配布するのも自由です。",
+        rest: "セルフホストも、自分の名前での公開も自由です。",
       },
     ],
     stars: "{stars} スター",

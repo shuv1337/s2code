@@ -1,4 +1,5 @@
-import type { AgentFeedbackKind, AgentFeedbackTrace, ClientOs } from "@t3tools/contracts";
+import type { AgentFeedbackKind, AgentFeedbackTrace } from "@t3tools/contracts/agentFeedback";
+import type { ClientOs } from "@t3tools/contracts/baseSchemas";
 import {
   RELAY_AGENT_FEEDBACK_MAX_TRACE_ENTRIES,
   RelayAgentFeedbackRequest,

@@ -14,7 +14,6 @@ import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
-  EventId,
   GitRefName,
   MessageId,
   NodeId,
@@ -49,6 +48,7 @@ import {
   OrchestratorDispatchError,
   OrchestratorProjectionError,
   OrchestratorProviderSelectionBusyError,
+  OrchestratorThreadMovedError,
 } from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
@@ -71,6 +71,13 @@ import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/Codex
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
+
+import {
+  makeRun,
+  makeTurnItem,
+  runEvent,
+  threadCreatedEvent,
+} from "../../../testkit/PersistenceFixtures.ts";
 
 const environmentId = EnvironmentId.make("mcp-core-environment");
 const threadId = ThreadId.make("mcp-core-thread");
@@ -140,39 +147,19 @@ const seedThreadsLayer = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) =>
       if (shells.length === 0) return;
       const eventSink = yield* EventSink.EventSinkV2;
       const events: ReadonlyArray<OrchestrationV2DomainEvent> = shells.flatMap((shell, index) => {
-        const threadEvent: OrchestrationV2DomainEvent = {
-          id: EventId.make(`seed:core:thread:${index}`),
-          type: "thread.created",
-          threadId: shell.id,
-          occurredAt: shell.createdAt,
-          payload: McpToolAccessTestkit.idleThreadProjection(shell).thread,
-        };
+        const threadEvent = threadCreatedEvent(
+          `seed:core:thread:${index}`,
+          McpToolAccessTestkit.idleThreadProjection(shell).thread,
+        );
         if (shell.activeRunId === null) return [threadEvent];
-        const runEvent: OrchestrationV2DomainEvent = {
-          id: EventId.make(`seed:core:run:${index}`),
-          type: "run.created",
-          threadId: shell.id,
-          runId: shell.activeRunId,
-          occurredAt: shell.createdAt,
-          payload: {
-            id: shell.activeRunId,
-            threadId: shell.id,
-            ordinal: 1,
-            providerInstanceId: shell.providerInstanceId,
-            modelSelection: shell.modelSelection,
-            providerThreadId: null,
-            userMessageId: MessageId.make(`msg:core:${index}`),
-            rootNodeId: null,
-            activeAttemptId: null,
-            status: "running",
-            requestedAt: shell.createdAt,
-            startedAt: null,
-            completedAt: null,
-            checkpointId: null,
-            contextHandoffId: null,
-          },
-        };
-        return [threadEvent, runEvent];
+        const run = makeRun(shell.id, shell.activeRunId, shell.createdAt, {
+          providerInstanceId: shell.providerInstanceId,
+          modelSelection: shell.modelSelection,
+          userMessageId: MessageId.make(`msg:core:${index}`),
+          status: "running",
+          startedAt: null,
+        });
+        return [threadEvent, runEvent(`seed:core:run:${index}`, "run.created", run)];
       });
       yield* eventSink.write({ events });
     }),
@@ -279,6 +266,18 @@ it("bounds public command rejections and redacts internal dispatch causes", () =
     threadId,
   });
   expect(dispatchFailure(busy)).toMatchObject({ code: "invalid_request", message: busy.message });
+  for (const state of ["departed", "departing"] as const) {
+    const moved = new OrchestratorThreadMovedError({
+      commandId: command.commandId,
+      threadId,
+      label: "MacBook Pro",
+      state,
+    });
+    expect(dispatchFailure(moved)).toMatchObject({
+      code: "thread_not_sendable",
+      message: moved.message,
+    });
+  }
   for (const cause of [
     undefined,
     "",
@@ -1057,22 +1056,14 @@ it.effect("discovers workflow stop targets and requires orchestration capability
     visibility: "local",
     sourceThreadId: workflowThreadId,
     sourceItemId: itemId,
-    item: {
-      id: itemId,
-      threadId: workflowThreadId,
+    item: makeTurnItem(workflowThreadId, itemId, shell.updatedAt, {
+      type: "subagent",
       runId: shell.activeRunId,
       nodeId: subagentId,
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      parentItemId: null,
       ordinal: 0,
       status: "running",
       title: "Workflow: checkout review",
       startedAt: shell.createdAt,
-      completedAt: null,
-      updatedAt: shell.updatedAt,
-      type: "subagent",
       subagentId,
       origin: "provider_native",
       driver: ProviderDriverKind.make("claudeAgent"),
@@ -1080,7 +1071,7 @@ it.effect("discovers workflow stop targets and requires orchestration capability
       childThreadId: ThreadId.make("workflow-child"),
       prompt: "Review checkout",
       result: null,
-    },
+    }),
   };
   const stopped: Array<{ readonly threadId: ThreadId; readonly subagentId: string }> = [];
   return Effect.gen(function* () {
@@ -1315,6 +1306,8 @@ it.effect("replays an attachment send after the client loses the reply", () => {
       code: "orchestration_error",
       message: expect.stringContaining("after expanding quotes"),
     });
+    expect(declaredFailure(yield* send(tooLong))).toEqual(rejected);
+    expect((yield* call("t3_attachment_discard", { attachmentId: tooLongId })).isError).toBe(false);
     expect(declaredFailure(yield* send(tooLong))).toEqual(rejected);
   }).pipe(
     Effect.provide(

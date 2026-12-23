@@ -1,4 +1,4 @@
-import { graphemeSegmenter } from "./graphemes.ts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import {
   GoogleAccountVerificationUrl,
@@ -110,6 +110,16 @@ const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
 };
 
 /**
+ * Failure codes of a provider process that ended by itself. The Claude SDK names the first two;
+ * `makeProviderFailure` gives the last to an ACP or Codex process exit that has no code.
+ */
+export const PROVIDER_PROCESS_EXIT_CODES: ReadonlySet<string> = new Set([
+  "process_killed_by_signal",
+  "process_exited_nonzero",
+  "process_exited",
+]);
+
+/**
  * Walks a cause chain for curated text without reading arbitrary provider
  * defect text. `known` is the message of a domain error T3 raised itself;
  * `category` is the generic message of the innermost provider wrapper seen.
@@ -118,6 +128,7 @@ function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
   readonly streamDropped: boolean;
+  readonly processExited?: true;
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
@@ -129,7 +140,12 @@ function curatedCauseMessages(cause: unknown): {
       ? `${category.summary}: ${reason}. ${category.guidance}`
       : `${category.summary}. ${category.guidance}`;
   };
-  const messages = (known?: string) => ({ known, category: categoryMessage(), streamDropped });
+  const messages = (known?: string, processExited = false) => ({
+    known,
+    category: categoryMessage(),
+    streamDropped,
+    ...(processExited ? { processExited: true as const } : {}),
+  });
   for (let depth = 0; depth < 16 && cause != null && !seen.has(cause); depth++) {
     seen.add(cause);
     try {
@@ -214,7 +230,7 @@ function curatedCauseMessages(cause: unknown): {
           const stage = category === undefined ? `The ${exit}` : `${category.summary}: the ${exit}`;
           const guidance = providerProcessExitGuidance((cause as Record<string, unknown>).stderr);
           streamDropped = false;
-          return messages(`${stage}. ${guidance}`);
+          return messages(`${stage}. ${guidance}`, true);
         }
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
         case "AcpRequestError":
@@ -331,13 +347,7 @@ function redactProviderFailureText(value: string): string {
 function boundedText(value: string, maxLength: number): string {
   const redacted = redactProviderFailureText(value);
   if (redacted.length <= maxLength) return redacted;
-  const limit = Math.max(0, maxLength - 1);
-  let prefix = "";
-  for (const { segment } of graphemeSegmenter().segment(redacted)) {
-    if (prefix.length + segment.length > limit) break;
-    prefix += segment;
-  }
-  return `${prefix}…`;
+  return `${graphemePrefix(redacted, maxLength - 1)}…`;
 }
 
 export function sanitizeProviderDiagnostic(value: string): string {
@@ -366,7 +376,11 @@ export function makeProviderFailure(input: {
   const rawCode =
     input.code ??
     stringField(input.cause, "code") ??
-    (curated.streamDropped ? PROVIDER_EVENT_STREAM_CLOSED_CODE : null);
+    (curated.processExited
+      ? "process_exited"
+      : curated.streamDropped
+        ? PROVIDER_EVENT_STREAM_CLOSED_CODE
+        : null);
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));

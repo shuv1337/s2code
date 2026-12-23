@@ -594,8 +594,11 @@ export function resolveT3McpToolDefinition(
   const name = toolName == null ? null : resolveT3McpToolName(toolName);
   if (name === null || !Object.hasOwn(T3_MCP_TOOLS, name)) return null;
   const fields = asSummaryInput(input);
-  if (name === "t3_thread_configure" && fields?.autoSettle !== undefined) {
-    const object = fields.modelSelection === undefined ? "thread auto-settle" : "thread settings";
+  const configureArgs = name === "t3_thread_configure" ? asSummaryInput(fields?.args) : undefined;
+  const configureModelSelection = fields?.modelSelection ?? configureArgs?.modelSelection;
+  const configureAutoSettle = fields?.autoSettle ?? configureArgs?.autoSettle;
+  if (name === "t3_thread_configure" && configureAutoSettle !== undefined) {
+    const object = configureModelSelection === undefined ? "thread auto-settle" : "thread settings";
     return tool(["Use", "Using", "Used", object], "thread-configure");
   }
   if (name === "pull_request_list") {
@@ -603,6 +606,9 @@ export function resolveT3McpToolDefinition(
     if (typeof query === "string" && query.trim() !== "") return PULL_REQUEST_SEARCH;
   }
   if (name === "t3_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
+  if (name === "t3_thread_configure" && fields && configureModelSelection === undefined) {
+    return T3_MCP_TOOLS.t3_thread_configuration!;
+  }
   const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
   return actionTool !== undefined && Object.hasOwn(T3_MCP_TOOLS, actionTool)
@@ -614,10 +620,6 @@ export function resolveT3McpToolDefinition(
 const ACTION_SUMMARIES: Readonly<
   Record<string, (input: SummaryInput) => T3McpToolSummaryAction | undefined>
 > = {
-  t3_thread_configure: ({ modelSelection, autoSettle }) =>
-    modelSelection === undefined && autoSettle === undefined
-      ? "thread-configuration"
-      : "thread-configure",
   schedule_task: ({ scheduledTaskId }) =>
     scheduledTaskId === undefined ? "schedule-create" : "schedule-update",
 };

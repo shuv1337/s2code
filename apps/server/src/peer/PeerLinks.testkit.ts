@@ -66,7 +66,7 @@ export const layerEnvironmentAuth = (
   settings: Parameters<typeof ServerSettings.layerTest>[0] = {},
 ) =>
   EnvironmentAuth.layer.pipe(
-    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provideMerge(ManagedPolicy.layerTest()),
     Layer.provideMerge(ServerSettings.layerTest(settings)),
     Layer.provide(Sqlite.layerMemory),
     Layer.provideMerge(ServerSecretStore.layer),

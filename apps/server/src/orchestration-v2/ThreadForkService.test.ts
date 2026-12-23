@@ -134,6 +134,7 @@ const planFork = (
     });
   }).pipe(Effect.provide(ThreadForkService.layer));
 
+// refused_by: rename_vs_edit_guard · collision: none (1 contested hunk(s), neither side deleted the other's lines)
 it.effect("resets a fork's pin, snooze and settle state but keeps its origin and delegation", () =>
   Effect.gen(function* () {
     const linkOrigin = { sessionId: "mcp-session:fork-source", label: "Linked laptop" };
@@ -160,6 +161,7 @@ it.effect("resets a fork's pin, snooze and settle state but keeps its origin and
         threadId: ThreadId.make("linked-parent"),
         title: "Linked parent",
       },
+      launchedFrom: { threadId: ThreadId.make("launching-thread") },
       handoff: {
         state: "departed",
         handoffId: "handoff:fork-source",
@@ -202,6 +204,7 @@ it.effect("resets a fork's pin, snooze and settle state but keeps its origin and
     assert.equal(result.targetThread.pullRequests?.[0]?.number, 42);
     assert.isUndefined(result.targetThread.pullRequests?.[0]?.reviewTarget);
     assert.deepEqual(result.targetThread.delegatedFrom, sourceThread.delegatedFrom);
+    assert.isUndefined(result.targetThread.launchedFrom);
     assert.isUndefined(result.targetThread.pullRequests?.[0]?.watch);
     assert.isUndefined(result.targetThread.pullRequests?.[0]?.endedWatch);
     assert.isUndefined(result.targetThread.handoff);

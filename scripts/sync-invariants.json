@@ -67,6 +67,16 @@
     {
       "path": "apps/web/src/components/settings/toolsSettings.logic.test.ts",
       "reason": "Upstream moved the MCP tools settings logic and tests to packages/client-runtime/src/toolsSettings.ts and toolsSettings.test.ts; the fork's added coverage now lives in packages/client-runtime/src/toolsSettings.test.ts."
+    },
+    {
+      "path": "apps/server/src/cloud/bootService.test.ts",
+      "name": "[\"hands an in-service install to a detached process on macOS\"]",
+      "reason": "Upstream replaced the detached macOS launchd handoff script with a one-shot launchd handoff; the two obsolete detached-script fork tests were replaced with upstream launchd handoff coverage."
+    },
+    {
+      "path": "apps/server/src/cloud/bootService.test.ts",
+      "name": "[\"fails the macOS handoff when the log or installer is unusable\"]",
+      "reason": "Upstream replaced the detached macOS launchd handoff script with a one-shot launchd handoff; the two obsolete detached-script fork tests were replaced with upstream launchd handoff coverage."
     }
   ],
   "forkTestRenames": {
@@ -127,7 +137,8 @@
     "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.test.ts",
     "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
-    "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts"
+    "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts",
+    "apps/web/src/components/settings/mcpServerForm.logic.test.ts": "packages/client-runtime/src/mcpServerForm.test.ts"
   },
   "allowedCiJobs": ["ci"],
   "requiredCiSteps": {
