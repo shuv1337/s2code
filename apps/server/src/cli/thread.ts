@@ -1285,7 +1285,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   if (requestId === undefined) return null;
   if (fresh) {
     return yield* new ThreadUsageError({
-      detail: `Thread ${threadId} is waiting on a question, so --fresh can't start a new session. Answer the question first (send without --fresh, or in T3 Code).`,
+      detail: `Thread ${threadId} is waiting on a question, so --fresh can't start a new session. Answer the question first (send without --fresh, or in S2Code).`,
     });
   }
   if (others.length > 0) {

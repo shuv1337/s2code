@@ -611,6 +611,8 @@ it.effect("records accepted billed turn usage once without billing the context w
     assert.deepEqual(recorded[0], {
       driver: CODEX_DRIVER,
       providerTurn,
+      toolCounts: {},
+      toolNameCounts: {},
       context: input.analyticsContext,
     });
   }).pipe(Effect.provide(layerTest.pipe(Layer.provide(layerAnalytics))));
@@ -1962,14 +1964,14 @@ layer("ProviderEventIngestorV2", (it) => {
         `.pipe(Effect.map((rows) => rows.map((row) => row.output)));
 
       yield* eventSink.write({ events: [threadEvent] });
-      const wholeOutput = lines(2_000);
+      const wholeOutput = lines(1_000);
       const whole = command("turn-item:whole-output", 1, "completed", wholeOutput);
       yield* ingest(whole);
       assert.deepEqual(yield* storedOutputs(whole.id), [wholeOutput, wholeOutput]);
 
       yield* settings.updateSettings({ toolOutputStorageCapBytes: 8_192 });
       const full = lines(4_000);
-      const snapshots = [lines(1_000), lines(3_000)];
+      const snapshots = [lines(500), lines(1_000)];
       for (const output of snapshots) {
         yield* ingest(command("turn-item:capped-output", 2, "running", output));
       }

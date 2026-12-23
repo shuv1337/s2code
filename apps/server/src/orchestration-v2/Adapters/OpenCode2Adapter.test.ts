@@ -4610,7 +4610,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     type: "document",
     info: { mcp: { servers } },
   });
-  const nativeMcpStatus = (name: string, status: string) => ({ name, status: { status } });
+  const nativeMcpStatus = (name: string, status: string) => ({
+    name,
+    status:
+      status === "failed" || status === "needs_auth"
+        ? { status, error: `${status} error` }
+        : { status },
+  });
   const makeExecutorFixture = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -4750,7 +4756,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         typeof entry.frame === "object" &&
         entry.frame !== null &&
         "operation" in entry.frame &&
-        entry.frame.operation === "mcp.add",
+        (entry.frame.operation === "mcp.add" ||
+          entry.frame.operation === "mcp.list" ||
+          entry.frame.operation === "mcp.connect"),
     );
     const at = after < 0 ? first : after + 1;
     return first < 0
@@ -7469,6 +7477,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               if (resource === "config") {
                 return Response.json(config, { status: scenario.unavailable === true ? 503 : 200 });
               }
+              const location = { directory: directory ?? WORK };
               if (statusReads === scenario.hangRead) {
                 statusReads++;
                 Queue.offerUnsafe(hungReads, undefined);
@@ -7477,11 +7486,15 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               // S2Code's own registration lists first, before the native servers have booted.
               if (statusReads < (scenario.ownStatusReads ?? 0)) {
                 statusReads++;
-                return Response.json({ data: [nativeMcpStatus(threadMcpName, "connected")] });
+                return Response.json({
+                  location,
+                  data: [nativeMcpStatus(threadMcpName, "connected")],
+                });
               }
               const booting = statusReads++ < (scenario.coldReads ?? 0);
               const statusName = scenario.otherStatus === true ? "native-docs" : name;
               return Response.json({
+                location,
                 data:
                   booting || scenario.status === undefined
                     ? []
@@ -7523,7 +7536,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ? []
             : Array.from({ length: 2 + retries }, () => directory);
         assert.deepEqual(calls("config"), expected);
-        if (scenario.unavailable !== true) assert.deepEqual(calls("mcp"), expected);
+        if (scenario.unavailable !== true)
+          assert.deepEqual(calls("mcp"), [
+            ...expected,
+            ...Array.from({ length: includeExecutor ? 2 : 1 }, () => directory),
+          ]);
       }).pipe(Effect.scoped),
     );
 
@@ -7654,12 +7671,15 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             version: "2.2.6",
             external: scenario.external === true,
             mcpReachable: true,
-            nativeMcp: (resource) => {
+            nativeMcp: (resource, directory) => {
               reads++;
               return Response.json(
                 resource === "config"
                   ? [nativeDocument({ [name]: scenario.native ?? nativeNotes() })]
-                  : { data: [nativeMcpStatus(name, scenario.status ?? "connected")] },
+                  : {
+                      location: { directory: directory ?? WORK },
+                      data: [nativeMcpStatus(name, scenario.status ?? "connected")],
+                    },
               );
             },
           },
@@ -7667,8 +7687,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
         yield* runtime.startTurn(turnInput(thread));
         assert.equal((yield* Fiber.join(terminal))?.status, "completed");
-        // Resume and the turn each read the config and the status once.
-        assert.equal(reads, scenario.reads ?? 4);
+        // Resume and the turn each read the config and the status once; each registered user
+        // server then lists its status once to decide whether to connect it.
+        assert.equal(reads, (scenario.reads ?? 4) + (kept ? 2 : 1));
       }).pipe(Effect.scoped),
     );
 
@@ -7712,7 +7733,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           {
             version: "2.2.6",
             mcpReachable: true,
-            nativeMcp: (resource) =>
+            nativeMcp: (resource, directory) =>
               Response.json(
                 resource === "config"
                   ? [
@@ -7721,6 +7742,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                       }),
                     ]
                   : {
+                      location: { directory: directory ?? WORK },
                       data: [nativeMcpStatus("executor", nativeEnabled ? "connected" : "disabled")],
                     },
               ),
@@ -7863,9 +7885,18 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       out("mcp.add", {
         server: userMcpName(server),
         "location[directory]": WORK,
-        config: { type: "remote", url: `https://${server}.example/mcp` },
+        config: { type: "remote", url: `https://${server}.example/mcp`, disabled: true },
       }),
       reply("mcp.add", null),
+      ...req(
+        "mcp.list",
+        { "location[directory]": WORK },
+        {
+          location: { directory: WORK },
+          data: [{ name: userMcpName(server), status: { status: "disabled" } }],
+        },
+      ),
+      ...req("mcp.connect", { server: userMcpName(server), "location[directory]": WORK }),
     ];
     const removeUserMcp = (server: string) =>
       out("mcp.remove", { server: userMcpName(server), "location[directory]": WORK });
@@ -7972,7 +8003,12 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           [
             userToolRules(["docs"], []),
             reply("session.update", null),
-            ...addUserMcp("docs"),
+            out("mcp.add", {
+              server: userMcpName("docs"),
+              "location[directory]": WORK,
+              config: { type: "remote", url: "https://docs.example/mcp", disabled: true },
+            }),
+            reply("mcp.add", null),
             removeUserMcp("docs"),
             reply("mcp.remove", null),
           ],

@@ -121,6 +121,7 @@ const layerLaunches = Layer.effect(
             worktreePath: null,
             ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
             ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+            ...(input.launchedFrom === undefined ? {} : { launchedFrom: input.launchedFrom }),
             ...(input.initialMessage === undefined
               ? {}
               : {

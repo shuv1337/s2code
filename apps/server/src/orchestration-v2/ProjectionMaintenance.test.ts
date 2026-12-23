@@ -41,6 +41,7 @@ import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { evictionCutoffs, isThreadEligibleForEviction } from "./ThreadBodyEvictionPlanner.ts";
+import { LEDGER_STATES_WITH_STUBS } from "./ThreadBodyStub.ts";
 import {
   makeDynamicToolItem,
   makeMessage,
@@ -1122,6 +1123,107 @@ const seedEvictableStubThread = (threadId: ThreadId, count: number) =>
       },
     };
   });
+
+it.effect("StepRetention leaves B6-evicted threads untouched and restorable", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const { write } = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const old = DateTime.subtract(now, { days: 60 });
+    const threadId = ThreadId.make("thread:step-retention-b6");
+    const thread = {
+      ...makeThread(threadId, old),
+      settledOverride: "settled" as const,
+      settledAt: old,
+    };
+    const {
+      toolName: _toolName,
+      input: _input,
+      output: _output,
+      type: _type,
+      ...base
+    } = makeDynamicToolItem(threadId, TurnItemId.make("item:b6-command"), old, { ordinal: 1 });
+    const command = {
+      ...base,
+      type: "command_execution" as const,
+      input: "make",
+      output: `${"line\n".repeat(4_000)}exited with exit code 2`,
+    };
+    const compactBase = (() => {
+      const {
+        toolName: _t,
+        input: _i,
+        output: _o,
+        type: _ty,
+        ...rest
+      } = makeDynamicToolItem(threadId, TurnItemId.make("item:b6-compaction"), old, { ordinal: 2 });
+      return rest;
+    })();
+    const compaction: OrchestrationV2TurnItem = {
+      ...compactBase,
+      type: "compaction",
+      driver: TEST_PROVIDER_DRIVER,
+    };
+    yield* write({
+      events: [
+        threadCreatedEvent("event:b6-thread", thread, old),
+        turnItemUpdatedEvent("event:b6-command", command),
+        turnItemUpdatedEvent("event:b6-compaction", compaction),
+      ],
+    });
+    const [row] = yield* sql<{ readonly payload_json: string }>`
+      SELECT payload_json FROM orchestration_v2_projection_turn_items
+      WHERE turn_item_id = ${command.id}
+    `;
+    assert.isDefined(row);
+    const archive = {
+      exportFileName: "thread.jsonl.zst",
+      exportSha256: "e".repeat(64),
+      exportRevision: "f".repeat(64),
+      archiveHost: "archive",
+      archiveLogicalPath: "home/thread.jsonl.zst",
+      verifiedAt: DateTime.formatIso(old),
+      verifiedLocation: "live",
+      evictedAt: DateTime.formatIso(old),
+    };
+    const stubJson = JSON.stringify({
+      ...JSON.parse(row!.payload_json),
+      evicted: {
+        exportSha256: archive.exportSha256,
+        exportRevision: archive.exportRevision,
+        evictedAt: archive.evictedAt,
+      },
+    });
+    const items = [{ itemId: String(command.id), payloadJson: row!.payload_json, stubJson }];
+    const readPayload = () =>
+      sql<{ readonly payload_json: string }>`
+        SELECT payload_json FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = ${command.id}
+      `.pipe(Effect.map((rows) => rows[0]?.payload_json));
+    for (const state of LEDGER_STATES_WITH_STUBS) {
+      const installed = yield* maintenance.installBodyStubs({
+        threadId: thread.id,
+        archive,
+        items,
+      });
+      assert.equal(installed.outcome, "evicted");
+      yield* sql`
+        UPDATE orchestration_v2_body_archive SET state = ${state}
+        WHERE thread_id = ${thread.id}
+      `;
+      const pruned = yield* pruneSteps;
+      assert.deepEqual(pruned, {
+        deletedStepCount: 0,
+        expiredOutputCount: 0,
+        deletedNodeCount: 0,
+      });
+      assert.equal(yield* readPayload(), stubJson);
+      yield* maintenance.restoreBodyStubs({ threadId: thread.id, items });
+      assert.equal(yield* readPayload(), row!.payload_json);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect("stops a mid-thread install when eviction is disabled before another chunk", () =>
   Effect.gen(function* () {

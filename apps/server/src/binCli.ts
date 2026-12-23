@@ -328,7 +328,7 @@ function makeSubcommandEntries(
     },
     {
       name: "history",
-      description: "Report what moving old thread history out of the database would free.",
+      description: "Report what old tool output could leave the database, or put it back.",
       load: () => import("./cli/history.ts").then((m) => m.historyCommand),
     },
     {

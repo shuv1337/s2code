@@ -7,6 +7,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "./ProjectionStore.ts";
 import { DEFERRED_WORK_ITEM_TYPES, STEP_NODE_ITEM_TYPES } from "./threadHistoryPaging.ts";
+import { LEDGER_STATES_WITH_STUBS } from "./ThreadBodyStub.ts";
 import { expireToolItemOutput } from "./toolItemStorage.ts";
 
 // A subagent's answer is stored in its parent, so its own steps age out first.
@@ -65,6 +66,12 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
     OR thread.thread_id IN (
       WITH RECURSIVE ${shownThreads(sql)}
       SELECT thread_id FROM shown WHERE thread_id IS NOT NULL
+    )
+    -- B6 body stubs must survive until their archive is restored or proven restored.
+    OR EXISTS (
+      SELECT 1 FROM orchestration_v2_body_archive AS archive
+      WHERE archive.thread_id = thread.thread_id
+        AND archive.state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
     )
   )`;
   // A provider's own subagent works in turns without a run.
@@ -290,7 +297,12 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
           WHERE attempt.run_id = node.run_id
           ORDER BY attempt.attempt_ordinal DESC LIMIT 1
         )
-      ))`;
+      ))
+      AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_body_archive AS archive
+        WHERE archive.thread_id = node.thread_id
+          AND archive.state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
+      )`;
     let deleted = 0;
     for (let cursor = Number.MAX_SAFE_INTEGER; ;) {
       const nodes = yield* sql<{

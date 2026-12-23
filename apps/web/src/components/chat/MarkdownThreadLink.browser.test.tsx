@@ -328,12 +328,13 @@ it.for([
       <MarkdownThreadLink environmentId={environmentId} threadRef={HERE} link={link} label={null} />
     </RegistryContext>,
   );
-  const chip = screen.getByRole("button", { name: "Thread, Thread on fs-17" });
+  const linkedLabel = linkedId === "saved-vm" ? "Saved VM" : "fs-17";
+  const chip = screen.getByRole("button", { name: `Thread, Thread on ${linkedLabel}` });
   await chip.click();
   const surface = linkedThreadSurface({
     viaEnvironmentId: environmentId,
     ...link,
-    label: "fs-17",
+    label: linkedLabel,
     title: null,
   });
   expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: surface.id, surfaces: [surface] });
@@ -370,7 +371,7 @@ it("reads through the link when a disconnected machine's thread is only cached h
     linkedThreadSurface({
       viaEnvironmentId: environmentId,
       ...link,
-      label: "fs-17",
+      label: "Saved VM",
       title: "Cached title",
     }),
   ]);

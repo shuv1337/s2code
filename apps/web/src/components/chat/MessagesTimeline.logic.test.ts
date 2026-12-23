@@ -629,10 +629,12 @@ describe("deriveMessagesTimelineRows", () => {
     const assistantItem = liveAssistant.item;
     // The answer can come long after the turn starts; the row times the compaction itself.
     const compactionStartedAt = DateTime.makeUnsafe(fixture.time(65));
-    const compactionAt = (status: "running" | "completed") => ({
+    const laterRunId = RunId.make("turn:later-compaction");
+    const compactionAt = (status: "running" | "completed", runId: RunId = fixture.runId) => ({
       ...liveAssistant,
       item: {
         ...assistantItem,
+        runId,
         type: "compaction" as const,
         status,
         driver: null,
@@ -652,9 +654,9 @@ describe("deriveMessagesTimelineRows", () => {
             ...(laterCompaction
               ? [
                   {
-                    ...compactionAt(status),
+                    ...compactionAt(status, laterRunId),
                     item: {
-                      ...compactionAt(status).item,
+                      ...compactionAt(status, laterRunId).item,
                       id: TurnItemId.make("later-compaction"),
                     },
                   },
@@ -664,7 +666,7 @@ describe("deriveMessagesTimelineRows", () => {
           optimisticMessages: [],
         }),
         isWorking: status === "running",
-        runningRunId: fixture.runId,
+        runningRunId: laterCompaction ? laterRunId : fixture.runId,
         activeTurnStartedAt: fixture.time(5),
         turnDiffSummaries: [],
         supportsConversationRollback: false,

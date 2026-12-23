@@ -595,8 +595,10 @@ export function resolveT3McpToolDefinition(
   if (name === null || !Object.hasOwn(T3_MCP_TOOLS, name)) return null;
   const fields = asSummaryInput(input);
   const configureArgs = name === "t3_thread_configure" ? asSummaryInput(fields?.args) : undefined;
-  const configureModelSelection = fields?.modelSelection ?? configureArgs?.modelSelection;
-  const configureAutoSettle = fields?.autoSettle ?? configureArgs?.autoSettle;
+  const configureModelSelection =
+    fields?.modelSelection !== undefined ? fields.modelSelection : configureArgs?.modelSelection;
+  const configureAutoSettle =
+    fields?.autoSettle !== undefined ? fields.autoSettle : configureArgs?.autoSettle;
   if (name === "t3_thread_configure" && configureAutoSettle !== undefined) {
     const object = configureModelSelection === undefined ? "thread auto-settle" : "thread settings";
     return tool(["Use", "Using", "Used", object], "thread-configure");

@@ -384,7 +384,6 @@ export const layer: Layer.Layer<
           Effect.map(({ providerTurns }) => providerTurns[0]),
           Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.undefined }),
         );
-    // refused_by: container_member · collision: `const storedProviderTurn = (threadId: ThreadId, providerTurnId:…` +5 more
     const makeDomainEvent =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (

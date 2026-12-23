@@ -91,7 +91,6 @@ import { withSpanAttributes } from "../observability.ts";
 import { isRelayHookPath, redactRelayHookUrl } from "../hooks/HookForwarder.ts";
 import * as RelayDb from "../db.ts";
 
-// Delegated IDs exceed the router's default 100-character limit; match the environment server.
 import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
 
 // Delegated IDs exceed the router's default 100-character limit; match the environment server.

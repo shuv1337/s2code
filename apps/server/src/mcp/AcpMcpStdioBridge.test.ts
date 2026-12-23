@@ -209,7 +209,6 @@ describe("AcpMcpStdioBridge", () => {
     }),
   );
 
-  // refused_by: statement_fold · collision: none (no common ancestor text)
   it.effect("stops a slow request and ends the upstream session once stdin closes", () =>
     Effect.gen(function* () {
       const input = new NodeStream.PassThrough();

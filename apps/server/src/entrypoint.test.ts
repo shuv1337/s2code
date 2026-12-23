@@ -7,9 +7,9 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { PRODUCT_ID } from "@t3tools/shared/productIdentity";
+import { PRODUCT_HOME_MARKER, PRODUCT_ID } from "@t3tools/shared/productIdentity";
 import { describe, expect, it } from "vite-plus/test";
-import { renderBootServiceUnit } from "./cloud/bootService.ts";
+import { BOOT_SERVICE_UNIT_FILE, renderBootServiceUnit } from "./cloud/bootService.ts";
 
 import { isEntrypoint } from "./entrypoint.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
@@ -113,11 +113,12 @@ describe("t3 CLI", () => {
       const baseDir = NodePath.join(dir, "t3-home");
       const stateDir = NodePath.join(baseDir, "userdata");
       const binDir = NodePath.join(dir, "bin");
-      const unitPath = NodePath.join(dir, ".config", "systemd", "user", "t3code.service");
+      const unitPath = NodePath.join(dir, ".config", "systemd", "user", BOOT_SERVICE_UNIT_FILE);
       const calls = NodePath.join(dir, "calls.log");
       for (const path of [stateDir, binDir, NodePath.dirname(unitPath)]) {
         NodeFS.mkdirSync(path, { recursive: true });
       }
+      NodeFS.writeFileSync(NodePath.join(baseDir, PRODUCT_HOME_MARKER), `${PRODUCT_ID}\n`);
       const database = new NodeSqlite.DatabaseSync(NodePath.join(stateDir, "statev2.sqlite"));
       database.exec("CREATE TABLE fixture (id INTEGER)");
       database.close();

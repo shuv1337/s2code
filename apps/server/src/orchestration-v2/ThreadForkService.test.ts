@@ -134,7 +134,6 @@ const planFork = (
     });
   }).pipe(Effect.provide(ThreadForkService.layer));
 
-// refused_by: rename_vs_edit_guard · collision: none (1 contested hunk(s), neither side deleted the other's lines)
 it.effect("resets a fork's pin, snooze and settle state but keeps its origin and delegation", () =>
   Effect.gen(function* () {
     const linkOrigin = { sessionId: "mcp-session:fork-source", label: "Linked laptop" };

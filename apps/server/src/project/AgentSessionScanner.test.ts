@@ -1699,7 +1699,6 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
-    // refused_by: statement_fold · collision: none (no common ancestor text)
     it.effect("attributes a Pi session only to its complete header workspace", () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
