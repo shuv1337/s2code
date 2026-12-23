@@ -8,7 +8,7 @@ const HistoryArchiveHost = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-
 
 /** Which settled threads may have their large tool bodies moved out of the database. */
 const HistoryEvictionSettings = Schema.Struct({
-  /** No build evicts yet: every mode only allows the read-only report. */
+  /** Off and dry_run never write; on runs the background eviction writer. */
   mode: HistoryEvictionMode.pipe(Schema.withDecodingDefault(Effect.succeed("off" as const))),
   childAfterDays: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(7))),
   /** Null leaves every top-level thread alone. */

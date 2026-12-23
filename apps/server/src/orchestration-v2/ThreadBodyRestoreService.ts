@@ -91,6 +91,11 @@ export class ThreadBodyRestore extends Context.Service<
     readonly ensureRestored: (threadId: ThreadId) => Effect.Effect<void, ThreadBodyRestoreError>;
     /** Puts every evicted body back in the database. Returns how many there were. */
     readonly restoreThread: (threadId: ThreadId) => Effect.Effect<number, ThreadBodyRestoreError>;
+    /** The per-thread lock restoration takes, shared with the eviction writer. */
+    readonly withThreadLock: <A, E, R>(
+      threadId: ThreadId,
+      effect: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
     readonly evictedThreadIds: Effect.Effect<ReadonlyArray<ThreadId>, SqlError.SqlError>;
     /** Restores any evicted thread that changes, whichever way the change came in. */
     readonly start: <E>(
@@ -381,6 +386,7 @@ const make = Effect.gen(function* () {
     withArchivedBodies,
     ensureRestored,
     restoreThread,
+    withThreadLock: locks.withLock,
     evictedThreadIds,
     start,
   });
@@ -394,6 +400,9 @@ export const layerNone = Layer.succeed(ThreadBodyRestore, {
   withArchivedBodies: Effect.succeed,
   ensureRestored: Effect.fn("ThreadBodyRestore.ensureRestored")(() => Effect.void),
   restoreThread: Effect.fn("ThreadBodyRestore.restoreThread")(() => Effect.succeed(0)),
+  withThreadLock: Effect.fn("ThreadBodyRestore.withThreadLock")(
+    <A, E, R>(_threadId: ThreadId, effect: Effect.Effect<A, E, R>) => effect,
+  ),
   evictedThreadIds: Effect.succeed([]),
   start: Effect.fn("ThreadBodyRestore.start")(() => Effect.void),
 });

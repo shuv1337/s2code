@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import type * as SessionRecall from "../mcp/SessionRecallService.ts";
 import { readStorage } from "../persistence/DatabaseMaintenance.ts";
@@ -80,12 +81,27 @@ const parsePayload = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unk
 
 type AskArchive = SessionRecall.SessionRecallService["Service"]["verify"];
 
-interface EvictionCutoffs {
+export interface EvictionCutoffs {
   readonly now: string;
   readonly childSettledBefore: string;
   readonly topLevelSettledBefore: string | null;
   readonly unchangedSince: string;
 }
+
+/** The cutoffs a pass at `now` compares a thread against under `settings`. */
+export const evictionCutoffs = (
+  now: DateTime.Utc,
+  settings: Pick<HistoryEvictionSettings, "childAfterDays" | "topLevelAfterDays" | "quietHours">,
+): EvictionCutoffs => {
+  const daysAgo = (days: number) => DateTime.formatIso(DateTime.subtract(now, { days }));
+  return {
+    now: DateTime.formatIso(now),
+    childSettledBefore: daysAgo(settings.childAfterDays),
+    topLevelSettledBefore:
+      settings.topLevelAfterDays === null ? null : daysAgo(settings.topLevelAfterDays),
+    unchangedSince: DateTime.formatIso(DateTime.subtract(now, { hours: settings.quietHours })),
+  };
+};
 
 interface ThreadRow {
   readonly thread_id: ThreadId;
@@ -94,7 +110,7 @@ interface ThreadRow {
   readonly reason: HistoryEvictionSkipReason | null;
 }
 
-interface PlannedThread {
+export interface PlannedThread {
   readonly threadId: ThreadId;
   readonly isChild: boolean;
 }
@@ -117,6 +133,34 @@ const readLedger = Effect.fn("ThreadBodyEviction.readLedger")(function* () {
     tables.length === 0
       ? sql`SELECT NULL AS thread_id, NULL AS state WHERE 0`
       : sql`SELECT thread_id, state FROM orchestration_v2_body_archive`
+  }`;
+  const counts = yield* sql<{ readonly state: string; readonly count: number }>`
+    SELECT state, COUNT(*) AS count FROM (${rows}) GROUP BY state
+  `;
+  const count = (state: string) => counts.find((row) => row.state === state)?.count ?? 0;
+  return {
+    rows,
+    counts: {
+      evicting: count("evicting"),
+      evicted: count("evicted"),
+      aborted: count("aborted"),
+      restoring: count("restoring"),
+      restored: count("restored"),
+      restoreFailed: count("restore_failed"),
+    },
+  };
+}, NodeSqliteClient.readOnly);
+/** The same ledger read without one thread's own row, for re-checking that thread in a write transaction. */
+const readLedgerExcluding = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_v2_body_archive'
+  `;
+  const rows = sql`${
+    tables.length === 0
+      ? sql`SELECT NULL AS thread_id, NULL AS state WHERE 0`
+      : sql`SELECT thread_id, state FROM orchestration_v2_body_archive
+          WHERE thread_id <> ${threadId}`
   }`;
   const counts = yield* sql<{ readonly state: string; readonly count: number }>`
     SELECT state, COUNT(*) AS count FROM (${rows}) GROUP BY state
@@ -326,20 +370,11 @@ const makeStubSizes = Effect.fn("ThreadBodyEviction.makeStubSizes")(function* (e
 });
 type StubSizes = Effect.Success<ReturnType<typeof makeStubSizes>>;
 
-/**
- * Picks up to `room` threads whose bodies may be evicted, and counts why others keep theirs. It
- * reads no more bodies once the batch is full. Leaves come first: a parent waits until every
- * descendant is known to be at rest with no body left to evict.
- */
-const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
-  cutoffs: EvictionCutoffs,
-  ledger: Ledger,
+const makeDescendantWaiter = (
+  rows: ReadonlyArray<ThreadRow>,
+  children: ReadonlyMap<string, ReadonlyArray<ChildEdge>>,
   stubs: StubSizes,
-  isViewed: (threadId: ThreadId) => boolean,
-  room: number,
-) {
-  const rows = yield* classifyThreads(cutoffs, ledger);
-  const children = yield* readChildren();
+) => {
   const byId = new Map(rows.map((row) => [row.thread_id, row]));
   const evictable = new Map<ThreadId, boolean>();
   const hasBodies = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -349,7 +384,6 @@ const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
     evictable.set(threadId, found);
     return found;
   });
-
   const waitsForDescendant = Effect.fnUntraced(function* (threadId: ThreadId) {
     const seen = new Set<string>([threadId]);
     const queue: Array<string> = [threadId];
@@ -372,6 +406,25 @@ const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
     }
     return false;
   });
+  return { waitsForDescendant, hasBodies };
+};
+
+/**
+ * Picks up to `room` threads whose bodies may be evicted, and counts why others keep theirs. It
+ * reads no more bodies once the batch is full. Leaves come first: a parent waits until every
+ * descendant is known to be at rest with no body left to evict.
+ */
+const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
+  cutoffs: EvictionCutoffs,
+  ledger: Ledger,
+  stubs: StubSizes,
+  isViewed: (threadId: ThreadId) => boolean,
+  room: number,
+  exclude?: ReadonlySet<ThreadId>,
+) {
+  const rows = yield* classifyThreads(cutoffs, ledger);
+  const children = yield* readChildren();
+  const { waitsForDescendant, hasBodies } = makeDescendantWaiter(rows, children, stubs);
 
   const batch: Array<PlannedThread> = [];
   const unread: Array<PlannedThread> = [];
@@ -379,6 +432,7 @@ const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
   for (const row of rows) {
     const thread = { threadId: row.thread_id, isChild: row.is_child !== 0 };
     if (row.reason !== null) skipped[row.reason] += 1;
+    else if (exclude?.has(row.thread_id) === true) continue;
     else if (batch.length >= room) unread.push(thread);
     else if (isViewed(thread.threadId)) skipped.viewed += 1;
     else if (!(yield* hasBodies(thread.threadId))) skipped.nothing_to_evict += 1;
@@ -388,8 +442,72 @@ const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
   return { batch, unread, skipped } satisfies EvictionPlan;
 });
 
+/**
+ * Re-checks one thread's rules on the current connection, for a write transaction about to stub
+ * its rows. The thread's own ledger row is ignored so an in-progress chunked install still passes;
+ * its descendants are checked exactly as a fresh plan would.
+ */
+export const isThreadEligibleForEviction = Effect.fn("ThreadBodyEviction.isThreadEligible")(
+  function* ({
+    threadId,
+    cutoffs,
+    isViewed = () => false,
+  }: {
+    readonly threadId: ThreadId;
+    readonly cutoffs: EvictionCutoffs;
+    readonly isViewed?: (threadId: ThreadId) => boolean;
+  }): Effect.fn.Return<boolean, SqlError.SqlError, SqlClient.SqlClient> {
+    const ledger = yield* readLedgerExcluding(threadId);
+    const rows = yield* classifyThreads(cutoffs, ledger);
+    const target = rows.find((row) => row.thread_id === threadId);
+    if (target === undefined || target.reason !== null || isViewed(threadId)) return false;
+    const children = yield* readChildren();
+    const { waitsForDescendant } = makeDescendantWaiter(
+      rows,
+      children,
+      yield* makeStubSizes(cutoffs.now),
+    );
+    return !(yield* waitsForDescendant(threadId));
+  },
+);
+
+export interface NextEvictionCandidate {
+  /** The next thread to evict, or null when none is eligible or the canary cap is full. */
+  readonly candidate: PlannedThread | null;
+  readonly capReached: boolean;
+}
+
+/** One candidate for the background writer, honouring the canary cap and child-first order. */
+export const selectNextEvictionCandidate = Effect.fn("ThreadBodyEviction.nextCandidate")(
+  function* ({
+    settings,
+    isViewed = () => false,
+    exclude,
+  }: {
+    readonly settings: HistoryEvictionSettings;
+    readonly isViewed?: (threadId: ThreadId) => boolean;
+    readonly exclude?: ReadonlySet<ThreadId>;
+  }): Effect.fn.Return<NextEvictionCandidate, SqlError.SqlError, SqlClient.SqlClient> {
+    const now = yield* DateTime.now;
+    const cutoffs = evictionCutoffs(now, settings);
+    const ledger = yield* readLedger();
+    const used =
+      ledger.counts.evicting +
+      ledger.counts.evicted +
+      ledger.counts.aborted +
+      ledger.counts.restoring +
+      ledger.counts.restoreFailed;
+    const room =
+      settings.maxThreads === null ? Number.POSITIVE_INFINITY : settings.maxThreads - used;
+    if (room <= 0) return { candidate: null, capReached: true };
+    const stubs = yield* makeStubSizes(cutoffs.now);
+    const { batch } = yield* planEviction(cutoffs, ledger, stubs, isViewed, 1, exclude);
+    return { candidate: batch[0] ?? null, capReached: false };
+  },
+);
+
 /** Where the archive files the export, or none when it lies outside the archived home folder. */
-const archivePathOf = Effect.fn("ThreadBodyEviction.archivePathOf")(
+export const archivePathOf = Effect.fn("ThreadBodyEviction.archivePathOf")(
   function* (filePath: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -486,14 +604,7 @@ export const makeHistoryEvictionReport = Effect.fn("ThreadBodyEviction.report")(
 }: HistoryEvictionReportInput) {
   const now = yield* DateTime.now;
   const generatedAt = DateTime.formatIso(now);
-  const daysAgo = (days: number) => DateTime.formatIso(DateTime.subtract(now, { days }));
-  const cutoffs: EvictionCutoffs = {
-    now: generatedAt,
-    childSettledBefore: daysAgo(settings.childAfterDays),
-    topLevelSettledBefore:
-      settings.topLevelAfterDays === null ? null : daysAgo(settings.topLevelAfterDays),
-    unchangedSince: DateTime.formatIso(DateTime.subtract(now, { hours: settings.quietHours })),
-  };
+  const cutoffs = evictionCutoffs(now, settings);
   const ledger = yield* readLedger();
   const stubs = yield* makeStubSizes(generatedAt);
   const { evicting, evicted, aborted, restoring, restoreFailed } = ledger.counts;

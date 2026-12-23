@@ -63,7 +63,8 @@ command.
 
 [ProjectionMaintenance](../../apps/server/src/orchestration-v2/ProjectionMaintenance.ts) is the only
 writer of previews and restored bodies. Neither is an event, and neither may touch `updated_at`:
-clients cache fetched bodies by it.
+clients cache fetched bodies by it. Rollout, dry-run, restore and compaction procedures live in the
+[history eviction runbook](../operations/history-eviction.md).
 
 ## Turn completion and checkpoints
 

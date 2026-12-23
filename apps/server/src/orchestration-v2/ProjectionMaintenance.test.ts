@@ -38,6 +38,7 @@ import * as EventStore from "./EventStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import { evictionCutoffs, isThreadEligibleForEviction } from "./ThreadBodyEvictionPlanner.ts";
 import {
   makeDynamicToolItem,
   makeMessage,
@@ -563,6 +564,190 @@ it.effect(
       assert.equal(yield* install("second", swaps), 2);
       assert.deepEqual(yield* record, [{ state: "evicted", sha: "second" }]);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("installs body stubs in chunks, re-checks eligibility, and aborts mid-thread", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const { write } = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const nowIso = DateTime.formatIso(now);
+    const old = DateTime.subtract(now, { days: 60 });
+    const thread = {
+      ...makeThread(ThreadId.make("thread:body-stubs-chunks"), old),
+      settledOverride: "settled" as const,
+      settledAt: old,
+    };
+    yield* write({ events: [threadCreated(thread, old)] });
+    yield* sql`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+      INSERT INTO orchestration_v2_projection_turn_items (
+        turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json
+      )
+      SELECT
+        'item:' || i, ${thread.id}, i, 'reasoning', 'completed', '2026-01-01T00:00:00.000Z',
+        json_object('type', 'reasoning', 'status', 'completed', 'text', hex(zeroblob(600)))
+      FROM n
+    `;
+    const rows = yield* sql<{ readonly turn_item_id: string; readonly payload_json: string }>`
+      SELECT turn_item_id, payload_json FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${thread.id} ORDER BY turn_item_id
+    `;
+    const swaps = rows.map((row) => ({
+      itemId: row.turn_item_id,
+      payloadJson: row.payload_json,
+      stubJson: `{"evicted":{},"text":"preview","type":"reasoning"}`,
+    }));
+    const archive = {
+      exportFileName: "thread.jsonl.zst",
+      exportSha256: "a".repeat(64),
+      exportRevision: "b".repeat(64),
+      archiveHost: "archive",
+      archiveLogicalPath: "home/thread.jsonl.zst",
+      verifiedAt: nowIso,
+      verifiedLocation: "live",
+      evictedAt: nowIso,
+    };
+    const cutoffs = evictionCutoffs(now, {
+      childAfterDays: 7,
+      topLevelAfterDays: 30,
+      quietHours: 24,
+    });
+    let chunks = 0;
+    const aborted: Array<number> = [];
+    const installed = yield* maintenance.installBodyStubs({
+      threadId: thread.id,
+      archive,
+      items: swaps,
+      verifyEligibility: isThreadEligibleForEviction({
+        threadId: thread.id,
+        cutoffs,
+      }),
+      onChunk: () =>
+        Effect.gen(function* () {
+          chunks += 1;
+          if (chunks === 1) {
+            yield* sql`
+              UPDATE orchestration_v2_projection_threads
+              SET payload_json = json_set(payload_json, '$.settledOverride', 'active')
+              WHERE thread_id = ${thread.id}
+            `;
+          }
+        }).pipe(Effect.orDie),
+      onAborted: ({ installed: count }) =>
+        Effect.sync(() => {
+          aborted.push(count);
+        }),
+    });
+    assert.equal(installed, 50);
+    assert.equal(chunks, 1);
+    assert.deepEqual(aborted, [50]);
+    const [ledger] = yield* sql<{ readonly state: string }>`
+      SELECT state FROM orchestration_v2_body_archive WHERE thread_id = ${thread.id}
+    `;
+    assert.equal(ledger?.state, "aborted");
+    const stubbed = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${thread.id} AND json_type(payload_json, '$.evicted') IS NOT NULL
+    `;
+    assert.equal(stubbed[0]?.count, 50);
+    yield* maintenance.restoreBodyStubs({
+      threadId: thread.id,
+      items: swaps.slice(0, 50),
+    });
+    const restored = yield* sql<{ readonly payload_json: string }>`
+      SELECT payload_json FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${thread.id} ORDER BY turn_item_id
+    `;
+    assert.deepEqual(
+      restored.map((row) => row.payload_json),
+      rows.map((row) => row.payload_json),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("aborts a chunked install when a row changes before its chunk", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const { write } = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const nowIso = DateTime.formatIso(now);
+    const thread = makeThread(ThreadId.make("thread:body-stubs-cas-race"), now);
+    yield* write({ events: [threadCreated(thread, now)] });
+    yield* sql`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+      INSERT INTO orchestration_v2_projection_turn_items (
+        turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json
+      )
+      SELECT
+        'item:' || i, ${thread.id}, i, 'reasoning', 'completed', '2026-01-01T00:00:00.000Z',
+        json_object('type', 'reasoning', 'status', 'completed', 'text', hex(zeroblob(600)))
+      FROM n
+    `;
+    const rows = yield* sql<{
+      readonly turn_item_id: string;
+      readonly payload_json: string;
+      readonly updated_at: string;
+    }>`
+      SELECT turn_item_id, payload_json, updated_at FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${thread.id} ORDER BY turn_item_id
+    `;
+    const swaps = rows.map((row) => ({
+      itemId: row.turn_item_id,
+      payloadJson: row.payload_json,
+      stubJson: `{"evicted":{},"text":"preview","type":"reasoning"}`,
+    }));
+    const changedId = swaps[50]!.itemId;
+    let aborted = false;
+    const installed = yield* maintenance.installBodyStubs({
+      threadId: thread.id,
+      archive: {
+        exportFileName: "thread.jsonl.zst",
+        exportSha256: "c".repeat(64),
+        exportRevision: "d".repeat(64),
+        archiveHost: "archive",
+        archiveLogicalPath: "home/thread.jsonl.zst",
+        verifiedAt: nowIso,
+        verifiedLocation: "live",
+        evictedAt: nowIso,
+      },
+      items: swaps,
+      onChunk: ({ chunk }) =>
+        chunk === 0
+          ? sql`
+              UPDATE orchestration_v2_projection_turn_items
+              SET payload_json = json_set(payload_json, '$.text', 'changed')
+              WHERE turn_item_id = ${changedId}
+            `.pipe(Effect.orDie, Effect.asVoid)
+          : Effect.void,
+      onAborted: () =>
+        Effect.sync(() => {
+          aborted = true;
+        }),
+    });
+    assert.equal(installed, 50);
+    assert.isTrue(aborted);
+    const [ledger] = yield* sql<{ readonly state: string }>`
+      SELECT state FROM orchestration_v2_body_archive WHERE thread_id = ${thread.id}
+    `;
+    assert.equal(ledger?.state, "aborted");
+    const unchangedUpdatedAt = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${thread.id} AND updated_at = '2026-01-01T00:00:00.000Z'
+    `;
+    assert.equal(unchangedUpdatedAt[0]?.count, 60);
+    yield* maintenance.restoreBodyStubs({
+      threadId: thread.id,
+      items: swaps.slice(0, 50),
+    });
+    const changed = yield* sql<{ readonly payload_json: string }>`
+      SELECT payload_json FROM orchestration_v2_projection_turn_items
+      WHERE turn_item_id = ${changedId}
+    `;
+    assert.include(changed[0]?.payload_json ?? "", "changed");
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("a deleted run-fork source stays until its last live fork is deleted", () =>
