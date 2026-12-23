@@ -426,8 +426,9 @@ interface ScopedThreadRow {
 
 /**
  * Re-checks one thread's rules on the current connection, for a write transaction about to stub
- * its rows. The query is scoped to the thread and only walks descendants reachable from it; the
- * target's own ledger row is ignored so an in-progress chunked install still passes.
+ * its rows. The query is scoped to the thread and only walks descendants and run-fork chains
+ * reachable from it (using the root and live-fork indexes); the target's own ledger row is ignored
+ * so an in-progress chunked install still passes.
  */
 export const isThreadEligibleForEviction = Effect.fn("ThreadBodyEviction.isThreadEligible")(
   function* ({
@@ -496,6 +497,57 @@ export const isThreadEligibleForEviction = Effect.fn("ThreadBodyEviction.isThrea
             THEN json_extract(child.payload_json, '$.lineage.rootThreadId') END
             IN ((SELECT root_thread_id FROM root), parent.thread_id)
         )
+    ),
+    scope_ids(thread_id) AS (
+      SELECT ${threadId}
+      UNION
+      SELECT descendant.thread_id
+      FROM descendants AS descendant
+      WHERE descendant.thread_id IS NOT NULL AND descendant.thread_id <> ${threadId}
+    ),
+    fork_chain(origin_thread_id, thread_id, root_thread_id) AS (
+      SELECT
+        scope_id.thread_id,
+        scope_id.thread_id,
+        COALESCE((
+          SELECT CASE WHEN json_valid(thread.payload_json)
+            THEN json_extract(thread.payload_json, '$.lineage.rootThreadId') END
+          FROM orchestration_v2_projection_threads AS thread
+          WHERE thread.thread_id = scope_id.thread_id
+        ), scope_id.thread_id)
+      FROM scope_ids AS scope_id
+      UNION
+      SELECT
+        chain.origin_thread_id,
+        fork.thread_id,
+        COALESCE(CASE WHEN json_valid(fork.payload_json)
+          THEN json_extract(fork.payload_json, '$.lineage.rootThreadId') END,
+          fork.thread_id)
+      FROM fork_chain AS chain
+      JOIN orchestration_v2_projection_threads AS fork
+        ON (CASE WHEN json_valid(fork.payload_json)
+            THEN json_extract(fork.payload_json, '$.lineage.rootThreadId') END)
+            = chain.root_thread_id
+        AND (CASE WHEN json_valid(fork.payload_json)
+            THEN json_extract(fork.payload_json, '$.forkedFrom.threadId') END)
+            = chain.thread_id
+      WHERE (CASE WHEN json_valid(fork.payload_json)
+          THEN json_extract(fork.payload_json, '$.forkedFrom.type') END) = 'run'
+      UNION
+      SELECT
+        chain.origin_thread_id,
+        fork.thread_id,
+        COALESCE(CASE WHEN json_valid(fork.payload_json)
+          THEN json_extract(fork.payload_json, '$.lineage.rootThreadId') END,
+          fork.thread_id)
+      FROM fork_chain AS chain
+      JOIN orchestration_v2_projection_threads AS fork
+        ON fork.deleted_at IS NULL
+        AND (CASE WHEN json_valid(fork.payload_json)
+          THEN json_extract(fork.payload_json, '$.forkedFrom.type') END) = 'run'
+        AND (CASE WHEN json_valid(fork.payload_json)
+          THEN json_extract(fork.payload_json, '$.forkedFrom.threadId') END)
+          = chain.thread_id
     ),
     thread_scope(thread_id, updated_at, p, is_target, remote, deleted, thread_exists) AS (
       SELECT target.thread_id, target.updated_at, target.p, 1, 0, 0, 1
@@ -584,19 +636,24 @@ export const isThreadEligibleForEviction = Effect.fn("ThreadBodyEviction.isThrea
         WHEN json_extract(scope.p, '$.snoozedUntil') > ${cutoffs.now} THEN 'snoozed'
         WHEN json_extract(scope.p, '$.guestShare') IS NOT NULL THEN 'guest_shared'
         WHEN EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_threads AS fork
-          WHERE fork.deleted_at IS NULL
+          SELECT 1
+          FROM fork_chain AS chain
+          JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = chain.thread_id
+          WHERE chain.origin_thread_id = scope.thread_id
+            AND chain.thread_id <> scope.thread_id
+            AND fork.deleted_at IS NULL
             AND (CASE WHEN json_valid(fork.payload_json)
               THEN json_extract(fork.payload_json, '$.forkedFrom.type') END) = 'run'
-            AND (CASE WHEN json_valid(fork.payload_json)
-              THEN json_extract(fork.payload_json, '$.forkedFrom.threadId') END)
-              = scope.thread_id
         ) OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_context_transfers AS transfer
+          SELECT 1
+          FROM fork_chain AS chain
+          JOIN orchestration_v2_projection_context_transfers AS transfer
+            ON transfer.source_thread_id = chain.thread_id
           JOIN orchestration_v2_projection_threads AS target
             ON target.thread_id = transfer.target_thread_id
-          WHERE transfer.type = 'merge_back' AND transfer.status = 'pending'
-            AND transfer.source_thread_id = scope.thread_id
+          WHERE chain.origin_thread_id = scope.thread_id
+            AND transfer.type = 'merge_back'
+            AND transfer.status = 'pending'
             AND target.deleted_at IS NULL
         ) THEN 'shown_by_fork'
         WHEN scope.is_child = 0 AND ${cutoffs.topLevelSettledBefore} IS NULL THEN 'top_level_off'
