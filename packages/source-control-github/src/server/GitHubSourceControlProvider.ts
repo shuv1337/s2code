@@ -33,6 +33,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 
+import * as GitHubCredentials from "./GitHubCredentials.ts";
 import { ACCESS_HINT_STAKES, GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubRest from "./GitHubRest.ts";
@@ -223,6 +224,7 @@ function environmentTokenVariable(environment: NodeJS.ProcessEnv): string | null
 // `gh auth status` may not know environment tokens; check the API.
 export const makeDiscovery = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
+  const credentials = yield* Effect.serviceOption(GitHubCredentials.GitHubCredentials);
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const process = yield* makeGhProcess;
   const environment = yield* HostProcess.Environment;
@@ -250,6 +252,18 @@ export const makeDiscovery = Effect.gen(function* () {
         },
         spec: { ...discovery, parseAuth: (input) => parseGitHubAuth(input, settings) },
       });
+      if (Option.isSome(credentials)) {
+        const authenticatedHosts = new Set<string>();
+        if (cli.auth.status === "authenticated" && Option.isSome(cli.auth.host)) {
+          authenticatedHosts.add(cli.auth.host.value);
+        }
+        for (const entry of cli.auth.accounts ?? []) {
+          if (entry.authenticated) authenticatedHosts.add(entry.host);
+        }
+        yield* Effect.forEach(authenticatedHosts, (host) => credentials.value.invalidate(host), {
+          discard: true,
+        });
+      }
       const saved = yield* Effect.result(
         requireSettingsSecretLiteral(settings.tokens["github.com"], current?.secretProviders ?? {}),
       );

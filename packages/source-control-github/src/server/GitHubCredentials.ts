@@ -1,15 +1,18 @@
 import { normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
-import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -21,6 +24,7 @@ import {
 } from "@t3tools/source-control-core/shared/definition";
 import {
   requireSettingsSecretLiteral,
+  VcsProcessExitError,
   type ServerSettings,
   type SettingsSecretUnresolvedError,
 } from "@t3tools/contracts";
@@ -34,8 +38,23 @@ import { makeGhProcess } from "./gitHubCliProcess.ts";
  */
 export const GH_PROCESS_CONCURRENCY = { key: "gh", limit: 4 } as const;
 
-const TOKEN_TTL = Duration.minutes(5);
-const MISSING_TTL = Duration.seconds(10);
+const CACHE_CAPACITY = 32;
+const TOKEN_TTL_MS = Duration.toMillis(Duration.minutes(5));
+const MISSING_TTL_MS = Duration.toMillis(Duration.seconds(10));
+const CLI_FAILURE_BACKOFF_STEPS_MS = [
+  Duration.toMillis(Duration.seconds(30)),
+  Duration.toMillis(Duration.seconds(60)),
+  Duration.toMillis(Duration.seconds(120)),
+  Duration.toMillis(Duration.seconds(300)),
+] as const;
+
+const KEYRING_OR_AUTH_LOCK_PATTERN =
+  /\b(?:keyring|keychain|seckeychain|secret[\s-]*service|libsecret|kwallet|gnome-keyring|org\.freedesktop\.secrets|dbus|auth[\s-]*lock)\b|cannot unlock|collection\s+(?:is\s+)?locked|user interaction is not allowed/i;
+
+const cliFailureCooldownMs = (attempt: number): number =>
+  CLI_FAILURE_BACKOFF_STEPS_MS[
+    Math.min(Math.max(0, attempt - 1), CLI_FAILURE_BACKOFF_STEPS_MS.length - 1)
+  ]!;
 
 export const GitHubCredentialSource = Schema.Literals(["settings", "app", "env", "gh"]);
 export type GitHubCredentialSource = typeof GitHubCredentialSource.Type;
@@ -166,6 +185,10 @@ export type GitHubCredentialUnavailableError =
   | GitHubCliTimeoutError
   | SettingsSecretUnresolvedError;
 
+export interface GitHubCredentialGetOptions {
+  readonly bypassCooldown?: boolean;
+}
+
 export class GitHubCredentials extends Context.Service<
   GitHubCredentials,
   {
@@ -176,6 +199,7 @@ export class GitHubCredentials extends Context.Service<
     readonly get: (
       host: string,
       repository?: string | null,
+      options?: GitHubCredentialGetOptions,
     ) => Effect.Effect<GitHubCredential, GitHubCredentialUnavailableError>;
     /** The token saved in Settings for `host`, which outranks every other source. */
     readonly saved: (
@@ -220,6 +244,31 @@ export function environmentToken(
   return null;
 }
 
+type GitHubCliBackoffError = GitHubCliTimeoutError | GitHubCliFailedError;
+
+interface CacheEntry {
+  readonly exit: Exit.Exit<GitHubCredential, GitHubCredentialUnavailableError>;
+  readonly expiresAt: number;
+}
+
+interface HostBackoff {
+  readonly attempt: number;
+  readonly retryAt: number;
+  readonly error: GitHubCliBackoffError;
+}
+
+interface InFlightHostLookup {
+  readonly key: string;
+  readonly done: Deferred.Deferred<GitHubCredential, GitHubCredentialUnavailableError>;
+  fiber: Fiber.Fiber<void> | undefined;
+  waiters: number;
+  settled: boolean;
+  invalidated: boolean;
+}
+
+const isBackoffError = (error: GitHubCredentialUnavailableError): error is GitHubCliBackoffError =>
+  error._tag === "GitHubCliTimeoutError" || error._tag === "GitHubCliFailedError";
+
 /** @public */
 export const make = Effect.gen(function* () {
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
@@ -227,6 +276,52 @@ export const make = Effect.gen(function* () {
   const crypto = yield* Digest.Digest;
   const environment = yield* HostProcess.Environment;
   const workingDirectory = yield* HostProcess.WorkingDirectory;
+  const scope = yield* Effect.scope;
+
+  const entries = new Map<string, CacheEntry>();
+  const backoff = new Map<string, HostBackoff>();
+  const inFlight = new Map<string, InFlightHostLookup>();
+
+  const setCacheEntry = (key: string, entry: CacheEntry) => {
+    entries.delete(key);
+    if (entries.size >= CACHE_CAPACITY) {
+      const oldest = entries.keys().next().value;
+      if (oldest !== undefined) entries.delete(oldest);
+    }
+    entries.set(key, entry);
+  };
+
+  const clearHostCache = (host: string) => {
+    for (const key of entries.keys()) {
+      if (key === host || key.startsWith(`${host}\u0000`)) {
+        entries.delete(key);
+      }
+    }
+  };
+
+  const clearHostFailures = (host: string) => {
+    for (const [key, entry] of entries) {
+      if ((key === host || key.startsWith(`${host}\u0000`)) && Exit.isFailure(entry.exit)) {
+        entries.delete(key);
+      }
+    }
+  };
+
+  const setHostBackoff = (host: string, entry: HostBackoff, now: number) => {
+    backoff.delete(host);
+    if (backoff.size >= CACHE_CAPACITY) {
+      for (const [candidate, existing] of backoff) {
+        if (existing.retryAt <= now) {
+          backoff.delete(candidate);
+        }
+      }
+    }
+    if (backoff.size >= CACHE_CAPACITY) {
+      const oldest = backoff.keys().next().value;
+      if (oldest !== undefined) backoff.delete(oldest);
+    }
+    backoff.set(host, entry);
+  };
 
   const fingerprintOf = (host: string, token: string) =>
     crypto.digest(Digest.sha256, new TextEncoder().encode(token)).pipe(
@@ -234,8 +329,9 @@ export const make = Effect.gen(function* () {
       Effect.orDie,
     );
 
-  const fromGh = (host: string, account: string | undefined) =>
-    process
+  // Runs inside `lookup`/`fromActive`, which own the span.
+  const fromGh = Effect.fnUntraced(function* (host: string, account: string | undefined) {
+    const output = yield* process
       .run({
         operation: "GitHubCredentials.get",
         command: "gh",
@@ -255,6 +351,7 @@ export const make = Effect.gen(function* () {
           GH_ENTERPRISE_TOKEN: "",
           GITHUB_ENTERPRISE_TOKEN: "",
         },
+        allowNonZeroExit: true,
         timeoutMs: 10_000,
         concurrency: GH_PROCESS_CONCURRENCY,
       })
@@ -266,17 +363,50 @@ export const make = Effect.gen(function* () {
             ? new GitHubCliMissingError({ host })
             : // gh exits non-zero with "no oauth token" when it has no login for the host.
               error._tag === "VcsProcessExitError"
-              ? new GitHubNotSignedInError({ host, ...(account === undefined ? {} : { account }) })
+              ? new GitHubNotSignedInError({
+                  host,
+                  ...(account === undefined ? {} : { account }),
+                })
               : error._tag === "VcsProcessTimeoutError"
                 ? new GitHubCliTimeoutError({ host, timeoutMs: error.timeoutMs, cause: error })
                 : new GitHubCliFailedError({ host, cause: error }),
         ),
-        Effect.map((output) => output.stdout.trim()),
-        Effect.filterOrFail(
-          (token) => token !== "",
-          () => new GitHubNotSignedInError({ host, ...(account === undefined ? {} : { account }) }),
-        ),
       );
+
+    if (output.exitCode !== 0) {
+      if (KEYRING_OR_AUTH_LOCK_PATTERN.test(output.stderr)) {
+        return yield* new GitHubCliFailedError({
+          host,
+          cause: VcsProcessExitError.fromProcessExit(
+            {
+              operation: "GitHubCredentials.get",
+              command: "gh",
+              cwd: workingDirectory,
+            },
+            {
+              exitCode: output.exitCode,
+              stderr: output.stderr,
+              stderrTruncated: output.stderrTruncated,
+            },
+            "command-failed",
+          ),
+        });
+      }
+      return yield* new GitHubNotSignedInError({
+        host,
+        ...(account === undefined ? {} : { account }),
+      });
+    }
+
+    const token = output.stdout.trim();
+    if (token === "") {
+      return yield* new GitHubNotSignedInError({
+        host,
+        ...(account === undefined ? {} : { account }),
+      });
+    }
+    return token;
+  });
 
   /** The login gh uses for `host` when none is asked for, read from its config without a request. */
   const activeAccount = (host: string) =>
@@ -331,8 +461,10 @@ export const make = Effect.gen(function* () {
   const cacheKey = (host: string, accounts: ReadonlyArray<string>) =>
     [host, ...accounts].join("\u0000");
 
-  const lookup = Effect.fn("GitHubCredentials.lookup")(function* (key: string) {
-    const [host = key, ...accounts] = key.split("\u0000");
+  const lookup = Effect.fn("GitHubCredentials.lookup")(function* (
+    host: string,
+    accounts: ReadonlyArray<string>,
+  ) {
     let selected: { readonly token: string; readonly account: string | undefined } | null = null;
     for (const choice of accounts) {
       if (selected !== null) break;
@@ -351,18 +483,134 @@ export const make = Effect.gen(function* () {
     } satisfies GitHubCredential;
   });
 
-  const cache = yield* Cache.makeWith(lookup, {
-    capacity: 32,
-    // A timeout is remembered like a missing login: a gh that hangs once (e.g. on a stuck
-    // keyring) hangs for the next reader too, and each retry holds a gh slot for the full timeout.
-    timeToLive: (exit) =>
-      Exit.isSuccess(exit)
-        ? TOKEN_TTL
-        : Exit.findErrorOption(exit).pipe(
-              Option.exists((error) => error._tag === "GitHubCliFailedError"),
-            )
-          ? Duration.zero
-          : MISSING_TTL,
+  // Runs inside `resolveFromGh`, which owns the span; per-host single-flight keeps a cancelled
+  // first caller from wedging or aborting sibling waiters while still cancelling abandoned work.
+  const startOrJoinFlight = Effect.fnUntraced(function* (
+    host: string,
+    key: string,
+    accounts: ReadonlyArray<string>,
+  ): Effect.fn.Return<
+    | { readonly _tag: "Settled"; readonly credential: GitHubCredential }
+    | { readonly _tag: "Retry" },
+    GitHubCredentialUnavailableError
+  > {
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        let flight = inFlight.get(host);
+        if (flight !== undefined) {
+          flight.waiters += 1;
+        } else {
+          // Synchronous check + insert (no yield before `inFlight.set`) prevents simultaneous
+          // callers on the same host from racing and spawning duplicate `gh` subprocesses.
+          const done = Deferred.makeUnsafe<GitHubCredential, GitHubCredentialUnavailableError>();
+          const created: InFlightHostLookup = {
+            key,
+            done,
+            fiber: undefined,
+            waiters: 1,
+            settled: false,
+            invalidated: false,
+          };
+          inFlight.set(host, created);
+          const runLookup = Effect.interruptible(lookup(host, accounts)).pipe(
+            Effect.onExit((exit) =>
+              Effect.gen(function* () {
+                const now = yield* Clock.currentTimeMillis;
+                created.settled = true;
+                if (inFlight.get(host) === created) {
+                  inFlight.delete(host);
+                }
+                if (!created.invalidated) {
+                  if (Exit.isSuccess(exit)) {
+                    backoff.delete(host);
+                    setCacheEntry(key, { exit, expiresAt: now + TOKEN_TTL_MS });
+                  } else {
+                    const failure = Exit.findErrorOption(exit);
+                    if (Option.isSome(failure)) {
+                      if (isBackoffError(failure.value)) {
+                        const attempt = (backoff.get(host)?.attempt ?? 0) + 1;
+                        clearHostFailures(host);
+                        setHostBackoff(
+                          host,
+                          {
+                            attempt,
+                            retryAt: now + cliFailureCooldownMs(attempt),
+                            error: failure.value,
+                          },
+                          now,
+                        );
+                      } else {
+                        setCacheEntry(key, { exit, expiresAt: now + MISSING_TTL_MS });
+                      }
+                    }
+                  }
+                }
+                yield* Deferred.done(done, exit);
+              }),
+            ),
+            Effect.ignore,
+          );
+          created.fiber = yield* Effect.forkIn(runLookup, scope, { startImmediately: true });
+          flight = created;
+        }
+
+        const releaseWaiter = Effect.suspend(() => {
+          flight.waiters -= 1;
+          if (flight.waiters === 0 && !flight.settled) {
+            if (inFlight.get(host) === flight) {
+              inFlight.delete(host);
+            }
+            return flight.fiber === undefined ? Effect.void : Fiber.interrupt(flight.fiber);
+          }
+          return Effect.void;
+        });
+
+        if (flight.key === key) {
+          const credential = yield* restore(Deferred.await(flight.done)).pipe(
+            Effect.ensuring(releaseWaiter),
+          );
+          return { _tag: "Settled", credential } as const;
+        }
+
+        const outcome = yield* restore(Effect.result(Deferred.await(flight.done))).pipe(
+          Effect.ensuring(releaseWaiter),
+        );
+        if (Result.isFailure(outcome) && isBackoffError(outcome.failure)) {
+          return yield* outcome.failure;
+        }
+        return { _tag: "Retry" } as const;
+      }),
+    );
+  });
+
+  const resolveFromGh = Effect.fn("GitHubCredentials.resolveFromGh")(function* (
+    host: string,
+    accounts: ReadonlyArray<string>,
+    bypassCooldown: boolean,
+  ): Effect.fn.Return<GitHubCredential, GitHubCredentialUnavailableError> {
+    const key = cacheKey(host, accounts);
+    while (true) {
+      const now = yield* Clock.currentTimeMillis;
+      const cached = entries.get(key);
+      if (cached !== undefined) {
+        if (cached.expiresAt > now) {
+          if (Exit.isSuccess(cached.exit)) return cached.exit.value;
+          if (!bypassCooldown) return yield* cached.exit;
+        } else {
+          entries.delete(key);
+        }
+      }
+
+      const activeBackoff = backoff.get(host);
+      if (activeBackoff !== undefined && activeBackoff.retryAt > now && !bypassCooldown) {
+        return yield* activeBackoff.error;
+      }
+
+      const outcome = yield* startOrJoinFlight(host, key, accounts);
+      if (outcome._tag === "Settled") {
+        return outcome.credential;
+      }
+    }
   });
 
   const saved = Effect.fn("GitHubCredentials.saved")(function* (rawHost: string) {
@@ -373,6 +621,7 @@ export const make = Effect.gen(function* () {
     }
     const token = yield* savedToken(host);
     if (token === null) return Option.none<GitHubCredential>();
+    backoff.delete(host);
     return Option.some<GitHubCredential>({
       host,
       token: Redacted.make(token),
@@ -385,12 +634,14 @@ export const make = Effect.gen(function* () {
     get: Effect.fn("GitHubCredentials.get")(function* (
       rawHost: string,
       repository?: string | null,
+      options?: GitHubCredentialGetOptions,
     ) {
       const host = normalizeHost(rawHost);
       const fromSettings = yield* saved(host);
       if (Option.isSome(fromSettings)) return fromSettings.value;
       const token = environmentToken(host, environment);
       if (token !== null) {
+        backoff.delete(host);
         return {
           host,
           token: Redacted.make(token),
@@ -399,9 +650,10 @@ export const make = Effect.gen(function* () {
         };
       }
       const choice = yield* hostChoice(host);
-      const credential = yield* Cache.get(
-        cache,
-        cacheKey(host, hostAccountsFor(choice, repository)),
+      const credential = yield* resolveFromGh(
+        host,
+        hostAccountsFor(choice, repository),
+        options?.bypassCooldown === true,
       );
       const { account: _hostAccount, ...rules } = choice ?? {};
       return credential.source === "gh" &&
@@ -414,15 +666,15 @@ export const make = Effect.gen(function* () {
     fingerprint: fingerprintOf,
     invalidate: Effect.fn("GitHubCredentials.invalidate")(function (rawHost) {
       const host = normalizeHost(rawHost);
-      return Cache.keys(cache).pipe(
-        Effect.flatMap((keys) =>
-          Effect.forEach(
-            [...keys].filter((key) => key === host || key.startsWith(`${host}\u0000`)),
-            (key) => Cache.invalidate(cache, key),
-            { discard: true },
-          ),
-        ),
-      );
+      return Effect.sync(() => {
+        clearHostCache(host);
+        backoff.delete(host);
+        const active = inFlight.get(host);
+        if (active !== undefined) {
+          active.invalidated = true;
+          inFlight.delete(host);
+        }
+      });
     }),
   });
 });
