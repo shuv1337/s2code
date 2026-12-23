@@ -636,55 +636,6 @@ it.each([false, true])(
           : [],
       );
 
-    it("collapses adjacent non-failed compaction rows in the same run", () => {
-      const compact = (id: string, ordinal: number, status: "completed" | "running" | "failed") =>
-        projected(
-          {
-            ...base(id, "2026-06-20T00:00:03.000Z", ordinal),
-            type: "compaction" as const,
-            driver: ProviderDriverKind.make("claude"),
-            status,
-          },
-          ordinal,
-        );
-      const run = {
-        runId,
-        status: "running" as const,
-        startedAt: "2026-06-20T00:00:01.000Z",
-        completedAt: null,
-      };
-      const statuses = (items: Parameters<typeof buildThreadFeed>[0], zen = false) =>
-        deriveThreadFeedPresentation(
-          buildThreadFeed([projected(userMessage(), 0), ...items]),
-          run,
-          new Set(),
-          new Set(),
-          run.startedAt,
-          false,
-          undefined,
-          zen ? { toolCallVisibility: "zen", revealedMessageId: null } : undefined,
-        ).flatMap((entry) =>
-          entry.type === "activity-group"
-            ? entry.activities.flatMap(({ projectedItem: { item } }) =>
-                item.type === "compaction" ? [item.status] : [],
-              )
-            : [],
-        );
-
-      expect(statuses([compact("c1", 1, "completed"), compact("c2", 2, "running")])).toEqual([
-        "running",
-      ]);
-      expect(
-        statuses(
-          [compact("c1", 1, "completed"), projected(command(), 2), compact("c2", 3, "running")],
-          true,
-        ),
-      ).toEqual(["running"]);
-      expect(statuses([compact("c1", 1, "failed"), compact("c2", 2, "running")])).toEqual([
-        "failed",
-        "running",
-      ]);
-    });
     const collapsed = deriveThreadFeedPresentation(feed, latestRun, new Set());
     const folds = collapsed.filter((entry) => entry.type === "run-fold");
     expect(folds).toHaveLength(1);
@@ -695,6 +646,56 @@ it.each([false, true])(
     ).toEqual([100_000, 90_000]);
   },
 );
+
+it("collapses adjacent non-failed compaction rows in the same run", () => {
+  const compact = (id: string, ordinal: number, status: "completed" | "running" | "failed") =>
+    projected(
+      {
+        ...base(id, "2026-06-20T00:00:03.000Z", ordinal),
+        type: "compaction" as const,
+        driver: ProviderDriverKind.make("claude"),
+        status,
+      },
+      ordinal,
+    );
+  const run = {
+    runId,
+    status: "running" as const,
+    startedAt: "2026-06-20T00:00:01.000Z",
+    completedAt: null,
+  };
+  const statuses = (items: Parameters<typeof buildThreadFeed>[0], zen = false) =>
+    deriveThreadFeedPresentation(
+      buildThreadFeed([projected(userMessage(), 0), ...items]),
+      run,
+      new Set(),
+      new Set(),
+      run.startedAt,
+      false,
+      undefined,
+      zen ? { toolCallVisibility: "zen", revealedMessageId: null } : undefined,
+    ).flatMap((entry) =>
+      entry.type === "activity-group"
+        ? entry.activities.flatMap(({ projectedItem: { item } }) =>
+            item.type === "compaction" ? [item.status] : [],
+          )
+        : [],
+    );
+
+  expect(statuses([compact("c1", 1, "completed"), compact("c2", 2, "running")])).toEqual([
+    "running",
+  ]);
+  expect(
+    statuses(
+      [compact("c1", 1, "completed"), projected(command(), 2), compact("c2", 3, "running")],
+      true,
+    ),
+  ).toEqual(["running"]);
+  expect(statuses([compact("c1", 1, "failed"), compact("c2", 2, "running")])).toEqual([
+    "failed",
+    "running",
+  ]);
+});
 
 it("binds a persisted resume answer only to the next compaction in its run", () => {
   const requestId = RuntimeRequestId.make("resume-compaction");

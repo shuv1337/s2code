@@ -1158,8 +1158,8 @@ describe("releaseManagedTunnelOnShutdown", () => {
 
       expect(error._tag).toBe("CloudLinkInternalError");
       expect(yield* link.linkState()).toMatchObject({
-        linked: true,
-        cloudUserId: "user-123",
+        linked: false,
+        cloudUserId: null,
         managedTunnelActive: false,
       });
       expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(false);

@@ -453,16 +453,6 @@ export type TelemetryTier = typeof TelemetryTier.Type;
 export const isTelemetryTier = Schema.is(TelemetryTier);
 export const DEFAULT_TELEMETRY_TIER: TelemetryTier = "minimal";
 
-const TELEMETRY_TIER_RANK = { off: 0, minimal: 1, full: 2 } as const satisfies Record<
-  TelemetryTier,
-  number
->;
-/** The tier that collects less. */
-export const lowerTelemetryTier = (a: TelemetryTier, b: TelemetryTier): TelemetryTier =>
-  TELEMETRY_TIER_RANK[a] <= TELEMETRY_TIER_RANK[b] ? a : b;
-export const isTelemetryTierBelow = (a: TelemetryTier, b: TelemetryTier): boolean =>
-  TELEMETRY_TIER_RANK[a] < TELEMETRY_TIER_RANK[b];
-
 /**
  * A saved tier. Only a missing key reads the default. A value this build cannot read may be a
  * newer or hand-edited opt-out, so it decodes as `off`.
