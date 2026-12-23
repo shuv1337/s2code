@@ -1,5 +1,9 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { readFilePreviewResponse } from "@t3tools/client-runtime/file-preview";
+import {
+  downloadWithRetry,
+  filePreviewResponseSize,
+  readFilePreviewResponse,
+} from "@t3tools/client-runtime/file-preview";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -19,7 +23,7 @@ import { ScrollView, ScrollViewContent, View } from "nitro-ui-renderer";
 import { m as mNow, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { copyText, randomUUID, t3Platform } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { useAssetUrlState } from "../../state/assets.ts";
+import { useShownAssetUrl } from "../../state/assets.ts";
 import { threadPendingMessageAtom } from "../../state/threadOutbox.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
 import { formatQueryError } from "../../state/forge.ts";
@@ -54,18 +58,25 @@ class AttachmentTextError extends Schema.TaggedError<AttachmentTextError>()("Att
 // The native viewers download the whole PDF before showing a page.
 const PDF_PREVIEW_MAX_BYTES = 256 * 1024 * 1024;
 
-async function readAttachmentText(url: string, ranged: boolean, signal: AbortSignal) {
+async function readText(url: string, ranged: boolean, fresh: boolean, signal: AbortSignal) {
   const response = await fetch(url, {
     signal,
-    ...(ranged ? { headers: { Range: `bytes=0-${FILE_TEXT_PREVIEW_MAX_BYTES}` } } : {}),
+    headers: {
+      ...(ranged ? { Range: `bytes=0-${FILE_TEXT_PREVIEW_MAX_BYTES}` } : {}),
+      ...(fresh ? { "Cache-Control": "no-cache" } : {}),
+    },
   });
-  return readFilePreviewResponse(response, signal);
+  return readFilePreviewResponse(response, signal, filePreviewResponseSize(response) ?? 0);
 }
 
 const attachmentTextAtom = Atom.family((key: { readonly url: string; readonly ranged: boolean }) =>
   Atom.make(
     Effect.tryPromise({
-      try: (signal) => readAttachmentText(key.url, key.ranged, signal),
+      // Not with a new address: that one changes `key.url`, which starts another read.
+      try: (signal) =>
+        downloadWithRetry((_, isRetry) => readText(key.url, key.ranged, isRetry, signal), {
+          signal,
+        }),
       catch: (cause) =>
         new AttachmentTextError({
           message: errorDisplayMessage(cause, mNow) ?? mNow(msg("Could not read this file.")),
@@ -174,7 +185,7 @@ function AttachmentContent(props: {
   const m = useMessages();
   const locale = useFormattingLocale();
   const { attachment } = props;
-  const asset = useAssetUrlState(
+  const { state: asset, refused } = useShownAssetUrl(
     props.environmentId,
     "id" in attachment
       ? {
@@ -187,8 +198,9 @@ function AttachmentContent(props: {
       : null,
   );
   const url = asset._tag === "Success" ? asset.url : null;
-  // The host refused the file (deleted, or unreachable): say so instead of loading forever.
-  const unavailable = asset._tag === "Failure" && !props.localAudioUrl;
+  // The host refused the file (deleted, or unreachable): say so instead of loading forever. A
+  // dropped connection is not that, and must not close a viewer that is already open.
+  const unavailable = refused && !props.localAudioUrl;
   const viewer = attachmentViewer(attachment);
   const textual = viewer === "text" || viewer === "markdown" || viewer === "svg";
   const subtitle =
@@ -290,9 +302,13 @@ function AttachmentText(props: {
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
   const setWordWrap = (update: (current: boolean) => boolean) =>
     setWordWrapOverride((current) => update(current ?? defaultWordWrap));
-  const result = useAtomValue(attachmentTextAtom({ url: props.url, ranged: props.ranged }));
+  const [url, setUrl] = useState(props.url);
+  const result = useAtomValue(attachmentTextAtom({ url, ranged: props.ranged }));
   const content = AsyncResult.getOrElse(result, () => null);
   const readError = Option.getOrNull(AsyncResult.error(result))?.cause;
+  // A URL minted again, as after a reconnect, loads only a text that is not shown yet.
+  if (url !== props.url && content === null && !isFilePreviewDecodeError(readError))
+    setUrl(props.url);
   const delimiter = filePreviewDelimiter({ name: props.name, mimeType: props.mimeType });
   const table =
     content && delimiter
@@ -355,7 +371,7 @@ function AttachmentText(props: {
       {content === null ? (
         result._tag === "Failure" ? (
           isFilePreviewDecodeError(readError) ? (
-            <SystemFilePreview url={props.url} name={props.name} />
+            <SystemFilePreview url={url} name={props.name} />
           ) : (
             <ExternalFilePreview
               url={props.url}

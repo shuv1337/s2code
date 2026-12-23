@@ -23,7 +23,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   RelayEnvironmentAuth,
   RelayEnvironmentPrincipal,
@@ -95,6 +95,7 @@ const relaySettings: RelayConfiguration.RelayConfiguration["Service"] = {
   clerkJwtAudience: "t3-code-relay",
   clerkCliOAuthClientId: "oauth_client_test",
   apnsDeliveryJobSigningSecret: Redacted.make("apns-delivery-secret"),
+  managedEndpointConnectorTokenKey: Redacted.make("managed-endpoint-connector-token-key"),
   cloudMintPrivateKey: Redacted.make("cloud-mint-private-key"),
   cloudMintPublicKey: "cloud-mint-public-key",
   managedEndpointBaseDomain: undefined,
@@ -1167,6 +1168,7 @@ describe("relay environment unlink", () => {
                   dnsRecordId: "dns-1",
                   readyAt: "2026-07-28T00:00:00.000Z",
                   tunnelReleasedAt: null,
+                  connectorToken: null,
                   origin: null,
                   updatedAt: "2026-07-28T00:00:00.000Z",
                   generation: 1,
@@ -1222,6 +1224,7 @@ describe("relay environment unlink", () => {
       updatedAt: "generation-before-unlink",
       generation: 1,
       tunnelReleasedAt: null,
+      connectorToken: null,
     } satisfies ManagedEndpointProvider.ManagedEndpointDeprovisionTarget;
 
     return Effect.gen(function* () {
@@ -1369,6 +1372,7 @@ describe("relay environment unlink", () => {
       updatedAt: "original-generation",
       generation: 1,
       tunnelReleasedAt: null,
+      connectorToken: null,
     } satisfies ManagedEndpointProvider.ManagedEndpointDeprovisionTarget;
 
     return Effect.gen(function* () {

@@ -11,6 +11,7 @@ import {
   exchangeRemoteDpopAccessToken,
   issueRemoteDpopWebSocketTicket,
   issueRemoteWebSocketTicket,
+  resolveDirectBearerWebSocketConnection,
   resolveRemoteDpopWebSocketConnectionUrl,
   resolveRemoteWebSocketConnectionUrl,
 } from "./remote.ts";
@@ -325,6 +326,29 @@ describe("remote environment authorization", () => {
         }),
       );
       expect(yield* Fiber.join(fiber)).toMatchObject({ environmentId: "environment-remote" });
+    }),
+  );
+
+  it.effect("keeps analytics out of the handshake when consent is missing or withdrawn", () =>
+    Effect.gen(function* () {
+      const connect = resolveDirectBearerWebSocketConnection({
+        wsBaseUrl: "wss://remote.example.com/",
+        bearerToken: "bearer-token",
+        clientMetadata: { label: "Test", surface: "mobile", deviceType: "mobile" },
+        connectionMethod: "direct",
+      }).pipe(
+        Effect.provideService(ClientCapabilities.CloudSession, {
+          identity: Effect.succeedSome({ accountId: "user_connect" }),
+          clerkToken: Effect.succeed("clerk-token"),
+        }),
+      );
+      const expected = {
+        socketUrl:
+          "wss://remote.example.com/ws?clientSurface=mobile&clientDeviceType=phone&connectionMethod=direct",
+        socketHeaders: { authorization: "Bearer bearer-token" },
+      };
+      expect(yield* connect).toEqual(expected);
+      expect(yield* connect).toEqual(expected);
     }),
   );
 });

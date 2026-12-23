@@ -24,7 +24,7 @@ export function buildModelAliasRows(
     {
       type: "header" as const,
       key: "model-aliases-heading",
-      data: { title: resolve(msg("Model aliases")), driver: null, icon: null },
+      data: { title: resolve(msg("Model aliases")), driver: null, iconUrl: null, icon: null },
     },
     ...aliases.map(({ name, description }) => ({
       type: "alias" as const,

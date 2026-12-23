@@ -135,7 +135,7 @@ function BackgroundWorkBranchRow({
         aria-hidden
         className="pointer-events-none absolute start-2.5 -top-px bottom-0 w-3 text-muted-foreground opacity-45"
       >
-        {isLast ? null : <span className="absolute inset-y-0 start-0 w-px bg-current" />}
+        {isLast ? null : <span className="absolute inset-y-0 start-0 border-s border-current" />}
         <span className="absolute start-0 top-0 h-[calc(50%+1px)] w-full rounded-es-md border-s border-b border-current" />
       </span>
       {children}
@@ -338,18 +338,21 @@ function BackgroundWorkDetailsContent(
                   index,
                 ) => {
                   const isLast = index === other.length - 1 && watches.length === 0;
+                  const waiting =
+                    item?.status === "waiting" || backgroundWorkHoldsCompletion(members);
                   const followUps = backgroundWorkFollowUpsLabel(members.length - 1, m);
                   const status = (
                     <BackgroundWorkStatus
                       label={
-                        item?.status === "waiting" || backgroundWorkHoldsCompletion(members)
+                        waiting
                           ? gt({ context: "status of background work" })`Waiting`
                           : gt({ context: "status of background work" })`Running`
                       }
                       timing={
                         item?.startedAt
                           ? {
-                              status: item.status,
+                              status:
+                                waiting && item.status === "running" ? "waiting" : item.status,
                               startedAt: DateTime.formatIso(item.startedAt),
                               completedAt: null,
                             }

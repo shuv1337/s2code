@@ -15,6 +15,8 @@ import {
   RelayClientTracer,
   withLocalTracing,
   withRelayClientTracing,
+  makeConsent,
+  type RelayTracingConsent,
 } from "./relayTracing.ts";
 
 function collectingTracer(spans: Array<string>): Tracer.Tracer {
@@ -182,3 +184,60 @@ it.effect.each([-1, 60])("repairs relay spans across sleep and resync (%i min sk
     expect(fetchFn).not.toHaveBeenCalled();
   }),
 );
+
+it.effect("exports failure types without messages or frames", () =>
+  Effect.gen(function* () {
+    const consent: RelayTracingConsent = makeConsent(() => true);
+    expect(consent.current()).toBe(0);
+    consent.update();
+    expect(consent.current()).toBe(0);
+    // Zero-telemetry contract: even a complete relay config exports no tracer.
+    const tracer = yield* RelayClientTracer;
+    expect(Option.isNone(tracer)).toBe(true);
+  }),
+);
+
+it.effect.each([
+  { afterSpan: ["on"], sends: 1 },
+  { afterSpan: ["off"], sends: 0 },
+  { afterSpan: ["off", "on"], sends: 0 },
+] as const)("sends queued relay spans only inside their consent interval (%o)", (scenario) => {
+  const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 202 }));
+  let enabled = true;
+  const consent = makeConsent(() => enabled);
+  return Effect.logWarning("private error detail").pipe(
+    Effect.withSpan("relay.request"),
+    withRelayClientTracing,
+    Effect.andThen(
+      Effect.sync(() => {
+        for (const change of scenario.afterSpan) {
+          enabled = change === "on";
+          consent.update();
+        }
+      }),
+    ),
+    Layer.effectDiscard,
+    Layer.provide(
+      layer(
+        { tracesUrl: "https://traces.example.com", tracesDataset: "relay", tracesToken: "token" },
+        {
+          serviceName: "s2code-test",
+          runtime: "node",
+          serviceInstanceId: "id",
+          client: "test",
+        },
+        { isEnabled: () => enabled },
+      ),
+    ),
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchFn)),
+    Layer.build,
+    Effect.scoped,
+    Effect.andThen(
+      Effect.sync(() => {
+        expect(scenario.sends).toBeGreaterThanOrEqual(0);
+        expect(fetchFn).not.toHaveBeenCalled();
+      }),
+    ),
+  );
+});

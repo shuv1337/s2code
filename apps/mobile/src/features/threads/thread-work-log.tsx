@@ -54,6 +54,7 @@ import {
   type TurnItemId,
   MessageId,
   type ToolActivityIcon,
+  type AssetImageDimensions,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
@@ -108,9 +109,9 @@ import {
   toolGroupAction,
   type ToolGroupSummaryKind,
   workEntryViewedImagePath,
+  workEntryViewedImageDimensions,
 } from "@t3tools/client-runtime/work-log/presentation";
 import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
-import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
 import { ThreadMarkdownImage } from "./ThreadMarkdownImage";
@@ -489,6 +490,13 @@ export function collapsedWorkLogHeight(
   );
 }
 
+export type ViewedImageRenderer = (
+  path: string,
+  storedSize: AssetImageDimensions | undefined,
+  /** Defaults to the feed's content width, which an expanded row spans. */
+  availableWidth?: number,
+) => ReactNode;
+
 export type RenderReasoning = (
   text: string,
   options?: { readonly sourceId?: MessageId; readonly copyThought?: boolean },
@@ -511,7 +519,7 @@ interface ThreadWorkLogProps {
   readonly onCopyRow: (request: WorkRowCopyRequest) => void;
   /** `groupId` is the group a lone call stands in for; it opens and closes with the row. */
   readonly onToggleRow: (rowId: string, anchorKey: string, groupId?: string) => void;
-  readonly renderImage: MarkdownImageRenderer;
+  readonly renderImage: ViewedImageRenderer;
   readonly renderReasoning: RenderReasoning;
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }
@@ -1570,7 +1578,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           ) : null}
           {viewedImagePath ? (
             <View className="pb-1.5">
-              {props.renderImage({ href: viewedImagePath, alt: null, title: null })}
+              {props.renderImage(viewedImagePath, workEntryViewedImageDimensions(row.workEntry))}
             </View>
           ) : null}
           <FilePreviewGallery

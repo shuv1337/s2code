@@ -8,6 +8,7 @@ import * as Redacted from "effect/Redacted";
 
 import * as RelayConfiguration from "../Config.ts";
 import * as ManagedEndpointAllocations from "./ManagedEndpointAllocations.ts";
+import * as ManagedEndpointConnectorTokens from "./ManagedEndpointConnectorTokens.ts";
 import * as ManagedEndpointProvider from "./ManagedEndpointProvider.ts";
 import * as ManagedTunnelLimits from "./ManagedTunnelLimits.ts";
 
@@ -26,6 +27,7 @@ const config = RelayConfiguration.RelayConfiguration.of({
   clerkJwtAudience: "t3-code-relay",
   cloudMintPrivateKey: Redacted.make("cloud-private-key"),
   cloudMintPublicKey: "cloud-public-key",
+  managedEndpointConnectorTokenKey: Redacted.make("managed-endpoint-connector-token-key"),
   managedEndpointBaseDomain: "t3code.test",
   managedEndpointNamespace: "dev_julius",
 });
@@ -63,6 +65,7 @@ interface AllocationCall {
     | "recordTunnel"
     | "recordDns"
     | "markReady"
+    | "recordConnectorToken"
     | "claimRelease"
     | "claimDeprovision"
     | "removeClaimed";
@@ -257,6 +260,7 @@ function makeAllocations(calls: AllocationCall[] = []) {
           updatedAt: `generation-${++generation}`,
           generation: 0,
           tunnelReleasedAt: null,
+          connectorToken: null,
         };
         allocations.set(allocationKey(input), allocation);
         return allocation;
@@ -302,6 +306,14 @@ function makeAllocations(calls: AllocationCall[] = []) {
           origin: input.origin,
         }));
         return true;
+      }),
+    recordConnectorToken: (input) =>
+      Effect.sync(() => {
+        calls.push({ operation: "recordConnectorToken", input });
+        mutate(allocationKey(input), (allocation) => ({
+          ...allocation,
+          connectorToken: input.connectorToken,
+        }));
       }),
     enableRecovery: (input) =>
       Effect.sync(() => {
@@ -393,6 +405,11 @@ function makeTunnelLimits(
   });
 }
 
+const connectorTokens = ManagedEndpointConnectorTokens.ManagedEndpointConnectorTokens.of({
+  seal: () => Effect.succeedNone,
+  open: () => Effect.succeedNone,
+});
+
 function layerProvider(
   tunnelClient = makeTunnelClient(),
   dnsClient = makeDnsClient(),
@@ -402,6 +419,9 @@ function layerProvider(
   return ManagedEndpointProvider.layer.pipe(
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Layer.provide(RelayConfiguration.layer(config)),
+    Layer.provide(
+      Layer.succeed(ManagedEndpointConnectorTokens.ManagedEndpointConnectorTokens, connectorTokens),
+    ),
     Layer.provide(ManagedEndpointProvider.layerTunnelClient(tunnelClient)),
     Layer.provide(ManagedEndpointProvider.layerDnsClient(dnsClient)),
     Layer.provide(

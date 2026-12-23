@@ -141,7 +141,6 @@ function useFetchedTurnItem(
   source: TurnItemSource | undefined,
   skip = false,
 ) {
-  const gt = useGT();
   const wireItem = projectedItem.item;
   const fetches = !skip && turnItemNeedsDetailFetch(wireItem);
   const detail = useTurnItemDetail(
@@ -164,12 +163,8 @@ function useFetchedTurnItem(
       images: turnItemOutputImages(item),
       environmentId,
       pending: item === wireItem && detail.isPending,
-      error:
-        item !== wireItem
-          ? null
-          : detail.data?.item === null
-            ? gt`Output is no longer available.`
-            : detail.error,
+      unavailable: item === wireItem && detail.data?.item === null,
+      error: item === wireItem ? detail.error : null,
       empty: fetches && item !== wireItem,
       archiveUnavailable: turnItemArchiveState(item) === "unavailable",
     },
@@ -181,6 +176,7 @@ interface ToolOutputState {
   readonly images: ReturnType<typeof turnItemOutputImages>;
   readonly environmentId: EnvironmentId;
   readonly pending: boolean;
+  readonly unavailable: boolean;
   readonly error: string | null;
   readonly empty: boolean;
   readonly archiveUnavailable: boolean;
@@ -242,6 +238,7 @@ export function TurnItemDetailStatus(props: {
 }
 
 function ToolOutput(props: ToolOutputState) {
+  const gt = useGT();
   if (props.archiveUnavailable) {
     return (
       <div className="space-y-1.5">
@@ -256,6 +253,8 @@ function ToolOutput(props: ToolOutputState) {
     <div className="text-muted-foreground italic">
       <T>Loading output…</T>
     </div>
+  ) : props.unavailable ? (
+    <div className="text-muted-foreground italic">{gt`Output is no longer available.`}</div>
   ) : props.error ? (
     <div className="text-destructive">
       <T>
@@ -410,13 +409,15 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
     filePaths?.filePath != null && labelNamesFile(props.rowLabel ?? "", filePaths.filePath);
   const fileSearchFailure = item.type === "file_search" ? fileSearchFailureText(item) : null;
   const outputState = fetched.output;
+  const showsOutputStatus =
+    outputState.pending || outputState.unavailable || outputState.error !== null;
   return (
     <div
       className={cn("space-y-2 text-xs", item.type === "command_execution" && "pt-1")}
       data-v2-item-inspector={item.type}
     >
       {item.type === "reasoning" &&
-      (item.text || outputState.pending || outputState.error || outputState.archiveUnavailable) ? (
+      (item.text || showsOutputStatus || outputState.archiveUnavailable) ? (
         <div className="space-y-1.5">
           {item.text ? (
             <div className="rounded-md border border-border/45 bg-muted/15 p-2 italic text-muted-foreground">
@@ -431,7 +432,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
               />
             </div>
           ) : null}
-          {outputState.pending || outputState.error || outputState.archiveUnavailable ? (
+          {showsOutputStatus || outputState.archiveUnavailable ? (
             <ToolOutput {...outputState} output={null} empty={false} />
           ) : null}
         </div>

@@ -43,7 +43,6 @@ export const TEST_MODEL_SELECTION = {
   instanceId: TEST_PROVIDER_INSTANCE_ID,
   model: "gpt-5.4",
 } satisfies ModelSelection;
-
 export function makePersistenceLayers(
   layerDatabase: Layer.Layer<
     SqlClient.SqlClient,
@@ -245,16 +244,30 @@ export function makeMessage(
   };
 }
 
-export function makeDynamicToolItem(
+// A fork's provider thread is absent, never null, so its base fields differ.
+type BuiltTurnItem = Exclude<OrchestrationV2TurnItem, { readonly type: "fork" }>;
+type TurnItemOf<Type> = Extract<BuiltTurnItem, { readonly type: Type }>;
+type TurnItemBaseKey = Exclude<keyof OrchestrationV2TurnItem, "type">;
+type TurnItemFields<Item> = Item extends BuiltTurnItem
+  ? Omit<Item, TurnItemBaseKey> & Partial<Pick<Item, TurnItemBaseKey>>
+  : never;
+
+/** Every kind but `fork`. `fields` names the kind and sets what only that kind has. */
+export function makeTurnItem<Type extends BuiltTurnItem["type"]>(
   threadId: ThreadId,
   itemId: TurnItemId,
   now: DateTime.Utc,
-  overrides: Partial<Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }>> = {},
-): Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }> {
-  const status = overrides.status ?? "completed";
+  fields: { readonly type: Type } & TurnItemFields<TurnItemOf<Type>>,
+): TurnItemOf<Type>;
+export function makeTurnItem(
+  threadId: ThreadId,
+  itemId: TurnItemId,
+  now: DateTime.Utc,
+  fields: TurnItemFields<BuiltTurnItem>,
+): BuiltTurnItem {
+  const status = fields.status ?? "completed";
   return {
     id: itemId,
-    type: "dynamic_tool",
     threadId,
     runId: null,
     nodeId: null,
@@ -265,14 +278,26 @@ export function makeDynamicToolItem(
     ordinal: 1,
     status,
     title: null,
-    toolName: "mcp__test_tool",
-    input: {},
-    output: { ok: true },
     startedAt: now,
     completedAt: status === "running" ? null : now,
     updatedAt: now,
-    ...overrides,
+    ...fields,
   };
+}
+
+export function makeDynamicToolItem(
+  threadId: ThreadId,
+  itemId: TurnItemId,
+  now: DateTime.Utc,
+  overrides: Partial<TurnItemOf<"dynamic_tool">> = {},
+) {
+  return makeTurnItem(threadId, itemId, now, {
+    type: "dynamic_tool",
+    toolName: "mcp__test_tool",
+    input: {},
+    output: { ok: true },
+    ...overrides,
+  });
 }
 
 export function threadCreatedEvent(
@@ -284,7 +309,7 @@ export function threadCreatedEvent(
     id: EventId.make(eventId),
     type: "thread.created",
     threadId: thread.id,
-    providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+    providerInstanceId: thread.providerInstanceId,
     occurredAt,
     payload: thread,
   };

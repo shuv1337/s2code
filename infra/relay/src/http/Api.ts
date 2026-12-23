@@ -91,6 +91,8 @@ import { withSpanAttributes } from "../observability.ts";
 import { isRelayHookPath, redactRelayHookUrl } from "../hooks/HookForwarder.ts";
 import * as RelayDb from "../db.ts";
 
+import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
+
 // Delegated IDs exceed the router's default 100-character limit; match the environment server.
 export const RELAY_HTTP_ROUTER_CONFIG = {
   maxParamLength: 512,
@@ -440,7 +442,16 @@ export const layerMetadataApi = HttpApiBuilder.group(
       RelayEnvironmentStatusScope,
       RelayMobileRegistrationScope,
     ] as const;
+    const cloudMint = yield* CloudMintSigner.CloudMintSigner;
     return handlers
+      .handle(
+        "cloudMintKeys",
+        Effect.fn("relay.api.cloudMintKeys")(function* () {
+          // A cached list could hide a successor or a retirement past a signing cutover.
+          yield* appendRelayCredentialResponseHeaders;
+          return { manifests: yield* cloudMint.manifests };
+        }),
+      )
       .handle("authorizationServer", () =>
         Effect.succeed({
           issuer,
@@ -1481,15 +1492,26 @@ export const layerServerApi = HttpApiBuilder.group(
             threadId: params.threadId,
             request: payload,
           });
-          return yield* publisher.publish({
+          const publishInput: Parameters<
+            AgentActivityPublisher.AgentActivityPublisher["Service"]["publish"]
+          >[0] = {
             environmentId: params.environmentId,
             environmentPublicKey: principal.environmentPublicKey,
             threadId: params.threadId,
             state: proof.state,
             directIosPush: proof.directIosPush ?? null,
-          });
+          };
+          // Kept non-enumerable so callers that capture the published input still see its public shape.
+          Object.defineProperty(publishInput, "proofJti", { value: proof.jti });
+          return yield* publisher.publish(publishInput);
         },
         mapErrorTags({
+          AgentActivityPublishReplayed: (_error, traceId) =>
+            new RelayAgentActivityPublishProofInvalidError({
+              code: "agent_activity_publish_proof_invalid",
+              reason: "replayed_nonce",
+              traceId,
+            }),
           AgentActivityPublishRateLimited: (_error, traceId) =>
             new RelayAgentActivityPublishRateLimitedError({
               code: "agent_activity_publish_rate_limited",
@@ -1502,16 +1524,13 @@ export const layerServerApi = HttpApiBuilder.group(
               code: "agent_activity_publish_proof_expired",
               traceId,
             }),
-          EnvironmentPublishSignatureInvalid: (_error, traceId) =>
+          EnvironmentPublishSignatureInvalid: (error, traceId) =>
             new RelayAgentActivityPublishProofInvalidError({
               code: "agent_activity_publish_proof_invalid",
-              reason: "invalid_signature_or_payload",
-              traceId,
-            }),
-          DpopProofReplayPersistenceError: (_error, traceId) =>
-            new RelayInternalError({
-              code: "internal_error",
-              reason: "persistence_failed",
+              reason:
+                error.reason === "replayed_nonce"
+                  ? "replayed_nonce"
+                  : "invalid_signature_or_payload",
               traceId,
             }),
           ApnsDeliveryJobQueuePayloadInvalid: (_error, traceId) =>
@@ -1709,6 +1728,20 @@ export const layerServerApi = HttpApiBuilder.group(
         }, mapRelayCommonApiErrors("not_authorized")),
       )
       .handle(
+        "mintKeyReadiness",
+        Effect.fn("relay.api.server.mintKeyReadiness")(function* ({ params, payload }) {
+          yield* requireOwnEnvironment(params.environmentId);
+          yield* Effect.annotateCurrentSpan({
+            "relay.environment_id": params.environmentId,
+            "relay.mint_key.generation": payload.generation,
+            "relay.mint_key.verifiable": payload.keys.length,
+          });
+          yield* appendRelayCredentialResponseHeaders;
+          // The relay holds one mint key, so there is nothing to retire yet.
+          return { manifests: [] };
+        }, mapRelayCommonApiErrors("not_authorized")),
+      )
+      .handle(
         "wakeHeldHooks",
         Effect.fn("relay.api.server.wakeHeldHooks")(function* ({ params }) {
           yield* requireOwnEnvironment(params.environmentId);
@@ -1758,7 +1791,6 @@ const RelayCommonPersistenceError = Schema.Union([
   LiveActivities.LiveActivityTargetListPersistenceError,
   LiveActivities.LiveActivityEnvironmentTargetListPersistenceError,
   AgentActivityRows.AgentActivityRowUpsertPersistenceError,
-  AgentActivityRows.AgentActivityRowDeletePersistenceError,
   AgentActivityRows.AgentActivityRowListPersistenceError,
   LiveActivities.LiveActivityDeliveryMarkPersistenceError,
   DeliveryAttempts.DeliveryAttemptRecordPersistenceError,

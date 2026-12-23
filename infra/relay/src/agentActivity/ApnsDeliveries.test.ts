@@ -1,5 +1,5 @@
 import * as AgentActivityAlerts from "./agentActivityAlerts.ts";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   RelayAgentActivityAggregateState,
   RelayAgentActivityState,
@@ -38,7 +38,7 @@ import * as ApnsClient from "./ApnsClient.ts";
 import * as ApnsProviderTokens from "./ApnsProviderTokens.ts";
 import * as RelayDb from "../db.ts";
 import { readDrizzlePostgresMigrations } from "../postgresMigrations.ts";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 const config = RelayConfiguration.RelayConfiguration.of({
   relayIssuer: "https://relay.example.test",
@@ -55,6 +55,7 @@ const config = RelayConfiguration.RelayConfiguration.of({
   clerkJwtAudience: "t3-code-relay",
   cloudMintPrivateKey: Redacted.make("cloud-private-key"),
   cloudMintPublicKey: "cloud-public-key",
+  managedEndpointConnectorTokenKey: Redacted.make("managed-endpoint-connector-token-key"),
   managedEndpointBaseDomain: undefined,
   managedEndpointNamespace: undefined,
 });

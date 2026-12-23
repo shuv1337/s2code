@@ -333,11 +333,17 @@ const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(function* ({
   ...input
 }: AttachmentSendInput) {
   const threads = yield* ThreadManagement.ThreadManagementService;
-  const claimed = yield* AttachmentClaims.claimPendingAttachments({
+  const claim = yield* AttachmentClaims.claimPendingAttachments({
     threadId: input.threadId,
     attachments: input.attachments,
     forwardedIds,
-  });
+  }).pipe(Effect.result);
+  if (claim._tag === "Failure") {
+    // A rejected send's retry replays its rejection even after the upload is gone.
+    if (yield* threads.hasReceipt(input.commandId)) return yield* threads.sendToThread(input);
+    return yield* claim.failure;
+  }
+  const claimed = claim.success;
   return yield* threads.sendToThread({ ...input, attachments: claimed.attachments }).pipe(
     Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
     Effect.tapError((error) =>

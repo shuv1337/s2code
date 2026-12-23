@@ -133,6 +133,7 @@ describe("composer attachment files", () => {
         attachmentUploadsCapabilityKnown: true,
         supportsAttachmentUploads: true,
         maxFileAttachmentBytes: 50,
+        indirectRoute: null,
       });
 
     expect(reason(stored)).toBeNull();

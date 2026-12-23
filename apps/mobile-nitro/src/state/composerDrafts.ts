@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
+  ForwardCompatibleArray,
   type ComposerContextRecord,
   ModelAliasName,
   OrchestrationMessageContext,
@@ -12,9 +13,15 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  mergeSavedDraftAttachments,
+  readSavedDrafts,
+  UnreadableSavedDraft,
+} from "@t3tools/client-runtime/state/saved-drafts";
+import {
   collectComposerContextReferences,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
+import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
@@ -75,21 +82,29 @@ export function isEmptyComposerDraft(draft: ComposerDraft | undefined): boolean 
   return draft === undefined || (draft.text.trim() === "" && draft.modelAlias === undefined);
 }
 
-const DraftsDocument = Schema.Struct({
-  version: Schema.Literal(1),
-  drafts: Schema.Record(
-    Schema.String,
-    Schema.Struct({
-      text: Schema.String,
-      context: Schema.optional(OrchestrationMessageContext),
-      modelAlias: Schema.optional(ModelAliasName),
-      newChat: Schema.optionalKey(NewChat),
-      newChatPicks: Schema.optionalKey(NewChatPicks),
-    }),
-  ),
+const SavedDraft = Schema.Struct({
+  text: Schema.String,
+  context: Schema.optional(OrchestrationMessageContext),
+  modelAlias: Schema.optional(ModelAliasName),
+  newChat: Schema.optionalKey(NewChat),
+  newChatPicks: Schema.optionalKey(NewChatPicks),
 });
-const decodeDocument = Schema.decodeUnknownOption(Schema.fromJsonString(DraftsDocument));
-const encodeDocument = Schema.encodeUnknownSync(Schema.fromJsonString(DraftsDocument));
+const draftsDocument = <Draft extends Schema.Top>(draft: Draft) =>
+  Schema.fromJsonString(
+    Schema.Struct({
+      version: Schema.Literal(1),
+      drafts: Schema.Record(Schema.String, draft),
+      unreadableDrafts: Schema.optionalKey(Schema.Array(UnreadableSavedDraft)),
+    }),
+  );
+const decodeDocument = Schema.decodeUnknownOption(draftsDocument(Schema.Unknown));
+const decodeDraft = Schema.decodeUnknownOption(SavedDraft);
+const encodeDocument = Schema.encodeUnknownSync(draftsDocument(SavedDraft));
+const decodeUnreadableFiles = Schema.decodeUnknownOption(
+  Schema.Struct({
+    newChatPicks: Schema.Struct({ attachments: ForwardCompatibleArray(SavedDraftAttachment) }),
+  }),
+);
 
 const state = Atom.make<{
   readonly drafts: Readonly<Record<string, ComposerDraft>>;
@@ -99,9 +114,30 @@ const state = Atom.make<{
 export const composerDraftsAtom = Atom.map(state, (value) => value.drafts);
 export const composerDraftsReadyAtom = Atom.map(state, (value) => value.ready);
 
+/** Messages that have not left yet. The file keeps them ahead of what was typed since. */
+const unsentMessages = new Set<{
+  readonly key: string;
+  readonly text: string;
+  readonly records: ReadonlyArray<ComposerContextRecord>;
+}>();
+
+// Drafts no composer can show. They are written back as they were read.
+let unreadableDrafts: ReadonlyArray<UnreadableSavedDraft> = [];
 let loading: Promise<void> | undefined;
 let writes: Promise<void> = Promise.resolve();
 let timer: ReturnType<typeof setTimeout> | undefined;
+
+function mergeNewChatPicks(
+  existing: ComposerDraft["newChatPicks"],
+  recovered: ComposerDraft["newChatPicks"],
+): ComposerDraft["newChatPicks"] {
+  if (!existing || !recovered) return existing ?? recovered;
+  return {
+    ...recovered,
+    ...existing,
+    attachments: mergeSavedDraftAttachments(existing.attachments, recovered.attachments),
+  };
+}
 
 function load() {
   loading ??= t3Platform()
@@ -111,12 +147,19 @@ function load() {
       const document = raw === undefined ? undefined : decodeDocument(raw);
       const saved: Record<string, ComposerDraft> = {};
       if (document?._tag === "Some") {
-        for (const [key, draft] of Object.entries(document.value.drafts)) {
-          const { context, ...content } = draft;
+        const read = readSavedDrafts(document.value, decodeDraft);
+        unreadableDrafts = read.unreadableDrafts;
+        for (const [key, draft] of read.drafts) {
+          const records = draft.context?.records ?? [];
+          const existing = saved[key];
+          const newChat = existing?.newChat ?? draft.newChat;
+          const newChatPicks = mergeNewChatPicks(existing?.newChatPicks, draft.newChatPicks);
+          const modelAlias = draft.modelAlias ?? existing?.modelAlias;
           saved[key] = {
-            ...content,
-            records: context?.records ?? [],
-            ...(draft.newChat ? { newChat: draft.newChat, newChatFromCache: true } : {}),
+            ...(existing ? putAhead(existing, draft.text, records) : { text: draft.text, records }),
+            ...(newChat ? { newChat, newChatFromCache: true } : {}),
+            ...(newChatPicks ? { newChatPicks } : {}),
+            ...(modelAlias === undefined ? {} : { modelAlias }),
           };
         }
       }
@@ -153,23 +196,45 @@ function save() {
   writes = writes
     .then(load)
     .then(() => {
+      const current = { ...appAtomRegistry.get(state).drafts };
+      // Newest first, because each goes on top of the one before.
+      for (const { key, text, records } of [...unsentMessages].reverse()) {
+        current[key] = putAhead(current[key] ?? EMPTY_DRAFT, text, records);
+      }
       const drafts = Object.fromEntries(
-        Object.entries(appAtomRegistry.get(state).drafts).flatMap(
-          ([key, { records, newChatFromCache: _newChatFromCache, ...draft }]) =>
-            isEmptyComposerDraft({ ...draft, records }) && !draft.newChatPicks?.attachments.length
-              ? []
-              : [
-                  [
-                    key,
-                    {
-                      ...draft,
-                      ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),
-                    },
-                  ] as const,
-                ],
+        Object.entries(current).flatMap(([key, draft]) =>
+          isEmptyComposerDraft(draft) && !draft.newChatPicks?.attachments.length
+            ? []
+            : [
+                [
+                  key,
+                  {
+                    text: draft.text,
+                    ...(draft.modelAlias === undefined ? {} : { modelAlias: draft.modelAlias }),
+                    ...(draft.newChat ? { newChat: draft.newChat } : {}),
+                    ...(draft.newChatPicks ? { newChatPicks: draft.newChatPicks } : {}),
+                    // One draft over the limit would stop the save of all of them.
+                    ...(draft.records.length > 0
+                      ? {
+                          context: {
+                            version: 1 as const,
+                            records: draft.records.slice(0, COMPOSER_CONTEXT_MAX_RECORDS),
+                          },
+                        }
+                      : {}),
+                  },
+                ] as const,
+              ],
         ),
       );
-      return t3Platform().writeCacheFile(DRAFTS_FILE, encodeDocument({ version: 1, drafts }));
+      return t3Platform().writeCacheFile(
+        DRAFTS_FILE,
+        encodeDocument({
+          version: 1,
+          drafts,
+          ...(unreadableDrafts.length > 0 ? { unreadableDrafts } : {}),
+        }),
+      );
     })
     // A failed write leaves the draft in memory; the next edit writes again.
     .catch(() => undefined);
@@ -299,6 +364,20 @@ export function clearComposerDraft(key: string): void {
   update(key, ({ text: _text, records: _records, ...kept }) => ({ ...EMPTY_DRAFT, ...kept }));
 }
 
+/** Keeps a sent message in the file, though its composer is clear, until the returned call. */
+export function keepUnsentMessage(
+  key: string,
+  text: string,
+  records: ReadonlyArray<ComposerContextRecord>,
+): () => void {
+  const message = { key, text, records };
+  unsentMessages.add(message);
+  scheduleSave();
+  return () => {
+    if (unsentMessages.delete(message)) scheduleSave();
+  };
+}
+
 /** Moves `from`'s text and records over `to`'s, e.g. an edit whose queued message started. */
 export function moveComposerDraft(from: string, to: string): void {
   const draft = readComposerDraft(from);
@@ -312,6 +391,9 @@ export function moveComposerDraft(from: string, to: string): void {
 // A removed environment's drafts go with it, its threads' and their queued edits'.
 clearWhenEnvironmentRemoved(async (environmentId) => {
   await load();
+  for (const message of unsentMessages) {
+    if (message.key.startsWith(`${environmentId}:`)) unsentMessages.delete(message);
+  }
   const current = appAtomRegistry.get(state);
   const drafts = { ...current.drafts };
   for (const [key, draft] of Object.entries(drafts)) {
@@ -320,17 +402,22 @@ clearWhenEnvironmentRemoved(async (environmentId) => {
     if (draft.newChatPicks) discardAttachmentFiles(draft.newChatPicks.attachments);
     delete drafts[key];
   }
+  unreadableDrafts = unreadableDrafts.filter(({ key, draft }) => {
+    if (!key.startsWith(`${environmentId}:`)) return true;
+    const files = decodeUnreadableFiles(draft);
+    if (Option.isSome(files)) discardAttachmentFiles(files.value.newChatPicks.attachments);
+    return false;
+  });
   appAtomRegistry.set(state, { ...current, drafts });
   scheduleSave();
 });
 
-/** Puts a failed send's text and records back ahead of any text and records added since. */
-export function restoreComposerDraft(
-  key: string,
+function putAhead(
+  draft: ComposerDraft,
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
-): void {
-  update(key, (draft) => ({
+): ComposerDraft {
+  return {
     ...draft,
     text:
       text === "" || draft.text === text
@@ -344,7 +431,16 @@ export function restoreComposerDraft(
         (record) => !records.some((restored) => restored.contextId === record.contextId),
       ),
     ],
-  }));
+  };
+}
+
+/** Puts a failed send's text and records back ahead of any text and records added since. */
+export function restoreComposerDraft(
+  key: string,
+  text: string,
+  records: ReadonlyArray<ComposerContextRecord>,
+): void {
+  update(key, (draft) => putAhead(draft, text, records));
 }
 
 const freshSessionFamily = Atom.family((_key: string) => Atom.make(false).pipe(Atom.keepAlive));

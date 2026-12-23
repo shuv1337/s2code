@@ -135,6 +135,8 @@ import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { type WorktreeSetupCardProps, WorktreeSetupFoldChip } from "./WorktreeSetupCard.tsx";
 
+import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
+
 /** What a row needs from the screen besides its own entry: toggles, copy and history. */
 export interface TimelineActions {
   readonly threadRef: ScopedThreadRef;
@@ -911,6 +913,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
   );
   const onCite = useCiteSelection(message.id);
   const text = liveText ?? message.text;
+  const shownText = useMemo(() => blankCodexQuestionFences(text), [text]);
   const attachments = message.attachments ?? [];
   const hasText = text.trim().length > 0;
   if (!hasText && attachments.length === 0) return null;
@@ -920,7 +923,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
         <MessageMarkdown
           threadRef={threadRef}
           workspaceRoot={workspaceRoot}
-          text={text}
+          text={shownText}
           streaming={message.streaming}
           mediaSizes={message.mediaSizes}
           onCite={onCite}

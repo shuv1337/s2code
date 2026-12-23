@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -99,7 +100,7 @@ import * as SessionRecall from "./SessionRecallService.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
-import { boundAccessibilityTree, snapshotTextPrefix } from "../preview/snapshotText.ts";
+import { boundAccessibilityTree } from "../preview/snapshotText.ts";
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import * as PreviewHandlers from "./toolkits/preview/handlers.ts";
@@ -539,7 +540,7 @@ const MAX_SNAPSHOT_IDENTIFIER_CHARS = 2_048;
 const encodeJsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const utf8Length = (text: string) => Buffer.byteLength(text, "utf8");
 const cutText = (text: string, max: number) =>
-  text.length <= max ? text.toWellFormed() : `${snapshotTextPrefix(text, max)}…`;
+  text.length <= max ? text : `${graphemePrefix(text, max)}…`;
 
 const cutEntryStrings = <A>(entry: A): A =>
   typeof entry === "object" && entry !== null
@@ -714,6 +715,14 @@ const saveScreenshot = Effect.fn("McpHttpServer.saveScreenshot")(function* (
 
 const MAX_NAMED_ARGUMENTS = 5;
 const MAX_ARGUMENT_NAME_CHARS = 64;
+
+const unknownArgumentsMessage = (unknown: ReadonlyArray<string>, acceptedText: string) => {
+  const named = unknown
+    .slice(0, MAX_NAMED_ARGUMENTS)
+    .map((key) => JSON.stringify(cutText(key, MAX_ARGUMENT_NAME_CHARS)));
+  const more = unknown.length > named.length ? ` and ${unknown.length - named.length} more` : "";
+  return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.`;
+};
 
 /**
  * Rejects top-level arguments the advertised schema does not list, naming them. Nested objects stay lenient:
@@ -1890,6 +1899,18 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
           typeof payload === "object" && payload !== null && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
             : undefined;
+        const unknownKeys = record
+          ? Object.keys(record).filter(
+              (key) => key !== "name" && key !== "arguments" && key !== "toolSummary",
+            )
+          : [];
+        if (unknownKeys.length > 0) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({
+              message: unknownArgumentsMessage(unknownKeys, "name, arguments"),
+            }),
+          );
+        }
         const name = typeof record?.name === "string" ? record.name.trim() : "";
         if (name.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));

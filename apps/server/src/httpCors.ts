@@ -17,6 +17,7 @@ export const browserApiCorsAllowedHeaders = [
 export const browserApiCorsExposedHeaders = [
   "etag",
   "content-range",
+  "content-encoding",
   ATTACHMENT_UPLOAD_OFFSET_HEADER,
 ] as const;
 

@@ -31,8 +31,11 @@ export const fr: Messages = {
     downloadForLinux: "Télécharger pour Linux",
     downloadForIos: "Télécharger pour iOS",
     downloadForAndroid: "Télécharger pour Android",
+    desktop: "Ordinateur",
+    alsoOnPhone: "Aussi sur votre téléphone :",
+    heroSource: "Volez notre code",
+    appOfTheYear: "App de l'année",
     sourceLink: "Volez notre code (légalement)",
-    alsoOnPhone: "Aussi sur votre téléphone :",
     screenshotAlt:
       "S2Code exécutant des sous-agents Claude, Codex, Muse et Gemini dans un même fil",
     endorsementsTitle: "Toléré par plus de {users} devs",
@@ -65,6 +68,7 @@ export const fr: Messages = {
       "Fonctionne avec votre authentification GitHub actuelle",
     ],
     openTitle: "Si quelque chose ne vous plaît pas, forkez-le.",
+    openLead: "Chaque ligne est open source.",
     openPoints: [
       { lead: "Changez l'interface.", rest: "Personnalisez chaque écran à votre goût." },
       { lead: "Ajoutez un agent.", rest: "Branchez vos propres outils, modèles et workflows." },

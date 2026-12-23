@@ -225,6 +225,8 @@ interface ActiveTurn {
     string,
     Extract<ProviderAdapter.ProviderAdapterEvent, { type: "steer.updated" }>
   >;
+  /** Steers whose prompt OpenCode answered; the others may still be rejected. */
+  readonly acceptedSteers: Set<string>;
   readonly settledInbox: Set<string>;
   // Reconnects replay finished tools, so each nested html_render / send_to_user takes its record only once.
   readonly takenPages: Set<string>;
@@ -282,6 +284,8 @@ interface OpenBlock {
   readonly kind: "text" | "reasoning";
   readonly startedAt: DateTime.Utc;
   text: string;
+  /** Who the block's node was last published for. A new call to a running child can move it. */
+  publishedFor?: ThreadState["subagent"];
 }
 
 interface ThreadState {
@@ -349,7 +353,15 @@ interface ThreadState {
   /** The registration to restore on reconnect, excluding stale entries kept for removal. */
   t3Mcp: McpRegistration | undefined;
   /** The user's MCP servers OpenCode may hold for this thread, kept until a removal succeeds. */
-  userMcp: Array<{ readonly name: string; readonly directory: string }>;
+  userMcp: Array<{
+    readonly name: string;
+    readonly directory: string;
+    start?: {
+      readonly fiber: Fiber.Fiber<void>;
+      /** Ends with the start, or before it when that takes too long. */
+      readonly wait: Fiber.Fiber<unknown>;
+    };
+  }>;
   /** Whether the connected server has loaded the tracked user servers' tools; a reconnect clears it. */
   userMcpLoaded: boolean;
   /** The servers the last turn gave the thread; rules written between turns keep to them. */
@@ -1351,6 +1363,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       turn.settledInbox.add(id);
       return steer;
     };
+    // Only an accepted steer can be read by the step that backgrounding releases.
+    const backgroundForSteers = Effect.fnUntraced(function* (state: ThreadState, turn: ActiveTurn) {
+      if (
+        state.active !== turn ||
+        turn.interrupted ||
+        ![...turn.steers.keys()].some((id) => turn.acceptedSteers.has(id)) ||
+        ![...turn.tools.values()].some((tool) => tool.canBackground)
+      )
+        return;
+      yield* client.session
+        .background({ sessionID: Session.ID.make(state.sessionId) })
+        .pipe(
+          Effect.ignore({ log: true }),
+          Effect.forkIn(sessionScope, { startImmediately: true }),
+        );
+    });
     const ownerOf = (sessionId: string) => childOwners.get(sessionId) ?? threads.get(sessionId);
     const markUnsettled = (state: ThreadState) => {
       state.unsettled = true;
@@ -1670,12 +1698,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
     ) {
       const nativeId = `${data.assistantMessageID}:${kind}:${data.ordinal}`;
       const updatedAt = yield* DateTime.now;
-      const entry = turn.texts.get(nativeId) ?? {
+      const entry: OpenBlock = turn.texts.get(nativeId) ?? {
         block: data,
         kind,
         startedAt: updatedAt,
         text: "",
       };
+      // A reasoning node carries no text, so later deltas of an open block leave it unchanged.
+      const nodeUnchanged =
+        kind === "reasoning" &&
+        !completed &&
+        entry.text.length > 0 &&
+        entry.publishedFor === state.subagent;
       entry.text = update(entry.text);
       if (completed) turn.texts.delete(nativeId);
       else turn.texts.set(nativeId, entry);
@@ -1686,8 +1720,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       }
       const status = completed ? "completed" : "running";
       const completedAt = completed ? updatedAt : null;
-      const nodeKind = kind === "text" ? "assistant_message" : "reasoning";
-      yield* emitNode(state, turn, nativeId, nodeKind, status, entry.startedAt, completedAt);
+      if (!nodeUnchanged) {
+        entry.publishedFor = state.subagent;
+        const nodeKind = kind === "text" ? "assistant_message" : "reasoning";
+        yield* emitNode(state, turn, nativeId, nodeKind, status, entry.startedAt, completedAt);
+      }
       const base = itemBase(state, turn, nativeId, status, entry.startedAt, completedAt, updatedAt);
       if (kind === "reasoning") {
         yield* emit({
@@ -2225,6 +2262,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       taken: Deferred.makeUnsafe(),
       stop: Deferred.makeUnsafe(),
       steers: new Map(),
+      acceptedSteers: new Set(),
       settledInbox: new Set(),
       takenPages: new Set(),
       takenSentMessages: new Map(),
@@ -3528,17 +3566,23 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
             return yield* emitSubagent(call);
           }
           const tool = turn.tools.get(event.data.id);
-          if (tool !== undefined) {
-            tool.input = event.data.input;
-            tool.canBackground = tool.name === "shell" && tool.input["background"] !== true;
-          }
+          if (tool !== undefined) tool.input = event.data.input;
           return yield* emitTool(state, turn, event.data.id, "running");
         }
         case "session.tool.progress": {
           const tool = turn.tools.get(event.data.id);
-          // Only Code Mode scripts running as jobs can move to the background.
-          if (tool?.name === "execute")
-            tool.canBackground = event.data.metadata["background"] === true;
+          // OpenCode ignores a move requested before the job exists, which this event announces.
+          if (tool?.name === "shell" || tool?.name === "execute") {
+            const { metadata } = event.data;
+            const started =
+              tool.name === "shell"
+                ? tool.input["background"] !== true &&
+                  stringField(metadata, "shellID") !== undefined
+                : metadata["background"] === true && tool.canBackground !== true;
+            if (tool.name === "execute") tool.canBackground = metadata["background"] === true;
+            else if (started) tool.canBackground = true;
+            if (started) yield* backgroundForSteers(state, turn);
+          }
           const call = state.calls.get(event.data.id);
           const childId = stringField(event.data.metadata, "sessionID");
           if (call !== undefined && childId !== undefined) yield* attachChild(call, childId);
@@ -4469,6 +4513,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
               }
             }
           }
+          // The dropped events may have included the start of a command a steer is waiting on.
+          yield* backgroundForSteers(state, turn);
           return idle === undefined ? undefined : { outcome: idle.outcome };
         }),
       );
@@ -5335,10 +5381,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
     });
 
     // Gone counts as removed: OpenCode forgets runtime servers when it restarts or evicts a Location.
-    const removeMcp = (mcp: McpAddress) =>
-      Effect.suspend(() =>
-        client.mcp.remove({ server: mcp.name, location: { directory: mcp.directory } }),
-      ).pipe(
+    const removeMcp = (
+      mcp: McpAddress & { readonly start?: ThreadState["userMcp"][number]["start"] },
+    ) =>
+      Effect.suspend(() => (mcp.start ? Fiber.interrupt(mcp.start.fiber) : Effect.void)).pipe(
+        Effect.andThen(() =>
+          client.mcp.remove({ server: mcp.name, location: { directory: mcp.directory } }),
+        ),
         Effect.catchTags({ McpServerNotFoundError: () => Effect.void }),
         Effect.timeout("5 seconds"),
         Effect.as(true),
@@ -5451,45 +5500,76 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       let fresh = false;
       const toAdd = servers.map((server) => {
         const name = `${prefix}-${server.name}`;
-        // Tracked before the add, so Stop also removes one an interruption cut short.
-        if (!state.userMcp.some((mcp) => mcp.name === name && mcp.directory === directory)) {
-          state.userMcp.push({ name, directory });
+        let mcp = state.userMcp.find(
+          (entry) => entry.name === name && entry.directory === directory,
+        );
+        if (mcp === undefined) {
+          mcp = { name, directory };
+          // Tracked before the add, so Stop also removes one an interruption cut short.
+          state.userMcp.push(mcp);
           fresh = true;
         }
-        return { server, name };
+        return { server, mcp };
       });
-      // Re-adding an unchanged config keeps its existing connection.
       yield* Effect.forEach(
         toAdd,
-        ({ server, name }) =>
-          client.mcp
-            .add({
-              server: name,
-              location: { directory },
-              config:
-                server.transport.type === "stdio"
-                  ? new Mcp.LocalConfig({
-                      type: "local",
-                      command: [server.transport.command, ...server.transport.args],
-                      environment: mcpServerVariableRecord(server.transport.env),
-                    })
-                  : new Mcp.RemoteConfig({
-                      type: "remote",
-                      url: server.transport.url,
-                      headers: mcpServerVariableRecord(server.transport.headers),
-                    }),
-            })
-            .pipe(
-              Effect.timeout(INVENTORY_TIMEOUT),
+        Effect.fnUntraced(function* ({ server, mcp }) {
+          // One start at a time: a second one beside it could connect the server twice.
+          // Its settings stay the same meanwhile: T3 reads them only when it attaches the thread.
+          if (mcp.start === undefined || mcp.start.fiber.pollUnsafe() !== undefined) {
+            // OpenCode adds one server of a directory at a time and connects it before the next, so
+            // one that hangs would hold up all others. Added disabled, each connects on its own.
+            const config =
+              server.transport.type === "stdio"
+                ? new Mcp.LocalConfig({
+                    type: "local",
+                    command: [server.transport.command, ...server.transport.args],
+                    environment: mcpServerVariableRecord(server.transport.env),
+                    disabled: true,
+                  })
+                : new Mcp.RemoteConfig({
+                    type: "remote",
+                    url: server.transport.url,
+                    headers: mcpServerVariableRecord(server.transport.headers),
+                    disabled: true,
+                  });
+            const target = { server: mcp.name, location: { directory } };
+            const fiber = yield* client.mcp.add({ ...target, config }).pipe(
+              Effect.andThen(client.mcp.list({ location: { directory } })),
+              // The answer can get lost, and asking again changes nothing.
+              Effect.retry({ times: 2 }),
+              Effect.flatMap(({ data }) =>
+                // Re-adding an unchanged config keeps its connection. Connecting would restart it.
+                data.some(({ name, status }) => name === mcp.name && status.status === "disabled")
+                  ? client.mcp.connect(target)
+                  : Effect.void,
+              ),
+              // Longer than OpenCode tries: a connect cut short can leave the server pending.
+              Effect.timeout("1 minute"),
               Effect.catchCause((cause) =>
-                Effect.logWarning("Could not add an MCP server to OpenCode.", {
+                Effect.logWarning("Could not start an MCP server in OpenCode.", {
                   server: server.name,
                   errorTag: causeErrorTag(cause),
                   reasonCount: cause.reasons.length,
                 }),
               ),
-            ),
-        { concurrency: 8, discard: true },
+              Effect.forkIn(sessionScope, { startImmediately: true }),
+            );
+            const wait = yield* Fiber.await(fiber).pipe(
+              Effect.timeoutOrElse({
+                duration: INVENTORY_TIMEOUT,
+                orElse: () =>
+                  Effect.logWarning("An MCP server in OpenCode is still starting.", {
+                    server: server.name,
+                  }),
+              }),
+              Effect.forkIn(sessionScope, { startImmediately: true }),
+            );
+            mcp.start = { fiber, wait };
+          }
+          yield* Fiber.await(mcp.start.wait);
+        }),
+        { concurrency: "unbounded", discard: true },
       );
       // As for T3's server: before 2.2.6 a new server's tools load 100 ms after it connects.
       // A restarted server loads the tools of servers still tracked here anew.
@@ -6504,21 +6584,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
                 ),
               ),
             );
-          // Admit the steer first so the step released by backgrounding can read it.
+          turn.acceptedSteers.add(inboxID);
           // A failed move must never cause a retry of the accepted prompt.
-          if (
-            state.active === turn &&
-            !turn.interrupted &&
-            turn.steers.has(inboxID) &&
-            [...turn.tools.values()].some((tool) => tool.canBackground)
-          ) {
-            yield* client.session
-              .background({ sessionID: Session.ID.make(sessionId) })
-              .pipe(
-                Effect.ignore({ log: true }),
-                Effect.forkIn(sessionScope, { startImmediately: true }),
-              );
-          }
+          yield* backgroundForSteers(state, turn);
         },
         (effect, steerInput) =>
           effect.pipe(

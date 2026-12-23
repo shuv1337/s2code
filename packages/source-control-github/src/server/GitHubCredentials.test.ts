@@ -52,6 +52,7 @@ function harness(
   tokens: Record<string, string> = {},
   activeLogin: string | null = "personal",
   tokenTimesOut = false,
+  loginAtDefaultLookup = activeLogin,
 ) {
   const calls: Array<ReadonlyArray<string>> = [];
   const answer: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) =>
@@ -66,8 +67,10 @@ function harness(
           stderrTruncated: false,
         };
       }
+      const hasUser = input.args.includes("--user");
+      if (!hasUser) activeLogin = loginAtDefaultLookup;
       const userIndex = input.args.indexOf("--user");
-      const user = userIndex === -1 ? undefined : input.args[userIndex + 1];
+      const user = hasUser ? input.args[userIndex + 1] : undefined;
       if (user !== undefined && signedOut.includes(user)) {
         return {
           exitCode: ChildProcessSpawner.ExitCode(0),
@@ -169,6 +172,9 @@ describe("GitHubCredentials", () => {
       const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
       const active = yield* credentials.get("github.com");
       expect(Redacted.value(active.token)).toBe("active-token");
+      expect(calls.filter((args) => args[0] === "auth")).toEqual([
+        ["auth", "token", "--hostname", "github.com"],
+      ]);
       // gh names its active login, so an error can say whose token was refused.
       expect(active.account).toBe("personal");
       expect(GitHubCredentials.credentialAccessHint(active)).toContain(
@@ -184,6 +190,7 @@ describe("GitHubCredentials", () => {
       expect(Redacted.value(pinned.token)).toBe("token-for-personal");
       expect(pinned.account).toBe("personal");
       expect(calls).toEqual([
+        ["config", "get", "user", "--host", "github.com"],
         ["auth", "token", "--hostname", "github.com"],
         ["config", "get", "user", "--host", "github.com"],
         ["auth", "token", "--hostname", "github.com", "--user", "personal"],
@@ -210,7 +217,7 @@ describe("GitHubCredentials", () => {
 
       yield* settings.update({ sourceControlHosts: { github: { hosts: {} } } });
       expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("active-token");
-      expect(calls).toHaveLength(4);
+      expect(calls).toHaveLength(5);
     }).pipe(Effect.provide(layer));
   });
 
@@ -264,9 +271,28 @@ describe("GitHubCredentials", () => {
       expect(credential.account).toBe("personal");
       expect(calls).toEqual([
         ["auth", "token", "--hostname", "github.com", "--user", "gone"],
+        ["config", "get", "user", "--host", "github.com"],
         ["auth", "token", "--hostname", "github.com"],
         ["config", "get", "user", "--host", "github.com"],
       ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("does not attribute a fallback token to a rule if gh switches accounts", () => {
+    const { layer } = harness(
+      { "github.com": { owners: { acme: "work" } } },
+      ["work"],
+      {},
+      "work",
+      false,
+      "personal",
+    );
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const credential = yield* credentials.get("github.com", "acme/web");
+      expect(Redacted.value(credential.token)).toBe("active-token");
+      expect(credential.account).toBeUndefined();
+      expect(credential.ruled).toBeUndefined();
     }).pipe(Effect.provide(layer));
   });
 
@@ -373,19 +399,20 @@ describe("GitHubCredentials", () => {
     );
     return Effect.gen(function* () {
       const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const authCalls = () => calls.filter((args) => args[0] === "auth").length;
       expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe("GitHubCliFailedError");
-      expect(calls).toHaveLength(1);
+      expect(authCalls()).toBe(1);
 
       yield* TestClock.adjust("29 seconds");
       expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe("GitHubCliFailedError");
-      expect(calls).toHaveLength(1);
+      expect(authCalls()).toBe(1);
 
       mode = "signed-out";
       yield* TestClock.adjust("1 second");
       expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
         "GitHubNotSignedInError",
       );
-      expect(calls).toHaveLength(2);
+      expect(authCalls()).toBe(2);
     }).pipe(Effect.provide(layer));
   });
 
@@ -855,6 +882,9 @@ describe("GitHubCredentials", () => {
           }),
           process: {
             run: (input) => {
+              if (input.args[0] === "config") {
+                return Effect.succeed(TestSourceControlHost.processOutput("personal\n"));
+              }
               authRuns += 1;
               if (authRuns <= 2) {
                 return Effect.succeed({
@@ -916,6 +946,9 @@ describe("GitHubCredentials", () => {
         TestSourceControlHost.layer({
           process: {
             run: (input) => {
+              if (input.args[0] === "config") {
+                return Effect.succeed(TestSourceControlHost.processOutput("personal\n"));
+              }
               authRuns += 1;
               return Effect.fail(
                 new VcsProcessTimeoutError({

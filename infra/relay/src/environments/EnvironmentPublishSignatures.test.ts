@@ -2,7 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import type {
   RelayAgentActivityPublishProofPayload,
   RelayAgentActivityPublishRequest,
@@ -41,6 +41,7 @@ const config = RelayConfiguration.RelayConfiguration.of({
   clerkJwtAudience: "t3-code-relay",
   cloudMintPrivateKey: Redacted.make(keyPair.privateKey),
   cloudMintPublicKey: keyPair.publicKey,
+  managedEndpointConnectorTokenKey: Redacted.make("managed-endpoint-connector-token-key"),
   managedEndpointBaseDomain: undefined,
   managedEndpointNamespace: undefined,
 });

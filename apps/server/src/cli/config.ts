@@ -32,6 +32,7 @@ import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntim
 import { isServerOwnershipHeld } from "../serverOwnership.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import { baseDirFlag, devUrlFlag } from "./serverFlags.ts";
+import { isRemoteReachableHost } from "../auth/utils.ts";
 export { baseDirFlag, sharedServerCommandFlags } from "./serverFlags.ts";
 export const seedSettingsFlag = Flag.String("seed-settings").pipe(
   Flag.withDescription(
@@ -541,6 +542,8 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const host = Option.getOrElse(explicitHost, () =>
     privateNetworkOnly ? "0.0.0.0" : mode === "desktop" ? "127.0.0.1" : undefined,
   );
+  const loopbackByDefault =
+    Option.isNone(normalizedFlags.host) && env.host === undefined && !isRemoteReachableHost(host);
   const port = yield* Option.match(
     resolveOptionPrecedence(
       normalizedFlags.port,
@@ -622,6 +625,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     serverTracePath,
     host,
     ...(privateNetworkOnly ? { privateNetworkOnly } : {}),
+    ...(loopbackByDefault ? { loopbackByDefault } : {}),
     staticDir,
     devUrl,
     ...(devAuthToken === undefined ? {} : { devAuthToken }),

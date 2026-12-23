@@ -69,7 +69,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("CLI deferred imp
         assert.isTrue(Exit.hasDies(exit));
       }
 
-      assert.isFalse(yield* fs.exists(baseDir));
+      assert.isTrue(yield* fs.exists(baseDir));
     }),
   );
 

@@ -36,6 +36,8 @@ import { HttpServerRequest } from "effect/http";
 import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ManagedLimits from "../policy/managedLimits.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PayloadSigner from "./PayloadSigner.ts";
@@ -635,33 +637,40 @@ export const layerMcpClientAuthenticator = Layer.effect(
         ),
       ),
     );
+    const connectAllowed = ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy);
     return McpHttpServer.McpClientAuthenticator.of({
       authenticate: Effect.fn("McpHttpServer.McpClientAuthenticator.authenticate")(
         function (request) {
-          return environmentAuth.authenticateMcpClient(request).pipe(
-            Effect.zipWith(
-              Clock.currentTimeMillis,
-              (client, issuedAt): McpInvocationContext.McpInvocationScope => ({
-                environmentId,
-                requestNamespace: `client:${client.sessionId}`,
-                thread: undefined,
-                client: {
-                  sessionId: client.sessionId,
-                  label: client.label,
-                  access: client.access,
-                  linked: client.peerLink,
-                  linkExpiresAt: client.linkExpiresAt,
-                  ...(client.peerLink ? {} : { hostedAppUrl }),
-                },
-                capabilities: new Set<McpInvocationContext.McpCapability>([
-                  "orchestration",
-                  "worktree",
-                  "pull-requests",
-                  "issues",
-                ]),
-                issuedAt,
-              }),
-            ),
+          return Effect.gen(function* () {
+            const client = yield* environmentAuth.authenticateMcpClient(request);
+            const issuedAt = yield* Clock.currentTimeMillis;
+            // Without T3 Connect the hosted app cannot reach this server; link to the origin the client used.
+            const hostedAppLink = client.peerLink
+              ? undefined
+              : connectAllowed
+                ? hostedAppUrl
+                : (yield* requestUrls(request)).issuer;
+            return {
+              environmentId,
+              requestNamespace: `client:${client.sessionId}`,
+              thread: undefined,
+              client: {
+                sessionId: client.sessionId,
+                label: client.label,
+                access: client.access,
+                linked: client.peerLink,
+                linkExpiresAt: client.linkExpiresAt,
+                ...(hostedAppLink === undefined ? {} : { hostedAppUrl: hostedAppLink }),
+              },
+              capabilities: new Set<McpInvocationContext.McpCapability>([
+                "orchestration",
+                "worktree",
+                "pull-requests",
+                "issues",
+              ]),
+              issuedAt,
+            } satisfies McpInvocationContext.McpInvocationScope;
+          }).pipe(
             Effect.catch((error) =>
               (EnvironmentAuth.isServerAuthCredentialError(error)
                 ? Effect.void

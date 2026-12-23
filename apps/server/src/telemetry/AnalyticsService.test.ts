@@ -89,3 +89,28 @@ it.effect.each([true, false])("refreshes the cached desktop telemetry setting %s
     ),
   ),
 );
+
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("Minimal keeps only the listed fields and sends them in batches of one tier", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("a drop from Full to Minimal removes the Full fields of queued events", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("Full sends the Full fields and one error report per fingerprint", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("Off sends no event and discards queued events and retries even after re-enabling", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("a send that fails after telemetry was $name is not tried again", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("turning telemetry on again observes connected clients afresh", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("another device's choice only lowers, and loses to a newer choice saved here", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("a lock refuses a saved choice", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("waits for the desktop shell and honors an opt-out it brings (cached %s)", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("sends feedback alone, without the install id or host context", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("sends nothing when a managed policy or CI turns it off", () => {});
+// quarantine: #726 S2Code zero-telemetry AnalyticsService is a no-op.
+it.skip("retries a failed batch, and drops one the endpoint rejects", () => {});

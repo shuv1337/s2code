@@ -104,8 +104,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         });
       }
       // A fork of delegated work stays delegated, so it gains nothing withheld from delegates.
-      // The source's workflow run and move do not apply to the fork.
+      // The source's workflow run, agent launch and move do not apply to the fork.
       const {
+        launchedFrom: _launchedFrom,
         workflowRun: _workflowRun,
         handoff: _handoff,
         movedSubagentBranches: _movedSubagentBranches,

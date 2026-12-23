@@ -251,7 +251,6 @@ export function buildCursorProviderSnapshot(input: {
     },
   });
 }
-
 export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(function* (
   cursorSettings: CursorSettings,
   environment?: NodeJS.ProcessEnv,
@@ -358,17 +357,28 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
 
   const snapshot = catalogResult.success.value;
   const discoveredModels = buildCursorDiscoveredModelsFromSdk(snapshot.models);
-  return buildCursorProviderSnapshot({
+  const hasNoModels = discoveredModels.length === 0;
+  return buildServerProvider({
+    presentation: CURSOR_PRESENTATION,
+    enabled: cursorSettings.enabled,
     checkedAt,
-    cursorSettings,
-    parsed: {
+    models: providerModelsFromSettings(
+      discoveredModels,
+      cursorSettings.customModels,
+      EMPTY_CAPABILITIES,
+    ),
+    slashCommands: [COMPACT_SLASH_COMMAND],
+    probe: {
+      installed: true,
       version: CURSOR_SDK_VERSION,
-      status: "ready",
-      auth: cursorSdkAuth(snapshot.user, authenticationType),
+      status: hasNoModels ? "warning" : "ready",
+      auth: {
+        ...cursorSdkAuth(snapshot.user, authenticationType),
+        ...(snapshot.endpoint === undefined ? {} : { endpoint: snapshot.endpoint }),
+      },
+      ...(hasNoModels
+        ? { message: "Cursor SDK model discovery returned no built-in models." }
+        : {}),
     },
-    discoveredModels,
-    ...(discoveredModels.length === 0
-      ? { discoveryWarning: "Cursor SDK model discovery returned no built-in models." }
-      : {}),
   });
 });

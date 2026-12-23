@@ -257,6 +257,8 @@ function startWithMissingWorktree(
             );
           },
           getHandoffItems: () => Effect.succeed([]),
+          getBoundedHandoffItems: () => Effect.succeed([]),
+          getProviderSwitchHistory: () => Effect.succeed([]),
           getThread: () => Effect.succeed(projection.thread),
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
@@ -1497,6 +1499,8 @@ function makeLocalCommandHarness(input: {
           getTurnItem: () => Effect.succeed(null),
           getInheritedBackgroundTurnItems,
           getHandoffItems: () => Effect.succeed([]),
+          getBoundedHandoffItems: () => Effect.succeed([]),
+          getProviderSwitchHistory: () => Effect.succeed([]),
           getThread,
           getRun,
           getNodeErrorItems: () => Effect.succeed([]),

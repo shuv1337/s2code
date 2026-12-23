@@ -422,15 +422,19 @@ export const make = Effect.gen(function* () {
       })
       .pipe(
         Effect.map((output) => output.stdout.trim()),
-        // Only an error names it, so a gh that cannot say leaves the credential usable.
         Effect.orElseSucceed(() => ""),
       );
 
+  // A named lookup can stall on a locked keyring. Let gh check its config first and
+  // drop the account label if the active login changes during the lookup.
   const fromActive = Effect.fn("GitHubCredentials.fromActive")(function* (host: string) {
-    // gh --user can select a different token even for the active login. Its name is display-only.
-    const token = yield* fromGh(host, undefined);
     const login = yield* activeAccount(host);
-    return { token, account: LOGIN.test(login) && login !== token ? login : undefined };
+    const token = yield* fromGh(host, undefined);
+    const account =
+      LOGIN.test(login) && login !== token && (yield* activeAccount(host)) === login
+        ? login
+        : undefined;
+    return { token, account };
   });
 
   const readSettings = (settings: ServerSettings) =>

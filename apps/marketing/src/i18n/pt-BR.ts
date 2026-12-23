@@ -31,8 +31,11 @@ export const ptBR: Messages = {
     downloadForLinux: "Baixar para Linux",
     downloadForIos: "Baixar para iOS",
     downloadForAndroid: "Baixar para Android",
-    sourceLink: "Roube nosso código (legalmente)",
+    desktop: "Computador",
     alsoOnPhone: "Também no seu celular:",
+    heroSource: "Roube nosso código",
+    appOfTheYear: "App do ano",
+    sourceLink: "Roube nosso código (legalmente)",
     screenshotAlt:
       "S2Code executando subagentes do Claude, Codex, Muse e Gemini em uma mesma thread",
     endorsementsTitle: "Tolerado por mais de {users} devs",
@@ -65,12 +68,13 @@ export const ptBR: Messages = {
       "Funciona com a sua autenticação atual do GitHub",
     ],
     openTitle: "Se não gostar de algo, faça um fork.",
+    openLead: "Cada linha é open source.",
     openPoints: [
       { lead: "Mude a interface.", rest: "Redesenhe cada tela do seu jeito." },
       { lead: "Adicione um agente.", rest: "Integre suas próprias ferramentas, modelos e fluxos." },
       {
         lead: "Lance sua própria versão.",
-        rest: "Hospede por conta própria ou distribua como sua.",
+        rest: "Hospede por conta própria ou lance com o seu próprio nome.",
       },
     ],
     stars: "{stars} estrelas",

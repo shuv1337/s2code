@@ -66,6 +66,7 @@ export type EnvironmentPublishSignatureError =
 export class EnvironmentPublishSignatures extends Context.Service<
   EnvironmentPublishSignatures,
   {
+    /** Detects reuse through the environment-key-scoped replay store. */
     readonly verify: (input: {
       readonly environmentId: string;
       readonly environmentPublicKey: string;
@@ -74,6 +75,9 @@ export class EnvironmentPublishSignatures extends Context.Service<
     }) => Effect.Effect<RelayAgentActivityPublishProofPayload, EnvironmentPublishSignatureError>;
   }
 >()("t3code-relay/environments/EnvironmentPublishSignatures") {}
+
+// The activity row stores each recent `jti`; hosts send UUIDs.
+const MAX_PROOF_JTI_LENGTH = 255;
 
 function environmentPublishReplayThumbprintData(input: {
   readonly environmentId: string;
@@ -148,6 +152,7 @@ const make = Effect.gen(function* () {
         proof.environmentId !== input.environmentId ||
         proof.threadId !== input.threadId ||
         proof.sub !== input.environmentId ||
+        proof.jti.length > MAX_PROOF_JTI_LENGTH ||
         stableStringify(proof.state) !== stableStringify(input.request.state) ||
         (input.request.state !== null &&
           (input.request.state.environmentId !== input.environmentId ||

@@ -271,6 +271,9 @@ describe("RelayWorker plan and runtime isolation", () => {
           CloudMintKeyPair_publicKey: packEnvValue("test-cloud-mint-public"),
           ManagedEndpointZone_zoneId: packEnvValue("zone-id-test"),
           ManagedEndpointZone_name: packEnvValue("s2code.dev"),
+          ManagedEndpointConnectorTokenKey_text: packEnvValue(
+            Redacted.make("test-managed-endpoint-connector-token-key"),
+          ),
         };
         for (const key of Object.keys(runtimeEnvBindings)) {
           assert.include(plannedEnvKeys, key);

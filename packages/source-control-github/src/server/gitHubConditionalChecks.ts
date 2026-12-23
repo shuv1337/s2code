@@ -2,6 +2,7 @@ import * as Clock from "effect/Clock";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -37,7 +38,16 @@ export const KnownWorkflowRuns = Context.Reference<{
   defaultValue: () => null,
 });
 
-type Validator = { etag: string | undefined; next: boolean; body: string };
+interface CachedWorkflowRuns {
+  readonly runs: ReadonlyArray<GitHubWorkflowRun>;
+  readonly total?: number | undefined;
+}
+
+type Validator = {
+  etag: string | undefined;
+  next: boolean;
+  workflowRuns?: Option.Option<CachedWorkflowRuns>;
+};
 
 const UNSUPPORTED_STATUSES = new Set([404, 405, 501]);
 
@@ -80,7 +90,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
             });
           const get = Effect.fn("gitHubConditionalChecks.get")(function* (
             endpoint: string,
-            head = false,
+            kind?: "head" | "runs",
           ) {
             const previous = entry.validators.get(endpoint);
             const response = yield* api
@@ -113,23 +123,35 @@ export const makeChecksRevalidator = Effect.gen(function* () {
               return yield* fail(response.status);
             }
             entry.value = null;
-            if (head) {
+            if (kind === "head") {
               const decoded = yield* decodeHead(response.body).pipe(
                 Effect.mapError(() => fail(response.status)),
               );
               if (entry.head?.head.sha !== decoded.head.sha) entry.validators.clear();
               entry.head = decoded;
             }
-            const validator = {
+            const validator: Validator = {
               etag: response.headers["etag"]?.trim(),
               next: /rel="next"/.test(response.headers["link"] ?? ""),
-              body: response.body,
+              ...(kind === "runs"
+                ? {
+                    workflowRuns: (() => {
+                      const decoded = decodeWorkflowRuns(response.body);
+                      return Result.isSuccess(decoded)
+                        ? Option.some({
+                            runs: decoded.success.workflow_runs,
+                            total: decoded.success.total_count,
+                          })
+                        : Option.none();
+                    })(),
+                  }
+                : {}),
             };
             entry.validators.set(endpoint, validator);
             return validator.next;
           });
           const root = `repos/${input.repository}`;
-          if ((yield* get(`${root}/pulls/${input.number}`, true)) === null) return yield* read;
+          if ((yield* get(`${root}/pulls/${input.number}`, "head")) === null) return yield* read;
           const head = entry.head;
           if (head === null) return yield* fail(200);
           const runsEndpoint = `${root}/actions/runs?head_sha=${head.head.sha}`;
@@ -147,7 +169,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
               for (let page = 1; ; page++) {
                 if (page > 100) return yield* fail(200);
                 const paged = `${endpoint}${endpoint.includes("?") ? "&" : "?"}per_page=100&page=${page}`;
-                const next = yield* get(paged);
+                const next = yield* get(paged, endpoint === runsEndpoint ? "runs" : undefined);
                 if (next === null) return yield* new ChecksUnavailable();
                 if (endpoint === runsEndpoint) runPages.push(paged);
                 if (!next) return;
@@ -161,16 +183,14 @@ export const makeChecksRevalidator = Effect.gen(function* () {
           if (!available) return yield* read;
           const now = yield* Clock.currentTimeMillis;
           if (entry.value !== null && now - entry.readAt < 5 * 60_000) return entry.value;
-          const pages = Result.all(
-            runPages.map((endpoint) =>
-              decodeWorkflowRuns(entry.validators.get(endpoint)?.body ?? ""),
-            ),
+          const pages = runPages.map(
+            (endpoint) => entry.validators.get(endpoint)?.workflowRuns ?? Option.none(),
           );
-          const known = Result.isSuccess(pages)
+          const known = pages.every(Option.isSome)
             ? {
                 headSha: head.head.sha,
-                runs: pages.success.flatMap((page) => page.workflow_runs),
-                total: pages.success[0]?.total_count,
+                runs: pages.flatMap((page) => (Option.isSome(page) ? page.value.runs : [])),
+                total: pages[0] && Option.isSome(pages[0]) ? pages[0].value.total : undefined,
               }
             : null;
           const fresh = yield* read.pipe(Effect.provideService(KnownWorkflowRuns, known));

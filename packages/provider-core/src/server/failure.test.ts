@@ -208,13 +208,14 @@ it("names how the provider process exited and the stage it failed in, without it
   assert.include(denied, "The provider process exited with code 1. It was denied access");
   assert.include(denied, "Files and Folders");
   assert.notInclude(denied, "/Users/private");
-  assert.isNull(
+  assert.equal(
     makeProviderFailure({
       cause: {
         _tag: "ProviderAdapterEventStreamError",
         cause: { _tag: "CodexAppServerProcessExitedError", code: 0 },
       },
     }).code,
+    "process_exited",
   );
 });
 

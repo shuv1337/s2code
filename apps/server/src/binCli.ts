@@ -47,7 +47,11 @@ import type { workflowCommand } from "./cli/workflow.ts";
 import { isServerRunning } from "./cli/serverStop.ts";
 import { hasCloudPublicConfig } from "./cloud/hasCloudPublicConfig.ts";
 import { devCommandsBuilt, poolCommand } from "./cli/pool.ts";
-import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
+import {
+  extendConnectionAttemptTimeout,
+  keepOutboundFetchOnHttp1,
+  trustSystemCertificates,
+} from "./outboundHttp.ts";
 
 const layerCliRuntime = Layer.mergeAll(
   NodeServices.layer,
@@ -324,7 +328,7 @@ function makeSubcommandEntries(
     },
     {
       name: "history",
-      description: "Report what moving old thread history out of the database would free.",
+      description: "Report what old tool output could leave the database, or put it back.",
       load: () => import("./cli/history.ts").then((m) => m.historyCommand),
     },
     {
@@ -424,6 +428,7 @@ export function runCli() {
   applyProductEnvironment(process.env);
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
+  trustSystemCertificates();
   const args = process.argv.slice(2);
   // A child started over IPC (a service launcher) has no one to answer.
   const interactive =
