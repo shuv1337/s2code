@@ -32,10 +32,14 @@ vi.mock("../platform/deviceSignals.ts", () => ({
   onAppStateChange: () => () => {},
 }));
 vi.mock("../ui/uikit.ts", () => ({ alert: vi.fn() }));
-vi.mock("./composerAttachments.ts", () => ({
-  uploadAttachmentsForSend: mocks.uploadAttachmentsForSend,
-  discardAttachmentFiles: vi.fn(),
-}));
+vi.mock("./composerAttachments.ts", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    unsentAttachmentsAtom: Atom.make([]),
+    uploadAttachmentsForSend: mocks.uploadAttachmentsForSend,
+    discardAttachmentFiles: vi.fn(),
+  };
+});
 vi.mock("./composerDrafts.ts", () => ({
   setComposerDraftModelAlias: mocks.setComposerDraftModelAlias,
 }));

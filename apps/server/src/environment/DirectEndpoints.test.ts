@@ -18,7 +18,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import * as ServerConfig from "../config.ts";
@@ -26,6 +26,27 @@ import * as DirectEndpoints from "./DirectEndpoints.ts";
 import * as PrivateNetworkListener from "./PrivateNetworkListener.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 import { resolveBoundEndpoints } from "./DirectEndpoints.ts";
+
+// Cloud CI runners can answer the metadata endpoint, so keep endpoint tests off the host network.
+vi.mock("node:net", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:net")>();
+  return {
+    ...actual,
+    connect: ((...args: Parameters<typeof actual.connect>) => {
+      const first: unknown = args[0];
+      if (
+        typeof first === "object" &&
+        first !== null &&
+        (first as { readonly host?: unknown }).host === "169.254.169.254"
+      ) {
+        const socket = new actual.Socket();
+        queueMicrotask(() => socket.destroy(new Error("metadata unavailable")));
+        return socket;
+      }
+      return actual.connect(...args);
+    }) as typeof actual.connect,
+  };
+});
 
 const INTERFACES: ReturnType<typeof NodeOS.networkInterfaces> = {
   lo0: [
