@@ -688,7 +688,7 @@ it.effect("aborts a mid-thread eviction on unsettle and restores the stubs it wr
         const [query] = statement.compile();
         if (!query.includes("thread_scope")) return Effect.succeed(statement);
         classifyCalls += 1;
-        if (classifyCalls !== 2) return Effect.succeed(statement);
+        if (classifyCalls !== 3) return Effect.succeed(statement);
         return context.sql`
           UPDATE orchestration_v2_projection_threads
           SET payload_json = json_set(payload_json, '$.settledOverride', 'active')
@@ -766,9 +766,12 @@ it.effect("mode-off mid-thread aborts the install and restores written stubs", (
       yield* writeExport(threadId, context.stateDir);
       const before = yield* storedRows(threadId);
       let intercepted = false;
+      let guardCalls = 0;
       const transformer: Statement.Transformer = (statement) => {
         const [query] = statement.compile();
-        if (!intercepted && query.includes("thread_scope")) {
+        if (!query.includes("thread_scope")) return Effect.succeed(statement);
+        guardCalls += 1;
+        if (!intercepted && guardCalls === 2) {
           intercepted = true;
           return context.settings
             .updateSettings({
@@ -791,6 +794,76 @@ it.effect("mode-off mid-thread aborts the install and restores written stubs", (
         after.map((row) => JSON.parse(row.payload_json) as unknown),
         before.map((row) => JSON.parse(row.payload_json) as unknown),
       );
+    }),
+  ),
+);
+
+it.effect("tightening maxThreads to zero mid-thread aborts and restores written stubs", () =>
+  withWorker({ settings: {} }, (context) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:mid-max-threads");
+      yield* seedThread({ threadId, itemCount: 60 });
+      yield* writeExport(threadId, context.stateDir);
+      const before = yield* storedRows(threadId);
+      let guardCalls = 0;
+      const transformer: Statement.Transformer = (statement) => {
+        const [query] = statement.compile();
+        if (!query.includes("thread_scope")) return Effect.succeed(statement);
+        guardCalls += 1;
+        if (guardCalls !== 2) return Effect.succeed(statement);
+        return context.settings
+          .updateSettings({
+            history: { offload: { eviction: { maxThreads: 0 } } },
+          })
+          .pipe(Effect.orDie, Effect.as(statement));
+      };
+      const result = yield* context.eviction
+        .runOnce()
+        .pipe(Effect.provideService(Statement.CurrentTransformer, transformer));
+      assert.equal(result.evictedThreads, 0);
+      assert.equal(result.restoredThreads, 1);
+      assert.equal(result.restoreFailedThreads, 0);
+      assert.equal((yield* ledgerRows(threadId))[0]?.state, "restored");
+      const after = yield* storedRows(threadId);
+      assert.deepEqual(
+        after.map((row) => JSON.parse(row.payload_json) as unknown),
+        before.map((row) => JSON.parse(row.payload_json) as unknown),
+      );
+    }),
+  ),
+);
+
+it.effect("tightening an age cutoff during verification skips the thread without writes", () =>
+  withWorker({ settings: {} }, (context) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:verify-cutoff");
+      yield* seedThread({ threadId, itemCount: 1 });
+      yield* writeExport(threadId, context.stateDir);
+      const before = yield* storedRows(threadId);
+      let intercepted = false;
+      const transformer: Statement.Transformer = (statement) => {
+        const [query] = statement.compile();
+        if (
+          !intercepted &&
+          query.includes("SELECT thread_id, project_id, title") &&
+          query.includes("FROM orchestration_v2_projection_threads")
+        ) {
+          intercepted = true;
+          return context.settings
+            .updateSettings({
+              history: { offload: { eviction: { topLevelAfterDays: 365 } } },
+            })
+            .pipe(Effect.orDie, Effect.as(statement));
+        }
+        return Effect.succeed(statement);
+      };
+      const result = yield* context.eviction
+        .runOnce()
+        .pipe(Effect.provideService(Statement.CurrentTransformer, transformer));
+      assert.equal(result.evictedThreads, 0);
+      assert.equal(result.skippedThreads, 1);
+      assert.deepEqual(yield* ledgerRows(), []);
+      assert.deepEqual(yield* storedRows(threadId), before);
     }),
   ),
 );
@@ -1042,15 +1115,20 @@ it.effect("start follows live mode toggles and stops with its scope", () =>
           );
 
           const thirdId = ThreadId.make("thread:start-third");
-          yield* seedThread({ threadId: thirdId, itemCount: 1 });
-          yield* writeExport(thirdId, context.stateDir);
+          yield* seedThread({
+            threadId: thirdId,
+            itemCount: 1,
+            overrides: { settledOverride: "active" },
+          });
           yield* context.settings.updateSettings({
             history: { offload: { eviction: { mode: "off" } } },
           });
           yield* context.settings.updateSettings({
             history: { offload: { eviction: { mode: "on" } } },
           });
-          yield* Effect.yieldNow;
+          yield* Effect.forEach(Array.from({ length: 64 }), () => Effect.yieldNow, {
+            discard: true,
+          });
           assert.equal(yield* Queue.size(passes), 0);
           assert.equal((yield* ledgerRows(thirdId)).length, 0);
         }),

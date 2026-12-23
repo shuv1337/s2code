@@ -13,7 +13,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Digest from "effect/crypto/Digest";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -163,14 +163,43 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const services = yield* Effect.context<
     Digest.Digest | FileSystem.FileSystem | Path.Path | SqlClient.SqlClient
-  >();
+  >().pipe(
+    // Keep the caller's scope: provide must not swap it for the layer's build scope.
+    Effect.map((context) => Context.omit(Scope.Scope)(context)),
+  );
   const outageUntil = yield* Ref.make<number | null>(null);
 
   const readEvictionSettings = settings.getSettings.pipe(
     Effect.map((current) => current.history.offload.eviction),
     Effect.catchCause(() => Effect.succeed(undefined as HistoryEvictionSettings | undefined)),
   );
-  const evictionModeOn = readEvictionSettings.pipe(Effect.map((current) => current?.mode === "on"));
+  const writeAllowedFor = Effect.fn("ThreadBodyEviction.writeAllowedFor")(function* (
+    threadId: ThreadId,
+  ) {
+    const current = yield* readEvictionSettings;
+    if (current?.mode !== "on") return false;
+    if (current.maxThreads === null) return true;
+    const client = yield* SqlClient.SqlClient;
+    const [row] = yield* client<{ readonly count: number }>`
+      SELECT COUNT(*) AS count
+      FROM orchestration_v2_body_archive
+      WHERE thread_id <> ${threadId}
+        AND state IN ${client.in(LEDGER_STATES_WITH_STUBS)}
+    `;
+    return (row?.count ?? 0) < current.maxThreads;
+  });
+  const eligibleNowFor = Effect.fn("ThreadBodyEviction.eligibleNowFor")(function* (
+    threadId: ThreadId,
+  ) {
+    const current = yield* readEvictionSettings;
+    if (current?.mode !== "on") return false;
+    const now = yield* DateTime.now;
+    return yield* isThreadEligibleForEviction({
+      threadId,
+      cutoffs: evictionCutoffs(now, current),
+      isViewed: viewers.isViewed,
+    });
+  });
 
   const report = Effect.fn("ThreadBodyEviction.serverReport")(
     function* ({ verify }: { readonly verify: boolean }) {
@@ -479,7 +508,6 @@ const make = Effect.gen(function* () {
         const generation = yield* bodies.restoreGeneration(threadId);
         const now = yield* DateTime.now;
         const nowIso = DateTime.formatIso(now);
-        const cutoffs = evictionCutoffs(now, latest);
         const gate = yield* verifyThread(threadId, latest, nowIso);
 
         if (gate._tag === "skip") {
@@ -523,8 +551,10 @@ const make = Effect.gen(function* () {
             if ((yield* backpressure()) !== undefined) {
               return { _tag: "paused" as const };
             }
-            const beforeWrite = yield* readEvictionSettings;
-            if (beforeWrite?.mode !== "on") {
+            if (!(yield* writeAllowedFor(threadId))) {
+              return { _tag: "skipped" as const };
+            }
+            if (!(yield* eligibleNowFor(threadId))) {
               return { _tag: "skipped" as const };
             }
             if (!(yield* archiveUnchanged(gate.archiveFilePath, gate.archiveIdentity))) {
@@ -534,12 +564,8 @@ const make = Effect.gen(function* () {
               threadId,
               archive: gate.archive,
               items: gate.items,
-              isEnabled: evictionModeOn,
-              verifyEligibility: isThreadEligibleForEviction({
-                threadId,
-                cutoffs,
-                isViewed: viewers.isViewed,
-              }),
+              isEnabled: writeAllowedFor(threadId),
+              verifyEligibility: eligibleNowFor(threadId),
               verifySource: archiveUnchanged(gate.archiveFilePath, gate.archiveIdentity),
             });
             if (installed.outcome === "evicted") {

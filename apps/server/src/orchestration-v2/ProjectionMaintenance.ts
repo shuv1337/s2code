@@ -55,7 +55,7 @@ export interface ProjectionMaintenanceV2Shape {
     readonly archive: BodyArchive;
     readonly items: ReadonlyArray<BodySwap>;
     /** Runs inside every chunk and finalization transaction; false aborts the install. */
-    readonly isEnabled?: Effect.Effect<boolean, SqlError.SqlError> | undefined;
+    readonly isEnabled?: Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient> | undefined;
     /** Runs at the start of every chunk transaction; false aborts the install. */
     readonly verifyEligibility?:
       | Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient>
@@ -963,7 +963,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           const outcome = yield* sql
             .withTransaction(
               Effect.gen(function* () {
-                if (isEnabled !== undefined && !(yield* isEnabled)) {
+                if (
+                  isEnabled !== undefined &&
+                  !(yield* isEnabled.pipe(Effect.provideService(SqlClient.SqlClient, sql)))
+                ) {
                   return yield* new InstallChunkFailure({ reason: "disabled" });
                 }
                 if (
@@ -1121,7 +1124,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           // Every planned row must now be a stub naming this archive before the thread is closed out.
           const finalized = yield* sql.withTransaction(
             Effect.gen(function* () {
-              if (isEnabled !== undefined && !(yield* isEnabled)) {
+              if (
+                isEnabled !== undefined &&
+                !(yield* isEnabled.pipe(Effect.provideService(SqlClient.SqlClient, sql)))
+              ) {
                 return { kind: "failed" as const, reason: "disabled" as const };
               }
               if (

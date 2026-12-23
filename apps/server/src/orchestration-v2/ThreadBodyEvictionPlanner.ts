@@ -442,7 +442,6 @@ export const isThreadEligibleForEviction = Effect.fn("ThreadBodyEviction.isThrea
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<ScopedThreadRow>`
     WITH RECURSIVE
-    shown(thread_id) AS (${threadsShownByLiveForks(sql)}),
     root(root_thread_id) AS (
       SELECT COALESCE(
         (SELECT CASE WHEN json_valid(payload_json)
@@ -584,8 +583,22 @@ export const isThreadEligibleForEviction = Effect.fn("ThreadBodyEviction.isThrea
         WHEN json_extract(scope.p, '$.autoSettleDisabledAt') IS NOT NULL THEN 'preserved'
         WHEN json_extract(scope.p, '$.snoozedUntil') > ${cutoffs.now} THEN 'snoozed'
         WHEN json_extract(scope.p, '$.guestShare') IS NOT NULL THEN 'guest_shared'
-        WHEN scope.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
-          THEN 'shown_by_fork'
+        WHEN EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads AS fork
+          WHERE fork.deleted_at IS NULL
+            AND (CASE WHEN json_valid(fork.payload_json)
+              THEN json_extract(fork.payload_json, '$.forkedFrom.type') END) = 'run'
+            AND (CASE WHEN json_valid(fork.payload_json)
+              THEN json_extract(fork.payload_json, '$.forkedFrom.threadId') END)
+              = scope.thread_id
+        ) OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_context_transfers AS transfer
+          JOIN orchestration_v2_projection_threads AS target
+            ON target.thread_id = transfer.target_thread_id
+          WHERE transfer.type = 'merge_back' AND transfer.status = 'pending'
+            AND transfer.source_thread_id = scope.thread_id
+            AND target.deleted_at IS NULL
+        ) THEN 'shown_by_fork'
         WHEN scope.is_child = 0 AND ${cutoffs.topLevelSettledBefore} IS NULL THEN 'top_level_off'
         WHEN scope.settled_at >= CASE WHEN scope.is_child = 1
           THEN ${cutoffs.childSettledBefore} ELSE ${cutoffs.topLevelSettledBefore} END

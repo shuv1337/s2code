@@ -20,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -510,6 +511,55 @@ it.effect.each(rules)("targeted guard matches $rule: $when", (rule) =>
       rule.rule === "eligible" ||
         rule.rule === "nothing_to_evict" ||
         rule.rule === "already_evicted",
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("targeted eligibility uses indexed lookups on threads and turn items", () =>
+  Effect.gen(function* () {
+    yield* seed(TARGET);
+    const sql = yield* SqlClient.SqlClient;
+    const captured: Array<{ readonly query: string; readonly params: ReadonlyArray<unknown> }> = [];
+    const capture: Statement.Transformer = (statement) => {
+      const [query, params] = statement.compile();
+      if (query.includes("thread_scope")) captured.push({ query, params });
+      return Effect.succeed(statement);
+    };
+    yield* isThreadEligibleForEviction({
+      threadId: TARGET,
+      cutoffs: evictionCutoffs(NOW, DEFAULTS),
+    }).pipe(Effect.provideService(Statement.CurrentTransformer, capture));
+    const [guard] = captured;
+    assert.isDefined(guard);
+    if (guard === undefined) return;
+    const plan = yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${guard.query}`,
+      guard.params,
+    );
+    for (const { detail } of plan) {
+      assert.notMatch(
+        detail,
+        /^SCAN orchestration_v2_projection_(threads|turn_items)(?:\s|$)/u,
+        detail,
+      );
+    }
+    assert.isTrue(
+      plan.some(({ detail }) =>
+        detail.includes("orchestration_v2_projection_threads_live_run_fork_idx"),
+      ),
+      JSON.stringify(plan),
+    );
+    assert.isTrue(
+      plan.some(({ detail }) =>
+        detail.includes("orchestration_v2_projection_context_transfers_pending_merge_back_idx"),
+      ),
+      JSON.stringify(plan),
+    );
+    assert.isTrue(
+      plan.some(({ detail }) =>
+        detail.includes("orchestration_v2_projection_threads_root_thread_idx"),
+      ),
+      JSON.stringify(plan),
     );
   }).pipe(Effect.provide(layerTest)),
 );
