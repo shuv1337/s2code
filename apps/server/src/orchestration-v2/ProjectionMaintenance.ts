@@ -54,10 +54,14 @@ export interface ProjectionMaintenanceV2Shape {
     readonly threadId: ThreadId;
     readonly archive: BodyArchive;
     readonly items: ReadonlyArray<BodySwap>;
+    /** Runs inside every chunk and finalization transaction; false aborts the install. */
+    readonly isEnabled?: Effect.Effect<boolean, SqlError.SqlError> | undefined;
     /** Runs at the start of every chunk transaction; false aborts the install. */
     readonly verifyEligibility?:
       | Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient>
       | undefined;
+    /** Runs before finalization, outside SQLite locks; false aborts the install. */
+    readonly verifySource?: Effect.Effect<boolean> | undefined;
     /** Runs after a chunk commits, between transactions. */
     readonly onChunk?:
       | ((info: {
@@ -70,7 +74,7 @@ export interface ProjectionMaintenanceV2Shape {
     readonly onAborted?:
       | ((info: { readonly installed: number }) => Effect.Effect<void>)
       | undefined;
-  }) => Effect.Effect<number, ProjectionMaintenanceError>;
+  }) => Effect.Effect<InstallBodyStubsResult, ProjectionMaintenanceError>;
   /**
    * Puts every archived body of a thread back, in short transactions so other writers get a turn,
    * then closes its archive record. Fails if a stub remains. The record says `restoring` until
@@ -99,6 +103,11 @@ export interface BodyArchive {
   readonly verifiedAt: string;
   readonly verifiedLocation: string;
   readonly evictedAt: string;
+}
+
+export interface InstallBodyStubsResult {
+  readonly outcome: "evicted" | "skipped" | "aborted";
+  readonly installed: number;
 }
 
 export class ProjectionMaintenanceV2 extends Context.Service<
@@ -172,7 +181,7 @@ const INSTALL_BATCH_SIZE = 50;
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 class InstallChunkFailure extends Schema.TaggedError<InstallChunkFailure>()("InstallChunkFailure", {
-  reason: Schema.Literals(["guard", "cas", "ledger"]),
+  reason: Schema.Literals(["guard", "cas", "ledger", "disabled"]),
 }) {}
 
 /** A thread's turn items whose bodies are only in its export now, as stored. */
@@ -905,7 +914,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
     const abortEvictingLedger = Effect.fnUntraced(function* (
       threadId: ThreadId,
       archive: BodyArchive,
-      reason: "guard_failed" | "cas_failed" | "ledger_failed" | "finalize_failed",
+      reason:
+        | "guard_failed"
+        | "cas_failed"
+        | "ledger_failed"
+        | "finalize_failed"
+        | "disabled"
+        | "archive_changed",
     ) {
       const now = DateTime.formatIso(yield* DateTime.now);
       const rows = yield* sql`
@@ -925,11 +940,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         threadId,
         archive,
         items,
+        isEnabled,
         verifyEligibility,
+        verifySource,
         onChunk,
         onAborted,
       }: Parameters<ProjectionMaintenanceV2Shape["installBodyStubs"]>[0]) {
-        if (items.length === 0) return 0;
+        if (items.length === 0) return { outcome: "skipped" as const, installed: 0 };
         const chunks = Arr.chunksOf(items, INSTALL_BATCH_SIZE);
         let totalInstalled = 0;
         let first = true;
@@ -938,12 +955,17 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           | "cas_failed"
           | "ledger_failed"
           | "finalize_failed"
+          | "disabled"
+          | "archive_changed"
           | undefined;
 
         for (const [chunkIndex, chunk] of chunks.entries()) {
           const outcome = yield* sql
             .withTransaction(
               Effect.gen(function* () {
+                if (isEnabled !== undefined && !(yield* isEnabled)) {
+                  return yield* new InstallChunkFailure({ reason: "disabled" });
+                }
                 if (
                   verifyEligibility !== undefined &&
                   !(yield* verifyEligibility.pipe(Effect.provideService(SqlClient.SqlClient, sql)))
@@ -1064,12 +1086,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                         ? ("guard_failed" as const)
                         : reason === "cas"
                           ? ("cas_failed" as const)
-                          : ("ledger_failed" as const),
+                          : reason === "disabled"
+                            ? ("disabled" as const)
+                            : ("ledger_failed" as const),
                   }),
               }),
             );
           if (outcome.kind === "skipped") {
-            if (totalInstalled === 0) return 0;
+            if (totalInstalled === 0) return { outcome: "skipped" as const, installed: 0 };
             failedReason = "ledger_failed";
             break;
           }
@@ -1089,10 +1113,23 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           }
         }
 
+        if (failedReason === undefined && verifySource !== undefined) {
+          if (!(yield* verifySource)) failedReason = "archive_changed";
+        }
+
         if (failedReason === undefined) {
           // Every planned row must now be a stub naming this archive before the thread is closed out.
           const finalized = yield* sql.withTransaction(
             Effect.gen(function* () {
+              if (isEnabled !== undefined && !(yield* isEnabled)) {
+                return { kind: "failed" as const, reason: "disabled" as const };
+              }
+              if (
+                verifyEligibility !== undefined &&
+                !(yield* verifyEligibility.pipe(Effect.provideService(SqlClient.SqlClient, sql)))
+              ) {
+                return { kind: "failed" as const, reason: "guard_failed" as const };
+              }
               const [ledger] = yield* sql<{
                 readonly state: string;
                 readonly export_sha256: string;
@@ -1108,7 +1145,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 ledger.export_sha256 !== archive.exportSha256 ||
                 ledger.export_revision !== archive.exportRevision
               ) {
-                return false;
+                return { kind: "skipped" as const };
               }
               const expected = new Map(items.map(({ itemId, stubJson }) => [itemId, stubJson]));
               const expectedJson = yield* encodeJson([...expected.keys()]);
@@ -1125,17 +1162,20 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 rows.length !== expected.size ||
                 rows.some((row) => expected.get(row.turn_item_id) !== row.payload_json)
               ) {
-                return false;
+                return { kind: "failed" as const, reason: "finalize_failed" as const };
               }
               yield* sql`
                 UPDATE orchestration_v2_body_archive
                 SET state = 'evicted', evicted_at = ${archive.evictedAt}, updated_at = ${archive.evictedAt}
                 WHERE thread_id = ${threadId} AND state = 'evicting'
               `;
-              return true;
+              return { kind: "evicted" as const };
             }),
           );
-          if (!finalized) failedReason = "finalize_failed";
+          if (finalized.kind === "failed") failedReason = finalized.reason;
+          else if (finalized.kind === "skipped") {
+            return { outcome: "skipped" as const, installed: totalInstalled };
+          } else return { outcome: "evicted" as const, installed: totalInstalled };
         }
 
         if (failedReason !== undefined) {
@@ -1143,9 +1183,12 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           if (aborted && onAborted !== undefined) {
             yield* onAborted({ installed: totalInstalled });
           }
-          return totalInstalled;
+          return {
+            outcome: aborted ? ("aborted" as const) : ("skipped" as const),
+            installed: totalInstalled,
+          };
         }
-        return totalInstalled;
+        return { outcome: "skipped" as const, installed: totalInstalled };
       },
       Effect.mapError(
         (cause) => new ProjectionMaintenanceError({ operation: "install body stubs", cause }),

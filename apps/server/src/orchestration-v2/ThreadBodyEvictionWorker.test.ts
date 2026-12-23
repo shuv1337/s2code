@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
@@ -19,11 +20,13 @@ import * as TestClock from "effect/testing/TestClock";
 import { FreeDiskBytes } from "../assets/AttachmentUpload.ts";
 import * as ServerConfig from "../config.ts";
 import * as SessionRecall from "../mcp/SessionRecallService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ThreadBodyEvictionService from "./ThreadBodyEvictionService.ts";
+import * as ThreadBodyLock from "./ThreadBodyLock.ts";
 import * as ThreadBodyRestore from "./ThreadBodyRestoreService.ts";
 import { LEDGER_STATES_WITH_STUBS, makeEvictedTurnItemStub } from "./ThreadBodyStub.ts";
 import { serializeThreadExport, THREAD_EXPORT_DIRECTORY } from "./ThreadExportFormat.ts";
@@ -91,11 +94,24 @@ interface WorkerInput {
   readonly settings: Partial<HistoryEvictionSettings>;
   readonly pausedHost?: boolean | undefined;
   readonly freeDiskBytes?: ((directory: string) => Effect.Effect<number>) | undefined;
+  readonly observer?:
+    | ((result: ThreadBodyEvictionService.HistoryEvictionPassResult) => Effect.Effect<void>)
+    | undefined;
+  readonly passIntervalMillis?: number | undefined;
+  readonly dutyCycle?: number | undefined;
+  readonly fileDatabase?: boolean | undefined;
 }
 
 const makeWorkerLayer = (input: WorkerInput) => {
-  const persistence = makePersistenceLayers();
   const platform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+  const persistence = makePersistenceLayers(
+    input.fileDatabase === true
+      ? SqlitePersistence.layerFromPath(`${input.baseDir}/userdata/statev2.sqlite`).pipe(
+          Layer.orDie,
+          Layer.provide(platform),
+        )
+      : undefined,
+  );
   const settingsLayer = ServerSettings.layerTest({
     history: {
       offload: {
@@ -110,6 +126,7 @@ const makeWorkerLayer = (input: WorkerInput) => {
     ServerConfig.layerTest("/fixture/cwd", input.baseDir),
     settingsLayer,
     ThreadViewers.layer,
+    ThreadBodyLock.layer,
     Layer.succeed(FreeDiskBytes, input.freeDiskBytes ?? (() => Effect.succeed(PLENTY))),
     Layer.succeed(HostProcess.HomeDirectory, input.baseDir),
     Layer.succeed(HostProcess.Hostname, "box"),
@@ -117,8 +134,12 @@ const makeWorkerLayer = (input: WorkerInput) => {
       ThreadBodyEvictionService.ThreadBodyEvictionShouldRunHostWork,
       Effect.succeed(input.pausedHost !== true),
     ),
-    Layer.succeed(ThreadBodyEvictionService.ThreadBodyEvictionDutyCycle, 1),
-    Layer.succeed(ThreadBodyEvictionService.ThreadBodyEvictionPassIntervalMillis, 0),
+    Layer.succeed(ThreadBodyEvictionService.ThreadBodyEvictionDutyCycle, input.dutyCycle ?? 1),
+    Layer.succeed(
+      ThreadBodyEvictionService.ThreadBodyEvictionPassIntervalMillis,
+      input.passIntervalMillis ?? 0,
+    ),
+    Layer.succeed(ThreadBodyEvictionService.ThreadBodyEvictionPassObserver, input.observer),
   ).pipe(Layer.provideMerge(platform));
   const recall = SessionRecall.layerWith({ binaryPath: input.scriptPath }).pipe(
     Layer.provide(base),
@@ -600,32 +621,44 @@ it.effect("enforces the maxThreads canary cap and counts every stub-holding stat
   ),
 );
 
-it.effect.each(["host", "disk", "wal"] as const)("pauses for backpressure (%s)", (condition) =>
-  withWorker(
-    {
-      settings: {},
-      pausedHost: condition === "host",
-      freeDiskBytes:
-        condition === "disk" ? () => Effect.succeed(1024) : () => Effect.succeed(PLENTY),
-    },
-    (context) =>
-      Effect.gen(function* () {
-        const threadId = ThreadId.make(`thread:backpressure:${condition}`);
-        yield* seedThread({ threadId, itemCount: 1 });
-        yield* writeExport(threadId, context.stateDir);
-        if (condition === "wal") {
-          const walPath = `${context.dbPath}-wal`;
-          yield* context.fs.writeFileString(walPath, "");
-          yield* context.fs.truncate(walPath, WAL_LIMIT + 1);
-        }
-        const before = yield* storedRows(threadId);
-        const result = yield* context.eviction.runOnce();
-        assert.equal(result.status, "paused");
-        assert.equal(result.evictedThreads, 0);
-        assert.deepEqual(yield* ledgerRows(), []);
-        assert.deepEqual(yield* storedRows(threadId), before);
-      }),
-  ),
+it.effect.each(["host", "disk", "disk_infinity", "wal", "disk_error", "wal_error"] as const)(
+  "pauses for backpressure (%s)",
+  (condition) =>
+    withWorker(
+      {
+        settings: {},
+        pausedHost: condition === "host",
+        freeDiskBytes:
+          condition === "disk"
+            ? () => Effect.succeed(1024)
+            : condition === "disk_infinity"
+              ? () => Effect.succeed(Number.POSITIVE_INFINITY)
+              : condition === "disk_error"
+                ? () => Effect.die("disk stat failed")
+                : () => Effect.succeed(PLENTY),
+      },
+      (context) =>
+        Effect.gen(function* () {
+          const threadId = ThreadId.make(`thread:backpressure:${condition}`);
+          yield* seedThread({ threadId, itemCount: 1 });
+          yield* writeExport(threadId, context.stateDir);
+          if (condition === "wal") {
+            const walPath = `${context.dbPath}-wal`;
+            yield* context.fs.writeFileString(walPath, "");
+            yield* context.fs.truncate(walPath, WAL_LIMIT + 1);
+          }
+          if (condition === "wal_error") {
+            const walPath = `${context.dbPath}-wal`;
+            yield* context.fs.symlink(walPath, walPath);
+          }
+          const before = yield* storedRows(threadId);
+          const result = yield* context.eviction.runOnce();
+          assert.equal(result.status, "paused");
+          assert.equal(result.evictedThreads, 0);
+          assert.deepEqual(yield* ledgerRows(), []);
+          assert.deepEqual(yield* storedRows(threadId), before);
+        }),
+    ),
 );
 
 it.effect("pauses the pass after a SqlError", () =>
@@ -653,9 +686,9 @@ it.effect("aborts a mid-thread eviction on unsettle and restores the stubs it wr
       let classifyCalls = 0;
       const unsettle: Statement.Transformer = (statement) => {
         const [query] = statement.compile();
-        if (!query.includes("WITH RECURSIVE shown")) return Effect.succeed(statement);
+        if (!query.includes("thread_scope")) return Effect.succeed(statement);
         classifyCalls += 1;
-        if (classifyCalls !== 3) return Effect.succeed(statement);
+        if (classifyCalls !== 2) return Effect.succeed(statement);
         return context.sql`
           UPDATE orchestration_v2_projection_threads
           SET payload_json = json_set(payload_json, '$.settledOverride', 'active')
@@ -680,6 +713,349 @@ it.effect("aborts a mid-thread eviction on unsettle and restores the stubs it wr
       );
     }),
   ),
+);
+
+it.effect("ensureRestored while verification runs prevents chunk 0 from evicting", () =>
+  withWorker({ settings: {}, fileDatabase: true }, (context) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:ensure-before-chunk");
+      yield* seedThread({ threadId, itemCount: 1 });
+      yield* writeExport(threadId, context.stateDir);
+      const before = yield* storedRows(threadId);
+      const paused = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let intercepted = false;
+      const transformer: Statement.Transformer = (statement) => {
+        const [query] = statement.compile();
+        if (
+          !intercepted &&
+          query.includes("SELECT thread_id, project_id, title") &&
+          query.includes("FROM orchestration_v2_projection_threads")
+        ) {
+          intercepted = true;
+          return Deferred.succeed(paused, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(statement),
+          );
+        }
+        return Effect.succeed(statement);
+      };
+      const passFiber = yield* Effect.forkChild(
+        context.eviction
+          .runOnce()
+          .pipe(Effect.provideService(Statement.CurrentTransformer, transformer)),
+      );
+      yield* Deferred.await(paused);
+      // The worker is verifying outside the per-thread lock, so this returns promptly.
+      yield* context.restore.ensureRestored(threadId);
+      yield* Deferred.succeed(release, undefined);
+      const result = yield* Fiber.join(passFiber);
+      assert.equal(result.evictedThreads, 0);
+      assert.equal(result.skippedThreads, 1);
+      assert.deepEqual(yield* ledgerRows(), []);
+      assert.deepEqual(yield* storedRows(threadId), before);
+    }),
+  ),
+);
+
+it.effect("mode-off mid-thread aborts the install and restores written stubs", () =>
+  withWorker({ settings: {} }, (context) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:mid-mode-off");
+      yield* seedThread({ threadId, itemCount: 60 });
+      yield* writeExport(threadId, context.stateDir);
+      const before = yield* storedRows(threadId);
+      let intercepted = false;
+      const transformer: Statement.Transformer = (statement) => {
+        const [query] = statement.compile();
+        if (!intercepted && query.includes("thread_scope")) {
+          intercepted = true;
+          return context.settings
+            .updateSettings({
+              history: { offload: { eviction: { mode: "off" } } },
+            })
+            .pipe(Effect.orDie, Effect.as(statement));
+        }
+        return Effect.succeed(statement);
+      };
+      const result = yield* context.eviction
+        .runOnce()
+        .pipe(Effect.provideService(Statement.CurrentTransformer, transformer));
+      assert.equal(result.evictedThreads, 0);
+      assert.equal(result.skippedThreads, 1);
+      assert.equal(result.restoredThreads, 1);
+      assert.equal(result.restoreFailedThreads, 0);
+      assert.equal((yield* ledgerRows(threadId))[0]?.state, "restored");
+      const after = yield* storedRows(threadId);
+      assert.deepEqual(
+        after.map((row) => JSON.parse(row.payload_json) as unknown),
+        before.map((row) => JSON.parse(row.payload_json) as unknown),
+      );
+    }),
+  ),
+);
+
+it.effect("bounds skipped candidates per pass", () =>
+  withWorker({ settings: {} }, (context) =>
+    Effect.gen(function* () {
+      for (let index = 0; index < 51; index += 1) {
+        yield* seedThread({ threadId: ThreadId.make(`thread:skip-limit:${index}`), itemCount: 1 });
+      }
+      const result = yield* context.eviction.runOnce();
+      assert.equal(result.status, "skip_limit");
+      assert.equal(result.skippedThreads, 50);
+      assert.equal(result.evictedThreads, 0);
+      assert.deepEqual(yield* ledgerRows(), []);
+    }),
+  ),
+);
+
+it.effect("retries a restore_failed ledger row after the export is repaired", () =>
+  withWorker({ settings: {} }, (context) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:restore-failed-retry");
+      yield* seedThread({ threadId, itemCount: 60 });
+      const exported = yield* writeExport(threadId, context.stateDir);
+      const before = yield* storedRows(threadId);
+      const snapshot = Option.getOrThrow(
+        yield* readThreadExportSnapshot(threadId, { includeRaw: true }),
+      );
+      const marker = {
+        exportSha256: exported.exportSha256,
+        exportRevision: exported.exportRevision,
+        evictedAt: DateTime.formatIso(NOW),
+      };
+      const swaps = snapshot.turnItems.slice(0, 50).flatMap((item) => {
+        const stub = makeEvictedTurnItemStub(item.payload, marker);
+        return Option.isSome(stub) && item.payloadJson !== undefined
+          ? [
+              {
+                itemId: item.turnItemId,
+                payloadJson: item.payloadJson,
+                stubJson: JSON.stringify(stub.value),
+              },
+            ]
+          : [];
+      });
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      yield* maintenance
+        .installBodyStubs({
+          threadId,
+          archive: {
+            exportFileName: exported.fileName,
+            exportSha256: exported.exportSha256,
+            exportRevision: exported.exportRevision,
+            archiveHost: "box",
+            archiveLogicalPath: `home/userdata/${THREAD_EXPORT_DIRECTORY}/${exported.fileName}`,
+            verifiedAt: DateTime.formatIso(NOW),
+            verifiedLocation: "live",
+            evictedAt: DateTime.formatIso(NOW),
+          },
+          items: swaps,
+          onChunk: () => Effect.die("simulated crash"),
+        })
+        .pipe(Effect.exit);
+      const exportPath = context.path.join(
+        context.stateDir,
+        THREAD_EXPORT_DIRECTORY,
+        exported.fileName,
+      );
+      yield* context.fs.writeFileString(exportPath, "damaged");
+      const failed = yield* context.eviction.recover();
+      assert.isTrue(failed.failed);
+      assert.equal(failed.failedThreads, 1);
+      assert.equal((yield* ledgerRows(threadId))[0]?.state, "restore_failed");
+
+      yield* writeThreadExport({
+        transcriptsDir: context.path.dirname(exportPath),
+        fileName: exported.fileName,
+        bytes: exported.bytes,
+      });
+      const recovered = yield* context.eviction.recover();
+      assert.isFalse(recovered.failed);
+      assert.equal(recovered.restoredThreads, 1);
+      assert.equal((yield* ledgerRows(threadId))[0]?.state, "restored");
+      const after = yield* storedRows(threadId);
+      assert.deepEqual(
+        after.map((row) => JSON.parse(row.payload_json) as unknown),
+        before.map((row) => JSON.parse(row.payload_json) as unknown),
+      );
+    }),
+  ),
+);
+
+it.effect("start retries recovery after a failed restore", () =>
+  Effect.gen(function* () {
+    const passes = yield* Queue.unbounded<ThreadBodyEvictionService.HistoryEvictionPassResult>();
+    yield* withWorker(
+      {
+        settings: { mode: "on" },
+        passIntervalMillis: 3_600_000,
+        observer: (result) => Queue.offer(passes, result).pipe(Effect.asVoid),
+      },
+      (context) =>
+        Effect.gen(function* () {
+          const threadId = ThreadId.make("thread:start-retry-recovery");
+          yield* seedThread({ threadId, itemCount: 60 });
+          const exported = yield* writeExport(threadId, context.stateDir);
+          const before = yield* storedRows(threadId);
+          const snapshot = Option.getOrThrow(
+            yield* readThreadExportSnapshot(threadId, { includeRaw: true }),
+          );
+          const marker = {
+            exportSha256: exported.exportSha256,
+            exportRevision: exported.exportRevision,
+            evictedAt: DateTime.formatIso(NOW),
+          };
+          const swaps = snapshot.turnItems.slice(0, 50).flatMap((item) => {
+            const stub = makeEvictedTurnItemStub(item.payload, marker);
+            return Option.isSome(stub) && item.payloadJson !== undefined
+              ? [
+                  {
+                    itemId: item.turnItemId,
+                    payloadJson: item.payloadJson,
+                    stubJson: JSON.stringify(stub.value),
+                  },
+                ]
+              : [];
+          });
+          const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+          yield* maintenance
+            .installBodyStubs({
+              threadId,
+              archive: {
+                exportFileName: exported.fileName,
+                exportSha256: exported.exportSha256,
+                exportRevision: exported.exportRevision,
+                archiveHost: "box",
+                archiveLogicalPath: `home/userdata/${THREAD_EXPORT_DIRECTORY}/${exported.fileName}`,
+                verifiedAt: DateTime.formatIso(NOW),
+                verifiedLocation: "live",
+                evictedAt: DateTime.formatIso(NOW),
+              },
+              items: swaps,
+              onChunk: () => Effect.die("simulated crash"),
+            })
+            .pipe(Effect.exit);
+          const exportPath = context.path.join(
+            context.stateDir,
+            THREAD_EXPORT_DIRECTORY,
+            exported.fileName,
+          );
+          yield* context.fs.writeFileString(exportPath, "damaged");
+          const failedRecorded = yield* Deferred.make<void>();
+          let signaled = false;
+          const transformer: Statement.Transformer = (statement) => {
+            const [query] = statement.compile();
+            if (
+              !signaled &&
+              query.includes("UPDATE orchestration_v2_body_archive") &&
+              query.includes("'restore_failed'")
+            ) {
+              signaled = true;
+              return Deferred.succeed(failedRecorded, undefined).pipe(Effect.as(statement));
+            }
+            return Effect.succeed(statement);
+          };
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* context.eviction.start();
+              yield* Deferred.await(failedRecorded);
+              yield* Effect.forEach(Array.from({ length: 16 }), () => Effect.yieldNow, {
+                discard: true,
+              });
+              assert.equal(yield* Queue.size(passes), 0);
+              yield* context.sql`
+                UPDATE orchestration_v2_projection_threads
+                SET payload_json = json_set(payload_json, '$.settledOverride', 'active')
+                WHERE thread_id = ${threadId}
+              `;
+              yield* writeThreadExport({
+                transcriptsDir: context.path.dirname(exportPath),
+                fileName: exported.fileName,
+                bytes: exported.bytes,
+              });
+              yield* context.settings.updateSettings({
+                history: { offload: { eviction: { mode: "off" } } },
+              });
+              yield* context.settings.updateSettings({
+                history: { offload: { eviction: { mode: "on" } } },
+              });
+              const pass = yield* Queue.take(passes);
+              assert.equal(pass.evictedThreads, 0);
+            }).pipe(Effect.provideService(Statement.CurrentTransformer, transformer)),
+          );
+          assert.equal((yield* ledgerRows(threadId))[0]?.state, "restored");
+          const after = yield* storedRows(threadId);
+          assert.deepEqual(
+            after.map((row) => JSON.parse(row.payload_json) as unknown),
+            before.map((row) => JSON.parse(row.payload_json) as unknown),
+          );
+        }),
+    );
+  }),
+);
+
+it.effect("start follows live mode toggles and stops with its scope", () =>
+  Effect.gen(function* () {
+    const passes = yield* Queue.unbounded<ThreadBodyEvictionService.HistoryEvictionPassResult>();
+    yield* withWorker(
+      {
+        settings: { mode: "off" },
+        passIntervalMillis: 3_600_000,
+        observer: (result) => Queue.offer(passes, result).pipe(Effect.asVoid),
+      },
+      (context) =>
+        Effect.gen(function* () {
+          const firstId = ThreadId.make("thread:start-first");
+          yield* seedThread({ threadId: firstId, itemCount: 1 });
+          yield* writeExport(firstId, context.stateDir);
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* context.eviction.start();
+              yield* Effect.yieldNow;
+              assert.equal(yield* Queue.size(passes), 0);
+
+              yield* context.settings.updateSettings({
+                history: { offload: { eviction: { mode: "on" } } },
+              });
+              const firstPass = yield* Queue.take(passes);
+              assert.equal(firstPass.evictedThreads, 1);
+
+              yield* context.settings.updateSettings({
+                history: { offload: { eviction: { mode: "off" } } },
+              });
+              yield* Effect.yieldNow;
+              const secondId = ThreadId.make("thread:start-second");
+              yield* seedThread({ threadId: secondId, itemCount: 1 });
+              yield* writeExport(secondId, context.stateDir);
+              yield* Effect.yieldNow;
+              assert.equal(yield* Queue.size(passes), 0);
+              assert.equal((yield* ledgerRows(secondId)).length, 0);
+
+              yield* context.settings.updateSettings({
+                history: { offload: { eviction: { mode: "on" } } },
+              });
+              const secondPass = yield* Queue.take(passes);
+              assert.equal(secondPass.evictedThreads, 1);
+            }),
+          );
+
+          const thirdId = ThreadId.make("thread:start-third");
+          yield* seedThread({ threadId: thirdId, itemCount: 1 });
+          yield* writeExport(thirdId, context.stateDir);
+          yield* context.settings.updateSettings({
+            history: { offload: { eviction: { mode: "off" } } },
+          });
+          yield* context.settings.updateSettings({
+            history: { offload: { eviction: { mode: "on" } } },
+          });
+          yield* Effect.yieldNow;
+          assert.equal(yield* Queue.size(passes), 0);
+          assert.equal((yield* ledgerRows(thirdId)).length, 0);
+        }),
+    );
+  }),
 );
 
 it.effect("restores a thread after a concurrent ensureRestored waits on the eviction lock", () =>

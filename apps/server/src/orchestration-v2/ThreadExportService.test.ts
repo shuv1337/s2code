@@ -15,6 +15,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -37,6 +38,7 @@ import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as EventSink from "./EventSink.ts";
+import * as ThreadBodyLock from "./ThreadBodyLock.ts";
 import { threadExportFileName } from "./ThreadExportFormat.ts";
 import * as ThreadExportService from "./ThreadExportService.ts";
 
@@ -56,6 +58,7 @@ const layerExport = (input: {
 }) =>
   ThreadExportService.layer.pipe(
     Layer.provide(layerPolicy),
+    Layer.provideMerge(ThreadBodyLock.layer),
     Layer.provideMerge(
       ServerSettings.ServerSettingsService.layerTest({
         history: { offload: { enabled: input.enabled } },
@@ -465,6 +468,40 @@ it.effect("keeps an interrupted event export dirty until it runs again", () =>
 
         yield* settings.updateSettings({ history: { offload: { enabled: true } } });
         yield* service.drain;
+        assert.isTrue(yield* exists(thread.id));
+      }),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("waits for the shared per-thread lock before publishing an export", () =>
+  Effect.gen(function* () {
+    const { baseDir, exists } = yield* workspace;
+    const thread = makeThread(ThreadId.make("thread:export-service:shared-lock"), T0, {
+      settledAt: later(2),
+    });
+    yield* withExport({ baseDir, enabled: true }, (service) =>
+      Effect.gen(function* () {
+        yield* seed(thread, "Finished work.");
+        const locks = yield* ThreadBodyLock.ThreadBodyLock;
+        const held = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const holder = yield* Effect.forkChild(
+          locks.withLock(
+            thread.id,
+            Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(release))),
+          ),
+        );
+        yield* Deferred.await(held);
+        yield* service.handleDomainEvent(lifecycleEvent("thread.settled", thread));
+        const drain = yield* Effect.forkChild(service.drain);
+        yield* Effect.forEach(Array.from({ length: 16 }), () => Effect.yieldNow, {
+          discard: true,
+        });
+        assert.isFalse(yield* exists(thread.id));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(holder);
+        yield* Fiber.join(drain);
         assert.isTrue(yield* exists(thread.id));
       }),
     );

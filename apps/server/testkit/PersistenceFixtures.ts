@@ -22,6 +22,9 @@ import {
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
+import type * as Migrator from "effect/sql/Migrator";
+import type * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import * as Layer from "effect/Layer";
 
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
@@ -41,8 +44,13 @@ export const TEST_MODEL_SELECTION = {
   model: "gpt-5.4",
 } satisfies ModelSelection;
 
-export function makePersistenceLayers() {
-  const layerDatabase = SqlitePersistence.layerMemory;
+export function makePersistenceLayers(
+  layerDatabase: Layer.Layer<
+    SqlClient.SqlClient,
+    Migrator.MigrationError | SqlError.SqlError,
+    never
+  > = SqlitePersistence.layerMemory,
+) {
   const layerEventStore = EventStore.layer.pipe(Layer.provideMerge(layerDatabase));
   const layerProjectionStore = ProjectionStore.layer.pipe(
     Layer.provide(NodeCrypto.layerDigest),

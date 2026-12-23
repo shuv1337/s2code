@@ -11,6 +11,7 @@ import { Command, Flag, GlobalFlag } from "effect/cli";
 import * as ServerConfig from "../config.ts";
 import * as SessionRecall from "../mcp/SessionRecallService.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
+import * as ThreadBodyLock from "../orchestration-v2/ThreadBodyLock.ts";
 import { makeHistoryEvictionReport } from "../orchestration-v2/ThreadBodyEvictionPlanner.ts";
 import * as ThreadBodyRestore from "../orchestration-v2/ThreadBodyRestoreService.ts";
 import { DatabaseMissingError, formatDatabaseBytes } from "../persistence/DatabaseMaintenance.ts";
@@ -161,6 +162,7 @@ const restoreCommand = Command.make("restore", {
         Effect.provide(
           ThreadBodyRestore.layer.pipe(
             Layer.provide(ProjectionMaintenance.layer),
+            Layer.provide(ThreadBodyLock.layer),
             Layer.provide(SqlitePersistence.layerCliConfig),
             Layer.provide(ServerConfig.layer(config)),
           ),

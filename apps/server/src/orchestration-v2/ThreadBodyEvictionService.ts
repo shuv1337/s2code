@@ -10,9 +10,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as Digest from "effect/crypto/Digest";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
@@ -29,7 +31,6 @@ import {
   isThreadEligibleForEviction,
   makeHistoryEvictionReport,
   selectNextEvictionCandidate,
-  type EvictionCutoffs,
 } from "./ThreadBodyEvictionPlanner.ts";
 import * as ThreadBodyRestore from "./ThreadBodyRestoreService.ts";
 import {
@@ -38,13 +39,25 @@ import {
   makeEvictedTurnItemStub,
 } from "./ThreadBodyStub.ts";
 import { serializeThreadExport } from "./ThreadExportFormat.ts";
-import { verifyThreadExport } from "./ThreadExportReader.ts";
+import {
+  readThreadExportFileIdentity,
+  sameThreadExportFileIdentity,
+  verifyThreadExport,
+  type ThreadExportFileIdentity,
+} from "./ThreadExportReader.ts";
 import { readThreadExportSnapshot } from "./ThreadExportSnapshot.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
 const LOW_DISK_BYTES = 1024 * 1024 * 1024;
 const MAX_WAL_BYTES = 256 * 1024 * 1024;
 const OUTAGE_PAUSE_MILLIS = 60 * 60 * 1000;
+const MAX_SKIPPED_THREADS_PER_PASS = 50;
+const LOG_VALUE_LIMIT = 256;
+
+const boundedLogText = (value: unknown): string => {
+  const text = typeof value === "string" ? value : String(value);
+  return text.length <= LOG_VALUE_LIMIT ? text : `${text.slice(0, LOG_VALUE_LIMIT)}…`;
+};
 
 /** How much of wall time an eviction pass may spend working; the rest is rest. */
 export const ThreadBodyEvictionDutyCycle = Context.Reference<number>(
@@ -64,10 +77,18 @@ export const ThreadBodyEvictionShouldRunHostWork = Context.Reference<
   defaultValue: () => undefined,
 });
 
+/** Test/ops observer of completed start-loop passes. */
+export const ThreadBodyEvictionPassObserver = Context.Reference<
+  ((result: HistoryEvictionPassResult) => Effect.Effect<void>) | undefined
+>("t3/orchestration-v2/ThreadBodyEviction/PassObserver", {
+  defaultValue: () => undefined,
+});
+
 export interface HistoryEvictionPassResult {
   readonly status:
     | "disabled"
     | "idle"
+    | "skip_limit"
     | "cap_reached"
     | "paused"
     | "outage_paused"
@@ -77,12 +98,14 @@ export interface HistoryEvictionPassResult {
   readonly evictedItems: number;
   readonly skippedThreads: number;
   readonly restoredThreads: number;
+  readonly restoreFailedThreads: number;
 }
 
 export interface HistoryEvictionRecoveryResult {
   readonly recoveredThreads: number;
   readonly restoredThreads: number;
   readonly failedThreads: number;
+  readonly failed: boolean;
 }
 
 class HistoryEvictionReportError extends Schema.TaggedError<HistoryEvictionReportError>()(
@@ -98,6 +121,8 @@ type VerifyOutcome =
   | {
       readonly _tag: "ok";
       readonly archive: ProjectionMaintenance.BodyArchive;
+      readonly archiveFilePath: string;
+      readonly archiveIdentity: ThreadExportFileIdentity;
       readonly items: ReadonlyArray<ProjectionMaintenance.BodySwap>;
     }
   | { readonly _tag: "skip"; readonly reason: string }
@@ -118,8 +143,8 @@ export class ThreadBodyEviction extends Context.Service<
     /** One bounded eviction pass. Only `mode: "on"` may write. */
     readonly runOnce: () => Effect.Effect<HistoryEvictionPassResult>;
     /**
-     * Aborts leftover `evicting` / `aborted` ledger rows and restores their stubbed rows. Only
-     * `mode: "on"` may write.
+     * Aborts leftover `evicting` / `aborted` / `restore_failed` ledger rows and restores their
+     * stubbed rows. Only `mode: "on"` may write.
      */
     readonly recover: () => Effect.Effect<HistoryEvictionRecoveryResult>;
     /** Follows settings in the background until the scope closes. */
@@ -145,6 +170,7 @@ const make = Effect.gen(function* () {
     Effect.map((current) => current.history.offload.eviction),
     Effect.catchCause(() => Effect.succeed(undefined as HistoryEvictionSettings | undefined)),
   );
+  const evictionModeOn = readEvictionSettings.pipe(Effect.map((current) => current?.mode === "on"));
 
   const report = Effect.fn("ThreadBodyEviction.serverReport")(
     function* ({ verify }: { readonly verify: boolean }) {
@@ -178,14 +204,19 @@ const make = Effect.gen(function* () {
     if (!(yield* shouldRunHostWork)) return "host" as const;
     const free = yield* FreeDiskBytes.pipe(
       Effect.flatMap((readFree) => readFree(config.stateDir)),
-      Effect.orElseSucceed(() => Number.POSITIVE_INFINITY),
+      Effect.catchCause(() => Effect.succeed(0)),
     );
-    if (free < LOW_DISK_BYTES) return "disk" as const;
+    if (!Number.isFinite(free) || free < LOW_DISK_BYTES) return "disk" as const;
     const walBytes = yield* Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const info = yield* fs.stat(`${config.dbPath}-wal`).pipe(Effect.option);
-      return Option.isSome(info) ? Number(info.value.size) : 0;
-    }).pipe(Effect.orElseSucceed(() => 0));
+      return yield* fs.stat(`${config.dbPath}-wal`).pipe(
+        Effect.map((info) => Number(info.size)),
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.succeed(0),
+        ),
+      );
+    }).pipe(Effect.catchCause(() => Effect.succeed(MAX_WAL_BYTES + 1)));
     if (walBytes > MAX_WAL_BYTES) return "wal" as const;
     return undefined;
   });
@@ -193,7 +224,6 @@ const make = Effect.gen(function* () {
   const verifyThread = Effect.fnUntraced(function* (
     threadId: ThreadId,
     eviction: HistoryEvictionSettings,
-    cutoffs: EvictionCutoffs,
     nowIso: string,
   ): Effect.fn.Return<
     VerifyOutcome,
@@ -309,9 +339,20 @@ const make = Effect.gen(function* () {
         verifiedLocation: answer.location,
         evictedAt: nowIso,
       },
+      archiveFilePath: exported.filePath,
+      archiveIdentity: exported.fileIdentity,
       items,
     };
   });
+
+  const archiveUnchanged = (filePath: string, identity: ThreadExportFileIdentity) =>
+    readThreadExportFileIdentity(filePath).pipe(
+      Effect.provide(services),
+      Effect.map(
+        (current) =>
+          Option.isSome(current) && sameThreadExportFileIdentity(current.value, identity),
+      ),
+    );
 
   const recover = Effect.fn("ThreadBodyEviction.recover")(function* () {
     const result: {
@@ -320,13 +361,14 @@ const make = Effect.gen(function* () {
       recoveredThreads: 0,
       restoredThreads: 0,
       failedThreads: 0,
+      failed: false,
     };
     const current = yield* readEvictionSettings;
     if (current?.mode !== "on") return result;
     const loop = Effect.gen(function* () {
       const rows = yield* sql<{ readonly thread_id: ThreadId; readonly state: string }>`
         SELECT thread_id, state FROM orchestration_v2_body_archive
-        WHERE state IN ('evicting', 'aborted')
+        WHERE state IN ('evicting', 'aborted', 'restore_failed')
         ORDER BY thread_id
       `.pipe(NodeSqliteClient.readOnly);
       for (const row of rows) {
@@ -350,17 +392,24 @@ const make = Effect.gen(function* () {
           }),
         );
         if (restored) result.restoredThreads += 1;
-        else result.failedThreads += 1;
+        else {
+          result.failedThreads += 1;
+          result.failed = true;
+        }
         yield* Effect.yieldNow;
       }
     }).pipe(
-      Effect.catchTags({
-        SqlError: (error) =>
-          Effect.logWarning("Could not recover interrupted history evictions.").pipe(
-            Effect.annotateLogs({ error: String(error) }),
-            Effect.asVoid,
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not recover interrupted history evictions.").pipe(
+          Effect.annotateLogs({ error: boundedLogText(cause) }),
+          Effect.andThen(
+            Effect.sync(() => {
+              result.failed = true;
+            }),
           ),
-      }),
+          Effect.asVoid,
+        ),
+      ),
     );
     yield* loop;
     return result;
@@ -375,6 +424,7 @@ const make = Effect.gen(function* () {
       evictedItems: 0,
       skippedThreads: 0,
       restoredThreads: 0,
+      restoreFailedThreads: 0,
     };
     const current = yield* readEvictionSettings;
     if (current?.mode !== "on") {
@@ -388,11 +438,22 @@ const make = Effect.gen(function* () {
     }
 
     const attempted = new Set<ThreadId>();
+    const pace = Effect.fnUntraced(function* (workStart: number) {
+      const elapsed = (yield* Clock.currentTimeMillis) - workStart;
+      const duty = yield* ThreadBodyEvictionDutyCycle;
+      if (duty > 0 && duty < 1 && elapsed > 0) {
+        const restMillis = Math.ceil(elapsed * (1 / duty - 1));
+        if (restMillis > 0) yield* Effect.sleep(Duration.millis(restMillis));
+      }
+      yield* Effect.yieldNow;
+    });
+
     const loop = Effect.gen(function* () {
       while (true) {
         const latest = yield* readEvictionSettings;
         if (latest?.mode !== "on") {
-          result.status = result.evictedThreads > 0 ? "idle" : "disabled";
+          result.status =
+            result.evictedThreads > 0 || result.skippedThreads > 0 ? "idle" : "disabled";
           return;
         }
         if ((yield* backpressure()) !== undefined) {
@@ -415,81 +476,93 @@ const make = Effect.gen(function* () {
         const { threadId } = selection.candidate;
         attempted.add(threadId);
         const workStart = yield* Clock.currentTimeMillis;
+        const generation = yield* bodies.restoreGeneration(threadId);
+        const now = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(now);
+        const cutoffs = evictionCutoffs(now, latest);
+        const gate = yield* verifyThread(threadId, latest, nowIso);
+
+        if (gate._tag === "skip") {
+          yield* Effect.logInfo("Skipped a thread for eviction.").pipe(
+            Effect.annotateLogs({ threadId, reason: gate.reason }),
+          );
+          result.skippedThreads += 1;
+          yield* pace(workStart);
+          if (result.skippedThreads >= MAX_SKIPPED_THREADS_PER_PASS) {
+            result.status = "skip_limit";
+            return;
+          }
+          continue;
+        }
+        if (gate._tag === "pause") {
+          const nowMillis = yield* Clock.currentTimeMillis;
+          yield* Ref.set(outageUntil, nowMillis + OUTAGE_PAUSE_MILLIS);
+          yield* Effect.logWarning("Paused history eviction after an archive outage.").pipe(
+            Effect.annotateLogs({ reason: gate.reason }),
+          );
+          result.status = "outage_paused";
+          return;
+        }
+        if (gate._tag === "abort") {
+          result.status = "aborted";
+          yield* Effect.logError("History eviction aborted the pass after a refused request.").pipe(
+            Effect.annotateLogs({ reason: gate.reason }),
+          );
+          return;
+        }
+
         const outcome = yield* bodies.withThreadLock(
           threadId,
           Effect.gen(function* () {
             if (viewers.isViewed(threadId)) {
               return { _tag: "skipped" as const };
             }
-            if ((yield* backpressure()) !== undefined) {
-              return { _tag: "paused" as const };
-            }
-            const now = yield* DateTime.now;
-            const nowIso = DateTime.formatIso(now);
-            const cutoffs = evictionCutoffs(now, latest);
-            const gate = yield* verifyThread(threadId, latest, cutoffs, nowIso);
-            if (gate._tag === "skip") {
-              yield* Effect.logInfo("Skipped a thread for eviction.").pipe(
-                Effect.annotateLogs({ threadId, reason: gate.reason }),
-              );
+            if ((yield* bodies.restoreGeneration(threadId)) !== generation) {
               return { _tag: "skipped" as const };
             }
-            if (gate._tag === "pause") {
-              return { _tag: "outage" as const, reason: gate.reason };
-            }
-            if (gate._tag === "abort") {
-              return { _tag: "aborted" as const, reason: gate.reason };
+            if ((yield* backpressure()) !== undefined) {
+              return { _tag: "paused" as const };
             }
             const beforeWrite = yield* readEvictionSettings;
             if (beforeWrite?.mode !== "on") {
               return { _tag: "skipped" as const };
             }
-            let aborted = false;
+            if (!(yield* archiveUnchanged(gate.archiveFilePath, gate.archiveIdentity))) {
+              return { _tag: "skipped" as const };
+            }
             const installed = yield* maintenance.installBodyStubs({
               threadId,
               archive: gate.archive,
               items: gate.items,
+              isEnabled: evictionModeOn,
               verifyEligibility: isThreadEligibleForEviction({
                 threadId,
                 cutoffs,
                 isViewed: viewers.isViewed,
               }),
-              onAborted: () =>
-                Effect.sync(() => {
-                  aborted = true;
-                }),
+              verifySource: archiveUnchanged(gate.archiveFilePath, gate.archiveIdentity),
             });
-            if (aborted) return { _tag: "mid_aborted" as const, items: installed };
-            if (installed === 0) return { _tag: "skipped" as const };
-            if (installed !== gate.items.length) {
-              return { _tag: "mid_aborted" as const, items: installed };
+            if (installed.outcome === "evicted") {
+              return { _tag: "evicted" as const, items: installed.installed };
             }
-            return { _tag: "evicted" as const, items: installed };
+            if (installed.outcome === "aborted") {
+              return { _tag: "mid_aborted" as const, items: installed.installed };
+            }
+            return { _tag: "skipped" as const };
           }),
         );
 
         if (outcome._tag === "skipped") {
           result.skippedThreads += 1;
+          yield* pace(workStart);
+          if (result.skippedThreads >= MAX_SKIPPED_THREADS_PER_PASS) {
+            result.status = "skip_limit";
+            return;
+          }
           continue;
         }
         if (outcome._tag === "paused") {
           result.status = "paused";
-          return;
-        }
-        if (outcome._tag === "outage") {
-          const now = yield* Clock.currentTimeMillis;
-          yield* Ref.set(outageUntil, now + OUTAGE_PAUSE_MILLIS);
-          yield* Effect.logWarning("Paused history eviction after an archive outage.").pipe(
-            Effect.annotateLogs({ reason: outcome.reason }),
-          );
-          result.status = "outage_paused";
-          return;
-        }
-        if (outcome._tag === "aborted") {
-          result.status = "aborted";
-          yield* Effect.logError("History eviction aborted the pass after a refused request.").pipe(
-            Effect.annotateLogs({ reason: outcome.reason }),
-          );
           return;
         }
         if (outcome._tag === "mid_aborted") {
@@ -504,18 +577,20 @@ const make = Effect.gen(function* () {
             }),
           );
           if (restored) result.restoredThreads += 1;
+          else {
+            result.restoreFailedThreads += 1;
+          }
+          yield* pace(workStart);
+          if (result.skippedThreads >= MAX_SKIPPED_THREADS_PER_PASS) {
+            result.status = "skip_limit";
+            return;
+          }
           continue;
         }
+
         result.evictedThreads += 1;
         result.evictedItems += outcome.items;
-
-        const elapsed = (yield* Clock.currentTimeMillis) - workStart;
-        const duty = yield* ThreadBodyEvictionDutyCycle;
-        if (duty > 0 && duty < 1 && elapsed > 0) {
-          const restMillis = Math.ceil(elapsed * (1 / duty - 1));
-          if (restMillis > 0) yield* Effect.sleep(Duration.millis(restMillis));
-        }
-        yield* Effect.yieldNow;
+        yield* pace(workStart);
       }
     });
 
@@ -523,7 +598,7 @@ const make = Effect.gen(function* () {
       Effect.catchTags({
         SqlError: (error) =>
           Effect.logWarning("History eviction paused after a database error.").pipe(
-            Effect.annotateLogs({ error: String(error) }),
+            Effect.annotateLogs({ error: boundedLogText(error) }),
             Effect.andThen(
               Effect.sync(() => {
                 result.status = "sql_error";
@@ -533,7 +608,7 @@ const make = Effect.gen(function* () {
           ),
         ProjectionMaintenanceError: (error) =>
           Effect.logWarning("History eviction paused after a projection maintenance error.").pipe(
-            Effect.annotateLogs({ error: String(error) }),
+            Effect.annotateLogs({ error: boundedLogText(error) }),
             Effect.andThen(
               Effect.sync(() => {
                 result.status = "sql_error";
@@ -544,7 +619,7 @@ const make = Effect.gen(function* () {
       }),
       Effect.catchCause((cause) =>
         Effect.logWarning("History eviction pass stopped unexpectedly.").pipe(
-          Effect.annotateLogs({ cause: String(cause) }),
+          Effect.annotateLogs({ cause: boundedLogText(cause) }),
           Effect.andThen(
             Effect.sync(() => {
               result.status = "sql_error";
@@ -558,26 +633,58 @@ const make = Effect.gen(function* () {
   }, Effect.provide(services));
 
   const start = Effect.fn("ThreadBodyEviction.start")(function* () {
+    const wake = yield* Queue.sliding<void>(1);
+    const changes = yield* settings.subscribeChanges;
+    yield* changes.pipe(
+      Stream.runForEach(() =>
+        Effect.sync(() => {
+          Queue.offerUnsafe(wake, undefined);
+        }),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("History eviction stopped following settings.").pipe(
+          Effect.annotateLogs({ cause: boundedLogText(cause) }),
+        ),
+      ),
+      Effect.forkScoped,
+    );
     yield* Effect.forkScoped(
       Effect.gen(function* () {
         let recovered = false;
         while (true) {
           const current = yield* readEvictionSettings;
-          if (current?.mode !== "on") {
+          const enabled = current?.mode === "on";
+          if (!enabled) {
             recovered = false;
           } else {
             if (!recovered) {
-              yield* recover();
-              recovered = true;
+              const recovery = yield* recover();
+              recovered = !recovery.failed;
             }
-            yield* runOnce();
+            if (recovered) {
+              const pass = yield* runOnce();
+              const observer = yield* ThreadBodyEvictionPassObserver;
+              if (observer !== undefined) yield* observer(pass);
+              if (pass.status === "sql_error" || pass.restoreFailedThreads > 0) {
+                recovered = false;
+              }
+            }
           }
-          yield* Effect.sleep(Duration.millis(yield* ThreadBodyEvictionPassIntervalMillis));
+          if (enabled) {
+            const interval = yield* ThreadBodyEvictionPassIntervalMillis;
+            if (interval > 0) {
+              yield* Queue.take(wake).pipe(Effect.timeoutOption(Duration.millis(interval)));
+            } else {
+              yield* Queue.take(wake);
+            }
+          } else {
+            yield* Queue.take(wake);
+          }
         }
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("History eviction stopped.").pipe(
-            Effect.annotateLogs({ cause: String(cause) }),
+            Effect.annotateLogs({ cause: boundedLogText(cause) }),
           ),
         ),
       ),

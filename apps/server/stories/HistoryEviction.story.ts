@@ -142,7 +142,8 @@ const makeEvicted = (threadId: ThreadId) => {
           },
           items,
         });
-        assert.equal(installed, 2);
+        assert.equal(installed.outcome, "evicted");
+        assert.equal(installed.installed, 2);
         after = yield* storedItems(threadId);
         assert.notInclude(yield* encodeJson(after), "line 1000:");
       }),

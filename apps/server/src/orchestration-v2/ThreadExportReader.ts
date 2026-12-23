@@ -143,6 +143,39 @@ function makeFrameCheck() {
   };
 }
 
+export interface ThreadExportFileIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint | null;
+  readonly size: number;
+}
+
+export const sameThreadExportFileIdentity = (
+  left: ThreadExportFileIdentity,
+  right: ThreadExportFileIdentity,
+): boolean => left.dev === right.dev && left.ino === right.ino && left.size === right.size;
+
+const fileIdentityOf = (info: FileSystem.File.Info): Option.Option<ThreadExportFileIdentity> =>
+  info.type === "File"
+    ? Option.some({
+        dev: info.dev,
+        ino: Option.match(info.ino, {
+          onNone: () => null,
+          onSome: (ino) => ino,
+        }),
+        size: Number(info.size),
+      })
+    : Option.none();
+
+export const readThreadExportFileIdentity = Effect.fn("ThreadExportReader.identity")(function* (
+  filePath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.lstat(filePath).pipe(
+    Effect.map(fileIdentityOf),
+    Effect.catchCause(() => Effect.succeed(Option.none<ThreadExportFileIdentity>())),
+  );
+});
+
 /**
  * Hands each line to `onLine`, first checking the header against the thread and revision the
  * caller expects. One pass over one open file hashes the very bytes it decodes, holding a line at
@@ -181,6 +214,8 @@ const scanThreadExport = Effect.fn("ThreadExportReader.scan")(function* (
     .pipe(Effect.mapError(unreadable));
   const opened = yield* file.stat.pipe(Effect.mapError(unreadable));
   if (opened.size > MAX_COMPRESSED_BYTES) return yield* fail("too_large");
+  const fileIdentity = Option.getOrUndefined(fileIdentityOf(opened));
+  if (fileIdentity === undefined) return yield* fail("unsafe_path");
 
   const hash = NodeCrypto.createHash("sha256");
   const frame = makeFrameCheck();
@@ -251,7 +286,7 @@ const scanThreadExport = Effect.fn("ThreadExportReader.scan")(function* (
   while ((yield* nextChunk) !== undefined);
   // Every line ends in a newline, so leftover bytes or no header at all mean a cut stream.
   if (!frame.isComplete() || pendingBytes > 0 || index === 0) return yield* fail("corrupt");
-  return { filePath, compressedBytes, exportSha256: hash.digest("hex"), fail };
+  return { filePath, compressedBytes, exportSha256: hash.digest("hex"), fileIdentity, fail };
 }, Effect.scoped);
 
 export interface VerifiedThreadExport {
@@ -259,6 +294,8 @@ export interface VerifiedThreadExport {
   /** SHA-256 of the compressed file as read here, which is what the archive is asked about. */
   readonly exportSha256: string;
   readonly compressedBytes: number;
+  /** Identity of the open file that was hashed, so a later rename can be detected. */
+  readonly fileIdentity: ThreadExportFileIdentity;
 }
 
 /**
@@ -270,7 +307,7 @@ export const verifyThreadExport = Effect.fn("ThreadExportReader.verify")(functio
   source: ThreadExportSource,
 ) {
   const hash = NodeCrypto.createHash("sha256");
-  const { filePath, exportSha256, compressedBytes, fail } = yield* scanThreadExport(
+  const { filePath, exportSha256, compressedBytes, fileIdentity, fail } = yield* scanThreadExport(
     source,
     (line, index) =>
       Effect.sync(() => {
@@ -279,7 +316,12 @@ export const verifyThreadExport = Effect.fn("ThreadExportReader.verify")(functio
       }),
   );
   if (hash.digest("hex") !== source.exportRevision) return yield* fail("corrupt");
-  return { filePath, exportSha256, compressedBytes } satisfies VerifiedThreadExport;
+  return {
+    filePath,
+    exportSha256,
+    compressedBytes,
+    fileIdentity,
+  } satisfies VerifiedThreadExport;
 });
 
 /**

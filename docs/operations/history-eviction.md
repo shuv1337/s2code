@@ -76,9 +76,9 @@ their bodies back in SQLite.
 
 ## Manual restore escape hatch
 
-On-demand reads, sends, forks, rollbacks, handoffs, and other thread-mutating commands already call
-`ensureRestored`. To restore without touching a thread, run on the server host while the server
-stays up:
+On-demand reads rehydrate a stubbed body from its verified export without SQLite writes. Sends,
+forks, rollbacks, handoffs, and other thread-mutating commands call `ensureRestored` first. To
+restore explicitly without touching a thread, run on the server host while the server stays up:
 
 ```bash
 s2code history restore --thread <thread-id>
@@ -96,15 +96,16 @@ Stubbing shrinks live rows, but a database with `auto_vacuum=NONE` keeps those p
 list. After the dry run and canary look healthy, schedule one offline maintenance window using the
 existing `DatabaseMaintenance.compact` path:
 
-- From Settings > Maintenance, choose **Reclaim database space** (web/desktop); on mobile the same
-  repair is offered.
+- From Settings > Maintenance, choose **Reclaim freed database space** (web/desktop button
+  **Reclaim**); on mobile the repair is **Reclaim database space**.
 - On a host without the desktop app or service, run `s2code doctor --fix`, or `s2code doctor`
   interactively and select **Reclaim database space**.
 
 `DatabaseMaintenance.compact` stops the background service or requires the manual server to be
-stopped, checks free space (about twice the live database size, plus the temporary volume), prunes
-superseded events, runs `VACUUM` with `PRAGMA auto_vacuum = INCREMENTAL`, rebuilds the search index,
-and checkpoints and truncates the WAL. Follow the same preconditions as
+stopped, checks free space (`1.1×` the live database size on the database volume and `1.1×` on the
+temporary volume, `2.2×` combined when both are the same filesystem), prunes superseded events,
+runs `VACUUM` with `PRAGMA auto_vacuum = INCREMENTAL`, rebuilds the search index, and checkpoints
+and truncates the WAL. Follow the same preconditions as
 [the maintenance docs](../user/background-service.md#reclaim-database-space). After that, the server
 drains incremental free pages online through the existing storage reclaim path.
 

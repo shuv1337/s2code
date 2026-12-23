@@ -31,7 +31,11 @@ import {
 } from "../../testkit/PersistenceFixtures.ts";
 import * as SessionRecall from "../mcp/SessionRecallService.ts";
 import * as EventSink from "./EventSink.ts";
-import { makeHistoryEvictionReport } from "./ThreadBodyEvictionPlanner.ts";
+import {
+  evictionCutoffs,
+  isThreadEligibleForEviction,
+  makeHistoryEvictionReport,
+} from "./ThreadBodyEvictionPlanner.ts";
 import { makeEvictedTurnItemStub } from "./ThreadBodyStub.ts";
 import { serializeThreadExport, THREAD_EXPORT_DIRECTORY } from "./ThreadExportFormat.ts";
 import { readThreadExportSnapshot } from "./ThreadExportSnapshot.ts";
@@ -489,6 +493,24 @@ it.effect.each(rules)("$rule: $when", (rule) =>
         ...(rule.rule === "eligible" ? {} : { [rule.rule]: 1 }),
       },
     });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(rules)("targeted guard matches $rule: $when", (rule) =>
+  Effect.gen(function* () {
+    yield* seed(TARGET, rule.thread, rule.output);
+    if (rule.arrange !== undefined) yield* rule.arrange;
+    const eligible = yield* isThreadEligibleForEviction({
+      threadId: TARGET,
+      cutoffs: evictionCutoffs(NOW, { ...DEFAULTS, ...rule.settings }),
+      isViewed: (threadId) => rule.viewed === true && threadId === TARGET,
+    });
+    assert.equal(
+      eligible,
+      rule.rule === "eligible" ||
+        rule.rule === "nothing_to_evict" ||
+        rule.rule === "already_evicted",
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
