@@ -588,6 +588,43 @@ it.effect.each(deletedForkChains)(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "targeted guard blocks a deleted intermediate fork when the live fork is settled with no evictable body",
+  () =>
+    Effect.gen(function* () {
+      const deletedFork = ThreadId.make("thread:deleted-intermediate-settled-fork");
+      yield* seed(TARGET);
+      yield* seed(deletedFork, {
+        forkedFrom: { type: "run", threadId: TARGET, runId: RunId.make("run:deleted") },
+        lineage: { parentThreadId: TARGET, relationshipToParent: "fork", rootThreadId: TARGET },
+        deletedAt: LONG_AGO,
+      });
+      yield* seed(
+        OTHER,
+        {
+          forkedFrom: { type: "run", threadId: deletedFork, runId: RunId.make("run:live") },
+          lineage: {
+            parentThreadId: deletedFork,
+            relationshipToParent: "fork",
+            rootThreadId: TARGET,
+          },
+        },
+        "short",
+      );
+      const result = yield* report();
+      assert.deepEqual(outcome(result), {
+        eligible: 0,
+        skipped: { shown_by_fork: 1, nothing_to_evict: 1 },
+      });
+      assert.isFalse(
+        yield* isThreadEligibleForEviction({
+          threadId: TARGET,
+          cutoffs: evictionCutoffs(NOW, DEFAULTS),
+        }),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("targeted eligibility uses indexed lookups on threads and turn items", () =>
   Effect.gen(function* () {
     yield* seed(TARGET);
@@ -611,7 +648,7 @@ it.effect("targeted eligibility uses indexed lookups on threads and turn items",
     );
     const details = plan.map(({ detail }) => detail);
     const allowedScans =
-      /^SCAN (?:CONSTANT ROW|root|descendant|parent|scope_id|chain|scope|task|link VIRTUAL TABLE)(?:$|\s)/u;
+      /^SCAN (?:CONSTANT ROW|root|descendant|desc_parent|scope_id|chain|scope|scheduled_task|link VIRTUAL TABLE)(?:$|\s)/u;
     for (const detail of details) {
       assert.notMatch(detail, /^SCAN orchestration_v2_/u, detail);
       if (detail.startsWith("SCAN ")) assert.match(detail, allowedScans, detail);
@@ -630,6 +667,8 @@ it.effect("targeted eligibility uses indexed lookups on threads and turn items",
       "ledger",
       "target",
       "next",
+      "task",
+      "parent",
     ]) {
       assert.isFalse(
         details.some((detail) => new RegExp(`^SCAN ${alias}(?:\\s|$)`, "u").test(detail)),
@@ -641,7 +680,7 @@ it.effect("targeted eligibility uses indexed lookups on threads and turn items",
       );
     }
     assert.isTrue(
-      details.some((detail) => detail.startsWith("SEARCH parent USING INDEX ")),
+      details.some((detail) => detail.startsWith("SEARCH fork USING INDEX ")),
       JSON.stringify(details),
     );
     assert.isTrue(

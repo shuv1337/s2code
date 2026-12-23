@@ -473,29 +473,29 @@ export const isThreadEligibleForEviction = Effect.fn("ThreadBodyEviction.isThrea
         )
       UNION
       SELECT next.child_thread_id, 0
-      FROM descendants AS parent
+      FROM descendants AS desc_parent
       JOIN orchestration_v2_projection_subagents AS next
-        ON next.thread_id = parent.thread_id
-      WHERE parent.remote = 0 AND next.child_thread_id IS NOT NULL
+        ON next.thread_id = desc_parent.thread_id
+      WHERE desc_parent.remote = 0 AND next.child_thread_id IS NOT NULL
       UNION
       SELECT NULL, 1
-      FROM descendants AS parent
+      FROM descendants AS desc_parent
       JOIN orchestration_v2_projection_subagents AS next
-        ON next.thread_id = parent.thread_id
-      WHERE parent.remote = 0 AND next.child_thread_id IS NULL
+        ON next.thread_id = desc_parent.thread_id
+      WHERE desc_parent.remote = 0 AND next.child_thread_id IS NULL
         AND CASE WHEN json_valid(next.payload_json)
           THEN json_type(next.payload_json, '$.remoteChild') END = 'object'
       UNION
       SELECT child.thread_id, 0
-      FROM descendants AS parent
+      FROM descendants AS desc_parent
       JOIN orchestration_v2_projection_threads AS child
         ON json_valid(child.payload_json)
-        AND json_extract(child.payload_json, '$.lineage.parentThreadId') = parent.thread_id
-      WHERE parent.remote = 0
+        AND json_extract(child.payload_json, '$.lineage.parentThreadId') = desc_parent.thread_id
+      WHERE desc_parent.remote = 0
         AND (
           CASE WHEN json_valid(child.payload_json)
             THEN json_extract(child.payload_json, '$.lineage.rootThreadId') END
-            IN ((SELECT root_thread_id FROM root), parent.thread_id)
+            IN ((SELECT root_thread_id FROM root), desc_parent.thread_id)
         )
     ),
     scope_ids(thread_id) AS (
@@ -586,9 +586,12 @@ export const isThreadEligibleForEviction = Effect.fn("ThreadBodyEviction.isThrea
           WHERE json_extract(link.value, '$.watch') IS NOT NULL
         ) THEN 'pr_watched'
         WHEN EXISTS (
-          SELECT 1 FROM scheduled_tasks AS task
-          WHERE task.enabled = 1
-            AND scope.thread_id IN (task.thread_id, task.pending_outcome_thread_id)
+          SELECT 1 FROM scheduled_tasks AS scheduled_task
+          WHERE scheduled_task.enabled = 1
+            AND scope.thread_id IN (
+              scheduled_task.thread_id,
+              scheduled_task.pending_outcome_thread_id
+            )
         ) THEN 'scheduled_task'
         WHEN EXISTS (
           SELECT 1 FROM orchestration_v2_projection_turn_items AS item
