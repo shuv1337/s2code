@@ -20,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -31,7 +32,11 @@ import {
 } from "../../testkit/PersistenceFixtures.ts";
 import * as SessionRecall from "../mcp/SessionRecallService.ts";
 import * as EventSink from "./EventSink.ts";
-import { makeHistoryEvictionReport } from "./ThreadBodyEvictionPlanner.ts";
+import {
+  evictionCutoffs,
+  isThreadEligibleForEviction,
+  makeHistoryEvictionReport,
+} from "./ThreadBodyEvictionPlanner.ts";
 import { makeEvictedTurnItemStub } from "./ThreadBodyStub.ts";
 import { serializeThreadExport, THREAD_EXPORT_DIRECTORY } from "./ThreadExportFormat.ts";
 import { readThreadExportSnapshot } from "./ThreadExportSnapshot.ts";
@@ -214,6 +219,53 @@ const patchThread = (patch: Record<string, unknown>) =>
     `,
   );
 
+const deletedForkChains: ReadonlyArray<{
+  readonly when: string;
+  readonly arrange: NonNullable<RuleCase["arrange"]>;
+}> = [
+  {
+    when: "a live fork shows a deleted intermediate fork's source",
+    arrange: Effect.gen(function* () {
+      const deletedFork = ThreadId.make("thread:deleted-intermediate-fork");
+      yield* seed(deletedFork, {
+        forkedFrom: { type: "run", threadId: TARGET, runId: RunId.make("run:deleted") },
+        lineage: { parentThreadId: TARGET, relationshipToParent: "fork", rootThreadId: TARGET },
+        deletedAt: LONG_AGO,
+      });
+      yield* seed(OTHER, {
+        ...active,
+        forkedFrom: { type: "run", threadId: deletedFork, runId: RunId.make("run:live") },
+        lineage: {
+          parentThreadId: deletedFork,
+          relationshipToParent: "fork",
+          rootThreadId: TARGET,
+        },
+      });
+    }),
+  },
+  {
+    when: "a pending merge-back through a deleted intermediate fork reads it",
+    arrange: Effect.gen(function* () {
+      const deletedFork = ThreadId.make("thread:deleted-merge-fork");
+      yield* seed(deletedFork, {
+        forkedFrom: { type: "run", threadId: TARGET, runId: RunId.make("run:deleted") },
+        lineage: { parentThreadId: TARGET, relationshipToParent: "fork", rootThreadId: TARGET },
+        deletedAt: LONG_AGO,
+      });
+      yield* seed(OTHER, active);
+      yield* run(
+        (sql) => sql`
+          INSERT INTO orchestration_v2_projection_context_transfers (
+            context_transfer_id, source_thread_id, target_thread_id, type, status, updated_at,
+            payload_json
+          )
+          VALUES ('m', ${deletedFork}, ${OTHER}, 'merge_back', 'pending', 't', '{}')
+        `,
+      );
+    }),
+  },
+];
+
 const rules: ReadonlyArray<RuleCase> = [
   { rule: "eligible", when: "it settled long ago" },
   { rule: "eligible", when: "a snooze has ended", thread: { snoozedUntil: ago({ hours: 1 }) } },
@@ -359,6 +411,12 @@ const rules: ReadonlyArray<RuleCase> = [
     }),
     others: { skipped: { not_settled: 1 } },
   },
+  ...deletedForkChains.map(({ when, arrange }): RuleCase => ({
+    rule: "shown_by_fork",
+    when,
+    arrange,
+    others: { skipped: { not_settled: 1 } },
+  })),
   {
     rule: "shown_by_fork",
     when: "a merge-back still reads it",
@@ -489,6 +547,176 @@ it.effect.each(rules)("$rule: $when", (rule) =>
         ...(rule.rule === "eligible" ? {} : { [rule.rule]: 1 }),
       },
     });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(rules)("targeted guard matches $rule: $when", (rule) =>
+  Effect.gen(function* () {
+    yield* seed(TARGET, rule.thread, rule.output);
+    if (rule.arrange !== undefined) yield* rule.arrange;
+    const eligible = yield* isThreadEligibleForEviction({
+      threadId: TARGET,
+      cutoffs: evictionCutoffs(NOW, { ...DEFAULTS, ...rule.settings }),
+      isViewed: (threadId) => rule.viewed === true && threadId === TARGET,
+    });
+    assert.equal(
+      eligible,
+      rule.rule === "eligible" ||
+        rule.rule === "nothing_to_evict" ||
+        rule.rule === "already_evicted",
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(deletedForkChains)(
+  "report and targeted guard agree on a deleted intermediate fork: $when",
+  ({ arrange }) =>
+    Effect.gen(function* () {
+      yield* seed(TARGET);
+      yield* arrange;
+      const result = yield* report();
+      assert.deepEqual(outcome(result), {
+        eligible: 0,
+        skipped: { shown_by_fork: 1, not_settled: 1 },
+      });
+      assert.isFalse(
+        yield* isThreadEligibleForEviction({
+          threadId: TARGET,
+          cutoffs: evictionCutoffs(NOW, DEFAULTS),
+        }),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "targeted guard blocks a deleted intermediate fork when the live fork is settled with no evictable body",
+  () =>
+    Effect.gen(function* () {
+      const deletedFork = ThreadId.make("thread:deleted-intermediate-settled-fork");
+      yield* seed(TARGET);
+      yield* seed(deletedFork, {
+        forkedFrom: { type: "run", threadId: TARGET, runId: RunId.make("run:deleted") },
+        lineage: { parentThreadId: TARGET, relationshipToParent: "fork", rootThreadId: TARGET },
+        deletedAt: LONG_AGO,
+      });
+      yield* seed(
+        OTHER,
+        {
+          forkedFrom: { type: "run", threadId: deletedFork, runId: RunId.make("run:live") },
+          lineage: {
+            parentThreadId: deletedFork,
+            relationshipToParent: "fork",
+            rootThreadId: TARGET,
+          },
+        },
+        "short",
+      );
+      const result = yield* report();
+      assert.deepEqual(outcome(result), {
+        eligible: 0,
+        skipped: { shown_by_fork: 1, nothing_to_evict: 1 },
+      });
+      assert.isFalse(
+        yield* isThreadEligibleForEviction({
+          threadId: TARGET,
+          cutoffs: evictionCutoffs(NOW, DEFAULTS),
+        }),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("targeted eligibility uses indexed lookups on threads and turn items", () =>
+  Effect.gen(function* () {
+    yield* seed(TARGET);
+    const sql = yield* SqlClient.SqlClient;
+    const captured: Array<{ readonly query: string; readonly params: ReadonlyArray<unknown> }> = [];
+    const capture: Statement.Transformer = (statement) => {
+      const [query, params] = statement.compile();
+      if (query.includes("thread_scope")) captured.push({ query, params });
+      return Effect.succeed(statement);
+    };
+    yield* isThreadEligibleForEviction({
+      threadId: TARGET,
+      cutoffs: evictionCutoffs(NOW, DEFAULTS),
+    }).pipe(Effect.provideService(Statement.CurrentTransformer, capture));
+    const [guard] = captured;
+    assert.isDefined(guard);
+    if (guard === undefined) return;
+    const plan = yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${guard.query}`,
+      guard.params,
+    );
+    const details = plan.map(({ detail }) => detail);
+    const allowedScans =
+      /^SCAN (?:CONSTANT ROW|root|descendant|desc_parent|scope_id|chain|scope|scheduled_task|link VIRTUAL TABLE)(?:$|\s)/u;
+    for (const detail of details) {
+      assert.notMatch(detail, /^SCAN orchestration_v2_/u, detail);
+      if (detail.startsWith("SCAN ")) assert.match(detail, allowedScans, detail);
+    }
+    for (const alias of [
+      "fork",
+      "child",
+      "item",
+      "node",
+      "run",
+      "request",
+      "provider",
+      "effect",
+      "transfer",
+      "thread",
+      "ledger",
+      "target",
+      "next",
+      "task",
+      "parent",
+    ]) {
+      assert.isFalse(
+        details.some((detail) => new RegExp(`^SCAN ${alias}(?:\\s|$)`, "u").test(detail)),
+        JSON.stringify(details),
+      );
+      assert.isTrue(
+        details.some((detail) => detail.startsWith(`SEARCH ${alias} USING `)),
+        JSON.stringify(details),
+      );
+    }
+    assert.isTrue(
+      details.some((detail) => detail.startsWith("SEARCH fork USING INDEX ")),
+      JSON.stringify(details),
+    );
+    assert.isTrue(
+      details.some(
+        (detail) =>
+          detail.startsWith("SEARCH fork USING ") &&
+          detail.includes("orchestration_v2_projection_threads_live_run_fork_idx"),
+      ),
+      JSON.stringify(details),
+    );
+    assert.isTrue(
+      details.some(
+        (detail) =>
+          detail.startsWith("SEARCH fork USING ") &&
+          detail.includes("orchestration_v2_projection_threads_root_thread_idx"),
+      ),
+      JSON.stringify(details),
+    );
+    assert.isTrue(
+      details.some((detail) =>
+        detail.includes("orchestration_v2_projection_context_transfers_pending_merge_back_idx"),
+      ),
+      JSON.stringify(details),
+    );
+    assert.isTrue(
+      details.some((detail) =>
+        detail.includes("orchestration_v2_projection_threads_root_thread_idx"),
+      ),
+      JSON.stringify(details),
+    );
+    assert.isTrue(
+      details.some((detail) =>
+        detail.includes("orchestration_v2_projection_turn_items_thread_type_idx"),
+      ),
+      JSON.stringify(details),
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

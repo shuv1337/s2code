@@ -65,6 +65,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
+import * as ThreadBodyLock from "./ThreadBodyLock.ts";
 import * as ThreadBodyRestoreService from "./ThreadBodyRestoreService.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
@@ -117,8 +118,10 @@ export const layerEventSink = EventSink.layerFromStores.pipe(
 const layerProjectionMaintenanceProvided = ProjectionMaintenance.layer.pipe(
   Layer.provide(layerStores),
 );
-// One value, so every reader and restorer shares its per-thread lock.
+// One value, so every reader, restorer, export writer, and eviction writer shares its lock.
+export const layerThreadBodyLock = ThreadBodyLock.layer;
 export const layerThreadBodyRestore = ThreadBodyRestoreService.layer.pipe(
+  Layer.provide(layerThreadBodyLock),
   Layer.provide(layerProjectionMaintenanceProvided),
 );
 const layerLegacyV1ThreadImporterProvided = LegacyV1ThreadImporter.layer.pipe(
@@ -429,6 +432,7 @@ export const layerCoreWithoutContinuationWorker = Layer.mergeAll(
   layerProviderAuthServiceProvided,
   layerProviderRuntimeRecoveryProvided,
   layerProjectionMaintenanceProvided,
+  layerThreadBodyLock,
   layerThreadBodyRestore,
   layerLegacyV1ThreadImporterProvided,
   layerThreadTitleRegenerationProvided,

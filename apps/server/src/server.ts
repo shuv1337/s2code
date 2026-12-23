@@ -282,6 +282,7 @@ import * as IdleCompactionService from "./orchestration-v2/IdleCompactionService
 import { OrchestratorV2 } from "./orchestration-v2/Orchestrator.ts";
 import * as BackgroundCompactionService from "./orchestration-v2/BackgroundCompactionService.ts";
 import * as ThreadBodyRestore from "./orchestration-v2/ThreadBodyRestoreService.ts";
+import * as ThreadBodyEviction from "./orchestration-v2/ThreadBodyEvictionService.ts";
 import * as ThreadExportService from "./orchestration-v2/ThreadExportService.ts";
 import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
@@ -783,6 +784,13 @@ const layerThreadBodyRestoreWorker = Layer.effectDiscard(
   }),
 );
 
+const layerThreadBodyEvictionWorker = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const eviction = yield* ThreadBodyEviction.ThreadBodyEviction;
+    yield* eviction.start();
+  }),
+).pipe(Layer.provide(ThreadBodyEviction.layer));
+
 const layerThreadPullRequestWorker = Layer.effectDiscard(
   ThreadPullRequestService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService));
@@ -858,6 +866,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadPullRequestWorker,
   layerThreadExportWorker,
   layerThreadBodyRestoreWorker,
+  layerThreadBodyEvictionWorker,
   KeepAwake.layer,
   DelegatedTaskAnalytics.layer,
   Layer.effectDiscard(

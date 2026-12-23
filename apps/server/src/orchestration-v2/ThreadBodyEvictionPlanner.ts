@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import type * as SessionRecall from "../mcp/SessionRecallService.ts";
 import { readStorage } from "../persistence/DatabaseMaintenance.ts";
@@ -80,12 +81,27 @@ const parsePayload = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unk
 
 type AskArchive = SessionRecall.SessionRecallService["Service"]["verify"];
 
-interface EvictionCutoffs {
+export interface EvictionCutoffs {
   readonly now: string;
   readonly childSettledBefore: string;
   readonly topLevelSettledBefore: string | null;
   readonly unchangedSince: string;
 }
+
+/** The cutoffs a pass at `now` compares a thread against under `settings`. */
+export const evictionCutoffs = (
+  now: DateTime.Utc,
+  settings: Pick<HistoryEvictionSettings, "childAfterDays" | "topLevelAfterDays" | "quietHours">,
+): EvictionCutoffs => {
+  const daysAgo = (days: number) => DateTime.formatIso(DateTime.subtract(now, { days }));
+  return {
+    now: DateTime.formatIso(now),
+    childSettledBefore: daysAgo(settings.childAfterDays),
+    topLevelSettledBefore:
+      settings.topLevelAfterDays === null ? null : daysAgo(settings.topLevelAfterDays),
+    unchangedSince: DateTime.formatIso(DateTime.subtract(now, { hours: settings.quietHours })),
+  };
+};
 
 interface ThreadRow {
   readonly thread_id: ThreadId;
@@ -94,7 +110,7 @@ interface ThreadRow {
   readonly reason: HistoryEvictionSkipReason | null;
 }
 
-interface PlannedThread {
+export interface PlannedThread {
   readonly threadId: ThreadId;
   readonly isChild: boolean;
 }
@@ -326,20 +342,11 @@ const makeStubSizes = Effect.fn("ThreadBodyEviction.makeStubSizes")(function* (e
 });
 type StubSizes = Effect.Success<ReturnType<typeof makeStubSizes>>;
 
-/**
- * Picks up to `room` threads whose bodies may be evicted, and counts why others keep theirs. It
- * reads no more bodies once the batch is full. Leaves come first: a parent waits until every
- * descendant is known to be at rest with no body left to evict.
- */
-const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
-  cutoffs: EvictionCutoffs,
-  ledger: Ledger,
+const makeDescendantWaiter = (
+  rows: ReadonlyArray<ThreadRow>,
+  children: ReadonlyMap<string, ReadonlyArray<ChildEdge>>,
   stubs: StubSizes,
-  isViewed: (threadId: ThreadId) => boolean,
-  room: number,
-) {
-  const rows = yield* classifyThreads(cutoffs, ledger);
-  const children = yield* readChildren();
+) => {
   const byId = new Map(rows.map((row) => [row.thread_id, row]));
   const evictable = new Map<ThreadId, boolean>();
   const hasBodies = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -349,7 +356,6 @@ const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
     evictable.set(threadId, found);
     return found;
   });
-
   const waitsForDescendant = Effect.fnUntraced(function* (threadId: ThreadId) {
     const seen = new Set<string>([threadId]);
     const queue: Array<string> = [threadId];
@@ -372,6 +378,25 @@ const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
     }
     return false;
   });
+  return { waitsForDescendant, hasBodies };
+};
+
+/**
+ * Picks up to `room` threads whose bodies may be evicted, and counts why others keep theirs. It
+ * reads no more bodies once the batch is full. Leaves come first: a parent waits until every
+ * descendant is known to be at rest with no body left to evict.
+ */
+const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
+  cutoffs: EvictionCutoffs,
+  ledger: Ledger,
+  stubs: StubSizes,
+  isViewed: (threadId: ThreadId) => boolean,
+  room: number,
+  exclude?: ReadonlySet<ThreadId>,
+) {
+  const rows = yield* classifyThreads(cutoffs, ledger);
+  const children = yield* readChildren();
+  const { waitsForDescendant, hasBodies } = makeDescendantWaiter(rows, children, stubs);
 
   const batch: Array<PlannedThread> = [];
   const unread: Array<PlannedThread> = [];
@@ -379,6 +404,7 @@ const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
   for (const row of rows) {
     const thread = { threadId: row.thread_id, isChild: row.is_child !== 0 };
     if (row.reason !== null) skipped[row.reason] += 1;
+    else if (exclude?.has(row.thread_id) === true) continue;
     else if (batch.length >= room) unread.push(thread);
     else if (isViewed(thread.threadId)) skipped.viewed += 1;
     else if (!(yield* hasBodies(thread.threadId))) skipped.nothing_to_evict += 1;
@@ -388,8 +414,331 @@ const planEviction = Effect.fn("ThreadBodyEviction.planCandidates")(function* (
   return { batch, unread, skipped } satisfies EvictionPlan;
 });
 
+interface ScopedThreadRow {
+  readonly thread_id: ThreadId | null;
+  readonly is_target: number;
+  readonly remote: number;
+  readonly deleted: number;
+  readonly thread_exists: number;
+  readonly ledger_state: string | null;
+  readonly reason: HistoryEvictionSkipReason | null;
+}
+
+/**
+ * Re-checks one thread's rules on the current connection, for a write transaction about to stub
+ * its rows. The query is scoped to the thread and only walks descendants and run-fork chains
+ * reachable from it (using the root and live-fork indexes); the target's own ledger row is ignored
+ * so an in-progress chunked install still passes.
+ */
+export const isThreadEligibleForEviction = Effect.fn("ThreadBodyEviction.isThreadEligible")(
+  function* ({
+    threadId,
+    cutoffs,
+    isViewed = () => false,
+  }: {
+    readonly threadId: ThreadId;
+    readonly cutoffs: EvictionCutoffs;
+    readonly isViewed?: (threadId: ThreadId) => boolean;
+  }): Effect.fn.Return<boolean, SqlError.SqlError, SqlClient.SqlClient> {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<ScopedThreadRow>`
+    WITH RECURSIVE
+    root(root_thread_id) AS (
+      SELECT COALESCE(
+        (SELECT CASE WHEN json_valid(payload_json)
+          THEN json_extract(payload_json, '$.lineage.rootThreadId') END
+        FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}),
+        ${threadId}
+      )
+    ),
+    descendants(thread_id, remote) AS (
+      SELECT task.child_thread_id, 0
+      FROM orchestration_v2_projection_subagents AS task
+      WHERE task.thread_id = ${threadId} AND task.child_thread_id IS NOT NULL
+      UNION
+      SELECT NULL, 1
+      FROM orchestration_v2_projection_subagents AS task
+      WHERE task.thread_id = ${threadId} AND task.child_thread_id IS NULL
+        AND CASE WHEN json_valid(task.payload_json)
+          THEN json_type(task.payload_json, '$.remoteChild') END = 'object'
+      UNION
+      SELECT child.thread_id, 0
+      FROM orchestration_v2_projection_threads AS child
+      WHERE json_valid(child.payload_json)
+        AND json_extract(child.payload_json, '$.lineage.parentThreadId') = ${threadId}
+        AND (
+          CASE WHEN json_valid(child.payload_json)
+            THEN json_extract(child.payload_json, '$.lineage.rootThreadId') END
+            IN ((SELECT root_thread_id FROM root), ${threadId})
+        )
+      UNION
+      SELECT next.child_thread_id, 0
+      FROM descendants AS desc_parent
+      JOIN orchestration_v2_projection_subagents AS next
+        ON next.thread_id = desc_parent.thread_id
+      WHERE desc_parent.remote = 0 AND next.child_thread_id IS NOT NULL
+      UNION
+      SELECT NULL, 1
+      FROM descendants AS desc_parent
+      JOIN orchestration_v2_projection_subagents AS next
+        ON next.thread_id = desc_parent.thread_id
+      WHERE desc_parent.remote = 0 AND next.child_thread_id IS NULL
+        AND CASE WHEN json_valid(next.payload_json)
+          THEN json_type(next.payload_json, '$.remoteChild') END = 'object'
+      UNION
+      SELECT child.thread_id, 0
+      FROM descendants AS desc_parent
+      JOIN orchestration_v2_projection_threads AS child
+        ON json_valid(child.payload_json)
+        AND json_extract(child.payload_json, '$.lineage.parentThreadId') = desc_parent.thread_id
+      WHERE desc_parent.remote = 0
+        AND (
+          CASE WHEN json_valid(child.payload_json)
+            THEN json_extract(child.payload_json, '$.lineage.rootThreadId') END
+            IN ((SELECT root_thread_id FROM root), desc_parent.thread_id)
+        )
+    ),
+    scope_ids(thread_id) AS (
+      SELECT ${threadId}
+      UNION
+      SELECT descendant.thread_id
+      FROM descendants AS descendant
+      WHERE descendant.thread_id IS NOT NULL AND descendant.thread_id <> ${threadId}
+    ),
+    fork_chain(origin_thread_id, thread_id, root_thread_id) AS (
+      SELECT
+        scope_id.thread_id,
+        scope_id.thread_id,
+        COALESCE((
+          SELECT CASE WHEN json_valid(thread.payload_json)
+            THEN json_extract(thread.payload_json, '$.lineage.rootThreadId') END
+          FROM orchestration_v2_projection_threads AS thread
+          WHERE thread.thread_id = scope_id.thread_id
+        ), scope_id.thread_id)
+      FROM scope_ids AS scope_id
+      UNION
+      SELECT
+        chain.origin_thread_id,
+        fork.thread_id,
+        COALESCE(CASE WHEN json_valid(fork.payload_json)
+          THEN json_extract(fork.payload_json, '$.lineage.rootThreadId') END,
+          fork.thread_id)
+      FROM fork_chain AS chain
+      JOIN orchestration_v2_projection_threads AS fork
+        ON (CASE WHEN json_valid(fork.payload_json)
+            THEN json_extract(fork.payload_json, '$.lineage.rootThreadId') END)
+            = chain.root_thread_id
+        AND (CASE WHEN json_valid(fork.payload_json)
+            THEN json_extract(fork.payload_json, '$.forkedFrom.threadId') END)
+            = chain.thread_id
+      WHERE (CASE WHEN json_valid(fork.payload_json)
+          THEN json_extract(fork.payload_json, '$.forkedFrom.type') END) = 'run'
+      UNION
+      SELECT
+        chain.origin_thread_id,
+        fork.thread_id,
+        COALESCE(CASE WHEN json_valid(fork.payload_json)
+          THEN json_extract(fork.payload_json, '$.lineage.rootThreadId') END,
+          fork.thread_id)
+      FROM fork_chain AS chain
+      JOIN orchestration_v2_projection_threads AS fork
+        ON fork.deleted_at IS NULL
+        AND (CASE WHEN json_valid(fork.payload_json)
+          THEN json_extract(fork.payload_json, '$.forkedFrom.type') END) = 'run'
+        AND (CASE WHEN json_valid(fork.payload_json)
+          THEN json_extract(fork.payload_json, '$.forkedFrom.threadId') END)
+          = chain.thread_id
+    ),
+    thread_scope(thread_id, updated_at, p, is_target, remote, deleted, thread_exists) AS (
+      SELECT target.thread_id, target.updated_at, target.p, 1, 0, 0, 1
+      FROM (
+        SELECT thread_id, updated_at,
+          CASE WHEN json_valid(payload_json) THEN payload_json END AS p
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId} AND deleted_at IS NULL
+      ) AS target
+      UNION ALL
+      SELECT
+        descendant.thread_id,
+        thread.updated_at,
+        CASE WHEN json_valid(thread.payload_json) THEN thread.payload_json END,
+        0,
+        descendant.remote,
+        CASE WHEN thread.thread_id IS NULL THEN 0 ELSE (thread.deleted_at IS NOT NULL) END,
+        CASE WHEN thread.thread_id IS NULL THEN 0 ELSE 1 END
+      FROM descendants AS descendant
+      LEFT JOIN orchestration_v2_projection_threads AS thread
+        ON thread.thread_id = descendant.thread_id
+      WHERE descendant.thread_id IS NULL OR descendant.thread_id <> ${threadId}
+    )
+    SELECT
+      scope.thread_id, scope.is_target, scope.remote, scope.deleted, scope.thread_exists,
+      scope.effective_state AS ledger_state,
+      CASE
+        WHEN scope.p IS NULL THEN 'unreadable'
+        WHEN json_extract(scope.p, '$.settledOverride') = 'active' THEN 'override_active'
+        WHEN scope.settled_at IS NULL THEN 'not_settled'
+        WHEN json_extract(scope.p, '$.limitRecovery.autoResume') = 1 THEN 'limit_recovery'
+        WHEN json_extract(scope.p, '$.handoff.state') IN ('pending', 'departing')
+          THEN 'handoff_pending'
+        WHEN EXISTS (
+          SELECT 1 FROM json_each(scope.p, '$.pullRequests') AS link
+          WHERE json_extract(link.value, '$.watch') IS NOT NULL
+        ) THEN 'pr_watched'
+        WHEN EXISTS (
+          SELECT 1 FROM scheduled_tasks AS scheduled_task
+          WHERE scheduled_task.enabled = 1
+            AND scope.thread_id IN (
+              scheduled_task.thread_id,
+              scheduled_task.pending_outcome_thread_id
+            )
+        ) THEN 'scheduled_task'
+        WHEN EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+          WHERE item.thread_id = scope.thread_id
+            AND item.status IN ('pending', 'running', 'waiting')
+        ) OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_nodes AS node
+          WHERE node.thread_id = scope.thread_id
+            AND node.status IN ('pending', 'starting', 'running', 'waiting')
+        ) OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs AS run
+          WHERE run.thread_id = scope.thread_id
+            AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+        ) OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runtime_requests AS request
+          WHERE request.thread_id = scope.thread_id AND request.status = 'pending'
+        ) OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_provider_threads AS provider
+          WHERE provider.thread_id = scope.thread_id
+            AND CASE WHEN json_valid(provider.payload_json)
+              THEN json_array_length(provider.payload_json, '$.pendingBackgroundTasks') > 0
+              ELSE 0 END
+        ) THEN 'active_work'
+        WHEN EXISTS (
+          SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+          WHERE effect.thread_id = scope.thread_id
+            AND effect.status IN ('pending', 'running')
+        ) THEN 'pending_effect'
+        WHEN EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_subagents AS task
+          JOIN orchestration_v2_projection_threads AS parent
+            ON parent.thread_id = task.thread_id
+          WHERE task.child_thread_id = scope.thread_id
+            AND (
+              task.status IN ('idle', 'pending', 'running', 'waiting')
+              OR task.completion_delivery_state IN ('pending', 'claimed')
+            )
+            AND parent.deleted_at IS NULL
+        ) THEN 'live_parent_task'
+        WHEN scope.updated_at >= ${cutoffs.unchangedSince} THEN 'quiet_window'
+        WHEN scope.effective_state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
+          THEN 'already_evicted'
+        WHEN json_extract(scope.p, '$.pinnedAt') IS NOT NULL THEN 'pinned'
+        WHEN json_extract(scope.p, '$.autoSettleDisabledAt') IS NOT NULL THEN 'preserved'
+        WHEN json_extract(scope.p, '$.snoozedUntil') > ${cutoffs.now} THEN 'snoozed'
+        WHEN json_extract(scope.p, '$.guestShare') IS NOT NULL THEN 'guest_shared'
+        WHEN EXISTS (
+          SELECT 1
+          FROM fork_chain AS chain
+          JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = chain.thread_id
+          WHERE chain.origin_thread_id = scope.thread_id
+            AND chain.thread_id <> scope.thread_id
+            AND fork.deleted_at IS NULL
+            AND (CASE WHEN json_valid(fork.payload_json)
+              THEN json_extract(fork.payload_json, '$.forkedFrom.type') END) = 'run'
+        ) OR EXISTS (
+          SELECT 1
+          FROM fork_chain AS chain
+          JOIN orchestration_v2_projection_context_transfers AS transfer
+            ON transfer.source_thread_id = chain.thread_id
+          JOIN orchestration_v2_projection_threads AS target
+            ON target.thread_id = transfer.target_thread_id
+          WHERE chain.origin_thread_id = scope.thread_id
+            AND transfer.type = 'merge_back'
+            AND transfer.status = 'pending'
+            AND target.deleted_at IS NULL
+        ) THEN 'shown_by_fork'
+        WHEN scope.is_child = 0 AND ${cutoffs.topLevelSettledBefore} IS NULL THEN 'top_level_off'
+        WHEN scope.settled_at >= CASE WHEN scope.is_child = 1
+          THEN ${cutoffs.childSettledBefore} ELSE ${cutoffs.topLevelSettledBefore} END
+          THEN 'too_recent'
+      END AS reason
+    FROM (
+      SELECT
+        base.thread_id, base.is_target, base.remote, base.deleted, base.thread_exists,
+        base.p, base.updated_at, base.is_child, base.settled_at,
+        CASE WHEN base.is_target = 1 THEN NULL ELSE ledger.state END AS effective_state
+      FROM (
+        SELECT
+          scope.*,
+          CASE WHEN scope.p IS NOT NULL AND (
+            json_extract(scope.p, '$.lineage.relationshipToParent') = 'subagent'
+            OR json_type(scope.p, '$.delegatedFrom') = 'object'
+          ) THEN 1 ELSE 0 END AS is_child,
+          CASE WHEN scope.p IS NOT NULL
+            THEN json_extract(scope.p, '$.settledAt') END AS settled_at
+        FROM thread_scope AS scope
+      ) AS base
+      LEFT JOIN orchestration_v2_body_archive AS ledger
+        ON ledger.thread_id = base.thread_id
+    ) AS scope
+  `.pipe(NodeSqliteClient.readOnly);
+    const target = rows.find((row) => row.is_target === 1);
+    if (target === undefined || target.reason !== null || isViewed(threadId)) return false;
+    let stubs: StubSizes | undefined;
+    for (const row of rows) {
+      if (row.is_target === 1) continue;
+      if (row.remote !== 0 || row.thread_exists === 0 || row.thread_id === null) return false;
+      if (row.deleted !== 0) continue;
+      if (row.reason !== null && !AT_REST_REASONS.has(row.reason)) return false;
+      if (row.ledger_state === "evicted") continue;
+      // Bodies may be on their way in or out.
+      if (row.reason === "already_evicted") return false;
+      stubs ??= yield* makeStubSizes(cutoffs.now);
+      if (yield* stubs.hasAny(row.thread_id)) return false;
+    }
+    return true;
+  },
+);
+
+export interface NextEvictionCandidate {
+  /** The next thread to evict, or null when none is eligible or the canary cap is full. */
+  readonly candidate: PlannedThread | null;
+  readonly capReached: boolean;
+}
+
+/** One candidate for the background writer, honouring the canary cap and child-first order. */
+export const selectNextEvictionCandidate = Effect.fn("ThreadBodyEviction.nextCandidate")(
+  function* ({
+    settings,
+    isViewed = () => false,
+    exclude,
+  }: {
+    readonly settings: HistoryEvictionSettings;
+    readonly isViewed?: (threadId: ThreadId) => boolean;
+    readonly exclude?: ReadonlySet<ThreadId>;
+  }): Effect.fn.Return<NextEvictionCandidate, SqlError.SqlError, SqlClient.SqlClient> {
+    const now = yield* DateTime.now;
+    const cutoffs = evictionCutoffs(now, settings);
+    const ledger = yield* readLedger();
+    const used =
+      ledger.counts.evicting +
+      ledger.counts.evicted +
+      ledger.counts.aborted +
+      ledger.counts.restoring +
+      ledger.counts.restoreFailed;
+    const room =
+      settings.maxThreads === null ? Number.POSITIVE_INFINITY : settings.maxThreads - used;
+    if (room <= 0) return { candidate: null, capReached: true };
+    const stubs = yield* makeStubSizes(cutoffs.now);
+    const { batch } = yield* planEviction(cutoffs, ledger, stubs, isViewed, 1, exclude);
+    return { candidate: batch[0] ?? null, capReached: false };
+  },
+);
+
 /** Where the archive files the export, or none when it lies outside the archived home folder. */
-const archivePathOf = Effect.fn("ThreadBodyEviction.archivePathOf")(
+export const archivePathOf = Effect.fn("ThreadBodyEviction.archivePathOf")(
   function* (filePath: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -486,14 +835,7 @@ export const makeHistoryEvictionReport = Effect.fn("ThreadBodyEviction.report")(
 }: HistoryEvictionReportInput) {
   const now = yield* DateTime.now;
   const generatedAt = DateTime.formatIso(now);
-  const daysAgo = (days: number) => DateTime.formatIso(DateTime.subtract(now, { days }));
-  const cutoffs: EvictionCutoffs = {
-    now: generatedAt,
-    childSettledBefore: daysAgo(settings.childAfterDays),
-    topLevelSettledBefore:
-      settings.topLevelAfterDays === null ? null : daysAgo(settings.topLevelAfterDays),
-    unchangedSince: DateTime.formatIso(DateTime.subtract(now, { hours: settings.quietHours })),
-  };
+  const cutoffs = evictionCutoffs(now, settings);
   const ledger = yield* readLedger();
   const stubs = yield* makeStubSizes(generatedAt);
   const { evicting, evicted, aborted, restoring, restoreFailed } = ledger.counts;

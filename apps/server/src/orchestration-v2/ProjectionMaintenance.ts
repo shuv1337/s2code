@@ -49,17 +49,32 @@ export interface ProjectionMaintenanceV2Shape {
   readonly purgeDeletedThread: (
     threadId: ThreadId,
   ) => Effect.Effect<number, ProjectionMaintenanceError>;
-  /**
-   * Puts stubs in place of archived bodies and records where the bodies went, in one transaction.
-   * A row that no longer holds the `payloadJson` the archive proved keeps its body. Returns the
-   * number of stubs stored: none for a thread that may already hold some, since a new record would
-   * replace the one that says which export those came from.
-   */
+  /** Chunks stubs at <=50 rows while `evicting`; a failed re-check or CAS after a chunk aborts. */
   readonly installBodyStubs: (input: {
     readonly threadId: ThreadId;
     readonly archive: BodyArchive;
     readonly items: ReadonlyArray<BodySwap>;
-  }) => Effect.Effect<number, ProjectionMaintenanceError>;
+    /** Runs inside every chunk and finalization transaction; false aborts the install. */
+    readonly isEnabled?: Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient> | undefined;
+    /** Runs at the start of every chunk transaction; false aborts the install. */
+    readonly verifyEligibility?:
+      | Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient>
+      | undefined;
+    /** Runs before finalization, outside SQLite locks; false aborts the install. */
+    readonly verifySource?: Effect.Effect<boolean> | undefined;
+    /** Runs after a chunk commits, between transactions. */
+    readonly onChunk?:
+      | ((info: {
+          readonly chunk: number;
+          readonly installed: number;
+          readonly totalInstalled: number;
+        }) => Effect.Effect<void>)
+      | undefined;
+    /** Runs once after a failed install is recorded as `aborted` and may hold stubs. */
+    readonly onAborted?:
+      | ((info: { readonly installed: number }) => Effect.Effect<void>)
+      | undefined;
+  }) => Effect.Effect<InstallBodyStubsResult, ProjectionMaintenanceError>;
   /**
    * Puts every archived body of a thread back, in short transactions so other writers get a turn,
    * then closes its archive record. Fails if a stub remains. The record says `restoring` until
@@ -88,6 +103,11 @@ export interface BodyArchive {
   readonly verifiedAt: string;
   readonly verifiedLocation: string;
   readonly evictedAt: string;
+}
+
+export interface InstallBodyStubsResult {
+  readonly outcome: "evicted" | "skipped" | "aborted";
+  readonly installed: number;
 }
 
 export class ProjectionMaintenanceV2 extends Context.Service<
@@ -157,6 +177,12 @@ export const threadsShownByLiveForks = (sql: SqlClient.SqlClient) => sql`
       `;
 
 const RESTORE_BATCH_SIZE = 50;
+const INSTALL_BATCH_SIZE = 50;
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+class InstallChunkFailure extends Schema.TaggedError<InstallChunkFailure>()("InstallChunkFailure", {
+  reason: Schema.Literals(["guard", "cas", "ledger", "disabled"]),
+}) {}
 
 /** A thread's turn items whose bodies are only in its export now, as stored. */
 export const readBodyStubs = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
@@ -875,48 +901,300 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         RETURNING 1 AS swapped
       `;
 
+    const installStubPayload = (threadId: ThreadId, itemId: string, from: string, to: string) =>
+      sql`
+        UPDATE orchestration_v2_projection_turn_items SET payload_json = ${to}
+        WHERE turn_item_id = ${itemId} AND thread_id = ${threadId}
+          AND payload_json = ${from}
+          AND CASE WHEN json_valid(payload_json)
+            THEN json_type(payload_json, '$.evicted') END IS NULL
+        RETURNING 1 AS swapped
+      `;
+
+    const abortEvictingLedger = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      archive: BodyArchive,
+      reason:
+        | "guard_failed"
+        | "cas_failed"
+        | "ledger_failed"
+        | "finalize_failed"
+        | "disabled"
+        | "archive_changed",
+    ) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const rows = yield* sql`
+        UPDATE orchestration_v2_body_archive
+        SET state = 'aborted', last_error_category = ${reason}, updated_at = ${now}
+        WHERE thread_id = ${threadId}
+          AND state = 'evicting'
+          AND export_sha256 = ${archive.exportSha256}
+          AND export_revision = ${archive.exportRevision}
+        RETURNING thread_id
+      `;
+      return rows.length > 0;
+    });
+
     const installBodyStubs = Effect.fn("ProjectionMaintenance.installBodyStubs")(
       function* ({
         threadId,
         archive,
         items,
+        isEnabled,
+        verifyEligibility,
+        verifySource,
+        onChunk,
+        onAborted,
       }: Parameters<ProjectionMaintenanceV2Shape["installBodyStubs"]>[0]) {
-        return yield* sql.withTransaction(
-          Effect.gen(function* () {
-            const held = yield* sql`
-              SELECT 1 FROM orchestration_v2_body_archive
-              WHERE thread_id = ${threadId} AND state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
-            `;
-            if (held.length > 0 || (yield* readBodyStubs(sql, threadId)).length > 0) return 0;
-            let installed = 0;
-            let evictedBytes = 0;
-            for (const { itemId, payloadJson, stubJson } of items) {
-              const swapped = yield* swapPayload(threadId, itemId, payloadJson, stubJson);
-              if (swapped.length === 0) continue;
-              installed += 1;
-              evictedBytes += Buffer.byteLength(payloadJson) - Buffer.byteLength(stubJson);
-            }
-            if (installed === 0) return 0;
-            yield* sql`
-              INSERT OR REPLACE INTO orchestration_v2_body_archive ${sql.insert({
-                thread_id: threadId,
-                export_file_name: archive.exportFileName,
-                export_sha256: archive.exportSha256,
-                export_revision: archive.exportRevision,
-                archive_host: archive.archiveHost,
-                archive_logical_path: archive.archiveLogicalPath,
-                verified_at: archive.verifiedAt,
-                verified_location: archive.verifiedLocation,
-                state: "evicted",
-                evicted_at: archive.evictedAt,
-                evicted_items: installed,
-                evicted_bytes: evictedBytes,
-                updated_at: archive.evictedAt,
-              })}
-            `;
-            return installed;
-          }),
-        );
+        if (items.length === 0) return { outcome: "skipped" as const, installed: 0 };
+        const chunks = Arr.chunksOf(items, INSTALL_BATCH_SIZE);
+        let totalInstalled = 0;
+        let first = true;
+        let failedReason:
+          | "guard_failed"
+          | "cas_failed"
+          | "ledger_failed"
+          | "finalize_failed"
+          | "disabled"
+          | "archive_changed"
+          | undefined;
+
+        for (const [chunkIndex, chunk] of chunks.entries()) {
+          const outcome = yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                if (
+                  isEnabled !== undefined &&
+                  !(yield* isEnabled.pipe(Effect.provideService(SqlClient.SqlClient, sql)))
+                ) {
+                  return yield* new InstallChunkFailure({ reason: "disabled" });
+                }
+                if (
+                  verifyEligibility !== undefined &&
+                  !(yield* verifyEligibility.pipe(Effect.provideService(SqlClient.SqlClient, sql)))
+                ) {
+                  return yield* new InstallChunkFailure({ reason: "guard" });
+                }
+                const [ledger] = yield* sql<{
+                  readonly state: string;
+                  readonly export_sha256: string;
+                  readonly export_revision: string;
+                }>`
+                  SELECT state, export_sha256, export_revision
+                  FROM orchestration_v2_body_archive
+                  WHERE thread_id = ${threadId}
+                `;
+                const continuingExisting =
+                  ledger !== undefined &&
+                  ledger.state === "evicting" &&
+                  ledger.export_sha256 === archive.exportSha256 &&
+                  ledger.export_revision === archive.exportRevision;
+                if (first) {
+                  if (ledger !== undefined) {
+                    if (!continuingExisting && ledger.state !== "restored") {
+                      return { kind: "skipped" as const };
+                    }
+                  } else if ((yield* readBodyStubs(sql, threadId)).length > 0) {
+                    return { kind: "skipped" as const };
+                  }
+                  if (!continuingExisting) {
+                    yield* sql`
+                      INSERT INTO orchestration_v2_body_archive (
+                        thread_id, export_file_name, export_sha256, export_revision, archive_host,
+                        archive_logical_path, verified_at, verified_location, state, evicted_at,
+                        evicted_items, evicted_bytes, restored_at, last_error_category, updated_at
+                      ) VALUES (
+                        ${threadId}, ${archive.exportFileName}, ${archive.exportSha256},
+                        ${archive.exportRevision}, ${archive.archiveHost},
+                        ${archive.archiveLogicalPath}, ${archive.verifiedAt},
+                        ${archive.verifiedLocation}, 'evicting', ${archive.evictedAt},
+                        0, 0, NULL, NULL, ${archive.evictedAt}
+                      )
+                      ON CONFLICT(thread_id) DO UPDATE SET
+                        export_file_name = excluded.export_file_name,
+                        export_sha256 = excluded.export_sha256,
+                        export_revision = excluded.export_revision,
+                        archive_host = excluded.archive_host,
+                        archive_logical_path = excluded.archive_logical_path,
+                        verified_at = excluded.verified_at,
+                        verified_location = excluded.verified_location,
+                        state = 'evicting',
+                        evicted_at = excluded.evicted_at,
+                        evicted_items = 0,
+                        evicted_bytes = 0,
+                        restored_at = NULL,
+                        last_error_category = NULL,
+                        updated_at = excluded.updated_at
+                      WHERE orchestration_v2_body_archive.state = 'restored'
+                    `;
+                  }
+                  const [prepared] = yield* sql<{
+                    readonly state: string;
+                    readonly export_sha256: string;
+                    readonly export_revision: string;
+                  }>`
+                    SELECT state, export_sha256, export_revision
+                    FROM orchestration_v2_body_archive
+                    WHERE thread_id = ${threadId}
+                  `;
+                  if (
+                    prepared === undefined ||
+                    prepared.state !== "evicting" ||
+                    prepared.export_sha256 !== archive.exportSha256 ||
+                    prepared.export_revision !== archive.exportRevision
+                  ) {
+                    return { kind: "skipped" as const };
+                  }
+                } else if (
+                  ledger === undefined ||
+                  ledger.state !== "evicting" ||
+                  ledger.export_sha256 !== archive.exportSha256 ||
+                  ledger.export_revision !== archive.exportRevision
+                ) {
+                  return yield* new InstallChunkFailure({ reason: "ledger" });
+                }
+
+                let installedHere = 0;
+                let bytesHere = 0;
+                for (const { itemId, payloadJson, stubJson } of chunk) {
+                  const swapped = yield* installStubPayload(
+                    threadId,
+                    itemId,
+                    payloadJson,
+                    stubJson,
+                  );
+                  if (swapped.length === 0) {
+                    return yield* new InstallChunkFailure({ reason: "cas" });
+                  }
+                  installedHere += 1;
+                  bytesHere += Buffer.byteLength(payloadJson) - Buffer.byteLength(stubJson);
+                }
+                yield* sql`
+                  UPDATE orchestration_v2_body_archive
+                  SET evicted_items = evicted_items + ${installedHere},
+                    evicted_bytes = evicted_bytes + ${bytesHere},
+                    updated_at = ${archive.evictedAt}
+                  WHERE thread_id = ${threadId} AND state = 'evicting'
+                `;
+                return { kind: "ok" as const, installed: installedHere };
+              }),
+            )
+            .pipe(
+              Effect.catchTags({
+                InstallChunkFailure: ({ reason }) =>
+                  Effect.succeed({
+                    kind: "failed" as const,
+                    reason:
+                      reason === "guard"
+                        ? ("guard_failed" as const)
+                        : reason === "cas"
+                          ? ("cas_failed" as const)
+                          : reason === "disabled"
+                            ? ("disabled" as const)
+                            : ("ledger_failed" as const),
+                  }),
+              }),
+            );
+          if (outcome.kind === "skipped") {
+            if (totalInstalled === 0) return { outcome: "skipped" as const, installed: 0 };
+            failedReason = "ledger_failed";
+            break;
+          }
+          if (outcome.kind === "failed") {
+            failedReason = outcome.reason;
+            break;
+          }
+          totalInstalled += outcome.installed;
+          first = false;
+          yield* Effect.yieldNow;
+          if (onChunk !== undefined) {
+            yield* onChunk({
+              chunk: chunkIndex,
+              installed: outcome.installed,
+              totalInstalled,
+            });
+          }
+        }
+
+        if (failedReason === undefined && verifySource !== undefined) {
+          if (!(yield* verifySource)) failedReason = "archive_changed";
+        }
+
+        if (failedReason === undefined) {
+          // Every planned row must now be a stub naming this archive before the thread is closed out.
+          const finalized = yield* sql.withTransaction(
+            Effect.gen(function* () {
+              if (
+                isEnabled !== undefined &&
+                !(yield* isEnabled.pipe(Effect.provideService(SqlClient.SqlClient, sql)))
+              ) {
+                return { kind: "failed" as const, reason: "disabled" as const };
+              }
+              if (
+                verifyEligibility !== undefined &&
+                !(yield* verifyEligibility.pipe(Effect.provideService(SqlClient.SqlClient, sql)))
+              ) {
+                return { kind: "failed" as const, reason: "guard_failed" as const };
+              }
+              const [ledger] = yield* sql<{
+                readonly state: string;
+                readonly export_sha256: string;
+                readonly export_revision: string;
+              }>`
+                SELECT state, export_sha256, export_revision
+                FROM orchestration_v2_body_archive
+                WHERE thread_id = ${threadId}
+              `;
+              if (
+                ledger === undefined ||
+                ledger.state !== "evicting" ||
+                ledger.export_sha256 !== archive.exportSha256 ||
+                ledger.export_revision !== archive.exportRevision
+              ) {
+                return { kind: "skipped" as const };
+              }
+              const expected = new Map(items.map(({ itemId, stubJson }) => [itemId, stubJson]));
+              const expectedJson = yield* encodeJson([...expected.keys()]);
+              const rows = yield* sql<{
+                readonly turn_item_id: string;
+                readonly payload_json: string;
+              }>`
+                SELECT turn_item_id, payload_json
+                FROM orchestration_v2_projection_turn_items
+                WHERE thread_id = ${threadId}
+                  AND turn_item_id IN (SELECT value FROM json_each(${expectedJson}))
+              `;
+              if (
+                rows.length !== expected.size ||
+                rows.some((row) => expected.get(row.turn_item_id) !== row.payload_json)
+              ) {
+                return { kind: "failed" as const, reason: "finalize_failed" as const };
+              }
+              yield* sql`
+                UPDATE orchestration_v2_body_archive
+                SET state = 'evicted', evicted_at = ${archive.evictedAt}, updated_at = ${archive.evictedAt}
+                WHERE thread_id = ${threadId} AND state = 'evicting'
+              `;
+              return { kind: "evicted" as const };
+            }),
+          );
+          if (finalized.kind === "failed") failedReason = finalized.reason;
+          else if (finalized.kind === "skipped") {
+            return { outcome: "skipped" as const, installed: totalInstalled };
+          } else return { outcome: "evicted" as const, installed: totalInstalled };
+        }
+
+        if (failedReason !== undefined) {
+          const aborted = yield* abortEvictingLedger(threadId, archive, failedReason);
+          if (aborted && onAborted !== undefined) {
+            yield* onAborted({ installed: totalInstalled });
+          }
+          return {
+            outcome: aborted ? ("aborted" as const) : ("skipped" as const),
+            installed: totalInstalled,
+          };
+        }
+        return { outcome: "skipped" as const, installed: totalInstalled };
       },
       Effect.mapError(
         (cause) => new ProjectionMaintenanceError({ operation: "install body stubs", cause }),

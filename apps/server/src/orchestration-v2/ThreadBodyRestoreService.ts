@@ -4,7 +4,6 @@ import {
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -26,6 +25,7 @@ import type * as SqlError from "effect/sql/SqlError";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import { decodeTurnItemPayload } from "./ProjectionStore.ts";
+import * as ThreadBodyLock from "./ThreadBodyLock.ts";
 import {
   evictedBodyOf,
   LEDGER_STATES_WITH_STUBS,
@@ -91,6 +91,13 @@ export class ThreadBodyRestore extends Context.Service<
     readonly ensureRestored: (threadId: ThreadId) => Effect.Effect<void, ThreadBodyRestoreError>;
     /** Puts every evicted body back in the database. Returns how many there were. */
     readonly restoreThread: (threadId: ThreadId) => Effect.Effect<number, ThreadBodyRestoreError>;
+    /** The per-thread lock restoration takes, shared with eviction and export writes. */
+    readonly withThreadLock: <A, E, R>(
+      threadId: ThreadId,
+      effect: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
+    /** Bumped by `ensureRestored` so an in-flight eviction skips a thread a command touched. */
+    readonly restoreGeneration: (threadId: ThreadId) => Effect.Effect<number>;
     readonly evictedThreadIds: Effect.Effect<ReadonlyArray<ThreadId>, SqlError.SqlError>;
     /** Restores any evicted thread that changes, whichever way the change came in. */
     readonly start: <E>(
@@ -124,7 +131,8 @@ const make = Effect.gen(function* () {
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
   const sql = yield* SqlClient.SqlClient;
   const services = yield* Effect.context<Digest.Digest | FileSystem.FileSystem | Path.Path>();
-  const locks = yield* KeyedLock.make<ThreadId>();
+  const locks = yield* ThreadBodyLock.ThreadBodyLock;
+  const generations = new Map<ThreadId, number>();
 
   const readExport = (
     input: ExportSource & {
@@ -273,29 +281,32 @@ const make = Effect.gen(function* () {
     Effect.ignore({ log: "Warn", message: "Could not record a failed restore." }),
   );
 
-  const restoreThread = Effect.fn("ThreadBodyRestore.restoreThread")(
-    function* (threadId: ThreadId) {
-      const evicted = yield* sql`
-        SELECT 1 FROM orchestration_v2_body_archive
-        WHERE thread_id = ${threadId} AND state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
-      `.pipe(NodeSqliteClient.readOnly);
-      if (evicted.length === 0) return 0;
-      const items = yield* readBodies(threadId);
-      yield* maintenance.restoreBodyStubs({ threadId, items });
-      return items.length;
-    },
-    (effect, threadId) =>
-      effect.pipe(
-        Effect.mapError((cause) =>
-          cause._tag === "ThreadBodyRestoreError"
-            ? cause
-            : isExportReadError(cause)
-              ? new ThreadBodyRestoreError({ threadId, category: cause.reason })
-              : new ThreadBodyRestoreError({ threadId, category: "database", cause }),
-        ),
-        Effect.tapError(recordFailure),
-        (restore) => locks.withLock(threadId, restore),
+  const restoreThreadUnlocked = Effect.fn("ThreadBodyRestore.restoreThread")(function* (
+    threadId: ThreadId,
+  ) {
+    const evicted = yield* sql`
+      SELECT 1 FROM orchestration_v2_body_archive
+      WHERE thread_id = ${threadId} AND state IN ${sql.in(LEDGER_STATES_WITH_STUBS)}
+    `.pipe(NodeSqliteClient.readOnly);
+    if (evicted.length === 0) return 0;
+    const items = yield* readBodies(threadId);
+    yield* maintenance.restoreBodyStubs({ threadId, items });
+    return items.length;
+  });
+  const restoreThreadEffect = (threadId: ThreadId) =>
+    restoreThreadUnlocked(threadId).pipe(
+      Effect.mapError((cause) =>
+        cause._tag === "ThreadBodyRestoreError"
+          ? cause
+          : isExportReadError(cause)
+            ? new ThreadBodyRestoreError({ threadId, category: cause.reason })
+            : new ThreadBodyRestoreError({ threadId, category: "database", cause }),
       ),
+      Effect.tapError(recordFailure),
+    );
+  const restoreThread = Effect.fn("ThreadBodyRestore.restoreThread")(
+    (threadId: ThreadId) => restoreThreadEffect(threadId),
+    (restore, threadId) => locks.withLock(threadId, restore),
   );
 
   const ensureRestored = Effect.fn("ThreadBodyRestore.ensureRestored")(function* (
@@ -320,8 +331,23 @@ const make = Effect.gen(function* () {
         (cause) => new ThreadBodyRestoreError({ threadId, category: "database", cause }),
       ),
     );
-    yield* Effect.forEach(evicted, (row) => restoreThread(row.thread_id), { discard: true });
+    const ids = [...new Set([threadId, ...evicted.map((row) => row.thread_id)])];
+    yield* Effect.forEach(
+      ids,
+      (id) =>
+        locks.withLock(
+          id,
+          Effect.gen(function* () {
+            generations.set(id, (generations.get(id) ?? 0) + 1);
+            return yield* restoreThreadEffect(id);
+          }),
+        ),
+      { discard: true },
+    );
   });
+
+  const restoreGeneration = (threadId: ThreadId) =>
+    Effect.sync(() => generations.get(threadId) ?? 0);
 
   const evictedThreadIds = sql<{ readonly thread_id: ThreadId }>`
     SELECT thread_id FROM orchestration_v2_body_archive
@@ -381,6 +407,8 @@ const make = Effect.gen(function* () {
     withArchivedBodies,
     ensureRestored,
     restoreThread,
+    withThreadLock: locks.withLock,
+    restoreGeneration,
     evictedThreadIds,
     start,
   });
@@ -394,6 +422,10 @@ export const layerNone = Layer.succeed(ThreadBodyRestore, {
   withArchivedBodies: Effect.succeed,
   ensureRestored: Effect.fn("ThreadBodyRestore.ensureRestored")(() => Effect.void),
   restoreThread: Effect.fn("ThreadBodyRestore.restoreThread")(() => Effect.succeed(0)),
+  withThreadLock: Effect.fn("ThreadBodyRestore.withThreadLock")(
+    <A, E, R>(_threadId: ThreadId, effect: Effect.Effect<A, E, R>) => effect,
+  ),
+  restoreGeneration: Effect.fn("ThreadBodyRestore.restoreGeneration")(() => Effect.succeed(0)),
   evictedThreadIds: Effect.succeed([]),
   start: Effect.fn("ThreadBodyRestore.start")(() => Effect.void),
 });

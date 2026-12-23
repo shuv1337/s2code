@@ -28,6 +28,7 @@ import { syncAgentHomesManifest } from "../project/AgentHomesManifest.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
+import * as ThreadBodyLock from "./ThreadBodyLock.ts";
 import { serializeThreadExport, THREAD_EXPORT_DIRECTORY } from "./ThreadExportFormat.ts";
 import { readThreadExportSnapshot } from "./ThreadExportSnapshot.ts";
 import { removeStaleThreadExportTemp, writeThreadExport } from "./ThreadExportWriter.ts";
@@ -220,6 +221,7 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const sql = yield* SqlClient.SqlClient;
+  const locks = yield* ThreadBodyLock.ThreadBodyLock;
   const services = yield* Effect.context<
     Digest.Digest | FileSystem.FileSystem | Path.Path | SqlClient.SqlClient
   >().pipe(
@@ -290,69 +292,83 @@ const make = Effect.gen(function* () {
 
   /**
    * One thread: a short read-only read, then serialize, compress and publish with the transaction
-   * closed. Returns false when low disk deferred it.
+   * closed. Returns false when low disk deferred it. Shares the per-thread lock with eviction, so a
+   * snapshot is never published from under an in-progress stub install.
    */
   const exportThread = Effect.fn("ThreadExportService.exportThread")(function* (
     current: Run,
     threadId: ThreadId,
   ) {
-    // Read before the snapshot: a change in between leaves the record older, never newer.
-    const [source] = yield* sql<{ readonly updated_at: string }>`
+    return yield* locks.withLock(
+      threadId,
+      Effect.gen(function* () {
+        // Read before the snapshot: a change in between leaves the record older, never newer.
+        const [source] = yield* sql<{ readonly updated_at: string }>`
       SELECT updated_at FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
     `.pipe(NodeSqliteClient.readOnly);
-    if (source === undefined) return true;
-    const snapshot = yield* readThreadExportSnapshot(threadId);
-    if (Option.isNone(snapshot)) return true;
-    const result = yield* serializeThreadExport(snapshot.value);
-    const record = current.records.get(threadId);
-    const keep = () =>
-      remember(current, threadId, {
-        ...record,
-        sourceUpdatedAt: source.updated_at,
-        exportRevision: record?.exportRevision ?? null,
-      });
-    // Stubs and purged tombstones never replace the export already on disk.
-    if (result._tag === "Skipped") {
-      keep();
-      return true;
-    }
+        if (source === undefined) return true;
+        const snapshot = yield* readThreadExportSnapshot(threadId);
+        if (Option.isNone(snapshot)) return true;
+        const result = yield* serializeThreadExport(snapshot.value);
+        const record = current.records.get(threadId);
+        const keep = () =>
+          remember(current, threadId, {
+            ...record,
+            sourceUpdatedAt: source.updated_at,
+            exportRevision: record?.exportRevision ?? null,
+          });
+        // Stubs and purged tombstones never replace the export already on disk.
+        if (result._tag === "Skipped") {
+          keep();
+          return true;
+        }
 
-    const exists = yield* fs
-      .exists(path.join(transcriptsDir, result.fileName))
-      .pipe(Effect.orElseSucceed(() => false));
-    if (exists && record?.exportRevision === result.exportRevision) {
-      keep();
-      return true;
-    }
-    const counts = [result.counts.runs, result.counts.messages, result.counts.turnItems] as const;
-    const deleted = snapshot.value.thread.deletedAt !== null;
-    // A purge removes a deleted thread's rows over time; only a whole one may replace its export.
-    const recordedCounts = record?.counts;
-    if (
-      deleted &&
-      exists &&
-      (record?.deleted === true ||
-        recordedCounts === undefined ||
-        counts.some((count, index) => count < (recordedCounts[index] ?? 0)))
-    ) {
-      keep();
-      return true;
-    }
+        const exists = yield* fs
+          .exists(path.join(transcriptsDir, result.fileName))
+          .pipe(Effect.orElseSucceed(() => false));
+        if (exists && record?.exportRevision === result.exportRevision) {
+          keep();
+          return true;
+        }
+        const counts = [
+          result.counts.runs,
+          result.counts.messages,
+          result.counts.turnItems,
+        ] as const;
+        const deleted = snapshot.value.thread.deletedAt !== null;
+        // A purge removes a deleted thread's rows over time; only a whole one may replace its export.
+        const recordedCounts = record?.counts;
+        if (
+          deleted &&
+          exists &&
+          (record?.deleted === true ||
+            recordedCounts === undefined ||
+            counts.some((count, index) => count < (recordedCounts[index] ?? 0)))
+        ) {
+          keep();
+          return true;
+        }
 
-    const free = yield* (yield* FreeDiskBytes)(config.stateDir);
-    if (free < LOW_DISK_BYTES) {
-      current.pausedUntil = (yield* Clock.currentTimeMillis) + PAUSE_MILLIS;
-      yield* Effect.logWarning("Thread exports paused: the disk is nearly full.");
-      return false;
-    }
-    yield* writeThreadExport({ transcriptsDir, fileName: result.fileName, bytes: result.bytes });
-    remember(current, threadId, {
-      sourceUpdatedAt: source.updated_at,
-      exportRevision: result.exportRevision,
-      counts,
-      ...(deleted ? { deleted: true } : {}),
-    });
-    return true;
+        const free = yield* (yield* FreeDiskBytes)(config.stateDir);
+        if (free < LOW_DISK_BYTES) {
+          current.pausedUntil = (yield* Clock.currentTimeMillis) + PAUSE_MILLIS;
+          yield* Effect.logWarning("Thread exports paused: the disk is nearly full.");
+          return false;
+        }
+        yield* writeThreadExport({
+          transcriptsDir,
+          fileName: result.fileName,
+          bytes: result.bytes,
+        });
+        remember(current, threadId, {
+          sourceUpdatedAt: source.updated_at,
+          exportRevision: result.exportRevision,
+          counts,
+          ...(deleted ? { deleted: true } : {}),
+        });
+        return true;
+      }),
+    );
   });
 
   // Errors carry no thread ID or path; exports are unredacted and their names start with the ID.

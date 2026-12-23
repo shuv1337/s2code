@@ -142,7 +142,8 @@ const makeEvicted = (threadId: ThreadId) => {
           },
           items,
         });
-        assert.equal(installed, 2);
+        assert.equal(installed.outcome, "evicted");
+        assert.equal(installed.installed, 2);
         after = yield* storedItems(threadId);
         assert.notInclude(yield* encodeJson(after), "line 1000:");
       }),
@@ -313,6 +314,29 @@ describe("Spec: History eviction", () => {
       Story.rejected("ThreadBodyRestoreError", /item_mismatch/),
       Story.runs(thread, ["completed"]),
       evicted.isEvictedAs("restore_failed"),
+    );
+  });
+
+  it.effect("restores a thread left half-evicted by a crash before its next turn starts", () => {
+    const thread = Thread.ref("evicted-crashed");
+    const evicted = makeEvicted(thread);
+    return story(
+      evicted.steps,
+      Story.perform(
+        "the ledger says an eviction was interrupted",
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`
+            UPDATE orchestration_v2_body_archive SET state = 'evicting'
+            WHERE thread_id = ${thread}
+          `;
+        }),
+      ),
+      evicted.isEvictedAs("evicting"),
+      Story.when(Thread.send(thread, "after crash")),
+      Story.call(Provider.startTurn, { threadId: thread, text: /after crash/ }),
+      evicted.isRestored,
+      Story.succeed(Provider.startTurn),
     );
   });
 
