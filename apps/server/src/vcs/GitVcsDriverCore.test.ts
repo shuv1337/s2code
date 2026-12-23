@@ -3025,7 +3025,7 @@ it.effect("a refreshed ref list reads the current branch and repository paths on
 
       assert.equal(first.refs.find((ref) => ref.current)?.name, "outside-checkout");
       assert.equal(second.refs.find((ref) => ref.current)?.name, "outside-checkout");
-      assert.equal(spawnedArgs.filter((args) => args[0] === "symbolic-ref").length, 1);
+      assert.equal(spawnedArgs.filter((args) => args[0] === "symbolic-ref").length, 0);
       assert.equal(spawnedArgs.filter((args) => args[0] === "rev-parse").length, 1);
     }),
   ).pipe(
