@@ -43,7 +43,6 @@ export const GitHubCredentialRepository = Context.Reference<{
   readonly host: string;
   readonly repository: string;
   readonly held: GitHubHeldCredential | undefined;
-  readonly heldError?: GitHubApiError | undefined;
 } | null>("@t3tools/source-control-github/server/GitHubRequestPolicy/GitHubCredentialRepository", {
   defaultValue: () => null,
 });
@@ -405,13 +404,8 @@ export const make = Effect.gen(function* () {
     }
     const selected = yield* GitHubCredentialRepository;
     const scoped = selected?.host === host ? selected : null;
-    if (explicitRepository == null && scoped !== null && !personal) {
-      if (scoped.held !== undefined) {
-        return { ...scoped.held, fromApp: scoped.held.source === "app" } satisfies ChosenCredential;
-      }
-      if (scoped.heldError !== undefined) {
-        return yield* scoped.heldError;
-      }
+    if (explicitRepository == null && scoped?.held !== undefined && !personal) {
+      return { ...scoped.held, fromApp: scoped.held.source === "app" } satisfies ChosenCredential;
     }
     const repository = explicitRepository ?? scoped?.repository ?? null;
     const saved = yield* credentials.saved(host);
@@ -423,35 +417,20 @@ export const make = Effect.gen(function* () {
         fromApp: false,
       };
     }
-    const toChosen = (held: GitHubCredentials.GitHubCredential): ChosenCredential => ({
-      token: held.token,
-      fingerprint: held.fingerprint,
-      ...originOf(held),
-      fromApp: false,
-    });
     // An owner or repository rule names who acts, so the login it picked outranks the app.
-    const own =
-      repository !== null && !personal
-        ? yield* Effect.result(credentials.get(host, repository))
-        : undefined;
-    if (own !== undefined && Result.isSuccess(own) && own.success.ruled === true) {
-      return toChosen(own.success);
-    }
-    if (personal) return yield* personalCredential(host, repository);
+    const ruled =
+      repository !== null &&
+      !personal &&
+      (yield* Effect.option(credentials.get(host, repository))).pipe(
+        Option.exists((own) => own.ruled === true),
+      );
+    if (personal || ruled) return yield* personalCredential(host, repository);
     const app = yield* Effect.result(appCredential(host));
     // An app session that cannot refresh right now steps aside for the user's own credential.
     if (Result.isFailure(app)) {
-      if (own !== undefined) {
-        return Result.isSuccess(own) ? toChosen(own.success) : yield* app.failure;
-      }
       return yield* personalCredential(host, repository).pipe(Effect.mapError(() => app.failure));
     }
-    if (Option.isNone(app.success)) {
-      if (own !== undefined) {
-        return Result.isSuccess(own) ? toChosen(own.success) : yield* own.failure;
-      }
-      return yield* personalCredential(host, repository);
-    }
+    if (Option.isNone(app.success)) return yield* personalCredential(host, repository);
     return { ...app.success.value, fromApp: true } satisfies ChosenCredential;
   });
 
@@ -480,13 +459,14 @@ export const make = Effect.gen(function* () {
       if (input.repository === null || (yield* GitHubCredentialRepository)?.host === host) {
         return yield* effect;
       }
-      const chosen = yield* Effect.result(choose(host, false, input.repository));
+      const held = yield* choose(host, false, input.repository).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
       return yield* effect.pipe(
         Effect.provideService(GitHubCredentialRepository, {
           host,
           repository: input.repository,
-          held: Result.isSuccess(chosen) ? chosen.success : undefined,
-          heldError: Result.isFailure(chosen) ? chosen.failure : undefined,
+          held,
         }),
       );
     });

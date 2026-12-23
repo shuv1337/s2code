@@ -581,9 +581,10 @@ describe("GitHubCredentials", () => {
   );
 
   it.effect(
-    "clears cooldown and resets backoff to 30s on success, GH_TOKEN, invalidate, or interactive bypass",
+    "deduplicates simultaneous same-host lookups under the default scheduler into one gh spawn",
     () => {
-      let shouldTimeout = true;
+      const started = Deferred.makeUnsafe<void>();
+      const release = Deferred.makeUnsafe<void>();
       let authRuns = 0;
       const layer = GitHubCredentials.layer.pipe(
         Layer.provideMerge(
@@ -591,16 +592,134 @@ describe("GitHubCredentials", () => {
             process: {
               run: (input) => {
                 if (input.args[0] === "config") {
-                  return Effect.succeed({
-                    exitCode: ChildProcessSpawner.ExitCode(0),
-                    stdout: "personal\n",
-                    stderr: "",
-                    stdoutTruncated: false,
-                    stderrTruncated: false,
-                  });
+                  return Effect.succeed(TestSourceControlHost.processOutput("personal\n"));
                 }
                 authRuns += 1;
-                return shouldTimeout
+                return Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as(TestSourceControlHost.processOutput("single-flight-token\n")),
+                );
+              },
+            },
+          }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(FileSystem.layerNoop({})),
+        Layer.provide(
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make((request) => Effect.die(`Unexpected request to ${request.url}`)),
+          ),
+        ),
+      );
+
+      return Effect.gen(function* () {
+        const credentials = yield* GitHubCredentials.GitHubCredentials;
+        const concurrent = yield* Effect.forkChild(
+          Effect.all(
+            [
+              credentials.get("github.com"),
+              credentials.get("github.com"),
+              credentials.get("github.com"),
+              credentials.get("github.com"),
+            ],
+            { concurrency: "unbounded" },
+          ),
+        );
+        yield* Deferred.await(started);
+        yield* Effect.yieldNow;
+        expect(authRuns).toBe(1);
+
+        yield* Deferred.succeed(release, undefined);
+        const results = yield* Fiber.join(concurrent);
+        expect(results.map((credential) => Redacted.value(credential.token))).toEqual([
+          "single-flight-token",
+          "single-flight-token",
+          "single-flight-token",
+          "single-flight-token",
+        ]);
+        expect(authRuns).toBe(1);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "interrupts an invalidated in-flight gh subprocess once its waiter is cancelled",
+    () => {
+      const firstStarted = Deferred.makeUnsafe<void>();
+      const firstInterrupted = Deferred.makeUnsafe<void>();
+      let authRuns = 0;
+      const layer = GitHubCredentials.layer.pipe(
+        Layer.provideMerge(
+          TestSourceControlHost.layer({
+            process: {
+              run: (input) => {
+                if (input.args[0] === "config") {
+                  return Effect.succeed(TestSourceControlHost.processOutput("personal\n"));
+                }
+                authRuns += 1;
+                if (authRuns === 1) {
+                  return Deferred.succeed(firstStarted, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                    Effect.onInterrupt(() => Deferred.succeed(firstInterrupted, undefined)),
+                  );
+                }
+                return Effect.succeed(TestSourceControlHost.processOutput("post-invalidate\n"));
+              },
+            },
+          }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(FileSystem.layerNoop({})),
+        Layer.provide(
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make((request) => Effect.die(`Unexpected request to ${request.url}`)),
+          ),
+        ),
+      );
+
+      return Effect.gen(function* () {
+        const credentials = yield* GitHubCredentials.GitHubCredentials;
+        const first = yield* Effect.forkChild(credentials.get("github.com"), {
+          startImmediately: true,
+        });
+        yield* Deferred.await(firstStarted);
+        expect(authRuns).toBe(1);
+
+        // Invalidate while the first lookup is still running, then cancel its waiter.
+        yield* credentials.invalidate("github.com");
+        const replacement = yield* credentials.get("github.com");
+        expect(Redacted.value(replacement.token)).toBe("post-invalidate");
+        expect(authRuns).toBe(2);
+
+        yield* Fiber.interrupt(first);
+        yield* Deferred.await(firstInterrupted);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "clears cooldown on success, GH_TOKEN, invalidate, or explicit bypass, while preserving/escalating on interrupted or failed bypass",
+    () => {
+      let mode: "timeout" | "hang" | "ok" = "timeout";
+      let hangStarted = Deferred.makeUnsafe<void>();
+      let authRuns = 0;
+      const layer = GitHubCredentials.layer.pipe(
+        Layer.provideMerge(
+          TestSourceControlHost.layer({
+            process: {
+              run: (input) => {
+                if (input.args[0] === "config") {
+                  return Effect.succeed(TestSourceControlHost.processOutput("personal\n"));
+                }
+                authRuns += 1;
+                if (mode === "hang") {
+                  return Deferred.succeed(hangStarted, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                  );
+                }
+                return mode === "timeout"
                   ? Effect.fail(
                       new VcsProcessTimeoutError({
                         operation: input.operation,
@@ -609,13 +728,7 @@ describe("GitHubCredentials", () => {
                         timeoutMs: 10_000,
                       }),
                     )
-                  : Effect.succeed({
-                      exitCode: ChildProcessSpawner.ExitCode(0),
-                      stdout: "unlocked-token\n",
-                      stderr: "",
-                      stdoutTruncated: false,
-                      stderrTruncated: false,
-                    });
+                  : Effect.succeed(TestSourceControlHost.processOutput("unlocked-token\n"));
               },
             },
           }),
@@ -643,31 +756,68 @@ describe("GitHubCredentials", () => {
         );
         expect(authRuns).toBe(2);
 
-        // Still inside the 60s window, an explicit interactive call bypasses cooldown and succeeds.
-        shouldTimeout = false;
-        const interactive = yield* credentials
-          .get("github.com")
-          .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true));
-        expect(Redacted.value(interactive.token)).toBe("unlocked-token");
+        // Broad Interactive does NOT bypass cooldown (fails fast without spawning gh).
+        expect(
+          (yield* Effect.flip(
+            credentials
+              .get("github.com")
+              .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true)),
+          ))._tag,
+        ).toBe("GitHubCliTimeoutError");
+        expect(authRuns).toBe(2);
+
+        // Interrupting an explicit bypass must NOT erase the active 60s cooldown.
+        mode = "hang";
+        hangStarted = Deferred.makeUnsafe<void>();
+        const cancelledBypass = yield* Effect.forkChild(
+          credentials.get("github.com", null, { bypassCooldown: true }),
+          { startImmediately: true },
+        );
+        yield* Deferred.await(hangStarted);
+        expect(authRuns).toBe(3);
+        yield* Fiber.interrupt(cancelledBypass);
+
+        yield* TestClock.adjust("59 seconds");
+        expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
+          "GitHubCliTimeoutError",
+        );
         expect(authRuns).toBe(3);
 
-        // Next timeout after cache invalidation must start back at 30s, not 120s.
-        yield* credentials.invalidate("github.com");
-        shouldTimeout = true;
+        // A failed explicit bypass must continue escalating (attempt 2 -> 3 = 120s, not reset to 30s).
+        mode = "timeout";
+        expect(
+          (yield* Effect.flip(credentials.get("github.com", null, { bypassCooldown: true })))._tag,
+        ).toBe("GitHubCliTimeoutError");
+        expect(authRuns).toBe(4);
+        yield* TestClock.adjust("119 seconds");
         expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
           "GitHubCliTimeoutError",
         );
         expect(authRuns).toBe(4);
+
+        // A succeeding explicit bypass immediately clears cooldown and resets backoff to 30s.
+        mode = "ok";
+        const bypassed = yield* credentials.get("github.com", null, { bypassCooldown: true });
+        expect(Redacted.value(bypassed.token)).toBe("unlocked-token");
+        expect(authRuns).toBe(5);
+
+        // Next timeout after cache invalidation starts back at 30s, not 300s.
+        yield* credentials.invalidate("github.com");
+        mode = "timeout";
+        expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
+          "GitHubCliTimeoutError",
+        );
+        expect(authRuns).toBe(6);
         yield* TestClock.adjust("29 seconds");
         expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
           "GitHubCliTimeoutError",
         );
-        expect(authRuns).toBe(4);
+        expect(authRuns).toBe(6);
         yield* TestClock.adjust("1 second");
         expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
           "GitHubCliTimeoutError",
         );
-        expect(authRuns).toBe(5);
+        expect(authRuns).toBe(7);
 
         // GH_TOKEN success immediately clears the 60s cooldown and resets backoff to 30s.
         vi.stubEnv("GH_TOKEN", "env-token");
@@ -676,28 +826,139 @@ describe("GitHubCredentials", () => {
         expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
           "GitHubCliTimeoutError",
         );
-        expect(authRuns).toBe(6);
-
-        // Explicit bypassCooldown option also bypasses the active cooldown immediately.
-        shouldTimeout = false;
-        const bypassed = yield* credentials.get("github.com", null, { bypassCooldown: true });
-        expect(Redacted.value(bypassed.token)).toBe("unlocked-token");
-        expect(authRuns).toBe(7);
+        expect(authRuns).toBe(8);
 
         // Explicit invalidate clears an active cooldown without waiting.
         yield* credentials.invalidate("github.com");
-        shouldTimeout = true;
-        expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
-          "GitHubCliTimeoutError",
-        );
-        expect(authRuns).toBe(8);
-        yield* credentials.invalidate("github.com");
-        shouldTimeout = false;
+        mode = "ok";
         expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("unlocked-token");
         expect(authRuns).toBe(9);
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect("evicts stale cached failures for a host when a new backoff error is recorded", () => {
+    let authRuns = 0;
+    const layer = GitHubCredentials.layer.pipe(
+      Layer.provideMerge(
+        TestSourceControlHost.layer({
+          settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+            sourceControlHosts: {
+              github: {
+                hosts: hostSettings({
+                  "github.com": {
+                    owners: { acme: "work" },
+                  },
+                }),
+              },
+            },
+          }),
+          process: {
+            run: (input) => {
+              authRuns += 1;
+              if (authRuns <= 2) {
+                return Effect.succeed({
+                  exitCode: ChildProcessSpawner.ExitCode(1),
+                  stdout: "",
+                  stderr: "no oauth token\n",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                });
+              }
+              return Effect.fail(
+                new VcsProcessTimeoutError({
+                  operation: input.operation,
+                  command: "gh",
+                  cwd: "/",
+                  timeoutMs: 10_000,
+                }),
+              );
+            },
+          },
+        }),
+      ),
+      Layer.provide(NodeCrypto.layer),
+      Layer.provide(FileSystem.layerNoop({})),
+      Layer.provide(
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => Effect.die(`Unexpected request to ${request.url}`)),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      // Cache a GitHubNotSignedInError for acme/repo (pinned "work" -> fallback active).
+      expect((yield* Effect.flip(credentials.get("github.com", "acme/repo")))._tag).toBe(
+        "GitHubNotSignedInError",
+      );
+      expect(authRuns).toBe(2);
+
+      // Another lookup on github.com hits a timeout and records host backoff.
+      expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
+        "GitHubCliTimeoutError",
+      );
+      expect(authRuns).toBe(3);
+
+      // acme/repo must immediately receive the new backoff error instead of stale NotSignedIn.
+      expect((yield* Effect.flip(credentials.get("github.com", "acme/repo")))._tag).toBe(
+        "GitHubCliTimeoutError",
+      );
+      expect(authRuns).toBe(3);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("bounds host backoff tracking across many distinct hosts", () => {
+    let authRuns = 0;
+    const layer = GitHubCredentials.layer.pipe(
+      Layer.provideMerge(
+        TestSourceControlHost.layer({
+          process: {
+            run: (input) => {
+              authRuns += 1;
+              return Effect.fail(
+                new VcsProcessTimeoutError({
+                  operation: input.operation,
+                  command: "gh",
+                  cwd: "/",
+                  timeoutMs: 10_000,
+                }),
+              );
+            },
+          },
+        }),
+      ),
+      Layer.provide(NodeCrypto.layer),
+      Layer.provide(FileSystem.layerNoop({})),
+      Layer.provide(
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => Effect.die(`Unexpected request to ${request.url}`)),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      for (let i = 0; i < 40; i++) {
+        expect((yield* Effect.flip(credentials.get(`ghe-${i}.example.test`)))._tag).toBe(
+          "GitHubCliTimeoutError",
+        );
+      }
+      expect(authRuns).toBe(40);
+
+      // The most recent host remains in cooldown, while the evicted oldest host retries immediately.
+      expect((yield* Effect.flip(credentials.get("ghe-39.example.test")))._tag).toBe(
+        "GitHubCliTimeoutError",
+      );
+      expect(authRuns).toBe(40);
+      expect((yield* Effect.flip(credentials.get("ghe-0.example.test")))._tag).toBe(
+        "GitHubCliTimeoutError",
+      );
+      expect(authRuns).toBe(41);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("keeps single-flight and backoff buckets independent across hosts", () => {
     const githubStarted = Deferred.makeUnsafe<void>();

@@ -293,7 +293,7 @@ export const makeDiscovery = Effect.gen(function* () {
       }
       const viewer = yield* api
         .rest({ host: "github.com", operation: "discovery", path: "user" })
-        .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true), Effect.result);
+        .pipe(Effect.result);
       const login = Result.isSuccess(viewer)
         ? Option.getOrUndefined(decodeViewer(viewer.success.body))?.login
         : undefined;

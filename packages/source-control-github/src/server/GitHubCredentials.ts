@@ -18,7 +18,6 @@ import * as Schema from "effect/Schema";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
-import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import {
   hostAccountsFor,
   readSourceControlHostSettings,
@@ -263,6 +262,8 @@ interface InFlightHostLookup {
   readonly done: Deferred.Deferred<GitHubCredential, GitHubCredentialUnavailableError>;
   fiber: Fiber.Fiber<void> | undefined;
   waiters: number;
+  settled: boolean;
+  invalidated: boolean;
 }
 
 const isBackoffError = (error: GitHubCredentialUnavailableError): error is GitHubCliBackoffError =>
@@ -280,9 +281,6 @@ export const make = Effect.gen(function* () {
   const entries = new Map<string, CacheEntry>();
   const backoff = new Map<string, HostBackoff>();
   const inFlight = new Map<string, InFlightHostLookup>();
-  const generations = new Map<string, number>();
-
-  const generationOf = (host: string) => generations.get(host) ?? 0;
 
   const setCacheEntry = (key: string, entry: CacheEntry) => {
     entries.delete(key);
@@ -299,6 +297,30 @@ export const make = Effect.gen(function* () {
         entries.delete(key);
       }
     }
+  };
+
+  const clearHostFailures = (host: string) => {
+    for (const [key, entry] of entries) {
+      if ((key === host || key.startsWith(`${host}\u0000`)) && Exit.isFailure(entry.exit)) {
+        entries.delete(key);
+      }
+    }
+  };
+
+  const setHostBackoff = (host: string, entry: HostBackoff, now: number) => {
+    backoff.delete(host);
+    if (backoff.size >= CACHE_CAPACITY) {
+      for (const [candidate, existing] of backoff) {
+        if (existing.retryAt <= now) {
+          backoff.delete(candidate);
+        }
+      }
+    }
+    if (backoff.size >= CACHE_CAPACITY) {
+      const oldest = backoff.keys().next().value;
+      if (oldest !== undefined) backoff.delete(oldest);
+    }
+    backoff.set(host, entry);
   };
 
   const fingerprintOf = (host: string, token: string) =>
@@ -341,12 +363,10 @@ export const make = Effect.gen(function* () {
             ? new GitHubCliMissingError({ host })
             : // gh exits non-zero with "no oauth token" when it has no login for the host.
               error._tag === "VcsProcessExitError"
-              ? KEYRING_OR_AUTH_LOCK_PATTERN.test(error.detail)
-                ? new GitHubCliFailedError({ host, cause: error })
-                : new GitHubNotSignedInError({
-                    host,
-                    ...(account === undefined ? {} : { account }),
-                  })
+              ? new GitHubNotSignedInError({
+                  host,
+                  ...(account === undefined ? {} : { account }),
+                })
               : error._tag === "VcsProcessTimeoutError"
                 ? new GitHubCliTimeoutError({ host, timeoutMs: error.timeoutMs, cause: error })
                 : new GitHubCliFailedError({ host, cause: error }),
@@ -469,7 +489,6 @@ export const make = Effect.gen(function* () {
     host: string,
     key: string,
     accounts: ReadonlyArray<string>,
-    bypassCooldown: boolean,
   ): Effect.fn.Return<
     | { readonly _tag: "Settled"; readonly credential: GitHubCredential }
     | { readonly _tag: "Retry" },
@@ -481,25 +500,27 @@ export const make = Effect.gen(function* () {
         if (flight !== undefined) {
           flight.waiters += 1;
         } else {
-          const generation = generationOf(host);
-          const done = yield* Deferred.make<GitHubCredential, GitHubCredentialUnavailableError>();
-          if (bypassCooldown) {
-            backoff.delete(host);
-          }
+          // Synchronous check + insert (no yield before `inFlight.set`) prevents simultaneous
+          // callers on the same host from racing and spawning duplicate `gh` subprocesses.
+          const done = Deferred.makeUnsafe<GitHubCredential, GitHubCredentialUnavailableError>();
           const created: InFlightHostLookup = {
             key,
             done,
             fiber: undefined,
             waiters: 1,
+            settled: false,
+            invalidated: false,
           };
+          inFlight.set(host, created);
           const runLookup = Effect.interruptible(lookup(host, accounts)).pipe(
             Effect.onExit((exit) =>
               Effect.gen(function* () {
                 const now = yield* Clock.currentTimeMillis;
+                created.settled = true;
                 if (inFlight.get(host) === created) {
                   inFlight.delete(host);
                 }
-                if (generationOf(host) === generation) {
+                if (!created.invalidated) {
                   if (Exit.isSuccess(exit)) {
                     backoff.delete(host);
                     setCacheEntry(key, { exit, expiresAt: now + TOKEN_TTL_MS });
@@ -508,11 +529,16 @@ export const make = Effect.gen(function* () {
                     if (Option.isSome(failure)) {
                       if (isBackoffError(failure.value)) {
                         const attempt = (backoff.get(host)?.attempt ?? 0) + 1;
-                        backoff.set(host, {
-                          attempt,
-                          retryAt: now + cliFailureCooldownMs(attempt),
-                          error: failure.value,
-                        });
+                        clearHostFailures(host);
+                        setHostBackoff(
+                          host,
+                          {
+                            attempt,
+                            retryAt: now + cliFailureCooldownMs(attempt),
+                            error: failure.value,
+                          },
+                          now,
+                        );
                       } else {
                         setCacheEntry(key, { exit, expiresAt: now + MISSING_TTL_MS });
                       }
@@ -524,15 +550,16 @@ export const make = Effect.gen(function* () {
             ),
             Effect.ignore,
           );
-          inFlight.set(host, created);
           created.fiber = yield* Effect.forkIn(runLookup, scope, { startImmediately: true });
           flight = created;
         }
 
         const releaseWaiter = Effect.suspend(() => {
           flight.waiters -= 1;
-          if (flight.waiters === 0 && inFlight.get(host) === flight) {
-            inFlight.delete(host);
+          if (flight.waiters === 0 && !flight.settled) {
+            if (inFlight.get(host) === flight) {
+              inFlight.delete(host);
+            }
             return flight.fiber === undefined ? Effect.void : Fiber.interrupt(flight.fiber);
           }
           return Effect.void;
@@ -579,7 +606,7 @@ export const make = Effect.gen(function* () {
         return yield* activeBackoff.error;
       }
 
-      const outcome = yield* startOrJoinFlight(host, key, accounts, bypassCooldown);
+      const outcome = yield* startOrJoinFlight(host, key, accounts);
       if (outcome._tag === "Settled") {
         return outcome.credential;
       }
@@ -623,12 +650,10 @@ export const make = Effect.gen(function* () {
         };
       }
       const choice = yield* hostChoice(host);
-      const bypassCooldown =
-        options?.bypassCooldown === true || (yield* SourceControlRateLimit.Interactive);
       const credential = yield* resolveFromGh(
         host,
         hostAccountsFor(choice, repository),
-        bypassCooldown,
+        options?.bypassCooldown === true,
       );
       const { account: _hostAccount, ...rules } = choice ?? {};
       return credential.source === "gh" &&
@@ -642,10 +667,13 @@ export const make = Effect.gen(function* () {
     invalidate: Effect.fn("GitHubCredentials.invalidate")(function (rawHost) {
       const host = normalizeHost(rawHost);
       return Effect.sync(() => {
-        generations.set(host, generationOf(host) + 1);
         clearHostCache(host);
         backoff.delete(host);
-        inFlight.delete(host);
+        const active = inFlight.get(host);
+        if (active !== undefined) {
+          active.invalidated = true;
+          inFlight.delete(host);
+        }
       });
     }),
   });
