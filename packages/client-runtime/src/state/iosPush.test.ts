@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { IosPushRegistration } from "@t3tools/contracts/iosPush";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

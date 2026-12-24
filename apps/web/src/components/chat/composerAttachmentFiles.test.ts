@@ -1,19 +1,21 @@
-import { BearerConnectionTarget, RelayConnectionTarget } from "@t3tools/client-runtime/connection";
-import {
-  EnvironmentId,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 import {
   classifyComposerAttachmentFile,
-  environmentFileAttachmentBytes,
-  environmentSupportsChunkedAttachmentUploads,
   fileAttachmentCapabilityBlockReason,
   imagesToAttachBesidePastedText,
   normalizeComposerImageFileMimeType,
   shouldHandleComposerAttachmentPaste,
+} from "./composerAttachmentFiles";
+import { BearerConnectionTarget, RelayConnectionTarget } from "@t3tools/client-runtime/connection";
+import {
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import {
+  environmentFileAttachmentBytes,
+  environmentSupportsChunkedAttachmentUploads,
 } from "./composerAttachmentFiles";
 
 describe("composer attachment files", () => {
@@ -67,6 +69,7 @@ describe("composer attachment files", () => {
 
   it("sends images with any generic MIME type as images typed by their extension", () => {
     for (const type of ["binary/octet-stream", "application/unknown"]) {
+      expect(classifyComposerAttachmentFile({ name: "photo.HEIC", type })).toBe("image");
       const file = new File(["png"], "screenshot.png", { type });
       expect(classifyComposerAttachmentFile(file)).toBe("image");
       expect(normalizeComposerImageFileMimeType(file).type).toBe("image/png");

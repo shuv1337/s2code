@@ -1,4 +1,3 @@
-import { vi } from "vite-plus/test";
 import * as CodexSampleUsage from "./CodexSampleUsage.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- the suite seeds and grows real
 // transcript trees on disk, outside the service's Effect FileSystem.
@@ -13,16 +12,19 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { mergeUsage } from "@t3tools/shared/usageMerge";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   ProviderDriverKind,
-  type ProviderInstanceConfig,
   ProviderInstanceId,
+  type ProviderInstanceConfig,
+} from "@t3tools/contracts/providerInstance";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import {
   UsageDay,
   type UsageSource,
   type UsageSummary,
   type UsageSummaryInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/usage";
 import * as Duration from "effect/Duration";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -40,14 +42,15 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as CodexUsageHistory from "./CodexUsageHistory.ts";
 import * as CursorAccountReader from "@t3tools/provider-cursor/server/CursorAccountReader";
-import * as CursorKeychain from "@t3tools/provider-cursor/server/CursorKeychain";
 import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsageAccounts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -57,10 +60,12 @@ import * as ProviderHostLive from "../provider/ProviderHostLive.ts";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { totalTokens, type UsageRecord } from "@t3tools/provider-core/server/usage";
 import * as UsageService from "./UsageService.ts";
-import { DESKTOP_HOST_SCOPE_ENV, physicalSourceIdOf } from "./usageTranscriptReader.ts";
 import { MuseUsageHome } from "@t3tools/provider-muse/server";
-import { makeScanCacheWriter, SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
-import { SecretProviderId } from "@t3tools/contracts";
+import { SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
+import { vi } from "vite-plus/test";
+import * as CursorKeychain from "@t3tools/provider-cursor/server/CursorKeychain";
+import { DESKTOP_HOST_SCOPE_ENV, physicalSourceIdOf } from "./usageTranscriptReader.ts";
+import { makeScanCacheWriter } from "./usageScanCache.ts";
 
 vi.mock("node:fs/promises", { spy: true });
 
@@ -1310,6 +1315,9 @@ describe("UsageService", () => {
           },
         };
         const auxiliary = [
+          // Skipped, while the unattributed entries after them still count.
+          { ...parent, id: "faux", message: { ...parent.message, provider: "faux" } },
+          { type: "usage", id: "faux-usage", provider: "faux", model: "faux-1", usage },
           {
             type: "message",
             id: "tool",

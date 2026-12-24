@@ -4,6 +4,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -11,6 +12,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
@@ -18,22 +20,26 @@ import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
-import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
-import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
-import {
-  AuthSessionId,
-  DeviceToolError,
-  OrchestratorMcpFailure,
-  PreviewAutomationError,
-  ProviderInteractionMode,
-  type RunId,
-  RuntimeMode,
-  OrchestrationV2LinkedSender,
-  ThreadId,
-  managedCapabilityDenial,
-} from "@t3tools/contracts";
+import * as AiError from "effect/ai/AiError";
+import * as McpProtocol from "effect/ai/McpProtocol";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { AuthSessionId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { DeviceToolError } from "@t3tools/contracts/device";
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
+import { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { PreviewAutomationError } from "@t3tools/contracts/previewAutomation";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 
 import packageJson from "../../package.json" with { type: "json" };
+import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -41,7 +47,6 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
-import * as ThreadBodyEviction from "../orchestration-v2/ThreadBodyEvictionService.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -61,6 +66,7 @@ import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
+import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import {
@@ -71,10 +77,10 @@ import {
 import { resolveT3McpToolId, type T3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
-  MCP_TOOL_EXPOSURE_HEADER,
-  parseMcpToolExposureMode,
   CODEX_DIRECT_ONLY_T3_TOOL_SET,
   MCP_DIRECT_TOOLS_HEADER,
+  MCP_TOOL_EXPOSURE_HEADER,
+  parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
@@ -84,23 +90,21 @@ import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
-import { ProviderAccountSyncToolkit } from "./toolkits/providerAccountSync/tools.ts";
-import * as ProviderAccountSyncHandlers from "./toolkits/providerAccountSync/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
+import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
+import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
-import { SessionRecallToolkit, ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
-import * as SessionRecall from "./SessionRecallService.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
-import { boundAccessibilityTree } from "../preview/snapshotText.ts";
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import * as PreviewHandlers from "./toolkits/preview/handlers.ts";
@@ -129,18 +133,14 @@ import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
-import { getPublicRequestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@t3tools/shared/observability";
-
-import * as ToolFailures from "./ToolFailures.ts";
-
-import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
-
-import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
-import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
-import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
-
-import * as Deferred from "effect/Deferred";
+import * as ThreadBodyEviction from "../orchestration-v2/ThreadBodyEvictionService.ts";
+import { ProviderAccountSyncToolkit } from "./toolkits/providerAccountSync/tools.ts";
+import * as ProviderAccountSyncHandlers from "./toolkits/providerAccountSync/handlers.ts";
+import { SessionRecallToolkit } from "./toolkits/thread/tools.ts";
+import * as SessionRecall from "./SessionRecallService.ts";
+import { boundAccessibilityTree } from "../preview/snapshotText.ts";
+import { getPublicRequestUrl } from "../requestUrl.ts";
 
 /** Launched agents cannot open OAuth browsers; OAuth would mint credentials outliving their session. */
 const unauthorized = (input: {
@@ -724,9 +724,12 @@ const unknownArgumentsMessage = (unknown: ReadonlyArray<string>, acceptedText: s
   return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.`;
 };
 
+const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
 /**
- * Rejects top-level arguments the advertised schema does not list, naming them. Nested objects stay lenient:
- * the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
+ * Rejects top-level arguments the advertised schema does not list, naming them, and the same inside
+ * `delegate_task`'s `target`, where a dropped key runs the task on another model. Other nested objects stay
+ * lenient: the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
  */
 const advertisedArgumentsOnly = (tool: Tool.Any) => {
   const { properties } = advertisedJsonSchema(tool);
@@ -737,16 +740,29 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
     !accepted.has("url") && accepted.has("repository") && accepted.has("number")
       ? ' Pass repository ("owner/name") and number instead of url.'
       : "";
+  const targetSchema =
+    tool.name === "delegate_task" && Predicate.isObject(properties) ? properties.target : undefined;
+  const acceptedTarget =
+    Predicate.isObject(targetSchema) && Predicate.isObject(targetSchema.properties)
+      ? new Set(Object.keys(targetSchema.properties).map((key) => `target.${key}`))
+      : undefined;
   return Schema.Record(Schema.String, Schema.Unknown).check(
     Schema.makeFilter((input) => {
       const unknown = Object.keys(input).filter((key) => !accepted.has(key));
-      if (unknown.length === 0) return undefined;
-      const named = unknown
-        .slice(0, MAX_NAMED_ARGUMENTS)
-        .map((key) => JSON.stringify(cutText(key, MAX_ARGUMENT_NAME_CHARS)));
-      const more =
-        unknown.length > named.length ? ` and ${unknown.length - named.length} more` : "";
-      return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.${unknown.includes("url") ? urlHint : ""}`;
+      if (unknown.length > 0)
+        return `${unknownArgumentsMessage(unknown, acceptedText)}${unknown.includes("url") ? urlHint : ""}`;
+      if (acceptedTarget === undefined) return undefined;
+      const target =
+        typeof input.target === "string"
+          ? Option.getOrUndefined(decodeJsonText(input.target))
+          : input.target;
+      if (!Predicate.isObject(target)) return undefined;
+      const unknownTarget = Object.keys(target)
+        .map((key) => `target.${key}`)
+        .filter((key) => !acceptedTarget.has(key));
+      return unknownTarget.length === 0
+        ? undefined
+        : unknownArgumentsMessage(unknownTarget, [...acceptedTarget].join(", "));
     }),
   );
 };

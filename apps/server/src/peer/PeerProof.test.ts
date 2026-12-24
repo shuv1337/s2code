@@ -1,6 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Tests exercise real Ed25519 signatures.
 import * as NodeCrypto from "node:crypto";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "vite-plus/test";
 import * as PeerProof from "./PeerProof.ts";
 

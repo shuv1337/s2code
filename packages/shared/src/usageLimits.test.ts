@@ -1,12 +1,8 @@
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  UsageLimitSourceId,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -14,23 +10,26 @@ import {
   collectProviderUsageLimits,
   sameUsageLimitCommandCoverage,
   withUsageLimitsCommands,
+  collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
   paceOf,
   paceRemainingPercent,
+  usageLimitDisplayPercent,
+  resolveNewThreadModelSelection,
+  unshownFailedHubAccounts,
+} from "./usageLimits.ts";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import {
   hiddenUsageLimitPoolMembers,
   pickUsageLimitPoolStart,
   pickUsageLimitReplacement,
   poolModelIntersection,
-  resolveNewThreadModelSelection,
   usageLimitPoolDriver,
   usageLimitPools,
   usageLimitPoolStart,
-  collectHttpQuotaSources,
-  unshownFailedHubAccounts,
-  usageLimitDisplayPercent,
 } from "./usageLimits.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");

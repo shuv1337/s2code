@@ -1,33 +1,32 @@
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
-  type AuthMcpClientAccess,
   CommandId,
   EventId,
   MessageId,
-  type ModelSelection,
   NodeId,
-  type OrchestrationV2Run,
-  type OrchestratorMcpThreadReadInput,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RuntimeRequestId,
   ProviderThreadId,
   ProviderTurnId,
-  type Project,
-  type RepositoryIdentity,
-  RunId,
   RunAttemptId,
-  SECRET_REQUEST_OPEN_IN_TASK_NOTE,
-  type ServerProvider,
+  RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts/orchestratorMcp";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { SECRET_REQUEST_OPEN_IN_TASK_NOTE } from "@t3tools/contracts/secretRequest";
 import { expect, it } from "@effect/vitest";
 import {
   makeProviderFailure,
@@ -41,7 +40,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -53,7 +53,8 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -1147,6 +1148,11 @@ const makeLaptop = (
             return Effect.succeed({ commitSha: "target-head" });
           },
         }),
+      ),
+      Layer.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-remote-delegation-laptop-" }).pipe(
+          Layer.provide(NodeServices.layer),
+        ),
       ),
       Layer.fresh,
     );
@@ -2446,7 +2452,7 @@ it.effect.each([
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a task naming another driver there never runs its model on the parent's instance", () =>
+it.effect("a task naming another driver there runs on it with the options saved there", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const thread = yield* makeBoxThread;
@@ -2458,6 +2464,12 @@ it.effect("a task naming another driver there never runs its model on the parent
       const a = yield* makeLaptop(database, offers);
       yield* linkTo(a.links, b, "full-access");
       yield* seedParent(a);
+      const saved = {
+        instanceId: boxClaude.instanceId,
+        model: "claude-sonnet-4-6",
+        options: [{ id: "effort", value: "high" }],
+      };
+      yield* b.settings.updateSettings({ defaultModelSelection: saved });
 
       const result = yield* a.call("delegate_task", {
         task: "Run the suite on the box.",
@@ -2468,9 +2480,7 @@ it.effect("a task naming another driver there never runs its model on the parent
         },
       });
       expect(result.isError).toBe(false);
-      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.instanceId).toBe(
-        boxClaude.instanceId,
-      );
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual(saved);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -3873,6 +3883,8 @@ it.effect("cancels a queued remote follow-up beyond the recent runs page", () =>
       const active = before.runs.find((run) => run.status === "starting")!;
       expect(target.status).toBe("queued");
       expect(before.runs.filter((run) => run.ordinal > target.ordinal)).toHaveLength(50);
+      const status = yield* a.call("task_status", { taskId: queued });
+      expect(status.structuredContent).toMatchObject({ status: "queued" });
 
       yield* a.call("task_cancel", { taskId: queued });
 
@@ -3926,9 +3938,11 @@ it.effect(
 it.effect("a follow-up queued there is pending here until its run starts there", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { a, queued } = yield* followUpsBehindEachOther();
+      const { a, queued } = yield* followUpsBehindEachOther(true, true);
       const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
       expect(tasks.find((task) => task.id === queued)?.status).toBe("pending");
+      const status = yield* a.call("task_status", { taskId: queued });
+      expect(status.structuredContent).toMatchObject({ status: "queued", workState: "working" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

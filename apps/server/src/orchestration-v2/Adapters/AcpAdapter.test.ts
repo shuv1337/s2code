@@ -3,20 +3,23 @@ import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
+import { McpServerName } from "@t3tools/contracts/agentTools";
 import {
   CheckpointId,
   EnvironmentId,
-  type ModelSelection,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2TurnItem,
-  type OrchestrationV2UserInputQuestion,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
-  type ProviderUserInputAnswers,
-  type RuntimeMode,
   ThreadId,
-} from "@t3tools/contracts";
+  MessageId,
+  RunId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2TurnItem,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderUserInputAnswers, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   ACP_EMPTY_OPTION_VALUE,
   ACP_LITERAL_EMPTY_OPTION_VALUE,
@@ -29,7 +32,6 @@ import {
   type AcpAdapterOptions,
   type AcpPromptBackgroundActivity,
   acpPerTurnPromptUsage,
-  acpPostSettleWakeEvidence,
   acpScopedNativeId,
   acpToolCallDiffPatch,
   makeAcpAdapter,
@@ -90,17 +92,23 @@ import {
   antigravityApprovalPresentation,
   normalizeAntigravityToolCall,
 } from "../../provider/acp/AntigravityProtocol.ts";
-import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
+import { beforeAll } from "@effect/vitest";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import { acpProviderOptionDescriptors } from "@t3tools/provider-acp/server/sessionConfig";
+import {
+  acpPostSettleWakeEvidence,
+  type AcpAdapterRuntimeInput,
+  acpPostSettleContinuationOfferEvidence,
+} from "@t3tools/provider-acp/server/adapter";
 import {
   decodeAcpReplayTranscript,
   makeAcpReplayCompletenessAssertion,
   makeAcpReplayRuntime,
 } from "./AcpAdapter.testkit.ts";
+import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as DocumentText from "../../provider/DocumentText.ts";
-import { beforeAll } from "@effect/vitest";
-import { McpServerName, MessageId, RunId } from "@t3tools/contracts";
 import { GrokSettings } from "@t3tools/provider-grok/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Layer from "effect/Layer";
@@ -112,12 +120,8 @@ import {
   makeXAiPromptCompletionRuntime,
   normalizeXAiAcpToolCallState,
   registerXAiBackgroundTaskTracking,
+  makeGrokAcpAdapterFlavor,
 } from "@t3tools/provider-grok/testing";
-import { type AcpAdapterRuntimeInput } from "@t3tools/provider-acp/server/adapter";
-import { makeGrokAcpAdapterFlavor } from "@t3tools/provider-grok/testing";
-import { type ProviderOptionDescriptor } from "@t3tools/contracts";
-import { acpProviderOptionDescriptors } from "@t3tools/provider-acp/server/sessionConfig";
-import { acpPostSettleContinuationOfferEvidence } from "@t3tools/provider-acp/server/adapter";
 
 const layerTest = AdapterHarness.testLayer();
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -2498,7 +2502,7 @@ describe("AcpAdapter", () => {
       noticed: 2,
     },
     {
-      name: "stays quiet when every HTTP server is bridged through the Labs MCP gateway",
+      name: "stays quiet when every HTTP server is bridged through the MCP gateway",
       advertisesHttp: false,
       acceptsHttpMcpServers: undefined,
       includeUnbridgedHttp: false,
@@ -2597,7 +2601,7 @@ describe("AcpAdapter", () => {
             ),
           Array.from({ length: noticed }, () => ({
             message:
-              "MCP servers skipped: linear, sentry\n\nThis agent does not accept MCP servers that connect over HTTP, so S2Code left them out of this session. Local command servers and signed-in servers routed through the Labs MCP gateway still work.",
+              "MCP servers skipped: linear, sentry\n\nThis agent does not accept MCP servers that connect over HTTP, so S2Code left them out of this session. Local command servers and signed-in servers routed through the MCP gateway still work.",
             level: "warning" as const,
           })),
         );

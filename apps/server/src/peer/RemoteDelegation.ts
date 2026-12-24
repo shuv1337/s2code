@@ -1,13 +1,20 @@
 import {
-  canonicalJsonDigest,
   CommandId,
-  type EnvironmentId,
-  latestProviderTurnForAttempt,
-  isProviderDriverKind,
   MessageId,
-  type ModelSelection,
-  type OrchestratorMcpThreadWaitResult,
   NodeId,
+  RuntimeRequestId,
+  type EnvironmentId,
+  type ProjectId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import {
+  type OrchestrationV2RemoteTaskChild,
+  type OrchestrationV2Subagent,
+  latestProviderTurnForAttempt,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
@@ -17,22 +24,13 @@ import {
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
-  type OrchestrationV2RemoteTaskChild,
-  type OrchestrationV2Subagent,
-  type ProjectId,
+  type OrchestratorMcpThreadWaitResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import {
   type ProviderInstanceId,
   ProviderDriverKind,
-  type RunId,
-  RuntimeRequestId,
-  SECRET_REQUEST_OPEN_IN_TASK_NOTE,
-  type ThreadId,
-} from "@t3tools/contracts";
-import {
-  delegatedRunMayStillBeRunning,
-  subagentResultForRun,
-  withExecutedModelNote,
-} from "@t3tools/provider-core/server/subagentProjection";
-import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";
+  isProviderDriverKind,
+} from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -45,6 +43,7 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
+import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -57,8 +56,6 @@ import {
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
-import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
-import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -73,6 +70,15 @@ import {
   remoteQuestionPrefix,
 } from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { SECRET_REQUEST_OPEN_IN_TASK_NOTE } from "@t3tools/contracts/secretRequest";
+import {
+  delegatedRunMayStillBeRunning,
+  subagentResultForRun,
+} from "@t3tools/provider-core/server/subagentProjection";
+import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";
+import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
+import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 
 /** How long a follower waits on an ordinary child thread before checking again. */
 const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
@@ -386,7 +392,8 @@ const make = Effect.gen(function* () {
       }
       const inheritedOptions =
         instanceId === inherited.instanceId && model === inherited.model
-          ? inherited.options
+          ? // Unset here stays unset there, where omitted options mean the ones saved there.
+            (inherited.options ?? [])
           : undefined;
       // Only full access may pick an agent's own mode there, and the other side cannot see
       // that this thread already runs in one. Below that the task starts in the agent's default.

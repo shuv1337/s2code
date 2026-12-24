@@ -1,13 +1,15 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
   EnvironmentAuthenticatedAuth,
-  WATCH_MAX_BODY_BYTES,
-  WATCH_MAX_TRANSCRIPTION_BODY_BYTES,
   EnvironmentHttpApi,
   WatchPairingBodyLimit,
   WatchRequestError,
+} from "@t3tools/contracts/environmentHttp";
+import {
+  WATCH_MAX_BODY_BYTES,
+  WATCH_MAX_TRANSCRIPTION_BODY_BYTES,
   WATCH_DEFAULT_THREAD_PAGE_SIZE,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/watch";
 import * as Effect from "effect/Effect";
 import * as ByteSize from "effect/ByteSize";
 import * as Layer from "effect/Layer";

@@ -259,10 +259,15 @@ before sharing.
 
 ## Providers
 
-Open **Settings → Providers** in the web or desktop app, select the environment,
-and enable the provider you want. Installation, login, and configuration belong
-to that environment's machine, even when you connect from a phone or another
-computer.
+Open **Settings → Providers**, select the environment, and enable the provider
+you want. Installation, login, and configuration belong to that environment's
+machine, even when you connect from a phone or another computer. The mobile app
+lists each account once for all your environments: tap one, then an environment,
+to turn it on, sign in, or change its settings and environment variables. **Add
+provider** adds another account or provider to the environments you choose. If
+Codex, Claude or Antigravity is missing on an environment, you can install it
+there as you sign in. The same page updates a provider that is behind, or shows
+the command to run when S2Code can't update that installation.
 
 | Provider         | Install and authenticate                                                                                                                | Guide                                     |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |

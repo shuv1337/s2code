@@ -1,32 +1,33 @@
+import { scopedIdleCompaction } from "@t3tools/client-runtime/provider-advanced";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+
 import { NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
-import { TELEMETRY_DOC_URL } from "../../legalLinks";
+import {
+  DEFAULT_RESIZE_IMAGE_ATTACHMENTS,
+  useResizeImageAttachments,
+} from "../../hooks/useResizeImageAttachments";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, type Msg } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   AgentFeedbackMode,
   IDLE_COMPACTION_MODES,
-  type IdleCompactionMode,
   globalIdleCompaction,
-  ProviderDriverKind,
-  type ProviderInstanceId,
-  type SidebarProjectGroupingMode,
-} from "@t3tools/contracts";
-import {
   DEFAULT_UNIFIED_SETTINGS,
-  type DiffLayout,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
-  type ResponseStreamingMode,
-  type QuitConfirmationMode,
   SidebarProjectSortOrder,
-  SidebarRowDensity,
   ScreenReaderAnnouncements,
   ToolCallVisibility,
+  type IdleCompactionMode,
+  type SidebarProjectGroupingMode,
+  type DiffLayout,
+  type ResponseStreamingMode,
+  type QuitConfirmationMode,
 } from "@t3tools/contracts/settings";
 import {
   managedUpdatesDenial,
@@ -53,7 +54,7 @@ import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { isElectron } from "../../env";
 import { buildHostedChannelSelectionUrl, type HostedAppChannel } from "../../hostedPairing";
-import { resetThemePreferences, useTheme } from "../../hooks/useTheme";
+import { useTheme } from "../../hooks/useTheme";
 import {
   useScopedSettings,
   useScopedSettingsMixed,
@@ -62,7 +63,6 @@ import {
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
-import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
@@ -110,7 +110,6 @@ import {
   projectGroupingModeFromToggle,
   readLastEnabledProjectGroupingMode,
   rememberEnabledProjectGroupingMode,
-  resolveInstalledDesktopChannel,
   syncAutoSettleDaysField,
 } from "./SettingsPanels.logic";
 import {
@@ -129,10 +128,10 @@ import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { confirmAndInstallLocalUpdate, downloadLocalUpdate } from "../sidebar/SidebarUpdatePill";
-import {
-  DEFAULT_RESIZE_IMAGE_ATTACHMENTS,
-  useResizeImageAttachments,
-} from "../../hooks/useResizeImageAttachments";
+import { TELEMETRY_DOC_URL } from "../../legalLinks";
+import { SidebarRowDensity } from "@t3tools/contracts/settings";
+import { resetThemePreferences } from "../../hooks/useTheme";
+import { resolveInstalledDesktopChannel } from "./SettingsPanels.logic";
 
 const RESPONSE_STREAMING_MODE_LABELS: Record<ResponseStreamingMode, string> = {
   turn: msg("Wait for the full response"),
@@ -2132,9 +2131,9 @@ export function ThreadsSettingsPanel() {
     DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection ?? null,
   );
   const textGenerationModelDisabledReason = useScopedModelDisabledReason(
+    "textGenerationModelSelection",
     settings,
     textGenerationModelInstanceEntries,
-    true,
   );
   const mixedAddProjectBaseDirectory = useScopedSettingsMixed(["addProjectBaseDirectory"]);
   const mixedTextGenerationModel = useScopedSettingsMixed(["textGenerationModelSelection"]);

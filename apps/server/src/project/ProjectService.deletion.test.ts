@@ -5,18 +5,18 @@ import {
   EventId,
   NodeId,
   ProjectId,
-  ProviderInstanceId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
@@ -25,6 +25,8 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
+import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
+import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -37,10 +39,6 @@ import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
-
-import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
-
-import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 
 const layerEventPersistence = EventSink.layer.pipe(
   Layer.provideMerge(
@@ -420,6 +418,7 @@ it.effect("deletes a project without force once its imported threads were delete
           "subagents",
           "providerSessions",
           "turnItems",
+          "providerThreads",
         ]),
         attachmentIds: [],
         now,

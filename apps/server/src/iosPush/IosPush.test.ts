@@ -1,25 +1,25 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Generate temporary P-256 PEM files for APNs configuration tests.
 import * as NodeCrypto from "node:crypto";
 import { expect, it } from "@effect/vitest";
+import { AuthOrchestrationReadScope, AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationReadScope,
-  AuthFilesystemReadScope,
-  EnvironmentHttpApi,
   EnvironmentId,
   EventId,
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { IosPushAlertData, type IosPushRegistration } from "@t3tools/contracts/iosPush";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

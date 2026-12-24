@@ -1,4 +1,5 @@
-import { ModelAliasName, ServerSettingsPatch, type ServerSettings } from "@t3tools/contracts";
+import { ModelAliasName } from "@t3tools/contracts/modelAliases";
+import { ServerSettingsPatch, type ServerSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

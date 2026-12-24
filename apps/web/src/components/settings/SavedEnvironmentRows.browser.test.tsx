@@ -1,4 +1,5 @@
-import { EnvironmentId, type EnvironmentCloudLinkStateResult } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
@@ -23,32 +24,35 @@ function setup() {
 
 vi.mock(import("~/connection/runtime"), async (original) => {
   const { Atom } = await import("effect/reactivity");
-  const Layer = await import("effect/Layer");
-  return { ...(await original()), connectionAtomRuntime: Atom.runtime(Layer.empty) as never };
-});
-vi.mock(import("~/cloud/linkEnvironment"), async (original) => {
   const Effect = await import("effect/Effect");
+  const Layer = await import("effect/Layer");
+  const { EnvironmentRegistry } = await import("@t3tools/client-runtime/connection");
+  // The link state is read through the environment's connection, so the read is faked there.
+  const readLinkState = Effect.gen(function* () {
+    server.started += 1;
+    yield* Effect.promise(() => server.answer);
+    return {
+      linked: true,
+      cloudUserId: "account-1",
+      relayUrl: "https://relay.example.com",
+      relayIssuer: "https://relay.example.com",
+      managedTunnelActive: server.managedTunnelActive,
+      publishAgentActivity: false,
+    } satisfies EnvironmentCloudLinkStateResult;
+  }).pipe(
+    Effect.onInterrupt(() =>
+      Effect.sync(() => {
+        server.interrupted += 1;
+      }),
+    ),
+  );
   return {
     ...(await original()),
-    readCloudLinkState: () =>
-      Effect.gen(function* () {
-        server.started += 1;
-        yield* Effect.promise(() => server.answer);
-        return {
-          linked: true,
-          cloudUserId: "account-1",
-          relayUrl: "https://relay.example.com",
-          relayIssuer: "https://relay.example.com",
-          managedTunnelActive: server.managedTunnelActive,
-          publishAgentActivity: false,
-        } satisfies EnvironmentCloudLinkStateResult;
-      }).pipe(
-        Effect.onInterrupt(() =>
-          Effect.sync(() => {
-            server.interrupted += 1;
-          }),
-        ),
-      ),
+    connectionAtomRuntime: Atom.runtime(
+      Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
+        run: () => readLinkState,
+      } as never),
+    ) as never,
   };
 });
 vi.mock(import("~/cloud/publicConfig"), async (original) => ({

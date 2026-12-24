@@ -119,7 +119,7 @@ const layerProjectionMaintenanceProvided = ProjectionMaintenance.layer.pipe(
   Layer.provide(layerStores),
 );
 // One value, so every reader, restorer, export writer, and eviction writer shares its lock.
-export const layerThreadBodyLock = ThreadBodyLock.layer;
+const layerThreadBodyLock = ThreadBodyLock.layer;
 export const layerThreadBodyRestore = ThreadBodyRestoreService.layer.pipe(
   Layer.provide(layerThreadBodyLock),
   Layer.provide(layerProjectionMaintenanceProvided),

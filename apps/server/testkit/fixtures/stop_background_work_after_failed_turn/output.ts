@@ -1,5 +1,4 @@
 import { assert } from "@effect/vitest";
-import type { ProviderReplayTranscript } from "@t3tools/contracts";
 
 import type { OrchestratorV2ScenarioResult } from "../../OrchestratorScenario.ts";
 import {
@@ -12,6 +11,8 @@ import {
   BEFORE_RELEASE_SHELL_SNAPSHOT_KEY,
   STOP_BACKGROUND_WORK_AFTER_FAILED_TURN_PROMPT,
 } from "./input.ts";
+
+import type { ProviderReplayTranscript } from "@t3tools/contracts/orchestrationV2";
 
 export function assertStopBackgroundWorkAfterFailedTurnOutput(
   result: OrchestratorV2ScenarioResult,

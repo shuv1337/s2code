@@ -114,6 +114,7 @@
   "8930286b4c6e67d8": "No trusted authority issued this certificate.",
   "8a377dbaf8e3aa33": "Minimize",
   "8ac85f6f6b935f15": "The server wrote no output.",
+  "7ac6c5e098aabe51": "wslpath timed out waiting for WSL to respond.",
   "8b7c108f4c450ea9": "Redo",
   "8cfcc2b2943aae3e": "Choose a passkey",
   "8d0e24a49eef1cd1": "Check the dev server, then try again.",

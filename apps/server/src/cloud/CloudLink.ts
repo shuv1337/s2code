@@ -1,11 +1,8 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no createPublicKey.
-import * as NodeCrypto from "node:crypto";
-import { forkCliCommand } from "../cli/invocation.ts";
-import {
-  type EnvironmentCloudLinkStateResult,
-  type EnvironmentCloudPreferencesRequest,
-  type EnvironmentCloudRelayConfigResult,
-} from "@t3tools/contracts";
+import type {
+  EnvironmentCloudLinkStateResult,
+  EnvironmentCloudPreferencesRequest,
+  EnvironmentCloudRelayConfigResult,
+} from "@t3tools/contracts/environmentHttp";
 import {
   RelayCloudEnvironmentHealthProofPayload,
   type RelayCloudEnvironmentHealthRequest,
@@ -39,7 +36,6 @@ import {
   RELAY_MINT_REQUEST_TYP,
   RELAY_MINT_RESPONSE_TYP,
 } from "@t3tools/shared/relayJwt";
-import { forkHostedOrigin } from "@t3tools/shared/hostedConfig";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -57,7 +53,9 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import type * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpServer from "effect/http/HttpServer";
 
@@ -103,7 +101,7 @@ import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { cloudMintPublicKeyConfig, relayUrlConfig } from "./publicConfig.ts";
+import { relayUrlConfig } from "./publicConfig.ts";
 import {
   filterRelayResponse,
   relayRequestError,
@@ -120,6 +118,11 @@ import {
   parseManagedEndpointLocalOrigin,
 } from "./linkChecks.ts";
 import { desktopUpdateRestartPending, pendingUpdateHandoffExists } from "./updateHandoff.ts";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no createPublicKey.
+import * as NodeCrypto from "node:crypto";
+import { forkCliCommand } from "../cli/invocation.ts";
+import { forkHostedOrigin } from "@t3tools/shared/hostedConfig";
+import { cloudMintPublicKeyConfig } from "./publicConfig.ts";
 
 const CLOUD_MINT_NONCE_PREFIX = "cloud-mint-nonce-";
 const CLOUD_MINT_JTI_PREFIX = "cloud-mint-jti-";

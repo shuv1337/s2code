@@ -7,7 +7,6 @@ import {
   scheduledTaskBaseBranches,
   scheduledTaskWorktreeBaseRef,
 } from "@t3tools/client-runtime/scheduled-task-worktree";
-import { trimAsciiWhitespace } from "@t3tools/contracts";
 import { sanitizeNewRefName } from "@t3tools/shared/git";
 import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";
@@ -32,6 +31,8 @@ import { BranchPickerScreen } from "../threads/NewTaskContextPickerScreens";
 import { ThreadSettingsPickerScreen } from "../threads/ThreadSettingsSheet";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { useScheduledTaskDestinationLabel, useScheduledTaskEditor } from "./scheduled-task-editor";
+
+import { trimAsciiWhitespace } from "@t3tools/contracts/baseSchemas";
 
 function MissingTaskDraft() {
   const gt = useGT();

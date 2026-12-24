@@ -1,19 +1,20 @@
+import { McpServerName } from "@t3tools/contracts/agentTools";
+import { ProjectId, SecretRef, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import {
+  OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
+import { HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 import {
   BackgroundActivityProfile,
   BackgroundActivityProfileSelection,
-  ExecutionEnvironmentDescriptor,
-  HostPressureLevel,
-  McpServerName,
-  OrchestratorMcpEnvironmentTarget,
-  OrchestratorMcpFailure,
-  ProjectId,
   ServerSettings,
-  SecretRef,
   ServerSettingsPatch,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
@@ -119,6 +120,7 @@ const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
     enabled: Schema.optionalKey(Schema.Boolean),
     command: Schema.optionalKey(TrimmedNonEmptyString),
     args: Schema.optionalKey(Schema.Array(Schema.String)),
+    eager: Schema.optionalKey(Schema.Boolean),
     env: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
     url: Schema.optionalKey(TrimmedNonEmptyString),
     headers: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
@@ -131,7 +133,7 @@ const mcpShared = {
 const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
   ...mcpShared,
   description:
-    "List the MCP servers this environment gives agents, or with `projectId` that project's own entries. A secret shows as `{ stored }`.",
+    "List the environment's MCP servers, or with `projectId` that project's own. A secret shows as `{ stored }`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -145,7 +147,7 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
 const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
   ...mcpShared,
   description:
-    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered, e.g. Google's). Values are saved as written; secrets: `${ENV_VAR}` or `{ secretRef, prefix? }` from `request_secret`. A saved secret omitted, blank or `{ stored: true }` is kept; `{ clear: true }` drops it. To rename a key, clear the old one and give the new one a value. A new url or command line needs each saved secret given again or cleared. With `projectId`, that project only; there `{ enabled }` alone switches the environment's server.",
+    "Add, replace or remove (`server: null`) an environment MCP server. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered, as Google's need). `eager`: start `command` with every session, not on first use (watchers, ports). Values are saved as written; secrets: `${ENV_VAR}` or `{ secretRef, prefix? }` from `request_secret`. A saved secret omitted, blank or `{ stored: true }` is kept; `{ clear: true }` drops it. To rename a key, clear the old one and give the new one a value. A new url or command line needs each saved secret given again or cleared. With `projectId`, that project's; `{ enabled }` alone switches the environment's there.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),

@@ -6,22 +6,23 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as Schema from "effect/Schema";
-import type { DesktopCaptureHelperState } from "@t3tools/contracts";
-import {
-  PRODUCT_ID,
-  PRODUCT_DBUS_PREFIX,
-  KDE_CAPTURE_HELPER_EXECUTABLE,
-} from "@t3tools/shared/productIdentity";
+import type { DesktopCaptureHelperState } from "@t3tools/contracts/ipc";
 
 import { escapeDesktopEntryExecArgument } from "../app/DesktopLinuxUrlHandler.ts";
 import type { LinuxWindowSnapshot } from "./LinuxSnapShot.ts";
 import { CaptureSetupRequiredError, readPortalPng } from "./linuxCaptureSession.ts";
 import { startNativeCaptureFeedback } from "./NativeCaptureFeedback.ts";
 import {
+  PRODUCT_ID,
+  PRODUCT_DBUS_PREFIX,
+  KDE_CAPTURE_HELPER_EXECUTABLE,
+} from "@t3tools/shared/productIdentity";
+import {
   assertCaptureDirectories,
   capturePathExists,
   regularCaptureFile as regularFile,
 } from "./captureHelperFiles.ts";
+
 export { isKdeCaptureSession } from "./linuxCaptureSession.ts";
 
 export const KDE_CAPTURE_EXECUTABLE = KDE_CAPTURE_HELPER_EXECUTABLE;

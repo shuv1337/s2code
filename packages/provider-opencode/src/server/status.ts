@@ -1,18 +1,13 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
-import {
-  knownProviderFailureMessage,
-  sanitizeProviderDiagnostic,
-} from "@t3tools/provider-core/server/failure";
-import {
-  ProviderDriverKind,
-  type ModelCapabilities,
-  type ProviderOptionDescriptor,
-  type ServerProvider,
-  type ServerProviderModel,
-  type ServerProviderSkill,
-  type ServerProviderSlashCommand,
-  settingsSecretLiteral,
-} from "@t3tools/contracts";
+import type { ModelCapabilities, ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type {
+  ServerProvider,
+  ServerProviderModel,
+  ServerProviderSkill,
+  ServerProviderSlashCommand,
+} from "@t3tools/contracts/server";
+import { settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
 import type { OpenCodeSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
@@ -41,10 +36,13 @@ import {
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import type { ProbedOpenCode } from "./versionProbe.ts";
 import type { Agent, ProviderListResponse } from "@opencode-ai/sdk/v2";
-import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
-import { openCodeServerOrigin, openCodeTransportFailure } from "./serverReachability.ts";
-
 import * as Predicate from "effect/Predicate";
+import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
+import {
+  knownProviderFailureMessage,
+  sanitizeProviderDiagnostic,
+} from "@t3tools/provider-core/server/failure";
+import { openCodeServerOrigin, openCodeTransportFailure } from "./serverReachability.ts";
 
 const OPENCODE_PRESENTATION = {
   displayName: "OpenCode",
@@ -348,8 +346,11 @@ function markOpenCodeLegacy(
     readonly release: OpenCodeRelease;
   }>,
 ): Array<ServerProviderModel> {
-  const familyKey = ({ providerID, family }: OpenCodeRelease) =>
-    family ? `${providerID}/${family}` : undefined;
+  const familyKey = ({ providerID, id, family }: OpenCodeRelease) => {
+    // OpenRouter dates a rotating alias by its creation, even when its target changes.
+    if (providerID === "openrouter" && id.startsWith("~")) return undefined;
+    return family ? `${providerID}/${family}` : undefined;
+  };
   const active = new Map<
     string,
     Array<{ readonly released: number; readonly line: string; readonly price: string | undefined }>

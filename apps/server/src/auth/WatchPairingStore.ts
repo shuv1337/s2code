@@ -6,7 +6,7 @@
 import {
   WATCH_PAIRING_DEFAULT_CLIENT_LABEL,
   type WatchPairingTokenResponse,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/watch";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";

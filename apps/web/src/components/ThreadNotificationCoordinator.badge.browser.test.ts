@@ -1,14 +1,17 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId, type OrchestrationV2ShellSnapshot } from "@t3tools/contracts";
-import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
-import { createEnvironmentThreadShellAtoms } from "@t3tools/client-runtime/state/threads";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
+import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import { createEnvironmentThreadShellAtoms } from "@t3tools/client-runtime/state/threads";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 const state = vi.hoisted(() => ({
   mode: "notifications",
@@ -582,6 +585,47 @@ it("stays quiet for finished turns but still alerts approvals when only notifyin
   expect(state.sound).toHaveBeenCalledWith("input", expect.any(Function));
 });
 
+it("clears the macOS badge on focus without withdrawing the clickable banner", async () => {
+  await using app = setup();
+  const onNotificationBadgeClear = vi.fn<(_listener: () => void) => () => void>(() => () => {});
+  using _bridge = stubGlobal("desktopBridge", {
+    getClientPlatform: () => "darwin",
+    onNotificationBadgeClear,
+    revealWindow: async () => {},
+  });
+  app.start();
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  const first = TestNotification.sent[0]!;
+  onNotificationBadgeClear.mock.calls[0]![0]();
+  window.dispatchEvent(new Event("focus"));
+  expect(state.badge).toHaveBeenLastCalledWith(0);
+  expect(first.close).not.toHaveBeenCalled();
+
+  state.shells.set("two", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+  window.dispatchEvent(new Event("focus"));
+  expect(first.close).not.toHaveBeenCalled();
+  first.dispatchEvent(new Event("click"));
+  expect(first.close).toHaveBeenCalledOnce();
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: EnvironmentId.make("one"), threadId: "thread" },
+  });
+  const second = TestNotification.sent[1]!;
+  expect(second.close).not.toHaveBeenCalled();
+  state.shells.set("two", shell({ hasPendingApprovals: true, pendingRequestId: "request-2" }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(3));
+  const replacement = TestNotification.sent[2]!;
+  expect(replacement.tag).not.toBe(second.tag);
+  second.dispatchEvent(new Event("close"));
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+  window.dispatchEvent(new Event("focus"));
+  app.openThread("two", "thread");
+  expect(replacement.close).toHaveBeenCalledOnce();
+});
+
 it("gives each Windows notification for a thread its own tag and closes the previous one", async () => {
   await using app = setup();
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
@@ -642,4 +686,49 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   );
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+});
+
+it("notifies when a side chat finishes", async () => {
+  await using app = setup();
+  // The parent's own "Approval needed" notification is covered by the cross-project child test.
+  pendingSubagentRequestsAtomOverride = noRequestsAtom;
+  const sideChat = (latestTurn: (typeof thread)["latestTurn"], hasPendingApprovals = false) => ({
+    status: "live",
+    snapshot: Option.some({
+      threads: [
+        toV2ThreadShell({ ...thread, id: "parent" }),
+        {
+          ...toV2ThreadShell({
+            ...thread,
+            id: "side-chat",
+            title: "Side question",
+            latestTurn,
+            hasPendingApprovals,
+          }),
+          lineage: {
+            rootThreadId: "parent",
+            parentThreadId: "parent",
+            relationshipToParent: "fork",
+            sideChat: true,
+          },
+        },
+      ],
+    }),
+  });
+  state.shells.set("one", sideChat(thread.latestTurn));
+  app.start();
+  // Its requests notify through the parent, so only the result is its own.
+  state.shells.set("one", sideChat(thread.latestTurn, true));
+  state.shells.set(
+    "one",
+    sideChat({ turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" }),
+  );
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]?.title).toBe("Thread completed");
+  expect(TestNotification.sent[0]?.options.body).toBe("Side question");
+  TestNotification.sent[0]!.dispatchEvent(new Event("click"));
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: EnvironmentId.make("one"), threadId: "parent" },
+  });
 });

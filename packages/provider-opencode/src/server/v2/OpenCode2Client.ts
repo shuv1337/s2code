@@ -1,5 +1,4 @@
 import * as Path from "effect/Path";
-import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import { OpenCode } from "@opencode/client/effect";
 import { OpenCodeEvent } from "@opencode/protocol/groups/event";
@@ -41,6 +40,8 @@ export {
   type OpenCode2UnreadableTerminal,
 };
 import { readServerUsageLimits } from "./usageLimits.ts";
+
+import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts/chatAttachment";
 
 /** OpenCode 2 accepts only HTTP Basic auth, always with this user name. */
 const OPENCODE_USERNAME = "opencode";
@@ -102,6 +103,24 @@ const SUBSCRIPTION_TIMEOUT = "10 seconds";
 const INVENTORY_TIMEOUT = "5 seconds";
 
 const decodeEvent = Schema.decodeUnknownResult(Schema.fromJsonString(OpenCodeEvent));
+const decodeEventValue = Schema.decodeUnknownResult(OpenCodeEvent);
+const decodeCompactionFrame = Schema.decodeUnknownResult(
+  Schema.fromJsonString(
+    Schema.StructWithRest(
+      Schema.Struct({
+        type: Schema.Literals(["session.compaction.started", "session.compaction.ended"]),
+        data: Schema.Record(Schema.String, Schema.Unknown),
+      }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
+  ),
+);
+
+/** Live compactions lack `recent` for the reason `fillCompactionRecents` gives. */
+const decodeCompactionEvent = (text: string) =>
+  Result.flatMap(decodeCompactionFrame(text), (frame) =>
+    decodeEventValue({ ...frame, data: { recent: "", ...frame.data } }),
+  );
 const decodeEnvelope = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -157,7 +176,9 @@ const readEvents = HttpClient.HttpClient.pipe(
       Stream.decodeText,
       Stream.pipeThroughChannel(Sse.decode()),
       Stream.filterMapEffect((frame) => {
-        const decoded = decodeEvent(frame.data);
+        const decoded = Result.orElse(decodeEvent(frame.data), () =>
+          decodeCompactionEvent(frame.data),
+        );
         return Result.isSuccess(decoded)
           ? Effect.succeed(Result.succeed<OpenCode2StreamEvent>(decoded.success))
           : undecodable(frame.data);

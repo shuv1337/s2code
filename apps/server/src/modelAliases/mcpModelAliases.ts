@@ -1,18 +1,16 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import {
-  isProviderDriverKind,
-  type ModelSelection,
-  type OrchestrationV2ThreadProjection,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpFailure,
   type OrchestratorMcpTarget,
-  type ProjectId,
-  type ProviderInstanceId,
-  type ProviderOptionSelection,
-  type ServerProvider,
-  type ServerProviderModel,
-  type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { isProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -1,12 +1,7 @@
-import {
-  CommandId,
-  MessageId,
-  type OrchestrationV2Command,
-  type RunId,
-  type ServerProvider,
-  type ServerSettings as ServerSettingsValue,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings as ServerSettingsValue } from "@t3tools/contracts/settings";
 import {
   latestExecutedRun,
   latestRootProviderFailure,

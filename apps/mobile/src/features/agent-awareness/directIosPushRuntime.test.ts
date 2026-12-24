@@ -1,5 +1,5 @@
-import { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
-import type { Atom } from "effect/reactivity";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type * as Atom from "effect/reactivity/Atom";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import type { IosPushPreference, IosPushPreferences } from "../../persistence/ios-push-preferences";

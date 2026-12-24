@@ -1,25 +1,22 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   UsageDay,
   USAGE_CONTRACT_VERSION,
-  type ServerProvider,
   type UsageModelFilter,
   type UsageSummary,
   type UsageSummaryInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/usage";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
-import {
-  cursorKeychainAccessEnvironments,
-  needsCursorKeychainAccess,
-  refreshUsage,
-  refreshUsageLimits,
-} from "./usage.ts";
+import { refreshUsage, refreshUsageLimits } from "./usage.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { cursorKeychainAccessEnvironments, needsCursorKeychainAccess } from "./usage.ts";
 
 const input = {
   sinceDay: UsageDay.make("2026-09-05"),

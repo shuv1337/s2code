@@ -4,15 +4,15 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { Message, sessionBus, type MessageBus, type MessageLike } from "dbus-next";
 import * as Schema from "effect/Schema";
-import type { DesktopCaptureExtensionState } from "@t3tools/contracts";
+import type { DesktopCaptureExtensionState } from "@t3tools/contracts/ipc";
+
+import { GNOME_CAPTURE_FILES, GNOME_CAPTURE_UUID } from "./gnomeCaptureBundle.ts";
 import { PRODUCT_ID } from "@t3tools/shared/productIdentity";
 import {
   assertCaptureDirectories,
   regularCaptureFile,
   capturePathExists,
 } from "./captureHelperFiles.ts";
-
-import { GNOME_CAPTURE_FILES, GNOME_CAPTURE_UUID } from "./gnomeCaptureBundle.ts";
 
 const SHELL = "org.gnome.Shell";
 const SHELL_PATH = "/org/gnome/Shell";

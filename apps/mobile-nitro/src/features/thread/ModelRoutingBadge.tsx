@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { threadModelRoutingLabel } from "@t3tools/client-runtime/model-alias-picker";
 import type { EnvironmentThread } from "@t3tools/client-runtime/state/shell";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";

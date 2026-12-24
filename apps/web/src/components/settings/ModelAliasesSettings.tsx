@@ -1,11 +1,9 @@
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
-import {
-  isManagedSettingPath,
-  type EnvironmentId,
-  type ModelSelection,
-  type ServerProvider,
-  type UnifiedSettings,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { T, useGT } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon, Trash2Icon } from "lucide-react";
 import { useId, useState } from "react";

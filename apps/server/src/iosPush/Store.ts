@@ -1,4 +1,4 @@
-import type { AuthSessionId, RunId, ThreadId } from "@t3tools/contracts";
+import type { AuthSessionId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   IosPushAlertData,
   IosPushTriggers,

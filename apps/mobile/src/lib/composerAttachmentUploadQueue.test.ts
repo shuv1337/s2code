@@ -1,11 +1,12 @@
-import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
-import {
-  EnvironmentId,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
+import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
+import {
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
+
 vi.mock("../state/atom-registry", () => ({ appAtomRegistry: {} }));
 
 import {

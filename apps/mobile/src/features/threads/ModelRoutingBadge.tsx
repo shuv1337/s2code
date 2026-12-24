@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { threadModelRoutingLabel } from "@t3tools/client-runtime/model-alias-picker";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react-native";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";

@@ -3,7 +3,7 @@ import {
   type PreparedConnection,
 } from "@t3tools/client-runtime/connection";
 import { directFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
-import { PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES } from "@t3tools/contracts";
+import { PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 
 export const COMPOSER_ATTACHMENT_DIRECTORY = "t3-composer-attachments";
 

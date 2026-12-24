@@ -1,7 +1,8 @@
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
-import { forkHostedOrigin } from "@t3tools/shared/hostedConfig";
 
-import { getPairingTokenFromUrl, setPairingTokenOnUrl } from "@t3tools/shared/remote";
+import { getPairingTokenFromUrl } from "@t3tools/shared/remote";
+import { forkHostedOrigin } from "@t3tools/shared/hostedConfig";
+import { setPairingTokenOnUrl } from "@t3tools/shared/remote";
 
 export interface HostedPairingRequest {
   readonly host: string;
@@ -68,7 +69,6 @@ export function readHostedPairingRequest(url: URL = new URL(window.location.href
 export function hasHostedPairingRequest(url: URL = new URL(window.location.href)): boolean {
   return readHostedPairingRequest(url) !== null;
 }
-
 export function buildHostedPairingUrl(input: {
   readonly host: string;
   readonly token: string;

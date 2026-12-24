@@ -2,45 +2,39 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeOS from "node:os";
 
 import { expect, it } from "@effect/vitest";
-import {
-  type AgentFeedbackMode,
-  DEFAULT_SERVER_SETTINGS,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type Project,
-  ProviderInstanceId,
-  RunId,
-  type ServerProvider,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { type AgentFeedbackMode, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
-import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as Providers from "../provider/ProviderRegistry.ts";
 import * as Settings from "../serverSettings.ts";
-import * as FeedbackRelayDelivery from "./FeedbackRelayDelivery.ts";
-import {
-  FEEDBACK_AWAITING_APPROVAL_NOTE,
-  FeedbackInput,
-  FeedbackStorageError,
-} from "./FeedbackReport.ts";
 import { listFeedbackReports } from "./FeedbackList.ts";
+import { FEEDBACK_AWAITING_APPROVAL_NOTE, FeedbackInput } from "./FeedbackReport.ts";
 import * as Feedback from "./FeedbackService.ts";
 import * as Store from "./FeedbackStore.ts";
+import type { Project } from "@t3tools/contracts/project";
+import * as Deferred from "effect/Deferred";
+import * as Semaphore from "effect/Semaphore";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as FeedbackRelayDelivery from "./FeedbackRelayDelivery.ts";
+import { FeedbackStorageError } from "./FeedbackReport.ts";
 
 const threadId = ThreadId.make("thread:feedback");
 const instanceId = ProviderInstanceId.make("work-codex");

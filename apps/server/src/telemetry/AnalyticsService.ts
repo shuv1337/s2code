@@ -1,10 +1,10 @@
 // S2Code sends no product analytics. The service stays so upstream call sites merge unchanged.
 import type {
   ServerSetTelemetryTierInput,
-  ServerSettingsError,
   ServerTelemetryStatus,
   TelemetryLockedError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

@@ -1,10 +1,6 @@
-import {
-  EnvironmentId,
-  type OrchestratorMcpThreadReadResult,
-  ProviderInstanceId,
-  type ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { EnvironmentId, type ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

@@ -7,8 +7,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
-import { Command } from "effect/cli";
-import { HttpClient, HttpClientError, HttpClientResponse, UrlParams } from "effect/http";
+import * as Command from "effect/cli/Command";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as UrlParams from "effect/http/UrlParams";
 
 import {
   buildDiscordReleaseAnnouncement,

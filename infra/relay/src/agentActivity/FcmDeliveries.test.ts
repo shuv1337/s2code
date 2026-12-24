@@ -181,6 +181,7 @@ function harness() {
       setHoldWebhooksWhileOffline: () => Effect.void,
       revokeForUser: () => Effect.succeed(false),
       pruneRevoked: Effect.succeed(0),
+      getWithAllocationForUser: () => Effect.succeed(null),
       getForUser: (input) =>
         Effect.sync(() =>
           current.linked && !current.revokedEnvironments.includes(input.environmentId)

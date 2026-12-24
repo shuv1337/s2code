@@ -1,4 +1,3 @@
-import type { ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -18,6 +17,8 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import { LEDGER_STATES_WITH_STUBS } from "./ThreadBodyStub.ts";
 
 import { expiredOutputMark, makeStepRetention, shownThreads } from "./StepRetention.ts";
+
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
   "ProjectionMaintenanceError",

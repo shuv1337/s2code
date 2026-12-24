@@ -1,4 +1,4 @@
-import type { ClientOs } from "@t3tools/contracts";
+import type { ClientOs } from "@t3tools/contracts/baseSchemas";
 import {
   RelayAgentFeedbackResponse,
   type RelayAgentFeedbackRequest,

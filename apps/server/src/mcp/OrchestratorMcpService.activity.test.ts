@@ -1,32 +1,43 @@
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  EventId,
   MessageId,
   NodeId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2TurnItem,
   ProjectId,
-  ProviderInstanceId,
   RunAttemptId,
   RunId,
-  SECRET_REQUEST_UNSAVED_NOTE,
   ThreadId,
-  type ThreadPullRequestLink,
   TurnItemId,
-  OrchestratorMcpThreadReadResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ServerCommand,
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import {
+  expandAssistantCitationsForProvider,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -34,11 +45,10 @@ import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 
-import {
-  expandAssistantCitationsForProvider,
-  serializeAssistantCitation,
-} from "@t3tools/shared/assistantCitations";
-import * as Schema from "effect/Schema";
+type SecretRequestRecord = Extract<
+  OrchestrationV2ServerCommand,
+  { readonly type: "secret_request.record" }
+>;
 
 const encodeThreadRead = Schema.encodeEffect(OrchestratorMcpThreadReadResult);
 const environmentId = EnvironmentId.make("environment-mcp-orchestrator-detail");
@@ -1473,6 +1483,71 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         expect(records.map((command) => command.secretStatus)).toEqual(["pending"]);
         expect(records.every((command) => command.nodeId === originalRoot)).toBe(true);
       }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("requestSecret waits for its card without reading the thread's finished runs", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-mcp-secret-wait");
+      const scope = { ...makeScope(), thread: { ...makeScope().thread!, threadId } };
+      const run = {
+        ...makeRun({ id: RunId.make("run-mcp-secret-wait"), ordinal: 1, status: "running" }),
+        threadId,
+        rootNodeId: taskId,
+      };
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      yield* store.apply({
+        id: EventId.make("event-mcp-secret-wait-thread"),
+        type: "thread.created",
+        threadId,
+        occurredAt: now,
+        payload: idleThreadProjection(makeShell({ threadId, title: "Parent" })).thread,
+      });
+      yield* store.apply({
+        id: EventId.make("event-mcp-secret-wait-run"),
+        type: "run.created",
+        threadId,
+        occurredAt: now,
+        payload: run,
+      });
+      // A finished run that can't be decoded, so reading it fails the call.
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('run-mcp-secret-old', ${threadId}, 0, 'codex', 'completed', '1969-01-01', '{}')`;
+
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const cards = yield* Queue.unbounded<SecretRequestRecord>();
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        // A card here does not block its call: one call opens it and a later one collects it.
+        const opened = yield* service.requestSecret(scope, {
+          label: "Secret",
+          reason: "Test",
+          clientRequestId: "opened",
+        });
+        if (opened.status !== "pending") return yield* Effect.die("Expected an open card");
+        expect((yield* Queue.take(cards)).turnItemId).toBe(opened.requestId);
+        expect(yield* service.requestSecret(scope, { requestId: opened.requestId })).toMatchObject({
+          status: "pending",
+          requestId: opened.requestId,
+        });
+      }).pipe(
+        Effect.provide(
+          layerService({
+            dispatch: (command) =>
+              threads
+                .dispatch(command)
+                .pipe(
+                  Effect.tap(() =>
+                    command.type === "secret_request.record" && command.secretStatus === "pending"
+                      ? Queue.offer(cards, command)
+                      : Effect.void,
+                  ),
+                ),
+          }),
+        ),
+      );
     }),
   );
 

@@ -1,10 +1,6 @@
-import {
-  NodeId,
-  OrchestrationV2TurnItem,
-  ThreadId,
-  TurnItemId,
-  type ToolOutputStorageCapBytes,
-} from "@t3tools/contracts";
+import { NodeId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { ToolOutputStorageCapBytes } from "@t3tools/contracts/toolOutputStorage";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import {
   commandIndicatesFailure,

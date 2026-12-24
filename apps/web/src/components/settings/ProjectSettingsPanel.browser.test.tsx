@@ -6,14 +6,13 @@ import type {
 import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
   type AuthEnvironmentScope,
   type AuthSessionState,
-} from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+  AuthFilesystemReadScope,
+} from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import {
   createMemoryHistory,
@@ -23,7 +22,8 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -156,7 +156,6 @@ import { validateSettingsScopeSearch, type SettingsScopeSearch } from "./setting
 import { retainSettingsScope, validateSettingsRouteSearch } from "./settingsScopeNavigation";
 import { refreshProjectFaviconUrl } from "../../state/assets";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
-import { AuthFilesystemReadScope } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { filesystemEnvironment } from "../../state/filesystem";
 

@@ -1,8 +1,12 @@
+import * as Effect from "effect/Effect";
+import * as Atom from "effect/reactivity/Atom";
+
 import { useAtomValue } from "@effect/atom-react";
 import { NPM_PACKAGE_NAME } from "@t3tools/shared/productIdentity";
-import * as Effect from "effect/Effect";
-import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 export type ForkNpmPackage = "@s2code/cli" | "shuv2code";
 

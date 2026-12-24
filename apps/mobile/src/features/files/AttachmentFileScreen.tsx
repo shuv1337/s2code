@@ -1,6 +1,5 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import * as Option from "effect/Option";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
@@ -25,6 +24,8 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { isZipFile, ZipArchiveView } from "./ZipArchiveView";
 import { AttachmentDocumentBody, nativeViewerKind } from "./AttachmentDocumentBody";
+
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 export type AttachmentFileRouteParams = {
   readonly environmentId?: string;

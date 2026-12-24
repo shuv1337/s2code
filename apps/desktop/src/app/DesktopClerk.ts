@@ -19,7 +19,7 @@ import { m } from "../i18n/messages.ts";
 import { providerAuthReturnUrl } from "@t3tools/shared/providerAuthReturnUrl";
 import { readPairingAppLink } from "@t3tools/shared/remote";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { DesktopAppStageLabelSchema } from "@t3tools/contracts";
+import { DesktopAppStageLabelSchema } from "@t3tools/contracts/ipc";
 import { isExecutableFileWithNode } from "@t3tools/shared/shell";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
 import { forkClerkPublishableKey } from "@t3tools/shared/hostedConfig";

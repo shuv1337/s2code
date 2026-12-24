@@ -2,8 +2,10 @@ import {
   OrchestratorMcpFailure,
   ProviderAccountSyncInput,
   ProviderAccountSyncResult,
-} from "@t3tools/contracts";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+} from "@t3tools/contracts/orchestratorMcp";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderAccountSync from "../../../peer/ProviderAccountSync.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";

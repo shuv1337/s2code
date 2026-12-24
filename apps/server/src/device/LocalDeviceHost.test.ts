@@ -6,7 +6,6 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as FileSystem from "effect/FileSystem";
 import * as Sink from "effect/Sink";
@@ -15,7 +14,8 @@ import * as Stream from "effect/Stream";
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as NetService from "@t3tools/shared/Net";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -24,6 +24,7 @@ import {
   DEVICE_HUB_VERSION,
   agentDeviceStateDir,
 } from "./DeviceToolchain.ts";
+import * as PlatformError from "effect/PlatformError";
 
 const processOutput = (code: number, stdout = "", stderr = "", timedOut = false) => ({
   code: ChildProcessSpawner.ExitCode(code),
@@ -446,38 +447,54 @@ describe("Android SDK availability", () => {
 
 it.effect.each([
   {
-    name: "old SDK",
+    name: "old SDK on macOS",
+    platform: "darwin" as const,
+    extra: undefined,
     front: "emulated webcam<N> none",
     back: "emulated virtualscene none",
-    code: 0,
-    extra: undefined,
-    expected: "-camera-front emulated -camera-back emulated",
+    expected: "-gpu host -camera-front emulated -camera-back emulated",
   },
   {
-    name: "imagefile-capable SDK",
+    name: "imagefile-capable SDK on Linux",
+    platform: "linux" as const,
+    extra: undefined,
     front: "emulated imagefile:<path> none",
     back: "emulated imagefile:<path> none",
-    code: 0,
-    extra: undefined,
     expected: undefined,
   },
-])("configures supported emulator cameras for $name", ({ front, back, code, extra, expected }) =>
+  {
+    name: "explicit GPU override on Windows",
+    platform: "win32" as const,
+    front: "emulated imagefile:<path> none",
+    back: "emulated imagefile:<path> none",
+    extra: "-gpu auto",
+    expected: "-gpu host -gpu auto",
+  },
+])("sets emulator flags for $name", ({ platform, front, back, extra, expected }) =>
   Effect.gen(function* () {
+    const windows = platform === "win32";
     const result = yield* LocalDeviceHost.__testing
-      .hubEnvironment({ ANDROID_HOME: "/sdk", EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: extra })
+      .hubEnvironment({
+        ANDROID_HOME: windows ? "C:\\sdk" : "/sdk",
+        EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: extra,
+      })
       .pipe(
-        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Platform, platform),
         Effect.provideService(HostProcess.UserId, 1000),
         Effect.provideService(ProcessRunner.ProcessRunner, {
           run: (input) => {
-            expect(input.command).toBe("/sdk/emulator/emulator");
+            expect(input.command).toBe(
+              windows ? "C:\\sdk\\emulator\\emulator.exe" : "/sdk/emulator/emulator",
+            );
             expect(input.args[0]).toMatch(/^-help-camera-(front|back)$/);
             return Effect.succeed(
-              processOutput(code, input.args[0] === "-help-camera-front" ? front : back),
+              processOutput(0, input.args[0] === "-help-camera-front" ? front : back),
             );
           },
         }),
-        Effect.provide(NodeServices.layer),
+        Effect.provide(
+          Layer.merge(NodeServices.layer, windows ? NodePath.layerWin32 : NodePath.layerPosix),
+        ),
       );
     expect(result.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBe(expected);
   }),

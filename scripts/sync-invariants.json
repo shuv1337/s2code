@@ -10,6 +10,10 @@
       "pattern": "\\bupstreamName:\\s*\"T3 Code\""
     },
     {
+      "path": "packages/client-runtime/src/accessMatrix.ts",
+      "pattern": "\\bLEGACY_LINKED_MACHINE_PREFIX = \"T3 Code · \""
+    },
+    {
       "path": "docs/user/workflows.md",
       "pattern": "(?:^\\s*const \\{[^}]+\\} = T3;|`T3(?:\\.agent)?`)"
     },
@@ -77,6 +81,15 @@
       "path": "apps/server/src/cloud/bootService.test.ts",
       "name": "[\"fails the macOS handoff when the log or installer is unusable\"]",
       "reason": "Upstream replaced the detached macOS launchd handoff script with a one-shot launchd handoff; the two obsolete detached-script fork tests were replaced with upstream launchd handoff coverage."
+    },
+    {
+      "path": "apps/web/src/components/settings/pairingUrls.test.ts",
+      "reason": "Upstream removed pairingUrls with the pairing link settings rewrite (#62881); the fork's only change there was the fixture host, and the fork's hosted pairing URL coverage stays in apps/web/src/hostedPairing.test.ts."
+    },
+    {
+      "path": "scripts/build-desktop-artifact.test.ts",
+      "name": "[\"rejects an embedded archive built for a different release version\"]",
+      "reason": "Upstream dropped the version from the WSL runtime archive's directory so Windows updates reuse it (#63942); the release version is now checked on the archive file name while staging (WslRuntimeArchiveNameError), not by validateWindowsPackagedPayload."
     }
   ],
   "forkTestRenames": {
@@ -126,6 +139,16 @@
     },
     "apps/server/src/processRunner.test.ts": {
       "[\"ProcessRunner.layer\",\"runs in the server's working directory and fails stdin a command never reads\"]": "[\"ProcessRunner.layer\",\"runs in the server's working directory and reports a child that exits with unread stdin\"]"
+    },
+    "apps/server/src/serverSettings.test.ts": {
+      "[\"moves an HTTP server and its token with $label, and turns on the MCP gateway\"]": "[\"moves an HTTP server and its token with $label\"]",
+      "[\"keeps the old secrets, leaves upstream servers alone, and turns nothing on without legacy servers\"]": "[\"keeps the old secrets and leaves upstream servers alone without legacy servers\"]"
+    },
+    "apps/web/src/cloud/linkEnvironment.test.ts": {
+      "[\"web cloud link environment client\",\"reports why the relay kept the environment after a local unlink\"]": "[\"unlinkEnvironmentFromCloud\",\"reports why the relay kept the environment after a local unlink\"]"
+    },
+    "apps/web/src/components/settings/customModelEditor.logic.test.ts": {
+      "[\"customModelEditor.logic\",\"writes the Grok ACP reasoningEffort option from its preset\"]": "[\"custom model editor\",\"writes the Grok ACP reasoningEffort option from its preset\"]"
     }
   },
   "forkTestMoves": {
@@ -138,7 +161,10 @@
     "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
     "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts",
-    "apps/web/src/components/settings/mcpServerForm.logic.test.ts": "packages/client-runtime/src/mcpServerForm.test.ts"
+    "apps/web/src/components/settings/mcpServerForm.logic.test.ts": "packages/client-runtime/src/mcpServerForm.test.ts",
+    "apps/web/src/cloud/linkEnvironment.test.ts": "packages/client-runtime/src/cloudLink.test.ts",
+    "apps/web/src/components/settings/customModelEditor.logic.test.ts": "packages/client-runtime/src/customModelEditor.test.ts",
+    "apps/web/src/components/settings/providerStatus.test.ts": "packages/client-runtime/src/providerUpdate.test.ts"
   },
   "allowedCiJobs": ["ci"],
   "requiredCiSteps": {

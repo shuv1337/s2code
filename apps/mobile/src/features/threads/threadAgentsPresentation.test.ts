@@ -3,11 +3,12 @@ import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import { type OrchestrationV2SubagentWorkflow } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { subagentThreadTarget } from "@t3tools/client-runtime/state/thread-subagents";
 
 import { resolveSubagentRowPresentation, workflowRail } from "./threadAgentsPresentation";
+
+import type { OrchestrationV2SubagentWorkflow } from "@t3tools/contracts/orchestrationV2";
 
 const base = {
   title: null,

@@ -1,17 +1,19 @@
 import { expect, it } from "@effect/vitest";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   OrchestratorMcpFailure,
-  type PeerLink,
   PROVIDER_ACCOUNT_SYNC_MAX_RECORDS,
   ProviderAccountSyncInput,
   type ProviderAccountUsageLimitRecord,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
+import {
   ProviderDriverKind,
   type ProviderInstanceConfig,
   ProviderInstanceId,
-  type ServerProvider,
-  type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { providerAccountKey } from "@t3tools/shared/providerAccount";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";

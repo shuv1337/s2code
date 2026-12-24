@@ -1,5 +1,5 @@
 import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
-import type { ServerSettings } from "@t3tools/contracts";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 
 type ComposerAliasSettings = Pick<ServerSettings, "modelAliasesEnabled" | "modelAliases">;
 

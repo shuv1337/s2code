@@ -29,7 +29,7 @@ interface Attempt {
 function loadRetryLoop(format: "cjs" | "esm") {
   const require = NodeModule.createRequire(import.meta.url);
   const directory = NodePath.dirname(require.resolve("@cursor/sdk"));
-  const source = NodeFS.readFileSync(NodePath.join(directory, "..", format, "977.js"), "utf8");
+  const source = NodeFS.readFileSync(NodePath.join(directory, "..", format, "858.js"), "utf8");
   const marker = source.indexOf(
     "checkpointHandler:r,runOptions:n,requestId:o,hooks:s,cancellation:",
   );
@@ -72,6 +72,13 @@ function loadRetryLoop(format: "cjs" | "esm") {
   const sdkArgsStart = source.indexOf("ctx:e,state:t,action:r,checkpointHandler:c,", callArgsStart);
   if (callStart < 0 || sdkArgsStart < 0) throw new Error(`Cannot find the ${format} retry call`);
   const guardArgs = source.slice(callArgsStart, sdkArgsStart);
+  // Minified names shift between SDK releases: the guard must receive the object the SDK sends updates through.
+  const interaction = /([\w$]+)=\([^()]*?\{[\w$]+\.observe\([\w$]+\.id\)\},\{sendUpdate:/.exec(
+    source,
+  )![1]!;
+  if (!guardArgs.startsWith(`interaction:${interaction},`)) {
+    throw new Error(`The ${format} retry guard is not wired to the SDK interaction`);
+  }
   const [nonRetriableError, baseError] =
     /class [\w$]+ extends ([\w$]+)\{get kind\(\)\{return"NonRetriableError"\}\}/.exec(source)!;
   const [sdkError] = new RegExp(
@@ -93,6 +100,8 @@ function loadRetryLoop(format: "cjs" | "esm") {
   const dropTrigger = /\}catch\{\}const \w+=([\w$]+)\(\w+,\w+\);void 0!==\w+&&\w+\.noteDrop/.exec(
     loop,
   )![1]!;
+  // No fixture state carries a finished run, so the SDK's finished-run check stays false.
+  const finishedRun = /let \w+=([\w$]+)\(\w+,\w+\)\?\w+\.lastRun:void 0/.exec(loop)![1]!;
   const guardPath = NodePath.join(directory, "..", "s2code-retry.cjs");
   const globals = {
     [initialDelay]: 0,
@@ -116,10 +125,11 @@ function loadRetryLoop(format: "cjs" | "esm") {
     [retryCounter!]: { increment() {} },
     [attemptBucket!]: () => "0",
     [dropTrigger]: () => undefined,
+    [finishedRun]: () => false,
   };
   // Keep the installed call-site arguments; only replace the SDK transport inputs with fixtures.
   return NodeVM.runInNewContext(
-    `${sdkError}; ${nonRetriableError}; ${loop}; (input, E) => ${name}({${guardArgs}...input})`,
+    `${sdkError}; ${nonRetriableError}; ${loop}; (input, ${interaction}) => ${name}({${guardArgs}...input})`,
     globals,
   ) as (input: object, interaction: object) => Promise<void>;
 }
@@ -362,6 +372,7 @@ describe.each(["cjs", "esm"] as const)("Cursor SDK %s retry boundary", (format) 
     await run(
       {
         ctx: { canceled: false },
+        state: { turns: [], rootPromptMessagesJson: [], pendingToolCalls: [] },
         requestId: "continuation",
         runOptions: {},
         checkpointHandler: {},

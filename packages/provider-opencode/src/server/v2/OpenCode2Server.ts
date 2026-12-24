@@ -13,18 +13,17 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import * as OpenCodeServerOwner from "../OpenCodeServerOwner.ts";
+import * as OpenCode2Client from "./OpenCode2ClientService.ts";
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   httpFailureOf,
   isOpenCodeServerUnreachableError,
   openCodeServerUnreachable,
   openCodeTransportFailure,
 } from "../serverReachability.ts";
-import * as OpenCode2Client from "./OpenCode2ClientService.ts";
 
 const INFO_TIMEOUT_MS = 5_000;
 
@@ -54,6 +53,8 @@ export interface OpenCode2Connection extends OpenCode2Client.OpenCode2Api {
   readonly url: string;
   readonly version: string;
   readonly external: boolean;
+  /** What a server T3 started inherits. An external one has its own. */
+  readonly environment: NodeJS.ProcessEnv;
   readonly executorLaunchEnvironment: ReturnType<typeof executorLaunchEnvironment> | undefined;
   /** Assumes daemons at local addresses share T3's network namespace. */
   readonly mcpReachable: Effect.Effect<boolean>;
@@ -208,6 +209,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
       url,
       version,
       external,
+      environment: input.environment,
       executorLaunchEnvironment: launchEnvironment,
       mcpReachable: checkMcpReachability(),
     } satisfies OpenCode2Connection;

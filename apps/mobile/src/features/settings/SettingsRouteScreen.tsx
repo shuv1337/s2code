@@ -15,7 +15,6 @@ import {
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useAuth, useUser } from "@clerk/expo";
-import Constants from "expo-constants";
 import { useNavigationState } from "@react-navigation/native";
 import { use, type ComponentProps } from "react";
 import { Platform, View } from "react-native";
@@ -36,11 +35,7 @@ import { filterSettingsSections, type SettingsSearchRow } from "./settings-searc
 import { usePaneRole } from "../../components/ui/Pane";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { openAccount } from "../layout/account-presentation";
-
-import { hasToolsSettings } from "@t3tools/client-runtime/tools-settings";
-
-import { useAtomValue } from "@effect/atom-react";
-import { mcpFailuresByEnvironmentAtom } from "../../state/presentation";
+import Constants from "expo-constants";
 
 export function SettingsRouteScreen() {
   const list = useSettingsListPlacement();
@@ -140,6 +135,7 @@ function ConfiguredSettingsRouteScreen() {
           onPress: openAccount,
         },
         environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length),
+        accessRow(gt`Sharing & access`, Object.keys(savedConnectionsById).length),
         ...(Platform.OS === "ios" || Constants.expoConfig?.extra?.pushEnabled !== false
           ? [notificationsRow(gt`Notifications`)]
           : []),
@@ -155,6 +151,7 @@ function LocalSettingsRouteScreen() {
     <SettingsList
       connections={[
         environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length),
+        accessRow(gt`Sharing & access`, Object.keys(savedConnectionsById).length),
         ...(Platform.OS === "ios" ? [notificationsRow(gt`Notifications`)] : []),
       ]}
     />
@@ -178,6 +175,16 @@ function environmentsRow(label: string, count: number): SettingsListRow {
     value: `${count}`,
     valuePosition: "trailing",
     target: "SettingsEnvironments",
+  };
+}
+
+function accessRow(label: string, environmentCount: number): SettingsListRow {
+  return {
+    id: "SettingsAccess",
+    icon: "person.2",
+    label,
+    disabled: environmentCount === 0,
+    target: "SettingsAccess",
   };
 }
 
@@ -241,7 +248,6 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
-  const mcpFailures = useAtomValue(mcpFailuresByEnvironmentAtom);
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
@@ -285,14 +291,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
-        // As on web, only once an environment has MCP servers, one that failed, or the gateway on.
-        ...(selectedTargets.some(
-          (target) =>
-            hasToolsSettings(target.serverConfig.settings) ||
-            mcpFailures.some((entry) => entry.environmentId === target.environmentId),
-        )
-          ? [serverPage("SettingsTools", "wrench.and.screwdriver", gt`Tools`)]
-          : []),
+        serverPage("SettingsTools", "wrench.and.screwdriver", gt`Tools`),
       ],
     },
     {

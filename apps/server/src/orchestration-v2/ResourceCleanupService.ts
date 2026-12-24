@@ -1,4 +1,3 @@
-import { ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -18,6 +17,8 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { lifecycleReleasesSession } from "./deviceSessionLifecycle.ts";
+
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 export class ResourceCleanupError extends Schema.TaggedError<ResourceCleanupError>()(
   "ResourceCleanupError",

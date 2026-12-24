@@ -1,6 +1,7 @@
 import { assert, test } from "vite-plus/test";
 import { makeMethods } from "@effect/vitest";
-import { ThreadId, type WatchThreadSummary } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WatchThreadSummary } from "@t3tools/contracts/watch";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as WatchService from "./WatchService.ts";

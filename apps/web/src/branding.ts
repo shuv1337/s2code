@@ -1,10 +1,11 @@
-import type { DesktopAppBranding } from "@t3tools/contracts";
 import { PRODUCT_TESTFLIGHT_URL, resolveProductDownload } from "@t3tools/shared/productIdentity";
 import {
   formatAppDisplayName,
   resolveHostedAppChannelLabel,
   resolveWebAppStageLabel,
 } from "./branding.logic";
+
+import type { DesktopAppBranding } from "@t3tools/contracts/ipc";
 
 function readInjectedDesktopAppBranding(): DesktopAppBranding | null {
   if (typeof window === "undefined") {

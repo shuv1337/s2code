@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { Linking } from "react-native";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import * as Dialog from "../../components/ui/Dialog";
 import type { IosPushPreference } from "../../persistence/ios-push-preferences";

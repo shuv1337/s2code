@@ -6,7 +6,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
@@ -30,6 +29,11 @@ import type { PinnedRuntimeProgress } from "../cloud/pinnedRuntime.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
 
 import * as Option from "effect/Option";
+
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
+import * as Prompt from "effect/cli/Prompt";
 
 export const layer = (config: ServerConfig.ServerConfig["Service"]) =>
   Layer.unwrap(

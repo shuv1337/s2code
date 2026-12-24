@@ -1,11 +1,11 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import {
-  type EnvironmentId,
-  managedCapabilityDenial,
   PROVIDER_ACCOUNT_SYNC_MAX_RECORDS,
   ProviderAccountSyncResult,
   ProviderAccountUsageLimitRecord,
-  type PeerLink,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

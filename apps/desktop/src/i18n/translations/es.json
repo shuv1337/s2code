@@ -114,6 +114,7 @@
   "8930286b4c6e67d8": "Ninguna autoridad de confianza emitió este certificado.",
   "8a377dbaf8e3aa33": "Minimizar",
   "8ac85f6f6b935f15": "El servidor no escribió ninguna salida.",
+  "7ac6c5e098aabe51": "Se agotó el tiempo de espera de wslpath mientras esperaba una respuesta de WSL.",
   "8b7c108f4c450ea9": "Rehacer",
   "8cfcc2b2943aae3e": "Elige una llave de acceso",
   "8d0e24a49eef1cd1": "Comprueba el servidor de desarrollo y vuelve a intentarlo.",

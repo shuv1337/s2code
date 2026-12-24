@@ -2,7 +2,6 @@ import {
   type DpopVerificationFailureCode as DpopVerificationFailureCodeType,
   verifyDpopProof,
 } from "@t3tools/shared/dpop";
-import type { DpopFailureReason } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -18,6 +17,8 @@ import {
 } from "./EnvironmentAuth.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import { getPublicRequestUrl } from "../requestUrl.ts";
+
+import type { DpopFailureReason } from "@t3tools/contracts/baseSchemas";
 
 export const DPOP_REPLAY_MARKER_PREFIX = "dpop-proof-";
 

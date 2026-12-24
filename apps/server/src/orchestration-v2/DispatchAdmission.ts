@@ -1,6 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Receipt identity is a pure synchronous digest; Effect Crypto requires a runtime service.
 import * as NodeCrypto from "node:crypto";
-import { WatchCommandErrorCode, type OrchestrationV2ServerCommand } from "@t3tools/contracts";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import { WatchCommandErrorCode } from "@t3tools/contracts/watch";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

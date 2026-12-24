@@ -1,4 +1,3 @@
-import { TextGenerationError } from "@t3tools/contracts";
 import { readCustomModelEntries } from "@t3tools/shared/model";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
@@ -17,6 +16,8 @@ import {
   makeAcpRegistryManagementRuntime,
   type AcpRegistryConfigurationProbeInput,
 } from "./probe.ts";
+
+import { TextGenerationError } from "@t3tools/contracts/git";
 
 const TIMEOUT = "3 minutes";
 const isTextGenerationError = Schema.is(TextGenerationError);

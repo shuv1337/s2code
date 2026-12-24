@@ -12,7 +12,6 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import type { EnvironmentId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useRef, useState } from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
@@ -41,6 +40,8 @@ import { leaveSettingsPage } from "../settings/settings-navigation";
 import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
 import { Button } from "../../components/ui/Button";
 import { openAccount } from "../layout/account-presentation";
+
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 type ConnectionsNewRouteParams = {
   readonly mode?: string;

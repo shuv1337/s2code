@@ -1,27 +1,24 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient } from "effect/http";
-import { ChildProcessSpawner } from "effect/process";
+import * as HttpClient from "effect/http/HttpClient";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import {
-  DEFAULT_SERVER_SETTINGS,
-  SecretProviderId,
-  SecretProviderKind,
-  VcsProcessTimeoutError,
-} from "@t3tools/contracts";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import { DEFAULT_SERVER_SETTINGS, SecretProviderKind } from "@t3tools/contracts/settings";
+import { VcsProcessTimeoutError } from "@t3tools/contracts/vcs";
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
-import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
-import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubSourceControlProvider from "./GitHubSourceControlProvider.ts";
 
@@ -51,7 +48,7 @@ function harness(
   signedOut: ReadonlyArray<string> = [],
   tokens: Record<string, string> = {},
   activeLogin: string | null = "personal",
-  tokenTimesOut = false,
+  tokenFailure?: "timeout" | "--hostname" | "--user",
   loginAtDefaultLookup = activeLogin,
 ) {
   const calls: Array<ReadonlyArray<string>> = [];
@@ -67,15 +64,25 @@ function harness(
           stderrTruncated: false,
         };
       }
+      if (tokenFailure && input.args.includes(tokenFailure)) {
+        expect(input.allowNonZeroExit).toBe(true);
+        return {
+          exitCode: ChildProcessSpawner.ExitCode(1),
+          stdout: "",
+          stderr: `unknown flag: ${tokenFailure}\n\nUsage:  gh auth <command> [flags]\n`,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        };
+      }
       const hasUser = input.args.includes("--user");
       if (!hasUser) activeLogin = loginAtDefaultLookup;
       const userIndex = input.args.indexOf("--user");
       const user = hasUser ? input.args[userIndex + 1] : undefined;
       if (user !== undefined && signedOut.includes(user)) {
         return {
-          exitCode: ChildProcessSpawner.ExitCode(0),
+          exitCode: ChildProcessSpawner.ExitCode(1),
           stdout: "",
-          stderr: "",
+          stderr: "no oauth token found",
           stdoutTruncated: false,
           stderrTruncated: false,
         };
@@ -105,7 +112,7 @@ function harness(
       };
     });
   const run: typeof answer = (input) =>
-    tokenTimesOut && input.args[0] === "auth"
+    tokenFailure === "timeout" && input.args[0] === "auth"
       ? Effect.sync(() => calls.push(input.args)).pipe(
           Effect.andThen(
             new VcsProcessTimeoutError({
@@ -261,6 +268,33 @@ describe("GitHubCredentials", () => {
     },
   );
 
+  it.effect("recommends updating gh when auth token rejects --hostname", () => {
+    const { layer } = harness({}, [], {}, "personal", "--hostname");
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const error = yield* Effect.flip(credentials.get("github.com"));
+      expect(error._tag).toBe("GitHubCliOutdatedError");
+      expect(error.message).toMatch(/update|upgrade/i);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("uses the active login when gh rejects --user for a repository rule", () => {
+    const { layer } = harness(
+      { "github.com": { repositories: { "acme/web": "work" } } },
+      [],
+      {},
+      "personal",
+      "--user",
+    );
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const credential = yield* credentials.get("github.com", "acme/web");
+      expect(Redacted.value(credential.token)).toBe("active-token");
+      expect(credential.account).toBe("personal");
+      expect(credential.ruled).toBeUndefined();
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("falls back to the active login when the pinned one is no longer signed in", () => {
     const { layer, calls } = harness({ "github.com": { account: "gone" } }, ["gone"]);
     return Effect.gen(function* () {
@@ -284,7 +318,7 @@ describe("GitHubCredentials", () => {
       ["work"],
       {},
       "work",
-      false,
+      undefined,
       "personal",
     );
     return Effect.gen(function* () {
@@ -313,7 +347,7 @@ describe("GitHubCredentials", () => {
   );
 
   it.effect("remembers a gh that timed out, so the next readers do not each wait on it", () => {
-    const { layer, calls } = harness({}, [], {}, "personal", true);
+    const { layer, calls } = harness({}, [], {}, "personal", "timeout");
     const tokenRuns = () => calls.filter((args) => args[0] === "auth").length;
     return Effect.gen(function* () {
       const credentials = yield* GitHubCredentials.GitHubCredentials;
@@ -336,7 +370,7 @@ describe("GitHubCredentials", () => {
   });
 
   it.effect("backs off timed-out gh lookups 30s -> 60s -> 120s -> 300s (capped) per host", () => {
-    const { layer, calls } = harness({}, [], {}, "personal", true);
+    const { layer, calls } = harness({}, [], {}, "personal", "timeout");
     const tokenRuns = () => calls.filter((args) => args[0] === "auth").length;
     return Effect.gen(function* () {
       const credentials = yield* GitHubCredentials.GitHubCredentials;

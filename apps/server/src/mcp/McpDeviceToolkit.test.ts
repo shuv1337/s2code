@@ -1,45 +1,49 @@
 import { describe, expect, it } from "@effect/vitest";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { agentDeviceSession } from "../device/AgentDeviceTarget.ts";
 import {
-  DeviceHostUnavailableError,
-  DeviceId,
   EnvironmentId,
   EventId,
   MessageId,
-  NodeId,
   RunId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadShell,
-  ProviderInstanceId,
   ThreadId,
+  NodeId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  DeviceHostUnavailableError,
+  DeviceId,
   DeviceOperationError,
-} from "@t3tools/contracts";
-import * as Deferred from "effect/Deferred";
+} from "@t3tools/contracts/device";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+
+import * as DeviceService from "../device/DeviceService.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as McpHttpServer from "./McpHttpServer.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { agentDeviceSession } from "../device/AgentDeviceTarget.ts";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import * as Deferred from "effect/Deferred";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { McpSchema, McpServer } from "effect/ai";
-
 import * as ServerConfig from "../config.ts";
-import * as DeviceService from "../device/DeviceService.ts";
 import * as DeviceHost from "../device/DeviceHost.ts";
 import * as DeviceSessionReconciler from "../orchestration-v2/DeviceSessionReconciler.ts";
-import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import * as McpHttpServer from "./McpHttpServer.ts";
-import * as McpInvocationContext from "./McpInvocationContext.ts";
-import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
-
-import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const environmentId = EnvironmentId.make("environment-device-test");
 const threadId = ThreadId.make("thread-device-test");
@@ -442,6 +446,7 @@ it.effect("registers the device tools and returns the screenshot as image conten
 
 it.effect("rejects unavailable agent access before booting or opening a device", () => {
   const layerUnavailable = Layer.mock(DeviceService.DeviceService)({
+    state: Effect.succeed(state),
     list: Effect.succeed(state),
     agentReadinessIfSupported: () =>
       Effect.fail(

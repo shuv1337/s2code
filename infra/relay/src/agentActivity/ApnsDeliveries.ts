@@ -10,7 +10,6 @@ import {
   RelayAgentAwarenessPreferences as RelayAgentAwarenessPreferencesSchema,
   RelayDeliveryKind as RelayDeliveryKindSchema,
 } from "@t3tools/contracts/relay";
-import { hashIosPushClaim } from "@t3tools/shared/iosPushClaim";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -49,10 +48,14 @@ import { withSpanAttributes } from "../observability.ts";
 
 import {
   alertForAttentionTransition,
+  alertForActivityRows,
+  alertForFirstResult,
   alertForNewlyTerminal,
   rowPhasesChanged,
   shouldAlertForActivity,
 } from "./agentActivityAlerts.ts";
+import { hashIosPushClaim } from "@t3tools/shared/iosPushClaim";
+
 const MIN_LIVE_ACTIVITY_UPDATE_INTERVAL_MS = 15_000;
 const FRESHLY_ARMED_GRACE_MS = 2 * 60 * 1_000;
 const DIRECT_IOS_PUSH_CLAIM_TTL_MS = 60 * 60_000;
@@ -224,6 +227,7 @@ function notificationForState(input: {
 function chooseLiveActivityDelivery(input: {
   readonly target: LiveActivities.TargetRow;
   readonly aggregate: RelayAgentActivityAggregateState | null;
+  readonly state?: RelayAgentActivityState | null;
   readonly nowMs: number;
   readonly replay?: boolean;
 }): ChosenLiveActivityDelivery | "suppressed" | null {
@@ -261,6 +265,7 @@ function chooseLiveActivityDelivery(input: {
   }
   const nextAggregate = input.aggregate;
   const previousAggregate = parseAggregate(input.target.last_aggregate_json);
+  const { state } = input;
   return shouldUpdateLiveActivity({
     previousAggregate,
     nextAggregate,
@@ -284,7 +289,16 @@ function chooseLiveActivityDelivery(input: {
               preferences,
               nowMs: input.nowMs,
               includeUnobserved: true,
-            })),
+            }) ??
+            (previousAggregate === null && state
+              ? alertForFirstResult({
+                  nextAggregate,
+                  preferences,
+                  nowMs: input.nowMs,
+                  isPublished: (row) =>
+                    row.environmentId === state.environmentId && row.threadId === state.threadId,
+                })
+              : null)),
       }
     : "suppressed";
 }
@@ -698,6 +712,7 @@ const make = Effect.gen(function* () {
       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
     }
     if (alert && aggregate !== null) {
+      const queuedAlert = alert;
       const preferences = parsePreferences(currentTarget.preferences_json);
       const targetHash = currentTarget.push_token && hashIosPushClaim(currentTarget.push_token);
       const rowAllowed = (row: (typeof aggregate.activities)[number]) =>
@@ -719,7 +734,22 @@ const make = Effect.gen(function* () {
             ...transition,
             nowMs: now.epochMilliseconds,
             includeUnobserved: true,
-          }));
+          }) ??
+          (transition.previousAggregate === null
+            ? alertForFirstResult({
+                nextAggregate: aggregate,
+                preferences,
+                rowAllowed,
+                nowMs: now.epochMilliseconds,
+                // The job names no thread, so its alert text identifies the published row.
+                isPublished: (row) => {
+                  const rowAlert = alertForActivityRows([row]);
+                  return (
+                    rowAlert?.title === queuedAlert.title && rowAlert.body === queuedAlert.body
+                  );
+                },
+              })
+            : null));
     } else {
       alert = null;
     }

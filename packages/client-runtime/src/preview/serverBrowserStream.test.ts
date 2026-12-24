@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-
-import { PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE } from "@t3tools/contracts";
+import {
+  PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
+  PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
+} from "@t3tools/contracts/preview";
 
 import { createPreviewStreamClient, type PreviewStreamControl } from "./serverBrowserStream.ts";
-import { PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE } from "@t3tools/contracts";
 
 class FakeSocket extends EventTarget {
   static readonly OPEN = 1;

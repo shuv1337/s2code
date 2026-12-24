@@ -1,29 +1,25 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  ProviderDriverKind,
-  AgentMcpServers as AgentMcpServersPayload,
-  ProjectId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentMcpServers from "./AgentMcpServers.ts";
-import * as McpServerIcons from "./McpServerIcons.ts";
+import { parseClaudeJson, parseCodexToml } from "./AgentMcpServers.ts";
+import { AgentMcpServers as AgentMcpServersPayload } from "@t3tools/contracts/agentTools";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import {
-  parseClaudeJson,
-  parseCodexToml,
   parseCursorJson,
   parseLiteralMcpServersJson,
   parseOpenCodeJson,
 } from "./AgentMcpServers.ts";
+import * as McpServerIcons from "./McpServerIcons.ts";
 
 const fakeCredential = (agent: string, position: string) =>
   `obviously-fake-${agent}-${position}-credential`;

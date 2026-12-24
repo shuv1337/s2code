@@ -1,42 +1,56 @@
+import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg } from "gt-react-native";
 
 import {
   EnvironmentId as EnvironmentIdSchema,
-  ModelAliasName,
-  ModelSelection as ModelSelectionSchema,
+  ForwardCompatibleArray,
+  ForwardCompatibleOptional,
+  ProjectId as ProjectIdSchema,
+  type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
+import {
   ComposerContextId,
   ComposerContextRecord,
   COMPOSER_CONTEXT_MAX_RECORDS,
-  ForwardCompatibleArray,
   OrchestrationMessageContext,
-  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  ProjectId as ProjectIdSchema,
-  ProviderInteractionMode as ProviderInteractionModeSchema,
+} from "@t3tools/contracts/composerContext";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
   ProviderOptionSelection as ProviderOptionSelectionSchema,
-  RuntimeMode as RuntimeModeSchema,
-  type EnvironmentId,
-  type ModelSelection,
-  type ProjectId,
-  type ProviderInteractionMode,
   type ProviderOptionSelection,
+} from "@t3tools/contracts/model";
+import {
+  ModelSelection as ModelSelectionSchema,
+  type ModelSelection,
+} from "@t3tools/contracts/modelSelection";
+import {
+  ProviderInteractionMode as ProviderInteractionModeSchema,
+  RuntimeMode as RuntimeModeSchema,
+  type ProviderInteractionMode,
   type RuntimeMode,
-  type ScopedThreadRef,
-  type ServerSettings,
-  type ThreadId,
-  ForwardCompatibleOptional,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerPolicy";
 import * as Schema from "effect/Schema";
 import { useEffect, useState } from "react";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Option from "effect/Option";
 import { lazyScopedThreadKeySet, parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import type {
   EnvironmentShellState,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import {
+  mergeSavedDraftAttachments,
+  readSavedDrafts,
+  UnreadableSavedDraft,
+} from "@t3tools/client-runtime/state/saved-drafts";
 import { draftModelPickMatchesThread } from "@t3tools/shared/model";
-import { draftModelPickMatchesPoolSeat } from "@t3tools/shared/usageLimits";
 
 import { writeFileAtomically } from "../lib/atomic-file";
 import { createComposerContextHistory, referencedComposerContext } from "../lib/composerContext";
@@ -48,6 +62,7 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 import { imageMimeType } from "@t3tools/shared/image";
+import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import {
@@ -80,17 +95,9 @@ import {
   composerAttachmentUploadKey,
   composerDraftEnvironmentId,
 } from "../lib/composerAttachmentUploadQueue";
-
-import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
-import { voiceMessageDuration } from "@t3tools/shared/speech";
-
-import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
-
-import {
-  mergeSavedDraftAttachments,
-  readSavedDrafts,
-  UnreadableSavedDraft,
-} from "@t3tools/client-runtime/state/saved-drafts";
+import { ModelAliasName } from "@t3tools/contracts/modelAliases";
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import { draftModelPickMatchesPoolSeat } from "@t3tools/shared/usageLimits";
 
 const COMPOSER_DRAFTS_SCHEMA_VERSION = 1;
 const COMPOSER_DRAFTS_DIRECTORY = "composer-drafts";

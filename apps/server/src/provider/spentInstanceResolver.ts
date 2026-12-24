@@ -1,11 +1,10 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { type ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   resolveProjectProviderInstanceEnabled,
-  type ModelSelection,
-  type ProjectId,
-  type ProviderDriverKind,
-  ProviderInstanceId,
   type ServerSettings as ServerSettingsValue,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import {
   pickUsageLimitPoolStart,
   pickUsageLimitReplacement,

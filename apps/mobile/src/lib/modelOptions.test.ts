@@ -1,16 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  DEFAULT_SERVER_SETTINGS,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ModelSelection,
-  type OrchestrationV2ThreadProjection,
-  type ServerConfig,
-  type ServerSettings,
-} from "@t3tools/contracts";
-import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 
 import {
   buildModelOptions,
@@ -19,11 +13,12 @@ import {
   isModelSelectionUnavailable,
   resolveDefaultableModelSelection,
   resolveNewTaskModelSelection,
-  resolvePendingHandoffTarget,
   resolveSelectableModelSelection,
-  resolveUsageLimitPoolSelection,
   type ModelOption,
 } from "./modelOptions";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
+import { resolvePendingHandoffTarget, resolveUsageLimitPoolSelection } from "./modelOptions";
 
 const cursorDriver = ProviderDriverKind.make("cursor");
 const spentMember = ProviderInstanceId.make("cursor_spent");

@@ -1,4 +1,5 @@
-import type { OrchestrationV2AppThread, ServerSettings } from "@t3tools/contracts";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import type { ComposerDispatchMode } from "./state/composerDispatch.ts";
 
 type AliasSettings = Pick<ServerSettings, "modelAliasesEnabled" | "modelAliases">;

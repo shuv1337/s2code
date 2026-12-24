@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderAccountUsageLimitRecord } from "@t3tools/contracts/orchestratorMcp";
 import {
-  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ProviderAccountUsageLimitRecord,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
-  type ServerProvider,
-  type ServerProviderAuth,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderAuth } from "@t3tools/contracts/server";
 import { providerAccountKey } from "@t3tools/shared/providerAccount";
 
 import {

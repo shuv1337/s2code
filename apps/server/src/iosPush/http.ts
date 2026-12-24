@@ -1,10 +1,10 @@
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationReadScope,
-  EnvironmentHttpApi,
   EnvironmentHttpBadRequestError,
   EnvironmentHttpForbiddenError,
   EnvironmentHttpInternalServerError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentConnectHttp";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { IosPushRegistration } from "@t3tools/contracts/iosPush";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

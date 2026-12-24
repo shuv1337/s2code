@@ -2,35 +2,37 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { updatingTroubleshootingUrl } from "@t3tools/contracts/server";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as SqlClient from "effect/sql/SqlClient";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { forkCliCommand, hostShellWord } from "../cli/invocation.ts";
+import { hostShellWord } from "../cli/invocation.ts";
 import { servicePreflightCommand, trialUnderLauncher } from "../cli/servicePreflight.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import {
   BUILD_MIGRATION_HEAD,
   LATEST_DEADLINE_BREAKING_MIGRATION_ID,
   migrationManifest,
-  runMigrations,
 } from "../persistence/Migrations.ts";
+
+import * as ProcessRunner from "../processRunner.ts";
+import { runServicePreflight, runStagedServicePreflight } from "./servicePreflight.ts";
+import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as SqlClient from "effect/sql/SqlClient";
+import { forkCliCommand } from "../cli/invocation.ts";
+import { runMigrations } from "../persistence/Migrations.ts";
 import CommandReceiptIdentity from "../persistence/ForkMigrations/0001_CommandReceiptIdentity.ts";
 import WatchPairingRequests from "../persistence/ForkMigrations/0002_WatchPairingRequests.ts";
 import PeerLinks from "../persistence/Migrations/070_PeerLinks.ts";
 import PeerLinkFence from "../persistence/Migrations/071_PeerLinkFence.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-
-import * as ProcessRunner from "../processRunner.ts";
-import { runServicePreflight, runStagedServicePreflight } from "./servicePreflight.ts";
-import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 
 // regression: #13239 a stale CLI shadowing the updated one kept "updating" to itself
 it.each([1])("blocks legacy launcher protocol %i with exact recovery steps", (launcherProtocol) => {
@@ -115,6 +117,46 @@ it.each([
 
   expect(result.status).toBe(status);
   if (result.status === "blocked") expect(result.reason).toContain("`t3 update --yes`");
+});
+
+it.each([
+  [
+    "an old launcher whose installed service already starts a safe one",
+    {
+      runningLauncherVersion: "0.1.17-nightly.20261217.6347",
+      nextLauncherVersion: "0.1.18-nightly.20261223.6656",
+      restartCommand: "t3 service restart --base-dir /home/me/.t3",
+    },
+    "Run `t3 service restart --base-dir /home/me/.t3`",
+  ],
+  [
+    "an old launcher whose service would start an old launcher again",
+    {
+      runningLauncherVersion: "0.1.17-nightly.20261217.6347",
+      nextLauncherVersion: "0.1.17-nightly.20261217.6347",
+      restartCommand: "t3 service restart --base-dir /home/me/.t3",
+    },
+    "The running t3@0.1.17-nightly.20261217.6347 service launcher cannot update safely.",
+  ],
+  [
+    "an unverified running launcher",
+    { runningLauncherVersion: null },
+    "Could not verify that the running service launcher can update safely.",
+  ],
+] as const)("blocks %s with short copy and a More info link", (_, trial, prefix) => {
+  const result = runServicePreflight({
+    databasePath: "/missing/statev2.sqlite",
+    launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+    trial: { ...noMemory, ...trial },
+    version: "9.8.7",
+  });
+
+  expect(result.status).toBe("blocked");
+  if (result.status !== "blocked") return;
+  const moreInfo = `More info: ${updatingTroubleshootingUrl("update-refused-old-service-launcher")}`;
+  expect(result.reason.startsWith(prefix)).toBe(true);
+  expect(result.reason).toContain("nothing was changed");
+  expect(result.reason.endsWith(moreInfo)).toBe(true);
 });
 
 const makeDatabase = Effect.fn("makeDatabase")(function* () {
@@ -271,14 +313,16 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       const home = path.resolve("/home/me");
       const baseDir = path.join(home, directory);
       const databasePath = path.join(baseDir, "userdata", file);
-      const { reason } = yield* askPreflight(
+      const { reason, version } = yield* askPreflight(
         databasePath,
         JSON.stringify({ ...launcher, update: timedOut }),
         {},
       ).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
       const word = hostShellWord(yield* HostProcess.Platform, baseDir);
       expect(reason).toContain(`copy ${databasePath} and any -wal and -shm files`);
-      expect(reason).toContain(`\`${forkCliCommand(`update --yes --base-dir ${word}`)}\``);
+      expect(reason).toContain(
+        `\`${forkCliCommand(`update ${version} --yes --base-dir ${word}`)}\``,
+      );
     }),
   );
 

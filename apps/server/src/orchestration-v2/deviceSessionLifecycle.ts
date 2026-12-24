@@ -1,4 +1,5 @@
-import type { DeviceSession, OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import type { DeviceSession } from "@t3tools/contracts/device";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 /** A panel opened after the thread was put away belongs to the new visit. */

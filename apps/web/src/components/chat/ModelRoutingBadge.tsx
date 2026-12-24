@@ -1,4 +1,4 @@
-import type { ModelRouting } from "@t3tools/contracts";
+import type { ModelRouting } from "@t3tools/contracts/modelAliases";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useGT } from "gt-react";
 

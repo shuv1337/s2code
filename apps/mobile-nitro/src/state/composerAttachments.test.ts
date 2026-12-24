@@ -1,34 +1,35 @@
 import type { EditQueuedRunInput } from "@t3tools/client-runtime/operations";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
-  ATTACHMENT_UPLOAD_CHUNK_BYTES,
-  AuthOrchestrationOperateScope,
-  ChatAttachmentId,
-  ComposerContextId,
   MessageId,
-  ProviderInstanceId,
   RunId,
   EnvironmentId,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
   ProjectId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ChatAttachmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
+import { ComposerContextId } from "@t3tools/contracts/composerContext";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 
 import {
+  addPastedImages,
   addPastedTextAttachment,
-  addSharedAttachmentFiles,
   clearDraftAttachments,
   draftImportsPending,
   readDraftAttachments,
   restoreDraftAttachments,
   takeDraftAttachments,
   uploadAttachmentsForSend,
-  uploadStatusesAtom,
 } from "./composerAttachments.ts";
 import {
   composerDraftContext,
@@ -36,6 +37,8 @@ import {
   setComposerDraftText,
   setNewChatTarget,
 } from "./composerDrafts.ts";
+import { ATTACHMENT_UPLOAD_CHUNK_BYTES } from "@t3tools/contracts/assets";
+import { addSharedAttachmentFiles, uploadStatusesAtom } from "./composerAttachments.ts";
 
 const {
   registry,
@@ -69,6 +72,7 @@ vi.mock("app-t3uikit", () => ({
     importAttachmentFiles = importAttachmentFiles;
   },
 }));
+vi.mock("nitro-ui-core", () => ({ Platform: { OS: "ios" } }));
 vi.mock("./preferences.ts", () => ({
   readPreferences: () => ({ resizeImageAttachments: true }),
 }));
@@ -739,6 +743,45 @@ it("falls back to single-request uploadCacheFile when chunkedUploads is absent",
   });
   expect(uploadCacheFile).toHaveBeenCalledTimes(1);
   expect(uploadCacheFileSlice).not.toHaveBeenCalled();
+});
+
+it("attaches a document pasted on iOS under its original name, within the server's file cap", async () => {
+  const { environmentId } = environment("paste-file", "reconnecting", {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: 10 } } },
+  });
+  const staged = "0F4C2A52-9A31-4F0E-8C55-1B2D3E4F5A6B";
+  const file = (name: string, sizeBytes: number) => ({
+    path: `composer-attachments/${name}`,
+    name: `${staged}-${name}`,
+    mimeType: "application/pdf",
+    sizeBytes,
+    kind: "file",
+    width: 0,
+    height: 0,
+    thumbnailPath: "",
+  });
+  importAttachmentFiles.mockResolvedValue({
+    attachments: [file("Q3 report 100%.pdf", 5), file("scan.pdf", 11)],
+    failedNames: [],
+  });
+  const onFailure = vi.fn();
+
+  await addPastedImages({
+    key: "paste-file-draft",
+    environmentId,
+    existingCount: 0,
+    fileURLs: [
+      `file:///tmp/t3-composer-paste/${staged}-Q3%20report%20100%25.pdf`,
+      `file:///tmp/t3-composer-paste/${staged}-scan.pdf`,
+    ],
+    providerFailed: false,
+    onFailure,
+  });
+
+  expect(readDraftAttachments("paste-file-draft")).toMatchObject([
+    { kind: "file", name: "Q3 report 100%.pdf", sizeBytes: 5 },
+  ]);
+  expect(onFailure).toHaveBeenCalledTimes(1);
 });
 
 vi.mock("../features/notifications/pushRegistration.ts", () => ({}));

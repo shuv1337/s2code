@@ -1,4 +1,4 @@
-import { type ModelSelection } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   createModelSelection,
   modelSelectionsEqual,
@@ -51,7 +51,11 @@ export function RefusalFailbackSettings() {
       ? providersByEnvironment.get(representative.environmentId)
       : undefined) ?? EMPTY_SERVER_PROVIDERS;
   const entries = providerInstanceEntriesFor(providers, settings, scopeTarget?.projectId ?? null);
-  const modelDisabledReason = useScopedModelDisabledReason(settings, entries);
+  const modelDisabledReason = useScopedModelDisabledReason(
+    "defaultModelSelection",
+    settings,
+    entries,
+  );
 
   const { enabled, target: failbackTarget } = settings.refusalFailback;
   const firstRefusalFailback = targets[0]?.settings.refusalFailback;

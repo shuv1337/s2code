@@ -1,7 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Legacy secret names are sha256 digests computed while reading the file.
 import * as NodeCrypto from "node:crypto";
 
-import { suggestMcpServerName } from "@t3tools/contracts";
+import { suggestMcpServerName } from "@t3tools/contracts/agentTools";
 import * as Predicate from "effect/Predicate";
 
 import { mcpServerSecretName } from "./mcpServerSecrets.ts";
@@ -261,7 +261,6 @@ export function migrateLegacyMcpServers(file: unknown): LegacyMcpServersMigratio
       !Predicate.isObject(file.projectSettingsOverrides)
         ? {}
         : { projectSettingsOverrides }),
-      ...(migratedServers.length === 0 ? {} : { mcpGatewayEnabled: true }),
     },
     secretCopies,
     migratedServers,

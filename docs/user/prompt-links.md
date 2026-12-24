@@ -26,7 +26,7 @@ https://s2code.example/new?pr=owner/name/123&prompt=Fix%20the%20failing%20check
 
 ## How links open
 
-S2Code has no default hosted web client. When you configure one, it can offer to open a link in the app or in the current browser.
+S2Code has no default hosted web client. When you configure one, it can offer to open a link in the app or in the current browser. If links always open the app, clear **Remember my choice** on that page to be asked again. Reloading the page or going back to it doesn't open the app a second time; use the button on the page.
 
 - **No `repo`**: Opens a no-project draft on your last-used machine.
 - **`repo`**: Opens in your most recent project for that repo (or offers **Clone** / **Use without project**).
