@@ -1,4 +1,23 @@
+import { describe, expect, it } from "@effect/vitest";
+import {
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+  EventId,
+  EnvironmentId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ThreadShell,
+  OrchestrationV2AppThread,
+  OrchestrationV2Command,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ShellSnapshot,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
+
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -23,34 +42,22 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Context from "effect/Context";
-import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import type { PullRequestSummary } from "@t3tools/contracts/pullRequest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings as ContractServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts/settings";
 import {
   SourceControlProviderError,
   SourceControlProviderKind,
-  DEFAULT_SERVER_SETTINGS,
-  ProjectId,
-  EventId,
-  ProviderInstanceId,
-  RuntimeRequestId,
-  ThreadId,
-  type OrchestrationProjectShell,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2Command,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ThreadShell,
-  type PullRequestSummary,
-  type ServerSettings as ContractServerSettings,
-  type ServerSettingsPatch,
-  EnvironmentId,
-} from "@t3tools/contracts";
-import { describe, expect, it } from "@effect/vitest";
+} from "@t3tools/contracts/sourceControl";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 
 const NOW_MSWithReplay = Date.parse("2026-06-10T12:00:00.000Z");
 const DAY_MSWithReplay = 24 * 60 * 60 * 1_000;

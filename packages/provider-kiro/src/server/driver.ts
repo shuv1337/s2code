@@ -1,4 +1,3 @@
-import { ProviderDriverKind, TextGenerationError } from "@t3tools/contracts";
 import { KiroSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -33,6 +32,9 @@ import {
   checkKiroProviderStatus,
   kiroDefaultModelId,
 } from "./status.ts";
+
+import { TextGenerationError } from "@t3tools/contracts/git";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 const DRIVER_KIND = ProviderDriverKind.make("kiro");
 const decodeKiroSettings = Schema.decodeSync(KiroSettings);

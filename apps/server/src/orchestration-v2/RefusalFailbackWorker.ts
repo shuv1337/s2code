@@ -1,19 +1,15 @@
-import {
-  CommandId,
-  MessageId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ExecutionNode,
-  type OrchestrationV2Run,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2TurnItem,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-  type RunId,
-  type ServerProvider,
-  type ServerSettings as ServerSettingsValue,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2Run,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2ServerCommand,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings as ServerSettingsValue } from "@t3tools/contracts/settings";
 import {
   latestExecutedRun,
   latestRootProviderFailure,

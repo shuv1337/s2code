@@ -3,13 +3,14 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { EnvironmentThread } from "@t3tools/client-runtime/state/shell";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { OutboxPairings } from "../connection/storage.ts";
 import type { QueuedNewChat } from "./threadOutbox.ts";

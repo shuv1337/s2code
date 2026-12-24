@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { DesktopUpdateState } from "@t3tools/contracts";
 
 import {
   getDesktopUpdateButtonTooltip,
@@ -10,6 +9,8 @@ import {
 import { getDesktopUpdateReleaseHistoryUrl } from "./desktopUpdate.logic";
 import { getDesktopUpdateReleaseUrl } from "./desktopUpdate.logic";
 import { canCheckForUpdate } from "./desktopUpdate.logic";
+
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 
 const baseState: DesktopUpdateState = {
   enabled: true,

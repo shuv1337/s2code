@@ -6,23 +6,25 @@ import {
   getSettingsSearchTargetScope,
   isSettingsSearchScopeAvailable,
   searchSettings,
-  settingsNavGroups,
   SETTINGS_NAV_LABELS,
   SETTINGS_SECTION_LABELS,
   type SettingsSearchItem,
 } from "./settingsSearch";
-import { sourceControlHostSettingsSearchId } from "./settingsSearch";
-import { movedSettingsPath } from "./settingsSearch";
+import {
+  settingsNavGroups,
+  sourceControlHostSettingsSearchId,
+  movedSettingsPath,
+  SETTINGS_SEARCH_ITEMS,
+  getThreadAutoSettlementSearchAvailability,
+  sourceControlHostSearchItems,
+} from "./settingsSearch";
 import fr from "../../i18n/translations/fr.json";
-import { SETTINGS_SEARCH_ITEMS } from "./settingsSearch";
 import ja from "../../i18n/translations/ja.json";
-import { EnvironmentId } from "@t3tools/contracts";
-import { getThreadAutoSettlementSearchAvailability } from "./settingsSearch";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { makeProviderSettingsSchema } from "@t3tools/contracts/settings";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { UNKNOWN_SOURCE_CONTROL_CLIENT } from "@t3tools/client-runtime/source-control-clients";
-import { SourceControlProviderKind } from "@t3tools/contracts";
-import { makeProviderSettingsSchema } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { sourceControlHostSearchItems } from "./settingsSearch";
 
 const ITEMS: ReadonlyArray<SettingsSearchItem> = [
   {
@@ -130,7 +132,7 @@ describe("searchSettings", () => {
       hasThreadAutoSettlement: false,
     };
     for (const enabled of [false, true]) {
-      const navPaths = settingsNavGroups(enabled, false).flatMap((group) => group.paths);
+      const navPaths = settingsNavGroups(enabled).flatMap((group) => group.paths);
       const searchPaths = searchSettings(
         "1password",
         filterAvailableSettingsSearchItems({
@@ -280,7 +282,6 @@ describe("searchSettings", () => {
       hasAgentFeedbackEnvironment: true,
       hasTextGeneratorsEnvironment: true,
       hasSecretProvidersEnvironment: true,
-      hasMcpGatewayEnvironment: true,
     }).filter((item) => item.to === "/settings/labs");
 
     const blockedInAllScope = labsItems
@@ -395,27 +396,6 @@ describe("searchSettings", () => {
   it("keeps catalog result ids unique", () => {
     const ids = SETTINGS_SEARCH_ITEMS.map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);
-  });
-
-  it("shows the Tools page in nav and search only when an environment has the Labs MCP gateway on", () => {
-    for (const enabled of [false, true]) {
-      const navPaths = settingsNavGroups(false, enabled).flatMap((group) => group.paths);
-      const searchPaths = searchSettings(
-        "mcp",
-        filterAvailableSettingsSearchItems({
-          hasCloudPublicConfig: false,
-          hasEnvironment: true,
-          hasProviderSettingsEnvironment: true,
-          hasMacProviderSettingsEnvironment: false,
-          canManageLocalBackend: false,
-          isWslSettingsRowVisible: false,
-          hasThreadAutoSettlement: false,
-          hasMcpGatewayEnvironment: enabled,
-        }),
-      ).map((item) => item.to);
-      expect(navPaths.includes("/settings/tools")).toBe(enabled);
-      expect(searchPaths.includes("/settings/tools")).toBe(enabled);
-    }
   });
 });
 

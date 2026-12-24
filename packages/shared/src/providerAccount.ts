@@ -1,5 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2";
-import type { ServerProvider } from "@t3tools/contracts";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Hex from "effect/encoding/Hex";
 
 /**

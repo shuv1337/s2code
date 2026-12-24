@@ -1,4 +1,4 @@
-import { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "vite-plus/test";
 import type { IosPushPreferences } from "../../persistence/ios-push-preferences";
 import {

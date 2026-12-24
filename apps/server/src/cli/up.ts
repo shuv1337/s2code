@@ -5,7 +5,6 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import packageJson from "../../package.json" with { type: "json" };
@@ -39,6 +38,11 @@ import * as CliService from "./service.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
 
 import * as Context from "effect/Context";
+
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
+import * as Prompt from "effect/cli/Prompt";
 
 export const UpConnectHooks = Context.Reference<{
   readonly hasCloudPublicConfig: boolean;

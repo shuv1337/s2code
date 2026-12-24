@@ -1,4 +1,5 @@
-import type { OrchestrationV2TurnItem, ToolOutputStorageCapBytes } from "@t3tools/contracts";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { ToolOutputStorageCapBytes } from "@t3tools/contracts/toolOutputStorage";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { commandIndicatesFailure, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";

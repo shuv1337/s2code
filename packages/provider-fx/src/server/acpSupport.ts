@@ -1,5 +1,4 @@
 import type * as EffectAcpSchema from "effect-acp/compat";
-import type { ModelSelection } from "@t3tools/contracts";
 import type { FxSettings } from "../settings.ts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
@@ -37,6 +36,8 @@ export {
   FX_SUPPORTED_RUNTIME_MODES,
   type FxModelChoice,
 };
+
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 
 const FX_PROVIDER_CONFIG_ID = "provider";
 const FX_MODEL_CONFIG_ID = "model";

@@ -1,4 +1,4 @@
-import { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { IosPushInstallationId, IosPushTriggers } from "@t3tools/contracts/iosPush";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

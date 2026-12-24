@@ -1,10 +1,9 @@
 import {
-  ClaudeSettings,
-  CodexSettings,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
   ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import { ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage";
 import * as HostProcess from "@t3tools/shared/HostProcess";

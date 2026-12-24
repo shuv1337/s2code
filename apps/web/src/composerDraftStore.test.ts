@@ -10,33 +10,36 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import { makeThreadProjectionFixture } from "./test-fixtures";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
   scopedProjectKey,
   scopedThreadKey,
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_UNIFIED_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
+import {
+  DEFAULT_MODEL_BY_PROVIDER,
+  type ProviderOptionSelection,
+  DEFAULT_MODEL,
+} from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ThreadShell,
+  OrchestrationV2ShellSnapshot,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   defaultInstanceIdForDriver,
-  DEFAULT_MODEL_BY_PROVIDER,
-  EnvironmentId,
-  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  RunId,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2ShellSnapshot,
-  type ModelSelection,
-  type PreviewAnnotationPayload,
-  type ProviderOptionSelection,
-  type ScopedThreadRef,
-  type ServerSettings,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { createModelSelection } from "@t3tools/shared/model";
 
 const CODEX_INSTANCE = ProviderInstanceId.make("codex");
@@ -95,7 +98,6 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import { formatTerminalContextReference, type TerminalContextDraft } from "./lib/terminalContext";
 import { createDeferredStorage } from "./lib/storage";
-import { DEFAULT_MODEL } from "@t3tools/contracts";
 import { questionAttachmentDraftId } from "./questionAttachments";
 
 const CODEX_SECONDARY_INSTANCE = ProviderInstanceId.make("codex_secondary");

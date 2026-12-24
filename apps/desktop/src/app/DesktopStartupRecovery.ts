@@ -1,6 +1,6 @@
-import type { DesktopUpdateState } from "@t3tools/contracts";
 import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 import { PRODUCT_RELEASE_REPOSITORY } from "@t3tools/shared/productIdentity";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

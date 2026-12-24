@@ -1,10 +1,10 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   WATCH_MAX_AUDIO_BYTES,
   WATCH_MAX_TEXT_BYTES,
   WATCH_MAX_TEXT_CODE_POINTS,
-  type ThreadId,
   type WatchTranscriptionRequest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/watch";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

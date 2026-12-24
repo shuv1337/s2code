@@ -1,4 +1,4 @@
-import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { bootstrapRemoteBearerSession } from "@t3tools/client-runtime/authorization";
 import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
@@ -14,8 +14,10 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 const decodeRuntime = Schema.decodeUnknownEffect(
   Schema.fromJsonString(

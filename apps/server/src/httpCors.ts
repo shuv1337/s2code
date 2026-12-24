@@ -1,4 +1,5 @@
-import { ATTACHMENT_UPLOAD_OFFSET_HEADER, ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts";
+import { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts/environment";
+import { ATTACHMENT_UPLOAD_OFFSET_HEADER } from "@t3tools/contracts/assets";
 
 export const browserApiCorsAllowedMethods = ["GET", "POST", "OPTIONS"] as const;
 export const browserApiCorsAllowedHeaders = [

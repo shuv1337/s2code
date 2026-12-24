@@ -1,18 +1,14 @@
 import { normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -22,15 +18,19 @@ import {
   hostAccountsFor,
   readSourceControlHostSettings,
 } from "@t3tools/source-control-core/shared/definition";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
   requireSettingsSecretLiteral,
-  VcsProcessExitError,
-  type ServerSettings,
   type SettingsSecretUnresolvedError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settingsSecretValue";
 
 import * as GitHubClient from "../shared/definition.ts";
 import { makeGhProcess } from "./gitHubCliProcess.ts";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as Result from "effect/Result";
+import { VcsProcessExitError } from "@t3tools/contracts/vcs";
 
 /**
  * Every gh run on the server shares this. A burst of them (a status poll across many checkouts)
@@ -168,6 +168,15 @@ export class GitHubCliFailedError extends Schema.TaggedError<GitHubCliFailedErro
   }
 }
 
+export class GitHubCliOutdatedError extends Schema.TaggedError<GitHubCliOutdatedError>()(
+  "GitHubCliOutdatedError",
+  { host: Schema.String },
+) {
+  override get message(): string {
+    return `The GitHub CLI on the server is too old to retrieve a credential for ${this.host}. Update \`gh\` to 2.40.0 or newer and try again.`;
+  }
+}
+
 export class GitHubCliTimeoutError extends Schema.TaggedError<GitHubCliTimeoutError>()(
   "GitHubCliTimeoutError",
   { host: Schema.String, timeoutMs: Schema.Number, cause: Schema.Defect() },
@@ -182,6 +191,7 @@ export type GitHubCredentialUnavailableError =
   | GitHubNotSignedInError
   | GitHubHostDisabledError
   | GitHubCliFailedError
+  | GitHubCliOutdatedError
   | GitHubCliTimeoutError
   | SettingsSecretUnresolvedError;
 
@@ -361,19 +371,17 @@ export const make = Effect.gen(function* () {
           error.cause instanceof PlatformError.PlatformError &&
           error.cause.reason._tag === "NotFound"
             ? new GitHubCliMissingError({ host })
-            : // gh exits non-zero with "no oauth token" when it has no login for the host.
-              error._tag === "VcsProcessExitError"
-              ? new GitHubNotSignedInError({
-                  host,
-                  ...(account === undefined ? {} : { account }),
-                })
-              : error._tag === "VcsProcessTimeoutError"
-                ? new GitHubCliTimeoutError({ host, timeoutMs: error.timeoutMs, cause: error })
-                : new GitHubCliFailedError({ host, cause: error }),
+            : error._tag === "VcsProcessTimeoutError"
+              ? new GitHubCliTimeoutError({ host, timeoutMs: error.timeoutMs, cause: error })
+              : new GitHubCliFailedError({ host, cause: error }),
         ),
       );
 
     if (output.exitCode !== 0) {
+      // gh before 2.17 has no `auth token`, and before 2.40 no `--user`; its parser rejects the flag.
+      if (output.stderr.includes("unknown flag: --")) {
+        return yield* new GitHubCliOutdatedError({ host });
+      }
       if (KEYRING_OR_AUTH_LOCK_PATTERN.test(output.stderr)) {
         return yield* new GitHubCliFailedError({
           host,
@@ -474,7 +482,11 @@ export const make = Effect.gen(function* () {
       if (selected !== null) break;
       selected = yield* fromGh(host, choice).pipe(
         Effect.map((token) => ({ token, account: choice as string | undefined })),
-        Effect.catchTags({ GitHubNotSignedInError: () => Effect.succeed(null) }),
+        Effect.catchTags({
+          GitHubNotSignedInError: () => Effect.succeed(null),
+          // Older versions of gh can read the active login but cannot select one with --user.
+          GitHubCliOutdatedError: () => fromActive(host),
+        }),
       );
     }
     const { token, account } = selected ?? (yield* fromActive(host));

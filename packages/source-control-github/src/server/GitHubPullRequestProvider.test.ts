@@ -4,7 +4,7 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -19,7 +19,7 @@ const mockGitHubPullRequestApi = Layer.mock(GitHubPullRequestApi.GitHubPullReque
 /** The API with a policy that runs every call as it is: these tests map answers, not accounts. */
 const mockApi = (api: Parameters<typeof mockGitHubPullRequestApi>[0]) =>
   Layer.merge(
-    mockGitHubPullRequestApi(api),
+    mockGitHubPullRequestApi({ getPullRequestChecks: () => Effect.succeed(null), ...api }),
     Layer.mock(GitHubRequestPolicy.GitHubRequestPolicy)({
       withRepositoryAccount: (_input, effect) => effect,
       credentialScope: () => Effect.succeed("credential-scope"),
@@ -433,6 +433,84 @@ const sameRepositoryChecks = [
   },
 ];
 
+it.effect("shows deployment reviewer holds without adding fork workflow approvals", () =>
+  Effect.gen(function* () {
+    const provider = yield* make;
+    const input = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+    const detail = yield* provider.getChangeRequest(input);
+
+    expect(detail.workflowApprovalsRequired).toBe(0);
+    expect(detail.checks).toEqual([
+      ...sameRepositoryChecks,
+      {
+        name: "CI",
+        status: "pending",
+        description: "This workflow run has not finished.",
+        url: "https://github.com/acme/web/actions/runs/202",
+      },
+      {
+        name: "deploy",
+        status: "action-required",
+        description: "This job is waiting for its environment's reviewers.",
+        url: "https://github.com/acme/web/actions/runs/203/job/9",
+      },
+    ]);
+    // Reading the checks alone keeps the same unfinished runs.
+    const refreshed = yield* provider.getChangeRequestChecks!(input);
+    expect(refreshed.checks).toEqual(detail.checks);
+  }).pipe(
+    Effect.provide(
+      mockApi({
+        revalidateChecks: (_input, read) => read,
+        getPullRequestDetail: () =>
+          Effect.succeed({ ...openDetail, isCrossRepository: false, checks: sameRepositoryChecks }),
+        getPullRequestChecks: () =>
+          Effect.succeed({
+            state: "open",
+            headSha: openDetail.headSha,
+            checks: sameRepositoryChecks,
+            workflowRuns: { awaitingApproval: false, unfinished: [] },
+          }),
+        // Run 201 is represented by its running job; run 202 is queued before any job exists; run
+        // 203 has a job held by its environment.
+        listWorkflowRuns: () =>
+          Effect.succeed({
+            incomplete: false,
+            runs: [
+              { id: 201, name: "Lint", status: "pending" as const },
+              { id: 202, name: "CI", status: "pending" as const },
+              { id: 203, name: "Deploy", status: "pending" as const, waitingNodeId: "run-203" },
+            ].map((run) => ({
+              ...run,
+              url: `https://github.com/acme/web/actions/runs/${run.id}`,
+              jobs: [],
+            })),
+          }),
+        // The fork asks only about the runs its inventory reports waiting.
+        listUnfinishedWorkflowRuns: ({ runs }) =>
+          Effect.succeed(
+            (runs ?? []).map((run) => ({
+              pullRequestNumbers: [],
+              id: run.id,
+              name: "deploy",
+              url: `https://github.com/acme/web/actions/runs/${run.id}/job/9`,
+              status: "action-required" as const,
+            })),
+          ),
+        listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+        getViewerAccess: () =>
+          Effect.succeed({
+            canWrite: true,
+            canTriage: true,
+            canUpdate: true,
+            didAuthor: false,
+            mergeCapabilities: { merge: true, squash: true, rebase: true },
+            autoMergeAllowed: true,
+          }),
+      }),
+    ),
+  ),
+);
 it.effect("adds unstarted same-repository workflow runs as pending, not as approvals", () =>
   Effect.gen(function* () {
     const provider = yield* make;
@@ -911,10 +989,18 @@ describe("listChangeRequestsAcross", () => {
 
   it.effect("leaves a repository search does not cover to be read on its own", () =>
     Effect.gen(function* () {
+      const checks: Array<string> = [];
+      const page = { items: [searched("acme/web")], truncated: false };
       const read = yield* providerAnswering({
-        pages: [{ items: [searched("acme/web")], truncated: false }],
+        pages: [page, page, page],
         covered: (repository) => repository !== "acme/docs",
+        checks,
       });
+      // Its own read of a text or a cursor is the same search again.
+      const cursor = { updatedBefore: "2026-07-02T00:00:00Z", delivered: 1, seenAt: [] };
+      expect((yield* read({ ...across, query: "scroll" })).unresolved).toEqual([]);
+      expect((yield* read({ ...across, cursor })).unresolved).toEqual([]);
+      expect(checks).toEqual([]);
       expect((yield* read(across)).unresolved).toEqual(["acme/docs"]);
     }),
   );

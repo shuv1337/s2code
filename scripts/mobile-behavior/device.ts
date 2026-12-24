@@ -12,10 +12,12 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
-import { Socket } from "effect/socket";
 
 import { MOBILE_VARIANTS } from "../lib/mobile-release-identity.ts";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Socket from "effect/socket/Socket";
 import { poolError } from "../mobile-e2e/device.ts";
 
 const InspectorTargets = Schema.Array(

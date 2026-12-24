@@ -18,7 +18,6 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -26,6 +25,10 @@ import { CLOUD_HOST_REQUEST_SECRET, CLOUD_LINK_REVOKED, CLOUD_LINKED_USER_ID } f
 import { EnvironmentSigningKey } from "./environmentKeys.ts";
 import { acquireServiceSelectionLock } from "./serviceSelectionLock.ts";
 import { forkCliCommand } from "../cli/invocation.ts";
+
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 /**
  * `s2code connect --for`: the CLI files a request and exits. The background server polls it with

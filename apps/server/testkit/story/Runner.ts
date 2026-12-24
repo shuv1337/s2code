@@ -1,15 +1,10 @@
-import {
-  CommandId,
-  MessageId,
-  type ModelSelection,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2StoredEvent,
-  ProjectId,
-  ProviderInstanceId,
-  type ThreadId,
-} from "@t3tools/contracts";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { CommandId, MessageId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2StoredEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -40,6 +35,8 @@ import { describeStep, renderReport, StepFailed, type StepReport, StoryFailure }
 import type { Step, Steps } from "./Step.ts";
 import * as StubAdapter from "./StubAdapter.ts";
 import { type CommandContext, projectionOf } from "./ThreadCommands.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 
 /** Real time a step may take before the story fails with a report instead of hanging. */
 const STEP_TIMEOUT = "5 seconds";

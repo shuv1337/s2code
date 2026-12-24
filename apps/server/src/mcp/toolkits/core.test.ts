@@ -1,47 +1,53 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as ServerSettings from "../../serverSettings.ts";
-import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
-import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProjectService from "../../project/ProjectService.ts";
-import * as SecretRequests from "../../secrets/SecretRequests.ts";
-import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
-import * as PeerForwarding from "../../peer/PeerForwarding.ts";
-import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
-import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { expect, it } from "@effect/vitest";
 import {
-  ChatImageAttachment,
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitRefName,
   MessageId,
   NodeId,
-  OrchestratorMcpThreadReadResult,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2ThreadShell,
-  type ScheduledTask,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ChatImageAttachment,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient } from "effect/http";
+import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
+import {
+  makeRun,
+  makeTurnItem,
+  runEvent,
+  threadCreatedEvent,
+} from "../../../testkit/PersistenceFixtures.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
+import * as ServerConfig from "../../config.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import {
   OrchestratorCommandRejectedError,
@@ -50,6 +56,7 @@ import {
   OrchestratorProviderSelectionBusyError,
   OrchestratorThreadMovedError,
 } from "../../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
@@ -63,21 +70,15 @@ import * as ToolFailures from "../ToolFailures.ts";
 import * as AttachmentHandlers from "./attachment/handlers.ts";
 import { McpAttachmentInput } from "./attachment/input.ts";
 import * as EnvironmentHandlers from "./environment/handlers.ts";
-
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
-import * as ServerConfig from "../../config.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
-import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
-
-import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
-
-import {
-  makeRun,
-  makeTurnItem,
-  runEvent,
-  threadCreatedEvent,
-} from "../../../testkit/PersistenceFixtures.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as SecretRequests from "../../secrets/SecretRequests.ts";
+import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
+import * as PeerForwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 
 const environmentId = EnvironmentId.make("mcp-core-environment");
 const threadId = ThreadId.make("mcp-core-thread");

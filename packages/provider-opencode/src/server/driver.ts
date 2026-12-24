@@ -1,10 +1,7 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
-import {
-  ProviderDriverKind,
-  settingsSecretLiteral,
-  type ServerProvider,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderModel, ServerProvider } from "@t3tools/contracts/server";
+import { settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
 import { OpenCodeSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
@@ -42,8 +39,8 @@ import { OpenCode2ProviderCapabilities, OpenCodeProviderCapabilities } from "./c
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
-import { withUsageAccess, workspaceUsage } from "@t3tools/provider-core/server/usageLimits";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
+import { withUsageAccess, workspaceUsage } from "@t3tools/provider-core/server/usageLimits";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
 import { loadOpenCode2Catalog, loadOpenCode2DirectoryCatalog } from "./openCode2Catalog.ts";
 import {
@@ -83,26 +80,29 @@ import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIden
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { providerProbeEnvironment } from "@t3tools/provider-core/server/snapshotProbe";
 import {
-  bunGlobalPackageFromCommandPath,
   enrichProviderSnapshotWithVersionAdvisory,
   makeCachedProviderMaintenanceResolution,
   makeManualOnlyProviderMaintenanceCapabilities,
   makePackageManagedProviderMaintenanceResolver,
-  makeProviderMaintenanceCapabilities,
   normalizeCommandPath,
-  readBunGlobalPackage,
-  readPackageManifest,
-  readWrapperScript,
   resolveProviderMaintenanceCapabilitiesEffect,
-  type ProviderMaintenanceCapabilities,
-  type ProviderMaintenanceCapabilitiesResolver,
-  type ProviderMaintenanceResolutionContext,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
   haveProviderSnapshotSettingsChanged,
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
+import {
+  bunGlobalPackageFromCommandPath,
+  makeProviderMaintenanceCapabilities,
+  readBunGlobalPackage,
+  readPackageManifest,
+  readWrapperScript,
+  type ProviderMaintenanceCapabilities,
+  type ProviderMaintenanceCapabilitiesResolver,
+  type ProviderMaintenanceResolutionContext,
+} from "@t3tools/provider-core/server/maintenanceResolver";
+
 const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("opencode");

@@ -3,7 +3,6 @@ import {
   RelayConnectionRegistration,
   RelayConnectionTarget,
 } from "@t3tools/client-runtime/connection";
-import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   RelayClientEnvironmentRecord,
   RelayEnvironmentStatusResponse,
@@ -25,6 +24,8 @@ import { relayManagedEnvironmentIds } from "./environmentSections";
 import { stopDirectIosPushForDisconnect } from "../agent-awareness/directIosPushRuntime";
 import { removeAfterIosPushCleanup } from "../agent-awareness/directIosPushRegistration";
 import * as Dialog from "../../components/ui/Dialog";
+
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 export interface RelayEnvironmentView {
   readonly environment: RelayClientEnvironmentRecord;

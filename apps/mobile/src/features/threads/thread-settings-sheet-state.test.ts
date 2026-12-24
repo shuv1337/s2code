@@ -1,15 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 
-import {
-  DEFAULT_SERVER_SETTINGS,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ProviderOptionSelection,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
-import { findModelAlias } from "@t3tools/client-runtime/model-alias-picker";
 
 import type { ModelOption } from "../../lib/modelOptions";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -19,11 +13,16 @@ import {
   withRememberedModelOptions,
 } from "../../state/use-model-option-memory";
 import {
-  applySavedModelOptions,
   canCommitPendingModel,
-  existingThreadModelSelection,
   favoriteCatalogModels,
   pendingModelAfterPress,
+} from "./thread-settings-sheet-state";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { findModelAlias } from "@t3tools/client-runtime/model-alias-picker";
+import {
+  applySavedModelOptions,
+  existingThreadModelSelection,
 } from "./thread-settings-sheet-state";
 
 it("invalidates a staged alias when it is removed or Labs is disabled", () => {

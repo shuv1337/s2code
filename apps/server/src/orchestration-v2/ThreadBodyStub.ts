@@ -1,6 +1,6 @@
 import * as NodeUtil from "node:util";
 
-import type { OrchestrationV2TurnItemStatus } from "@t3tools/contracts";
+import type { OrchestrationV2TurnItemStatus } from "@t3tools/contracts/orchestrationV2";
 import {
   commandIndicatesFailure,
   compactDynamicToolOutput,

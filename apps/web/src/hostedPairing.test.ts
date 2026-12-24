@@ -1,11 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
-import {
-  buildHostedChannelSelectionUrl,
-  buildHostedPairingUrl,
-  hasHostedPairingRequest,
-  readHostedPairingRequest,
-} from "./hostedPairing";
+import { hasHostedPairingRequest, readHostedPairingRequest } from "./hostedPairing";
+import { vi } from "vite-plus/test";
+import { buildHostedChannelSelectionUrl, buildHostedPairingUrl } from "./hostedPairing";
 
 describe("hostedPairing", () => {
   it("keeps direct and Tailscale pairing on the destination when hosted is unavailable", () => {
@@ -18,9 +15,6 @@ describe("hostedPairing", () => {
     expect(url.searchParams.has("host")).toBe(false);
     expect(url.hash).toBe("#token=fixture");
     expect(() => buildHostedChannelSelectionUrl({ channel: "nightly" })).toThrow("unavailable");
-  });
-  afterEach(() => {
-    vi.unstubAllEnvs();
   });
 
   it("reads hosted pairing host and query token parameters", () => {

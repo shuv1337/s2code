@@ -1,4 +1,4 @@
-import type { DesktopUpdateChannel } from "@t3tools/contracts";
+import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
 import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 
 // Preview builds have their own installation identity and ship without an update

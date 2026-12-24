@@ -2,7 +2,7 @@ import {
   ServerNpmReleaseError,
   ServerNpmReleaseInput,
   type ServerNpmRelease,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import { npmReleaseDatabaseMigration } from "@t3tools/shared/cliRelease";
 import { NPM_PACKAGE_NAME } from "@t3tools/shared/productIdentity";
 import { resolveCommandPath } from "@t3tools/shared/shell";
@@ -14,7 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as ProcessRunner from "../processRunner.ts";
 

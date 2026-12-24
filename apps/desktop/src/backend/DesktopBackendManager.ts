@@ -1,5 +1,6 @@
 import * as Brand from "effect/Brand";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -9,26 +10,29 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { HttpClient } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as HttpClient from "effect/http/HttpClient";
+import { msg } from "gt-i18n";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
+  SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
-  PRIMARY_LOCAL_ENVIRONMENT_ID,
+} from "@t3tools/contracts/desktopBootstrap";
+import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts/ipc";
+import {
   DesktopTelemetryControlMessage,
   type DesktopTelemetryControlMessage as DesktopTelemetryControlMessageValue,
-  type DatabaseMigrationProgress,
-  SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
+import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
 import {
   databaseMigrationProgress,
   isRunningDatabaseMigrations,
@@ -37,16 +41,13 @@ import * as NetService from "@t3tools/shared/Net";
 import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/httpReadiness";
 import { manageTailscaleServe } from "@t3tools/tailscale";
 
+import { m } from "../i18n/messages.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
+import * as Schedule from "effect/Schedule";
 import * as DesktopLocalServerAttach from "./DesktopLocalServerAttach.ts";
-
-import { msg } from "gt-i18n";
-import { m } from "../i18n/messages.ts";
-
-import * as Clock from "effect/Clock";
 
 const INITIAL_RESTART_DELAY = Duration.millis(500);
 const MAX_RESTART_DELAY = Duration.seconds(10);
@@ -322,7 +323,7 @@ interface BackendManagerState {
   readonly config: Option.Option<DesktopBackendStartConfig>;
   readonly active: Option.Option<ActiveBackendRun>;
   readonly restartAttempt: number;
-  readonly preflightFailureAttempt: number;
+  readonly preflightFailureAttempt: number | "fallback";
   readonly restartFiber: Option.Option<Fiber.Fiber<void, never>>;
   readonly nextRunId: number;
 }
@@ -977,17 +978,12 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             .exists(config.value.entryPath)
             .pipe(Effect.orElseSucceed(() => false));
 
-          const resetFatalPreflightCounter =
-            !current.desiredRunning && current.preflightFailureAttempt > 0;
           yield* cancelRestart;
           yield* SubscriptionRef.update(state, (latest) => ({
             ...latest,
             desiredRunning: true,
             ready: false,
             config: Option.some(config.value),
-            preflightFailureAttempt: resetFatalPreflightCounter
-              ? 0
-              : latest.preflightFailureAttempt,
           }));
 
           const preflightFailure = config.value.preflightFailure;
@@ -1002,15 +998,11 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               yield* scheduleRestart(reason);
               return;
             }
-            const attemptLimit = retryLimit ?? MAX_PREFLIGHT_FAILURE_ATTEMPTS;
-            const attempt = yield* SubscriptionRef.modify(state, (latest) => {
-              const next = latest.preflightFailureAttempt + 1;
-              return [next, { ...latest, preflightFailureAttempt: next }] as const;
-            });
-            if (attempt > attemptLimit) {
+            // The limit can shrink between attempts without a fallback having run.
+            const previous = current.desiredRunning ? current.preflightFailureAttempt : 0;
+            if (previous === "fallback") {
               yield* logInstanceError("backend preflight still failing after fallback; stopping", {
                 reason,
-                attempt,
               });
               yield* SubscriptionRef.update(state, (latest) => ({
                 ...latest,
@@ -1019,7 +1011,13 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               }));
               return;
             }
-            if (attempt === attemptLimit) {
+            const attempt = previous + 1;
+            const exhausted = attempt >= (retryLimit ?? MAX_PREFLIGHT_FAILURE_ATTEMPTS);
+            yield* SubscriptionRef.update(state, (latest) => ({
+              ...latest,
+              preflightFailureAttempt: exhausted ? ("fallback" as const) : attempt,
+            }));
+            if (exhausted) {
               yield* logInstanceError(
                 "backend preflight failed repeatedly; surfacing and falling back",
                 { reason, attempt },

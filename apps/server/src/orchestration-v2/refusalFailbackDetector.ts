@@ -1,13 +1,15 @@
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isDelegatedAppThread,
-  type ModelSelection,
   type OrchestrationV2ProviderFailure,
-  type ProviderDriverKind,
-  type ProviderInstanceConfig,
-  type RunId,
-  type ServerProvider,
-  type ServerSettings as ServerSettingsValue,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  ProviderDriverKind,
+  ProviderInstanceConfig,
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings as ServerSettingsValue } from "@t3tools/contracts/settings";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";

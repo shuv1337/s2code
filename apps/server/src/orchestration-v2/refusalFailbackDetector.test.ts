@@ -1,10 +1,10 @@
+import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
 import {
   ProviderDriverKind,
   ProviderInstanceEnvironmentVariableName,
-  type OrchestrationV2ProviderFailure,
   type ProviderInstanceConfig,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { acpUnfinishedStopMessage } from "@t3tools/provider-acp/server/adapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { openCodeSessionErrorFailure } from "@t3tools/provider-opencode/server";

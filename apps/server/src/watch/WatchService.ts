@@ -1,21 +1,22 @@
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  ThreadId,
+  isProviderNativeSubagentThread,
+  OrchestrationV2ProviderSession,
+  type OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   WatchCommandErrorCode,
   WatchThreadActivity,
   WATCH_MAX_TEXT_BYTES,
   WATCH_MAX_TEXT_CODE_POINTS,
   WATCH_MAX_BODY_BYTES,
   WATCH_MAX_THREAD_PAGE_SIZE,
-  isProviderNativeSubagentThread,
-  OrchestrationV2ProviderSession,
   type WatchCapabilities,
   type WatchCommandEnvelope,
   type WatchCommandReceipt,
   type WatchThreadPage,
   type WatchThreadSummary,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/watch";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

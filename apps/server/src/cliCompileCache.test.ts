@@ -5,7 +5,8 @@ import { PRODUCT_ID } from "@t3tools/shared/productIdentity";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 it.live("loads the CLI with its cache settings only when the command needs it", () =>
   Effect.gen(function* () {

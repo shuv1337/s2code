@@ -1,12 +1,10 @@
-import { AuthOrchestrationOperateScope, ServerProvider } from "@t3tools/contracts";
-import * as Schema from "effect/Schema";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  canMaintainEnvironment,
-  findEnvironmentUpdate,
-  getProviderRestartPendingMessage,
-} from "./environment-maintenance";
+import { canMaintainEnvironment, findEnvironmentUpdate } from "./environment-maintenance";
+import { ServerProvider } from "@t3tools/contracts/server";
+import * as Schema from "effect/Schema";
+import { getProviderRestartPendingMessage } from "./environment-maintenance";
 
 const provider = Schema.decodeSync(ServerProvider)({
   instanceId: "codex-personal",

@@ -2,7 +2,8 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthOrchestrationReadScope, EnvironmentId } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { IosPushRegistration } from "@t3tools/contracts/iosPush";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

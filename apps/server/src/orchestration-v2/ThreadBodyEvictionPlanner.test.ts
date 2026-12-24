@@ -1,16 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  type HistoryEvictionSettings,
-  type HistoryEvictionSkipReason,
-  type HistoryEvictionVerifyFailure,
-  type OrchestrationV2AppThread,
-  RunId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type {
+  HistoryEvictionSettings,
+  HistoryEvictionSkipReason,
+  HistoryEvictionVerifyFailure,
+} from "@t3tools/contracts/historyOffload";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

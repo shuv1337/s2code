@@ -5,25 +5,22 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { EnvironmentId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AntigravitySettings,
-  EnvironmentId,
-  type ClaudeSettings,
-  type CodexSettings,
   ProviderDriverKind,
+  ProviderInstanceId,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
   type ResolvedProviderInstanceEnvironment,
-  ProviderInstanceId,
-  SecretProviderId,
-  SettingsSecretValue,
-  type SecretReference,
-  ProviderSessionId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import { SecretProviderId, type SecretReference } from "@t3tools/contracts/secretReference";
+import {
+  type ClaudeSettings,
+  type CodexSettings,
+  AntigravitySettings,
+} from "@t3tools/contracts/settings";
+import { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
-import { OpenCodeSettings } from "@t3tools/provider-opencode/settings";
-import { PiDriver } from "@t3tools/provider-pi/server/driver";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
@@ -38,7 +35,8 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
@@ -57,6 +55,8 @@ import * as ProviderHostLive from "./ProviderHostLive.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { OpenCodeSettings } from "@t3tools/provider-opencode/settings";
+import { PiDriver } from "@t3tools/provider-pi/server/driver";
 
 const layerTestHttpClient = Layer.succeed(
   HttpClient.HttpClient,

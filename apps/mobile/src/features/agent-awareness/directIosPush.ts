@@ -1,4 +1,4 @@
-import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 
 export function supportsDirectIosPush(
   environment: Pick<ExecutionEnvironmentDescriptor, "capabilities"> | undefined,

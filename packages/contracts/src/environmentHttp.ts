@@ -11,19 +11,17 @@ import {
   SpeechSynthesisTimings,
   SpeechSynthesisTimingsRequest,
 } from "./readAloud.ts";
+import { BrowserLinkTarget } from "./settings.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
-import * as HttpApiError from "effect/http-api/HttpApiError";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-
-import { IosPushInstallationId, IosPushRegistration } from "./iosPush.ts";
 
 import {
   AuthAccessTokenResult,
@@ -61,7 +59,6 @@ import {
 import {
   EnvironmentConnectHealthEndpoint,
   EnvironmentConnectMintCredentialEndpoint,
-  EnvironmentHttpBadRequestError,
   EnvironmentHttpCloudErrors,
   EnvironmentHttpForbiddenError,
   EnvironmentHttpInternalServerError,
@@ -75,12 +72,10 @@ import {
 } from "./environment.ts";
 import {
   DpopFailureReason,
-  EnvironmentId,
-  CommandId,
   AuthSessionId,
+  ForwardCompatibleOptional,
   ThreadId,
   TrimmedNonEmptyString,
-  ForwardCompatibleOptional,
 } from "./baseSchemas.ts";
 import {
   CloudSpeechApiKey,
@@ -116,6 +111,22 @@ import {
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadTranscript,
 } from "./orchestrationV2.ts";
+import { Project, ProjectMutation, ProjectSnapshot } from "./project.ts";
+import {
+  PullRequestDiffInput,
+  PullRequestDiffResult,
+  PullRequestOperationError,
+  PullRequestUnavailableError,
+} from "./pullRequest.ts";
+import {
+  RelayEnvironmentConfigRequest,
+  RelayEnvironmentLinkProof,
+  RelayLinkProofRequest,
+} from "./relay.ts";
+import * as HttpApiError from "effect/http-api/HttpApiError";
+import { IosPushInstallationId, IosPushRegistration } from "./iosPush.ts";
+import { EnvironmentHttpBadRequestError } from "./environmentConnectHttp.ts";
+import { EnvironmentId, CommandId } from "./baseSchemas.ts";
 import {
   WatchCapabilities,
   WatchCommandEnvelope,
@@ -131,20 +142,6 @@ import {
   WatchTranscriptionResponse,
   WATCH_MAX_THREAD_PAGE_SIZE,
 } from "./watch.ts";
-import { Project, ProjectMutation, ProjectSnapshot } from "./project.ts";
-import {
-  PullRequestDiffInput,
-  PullRequestDiffResult,
-  PullRequestOperationError,
-  PullRequestUnavailableError,
-} from "./pullRequest.ts";
-import {
-  RelayEnvironmentConfigRequest,
-  RelayEnvironmentLinkProof,
-  RelayLinkProofRequest,
-} from "./relay.ts";
-
-import { BrowserLinkTarget } from "./settings.ts";
 
 const OptionalBearerHeaders = Schema.Struct({
   authorization: Schema.optionalKey(Schema.String),
@@ -171,6 +168,7 @@ export const EnvironmentRequestInvalidReason = Schema.Literals([
   "invalid_audio",
   "speech_unavailable",
   "speech_busy",
+  "speech_model_unmatched",
   "session_key_required",
 ]);
 export type EnvironmentRequestInvalidReason = typeof EnvironmentRequestInvalidReason.Type;
@@ -490,6 +488,7 @@ const T3_CONNECT_TROUBLESHOOTING_SECTIONS = [
   "the-hosts-tunnel-is-offline",
   "port-7844-is-blocked-on-the-host",
   "the-tunnel-works-but-s2code-does-not-answer",
+  "t3-code-on-the-host-returned-an-error",
   "the-s2-connect-address-does-not-resolve-or-answer",
   "this-device-cant-reach-s2-connect",
   "sign-in-account-or-link-problems",
@@ -736,6 +735,8 @@ export const EnvironmentOrchestrationShellSnapshotQuery = Schema.Struct({
    * `resumable` instead of a snapshot when the socket can replay from it.
    */
   resumeFrom: Schema.optionalKey(Schema.String),
+  /** The `eventLogId` that came with the `resumeFrom` cursor. */
+  eventLogId: Schema.optionalKey(Schema.String),
   compactShell: Schema.optionalKey(Schema.String),
   compactIds: Schema.optionalKey(Schema.String),
 });

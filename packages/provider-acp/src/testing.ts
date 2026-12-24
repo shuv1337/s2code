@@ -1,4 +1,3 @@
-import type { ProviderDriverKind, ProviderReplayEntry } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -19,6 +18,9 @@ import type {
   AcpSessionRuntimeStartResult,
 } from "./server/AcpSessionRuntime.ts";
 import { parseSessionModeState, type AcpSessionModeState } from "./server/runtimeModel.ts";
+
+import type { ProviderReplayEntry } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 export interface RecordedAcpConfigWrite {
   readonly configId: string;

@@ -1,17 +1,18 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  COMPOSER_CONTEXT_MAX_RECORDS,
   ForwardCompatibleArray,
-  type ComposerContextRecord,
-  ModelAliasName,
-  OrchestrationMessageContext,
-  type RunId,
   EnvironmentId,
-  ModelSelection,
   ProjectId,
-  RuntimeMode,
   ThreadId,
-} from "@t3tools/contracts";
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  COMPOSER_CONTEXT_MAX_RECORDS,
+  OrchestrationMessageContext,
+  type ComposerContextRecord,
+} from "@t3tools/contracts/composerContext";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   mergeSavedDraftAttachments,
   readSavedDrafts,
@@ -22,14 +23,14 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 
 import { t3Platform } from "../platform/native.ts";
-import { appAtomRegistry } from "./registry.ts";
-
 import { discardAttachmentFiles, SavedDraftAttachment } from "./attachmentCache.ts";
+import { appAtomRegistry } from "./registry.ts";
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
+import { ModelAliasName } from "@t3tools/contracts/modelAliases";
 
 /**
  * apps/mobile's composer drafts: each composer's unsent text and the context records its mention

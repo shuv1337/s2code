@@ -1,8 +1,8 @@
-import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 import { NPM_PACKAGE_NAME, PRODUCT_RELEASE_REPOSITORY } from "@t3tools/shared/productIdentity";
 
 import { APP_VERSION } from "../branding";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 
 const FALLBACK_TRIAGE_COMMAND = `npx ${NPM_PACKAGE_NAME} triage`;
 const DOWNLOAD_URL = `https://github.com/${PRODUCT_RELEASE_REPOSITORY}/releases`;

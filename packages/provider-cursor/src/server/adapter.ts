@@ -1,6 +1,5 @@
 import type {
   AgentMessage,
-  AgentOptions,
   InteractionUpdate,
   McpServerConfig,
   RunResult,
@@ -9,13 +8,16 @@ import type {
   SettingSource,
   ToolCall,
 } from "@cursor/sdk";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { mcpServerVariableRecord } from "@t3tools/contracts/agentTools";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
-  defaultInstanceIdForDriver,
-  type ChatAttachment,
-  type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
@@ -26,12 +28,13 @@ import {
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  defaultInstanceIdForDriver,
   type ProviderInstanceId,
-  type ServerProviderModel,
-  type ServerProviderSkill,
-  type ThreadId,
-  mcpServerVariableRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
+import * as Cache from "effect/Cache";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -41,7 +44,9 @@ import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -50,7 +55,8 @@ import { backgroundWorkNotification } from "@t3tools/provider-core/server/notifi
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import { CursorTransportFailure, cursorTransportFailureMessage } from "./transportFailure.ts";
+import type { CursorEnabledPlugin } from "./enabledPlugins.ts";
+import { CursorTransportFailure } from "./transportFailure.ts";
 import {
   cursorContextWindowTokens,
   cursorSdkModelSelection,
@@ -80,12 +86,10 @@ import {
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
-import { CURSOR_CHECKPOINT_UNCERTAIN_MESSAGE } from "./cursorRetry.ts";
 import { isCursorSdkError } from "./sdk.ts";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
-import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
-import * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
+import { cursorTransportFailureMessage } from "./transportFailure.ts";
+import { CURSOR_CHECKPOINT_UNCERTAIN_MESSAGE } from "./cursorRetry.ts";
+
 export { cursorSdkModelSelection } from "./sdkModel.ts";
 
 import { CursorProviderCapabilities } from "./capabilities.ts";
@@ -260,7 +264,7 @@ export function makeCursorAgentOptions(input: {
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly threadId: ThreadId;
   readonly platform: NodeJS.Platform;
-}): AgentOptions {
+}): CursorAgentSdk.CursorAgentSdkOpenInput["options"] {
   const policy = cursorRuntimeAgentPolicy(input.runtimePolicy, input.platform);
   return {
     model: cursorSdkModelSelection(input.modelSelection, input.models, input.sdkModels),
@@ -312,13 +316,32 @@ function cursorBlockedMcpServersNotice(servers: ReadonlyArray<string>): string {
   ].join("\n\n");
 }
 
-// Uncoded SDK model rejections are identifiable only by message prefix.
-const classifyCursorModelRejection =
-  (modelSelection: ModelSelection) => (error: CursorAgentSdk.CursorAgentSdkRunnerError) =>
-    isCursorSdkError(error.cause, "ConfigurationError") &&
-    error.cause.message.startsWith("Cannot use this model:")
+class CursorSandboxUnavailableError extends Schema.TaggedError<CursorSandboxUnavailableError>()(
+  "CursorSandboxUnavailableError",
+  {
+    platform: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return this.platform === "win32"
+      ? "Grok Build has no command sandbox on Windows, and this thread's access mode needs one. Switch the thread to Supervised, Auto, or Full access."
+      : 'Grok Build could not start its command sandbox on this host. On Ubuntu 23.10 and later, AppArmor blocks it until you add a profile: follow "Sandbox blocked on Ubuntu" in https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-grok.md, then restart T3 Code. Full access runs without the sandbox.';
+  }
+}
+
+// Uncoded SDK rejections are identifiable only by message text.
+const classifyCursorRejection =
+  (modelSelection: ModelSelection, platform: NodeJS.Platform) =>
+  (error: CursorAgentSdk.CursorAgentSdkRunnerError) => {
+    if (CursorAgentSdk.cursorSandboxUnsupported(error.cause)) {
+      return new CursorSandboxUnavailableError({ platform, cause: error.cause });
+    }
+    return isCursorSdkError(error.cause, "ConfigurationError") &&
+      error.cause.message.startsWith("Cannot use this model:")
       ? new CursorModelUnavailableError({ model: modelSelection.model, cause: error.cause })
       : error;
+  };
 
 // Short rate limits are retryable; a spent quota is not, which lets opted-in instances turn off.
 function usageLimitFailure(
@@ -418,10 +441,13 @@ function cursorToolFileName(toolCall: ToolCall): string {
     case "delete":
     case "read":
     case "edit":
-    case "ls":
-      return toolCall.args.path;
+    case "ls": {
+      // Models sometimes emit these without a path; the wire schema needs a non-blank name.
+      const filePath: unknown = toolCall.args.path;
+      return typeof filePath === "string" && filePath.trim().length > 0 ? filePath : toolCall.type;
+    }
     case "generateImage":
-      return toolCall.args.filePath ?? "generated-image";
+      return toolCall.args.filePath?.trim() || "generated-image";
     default:
       return cursorToolName(toolCall);
   }
@@ -1070,6 +1096,7 @@ interface CursorLiveAgent {
 export interface CursorAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly environment: NodeJS.ProcessEnv;
+  readonly readEnabledPlugins?: Effect.Effect<ReadonlyArray<CursorEnabledPlugin>>;
   readonly getModels?: () => ReadonlyArray<ServerProviderModel>;
   readonly getSdkModels?: () => ReadonlyArray<SDKModel>;
 }
@@ -1786,7 +1813,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             case "read":
               turnItem = {
                 ...base,
-                title: formatReadToolLabel(toolCall.args.path),
+                title: formatReadToolLabel(toolCall.args.path ?? ""),
                 type: "dynamic_tool",
                 toolName: "Read",
                 input: toolCall.args,
@@ -3026,7 +3053,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             .pipe(
               // The SDK session lives until this session closes it, not until the caller's scope ends.
               Scope.provide(sessionScope),
-              Effect.mapError(classifyCursorModelRejection(openInput.modelSelection)),
+              Effect.mapError(classifyCursorRejection(openInput.modelSelection, platform)),
               Effect.onError(() => emitStartupPhase(undefined)),
             );
           const next = {
@@ -3044,27 +3071,35 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           return next;
         });
 
-        let cursorSkills: ReadonlyMap<string, ServerProviderSkill> | undefined;
+        // Coalesce bursts of steers without keeping stale plugin permissions for the whole session.
+        const cursorSkills = yield* Cache.make({
+          capacity: 1,
+          timeToLive: "10 seconds",
+          lookup: (cwd: string | undefined) =>
+            discoverCursorSkills(
+              cwd,
+              adapterOptions.environment,
+              adapterOptions.readEnabledPlugins,
+            ).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.map(
+                (skills) =>
+                  new Map(
+                    skills
+                      .filter((skill) => skill.enabled && skill.userInvocable !== false)
+                      .map((skill) => [skill.name, skill]),
+                  ),
+              ),
+            ),
+        });
         const resolveCursorSkillText = Effect.fn("CursorAdapter.resolveCursorSkillText")(function* (
           rawText: string,
           cwd: string | undefined,
         ) {
-          if (
-            cursorSkills === undefined &&
-            (hasCursorSkillMention(rawText) || cursorSlashSkillNames(rawText).size > 0)
-          ) {
-            const skills = yield* discoverCursorSkills(cwd, adapterOptions.environment).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-            );
-            cursorSkills = new Map(
-              skills
-                .filter((skill) => skill.enabled && skill.userInvocable !== false)
-                .map((skill) => [skill.name, skill]),
-            );
-          }
-          if (cursorSkills === undefined) return rawText;
-          const skillsByName = cursorSkills;
+          if (!hasCursorSkillMention(rawText) && cursorSlashSkillNames(rawText).size === 0)
+            return rawText;
+          const skillsByName = yield* Cache.get(cursorSkills, cwd);
           const text = rewriteCursorSkillMentions(rawText, new Set(skillsByName.keys()));
           const invoked = yield* Effect.forEach(cursorSlashSkillNames(text), (name) => {
             const skill = skillsByName.get(name);
@@ -3198,7 +3233,16 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               runtimePolicy: turnInput.runtimePolicy,
               reportLaunch: true,
             });
-            const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+            const mcpSession = yield* McpProviderSession.withCommandsOnFirstUse(
+              yield* mcpSessions.read(turnInput.threadId),
+              {
+                agent: "cursor",
+                cwd: turnInput.runtimePolicy.cwd ?? process.cwd(),
+                environment: {
+                  ...adapterOptions.environment,
+                },
+              },
+            );
             const known = yield* Ref.get(told);
             // A conversation this process has not sent to was told on its first run.
             const delivered =
@@ -3309,8 +3353,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   },
                   onBackgroundShell: (shell) => onBackgroundShell(turnInput, shell),
                   onStartupPhase: (phase) => (starting ? emitStartupPhase(phase) : Effect.void),
+                  ...(turnInput.onPromptOffer === undefined
+                    ? {}
+                    : { onPromptReady: turnInput.onPromptOffer }),
                 })
-                .pipe(Effect.mapError(classifyCursorModelRejection(turnInput.modelSelection)));
+                .pipe(Effect.mapError(classifyCursorRejection(turnInput.modelSelection, platform)));
               return {
                 sdkRun,
                 mcpServers,

@@ -1,13 +1,15 @@
+import { AuthRelayReadScope, AuthRelayWriteScope } from "@t3tools/contracts/auth";
 import {
-  AuthRelayReadScope,
-  AuthRelayWriteScope,
   type EnvironmentConnectReachability,
-  formatConnectReachable,
-  type RelayClientInstallProgressEvent,
-  type RelayClientInstallProgressStage,
   EnvironmentHttpApi,
-} from "@t3tools/contracts";
+  formatConnectReachable,
+} from "@t3tools/contracts/environmentHttp";
+import type {
+  RelayClientInstallProgressEvent,
+  RelayClientInstallProgressStage,
+} from "@t3tools/contracts/relayClient";
 import { RelayOkResponse } from "@t3tools/contracts/relay";
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import * as Cause from "effect/Cause";
@@ -24,8 +26,15 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
-import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
+import * as Prompt from "effect/cli/Prompt";
+import * as CliError from "effect/cli/CliError";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
@@ -38,7 +47,6 @@ import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as HostEnrollment from "../cloud/HostEnrollment.ts";
 import { formatReachabilityFailure, PUBLICATION_WAIT } from "../cloud/ConnectReachability.ts";
 import { filterRelayResponse } from "../cloud/relayResponse.ts";
-import { forkCliCommand } from "./invocation.ts";
 import {
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
   CLOUD_LINK_REVOKED,
@@ -48,7 +56,7 @@ import {
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
-import { optionalHostedAppUrlConfig, relayUrlConfig } from "../cloud/publicConfig.ts";
+import { relayUrlConfig } from "../cloud/publicConfig.ts";
 import * as RelayTracing from "../cloud/relayTracing.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -62,11 +70,9 @@ import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as RunningServer from "./runningServer.ts";
 import { resolveHostCliHint } from "./invocation.ts";
 import * as CliService from "./service.ts";
-
-import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
-import * as CliError from "effect/cli/CliError";
-import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import { printJson } from "./thread.ts";
+import { forkCliCommand } from "./invocation.ts";
+import { optionalHostedAppUrlConfig } from "../cloud/publicConfig.ts";
 
 const jsonFlag = Flag.Boolean("json").pipe(
   Flag.withDescription("Emit JSON instead of human-readable output."),

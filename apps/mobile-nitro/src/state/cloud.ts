@@ -17,12 +17,10 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
 import type { RelayHostRequest } from "@t3tools/contracts/relay";
 import { useAtomValue } from "@effect/atom-react";
 import { T3Clerk } from "app-t3clerk";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
 import type { ViewController } from "nitro-ui-renderer";
 
 import {
@@ -36,6 +34,10 @@ import { markStartupPhase } from "../platform/startupTrace.ts";
 import { environmentCatalog } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { forgetRelayAccount, rememberRelayAccount } from "./relaySessionRestore.ts";
+
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 export interface CloudAccount {
   readonly userId: string;

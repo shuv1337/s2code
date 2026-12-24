@@ -1,4 +1,5 @@
-import { DEFAULT_SERVER_SETTINGS, McpServerName } from "@t3tools/contracts";
+import { McpServerName } from "@t3tools/contracts/agentTools";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeManagedSettings } from "./managedSettings.ts";

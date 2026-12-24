@@ -1,37 +1,13 @@
 import { expect, it } from "@effect/vitest";
-import {
-  CALM_HOST_PRESSURE,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  type McpServerProjectOverride,
-  type ManagedPolicyDocument,
-  type Project,
-  ProjectId,
-  ProviderInstanceId,
-  SecretRef,
-  type ServerSettingsPatch,
-  ThreadId,
-} from "@t3tools/contracts";
-import * as Deferred from "effect/Deferred";
+import { EnvironmentId, ProjectId, SecretRef, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Tool } from "effect/ai";
 
-import * as ServerSecretStore from "../../../auth/ServerSecretStore.ts";
-import * as ServerConfig from "../../../config.ts";
-import * as Environment from "../../../environment/ServerEnvironment.ts";
-import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
-import * as ManagedPolicy from "../../../policy/ManagedPolicy.ts";
+import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
-import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
-import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as Projects from "../../../project/ProjectService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -39,8 +15,25 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as EnvironmentHandlers from "./handlers.ts";
 import { EnvironmentToolkit } from "./tools.ts";
-
-import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
+import type { McpServerProjectOverride } from "@t3tools/contracts/agentTools";
+import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
+import type { Project } from "@t3tools/contracts/project";
+import { CALM_HOST_PRESSURE } from "@t3tools/contracts/resourceTelemetry";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Ref from "effect/Ref";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Tool from "effect/ai/Tool";
+import * as ServerSecretStore from "../../../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../../../config.ts";
+import * as Environment from "../../../environment/ServerEnvironment.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../../../policy/ManagedPolicy.ts";
+import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as Projects from "../../../project/ProjectService.ts";
 
 const environmentId = EnvironmentId.make("environment:preferences");
 const threadId = ThreadId.make("thread:preferences");
@@ -62,14 +55,19 @@ const layerEnvironment = (overrides: {
     ThreadCommandExecutor.layer,
     Layer.mock(McpSignIn.McpSignIn)({
       // Saves as settings would; sign-in cleanup is McpSignIn's own concern, tested there.
-      saveServer: ({ name, config }) =>
+      saveServer: ({ name, config, eager }) =>
         Effect.gen(function* () {
           const settings = yield* Settings.ServerSettingsService;
           return yield* settings.modifySettings((current) =>
             (typeof config === "function"
               ? config(current.mcpServers[name])
               : Effect.succeed(config)
-            ).pipe(Effect.map((next) => ({ mcpServers: { [name]: next } }))),
+            ).pipe(
+              Effect.map((next) => ({
+                mcpServers: { [name]: next },
+                ...(eager === undefined ? {} : { setMcpServerEager: { name, eager } }),
+              })),
+            ),
           );
         }).pipe(
           Effect.provide(
@@ -319,6 +317,46 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
                   },
                 };
               }),
+          }),
+        ),
+      ),
+    ),
+  );
+});
+
+it.effect("t3_mcp_server_update sets how a command server starts, in its own scope", () => {
+  const settingsLayer = realSettingsLayer();
+  return Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const settings = yield* Settings.ServerSettingsService;
+    const update = Effect.fnUntraced(function* (input: {
+      readonly projectId?: typeof projectId;
+      readonly server: { readonly command: string; readonly eager?: boolean };
+    }) {
+      const result = yield* toolkit
+        .handle("t3_mcp_server_update", { name: "watcher", ...input })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      return result.at(-1)?.result;
+    });
+    expect(yield* update({ server: { command: "watch", eager: true } })).toMatchObject({
+      servers: { watcher: { command: "watch", eager: true } },
+    });
+    yield* update({ projectId, server: { command: "own", eager: false } });
+    // Left out, the project's choice stays.
+    yield* update({ projectId, server: { command: "own-2" } });
+    const saved = yield* settings.getSettings;
+    expect(saved.eagerMcpServers).toEqual(["watcher"]);
+    expect(saved.projectSettingsOverrides[projectId]?.mcpServers?.watcher).toMatchObject({
+      transport: { command: "own-2" },
+      eager: false,
+    });
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            settingsLayer,
           }),
         ),
       ),

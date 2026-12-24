@@ -2,8 +2,8 @@ import {
   clerkFrontendApiHostnameFromPublishableKey,
   relayClerkTokenOptions,
 } from "@t3tools/shared/relayAuth";
+import type { TelemetryTier } from "@t3tools/contracts/settings";
 import { makeConsent, type RelayClientTracingConfig } from "@t3tools/shared/relayTracing";
-import type { TelemetryTier } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { forkHostedOrigin, forkClerkPublishableKey } from "@t3tools/shared/hostedConfig";
 

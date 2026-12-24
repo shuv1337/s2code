@@ -1,7 +1,4 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- flushSync must write before the process exits.
-import * as NodeFS from "node:fs";
-import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
-import { makeAsyncRotatingFileSink } from "@t3tools/shared/logging";
+import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts/ipc";
 import {
   makeLocalFileTracer,
   makeTraceSink,
@@ -26,20 +23,25 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
-import * as Queue from "effect/Queue";
 import * as References from "effect/References";
 import * as Ref from "effect/Ref";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import * as Tracer from "effect/Tracer";
-import { OtlpExporter, OtlpLogger, OtlpTracer } from "effect/observability";
+import * as OtlpExporter from "effect/observability/OtlpExporter";
+import * as OtlpLogger from "effect/observability/OtlpLogger";
+import * as OtlpTracer from "effect/observability/OtlpTracer";
 
 import desktopPackageJson from "../../package.json" with { type: "json" };
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- flushSync must write before the process exits.
+import * as NodeFS from "node:fs";
+import { makeAsyncRotatingFileSink } from "@t3tools/shared/logging";
+import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 
 const DESKTOP_LOG_FILE_NAME = "desktop.log";
 const DESKTOP_LOG_FILE_MAX_BYTES = 10 * 1024 * 1024;

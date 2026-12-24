@@ -1,8 +1,5 @@
-import {
-  ProviderInstanceConfig,
-  ProviderInstanceId,
-  type ServerSettingsError,
-} from "@t3tools/contracts";
+import { ProviderInstanceConfig, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
@@ -11,7 +8,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Argument, Command, GlobalFlag } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as CliError from "effect/cli/CliError";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";

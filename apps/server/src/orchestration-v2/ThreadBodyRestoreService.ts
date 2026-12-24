@@ -1,9 +1,8 @@
-import {
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2TurnItem,
-  ThreadId,
-  type TurnItemId,
-} from "@t3tools/contracts";
+import { ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";

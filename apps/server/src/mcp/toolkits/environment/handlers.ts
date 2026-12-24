@@ -1,13 +1,15 @@
-import {
-  type McpServerConfig,
-  type McpServerProjectOverride,
-  type McpServerVariable,
-  OrchestratorMcpFailure,
-  type ProjectId,
-  type SecretRef,
-  type ServerSettings,
-} from "@t3tools/contracts";
-import { sameMcpServerBinding } from "@t3tools/shared/serverSettings";
+import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
+
+import type {
+  McpServerConfig,
+  McpServerProjectOverride,
+  McpServerVariable,
+} from "@t3tools/contracts/agentTools";
+import type { ProjectId, SecretRef } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
@@ -21,8 +23,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller, unavailable } from "../../threadAccess.ts";
 import { EnvironmentToolkit } from "./tools.ts";
-
-import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
+import { sameMcpServerBinding } from "@t3tools/shared/serverSettings";
 
 function cutInstructions(text: string, limit: number) {
   const kept = graphemePrefixByCodePoints(text, limit);
@@ -55,7 +56,11 @@ export function preferences(settings: ServerSettings) {
 type McpServerEntry = McpServerConfig | McpServerProjectOverride;
 
 /** MCP servers as `t3_mcp_servers_read` shows them: a secret only as `{ stored }`. */
-function mcpServersView(servers: { readonly [name: string]: McpServerEntry }) {
+function mcpServersView(settings: ServerSettings, projectId: ProjectId | undefined) {
+  const servers: { readonly [name: string]: McpServerEntry } =
+    projectId === undefined
+      ? settings.mcpServers
+      : (settings.projectSettingsOverrides[projectId]?.mcpServers ?? {});
   const values = (variables: ReadonlyArray<McpServerVariable>) =>
     Object.fromEntries(
       variables.map((variable) => [
@@ -74,6 +79,7 @@ function mcpServersView(servers: { readonly [name: string]: McpServerEntry }) {
                 enabled,
                 command: transport.command,
                 args: transport.args,
+                ...(mcpServerStartsEagerly(settings, projectId, name) ? { eager: true } : {}),
                 env: values(transport.env),
               }
             : {
@@ -117,6 +123,7 @@ interface McpServerInput {
   readonly command?: string;
   readonly args?: ReadonlyArray<string>;
   readonly env?: { readonly [name: string]: McpValueInput };
+  readonly eager?: boolean;
   readonly url?: string;
   readonly headers?: { readonly [name: string]: McpValueInput };
   readonly oauth?: { readonly clientId: string; readonly clientSecret?: McpValueInput };
@@ -148,8 +155,11 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   if (server.command !== undefined && server.headers !== undefined) {
     return yield* invalid("`headers` go with `url`.");
   }
-  if (server.url !== undefined && (server.args !== undefined || server.env !== undefined)) {
-    return yield* invalid("`args` and `env` go with `command`.");
+  if (
+    server.url !== undefined &&
+    (server.args !== undefined || server.env !== undefined || server.eager !== undefined)
+  ) {
+    return yield* invalid("`args`, `env` and `eager` go with `command`.");
   }
   if (server.command !== undefined && server.oauth !== undefined) {
     return yield* invalid("`oauth` goes with `url`.");
@@ -326,13 +336,15 @@ const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(fu
   projectId: ProjectId | undefined,
 ) {
   if (server.command !== undefined || server.url !== undefined) {
-    return yield* mcpServerConfig(server, existing, projectId);
+    const config = yield* mcpServerConfig(server, existing, projectId);
+    return server.eager === undefined ? config : { ...config, eager: server.eager };
   }
   if (
     server.args !== undefined ||
     server.env !== undefined ||
     server.headers !== undefined ||
     server.oauth !== undefined ||
+    server.eager !== undefined ||
     server.enabled === undefined
   ) {
     return yield* invalid(
@@ -427,9 +439,8 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
     Effect.gen(function* () {
       const { settings } = yield* access;
       const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
-      if (projectId === undefined) return mcpServersView(current.mcpServers);
-      yield* requireProject(projectId);
-      return mcpServersView(current.projectSettingsOverrides[projectId]?.mcpServers ?? {});
+      if (projectId !== undefined) yield* requireProject(projectId);
+      return mcpServersView(current, projectId);
     }),
   ),
   t3_mcp_server_update: McpToolAccess.writesEnvironment(({ projectId, name, server }, check) =>
@@ -439,6 +450,12 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
       const update = Effect.gen(function* () {
         const { caller } = yield* check;
         const { settings } = yield* access;
+
+        if (
+          server?.eager !== undefined &&
+          isManagedSettingPath(settings.managedPolicy, "eagerMcpServers")
+        )
+          return yield* invalid("A policy sets which servers start with every session.");
         if (projectId !== undefined) {
           yield* requireProject(projectId);
           const saved = yield* settings
@@ -452,7 +469,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
                 error._tag === "OrchestratorMcpFailure" ? error : unavailable(),
               ),
             );
-          return mcpServersView(saved.projectSettingsOverrides[projectId]?.mcpServers ?? {});
+          return mcpServersView(saved, projectId);
         }
         // Checked and resolved on the snapshot being written, so a concurrent repoint can't take a kept secret.
         const saved = yield* (yield* McpSignIn.McpSignIn)
@@ -463,6 +480,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
               server === null
                 ? Effect.succeed(null)
                 : mcpServerConfig(server, previous, caller?.projectId),
+            eager: server?.eager,
           })
           .pipe(
             Effect.mapError((error) => {
@@ -476,7 +494,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
               return unavailable();
             }),
           );
-        return mcpServersView(saved.mcpServers);
+        return mcpServersView(saved, undefined);
       });
       return yield* scope.thread === undefined
         ? update

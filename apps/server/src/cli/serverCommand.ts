@@ -3,7 +3,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Command, GlobalFlag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import { awaitServiceLauncherStop } from "../cloud/serviceLauncherClient.ts";
@@ -20,12 +19,15 @@ import {
 } from "./config.ts";
 import { forkCliCommand } from "./invocation.ts";
 
-import { SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE } from "@t3tools/contracts";
 import * as Runtime from "effect/Runtime";
 
 import { markServerRunning } from "./serverStop.ts";
 
 import { runServer } from "../serverStartup.ts";
+
+import { SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE } from "@t3tools/contracts/desktopBootstrap";
+import * as Command from "effect/cli/Command";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
 
 const encodeCommand = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
 

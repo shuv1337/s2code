@@ -1,13 +1,10 @@
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   EnvironmentAuthenticatedAuth,
   EnvironmentHttpApi,
-  EnvironmentId,
   EnvironmentVoiceBodyLimit,
-  ProjectId,
-  ThreadId,
-  WatchPairingStartResponse,
-  WatchPairingTokenResponse,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
+import { WatchPairingStartResponse, WatchPairingTokenResponse } from "@t3tools/contracts/watch";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";

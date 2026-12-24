@@ -17,7 +17,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as NodePath from "node:path";
 import { persistServerRuntimeState } from "../serverRuntimeState.ts";
 import { makePersistedServerRuntimeState } from "../serverRuntimeState.ts";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 
@@ -182,10 +182,14 @@ import * as NodeModule from "node:module";
 import * as NodeUrl from "node:url";
 
 const binCliUrl = NodeUrl.pathToFileURL("src/binCli.ts").href;
+const authUrl = NodeUrl.pathToFileURL("src/auth/EnvironmentAuth.ts").href;
 const deferred = new Set([
+  authUrl,
   NodeUrl.pathToFileURL("src/server.ts").href,
   NodeUrl.pathToFileURL("src/persistence/DatabaseMaintenance.ts").href,
   NodeUrl.pathToFileURL("src/orchestration-v2/runtimeLayer.ts").href,
+  NodeUrl.pathToFileURL("src/project/ProjectService.ts").href,
+  NodeUrl.pathToFileURL("src/workspace/WorkspaceFolders.ts").href,
   NodeUrl.pathToFileURL("src/claudeHistoryWorker.ts").href,
 ]);
 
@@ -220,10 +224,13 @@ const layer = Layer.mergeAll(
 for (const args of [
   ["--version"],
   ["--help"],
-  ["project", "--help"],
   ["thread", "--help"],
   ["thread", "start", "--help"],
+  ["workflow", "--help"],
+  // Last, because project commands load auth up front.
+  ["project", "--help"],
 ]) {
+  if (args[0] === "project") deferred.delete(authUrl);
   await Effect.runPromise(runCliWith(args, { version: "0.0.0" }).pipe(Effect.provide(layer)));
 }
 

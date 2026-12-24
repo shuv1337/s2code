@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { NativeClientError, nativeBuildMode, resolveArtifact } from "./mobile-native-client.ts";
 import { installedBinary } from "./mobile-native-client.ts";
@@ -15,9 +15,9 @@ import { mobileDevClientAppId } from "./lib/mobile-release-identity.ts";
 import { resolveMobileIosBundleIdentifier } from "./lib/mobile-release-identity.ts";
 import Plist from "plist";
 import { verifyEasIosBundleId } from "./mobile-native-client.ts";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { vi } from "vite-plus/test";
-import { ChildProcess } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
 
 const fingerprint = "b".repeat(40);
 // No PATH and no shared cache: a build or Blacksmith dispatch that slips through fails fast.

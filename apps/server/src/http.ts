@@ -1,12 +1,9 @@
+import * as NodeZlib from "node:zlib";
+
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as Mime from "effect/http/Mime";
-import {
-  ATTACHMENT_UPLOAD_CHUNK_BYTES,
-  ATTACHMENT_UPLOAD_OFFSET_HEADER,
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  EnvironmentHttpApi,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import {
   injectMcpAppCookieBootstrap,
@@ -30,33 +27,33 @@ import {
 import { decodeOtlpTraceRecords } from "@t3tools/shared/observability";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 import * as ByteSize from "effect/ByteSize";
-import * as Signature from "effect/crypto/Signature";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
-import { cast, pipe } from "effect/Function";
-import {
-  HttpClient,
-  HttpClientResponse,
-  HttpEffect,
-  HttpMiddleware,
-  HttpRouter,
-  HttpServerResponse,
-  HttpServerRequest,
-  HttpServerRespondable,
-  HttpBody,
-  HttpPlatform,
-} from "effect/http";
+import * as Function from "effect/Function";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpEffect from "effect/http/HttpEffect";
+import * as HttpMiddleware from "effect/http/HttpMiddleware";
+import * as HttpPlatform from "effect/http/HttpPlatform";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import { OtlpTracer, OtlpSerialization } from "effect/observability";
+import * as OtlpTracer from "effect/observability/OtlpTracer";
+import * as OtlpSerialization from "effect/observability/OtlpSerialization";
 
 import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
@@ -65,7 +62,6 @@ import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/Med
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   storeAttachmentUpload,
-  storeAttachmentUploadChunk,
   validateAttachmentUploadToken,
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
@@ -78,24 +74,25 @@ import {
   failEnvironmentInternal,
 } from "./auth/http.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
-import * as PeerProof from "./peer/PeerProof.ts";
-import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import {
   browserApiCorsAllowedHeaders,
   browserApiCorsAllowedMethods,
+  browserApiCorsExposedHeaders,
   DESKTOP_RENDERER_ORIGINS,
   MCP_HTTP_PATH,
-  browserApiCorsExposedHeaders,
 } from "./httpCors.ts";
-import { getPublicRequestUrl, requestUrl } from "./requestUrl.ts";
-
-import * as Digest from "effect/crypto/Digest";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
-
-import * as NodeZlib from "node:zlib";
-
-import * as PlatformError from "effect/PlatformError";
+import { requestUrl } from "./requestUrl.ts";
+import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
+  ATTACHMENT_UPLOAD_OFFSET_HEADER,
+} from "@t3tools/contracts/assets";
+import * as Signature from "effect/crypto/Signature";
+import { storeAttachmentUploadChunk } from "./assets/AttachmentUpload.ts";
+import * as PeerProof from "./peer/PeerProof.ts";
+import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import { getPublicRequestUrl } from "./requestUrl.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -314,7 +311,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     if (bytes === null) {
       return HttpServerResponse.text("MCP app is too large to preview.", { status: 413 });
     }
-    const html = pipe(
+    const html = Function.pipe(
       new TextDecoder().decode(bytes),
       injectMcpAppThemeBootstrap,
       injectMcpAppCookieBootstrap,
@@ -784,7 +781,7 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
     const browserTraceCollector = yield* BrowserTraceCollector.BrowserTraceCollector;
     const httpClient = yield* HttpClient.HttpClient;
     const serialization = yield* OtlpSerialization.OtlpSerialization;
-    const bodyJson = cast<unknown, OtlpTracer.TraceData>(yield* request.json);
+    const bodyJson = Function.cast<unknown, OtlpTracer.TraceData>(yield* request.json);
 
     yield* Effect.try({
       try: () => decodeOtlpTraceRecords(bodyJson),

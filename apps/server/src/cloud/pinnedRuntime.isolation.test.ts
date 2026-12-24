@@ -9,7 +9,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
-import { HttpClient, HttpClientResponse, HttpClientError } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -45,6 +47,7 @@ function install(
   const requests: string[] = [];
   const vacated = new Set<string>();
   const renameBlocked = Deferred.makeUnsafe<void>();
+  const requestDropped = Deferred.makeUnsafe<void>();
   const effect = Effect.gen(function* () {
     const filesystem = yield* FileSystem.FileSystem;
     const paths = yield* Path.Path;
@@ -92,7 +95,8 @@ function install(
       releaseBaseUrl: "https://fork.invalid/releases/download",
       httpClient: HttpClient.make((request) => {
         requests.push(request.url);
-        if (failure === "offline")
+        if (failure === "offline") {
+          Deferred.doneUnsafe(requestDropped, Effect.void);
           return Effect.fail(
             new HttpClientError.HttpClientError({
               reason: new HttpClientError.TransportError({
@@ -101,6 +105,7 @@ function install(
               }),
             }),
           );
+        }
         return Effect.succeed(
           HttpClientResponse.fromWeb(
             request,
@@ -154,6 +159,7 @@ function install(
     requests,
     validate,
     renameBlocked,
+    requestDropped,
   };
 }
 it.effect("records identity and reuses only a complete owned cache", () =>
@@ -283,7 +289,13 @@ it.effect.each([
     const link = NodePath.join(home, "installed-cli");
     if (symlinksSupported) NodeFS.symlinkSync(executable, link);
     const attempt = install(home, vi.fn(), failure);
-    yield* attempt.result.pipe(Effect.flip);
+    const failing = yield* attempt.result.pipe(Effect.flip, Effect.forkScoped);
+    if (failure === "offline") {
+      // A dropped connection is retried after 2, 4 and 8 seconds before the install gives up.
+      yield* Deferred.await(attempt.requestDropped);
+      yield* TestClock.adjust("14 seconds");
+    }
+    yield* Fiber.join(failing);
     expect(NodeFS.readFileSync(executable, "utf8")).toBe("previous-executable");
     if (symlinksSupported) expect(NodeFS.readFileSync(link, "utf8")).toBe("previous-executable");
     expect(NodeFS.readFileSync(NodePath.join(cache, ".install-complete"), "utf8")).toBe(

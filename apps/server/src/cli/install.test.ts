@@ -12,7 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 import packageJson from "../../package.json" with { type: "json" };
 import { posixLauncherScript } from "../cloud/pinnedRuntime.ts";
 import { installCli, offerCliInstall } from "./install.ts";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import { installCommand } from "./install.ts";
 
 const VERSION = packageJson.version;

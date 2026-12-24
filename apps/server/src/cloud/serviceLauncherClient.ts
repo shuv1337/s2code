@@ -1,4 +1,3 @@
-import type { ServerSelfUpdateOutcome } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
@@ -45,6 +44,8 @@ import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as DatabaseMigrationProgress from "../persistence/DatabaseMigrationProgress.ts";
+
+import type { ServerSelfUpdateOutcome } from "@t3tools/contracts/server";
 
 export class ServiceLauncherClientError extends Schema.TaggedError<ServiceLauncherClientError>()(
   "ServiceLauncherClientError",

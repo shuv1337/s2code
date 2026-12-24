@@ -4,8 +4,7 @@ import {
   NonNegativeInt,
   ProjectId,
   ThreadId,
-  WatchAction,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
@@ -19,6 +18,7 @@ import {
   toPersistenceSqlError,
   type OrchestrationCommandReceiptRepositoryError,
 } from "./Errors.ts";
+import { WatchAction } from "@t3tools/contracts/watch";
 
 export const OrchestrationCommandReceipt = Schema.Struct({
   commandId: CommandId,

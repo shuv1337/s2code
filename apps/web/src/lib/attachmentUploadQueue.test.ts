@@ -1,12 +1,7 @@
-import {
-  ATTACHMENT_UPLOAD_CHUNK_BYTES,
-  ATTACHMENT_UPLOAD_OFFSET_HEADER,
-  EnvironmentId,
-  PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { Atom, AsyncResult } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
 import {
@@ -16,6 +11,12 @@ import {
   type ComposerFileAttachment,
   type ComposerImageAttachment,
 } from "../composerDraftStore";
+import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
+  ATTACHMENT_UPLOAD_OFFSET_HEADER,
+} from "@t3tools/contracts/assets";
+import { PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
+import type { ServerConfig } from "@t3tools/contracts/server";
 
 const mocks = await vi.hoisted(async () => {
   const { Atom } = await import("effect/reactivity");

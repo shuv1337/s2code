@@ -1,4 +1,3 @@
-import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Option from "effect/Option";
 
@@ -27,6 +26,8 @@ import {
 
 import { mSource } from "gt-i18n";
 import type { M } from "gt-i18n";
+
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 

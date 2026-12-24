@@ -1,21 +1,19 @@
-import { isIntermediateCheckpointBaseline } from "@t3tools/contracts";
-import type {
-  CheckpointId,
-  MessageId,
-  NodeId,
-  OrchestrationV2Checkpoint,
-  OrchestrationV2CheckpointFileTotals,
-  OrchestrationV2DomainEvent,
-  OrchestrationV2ContextHandoff,
-  OrchestrationV2EvictedBody,
-  OrchestrationV2ProjectedTurnItem,
-  OrchestrationV2StoredEvent,
-  OrchestrationV2Subagent,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2ThreadStreamItem,
-  OrchestrationV2TurnItem,
-  OrchestrationV2TurnItemStatus,
-} from "@t3tools/contracts";
+import type { CheckpointId, MessageId, NodeId } from "@t3tools/contracts/baseSchemas";
+import {
+  isIntermediateCheckpointBaseline,
+  type OrchestrationV2Checkpoint,
+  type OrchestrationV2CheckpointFileTotals,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ContextHandoff,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2StoredEvent,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2TurnItem,
+  type OrchestrationV2TurnItemStatus,
+  type OrchestrationV2EvictedBody,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   dedupeSubagentBodies,
   dedupeTurnItemBodies,
@@ -29,7 +27,6 @@ import {
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
 
-// A checkpoint over vendored or generated trees can list 15k+ files; the card needs a prefix.
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 // A checkpoint over vendored or generated trees can list 15k+ files; the card needs a prefix.
@@ -496,7 +493,7 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
       return projected;
     }
     case "command_execution": {
-      const { output, ...projected } = item;
+      const { output, savedOutputPath: _savedOutputPath, ...projected } = item;
       // A successful search can print "ENOENT" or "exit code 2", so output text
       // decides only when the provider reported no exit code.
       const failed = commandIndicatesFailure(item);
@@ -504,7 +501,9 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
         ...projected,
         ...evictedForWire(item),
         ...(failed ? { outputIndicatesFailure: true } : {}),
-        ...(output?.trim() || item.evicted !== undefined ? { outputOmitted: true } : {}),
+        ...(output?.trim() || item.evicted !== undefined || item.savedOutputPath !== undefined
+          ? { outputOmitted: true }
+          : {}),
       };
     }
     case "file_change": {

@@ -1,4 +1,4 @@
-import type { ServerSettings } from "@t3tools/contracts";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { T, useGT } from "gt-react";
 import { ListOrderedIcon } from "lucide-react";
 

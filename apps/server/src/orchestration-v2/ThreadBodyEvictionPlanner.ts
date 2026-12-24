@@ -1,10 +1,10 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   HistoryEvictionReport,
   HistoryEvictionSettings,
   HistoryEvictionSkipReason,
   HistoryEvictionVerifyFailure,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/historyOffload";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";

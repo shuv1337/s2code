@@ -1,8 +1,8 @@
-import type { DesktopBridge, DesktopCliCommandState } from "@t3tools/contracts";
 import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { APP_VERSION } from "../branding";
+import type { DesktopBridge, DesktopCliCommandState } from "@t3tools/contracts/ipc";
 import { type BootErrorEnvironment, buildErrorReport, resolveTriageCommand } from "./bootError";
 
 const desktopWith = (getState: () => Promise<DesktopCliCommandState>) =>

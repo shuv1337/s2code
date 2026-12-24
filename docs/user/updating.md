@@ -39,7 +39,7 @@ Each server checks npm/Homebrew/pnpm using its own local registry and proxy sett
 
 Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions and model catalogs refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to fetch model catalog updates.)
 
-Turn on **Automatically update provider CLIs** in **Settings → Providers → Advanced** to install compatible updates per environment when no agent is working or waiting for your approval. A new release is installed once it has been out for a day, and a failed update is retried once a day later (requires provider update checks).
+Turn on **Automatically update provider CLIs** (**Automatic updates** on mobile) in **Settings → Providers → Advanced** to install compatible updates per environment when no agent is working or waiting for your approval. A new release is installed once it has been out for a day, and a failed update is retried once a day later (requires provider update checks).
 
 ## Mobile updates
 
@@ -55,3 +55,62 @@ Turn on **Automatically update provider CLIs** in **Settings → Providers → A
   1. Stop the service: `systemctl --user stop s2code-v2.service` (or the channel unit shown by `s2code service status`).
   2. Copy the database file that the message names, with any `-wal` and `-shm` files beside it. For the default S2Code home (stable `~/.s2code-v2`; fresh nightly `~/.s2code-v2-nightly`; legacy `~/.shuv2code-v2-nightly`): `mkdir -m 700 ~/s2code-backup && cp ~/.s2code-v2/userdata/statev2.sqlite* ~/s2code-backup/`. Versions before 0.1.0 use `state.sqlite` instead of `statev2.sqlite`.
   3. Run the command from the message (for example `s2code-nightly update --yes --base-dir <S2Code home>`). It returns right away and the service finishes the upgrade; follow "Upgrading database (N of M)" in `userdata/logs/boot-service.log` in that S2Code home. If the upgrade is interrupted, finished steps are kept and only the interrupted one starts over. Later updates can run from the app again, however long the database upgrade takes.
+
+### Update refused: old service launcher
+
+An app update replaces the server process, but an older background service launcher keeps running until the service restarts. Launchers from before `0.1.17-nightly.20261217.6373` (or launchers whose version cannot be verified) can damage the database if an update rolls back, so S2Code refuses the remote update and leaves everything running unchanged.
+
+#### If the error gives a `s2code service restart` command
+
+Your service definition already points to a safe launcher, and only the old launcher process is still running. Run the `s2code service restart` command from the error on the server machine (keeping its `--base-dir` flag if shown), wait for the server to reconnect, and update from the app again. You do not need the manual steps below.
+
+#### Manual update on the server
+
+Use these steps when a restart is not enough or the running launcher could not be verified.
+
+> **Warning:** This manual update path makes **no automatic database backup**. Do not skip the backup step below.
+
+First, identify the S2Code home directory (`<S2Code home>`) and database path for the service:
+
+- The default S2Code home is `~/.s2code-v2` on Linux/macOS and `%USERPROFILE%\.s2code-v2` on Windows (`$HOME\.s2code-v2` in PowerShell). Nightly uses `.s2code-v2-nightly`; a legacy nightly install uses `.shuv2code-v2-nightly`.
+- The unit, plist, and task names below are the stable channel's; `s2code service status` prints the ones for another channel.
+- If the service uses a custom home, run `s2code service status` or inspect the installed service definition:
+  - **Linux**: Check `S2CODE_HOME` in `systemctl --user cat s2code-v2.service` (`~/.config/systemd/user/s2code-v2.service`).
+  - **macOS**: Check `S2CODE_HOME` in `~/Library/LaunchAgents/dev.shuv.s2code.v2.service.plist`.
+  - **Windows**: Check the `--base-dir` argument in the `s2code-v2-<domain>-<user>` task's action in Task Scheduler.
+- The database is `<S2Code home>/userdata/statev2.sqlite` (versions before `0.1.0` use `state.sqlite`).
+
+Then follow these steps in order:
+
+1. **Disconnect all S2Code SSH environments for this home** on every desktop before stopping the service. Keep them disconnected on every desktop until recovery is complete, so a desktop SSH environment does not reconnect and start another server against the same database while the service is stopped. Regular SSH terminals can stay open.
+2. **Stop the running service** while keeping its service definition installed:
+   - If you started `__service-launcher` in the foreground, press `Ctrl-C` in its terminal.
+   - **Linux**: Run `systemctl --user stop s2code-v2.service`. Keep the unit installed.
+   - **macOS**: Run `launchctl bootout gui/$(id -u)/dev.shuv.s2code.v2.service`. Keep the plist (`~/Library/LaunchAgents/dev.shuv.s2code.v2.service.plist`).
+   - **Windows**: Open Task Scheduler, find the `s2code-v2-<domain>-<user>` task (for `%USERDOMAIN%` and `%USERNAME%`), **disable** it, and then **End** it. Keep the task.
+3. **Wait for both the launcher and server processes to exit completely** before touching the database:
+   - **Linux**: Confirm `systemctl --user status s2code-v2.service` shows the service is inactive with no running processes.
+   - **macOS**: Confirm `launchctl print gui/$(id -u)/dev.shuv.s2code.v2.service` reports that the service could not be found (plain `bootout` can return before shutdown finishes).
+   - **Windows**: Confirm the task shows Ready/Disabled in Task Scheduler and no `s2code.exe` process for this home is still running.
+4. **Copy the database with its `-wal` and `-shm` files** (this path makes no automatic backup):
+   - **Linux / macOS** (replace `~/.s2code-v2` with your `<S2Code home>` and `statev2.sqlite` with `state.sqlite` if pre-0.1.0):
+     ```sh
+     mkdir -m 700 ~/s2code-backup && cp ~/.s2code-v2/userdata/statev2.sqlite* ~/s2code-backup/
+     ```
+   - **Windows (PowerShell)** (replace `$HOME\.s2code-v2` with your `<S2Code home>` and `statev2.sqlite` with `state.sqlite` if pre-0.1.0):
+     ```powershell
+     New-Item -ItemType Directory "$HOME\s2code-backup" -ErrorAction Stop | Out-Null
+     Copy-Item "$HOME\.s2code-v2\userdata\statev2.sqlite*" "$HOME\s2code-backup\" -ErrorAction Stop
+     ```
+   Use a new backup directory name if `s2code-backup` already exists so you never overwrite an earlier backup or mix `-wal` files from different runs. Verify that the main database file and any `-wal` and `-shm` files beside it were copied.
+5. **Run the update in a fresh terminal outside S2Code** (a fresh PowerShell window on Windows):
+   - **Linux / macOS**:
+     ```sh
+     s2code update --yes --base-dir ~/.s2code-v2
+     ```
+   - **Windows (PowerShell)**:
+     ```powershell
+     s2code update --yes --base-dir "$HOME\.s2code-v2"
+     ```
+   Replace `~/.s2code-v2` / `$HOME\.s2code-v2` with your `<S2Code home>` so an outside shell's `S2CODE_HOME` cannot redirect the update. On a Nightly host use its own command (`s2code-nightly`), or pass an exact release (`s2code update <version> --yes --base-dir <S2Code home>`).
+6. **Check and repair the service**: With the updated `s2code` CLI and the same `--base-dir`, check `s2code service status --base-dir <S2Code home>`. If the service is stopped, disabled, or missing (including on Windows after disabling the Task Scheduler task), run `s2code service install --base-dir <S2Code home>`. Once the service is running again, you can reconnect the S2Code SSH environments from step 1.

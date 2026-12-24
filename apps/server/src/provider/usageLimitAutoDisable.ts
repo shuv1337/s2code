@@ -1,8 +1,8 @@
+import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
 import type {
-  OrchestrationV2ProviderFailure,
   ProviderInstanceConfig,
   ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as ServerSettings from "../serverSettings.ts";

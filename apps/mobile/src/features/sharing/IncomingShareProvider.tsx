@@ -2,7 +2,8 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Dialog from "../../components/ui/Dialog";
 import Constants from "expo-constants";
 import * as Crypto from "expo-crypto";
-import { EnvironmentId, PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import {
   clearSharedPayloads,
   getResolvedSharedPayloadsAsync,
@@ -11,8 +12,7 @@ import {
   type SharePayload,
 } from "expo-sharing";
 import { type M, getMessages, msg } from "gt-react-native";
-import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useSyncExternalStore } from "react";
 import { Platform } from "react-native";
 import { CommonActions } from "@react-navigation/native";
@@ -37,7 +37,6 @@ import { liveNewTaskFlowKeys, newTaskFlowKey } from "../threads/new-task-flow-st
 import { appAtomRegistry } from "../../state/atom-registry";
 import { loadResizeImageAttachments } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
-import { environmentSession } from "../../state/session";
 import {
   getComposerDraftSnapshot,
   mergeComposerDraftContent,
@@ -53,6 +52,8 @@ import {
   removeIncomingShareDraft,
   writeIncomingShareDraft,
 } from "./incoming-share-storage";
+import * as Option from "effect/Option";
+import { environmentSession } from "../../state/session";
 
 function receiveSharingEnabled(): boolean {
   if (Platform.OS === "android") {

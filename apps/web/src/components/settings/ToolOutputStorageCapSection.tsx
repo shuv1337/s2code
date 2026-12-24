@@ -1,7 +1,7 @@
 import {
   TOOL_OUTPUT_STORAGE_CAP_PRESETS,
   type ToolOutputStorageCapBytes,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/toolOutputStorage";
 import { useGT } from "gt-react";
 
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";

@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import {
@@ -19,6 +18,8 @@ import { environmentCatalog } from "../../state/environmentCatalog.ts";
 import { AddEnvironmentScreen } from "../settings/AddEnvironmentScreen.tsx";
 import { accountSheetOpenAtom, openAccount } from "../settings/T3ConnectProfilePage.tsx";
 import { WelcomeScreen } from "./WelcomeScreen.tsx";
+
+import * as Atom from "effect/reactivity/Atom";
 
 type WelcomeRoutes = { Welcome: undefined; AddEnvironment: SettingsRoutes["AddEnvironment"] };
 const Stack = createStackNavigator<WelcomeRoutes>();

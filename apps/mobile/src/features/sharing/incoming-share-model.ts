@@ -1,24 +1,24 @@
-import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
 import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
 import { imageMimeType } from "@t3tools/shared/image";
 import * as Schema from "effect/Schema";
 import type { ResolvedSharePayload, SharePayload } from "expo-sharing";
 import { type M, mSource, getMessages, msg, plural, part } from "gt-react-native";
 
 import { DraftComposerAttachmentSchema } from "../../lib/composer-image-schema";
+import { fitComposerImage } from "../../lib/composerImageFit";
+import type { DraftComposerAttachment } from "../../lib/composerImages";
+import { estimateBase64ByteSize } from "../../lib/base64";
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import {
   clampMobileFileAttachmentBytes,
   environmentFileAttachmentUploadBytes,
 } from "../../lib/composerAttachmentFiles";
-import { fitComposerImage } from "../../lib/composerImageFit";
-import type { DraftComposerAttachment } from "../../lib/composerImages";
-import { estimateBase64ByteSize } from "../../lib/base64";
 
 export interface IncomingShareDraft {
   readonly schemaVersion: 1;

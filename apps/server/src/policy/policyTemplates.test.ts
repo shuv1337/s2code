@@ -7,7 +7,7 @@ import {
 
 import { macosProfile, windowsAdml, windowsAdmx } from "./policyTemplates.ts";
 
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 it("gives every registry value the Windows reader accepts a Group Policy control", () => {
   const admx = windowsAdmx();

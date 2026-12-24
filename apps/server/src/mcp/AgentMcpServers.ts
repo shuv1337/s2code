@@ -3,25 +3,23 @@
  * to add them to T3's list. Read-only: T3 never writes a provider's config.
  */
 import {
-  ProviderDriverKind,
   type AgentMcpServer,
   type AgentMcpServerSource,
-  type AgentMcpServerWithheldValue,
   McpServerTransport,
-  ClaudeSettings,
-  CodexSettings,
+  type AgentMcpServerWithheldValue,
+} from "@t3tools/contracts/agentTools";
+import {
+  ProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
+} from "@t3tools/contracts/providerInstance";
+import {
+  ClaudeSettings,
+  CodexSettings,
   resolveProviderInstanceEnabled,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import {
-  type AgentMcpReferenceStyle,
-  redactArguments,
-  redactCommand,
-  redactServerUrl,
-} from "@t3tools/shared/agentMcpServerRedaction";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -29,16 +27,22 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import { parse as parseJsonc, type ParseError } from "jsonc-parser";
+import { parse as parseJsonc } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
-
-import * as McpServerIcons from "./McpServerIcons.ts";
 
 import { resolveClaudeHomePath } from "../provider/Drivers/ClaudeHome.ts";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
+import * as McpServerIcons from "./McpServerIcons.ts";
+import {
+  type AgentMcpReferenceStyle,
+  redactArguments,
+  redactCommand,
+  redactServerUrl,
+} from "@t3tools/shared/agentMcpServerRedaction";
+import * as Stream from "effect/Stream";
+import { type ParseError } from "jsonc-parser";
 
 /** One server as one config file states it. */
 export interface FoundMcpServer {

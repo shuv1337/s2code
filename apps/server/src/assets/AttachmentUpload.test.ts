@@ -5,45 +5,48 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
-  ATTACHMENT_UPLOAD_CHUNK_BYTES,
-  ATTACHMENT_UPLOAD_OFFSET_HEADER,
   ChatAttachmentId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-} from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
-import * as SecureRandom from "effect/crypto/SecureRandom";
+} from "@t3tools/contracts/chatAttachment";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import { HttpRouter } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
-import * as TestClock from "effect/testing/TestClock";
 
+import { docxFixture, docxParagraph } from "../../testkit/docxFixture.ts";
 import { extractedTextPath } from "../attachmentPaths.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
-import * as ServerHttp from "../http.ts";
 import {
   claimPendingAttachments,
   releaseClaimedAttachments,
 } from "../orchestration-v2/AttachmentClaims.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
-  CHUNK_UPLOAD_RESERVATION_IDLE_MS,
   deletePendingAttachment,
   FreeDiskBytes,
   issueAttachmentUploadUrl,
-  resetChunkUploadReservationStateForTest,
   storeAttachmentUpload,
-  storeAttachmentUploadChunk,
   validateAttachmentUploadToken,
 } from "./AttachmentUpload.ts";
-
-import { docxFixture, docxParagraph } from "../../testkit/docxFixture.ts";
+import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
+  ATTACHMENT_UPLOAD_OFFSET_HEADER,
+} from "@t3tools/contracts/assets";
+import * as Clock from "effect/Clock";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as TestClock from "effect/testing/TestClock";
+import * as ServerHttp from "../http.ts";
+import {
+  CHUNK_UPLOAD_RESERVATION_IDLE_MS,
+  resetChunkUploadReservationStateForTest,
+  storeAttachmentUploadChunk,
+} from "./AttachmentUpload.ts";
 
 const layerTest = AssetSigner.layer.pipe(
   Layer.provideMerge(ServerSecretStore.layer),

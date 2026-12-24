@@ -1,7 +1,7 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { IosPushRegistration } from "@t3tools/contracts/iosPush";
 import * as Effect from "effect/Effect";
-import type { Exit } from "effect/Exit";
+import type * as Exit from "effect/Exit";
 import type {
   IosPushOwner,
   IosPushPreference,
@@ -91,7 +91,7 @@ export const readNativeIosPushRegistration = (read: Dependencies["readNativeRegi
   );
 
 type RemovalStatus = DirectIosPushStatus | "read-failed";
-export const canDiscardIosPushCredentials = (results: readonly Exit<RemovalStatus>[]) =>
+export const canDiscardIosPushCredentials = (results: readonly Exit.Exit<RemovalStatus>[]) =>
   results.every((result) => result._tag === "Success" && result.value !== "read-failed");
 export const removeAfterIosPushCleanup = <A>(ready: Promise<boolean>, remove: () => A) =>
   ready.then((canRemove) => (canRemove ? remove() : undefined));

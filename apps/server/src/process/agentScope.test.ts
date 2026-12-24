@@ -1,49 +1,29 @@
 // oxlint-disable effecttsgo/node-builtin-import -- fake systemd binaries live in a temp dir.
-import * as Logger from "effect/Logger";
 import * as NodeFS from "node:fs";
-
 import * as NodeOS from "node:os";
-
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-
 import { assert, describe, expect, it } from "@effect/vitest";
-
 import { AgentScope } from "@t3tools/shared/AgentScope";
-
 import * as HostProcess from "@t3tools/shared/HostProcess";
-
 import * as Deferred from "effect/Deferred";
-
-import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
-
 import * as Effect from "effect/Effect";
-
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-
 import * as Layer from "effect/Layer";
-
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
-
 import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapter.ts";
-
 import * as ProcessRunner from "../processRunner.ts";
-
 import * as ProviderProcesses from "./providerProcesses.ts";
-
-import {
-  classifyScope,
-  leftoverAgentSlices,
-  make,
-  ownedAgentSlice,
-  type ScopeState,
-} from "./agentScope.ts";
-
-import * as Fiber from "effect/Fiber";
-import * as TestClock from "effect/testing/TestClock";
+import { make, ownedAgentSlice } from "./agentScope.ts";
+import * as Logger from "effect/Logger";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import { classifyScope, leftoverAgentSlices, type ScopeState } from "./agentScope.ts";
 
 // oxlint-disable effecttsgo/node-builtin-import -- fake systemd binaries live in a temp dir.
 
@@ -83,6 +63,8 @@ const withFakeSystemd = <A, E>(
     readonly units: Map<string, FakeUnit>;
     readonly calls: ReadonlyArray<ReadonlyArray<string>>;
     readonly awaitReset: (unit: string) => Effect.Effect<void>;
+    /** The calls that have exited. */
+    readonly completed: ReadonlyArray<ReadonlyArray<string>>;
     readonly failingVerbs: Set<string>;
     /** Units the journal records as killed by systemd-oomd. */
     readonly oomdKills: Set<string>;
@@ -100,6 +82,7 @@ const withFakeSystemd = <A, E>(
     noBinSh = false,
     noScopes = false,
     relativePath = false,
+    slow = false,
   }: {
     readonly oomPolicy?: boolean;
     readonly stopFails?: boolean;
@@ -109,6 +92,8 @@ const withFakeSystemd = <A, E>(
     readonly noBinSh?: boolean;
     readonly noScopes?: boolean;
     readonly relativePath?: boolean;
+    /** Every systemd call takes a second on the test clock, which runs alongside `body`. */
+    readonly slow?: boolean;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -127,6 +112,8 @@ const withFakeSystemd = <A, E>(
       resetSignals.set(unit, signal);
       return signal;
     };
+    const completed: Array<ReadonlyArray<string>> = [];
+    const firstCall = yield* Deferred.make<void>();
     const failingVerbs = new Set<string>();
     const oomdKills = new Set<string>();
     const output = (stdout: string, code = 0): ProcessRunner.ProcessRunOutput => ({
@@ -170,7 +157,11 @@ const withFakeSystemd = <A, E>(
               : `LoadState=loaded\nActiveState=${state.activeState}\nResult=${state.result}\n` +
                   `OOMPolicy=${state.oomPolicy ?? ""}\nControlGroup=${state.controlGroup ?? ""}\n`,
           );
-        }),
+        }).pipe(
+          Effect.tap(() => Deferred.succeed(firstCall, undefined)),
+          Effect.tap(() => (slow ? Effect.sleep("1 second") : Effect.void)),
+          Effect.tap(() => Effect.sync(() => completed.push(args))),
+        ),
     });
     const fileSystem = yield* FileSystem.FileSystem;
     const { stateDir } = yield* ServerConfig.ServerConfig;
@@ -181,7 +172,7 @@ const withFakeSystemd = <A, E>(
           ? []
           : leftovers(stateDir);
     for (const unit of leftoverUnits) units.set(unit, { activeState: "active", result: "success" });
-    const scope = yield* make.pipe(
+    const acquire = make.pipe(
       Effect.provideService(ProviderProcesses.ProviderProcesses, { hasOtherLiveOwner: liveOwner }),
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
       Effect.provideService(HostProcess.Platform, "linux"),
@@ -209,20 +200,29 @@ const withFakeSystemd = <A, E>(
           fileSystem.writeFileString(path.replace("/sys/fs/cgroup", cgroupRoot), data, options),
       }),
     );
-    return yield* body({
-      scope,
-      units,
-      calls,
-      awaitReset: (unit) => Deferred.await(resetSignal(unit)),
-      failingVerbs,
-      oomdKills,
-      stateDir,
-      cgroupRoot,
-      cleanupSlices: leftoverAgentSlices(stateDir),
-      memory,
-    }).pipe(
+    const running = acquire.pipe(
+      Effect.flatMap((scope) =>
+        body({
+          scope,
+          units,
+          calls,
+          completed,
+          awaitReset: (unit) => Deferred.await(resetSignal(unit)),
+          failingVerbs,
+          oomdKills,
+          stateDir,
+          cgroupRoot,
+          cleanupSlices: leftoverAgentSlices(stateDir),
+          memory,
+        }),
+      ),
       Effect.ensuring(Effect.sync(() => NodeFS.rmSync(bin, { recursive: true, force: true }))),
     );
+    if (!slow) return yield* running;
+    const fiber = yield* Effect.forkChild(running);
+    yield* Deferred.await(firstCall);
+    yield* TestClock.adjust("1 minute");
+    return yield* Fiber.join(fiber);
   }).pipe(
     Effect.scoped,
     Effect.provide(
@@ -837,6 +837,45 @@ describe("AgentScope service", () => {
           expect(stopsOf(calls)).toHaveLength(1);
         }),
       { leftovers: true },
+    ),
+  );
+
+  it.effect("startup waits only for the cleanup of leftover agents", () =>
+    withFakeSystemd(
+      ({ completed }) =>
+        Effect.sync(() =>
+          // The state check and the stop, then the pre-rename slice's state check. The scope
+          // probe and slice limits can finish later.
+          expect(completed.length, "systemd calls awaited before startup").toBe(3),
+        ),
+      { leftovers: true, slow: true },
+    ),
+  );
+
+  it.effect("first uses share one scope setup, even when another waiter is interrupted", () =>
+    withFakeSystemd(
+      ({ scope, calls, completed }) =>
+        Effect.gen(function* () {
+          const setupOf = (from: ReadonlyArray<ReadonlyArray<string>>) =>
+            from.filter(([, verb]) => verb === "--scope" || verb === "set-property");
+          const interrupted = yield* Effect.forkChild(scope.controlGroups, {
+            startImmediately: true,
+          });
+          const reading = yield* Effect.forkChild(
+            scope.controlGroups.pipe(Effect.map(() => setupOf(completed).length)),
+            { startImmediately: true },
+          );
+          const launching = yield* Effect.forkChild(
+            scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" }),
+            { startImmediately: true },
+          );
+          yield* Fiber.interrupt(interrupted);
+
+          expect(yield* Fiber.join(reading)).toBe(3);
+          expect(unitOf(yield* Fiber.join(launching))).toMatch(/^s2code-t-/);
+          expect(setupOf(calls)).toHaveLength(3);
+        }),
+      { slow: true },
     ),
   );
 

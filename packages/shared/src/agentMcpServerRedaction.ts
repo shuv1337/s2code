@@ -1,4 +1,4 @@
-import type { AgentMcpServerWithheldValue } from "@t3tools/contracts";
+import type { AgentMcpServerWithheldValue } from "@t3tools/contracts/agentTools";
 
 export type AgentMcpReferenceStyle = "claude" | "cursor" | "literal" | "opencode" | "t3";
 

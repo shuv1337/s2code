@@ -4,24 +4,24 @@ import {
   MessageId,
   ProviderThreadId,
   ProviderSessionId,
-  ProviderDriverKind,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2PendingBackgroundTask,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  WORKSPACE_MISSING_ERROR_CODE,
   type OrchestrationV2RunStatus,
   type OrchestrationV2RuntimeRequest,
-  ProviderInstanceId,
-  WORKSPACE_MISSING_ERROR_CODE,
-} from "@t3tools/contracts";
+  type OrchestrationV2PendingBackgroundTask,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import {
   usageLimitBlockedRun,
   usageLimitNoticeResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import { mSource, type M, type Msg } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
@@ -31,16 +31,19 @@ import {
   deriveResumableRunId,
   deriveThreadActivityRun,
   deriveThreadRuntime,
-  groupPendingBackgroundTasks,
+  formatSelectedEffort,
   isBackgroundWorkStopPending,
   presentRunStop,
   threadRuntimeHasInterruptibleRun,
-  formatProviderSubagentStatus,
-  formatSelectedEffort,
   deriveThreadPendingBackgroundTasks,
 } from "./threadExecution.ts";
-import { presentProviderGoal } from "./threadExecution.ts";
-import { presentPendingBackgroundWork } from "./threadExecution.ts";
+import { mSource, type M, type Msg } from "gt-i18n";
+import {
+  groupPendingBackgroundTasks,
+  formatProviderSubagentStatus,
+  presentProviderGoal,
+  presentPendingBackgroundWork,
+} from "./threadExecution.ts";
 
 const now = DateTime.makeUnsafe("2026-07-28T10:00:00.000Z");
 

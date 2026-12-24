@@ -1,13 +1,13 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Hash stable notification identities synchronously before the outbox write.
 import * as NodeCrypto from "node:crypto";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import {
-  AuthOrchestrationReadScope,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
-  type EnvironmentSessionPrincipalShape,
   type OrchestrationV2DomainEvent,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { IosPushAlertData, type IosPushRegistration } from "@t3tools/contracts/iosPush";
 import { MAX_DIRECT_IOS_PUSH_CLAIMS } from "@t3tools/contracts/relay";
 import {

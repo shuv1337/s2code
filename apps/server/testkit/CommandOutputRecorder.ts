@@ -1,4 +1,3 @@
-import type { TurnItemId } from "@t3tools/contracts";
 import {
   appendTerminalOutput,
   EMPTY_TERMINAL_OUTPUT,
@@ -12,6 +11,8 @@ import * as CommandOutputHub from "../src/orchestration-v2/CommandOutputHub.ts";
 import type * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import type * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import type * as ThreadBodyRestore from "../src/orchestration-v2/ThreadBodyRestoreService.ts";
+
+import type { TurnItemId } from "@t3tools/contracts/baseSchemas";
 
 export interface RecordedCommandOutput {
   readonly chunks: number;

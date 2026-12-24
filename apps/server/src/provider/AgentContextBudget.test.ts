@@ -1,20 +1,7 @@
-import * as McpToolExposure from "../mcp/McpToolExposure.ts";
-import * as McpToolAccess from "../mcp/McpToolAccess.ts";
-import {
-  OrchestratorMcpCapabilitiesResult,
-  OrchestratorMcpProviderPool,
-  ProviderDriverKind,
-} from "@t3tools/contracts";
-import { Tool, Toolkit } from "effect/ai";
-import * as SchemaAST from "effect/SchemaAST";
-import * as Schema from "effect/Schema";
-import * as Path from "effect/Path";
-import * as FileSystem from "effect/FileSystem";
-import * as Config from "effect/Config";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolverCore from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -25,8 +12,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
-import { McpSchema, McpServer } from "effect/ai";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -38,6 +27,7 @@ import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
+import * as HomeWidgets from "../homeWidgets.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as IssueService from "../issue/IssueService.ts";
@@ -55,6 +45,7 @@ import {
 import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
+import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
@@ -117,10 +108,19 @@ import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
-
-import * as HomeWidgets from "../homeWidgets.ts";
-
-import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import {
+  OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpProviderPool,
+} from "@t3tools/contracts/orchestratorMcp";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
+import * as SchemaAST from "effect/SchemaAST";
+import * as Schema from "effect/Schema";
+import * as Path from "effect/Path";
+import * as FileSystem from "effect/FileSystem";
+import * as Config from "effect/Config";
 
 const layerOfflineHttpClient = Layer.succeed(
   HttpClient.HttpClient,
@@ -544,7 +544,7 @@ it.effect("compact dynamic tool_search stays bounded and skips already-eager too
       expect(currentBytes, `${label} total`).toBeLessThanOrEqual(maxListedBytes);
     };
 
-    const previewHits = yield* exposure.search(sessionId, "preview", "compact");
+    const { tools: previewHits } = yield* exposure.search(sessionId, "preview", "compact");
     expect(previewHits.length).toBeGreaterThan(0);
     expect(previewHits.every((hit) => !McpToolExposure.COMPACT_EAGER_TOOLS.has(hit.name))).toBe(
       true,
@@ -552,7 +552,7 @@ it.effect("compact dynamic tool_search stays bounded and skips already-eager too
     expectWithinBudget("preview");
 
     for (const query of ["project", "device", "worktree", "attachment"]) {
-      const hits = yield* exposure.search(sessionId, query, "compact");
+      const { tools: hits } = yield* exposure.search(sessionId, query, "compact");
       expect(hits.length, query).toBeGreaterThan(0);
       expect(
         hits.every((hit) => !McpToolExposure.COMPACT_EAGER_TOOLS.has(hit.name)),
@@ -561,7 +561,7 @@ it.effect("compact dynamic tool_search stays bounded and skips already-eager too
       expectWithinBudget(query);
     }
 
-    const threadHits = yield* exposure.search(sessionId, "thread", "compact");
+    const { tools: threadHits } = yield* exposure.search(sessionId, "thread", "compact");
     expect(threadHits.map((hit) => hit.name)).toContain("t3_thread_send_attachments");
     expect(threadHits.every((hit) => !McpToolExposure.COMPACT_EAGER_TOOLS.has(hit.name))).toBe(
       true,
