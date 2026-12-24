@@ -196,6 +196,8 @@ describe("IdentityProvider", () => {
         expect(yield* verify("oat_1")).toBe("rejected");
         clerk.responses[path] = { ...active, expired: true };
         expect(yield* verify("oat_1")).toBe("rejected");
+        clerk.responses[path] = { ...active, subject: "" };
+        expect(yield* verify("oat_1")).toBe("rejected");
         expect(clerk.requests).toContain(`POST https://api.clerk.com${path}`);
 
         for (const unconfigured of [undefined, ""]) {

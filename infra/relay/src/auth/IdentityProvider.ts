@@ -70,7 +70,7 @@ const TokenClaims = Schema.Struct({
 });
 
 const ClerkOAuthToken = Schema.Struct({
-  subject: Schema.String,
+  subject: Schema.NonEmptyString,
   client_id: Schema.optionalKey(Schema.String),
   scopes: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   revoked: Schema.Boolean,
