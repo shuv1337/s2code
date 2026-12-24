@@ -667,6 +667,8 @@ echo "$ref" >> "${refs}"`,
         "APPLE_TEAM_ID: ${{ needs.preflight.outputs.apple_team_id || vars.APPLE_TEAM_ID }}",
       );
       expect(block).toContain('MOBILE_PUSH_ENABLED: "1"');
+      // Without this the app ships with Live Activity Updates locked off in Settings.
+      expect(block).toContain('MOBILE_WIDGET_PUSH_ENABLED: "1"');
       expect(block).toContain('MOBILE_AUTH_ENABLED: "1"');
       expect(block).toContain("MOBILE_IOS_APS_ENVIRONMENT: production");
       expect(block).not.toContain("secrets.");

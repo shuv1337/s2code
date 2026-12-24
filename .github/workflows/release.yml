@@ -958,6 +958,7 @@ jobs:
           EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
           EXPO_PUBLIC_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
           MOBILE_PUSH_ENABLED: "1"
+          MOBILE_WIDGET_PUSH_ENABLED: "1"
           MOBILE_AUTH_ENABLED: "1"
           MOBILE_IOS_APS_ENVIRONMENT: production
           LANG: en_US.UTF-8
@@ -1034,6 +1035,7 @@ jobs:
           EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
           EXPO_PUBLIC_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
           MOBILE_PUSH_ENABLED: "1"
+          MOBILE_WIDGET_PUSH_ENABLED: "1"
           MOBILE_AUTH_ENABLED: "1"
           MOBILE_IOS_APS_ENVIRONMENT: production
           SCHEME: ${{ steps.prebuild.outputs.scheme }}
@@ -1073,6 +1075,7 @@ jobs:
           EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
           EXPO_PUBLIC_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
           MOBILE_PUSH_ENABLED: "1"
+          MOBILE_WIDGET_PUSH_ENABLED: "1"
           MOBILE_AUTH_ENABLED: "1"
           MOBILE_IOS_APS_ENVIRONMENT: production
           NEXT_BUILD: ${{ steps.build_number.outputs.value }}

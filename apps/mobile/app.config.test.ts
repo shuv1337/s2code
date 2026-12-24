@@ -110,6 +110,7 @@ it.each(["development", "production"])(
     expect(config.ios?.entitlements?.["aps-environment"]).toBe(mode);
     expect(config.ios?.infoPlist).toHaveProperty("S2CodeApsEnvironment", mode);
     expect(pluginOptions(config, "expo-widgets")).toMatchObject({ enablePushNotifications: false });
+    expect(config.extra?.widgetPushEnabled).toBe(false);
     expect(config.android?.googleServicesFile).toBeUndefined();
   },
 );
@@ -126,7 +127,11 @@ it.each([
   expect(pluginOptions(config, "expo-notifications")).toMatchObject({ mode });
   expect(config.ios?.entitlements?.["aps-environment"]).toBe(mode);
   expect(config.ios?.infoPlist).toHaveProperty("S2CodeApsEnvironment", mode);
-  expect(pluginOptions(config, "expo-widgets")).toMatchObject({ enablePushNotifications: true });
+  expect(pluginOptions(config, "expo-widgets")).toMatchObject({
+    enablePushNotifications: true,
+    frequentUpdates: true,
+  });
+  expect(config.extra?.widgetPushEnabled).toBe(true);
 });
 
 it("keeps Personal Team iOS capabilities off even when push is requested", async () => {
