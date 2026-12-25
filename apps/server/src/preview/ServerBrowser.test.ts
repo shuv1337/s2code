@@ -699,26 +699,63 @@ it.effect.each([
   ).pipe(Effect.ensuring(Effect.sync(() => vi.useRealTimers())), Effect.provide(layer)),
 );
 
-it.effect("navigate fails when the page never commits within its timeout", () =>
+it.live("navigate fails when the page never commits within its timeout", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      const chromiumBrowser = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch({ headless: true })),
+        (launched) => Effect.promise(() => launched.close()),
+      );
+      const context = yield* Effect.promise(() => chromiumBrowser.newContext());
+      realContextOverride = context;
       const { broker, tabId } = yield* ready;
-      contexts[0]!.page.goto.mockImplementation(async () => {
-        throw Object.assign(new Error("page.goto: Timeout 4000ms exceeded."), {
-          name: "TimeoutError",
-        });
-      });
-
-      const error = yield* broker
+      const page = context.pages()[0]!;
+      yield* Effect.promise(() => page.setContent("<p>before</p>"));
+      const stalled = "http://stalled.test/";
+      yield* Effect.promise(() => context.route(stalled, () => {}));
+      const navigate = broker
         .invoke<PreviewAutomationStatus>({
           scope,
           tabId,
           operation: "navigate",
-          input: { url: "http://10.255.255.1/", timeoutMs: 4_000 },
+          input: { url: stalled, timeoutMs: 1_000 },
+          timeoutMs: 1_000,
         })
         .pipe(Effect.flip);
 
-      expect(error).toMatchObject({ _tag: "PreviewAutomationTimeoutError", timeoutMs: 4_000 });
+      const error = yield* navigate;
+      expect(error).toMatchObject({ _tag: "PreviewAutomationTimeoutError", timeoutMs: 1_000 });
+      // Chromium answers no page command while the abandoned navigation is still pending.
+      const text = yield* broker.invoke<string>({
+        scope,
+        tabId,
+        operation: "evaluate",
+        input: { expression: `document.querySelector("p").textContent` },
+      });
+      expect(text).toBe("before");
+      expect(error.message).toContain("The load was stopped and the tab is usable.");
+      const status = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        tabId,
+        operation: "status",
+        input: {},
+      });
+      expect(status.loading).toBe(false);
+
+      // Accepting a "Leave site?" dialog continues the navigation it held, so nothing stops that one.
+      yield* Effect.promise(async () => {
+        await page.setContent("<button>edit</button>");
+        await page.evaluate("onbeforeunload = (event) => event.preventDefault()");
+        await page.click("button");
+        await context.unroute(stalled);
+        await context.route(stalled, (route) =>
+          route.fulfill({ contentType: "text/html", body: "after" }),
+        );
+      });
+      expect(yield* navigate).toMatchObject({ _tag: "PreviewAutomationTimeoutError" });
+      const arrived = page.waitForURL(stalled);
+      yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: true } });
+      yield* Effect.promise(() => arrived);
     }),
   ).pipe(Effect.provide(layer)),
 );
