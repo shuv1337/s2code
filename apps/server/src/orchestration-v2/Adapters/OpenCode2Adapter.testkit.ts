@@ -239,6 +239,15 @@ const replayHttpClient = (
             code: body === "<reset>" ? "ECONNRESET" : "ECONNREFUSED",
           });
         }
+        if (body === "<cut>") {
+          const stalled = Object.assign(new Error("The replayed OpenCode reply stalled."), {
+            code: "UND_ERR_BODY_TIMEOUT",
+          });
+          return new Response(
+            new ReadableStream({ pull: (stream) => stream.error(stalled) }, { highWaterMark: 0 }),
+            { headers: { "content-type": "application/json" } },
+          );
+        }
         if (typeof body === "object" && body !== null && "status" in body && "body" in body) {
           return new Response(encodeJson(body.body), {
             status: Number(body.status),

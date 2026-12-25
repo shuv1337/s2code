@@ -163,10 +163,12 @@ export const verifyServer = (
       const unreachable = isOpenCodeServerUnreachableError(cause)
         ? cause
         : openCodeTransportFailure(serverUrl, cause);
+      const status = httpFailureOf(cause)?.response?.status;
       return new OpenCodeRuntime.OpenCodeRuntimeError({
         operation: "server.info",
         detail: unreachable?.message ?? describeInfoFailure(cause),
         ...(unreachable === undefined ? {} : { cause: unreachable }),
+        ...(status === undefined ? {} : { status }),
       });
     }),
     Effect.map((info) => info.version),

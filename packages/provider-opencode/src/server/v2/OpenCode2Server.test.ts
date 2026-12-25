@@ -82,6 +82,7 @@ describe("OpenCode2Server.verifyServer", () => {
           layerServerReplying({ status, contentType: "text/plain", body: "upstream failed" }),
         ).pipe(Effect.flip);
         assert.include(error.detail, `returned HTTP ${status}`);
+        assert.equal(error.status, status);
       }
     }),
   );

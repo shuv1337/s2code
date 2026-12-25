@@ -737,13 +737,15 @@ const TRANSIENT_HTTP_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
 const isBusyServerError = (error: unknown) => {
   if (P.isTagged(error, "TimeoutError") || P.isTagged(error, "ServiceUnavailableError"))
     return true;
+  // A reply cut off mid-body still carries the status it began with, such as 200.
+  if (ServerReachability.isStalledConnection(error)) return true;
   const status = OpenCodeRuntime.isOpenCodeRuntimeError(error)
     ? error.status
     : ServerReachability.httpFailureOf(error)?.response?.status;
-  if (status !== undefined) {
-    return TRANSIENT_HTTP_STATUSES.has(status) || status === 503 || status === 504;
-  }
-  return ServerReachability.isStalledConnection(error);
+  return (
+    status !== undefined &&
+    (TRANSIENT_HTTP_STATUSES.has(status) || status === 503 || status === 504)
+  );
 };
 const EXTERNAL_RECONNECT_SCHEDULE = OWNED_RECONNECT_SCHEDULE.pipe(
   Schedule.modifyDelay(({ duration, input }) =>

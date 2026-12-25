@@ -54,6 +54,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Queue from "effect/Queue";
+import * as Random from "effect/Random";
 import * as TestClock from "effect/testing/TestClock";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
@@ -2492,21 +2493,32 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
   );
 
   it.effect.each([
-    { name: "external refusals", external: true, response: "<refused>", tries: 5 },
+    {
+      name: "external refusals",
+      external: true,
+      response: "<refused>",
+      waits: [2, 2, 2, 2],
+    },
+    {
+      name: "an external server busy past five minutes",
+      external: true,
+      response: { status: 503, body: { message: "Busy" } },
+      waits: [2, 4, 8, 16, ...Array.from({ length: 11 }, () => 25)],
+    },
     {
       name: "owned 401",
       external: false,
       response: { status: 401, body: { message: "Unavailable" } },
-      tries: 1,
+      waits: [],
     },
-  ])("bounds recovery on $name", ({ external, response, tries }) =>
+  ])("bounds recovery on $name", ({ external, response, waits }) =>
     Effect.gen(function* () {
       const q = yield* Queue.unbounded<void>();
       const { thread } = yield* openResumed(
         [
           ...promptSeq(),
           { type: "runtime_exit", status: "success" },
-          ...Array.from({ length: tries }, () => [
+          ...Array.from({ length: waits.length + 1 }, () => [
             out("event.subscribe"),
             ...req("session.active", undefined, response),
           ]).flat(),
@@ -2521,9 +2533,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       );
       if (!external) yield* Queue.take(q);
       const turn = yield* thread.startTurn("hi");
-      for (let i = 1; i < tries; i += 1) {
+      for (const wait of waits) {
         yield* Queue.take(q);
-        yield* TestClock.adjust("2 seconds");
+        yield* TestClock.adjust(Duration.seconds(wait));
       }
       yield* Queue.take(q);
       const terminal = yield* turn.awaitTerminal();
@@ -2532,7 +2544,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         terminal.failure?.message,
         "The OpenCode event stream was lost and could not reconnect.",
       );
-    }),
+      // The midpoint of the jitter leaves each delay as scheduled.
+    }).pipe(
+      Effect.provideService(Random.Random, {
+        nextIntUnsafe: () => 0,
+        nextDoubleUnsafe: () => 0.5,
+      }),
+    ),
   );
 
   // Each drop lists its failed reconnect attempts and the longest wait before the next one.
@@ -2548,6 +2566,14 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ["<reset>", "30 seconds"],
           ["unanswered", "40 seconds"],
         ],
+      ],
+    },
+    {
+      name: "keeps cutting its 200 replies off mid-body",
+      drops: [
+        (["3 seconds", "5 seconds", "10 seconds", "20 seconds", "30 seconds"] as const).map(
+          (wait) => ["<cut>", wait] as const,
+        ),
       ],
     },
     {

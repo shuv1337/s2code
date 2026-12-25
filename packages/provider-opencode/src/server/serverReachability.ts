@@ -63,7 +63,8 @@ const STALLED_CODE =
 /** Whether a connection timed out or was cut, as opposed to refused or unroutable. */
 export const isStalledConnection = (cause: unknown): boolean => {
   const reason = httpFailureOf(cause)?.reason;
-  const code = networkCode(reason?._tag === "TransportError" ? reason.cause : cause);
+  if (reason?._tag === "TransportError" && Cause.isTimeoutError(reason.cause)) return true;
+  const code = networkCode(cause);
   return code !== undefined && STALLED_CODE.test(code);
 };
 
