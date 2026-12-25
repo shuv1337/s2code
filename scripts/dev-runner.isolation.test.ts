@@ -176,7 +176,13 @@ if (process.platform !== "win32") {
       const launcher = NodeChildProcess.spawn(process.execPath, [launcherPath, ...args], {
         cwd: import.meta.dirname,
         stdio: ["ignore", "pipe", "inherit"],
-        env: { ...process.env, PATH: `${temp.path}:${process.env.PATH}`, VP_RUN: "1" },
+        env: {
+          ...process.env,
+          PATH: `${temp.path}:${process.env.PATH}`,
+          // The runner otherwise finds a host-wide Cargo gate in ~/.local/bin and waits on its lock.
+          T3CODE_CARGO_WRAPPER: NodePath.join(temp.path, "cargo"),
+          VP_RUN: "1",
+        },
       });
       const launcherExit = NodeEvents.EventEmitter.once(launcher, "exit");
       const pids = new Map<string, number>();
