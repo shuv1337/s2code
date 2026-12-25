@@ -899,6 +899,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       baseBranch: GitRefName.make("main"),
       headSha: "abc123",
       mergeability: "mergeable",
+      mergeReadiness: "blocked",
       additions: 1,
       deletions: 0,
       changedFiles: 1,
@@ -1013,6 +1014,8 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         expect(compact).toMatchObject({
           visibility: "private",
           headSha: "abc123",
+          mergeability: "mergeable",
+          mergeReadiness: "blocked",
           checks: {
             passed: 1,
             skipped: 1,

@@ -55,6 +55,14 @@ export type PullRequestChecksState = typeof PullRequestChecksState.Type;
 export const PullRequestMergeability = Schema.Literals(["mergeable", "conflicting", "unknown"]);
 export type PullRequestMergeability = typeof PullRequestMergeability.Type;
 
+/**
+ * Whether the host's branch rules let the pull request merge now, where mergeability only speaks of
+ * conflicts. `behind`: the rules want the base branch's latest commits first. `blocked`: something
+ * else is unmet, such as a required check or review, even when every reported check passed.
+ */
+export const PullRequestMergeReadiness = Schema.Literals(["ready", "behind", "blocked"]);
+export type PullRequestMergeReadiness = typeof PullRequestMergeReadiness.Type;
+
 /** `fast-forward` refuses unless the head contains the base, where `rebase` rewrites the branch onto it. */
 export const PullRequestMergeMethod = Schema.Literals([
   "merge",
@@ -743,6 +751,8 @@ export const PullRequestDetail = Schema.Struct({
   viewer: Schema.optional(TrimmedNonEmptyString),
   baseComparison: Schema.optional(PullRequestBaseComparison),
   behindBy: Schema.optional(NonNegativeInt),
+  /** Absent when the host does not report it or has not worked it out yet. */
+  mergeReadiness: Schema.optional(PullRequestMergeReadiness),
   /** Absent means the host does not report auto-merge state, not that it is off. */
   autoMergeEnabled: Schema.optional(Schema.Boolean),
   autoMergeMethod: Schema.optional(PullRequestMergeMethod),

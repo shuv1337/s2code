@@ -139,7 +139,11 @@ it.effect("reads maintainer edits and changes them through the update command", 
     let enabled = true;
     const provider = fakePullRequestProvider(SourceControlProviderKind.make("github"), {
       getChangeRequest: () =>
-        Effect.succeed({ ...hostedChangeRequest("Body"), maintainerCanModify: enabled }),
+        Effect.succeed({
+          ...hostedChangeRequest("Body"),
+          maintainerCanModify: enabled,
+          mergeReadiness: "behind" as const,
+        }),
       updateChangeRequest: (input) =>
         Effect.sync(() => {
           assert.strictEqual(input.title, undefined);
@@ -160,7 +164,9 @@ it.effect("reads maintainer edits and changes them through the update command", 
       ],
     });
     const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
-    assert.strictEqual((yield* service.detail(ref)).maintainerCanModify, true);
+    const detail = yield* service.detail(ref);
+    assert.strictEqual(detail.mergeReadiness, "behind");
+    assert.strictEqual(detail.maintainerCanModify, true);
     yield* service.update({ ...ref, maintainerCanModify: false });
     assert.strictEqual((yield* service.detail(ref)).maintainerCanModify, false);
   }),

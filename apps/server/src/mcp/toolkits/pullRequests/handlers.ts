@@ -1260,6 +1260,7 @@ const make = Effect.gen(function* () {
       baseBranch: detail.baseBranch,
       headSha: detail.headSha ?? null,
       mergeability: detail.mergeability,
+      ...(detail.mergeReadiness === undefined ? {} : { mergeReadiness: detail.mergeReadiness }),
       behindBy: detail.behindBy ?? null,
       autoMergeEnabled: detail.autoMergeEnabled ?? null,
       checks: checksSummary(detail.checks),
