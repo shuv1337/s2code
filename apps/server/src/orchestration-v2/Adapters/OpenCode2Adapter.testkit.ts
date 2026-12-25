@@ -175,8 +175,9 @@ const replayHttpClient = (
   beforeResponse: ((path: string) => Effect.Effect<void>) | undefined,
   onMcpAdd: ((input: unknown) => void) | undefined,
   nativeMcp: NativeMcpReplay | undefined,
-) =>
-  HttpClient.make((request, url) =>
+) => {
+  let subscription = new AbortController();
+  return HttpClient.make((request, url) =>
     Effect.tryPromise({
       try: async () => {
         if (nativeMcp !== undefined && request.method === "GET") {
@@ -209,8 +210,11 @@ const replayHttpClient = (
         if (operation.type === "mcp.add") onMcpAdd?.(operation.input);
         if (operation.type === "event.subscribe") {
           controller.exited = false;
+          // A failed reconnect's stream goes unread, but would still take the next recorded event.
+          subscription.abort();
+          subscription = new AbortController();
           const encoder = new TextEncoder();
-          const events = controller.events(undefined, replayGate?.beforeEmit);
+          const events = controller.events(subscription.signal, replayGate?.beforeEmit);
           const frames = events[Symbol.asyncIterator]();
           const body = new ReadableStream<Uint8Array>({
             async pull(stream) {
@@ -230,6 +234,11 @@ const replayHttpClient = (
         }
         if (body === "<hang>") return new Promise<Response>(() => {});
         if (body === "<drop>") throw new Error("The replayed OpenCode connection dropped.");
+        if (body === "<reset>" || body === "<refused>") {
+          throw Object.assign(new Error("The replayed OpenCode connection failed."), {
+            code: body === "<reset>" ? "ECONNRESET" : "ECONNREFUSED",
+          });
+        }
         if (typeof body === "object" && body !== null && "status" in body && "body" in body) {
           return new Response(encodeJson(body.body), {
             status: Number(body.status),
@@ -247,8 +256,10 @@ const replayHttpClient = (
     }).pipe(
       Effect.map((response) => HttpClientResponse.fromWeb(request, response)),
       Effect.tap(() => beforeResponse?.(url.pathname) ?? Effect.void),
+      Effect.tapError(() => beforeResponse?.(url.pathname) ?? Effect.void),
     ),
   );
+};
 
 export const replayServer = (
   transcript: ProviderReplayTranscript,

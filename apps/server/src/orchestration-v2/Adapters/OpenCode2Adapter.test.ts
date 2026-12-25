@@ -2492,9 +2492,14 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
   );
 
   it.effect.each([
-    { name: "external 503s", external: true, status: 503, tries: 5 },
-    { name: "owned 401", external: false, status: 401, tries: 1 },
-  ])("bounds recovery on $name", ({ external, status, tries }) =>
+    { name: "external refusals", external: true, response: "<refused>", tries: 5 },
+    {
+      name: "owned 401",
+      external: false,
+      response: { status: 401, body: { message: "Unavailable" } },
+      tries: 1,
+    },
+  ])("bounds recovery on $name", ({ external, response, tries }) =>
     Effect.gen(function* () {
       const q = yield* Queue.unbounded<void>();
       const { thread } = yield* openResumed(
@@ -2503,7 +2508,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           { type: "runtime_exit", status: "success" },
           ...Array.from({ length: tries }, () => [
             out("event.subscribe"),
-            ...req("session.active", undefined, { status, body: { message: "Unavailable" } }),
+            ...req("session.active", undefined, response),
           ]).flat(),
         ],
         {
@@ -2521,7 +2526,107 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         yield* TestClock.adjust("2 seconds");
       }
       yield* Queue.take(q);
-      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      assert.equal(
+        terminal.failure?.message,
+        "The OpenCode event stream was lost and could not reconnect.",
+      );
+    }),
+  );
+
+  // Each drop lists its failed reconnect attempts and the longest wait before the next one.
+  it.effect.each([
+    {
+      name: "stays busy past five attempts",
+      drops: [
+        [
+          ["busy", "3 seconds"],
+          ["<reset>", "5 seconds"],
+          ["hang", "70 seconds"],
+          ["busy", "20 seconds"],
+          ["<reset>", "30 seconds"],
+          ["unanswered", "40 seconds"],
+        ],
+      ],
+    },
+    {
+      name: "restarts after each of two stream drops",
+      drops: Array.from({ length: 2 }, () =>
+        Array.from({ length: 4 }, () => ["<refused>", "2 seconds"] as const),
+      ),
+    },
+  ] as const)("keeps a turn running while a configured server $name", ({ drops }) =>
+    Effect.gen(function* () {
+      const attempts = yield* Queue.unbounded<void>();
+      const kinds = [
+        "opens",
+        ...drops.flatMap((failures) => [...failures.map(([kind]) => kind), "recovers"]),
+      ];
+      const running = { [SESSION]: { type: "running" } };
+      let attempt = -1;
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq(),
+          ...drops.flatMap((failures): ReadonlyArray<ProviderReplayEntry> => [
+            { type: "runtime_exit", status: "success" },
+            ...failures.flatMap(([kind]) => [
+              out("event.subscribe"),
+              ...(kind === "unanswered"
+                ? []
+                : req(
+                    "session.active",
+                    undefined,
+                    kind === "busy"
+                      ? { status: 503, body: { message: "Busy" } }
+                      : kind === "hang"
+                        ? { data: running }
+                        : kind,
+                  )),
+            ]),
+            ...reconnected(running).slice(1),
+            ...openRequests(),
+          ]),
+          execOk(),
+        ],
+        {
+          external: true,
+          beforeResponse: (p) => {
+            if (p === "/api/event") attempt += 1;
+            const stalls = kinds[attempt] === (p === "/api/event" ? "unanswered" : "hang");
+            return p === "/api/session/active" || stalls
+              ? Queue.offer(attempts, undefined).pipe(
+                  Effect.andThen(stalls ? Effect.never : Effect.void),
+                )
+              : Effect.void;
+          },
+        },
+      );
+      const turn = yield* thread.startTurn("hi");
+      for (const failures of drops) {
+        for (const [, wait] of failures) {
+          yield* Queue.take(attempts);
+          yield* TestClock.adjust(wait);
+        }
+        yield* Queue.take(attempts);
+      }
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+    }),
+  );
+
+  it.effect("fails promptly once an owned server's process has exited for good", () =>
+    Effect.gen(function* () {
+      const { thread } = yield* openResumed(
+        [...promptSeq(), { type: "runtime_exit", status: "success" }],
+        { processExit: Effect.void },
+      );
+      const turn = yield* thread.startTurn("hi");
+      const terminal = yield* turn.awaitTerminal().pipe(Effect.forkScoped);
+      yield* TestClock.adjust("8 seconds");
+      assert.equal(
+        (yield* Fiber.join(terminal)).failure?.message,
+        "The OpenCode event stream was lost and could not reconnect.",
+      );
     }),
   );
 

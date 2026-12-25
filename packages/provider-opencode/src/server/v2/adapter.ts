@@ -716,16 +716,41 @@ const INTERRUPT_TIMEOUT = 10_000;
 const INSTRUCTIONS_KEY = "t3-code";
 const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY = "2 seconds";
-const RECONCILE_TIMEOUT = "15 seconds";
+// How long a configured server may stay busy, as opposed to gone, before its turns fail.
+const BUSY_RECONNECT_BUDGET = "5 minutes";
+const RECONCILE_TIMEOUT = "1 minute";
 const RECONNECT_WAIT = "30 seconds";
 const TAKEN_EVENT =
   /^session\.(?:(?:text|reasoning|tool|compaction)\.|step\.ended$|execution\.started$)/;
+// Every session on a server loses its stream at once; jitter spreads their retries out.
 const OWNED_RECONNECT_SCHEDULE = Schedule.exponential(RECONNECT_DELAY).pipe(
   Schedule.modifyDelay(({ duration }) =>
-    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+    Effect.succeed(Duration.min(duration, Duration.seconds(25))),
   ),
+  Schedule.jittered,
 );
 const TRANSIENT_HTTP_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
+/**
+ * Whether a configured server is up but overloaded: it timed out, dropped the connection, or asked
+ * for time. A refused connection or a proxy's 502 means nothing is serving it.
+ */
+const isBusyServerError = (error: unknown) => {
+  if (P.isTagged(error, "TimeoutError") || P.isTagged(error, "ServiceUnavailableError"))
+    return true;
+  const status = OpenCodeRuntime.isOpenCodeRuntimeError(error)
+    ? error.status
+    : ServerReachability.httpFailureOf(error)?.response?.status;
+  if (status !== undefined) {
+    return TRANSIENT_HTTP_STATUSES.has(status) || status === 503 || status === 504;
+  }
+  return ServerReachability.isStalledConnection(error);
+};
+const EXTERNAL_RECONNECT_SCHEDULE = OWNED_RECONNECT_SCHEDULE.pipe(
+  Schedule.modifyDelay(({ duration, input }) =>
+    Effect.succeed(isBusyServerError(input) ? duration : Duration.fromInputUnsafe(RECONNECT_DELAY)),
+  ),
+  Schedule.upTo({ duration: BUSY_RECONNECT_BUDGET }),
+);
 // A live owned server is retried until it answers; these failures repeat however long it waits.
 const isPermanentRecoveryError = (error: unknown) => {
   if (Schema.isSchemaError(error)) return true;
@@ -4879,6 +4904,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
             new OpenCodeRuntime.OpenCodeRuntimeError({
               operation: "event.subscribe",
               detail: `OpenCode event subscription at ${ServerReachability.openCodeServerOrigin(target.url) ?? "the configured endpoint"} failed (HTTP ${cause.response?.status ?? "unknown"}).`,
+              ...(cause.response === undefined ? {} : { status: cause.response.status }),
             }),
         ),
       );
@@ -4909,7 +4935,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         );
     });
 
-    const reconnect = Effect.gen(function* () {
+    const reconnectOnce = Effect.gen(function* () {
       // Release the borrow on every failure, including reconnect interruption, so spawned servers can idle-stop.
       const scope = yield* Scope.make();
       const { next, stream } = yield* Effect.gen(function* () {
@@ -4981,16 +5007,30 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         ? reconcile().pipe(Effect.timeout(RECONCILE_TIMEOUT))
         : whileAlive(next.processExit, reconcile());
       return stream;
-    }).pipe(
-      // Borrows and process exits stay bounded; only a live owned process is waited on above.
-      Effect.retry({
-        times: RECONNECT_ATTEMPTS - 1,
-        schedule: Schedule.spaced(RECONNECT_DELAY),
-        ...(connection.processExit === undefined
-          ? {}
-          : { while: (error: unknown) => !isPermanentRecoveryError(error) }),
-      }),
-    );
+    });
+    // Borrows and process exits stay bounded; only a live owned process is waited on above.
+    const reconnect =
+      connection.processExit === undefined
+        ? Effect.suspend(() => {
+            // No exit signal here, so consecutive failures that do not show a busy server stand in.
+            let failures = 0;
+            return reconnectOnce.pipe(
+              Effect.retry({
+                schedule: EXTERNAL_RECONNECT_SCHEDULE,
+                while: (error) => {
+                  failures = isBusyServerError(error) ? 0 : failures + 1;
+                  return failures < RECONNECT_ATTEMPTS;
+                },
+              }),
+            );
+          })
+        : reconnectOnce.pipe(
+            Effect.retry({
+              times: RECONNECT_ATTEMPTS - 1,
+              schedule: Schedule.spaced(RECONNECT_DELAY),
+              while: (error) => !isPermanentRecoveryError(error),
+            }),
+          );
 
     let currentScope = initial.scope;
     yield* Effect.addFinalizer(() => Scope.close(currentScope, Exit.void));
