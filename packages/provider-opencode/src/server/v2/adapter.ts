@@ -1412,10 +1412,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         if (snapshot === undefined) return servers;
       }
       const { statusByName, launchByName } = snapshot;
-      const native = configured(snapshot).filter(({ name }) => {
-        const status = statusByName.get(name);
-        return status === "connected" || status === "pending";
-      });
+      // Pending servers have no live client yet; only a connected native server may suppress S2Code's copy.
+      const native = configured(snapshot).filter(
+        ({ name }) => statusByName.get(name) === "connected",
+      );
       if (native.length === 0) return servers;
 
       const executorNative = native.filter(

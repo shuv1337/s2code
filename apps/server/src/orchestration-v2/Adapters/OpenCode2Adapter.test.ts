@@ -8252,10 +8252,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     it.effect.each([
       { label: "matching connected native server", status: "connected", suppress: true },
       {
-        label: "matching pending server on a local external daemon",
+        label: "pending server on a local external daemon stays unsuppressed",
         status: "pending",
         external: true,
-        suppress: true,
       },
       {
         label: "bare user command on an external daemon whose PATH is unknown",
@@ -8312,10 +8311,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       { label: "absent native config", absent: true },
       { label: "absent status (policy denied) after one bounded boot wait", waits: true },
       {
-        label: "cold directory that reports pending after booting",
+        label: "cold directory that reports pending after booting stays unsuppressed",
         status: "pending",
         coldReads: 3,
-        suppress: true,
       },
       {
         label: "cold directory that reports connected after booting",
@@ -8625,11 +8623,21 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       readonly reads?: 0;
     }>([
       { label: "written the same and connected", skipped: true, expectMatchCalls: 2 },
+      { label: "written the same and pending stays unsuppressed", status: "pending" },
       {
-        label: "written the same and pending",
-        status: "pending",
-        skipped: true,
-        expectMatchCalls: 2,
+        label: "mismatched launch summary (argCount) skips matches call and keeps registration",
+        launch: { type: "local", command: notes, argCount: 9, cwd: WORK, envKeys: [] },
+        expectMatchCalls: 0,
+      },
+      {
+        label: "mismatched launch summary (envKeys) skips matches call and keeps registration",
+        launch: { type: "local", command: notes, argCount: 2, cwd: WORK, envKeys: ["EXTRA"] },
+        expectMatchCalls: 0,
+      },
+      {
+        label: "mismatched launch summary (remote type) skips matches call and keeps registration",
+        launch: { type: "remote", origin: "https://notes.example", queryKeys: [], headerKeys: [] },
+        expectMatchCalls: 0,
       },
       {
         label: "the same bare command on an external daemon, with the same variables",
