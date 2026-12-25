@@ -102,8 +102,6 @@ To review pending requests on any signed-in device, open your account menu → *
 
 Run `s2code connect request status` to check progress or `s2code connect request cancel` to withdraw the request. If setup fails after the machine uses your approval, run the command again and approve the new code.
 
-— heading `T3 Connect (recommended)` (S+F, confidence: low)
-
 ## Pair over a LAN or private network
 
 Use direct pairing when the other device can reach the host's network address.

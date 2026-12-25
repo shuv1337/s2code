@@ -88,7 +88,7 @@ export const signWindowsFile = Effect.fn("signWindowsFile")(function* (file: str
     });
   }
   if ((yield* HostProcess.Platform) !== "win32") {
-    yield* signWithJsign(file);
+    yield* signWithJsign([file]);
     return;
   }
   const fs = yield* FileSystem.FileSystem;

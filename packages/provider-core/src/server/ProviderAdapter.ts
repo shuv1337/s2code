@@ -158,6 +158,8 @@ export const ProviderAdapterEvent = Schema.Union([
     driver: ProviderDriverKind,
     appThread: OrchestrationV2AppThread,
     createOnly: Schema.optional(Schema.Boolean),
+    /** The run that shows this child, which takes it in even after its root turn ended. */
+    runId: Schema.optional(RunId),
   }),
   Schema.Struct({
     type: Schema.Literal("provider_session.updated"),
@@ -288,6 +290,8 @@ export const ProviderAdapterEvent = Schema.Union([
     status: Schema.Literals(["completed", "interrupted", "cancelled"]),
     failure: Schema.Null,
     reason: Schema.optional(Schema.String),
+    /** An answer-only interrupt leaves background agents reporting to this run. */
+    childTurnsContinue: Schema.optional(Schema.Literal(true)),
     threadDisposition: Schema.Literals(["reusable", "broken"]),
     /** The provider dropped this turn's request before persisting it to native history. */
     promptDropped: Schema.optional(Schema.Literal(true)),
@@ -652,6 +656,11 @@ export interface ProviderAdapterOpenSessionInput {
   readonly backgroundCompaction?: Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
+  /**
+   * Fail when `initialNativeThreadId` cannot be loaded instead of opening another session. For a
+   * caller with nothing to carry into a replacement: a history read, or an import T3 holds no copy of.
+   */
+  readonly requireExistingSession?: boolean;
   readonly initialProviderItemIdentityVersion?: 2;
 }
 
@@ -934,6 +943,11 @@ export interface ProviderAdapterSessionRuntime {
   readonly releaseOnNetworkChange?: Effect.Effect<boolean>;
   /** Whether something outside T3 deleted or replaced the program this process runs. */
   readonly programReplaced?: Effect.Effect<boolean>;
+  /**
+   * Called before Force stop closes the session. Set it when the process can outlive its session,
+   * so that this one ends with it and serves no later session.
+   */
+  readonly retireProcess?: Effect.Effect<void>;
   /** A steering interrupt can leave session-owned work that an explicit Stop must end. */
   readonly closeSessionOnStop?: true;
   readonly getModelContextWindow?: (
@@ -1069,10 +1083,12 @@ export interface ProviderAdapterSessionRuntime {
     {
       readonly matched: ReadonlyArray<string>;
       /**
-       * Set when nothing matched. `finished`: an id already ended and its completion still
-       * arrives, so the wait is not an error. `never_listed`: this session never listed one.
+       * Why nothing matched. `finished`: an id already ended and its completion still arrives, so
+       * the wait is not an error. `never_listed`: this session never listed one.
+       * `foreground_subagent`: the tasks run and were marked, but stop when the subagent that owns
+       * them ends its turn, so they cannot wake it.
        */
-      readonly unmatchedKind?: "finished" | "never_listed";
+      readonly unmatchedKind?: "finished" | "never_listed" | "foreground_subagent";
     },
     ProviderAdapterError
   >;

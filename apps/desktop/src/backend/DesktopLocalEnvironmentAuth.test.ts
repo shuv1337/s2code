@@ -41,74 +41,112 @@ const config = {
 };
 
 describe("DesktopLocalEnvironmentAuth", () => {
-  it.effect("caches the bearer session until the attached server credential changes", () =>
-    Effect.gen(function* () {
-      const requestCount = yield* Ref.make(0);
-      const currentConfig = yield* Ref.make(config);
-      const waiting = yield* Deferred.make<void>();
-      const ready = yield* Deferred.make<boolean>();
-      const layerHttpClient = Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make((request) =>
-          Ref.update(requestCount, (count) => count + 1).pipe(
-            Effect.as(
-              HttpClientResponse.fromWeb(
-                request,
-                new Response(
-                  JSON.stringify({
-                    access_token: "desktop-bearer-token",
-                    issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-                    token_type: "Bearer",
-                    expires_in: 3600,
-                    scope: "orchestration:read",
-                  }),
-                  { status: 200, headers: { "content-type": "application/json" } },
-                ),
+  const countingBackend = Effect.gen(function* () {
+    const requestCount = yield* Ref.make(0);
+    const currentConfig = yield* Ref.make(config);
+    const waiting = yield* Deferred.make<void>();
+    const ready = yield* Deferred.make<boolean>();
+    const layerHttpClient = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Ref.updateAndGet(requestCount, (count) => count + 1).pipe(
+          Effect.map((count) =>
+            HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                JSON.stringify({
+                  access_token: `desktop-bearer-token-${count}`,
+                  issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+                  token_type: "Bearer",
+                  expires_in: 3600,
+                  scope: "orchestration:read",
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
               ),
             ),
           ),
         ),
-      );
-      const layerPool = Layer.succeed(DesktopBackendPool.DesktopBackendPool, {
-        list: Effect.succeed([
-          {
-            id: PRIMARY_LOCAL_ENVIRONMENT_ID,
-            label: Effect.succeed("Windows"),
-            currentConfig: Ref.get(currentConfig).pipe(Effect.asSome),
-            waitForReady: (timeout: Duration.Duration) =>
-              Deferred.succeed(waiting, undefined).pipe(
-                Effect.andThen(Deferred.await(ready)),
-                Effect.timeout(timeout),
-              ),
-          },
-        ]),
-      } as unknown as DesktopBackendPool.DesktopBackendPool["Service"]);
-      const layerTest = DesktopLocalEnvironmentAuth.layer.pipe(
-        Layer.provide(Layer.mergeAll(layerPool, layerHttpClient, NodeCrypto.layerMac)),
-      );
+      ),
+    );
+    const layerPool = Layer.succeed(DesktopBackendPool.DesktopBackendPool, {
+      list: Effect.succeed([
+        {
+          id: PRIMARY_LOCAL_ENVIRONMENT_ID,
+          label: Effect.succeed("Windows"),
+          currentConfig: Ref.get(currentConfig).pipe(Effect.asSome),
+          waitForReady: (timeout: Duration.Duration) =>
+            Deferred.succeed(waiting, undefined).pipe(
+              Effect.andThen(Deferred.await(ready)),
+              Effect.timeout(timeout),
+            ),
+        },
+      ]),
+    } as unknown as DesktopBackendPool.DesktopBackendPool["Service"]);
+    const layerTest = DesktopLocalEnvironmentAuth.layer.pipe(
+      Layer.provide(Layer.mergeAll(layerPool, layerHttpClient, NodeCrypto.layerMac)),
+    );
+    return { requestCount, currentConfig, waiting, ready, layerTest };
+  });
 
-      const [first, second] = yield* Effect.gen(function* () {
+  it.effect("caches the bearer session until the attached server credential changes", () =>
+    Effect.gen(function* () {
+      const { requestCount, currentConfig, waiting, ready, layerTest } = yield* countingBackend;
+      yield* Effect.gen(function* () {
         const auth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
-        const tokens = yield* Effect.all([auth.getBearerToken, auth.getBearerToken]).pipe(
-          Effect.forkChild,
-        );
+        const tokens = yield* Effect.all([auth.getBearerToken, auth.getBearerToken], {
+          concurrency: "unbounded",
+        }).pipe(Effect.forkChild);
         yield* Deferred.await(waiting);
         yield* TestClock.adjust(Duration.seconds(16));
         assert.strictEqual(yield* Ref.get(requestCount), 0);
         yield* Deferred.succeed(ready, true);
-        const settled = yield* Fiber.join(tokens);
+        assert.deepStrictEqual(yield* Fiber.join(tokens), [
+          "desktop-bearer-token-1",
+          "desktop-bearer-token-1",
+        ]);
         assert.strictEqual(yield* Ref.get(requestCount), 1);
         yield* Ref.set(currentConfig, {
           ...config,
           bootstrap: { ...config.bootstrap, desktopBootstrapToken: "replacement-server-token" },
         });
-        yield* auth.getBearerToken;
-        return settled;
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
+        assert.strictEqual(yield* Ref.get(requestCount), 2);
       }).pipe(Effect.provide(layerTest));
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
 
-      assert.strictEqual(first, "desktop-bearer-token");
-      assert.strictEqual(second, "desktop-bearer-token");
-      assert.strictEqual(yield* Ref.get(requestCount), 2);
+  it.effect("exchanges the desktop bootstrap credential once until the session nears expiry", () =>
+    Effect.gen(function* () {
+      const { requestCount, waiting, ready, layerTest } = yield* countingBackend;
+      yield* Effect.gen(function* () {
+        const auth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
+        const tokens = yield* Effect.all([auth.getBearerToken, auth.getBearerToken], {
+          concurrency: "unbounded",
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(waiting);
+        yield* TestClock.adjust(Duration.seconds(16));
+        assert.strictEqual(yield* Ref.get(requestCount), 0);
+        yield* Deferred.succeed(ready, true);
+        assert.deepStrictEqual(yield* Fiber.join(tokens), [
+          "desktop-bearer-token-1",
+          "desktop-bearer-token-1",
+        ]);
+        assert.strictEqual(yield* Ref.get(requestCount), 1);
+        yield* TestClock.adjust(Duration.minutes(58));
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-1");
+        assert.strictEqual(yield* Ref.get(requestCount), 1);
+        yield* TestClock.adjust(Duration.minutes(1));
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
+        assert.strictEqual(yield* Ref.get(requestCount), 2);
+        yield* auth.forgetBearerToken("desktop-bearer-token-1");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
+        assert.strictEqual(yield* Ref.get(requestCount), 2);
+        yield* auth.forgetBearerToken("desktop-bearer-token-2");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-3");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-3");
+        assert.strictEqual(yield* Ref.get(requestCount), 3);
+      }).pipe(Effect.provide(layerTest));
     }).pipe(Effect.provide(TestClock.layer())),
   );
 

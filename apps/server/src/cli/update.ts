@@ -58,7 +58,7 @@ import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpda
 import * as ProcessRunner from "../processRunner.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
-import { forkCliCommand, hostShellWord } from "./invocation.ts";
+import { followLauncherSymlinks, forkCliCommand, hostShellWord } from "./invocation.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
 import * as CliService from "./service.ts";
 import { formatCliHomeFlag, resolveCliCommand } from "./invocation.ts";
@@ -360,12 +360,19 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
           }),
       ),
     );
+  // Keep outer aliases intact: start from the link that points into runtime/versions. A forwarder
+  // already names its legacy command, so it stays the launcher.
+  const launchedAs =
+    platform === "win32" ||
+    (yield* readLauncherTarget(input.launchedAs, input.currentVersion, input.baseDir))?.forwarder
+      ? input.launchedAs
+      : ((yield* followLauncherSymlinks(input.launchedAs))?.launcher ?? input.launchedAs);
   // argv0 names the runtime, not the script that ran it, so repoint every one that runs it.
   const launchers =
     platform === "win32"
       ? yield* findWindowsShims(input.launchedAs, input.currentVersion, versionsDir)
       : yield* findPosixLaunchers({
-          launchedAs: input.launchedAs,
+          launchedAs,
           versionsDir,
           version: input.currentVersion,
         });

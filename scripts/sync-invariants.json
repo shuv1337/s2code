@@ -163,6 +163,7 @@
     "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts": "apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts",
     "apps/web/src/components/settings/mcpServerForm.logic.test.ts": "packages/client-runtime/src/mcpServerForm.test.ts",
     "apps/web/src/cloud/linkEnvironment.test.ts": "packages/client-runtime/src/cloudLink.test.ts",
+    "apps/web/src/components/settings/ProviderInstanceCard.environment.browser.test.tsx": "apps/web/src/components/settings/ProviderEnvironmentSection.browser.test.tsx",
     "apps/web/src/components/settings/customModelEditor.logic.test.ts": "packages/client-runtime/src/customModelEditor.test.ts",
     "apps/web/src/components/settings/providerStatus.test.ts": "packages/client-runtime/src/providerUpdate.test.ts"
   },

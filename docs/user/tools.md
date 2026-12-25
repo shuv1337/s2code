@@ -11,7 +11,7 @@ The mobile app lists each server once for all your environments. Tap one to sign
 it to more environments. A server's saved secrets stay on the environment that has them, so adding it
 to another one asks for them again.
 
-**Found in your agents** lists the servers Claude, Codex, Cursor, Kiro,
+**Found in your agents** lists the servers Claude, Codex, Cursor, GitHub Copilot, Kiro,
 Antigravity, fx, Shuvcode and OpenCode load from their own config files on that environment. **Add**
 copies one into S2Code's list, so every agent gets it. Claude's `${NAME}` and Cursor's
 `${env:NAME}` references come along, and OpenCode's `{env:NAME}` becomes `${NAME}`. Reference
@@ -119,7 +119,7 @@ Set `"enabled": false` on a server to switch it off without removing it. The nam
 `t3-code-direct` are taken by S2Code's own servers.
 
 These servers come on top of the ones each agent loads from its own config, which S2Code never
-edits. Claude, Codex, Cursor, OpenCode, and ACP agents (such as Grok Build, Kiro, and Antigravity) get
+edits. Claude, Codex, Cursor, OpenCode, GitHub Copilot, and ACP agents (such as Grok Build, Kiro, and Antigravity) get
 them. An ACP agent that doesn't support URL servers gets the command ones, the servers S2Code
 signed in to through the MCP gateway, and URL servers whose only header is `Authorization`.
 On OpenCode 2, a command server is skipped where OpenCode already runs one written exactly the
@@ -134,7 +134,7 @@ supported yet.
 ## Skills
 
 `"disabledSkills": ["grill-me"]` hides those skills from agents on the environment. Use each skill's
-exact name. Only Claude, Codex and OpenCode apply it; other agents have no way to hide one skill, so they
+exact name. Only Claude, Codex, OpenCode and GitHub Copilot apply it; other agents have no way to hide one skill, so they
 can still use it.
 
 ## Per project
