@@ -54,6 +54,13 @@ type NativeMcpReplay = (
   directory: string | null,
 ) => Response | Promise<Response>;
 
+type NativeMcpMatchesReplay = (input: {
+  readonly server: string;
+  readonly rawServer: string;
+  readonly directory: string | null;
+  readonly config: unknown;
+}) => Response | Promise<Response>;
+
 const operationOf = (
   method: string,
   path: string,
@@ -176,6 +183,7 @@ const replayHttpClient = (
   beforeResponse: ((path: string) => Effect.Effect<void>) | undefined,
   onMcpAdd: ((input: unknown) => void) | undefined,
   nativeMcp: NativeMcpReplay | undefined,
+  nativeMcpMatches: NativeMcpMatchesReplay | undefined,
 ) => {
   let subscription = new AbortController();
   return HttpClient.make((request, url) =>
@@ -185,6 +193,24 @@ const replayHttpClient = (
           const directory = url.searchParams.get("location[directory]");
           if (url.pathname === "/api/config") return nativeMcp("config", directory);
           if (url.pathname === "/api/mcp") return nativeMcp("mcp", directory);
+        }
+        const matchMcp = /^\/api\/experimental\/mcp\/([^/]+)\/matches$/.exec(url.pathname);
+        if (nativeMcpMatches !== undefined && request.method === "POST" && matchMcp !== null) {
+          const raw =
+            request.body._tag === "Uint8Array"
+              ? new TextDecoder().decode(request.body.body)
+              : undefined;
+          const body = raw === undefined ? undefined : decodeJson(raw);
+          const config =
+            typeof body === "object" && body !== null && "config" in body
+              ? Reflect.get(body, "config")
+              : undefined;
+          return nativeMcpMatches({
+            server: decodeURIComponent(matchMcp[1]!),
+            rawServer: matchMcp[1]!,
+            directory: url.searchParams.get("location[directory]"),
+            config,
+          });
         }
         if (controller.exited && controller.finished) {
           throw new Error("The replayed OpenCode server has exited.");
@@ -281,6 +307,7 @@ export const replayServer = (
     readonly onPrompt?: (input: unknown) => void;
     readonly onMcpAdd?: (input: unknown) => void;
     readonly nativeMcp?: NativeMcpReplay;
+    readonly nativeMcpMatches?: NativeMcpMatchesReplay;
     readonly launchEnvironment?: NodeJS.ProcessEnv;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
@@ -304,6 +331,7 @@ export const replayServer = (
           options?.beforeResponse,
           options?.onMcpAdd,
           options?.nativeMcp,
+          options?.nativeMcpMatches,
         ),
       ),
     );
@@ -360,6 +388,7 @@ const makeReplayAdapter = (
     readonly onPrompt?: (input: unknown) => void;
     readonly onMcpAdd?: (input: unknown) => void;
     readonly nativeMcp?: NativeMcpReplay;
+    readonly nativeMcpMatches?: NativeMcpMatchesReplay;
     readonly launchEnvironment?: NodeJS.ProcessEnv;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
@@ -423,6 +452,7 @@ export const openCode2ReplayAdapter = (
     readonly onPrompt?: (input: unknown) => void;
     readonly onMcpAdd?: (input: unknown) => void;
     readonly nativeMcp?: NativeMcpReplay;
+    readonly nativeMcpMatches?: NativeMcpMatchesReplay;
     readonly hostEnvironment?: NodeJS.ProcessEnv;
     readonly launchEnvironment?: NodeJS.ProcessEnv;
     readonly borrowers?: { current: number };

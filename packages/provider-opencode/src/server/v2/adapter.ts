@@ -866,6 +866,34 @@ const stdioLaunchText = (
     args,
     Object.entries(env).toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
   ]);
+
+const REDACTED_CONFIG_VALUE = "[redacted]";
+
+const isRedactedNativeLocalMcp = (server: OpenCode2Client.NativeLocalMcp) => {
+  const [command, ...args] = server.command;
+  const redactedArgs = args.length > 0 && args.every((arg) => arg === REDACTED_CONFIG_VALUE);
+  const envValues = server.environment === undefined ? [] : Object.values(server.environment);
+  const redactedEnv =
+    envValues.length > 0 && envValues.every((value) => value === REDACTED_CONFIG_VALUE);
+  return command.includes(REDACTED_CONFIG_VALUE) || redactedArgs || redactedEnv;
+};
+
+const sortedRecordKeys = (record: Readonly<Record<string, string>> | undefined) =>
+  record === undefined ? [] : Object.keys(record).toSorted();
+
+const sameStringArray = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
+  left.length === right.length && left.every((value, index) => value === right[index]);
+
+// Structural negative-only filter from GET /api/mcp launch summary; never proves launch equality.
+const launchCouldMatchLocal = (
+  launch: OpenCode2Client.NativeMcpLaunchSummary | undefined,
+  argCount: number,
+  env: Readonly<Record<string, string>> | undefined,
+) => {
+  if (launch === undefined) return true;
+  if (launch.type !== "local" || launch.argCount !== argCount) return false;
+  return sameStringArray(launch.envKeys, sortedRecordKeys(env));
+};
 // A directory OpenCode has not opened lists no MCP status for about half a second while it boots.
 const COLD_MCP_STATUS_SPACING = "100 millis";
 const COLD_MCP_STATUS_RETRIES = 19;
@@ -1219,36 +1247,87 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       // starts each from its text, in its own environment, so nothing is resolved here. A relative
       // path is left out, and so is every URL server: nothing shows two of those share an account.
       const comparable = (command: string) => paths.isAbsolute(command) || !/[\\/]/.test(command);
-      const launchTextHere = (server: ResolvedMcpServer) => {
+      const localByServer = new Map<
+        ResolvedMcpServer,
+        {
+          readonly command: string;
+          readonly args: ReadonlyArray<string>;
+          readonly envKeys: ReadonlyArray<string>;
+          readonly text: string;
+          readonly config: Mcp.LocalConfig;
+        }
+      >();
+      const executorByServer = new Map<ResolvedMcpServer, ExecutorCliStdioTarget>();
+      for (const server of servers) {
+        const executorCli = executorCliHere(server);
+        if (executorCli !== undefined) {
+          executorByServer.set(server, executorCli);
+          continue;
+        }
         const { transport } = server;
-        return transport.type === "stdio" &&
+        if (
+          transport.type === "stdio" &&
           executorCliOf(server) === undefined &&
           comparable(transport.command)
-          ? stdioLaunchText(
-              transport.command,
-              transport.args,
-              mcpServerVariableRecord(transport.env),
-            )
-          : undefined;
-      };
-      const candidates = servers.flatMap((server) => executorCliHere(server) ?? []);
-      const texts = new Set(servers.flatMap((server) => launchTextHere(server) ?? []));
-      if ((candidates.length === 0 && texts.size === 0) || !(yield* activeConnection.mcpReachable))
+        ) {
+          const env = mcpServerVariableRecord(transport.env);
+          localByServer.set(server, {
+            command: transport.command,
+            args: transport.args,
+            envKeys: sortedRecordKeys(env),
+            text: stdioLaunchText(transport.command, transport.args, env),
+            config: new Mcp.LocalConfig({
+              type: "local",
+              command: [transport.command, ...transport.args],
+              ...(Object.keys(env).length === 0 ? {} : { environment: env }),
+            }),
+          });
+        }
+      }
+      const candidates = [...executorByServer.values()];
+      const localCandidates = [...localByServer.values()];
+      const texts = new Set(localCandidates.map(({ text }) => text));
+      if (
+        (candidates.length === 0 && localCandidates.length === 0) ||
+        !(yield* activeConnection.mcpReachable)
+      )
         return servers;
       const probes = mcpStatusProbes;
       let snapshot = yield* activeConnection.nativeMcpSnapshot(directory);
       if (snapshot === undefined) return servers;
 
       const origins = new Set(candidates.map(({ origin }) => origin));
-      const configured = ({ servers: native }: OpenCode2Client.NativeMcpSnapshot) =>
-        [...native].flatMap(
-          ([name, server]): ReadonlyArray<{
+      type ConfiguredNativeCandidate =
+        | {
+            readonly kind: "executor";
             readonly name: string;
-            readonly target?: ExecutorCliStdioTarget;
-            readonly text?: string;
-          }> => {
-            if (server === undefined || server.disabled === true || isOwnMcpServer(name)) return [];
-            const [command, ...args] = server.command;
+            readonly target: ExecutorCliStdioTarget;
+            readonly config: Mcp.LocalConfig;
+          }
+        | {
+            readonly kind: "executor-redacted";
+            readonly name: string;
+            readonly command: string;
+            readonly argCount: 2 | 3;
+            readonly cwd: string | undefined;
+          }
+        | {
+            readonly kind: "local";
+            readonly name: string;
+            readonly text: string;
+          }
+        | {
+            readonly kind: "local-redacted";
+            readonly name: string;
+            readonly command: string;
+            readonly argCount: number;
+            readonly envKeys: ReadonlyArray<string>;
+          };
+      const configured = ({ servers: native }: OpenCode2Client.NativeMcpSnapshot) =>
+        [...native].flatMap(([name, server]): ReadonlyArray<ConfiguredNativeCandidate> => {
+          if (server === undefined || server.disabled === true || isOwnMcpServer(name)) return [];
+          const [command, ...args] = server.command;
+          if (!isRedactedNativeLocalMcp(server)) {
             const target = parseExecutorCliStdioTarget({
               command,
               args,
@@ -1257,15 +1336,74 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
               ...(server.environment === undefined ? {} : { env: server.environment }),
             });
             if (target !== null) {
-              return knownHere(command) && origins.has(target.origin) ? [{ name, target }] : [];
+              return knownHere(command) && origins.has(target.origin)
+                ? [
+                    {
+                      kind: "executor",
+                      name,
+                      target,
+                      config: new Mcp.LocalConfig({
+                        type: "local",
+                        command: server.command,
+                        ...(server.cwd === undefined ? {} : { cwd: server.cwd }),
+                        ...(server.environment === undefined
+                          ? {}
+                          : { environment: server.environment }),
+                      }),
+                    },
+                  ]
+                : [];
             }
             // A working folder can decide which data or account a server uses, and S2Code's copy
             // has no place to keep one, so an entry that names one, even an empty one, is its own.
             if (server.cwd !== undefined || !comparable(command)) return [];
             const text = stdioLaunchText(command, args, server.environment ?? {});
-            return texts.has(text) ? [{ name, text }] : [];
-          },
-        );
+            return texts.has(text) ? [{ kind: "local", name, text }] : [];
+          }
+          // Modern Shuvcode redacts /api/config args and env values; narrow structurally and let
+          // the daemon's experimental.mcp.matches verify the full unredacted launch identity.
+          const matched: Array<ConfiguredNativeCandidate> = [];
+          if (
+            candidates.length > 0 &&
+            knownHere(command) &&
+            (args.length === 2 || args.length === 3) &&
+            Object.keys(server.environment ?? {}).length === 0 &&
+            parseExecutorCliStdioTarget({
+              command,
+              args: ["mcp", "--host=https://executor.test"],
+              platform,
+              ...(server.cwd === undefined ? {} : { cwd: server.cwd }),
+            }) !== null
+          ) {
+            matched.push({
+              kind: "executor-redacted",
+              name,
+              command,
+              argCount: args.length,
+              cwd: server.cwd,
+            });
+          }
+          if (localCandidates.length > 0 && server.cwd === undefined && comparable(command)) {
+            const envKeys = sortedRecordKeys(server.environment);
+            if (
+              localCandidates.some(
+                (candidate) =>
+                  (command === candidate.command || command.includes(REDACTED_CONFIG_VALUE)) &&
+                  args.length === candidate.args.length &&
+                  sameStringArray(envKeys, candidate.envKeys),
+              )
+            ) {
+              matched.push({
+                kind: "local-redacted",
+                name,
+                command,
+                argCount: args.length,
+                envKeys,
+              });
+            }
+          }
+          return matched;
+        });
       if (hasNativeStatus(snapshot)) {
         probes.probed.add(directory);
       } else if (!probes.probed.has(directory) && configured(snapshot).length > 0) {
@@ -1273,34 +1411,133 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         snapshot = yield* waitForMcpStatus(activeConnection, probes, directory);
         if (snapshot === undefined) return servers;
       }
-      const { statusByName } = snapshot;
+      const { statusByName, launchByName } = snapshot;
       const native = configured(snapshot).filter(({ name }) => {
         const status = statusByName.get(name);
         return status === "connected" || status === "pending";
       });
       if (native.length === 0) return servers;
 
-      const targets = native.flatMap(({ target }) => target ?? []);
-      const running = new Set(native.flatMap(({ text }) => text ?? []));
-      const sharedPaths = yield* resolveExecutables(candidates, hostExecutorEnvironment.pathEnv);
-      const nativePaths = yield* resolveExecutables(targets, launchEnvironment?.pathEnv ?? {});
-      return servers.filter((server) => {
-        const text = launchTextHere(server);
-        if (text !== undefined) return !running.has(text);
-        const executorCli = executorCliHere(server);
-        return (
-          executorCli === undefined ||
-          !targets.some((target) =>
-            matchesExecutorCliStdioTarget(
-              executorCli,
-              target,
-              (command, side) =>
-                (side === "shared" ? sharedPaths : nativePaths).get(command) ?? null,
-              platform,
-            ),
+      const executorNative = native.filter(
+        (
+          entry,
+        ): entry is Extract<
+          ConfiguredNativeCandidate,
+          { readonly kind: "executor" | "executor-redacted" }
+        > => entry.kind === "executor" || entry.kind === "executor-redacted",
+      );
+      const sharedPaths =
+        candidates.length === 0 || executorNative.length === 0
+          ? new Map<string, string | null>()
+          : yield* resolveExecutables(candidates, hostExecutorEnvironment.pathEnv);
+      const nativePaths =
+        candidates.length === 0 || executorNative.length === 0
+          ? new Map<string, string | null>()
+          : yield* resolveExecutables(
+              executorNative.map((entry) => ({
+                command: entry.kind === "executor" ? entry.target.command : entry.command,
+              })),
+              launchEnvironment?.pathEnv ?? {},
+            );
+
+      let matchesUnsupported = false;
+      const matchCache = new Map<string, boolean>();
+      const verifyNativeMatch = Effect.fnUntraced(function* (
+        name: string,
+        config: Mcp.LocalConfig,
+      ) {
+        if (matchesUnsupported) return false;
+        if (
+          !launchCouldMatchLocal(
+            launchByName.get(name),
+            config.command.length - 1,
+            config.environment,
           )
-        );
+        ) {
+          return false;
+        }
+        const cacheKey = `${name}\0${stdioLaunchText(config.command[0] ?? "", config.command.slice(1), config.environment ?? {})}\0${config.cwd === undefined ? "0" : `1:${config.cwd}`}`;
+        const cached = matchCache.get(cacheKey);
+        if (cached !== undefined) return cached;
+        const outcome = yield* activeConnection.nativeMcpMatches({
+          server: name,
+          directory,
+          config,
+        });
+        if (outcome === "unsupported") {
+          matchesUnsupported = true;
+          return false;
+        }
+        const matched = outcome === "matched";
+        matchCache.set(cacheKey, matched);
+        return matched;
       });
+
+      return yield* Effect.filter(servers, (server) =>
+        Effect.gen(function* () {
+          const local = localByServer.get(server);
+          if (local !== undefined) {
+            for (const entry of native) {
+              if (entry.kind === "local" && entry.text === local.text) {
+                if (yield* verifyNativeMatch(entry.name, local.config)) return false;
+              } else if (
+                entry.kind === "local-redacted" &&
+                (entry.command === local.command ||
+                  entry.command.includes(REDACTED_CONFIG_VALUE)) &&
+                entry.argCount === local.args.length &&
+                sameStringArray(entry.envKeys, local.envKeys)
+              ) {
+                if (yield* verifyNativeMatch(entry.name, local.config)) return false;
+              }
+            }
+            return true;
+          }
+          const executorCli = executorByServer.get(server);
+          if (executorCli === undefined) return true;
+          for (const entry of executorNative) {
+            if (entry.kind === "executor") {
+              if (
+                !matchesExecutorCliStdioTarget(
+                  executorCli,
+                  entry.target,
+                  (command, side) =>
+                    (side === "shared" ? sharedPaths : nativePaths).get(command) ?? null,
+                  platform,
+                )
+              ) {
+                continue;
+              }
+              if (yield* verifyNativeMatch(entry.name, entry.config)) return false;
+            } else {
+              const candidateTarget: ExecutorCliStdioTarget = {
+                command: entry.command,
+                origin: executorCli.origin,
+              };
+              if (
+                !matchesExecutorCliStdioTarget(
+                  executorCli,
+                  candidateTarget,
+                  (command, side) =>
+                    (side === "shared" ? sharedPaths : nativePaths).get(command) ?? null,
+                  platform,
+                )
+              ) {
+                continue;
+              }
+              const candidateConfig = new Mcp.LocalConfig({
+                type: "local",
+                command:
+                  entry.argCount === 2
+                    ? [entry.command, "mcp", `--host=${executorCli.origin}`]
+                    : [entry.command, "mcp", "--host", executorCli.origin],
+                ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
+              });
+              if (yield* verifyNativeMatch(entry.name, candidateConfig)) return false;
+            }
+          }
+          return true;
+        }),
+      );
     });
 
     const mcpSetupFor = Effect.fnUntraced(function* (threadId: ThreadId | null, directory: string) {
