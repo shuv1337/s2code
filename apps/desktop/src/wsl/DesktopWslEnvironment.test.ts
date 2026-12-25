@@ -272,6 +272,7 @@ describe.skipIf(posixShellRunner === null)("WSL runtime install script (executed
         'touch -d "2 minutes ago" "$runtime_parent/sha256-locked"',
         holdRuntimeBusy('"$runtime_parent/sha256-active/t3"'),
         holdInstallLock('"$runtime_parent/.sha256-locked.install.lock"'),
+        'original_home="$HOME"',
         `HOME="$home"`,
         "export HOME",
         buildWslRuntimePruneScript("sha256-current", null),
@@ -282,6 +283,8 @@ describe.skipIf(posixShellRunner === null)("WSL runtime install script (executed
         'test -d "$runtime_parent/versions"',
         'test ! -e "$runtime_parent/sha256-old"',
         'test ! -e "$runtime_parent/sha256-markerless"',
+        // A guarded rm refuses to delete the active HOME.
+        'HOME="$original_home"',
         'rm -rf "$work"',
       ].join("\n"),
     );
