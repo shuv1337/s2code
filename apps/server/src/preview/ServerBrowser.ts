@@ -499,6 +499,16 @@ interface ServerTab {
     readonly timer: ReturnType<typeof setTimeout>;
   } | null;
 
+  /** The file the latest main navigation may turn out to be, instead of a page. */
+  navigationFile: {
+    readonly url: string;
+    readonly generation: number;
+    /** Stays true once the download ends. */
+    downloading: boolean;
+    /** Null once nothing was saved. */
+    readonly saved: PromiseWithResolvers<ServerDownload | null>;
+  } | null;
+
   recordingStart: Promise<Recording> | null;
   captureLock: Promise<void>;
   capturing: number;
@@ -522,6 +532,8 @@ interface ServerDownload {
   readonly url: string;
   readonly completedAt: string;
 }
+
+type NavigationDownload = NonNullable<PreviewAutomationStatus["navigationDownload"]>;
 
 /** Read-only operations remain available during human control; evaluate requires control because scripts can mutate the page. */
 const READ_OPERATIONS: ReadonlySet<PreviewAutomationRequest["operation"]> = new Set([
@@ -1161,6 +1173,7 @@ const make = Effect.gen(function* () {
     tab.closing = true;
     tab.onViewerActive?.();
     clearAbortedNavigation(tab);
+    tab.navigationFile?.saved.resolve(null);
     // A desktop page outlives the connection unless its session closed with it.
     const end =
       (tab.desktop || reopening) && !closeSession && sessionOpen(tab) ? "reconnect" : "gone";
@@ -1365,6 +1378,7 @@ const make = Effect.gen(function* () {
       titleWatch: null,
       lastReport: null,
       abortedNavigation: null,
+      navigationFile: null,
       captureLock: Promise.resolve(),
       capturing: 0,
       setPainting,
@@ -1452,6 +1466,13 @@ const make = Effect.gen(function* () {
       tab.pendingInitialRequestUrl = null;
       navigationGenerations.set(request, ++tab.navigationGeneration);
       clearAbortedNavigation(tab);
+      if (!tab.navigationFile?.downloading) tab.navigationFile?.saved.resolve(null);
+      tab.navigationFile = {
+        url: request.url(),
+        generation: tab.navigationGeneration,
+        downloading: false,
+        saved: Promise.withResolvers(),
+      };
       // A new navigation abandons a pending sign-in; release its paused request.
       if (tab.dialog?.type === "auth") {
         void tab.dialog.dismiss().catch(Function.constVoid);
@@ -1515,6 +1536,8 @@ const make = Effect.gen(function* () {
           settleStoppedNavigation(tab, generation);
           return;
         }
+        // The download came first, and settles the status itself.
+        if (tab.navigationFile?.downloading) return;
         const url = request.url();
         const navigationGeneration = tab.navigationGeneration;
         clearAbortedNavigation(tab);
@@ -1524,6 +1547,7 @@ const make = Effect.gen(function* () {
           timer: setTimeout(() => {
             if (tab.abortedNavigation?.generation !== navigationGeneration) return;
             tab.abortedNavigation = null;
+            tab.navigationFile?.saved.resolve(null);
             if (!tab.closing) settleAbortedNavigation(tab, navigationGeneration, url, undefined);
           }, ABORTED_NAVIGATION_DOWNLOAD_WAIT_MS),
         };
@@ -1533,6 +1557,7 @@ const make = Effect.gen(function* () {
       const { code, description } = ServerBrowserPage.parseNetError(errorText);
       const url = ServerBrowserPage.withoutDataPayload(request.url()).slice(0, 2048);
       tab.loadError = { url, code, description };
+      tab.navigationFile?.saved.resolve(null);
       report(tab, { _tag: "LoadFailed", url, title: "", code, description });
     });
     page.on("response", (response) => {
@@ -1691,10 +1716,16 @@ const make = Effect.gen(function* () {
       downloadDir(tab),
       /^\.[a-z0-9]{1,10}$/.test(extension) ? `${id}${extension}` : id,
     );
-    const navigation =
-      download.url() === tab.abortedNavigation?.url ? tab.abortedNavigation.generation : null;
+    // A request's URL has no fragment; its download's URL keeps one.
+    const requestUrl = download.url().split("#")[0];
+    // Chromium sends the download and the aborted request on separate sessions, in either order.
+    const unclaimed = tab.loading && !tab.navigationFile?.downloading ? tab.navigationFile : null;
+    const source = [tab.abortedNavigation, unclaimed].find((one) => one?.url === requestUrl);
+    const navigation = source?.generation ?? null;
+    const navigationFile = navigation === null ? null : tab.navigationFile;
     if (navigation !== null) clearAbortedNavigation(tab);
-    let offered: { readonly id: string; readonly fileName: string } | undefined;
+    if (navigationFile) navigationFile.downloading = true;
+    let saved: ServerDownload | null = null;
     try {
       if (await download.failure()) return;
       await NodeFSP.mkdir(downloadDir(tab), { recursive: true, mode: 0o700 });
@@ -1708,7 +1739,7 @@ const make = Effect.gen(function* () {
         await NodeFSP.rm(path, { force: true });
         return;
       }
-      const saved: ServerDownload = {
+      saved = {
         id,
         fileName: download.suggestedFilename().slice(0, 255) || "download",
         path,
@@ -1720,7 +1751,6 @@ const make = Effect.gen(function* () {
       for (const evicted of tab.downloads.splice(0, tab.downloads.length - DOWNLOAD_LIMIT)) {
         await NodeFSP.rm(evicted.path, { force: true }).catch(Function.constVoid);
       }
-      offered = { id, fileName: saved.fileName };
       const shownInTab =
         navigation === tab.navigationGeneration && tab.page.url() === "about:blank";
       if (shownInTab) return;
@@ -1736,8 +1766,14 @@ const make = Effect.gen(function* () {
       runFork(Effect.logWarning("server preview download failed", { cause }));
     } finally {
       if (navigation !== null && !tab.closing) {
-        settleAbortedNavigation(tab, navigation, download.url(), offered);
+        settleAbortedNavigation(
+          tab,
+          navigation,
+          download.url(),
+          saved === null ? undefined : { id, fileName: saved.fileName },
+        );
       }
+      navigationFile?.saved.resolve(saved);
       // saveAs copies the artifact; cached profile contexts otherwise retain the original.
       await download.delete().catch(Function.constVoid);
     }
@@ -2360,14 +2396,14 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const withinDeadline = <A>(
+  const withinDeadline = <A, B>(
     read: Promise<A>,
-    late: () => A,
-    timeoutMs = STATUS_READ_MS,
-  ): Promise<A> => {
+    late: () => B,
+    deadlineMs = STATUS_READ_MS,
+  ): Promise<A | B> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<A>((resolve) => {
-      timer = setTimeout(() => resolve(late()), timeoutMs);
+    const deadline = new Promise<B>((resolve) => {
+      timer = setTimeout(() => resolve(late()), deadlineMs);
     });
     return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
   };
@@ -2376,6 +2412,14 @@ const make = Effect.gen(function* () {
     const url = ServerBrowserPage.withoutDataPayload(tab.page.url());
     return loadError?.url ?? (url === "about:blank" ? null : url);
   };
+
+  const downloadEntry = ({ fileName, path, sizeBytes, url, completedAt }: ServerDownload) => ({
+    fileName,
+    path,
+    sizeBytes,
+    url,
+    completedAt,
+  });
 
   const statusWithTitle = async (
     tab: ServerTab | undefined,
@@ -2443,13 +2487,7 @@ const make = Effect.gen(function* () {
           ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
         })),
       ...profileStatus(),
-      downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
-        fileName,
-        path,
-        sizeBytes,
-        url,
-        completedAt,
-      })),
+      downloads: tab.downloads.map(downloadEntry),
     };
   };
 
@@ -2485,13 +2523,53 @@ const make = Effect.gen(function* () {
       : "The tab's page is not responding. Open another tab with reuseExistingTab=false.";
   };
 
+  const isDownloadStart = (cause: unknown) =>
+    cause instanceof Error && cause.message.includes("Download is starting");
+
+  /**
+   * What became of a navigation that Playwright rejected as a download. It rejects an HTTP error
+   * with an attachment header the same way, and nothing is downloaded then, so only a file that
+   * is being saved counts.
+   */
+  const navigationDownload = async (
+    tab: ServerTab,
+    url: string,
+    timeout: number,
+  ): Promise<NavigationDownload> => {
+    const file = tab.navigationFile;
+    const saved =
+      file && (await withinDeadline(file.saved.promise, () => "late" as const, timeout));
+    if (saved === "late" && file?.downloading) {
+      return {
+        state: "inProgress",
+        message:
+          "The URL is a file, not a page, so it is being downloaded and the tab kept its previous page. preview_status lists it under downloads when it finishes.",
+      };
+    }
+    if (saved === null || saved === "late") {
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: tab.loadError
+          ? `Navigation to ${url} failed: ${tab.loadError.description}`
+          : `${url} is a file, not a page, and its download failed.`,
+      });
+    }
+    return {
+      state: "completed",
+      message:
+        "The URL is a file, not a page, so it was downloaded and the tab kept its previous page.",
+      file: downloadEntry(saved),
+    };
+  };
+
+  /** Resolves to the download when the URL was a file and the tab kept its page. */
   const navigate = async (
     tab: ServerTab,
     url: string,
     readiness: "load" | "domContentLoaded" | "none",
     timeout: number,
     startedAt = performance.now(),
-  ) => {
+  ): Promise<NavigationDownload | undefined> => {
     tab.pendingInitialRequestUrl = null;
     const remaining = () => Math.max(1, timeout - (performance.now() - startedAt));
     await leaveBusyPage(tab, tab.cdp, remaining() / 2);
@@ -2514,18 +2592,17 @@ const make = Effect.gen(function* () {
         .catch((cause: unknown) => {
           if (!(cause instanceof Error && cause.name === "TimeoutError")) throw cause;
         });
+    let downloaded: NavigationDownload | undefined;
     await navigation
       .then(() => {
         if (tab.dialog?.type !== "auth") return settleOnAuth(tab, ready);
       })
       .catch(async (cause: unknown) => {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        if (message.includes("Download is starting")) {
-          throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: "PreviewAutomationExecutionError",
-            message: `${url} is a file this browser cannot show, so it was downloaded instead. preview_status lists it under downloads.`,
-          });
+        if (isDownloadStart(cause)) {
+          downloaded = await navigationDownload(tab, url, remaining());
+          return;
         }
+        const message = cause instanceof Error ? cause.message : String(cause);
         if (/ERR_[A-Z_]+/.test(message)) {
           throw new ServerBrowserPage.ServerBrowserOperationError({
             tag: "PreviewAutomationExecutionError",
@@ -2541,7 +2618,8 @@ const make = Effect.gen(function* () {
           detail: { timeoutMs: timeout, ...(reason === undefined ? {} : { reason }) },
         });
       });
-    assertNavigationSucceeded(tab);
+    if (!downloaded) assertNavigationSucceeded(tab);
+    return downloaded;
   };
 
   const withCaptureLock = <A>(tab: ServerTab, operation: () => Promise<A>): Promise<A> => {
@@ -3062,7 +3140,8 @@ const make = Effect.gen(function* () {
           found && (request.tabIdExplicit || found.control.agentId === request.agentSessionId)
             ? found
             : undefined;
-        const navigationTimeout = Math.min(request.timeoutMs, NAVIGATION_TIMEOUT_MS);
+        const navigationTimeout = () =>
+          Math.max(1, Math.min(deadlineMs - performance.now(), NAVIGATION_TIMEOUT_MS));
         const profileId = existing ? undefined : resolveOpenProfile(open.profileId);
         if (!existing) closeIdleAgentTabs();
         const tab =
@@ -3096,24 +3175,25 @@ const make = Effect.gen(function* () {
                   "A browser dialog is pending. Read preview_status and use preview_dialog first.",
                 reason: "dialogPending",
               });
+            let downloaded: NavigationDownload | undefined;
             if (existing) {
-              if (url) await navigate(tab, url, "load", navigationTimeout);
+              if (url) downloaded = await navigate(tab, url, "load", navigationTimeout());
             } else {
               // A failed open returns no tabId; a leftover hidden tab would block later reuse.
               await Promise.resolve(tab.initialNavigation)
                 .then(async () => {
                   if (url && tab.dialog?.type !== "auth") {
                     await settleOnAuth(tab, () =>
-                      tab.page.waitForLoadState("load", { timeout: navigationTimeout }),
+                      tab.page.waitForLoadState("load", { timeout: navigationTimeout() }),
                     ).catch(Function.constVoid);
                   }
                   assertNavigationSucceeded(tab);
                 })
                 .catch(async (cause: unknown) => {
-                  // Playwright rejects downloads too; their tab must survive to save the file.
-                  if (cause instanceof Error && cause.message.includes("Download is starting")) {
-                    throw cause;
-                  }
+                  if (!url || !isDownloadStart(cause)) throw cause;
+                  downloaded = await navigationDownload(tab, url, navigationTimeout());
+                })
+                .catch(async (cause: unknown) => {
                   await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
                   dropTab(tab, false);
                   throw cause;
@@ -3151,7 +3231,10 @@ const make = Effect.gen(function* () {
                 tab.onViewerActive = null;
               }
             }
-            const status = await statusWithTitle(tab, request.agentSessionId, reveal === true);
+            const status = {
+              ...(await statusWithTitle(tab, request.agentSessionId, reveal === true)),
+              ...(downloaded ? { navigationDownload: downloaded } : {}),
+            };
             if (status.visible) return status;
             const visibilityReason =
               reveal === false
@@ -3282,7 +3365,7 @@ const make = Effect.gen(function* () {
     switch (request.operation) {
       case "navigate": {
         const navigateInput = request.input as PreviewAutomationNavigateInput;
-        await recordAction(tab, "navigate", () =>
+        const downloaded = await recordAction(tab, "navigate", () =>
           navigate(
             tab,
             resolveNavigationUrl(navigateInput),
@@ -3292,11 +3375,12 @@ const make = Effect.gen(function* () {
             deadlineMs - request.timeoutMs,
           ),
         );
-        return statusWithTitle(
+        const status = await statusWithTitle(
           tab,
           request.agentSessionId,
           PreviewAutomationBroker.explicitReveal in navigateInput,
         );
+        return downloaded ? { ...status, navigationDownload: downloaded } : status;
       }
       case "resize": {
         const setting = resolvePreviewViewport(input as PreviewAutomationResizeInput);

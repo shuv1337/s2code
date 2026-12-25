@@ -2,6 +2,9 @@ import * as NodeEvents from "node:events";
 import * as NodeVM from "node:vm";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Playwright download mocks perform real file operations outside the Effect runtime.
 import * as NodeFSP from "node:fs/promises";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Real Chromium needs a server that can stall and cut off responses.
+import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -3011,6 +3014,156 @@ it.effect("a saved download keeps its file extension so clients can open its pat
       });
       const saved = status.downloads?.find((entry) => entry.fileName === "document.pdf");
       expect(saved?.path).toMatch(/\.pdf$/);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.live(
+  "a navigation to a file reports its download, and other failed navigations still fail",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const attachment = { "content-disposition": 'attachment; filename="report.pdf"' };
+        const server = yield* Effect.acquireRelease(
+          Effect.promise(async () => {
+            const http = NodeHttp.createServer((request, response) => {
+              switch (request.url) {
+                case "/page":
+                  return void response.end("<title>Results</title>");
+                case "/redirect":
+                  return void response.writeHead(302, { location: "/report.pdf" }).end();
+                case "/report.pdf":
+                  return void response.writeHead(200, attachment).end("%PDF-1.4");
+                case "/stalled.pdf":
+                  // Never ends, so the download outlasts the navigation.
+                  return void response.writeHead(200, attachment).write("x".repeat(4096));
+                case "/slow-stalled.pdf":
+                  // oxlint-disable-next-line effecttsgo/global-timers -- A real server delays its real response to Chromium.
+                  return void setTimeout(
+                    () => response.writeHead(200, attachment).write("x".repeat(4096)),
+                    1_500,
+                  );
+                case "/cut-off.pdf":
+                  response.writeHead(200, { ...attachment, "content-length": "100000" });
+                  return void response.write("x".repeat(4096), () => response.destroy());
+                case "/error.pdf":
+                  return void response.writeHead(500, attachment).end("error");
+                default:
+                  return void response.writeHead(204).end();
+              }
+            });
+            await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+            return http;
+          }),
+          (http) =>
+            Effect.sync(() => {
+              http.closeAllConnections();
+              http.close();
+            }),
+        );
+        const origin = `http://127.0.0.1:${(server.address() as NodeNet.AddressInfo).port}`;
+        const chromiumBrowser = yield* Effect.acquireRelease(
+          Effect.promise(() => chromium.launch({ headless: true })),
+          (launched) => Effect.promise(() => launched.close()),
+        );
+        realContextOverride = yield* Effect.promise(() => chromiumBrowser.newContext());
+        const { broker, tabId } = yield* ready;
+        const navigate = (url: string, timeoutMs = 10_000) =>
+          broker.invoke<PreviewAutomationStatus>({
+            scope,
+            tabId,
+            operation: "navigate",
+            input: { url, timeoutMs },
+            timeoutMs,
+          });
+
+        expect(yield* navigate(`${origin}/page`)).not.toHaveProperty("navigationDownload");
+        for (const path of ["/report.pdf", "/report.pdf#page=2", "/redirect"]) {
+          const status = yield* navigate(`${origin}${path}`);
+          expect(status).toMatchObject({
+            url: `${origin}/page`,
+            title: "Results",
+            loading: false,
+            navigationDownload: {
+              state: "completed",
+              file: { fileName: "report.pdf", sizeBytes: 8 },
+            },
+          });
+          expect(status.navigationDownload?.file).toEqual(status.downloads?.at(-1));
+        }
+        const stalled = yield* navigate(`${origin}/stalled.pdf`, 1_500);
+        expect(stalled).toMatchObject({
+          url: `${origin}/page`,
+          navigationDownload: { state: "inProgress" },
+        });
+        expect(stalled.navigationDownload).not.toHaveProperty("file");
+
+        const failures = [
+          [`${origin}/cut-off.pdf`, "download failed"],
+          [`${origin}/no-content`, "ERR_ABORTED"],
+          [`${origin}/error.pdf`, "ERR_INVALID_RESPONSE"],
+          ["http://missing.invalid/report.pdf", "ERR_NAME_NOT_RESOLVED"],
+        ] as const;
+        for (const [url, reason] of failures) {
+          expect(yield* navigate(url).pipe(Effect.flip)).toMatchObject({
+            _tag: "PreviewAutomationExecutionError",
+            reason: expect.stringContaining(reason),
+          });
+        }
+
+        // The headers use up most of the request's time, so the body may only get the rest.
+        const opened = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { url: `${origin}/slow-stalled.pdf`, reuseExistingTab: false, open: false },
+          timeoutMs: 2_500,
+        });
+        expect(opened).toMatchObject({ navigationDownload: { state: "inProgress" } });
+        expect(opened.tabs?.map((tab) => tab.tabId)).toContain(opened.tabId);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  { order: "after", downloadFirst: false },
+  { order: "before", downloadFirst: true },
+])("opening a file reports a download that starts $order its request aborts", ({ downloadFirst }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const url = "https://example.test/report.pdf";
+      initialNavigation = async () => {
+        const { page } = contexts.at(-1)!;
+        const request = {
+          url: () => url,
+          method: () => "GET",
+          isNavigationRequest: () => true,
+          frame: () => page,
+          failure: () => ({ errorText: "net::ERR_ABORTED" }),
+        };
+        page.emit("request", request);
+        if (!downloadFirst) page.emit("requestfailed", request);
+        page.emit("download", {
+          failure: async () => null,
+          delete: async () => {},
+          saveAs: (path: string) => NodeFSP.writeFile(path, "%PDF-1.4"),
+          suggestedFilename: () => "report.pdf",
+          url: () => url,
+        });
+        if (downloadFirst) page.emit("requestfailed", request);
+        throw new Error("page.goto: Download is starting");
+      };
+      const status = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { url, reuseExistingTab: false, open: false },
+      });
+      expect(status).toMatchObject({
+        url: null,
+        loading: false,
+        navigationDownload: { state: "completed", file: { fileName: "report.pdf", url } },
+      });
+      expect(status.tabs?.map((tab) => tab.tabId)).toContain(status.tabId);
     }),
   ).pipe(Effect.provide(layer)),
 );

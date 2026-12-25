@@ -118,6 +118,8 @@ export class OpenCodeRuntimeError extends Schema.TaggedError<OpenCodeRuntimeErro
     operation: Schema.String,
     cause: Schema.optional(Schema.Defect()),
     detail: Schema.String,
+    /** The HTTP status the server answered with, when the failure was a reply. */
+    status: Schema.optional(Schema.Number),
     reason: Schema.optional(Schema.Literals(["databaseLocked", "versionInconclusive"])),
   },
 ) {}
