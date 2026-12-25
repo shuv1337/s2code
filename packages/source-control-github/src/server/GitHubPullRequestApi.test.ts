@@ -69,6 +69,12 @@ const branchMergeRules = (rules: ReturnType<typeof branchRules>) => ({
 const refusedReviewerResponse = () =>
   Effect.succeed(output(encodeJson({ ...coreResponse(), errors: [refusedReviewer] })));
 
+const comparedAt = (headOid: string, behindBy = 2) => ({
+  behindBy,
+  baseTarget: { __typename: "Commit", oid: "base-tip" },
+  headTarget: { __typename: "Commit", oid: headOid },
+});
+
 const coreResponse = (pullRequest: Readonly<Record<string, unknown>> = {}) => ({
   data: {
     repository: {
@@ -113,7 +119,7 @@ const coreResponse = (pullRequest: Readonly<Record<string, unknown>> = {}) => ({
         viewerDidAuthor: false,
         viewerCanUpdateBranch: true,
         stack: null,
-        baseRef: { compare: { behindBy: 2 }, ...noBranchRules },
+        baseRef: { compare: comparedAt("abc123"), ...noBranchRules },
         reviewRequests: { nodes: [] },
         labels: { nodes: [] },
         commits: { nodes: [] },
@@ -2285,7 +2291,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
           isInMergeQueue: false,
           mergeStateStatus: "BLOCKED",
           baseRefName: "main",
-          baseRef: { compare: { behindBy: 2 } },
+          baseRef: { compare: comparedAt("abc123") },
           ...pullRequest,
         },
       },

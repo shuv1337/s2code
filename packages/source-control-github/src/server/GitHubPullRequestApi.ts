@@ -79,6 +79,7 @@ import {
   type PullRequestActionSummaryBase,
 } from "./pullRequestMutations.graphql.ts";
 import {
+  type PullRequestBaseComparison,
   PullRequestActionState,
   PullRequestActionStateEnterprise,
   type PullRequestActionStateLegacy,
@@ -1954,14 +1955,46 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const compareEnterpriseBase = Effect.fn("GitHubPullRequestApi.compareEnterpriseBase")(function* (
-    input: {
-      readonly cwd: string;
-      readonly host: string;
-      readonly operation: string;
-      readonly repository: string;
-      readonly allowReserve: boolean;
+  interface CompareTarget {
+    readonly cwd: string;
+    readonly host: string;
+    readonly operation: string;
+    readonly repository: string;
+    readonly allowReserve: boolean;
+  }
+  const compareCommits = (input: CompareTarget, base: string, head: string) => {
+    const { owner, name } = parseRepositorySelector(input.repository);
+    return restRead({
+      ...input,
+      path: `repos/${owner}/${name}/compare/${base}...${head}?per_page=1`,
+      decode: decodeJsonResult(
+        Schema.Struct({ behind_by: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
+      ),
+    }).pipe(Effect.map((result) => result.behind_by));
+  };
+
+  // Right after a push the pull ref still names the previous head, so its count is that commit's.
+  // Callers keep the answer with the new head, so count again, or answer null for unknown.
+  const headBehindBy = (
+    input: CompareTarget,
+    pr: {
+      readonly headRefOid: string;
+      readonly baseRef: {
+        readonly compare?: PullRequestBaseComparison | null | undefined;
+      } | null;
     },
+  ): Effect.Effect<number | null> => {
+    const compare = pr.baseRef?.compare;
+    if (compare == null) return Effect.succeed(null);
+    return compare.headTarget.oid === pr.headRefOid
+      ? Effect.succeed(compare.behindBy)
+      : compareCommits(input, compare.baseTarget.oid, pr.headRefOid).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+  };
+
+  const compareEnterpriseBase = Effect.fn("GitHubPullRequestApi.compareEnterpriseBase")(function* (
+    input: CompareTarget,
     pr: {
       readonly baseRef: { readonly target: { readonly oid: string } | null } | null;
       readonly headRefOid: string;
@@ -1976,15 +2009,7 @@ export const make = Effect.gen(function* () {
         new Error("Pull request base branch is unavailable."),
       );
     }
-    const { owner, name } = parseRepositorySelector(input.repository);
-    const result = yield* restRead({
-      ...input,
-      path: `repos/${owner}/${name}/compare/${base}...${pr.headRefOid}?per_page=1`,
-      decode: decodeJsonResult(
-        Schema.Struct({ behind_by: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
-      ),
-    });
-    return result.behind_by;
+    return yield* compareCommits(input, base, pr.headRefOid);
   });
 
   /**
@@ -2285,9 +2310,13 @@ export const make = Effect.gen(function* () {
         },
       };
     }
-    if (!githubDotCom) return core;
+    const comparison =
+      core.comparison === null
+        ? null
+        : { ...core.comparison, behindBy: yield* headBehindBy(target, pr) };
+    if (!githubDotCom) return { ...core, comparison };
     const mergeCapabilities = yield* readPullRequestMergeCapabilities(target, repository, pr);
-    return { ...core, viewerAccess: { ...core.viewerAccess, mergeCapabilities } };
+    return { ...core, comparison, viewerAccess: { ...core.viewerAccess, mergeCapabilities } };
   });
 
   // A completed attempt is immutable. Keep only its compact checks, never a partial read.
@@ -4062,7 +4091,7 @@ export const make = Effect.gen(function* () {
                 graphql(target),
               );
           }
-          if (raw.baseRef?.compare?.behindBy === 0) return;
+          if ((yield* headBehindBy({ ...target, allowReserve: true }, raw)) === 0) return;
           return yield* client
             .UpdatePullRequestBranch({
               pullRequestId: state.id,
