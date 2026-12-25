@@ -261,14 +261,31 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
       return yield* invalid("A `secretRef` can only be used from the thread that asked for it.");
     }
   }
+  // The shared servers' rule: a saved secret goes only to the URL or command line it was saved for.
+  const sameDestination =
+    transport?.type === "stdio"
+      ? transport.command === server.command &&
+        transport.args.length === (server.args ?? []).length &&
+        transport.args.every((arg, index) => arg === server.args?.[index])
+      : transport !== undefined &&
+        server.url !== undefined &&
+        sameMcpServerBinding({ url: transport.url }, { url: server.url });
   const savedOAuth =
     server.url !== undefined && transport?.type === "http" ? transport.oauth : undefined;
   const storedOAuthSecret =
     savedOAuth?.clientSecret?.sensitive === true && savedOAuth.clientSecret.value !== "";
-  // A stored client secret needs its client, so an omitted `oauth` keeps both.
+  // On the same URL, an omitted `oauth` keeps the saved client and pins; on a new URL, a stored
+  // secret still flows into the repoint guard below instead of being dropped silently.
   const requestedOAuth =
-    server.oauth === undefined && storedOAuthSecret && savedOAuth !== undefined
-      ? { clientId: savedOAuth.clientId }
+    server.oauth === undefined && savedOAuth !== undefined && (sameDestination || storedOAuthSecret)
+      ? {
+          clientId: savedOAuth.clientId,
+          ...(sameDestination &&
+          savedOAuth.clientSecret !== undefined &&
+          !savedOAuth.clientSecret.sensitive
+            ? { clientSecret: savedOAuth.clientSecret.value }
+            : {}),
+        }
       : server.oauth;
   const oauthSecret =
     requestedOAuth === undefined
@@ -282,15 +299,6 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
       return yield* invalid("A `secretRef` can only be used from the thread that asked for it.");
     }
   }
-  // The shared servers' rule: a saved secret goes only to the URL or command line it was saved for.
-  const sameDestination =
-    transport?.type === "stdio"
-      ? transport.command === server.command &&
-        transport.args.length === (server.args ?? []).length &&
-        transport.args.every((arg, index) => arg === server.args?.[index])
-      : transport !== undefined &&
-        server.url !== undefined &&
-        sameMcpServerBinding({ url: transport.url }, { url: server.url });
   const savedOAuthPins = sameDestination ? savedOAuth : undefined;
   const oauthIssuer =
     requestedOAuth === undefined

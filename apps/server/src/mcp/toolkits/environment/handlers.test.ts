@@ -1215,6 +1215,7 @@ it.effect(
       for (const bad of [
         { clientId: "c", issuer: "http://accounts.google.com" },
         { clientId: "c", tokenEndpoint: "http://oauth2.googleapis.com/token" },
+        { clientId: "c", tokenEndpoint: "http://[::ffff:127.0.0.1]:8080/token" },
         { clientId: "c", issuer: "ftp://accounts.google.com" },
         { clientId: "c", tokenEndpoint: "javascript:alert(1)" },
         { clientId: "c", issuer: "not-a-url" },
@@ -1236,24 +1237,27 @@ it.effect(
         result: { message: expect.stringContaining('""') },
       });
 
-      // Loopback http:// matches parseCredentialDestination for local OAuth servers.
-      const local = yield* update({
-        clientId: "c",
-        issuer: "http://127.0.0.1:8080/issuer",
-        tokenEndpoint: "http://localhost:8080/token",
-      });
-      expect(local?.isFailure).toBe(false);
-      expect(local?.result).toMatchObject({
-        servers: {
-          colab: {
-            oauth: {
-              clientId: "c",
-              issuer: "http://127.0.0.1:8080/issuer",
-              tokenEndpoint: "http://localhost:8080/token",
+      // Loopback http:// (IPv4, localhost, IPv6 ::1) matches parseCredentialDestination.
+      for (const localPins of [
+        {
+          issuer: "http://127.0.0.1:8080/issuer",
+          tokenEndpoint: "http://localhost:8080/token",
+        },
+        {
+          issuer: "http://[::1]:8080/issuer",
+          tokenEndpoint: "http://[::1]:8080/token",
+        },
+      ]) {
+        const local = yield* update({ clientId: "c", ...localPins });
+        expect(local?.isFailure).toBe(false);
+        expect(local?.result).toMatchObject({
+          servers: {
+            colab: {
+              oauth: { clientId: "c", ...localPins },
             },
           },
-        },
-      });
+        });
+      }
     }).pipe(
       Effect.provide(
         McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
@@ -1270,6 +1274,67 @@ it.effect(
                   ...DEFAULT_SERVER_SETTINGS,
                   mcpServers: { colab: patch.mcpServers!.colab! },
                 }),
+            }),
+          ),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect.each([{ scope: "environment" }, { scope: "project" }])(
+  "t3_mcp_server_update preserves a secretless OAuth client and pins on same-URL omit and drops them on URL repoint ($scope)",
+  ({ scope }) => {
+    const settingsLayer = realSettingsLayer();
+    const scoped = scope === "project" ? { projectId } : {};
+    const url = "https://colab.googleapis.com/mcp";
+    const issuer = "https://accounts.google.com";
+    const tokenEndpoint = "https://oauth2.googleapis.com/token";
+    return Effect.gen(function* () {
+      const toolkit = yield* EnvironmentToolkit;
+      const update = (
+        server: Tool.Parameters<typeof EnvironmentToolkit.tools.t3_mcp_server_update>["server"],
+      ) =>
+        toolkit.handle("t3_mcp_server_update", { ...scoped, name: "colab", server }).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((items) => items.at(-1)?.result),
+        );
+
+      yield* update({
+        url,
+        oauth: { clientId: "public-client", issuer, tokenEndpoint },
+      });
+
+      const disabled = yield* update({ url, enabled: false });
+      expect(disabled).toEqual({
+        servers: {
+          colab: {
+            enabled: false,
+            url,
+            headers: {},
+            oauth: { clientId: "public-client", issuer, tokenEndpoint },
+          },
+        },
+      });
+
+      const repointed = yield* update({ url: "https://mcp.other.example/mcp" });
+      expect(repointed).toEqual({
+        servers: {
+          colab: {
+            enabled: true,
+            url: "https://mcp.other.example/mcp",
+            headers: {},
+          },
+        },
+      });
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+          Layer.provideMerge(
+            layerEnvironment({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+              settingsLayer,
             }),
           ),
         ),
