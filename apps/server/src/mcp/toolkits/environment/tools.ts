@@ -113,9 +113,20 @@ const McpValueWrite = Schema.Union([
 ]).annotate({
   message: "Expected a string or value directive. To remove a value, pass `{ clear: true }`.",
 });
-const mcpOAuth = <Value extends Schema.Top>(value: Value) =>
-  Schema.Struct({ clientId: TrimmedNonEmptyString, clientSecret: Schema.optionalKey(value) });
-const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
+const McpOAuthPinWrite = Schema.String.annotate({
+  message: 'Expected an https:// URL string, or `""` to clear.',
+});
+const mcpOAuth = <Value extends Schema.Top, Pin extends Schema.Top>(value: Value, pin: Pin) =>
+  Schema.Struct({
+    clientId: TrimmedNonEmptyString,
+    issuer: Schema.optionalKey(pin),
+    tokenEndpoint: Schema.optionalKey(pin),
+    clientSecret: Schema.optionalKey(value),
+  });
+const mcpServerFields = <Value extends Schema.Top, Pin extends Schema.Top>(
+  value: Value,
+  pin: Pin,
+) =>
   Schema.Struct({
     enabled: Schema.optionalKey(Schema.Boolean),
     command: Schema.optionalKey(TrimmedNonEmptyString),
@@ -124,7 +135,7 @@ const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
     env: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
     url: Schema.optionalKey(TrimmedNonEmptyString),
     headers: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
-    oauth: Schema.optionalKey(mcpOAuth(value)),
+    oauth: Schema.optionalKey(mcpOAuth(value, pin)),
   });
 const mcpShared = {
   ...shared,
@@ -139,7 +150,7 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
     projectId: Schema.optional(ProjectId),
   }),
   success: Schema.Struct({
-    servers: Schema.Record(McpServerName, mcpServerFields(McpValueRead)),
+    servers: Schema.Record(McpServerName, mcpServerFields(McpValueRead, TrimmedNonEmptyString)),
   }),
 })
   .annotate(Tool.Readonly, true)
@@ -147,15 +158,15 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
 const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
   ...mcpShared,
   description:
-    "Add, replace or remove (`server: null`) an environment MCP server. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered, as Google's need). `eager`: start `command` with every session, not on first use (watchers, ports). Values are saved as written; secrets: `${ENV_VAR}` or `{ secretRef, prefix? }` from `request_secret`. A saved secret omitted, blank or `{ stored: true }` is kept; `{ clear: true }` drops it. To rename a key, clear the old one and give the new one a value. A new url or command line needs each saved secret given again or cleared. With `projectId`, that project's; `{ enabled }` alone switches the environment's there.",
+    "Add, replace or remove (`server: null`) an environment MCP server. Live full-access/default caller only. `command` (+ `args`, `env`; `eager` starts with every session) or `url` (+ `headers`, `oauth` for registered clients like Google; `issuer`/`tokenEndpoint` keep on omit, `''` clears). Values save as written; secrets: `${ENV_VAR}` or `{ secretRef, prefix? }` from `request_secret`. Omitted/blank/`{ stored: true }` keeps a saved secret; `{ clear: true }` drops it. To rename a key, clear the old and set the new. New url/command needs saved secrets resent or cleared. With `projectId`, project-only; `{ enabled }` alone switches the environment's.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
     name: McpServerName,
-    server: Schema.NullOr(mcpServerFields(McpValueWrite)),
+    server: Schema.NullOr(mcpServerFields(McpValueWrite, McpOAuthPinWrite)),
   }),
   success: Schema.Struct({
-    servers: Schema.Record(McpServerName, mcpServerFields(McpValueRead)),
+    servers: Schema.Record(McpServerName, mcpServerFields(McpValueRead, TrimmedNonEmptyString)),
   }),
 }).annotate(Tool.Destructive, true);
 export const EnvironmentToolkit = Toolkit.make(

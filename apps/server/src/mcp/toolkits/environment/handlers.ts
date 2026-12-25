@@ -21,6 +21,7 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { parseCredentialDestination } from "../../mcpUpstreamDestination.ts";
 import { readCaller, unavailable } from "../../threadAccess.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 import { sameMcpServerBinding } from "@t3tools/shared/serverSettings";
@@ -91,6 +92,12 @@ function mcpServersView(settings: ServerSettings, projectId: ProjectId | undefin
                   : {
                       oauth: {
                         clientId: transport.oauth.clientId,
+                        ...(transport.oauth.issuer === undefined
+                          ? {}
+                          : { issuer: transport.oauth.issuer }),
+                        ...(transport.oauth.tokenEndpoint === undefined
+                          ? {}
+                          : { tokenEndpoint: transport.oauth.tokenEndpoint }),
                         ...(transport.oauth.clientSecret === undefined
                           ? {}
                           : {
@@ -126,7 +133,12 @@ interface McpServerInput {
   readonly eager?: boolean;
   readonly url?: string;
   readonly headers?: { readonly [name: string]: McpValueInput };
-  readonly oauth?: { readonly clientId: string; readonly clientSecret?: McpValueInput };
+  readonly oauth?: {
+    readonly clientId: string;
+    readonly issuer?: string;
+    readonly tokenEndpoint?: string;
+    readonly clientSecret?: McpValueInput;
+  };
 }
 
 /** An omitted or blank value keeps a stored secret; only `{ clear: true }` removes it. */
@@ -143,6 +155,26 @@ function resolveValue(value: McpValueInput | undefined, stored: boolean): McpVal
 }
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+/** Omitted keeps the saved pin; blank clears it; non-empty must pass the credential destination policy. */
+function resolveOAuthPin(
+  field: "issuer" | "tokenEndpoint",
+  value: string | undefined,
+  saved: string | undefined,
+): Effect.Effect<string | undefined, OrchestratorMcpFailure> {
+  if (value === undefined) return Effect.succeed(saved);
+  const trimmed = value.trim();
+  if (trimmed === "") return Effect.undefined;
+  const parsed = parseCredentialDestination(trimmed);
+  if (parsed === undefined || parsed.hash !== "" || (field === "issuer" && parsed.search !== "")) {
+    return Effect.fail(
+      invalid(
+        `\`oauth.${field}\` must be an https:// URL (or http:// on localhost) without credentials${field === "issuer" ? ", query or fragment" : " or fragment"}.`,
+      ),
+    );
+  }
+  return Effect.succeed(trimmed);
+}
 
 const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function* (
   server: McpServerInput,
@@ -259,6 +291,19 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
       : transport !== undefined &&
         server.url !== undefined &&
         sameMcpServerBinding({ url: transport.url }, { url: server.url });
+  const savedOAuthPins = sameDestination ? savedOAuth : undefined;
+  const oauthIssuer =
+    requestedOAuth === undefined
+      ? undefined
+      : yield* resolveOAuthPin("issuer", requestedOAuth.issuer, savedOAuthPins?.issuer);
+  const oauthTokenEndpoint =
+    requestedOAuth === undefined
+      ? undefined
+      : yield* resolveOAuthPin(
+          "tokenEndpoint",
+          requestedOAuth.tokenEndpoint,
+          savedOAuthPins?.tokenEndpoint,
+        );
   const kept = [
     ...entries.flatMap(([name, value]) =>
       typeof value !== "string" && "stored" in value ? [name] : [],
@@ -311,6 +356,8 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
       : {
           oauth: {
             clientId: requestedOAuth.clientId,
+            ...(oauthIssuer === undefined ? {} : { issuer: oauthIssuer }),
+            ...(oauthTokenEndpoint === undefined ? {} : { tokenEndpoint: oauthTokenEndpoint }),
             ...(clientSecret === undefined ? {} : { clientSecret }),
           },
         };
