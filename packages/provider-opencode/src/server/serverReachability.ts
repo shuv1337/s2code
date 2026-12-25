@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as P from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as HttpClientError from "effect/http/HttpClientError";
@@ -56,6 +57,17 @@ function networkCode(error: unknown, depth = 0): string | undefined {
   return P.hasProperty(error, "cause") ? networkCode(error.cause, depth + 1) : undefined;
 }
 
+const STALLED_CODE =
+  /^(?:ECONNRESET|EPIPE|ETIMEDOUT|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET))$/u;
+
+/** Whether a connection timed out or was cut, as opposed to refused or unroutable. */
+export const isStalledConnection = (cause: unknown): boolean => {
+  const reason = httpFailureOf(cause)?.reason;
+  if (reason?._tag === "TransportError" && Cause.isTimeoutError(reason.cause)) return true;
+  const code = networkCode(cause);
+  return code !== undefined && STALLED_CODE.test(code);
+};
+
 export function openCodeServerUnreachable(serverUrl: string, code?: string) {
   return new OpenCodeServerUnreachableError({
     origin: openCodeServerOrigin(serverUrl) ?? null,
@@ -66,7 +78,8 @@ export function openCodeServerUnreachable(serverUrl: string, code?: string) {
 export function openCodeTransportFailure(serverUrl: string, cause: unknown) {
   const reason = httpFailureOf(cause)?.reason;
   if (reason?._tag === "TransportError") {
-    return openCodeServerUnreachable(serverUrl, networkCode(reason.cause));
+    const code = Cause.isTimeoutError(reason.cause) ? "ETIMEDOUT" : networkCode(reason.cause);
+    return openCodeServerUnreachable(serverUrl, code);
   }
   const code = networkCode(cause);
   if (code !== undefined || (cause instanceof TypeError && cause.message === "fetch failed")) {
