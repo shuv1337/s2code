@@ -804,12 +804,12 @@ export class PreviewAutomationTabNotFoundError extends Schema.TaggedError<Previe
     switch (this.closedReason) {
       case "idle_expired": {
         const minutes = this.idleTimeoutMinutes ?? 30;
-        return `${subject}${lastUrlSuffix} expired after ${minutes} minutes of inactivity; call preview_open to reopen.`;
+        return `${subject}${lastUrlSuffix} expired after ${minutes} minutes of inactivity; call preview_open without tabId to open a new tab.`;
       }
       case "evicted":
-        return `${subject}${lastUrlSuffix} was evicted to free a browser slot; call preview_open to reopen.`;
+        return `${subject}${lastUrlSuffix} was evicted to free a browser slot; call preview_open without tabId to open a new tab.`;
       case "closed":
-        return `${subject}${lastUrlSuffix} was closed; call preview_open to reopen.`;
+        return `${subject}${lastUrlSuffix} was closed; call preview_open without tabId to open a new tab.`;
       case undefined:
         return this.tabId
           ? `Preview tab ${this.tabId} was not found for ${this.operation}. Omit tabId to use the current tab, or call preview_open.`

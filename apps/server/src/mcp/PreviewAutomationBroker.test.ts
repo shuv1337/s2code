@@ -776,7 +776,7 @@ it.effect(
           idleTimeoutMinutes: 30,
         });
         expect(error.message).toBe(
-          "The previously active preview tab expired after 30 minutes of inactivity; call preview_open to reopen.",
+          "The previously active preview tab expired after 30 minutes of inactivity; call preview_open without tabId to open a new tab.",
         );
         expect(error.message).not.toContain("untrusted.example");
         expect(routed.at(-1)?.tabId).toBeUndefined();

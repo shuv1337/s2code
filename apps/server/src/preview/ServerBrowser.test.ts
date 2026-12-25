@@ -4455,7 +4455,7 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
           closedReason: "evicted",
         });
         expect(evictedError.message).toContain("was evicted to free a browser slot");
-        expect(evictedError.message).toContain("call preview_open to reopen");
+        expect(evictedError.message).toContain("call preview_open without tabId to open a new tab");
       }
     }),
   ).pipe(Effect.provide(layer)),
@@ -4764,7 +4764,7 @@ it.effect(
         const opened = yield* broker.invoke<PreviewAutomationStatus>({
           scope,
           operation: "open",
-          input: { url: "https://example.com/docs?token=secret#frag", show: false },
+          input: { url: "https://user:pass@example.com/docs?token=secret#frag", show: false },
         });
         const tabId = PreviewTabId.make(opened.tabId!);
 
@@ -4806,10 +4806,12 @@ it.effect(
           idleTimeoutMinutes: 30,
           lastUrl: "https://example.com/docs",
         });
-        expect(explicitError.message).toContain(
-          `Preview tab ${tabId} (last URL: https://example.com/docs) expired after 30 minutes of inactivity; call preview_open to reopen.`,
+        expect(explicitError.message).toBe(
+          `Preview tab ${tabId} (last URL: https://example.com/docs) expired after 30 minutes of inactivity; call preview_open without tabId to open a new tab.`,
         );
+        expect(explicitError.message).not.toContain("user:pass");
         expect(explicitError.message).not.toContain("token=secret");
+        expect(explicitError.message).not.toContain("#frag");
 
         const reuseError = yield* broker
           .invoke<PreviewAutomationStatus>({
@@ -4823,6 +4825,9 @@ it.effect(
           _tag: "PreviewAutomationTabNotFoundError",
           closedReason: "idle_expired",
         });
+        expect(reuseError.message).toBe(
+          `Preview tab ${tabId} (last URL: https://example.com/docs) expired after 30 minutes of inactivity; call preview_open without tabId to open a new tab.`,
+        );
 
         // Implicit current-tab targeting also surfaces the idle expiration reason.
         const implicitError = yield* broker
@@ -4836,14 +4841,42 @@ it.effect(
           _tag: "PreviewAutomationTabNotFoundError",
           closedReason: "idle_expired",
         });
-        expect(implicitError.message).toContain(
-          "The previously active preview tab (last URL: https://example.com/docs) expired after 30 minutes of inactivity; call preview_open to reopen.",
+        expect(implicitError.message).toBe(
+          "The previously active preview tab (last URL: https://example.com/docs) expired after 30 minutes of inactivity; call preview_open without tabId to open a new tab.",
         );
+
+        // An idle tab with an abandoned recording is still reclaimed after AGENT_TAB_IDLE_MS.
+        const recorded = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const recordedTabId = PreviewTabId.make(recorded.tabId!);
+        yield* broker.invoke({
+          scope,
+          tabId: recordedTabId,
+          operation: "recordingStart",
+          input: {},
+        });
+        now.mockReturnValue(102 * 60 * 1000 + 1_000);
+        yield* TestClock.adjust("2 minutes");
+        const recordedExpiredError = yield* broker
+          .invoke<number>({
+            scope,
+            tabId: recordedTabId,
+            operation: "evaluate",
+            input: { expression: "1 + 1" },
+          })
+          .pipe(Effect.flip);
+        expect(recordedExpiredError).toMatchObject({
+          _tag: "PreviewAutomationTabNotFoundError",
+          closedReason: "idle_expired",
+        });
       }),
     ).pipe(Effect.provide(layer)),
 );
 
-it.effect("reports closed tabs and bounds the tombstone history", () =>
+it.effect("reports closed tabs, strips non-HTTP(S) lastUrl, and bounds the tombstone history", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const broker = yield* Broker.PreviewAutomationBroker;
@@ -4873,12 +4906,41 @@ it.effect("reports closed tabs and bounds the tombstone history", () =>
         closedReason: "closed",
       });
       expect(userClosedError.message).toBe(
-        `Preview tab ${userClosedId} was closed; call preview_open to reopen.`,
+        `Preview tab ${userClosedId} was closed; call preview_open without tabId to open a new tab.`,
       );
 
-      // Open and close 64 more tabs (65 tombstones total > 64 cap) so userClosedId falls off.
+      // Non-HTTP(S) URLs (data:, file:) are omitted from tombstone lastUrl.
       const closedIds: Array<PreviewTabId> = [userClosedId];
-      for (let index = 0; index < 64; index += 1) {
+      for (const nonWebUrl of ["data:text/html,<h1>secret</h1>", "file:///etc/passwd"]) {
+        const opened = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const id = PreviewTabId.make(opened.tabId!);
+        vi.spyOn(contexts.at(-1)!.page, "url").mockReturnValue(nonWebUrl);
+        yield* broker.invoke({ scope, tabId: id, operation: "close", input: {} });
+        closedIds.push(id);
+        const error = yield* broker
+          .invoke<number>({
+            scope,
+            tabId: id,
+            operation: "evaluate",
+            input: { expression: "1 + 1" },
+          })
+          .pipe(Effect.flip);
+        expect(error).toMatchObject({
+          _tag: "PreviewAutomationTabNotFoundError",
+          closedReason: "closed",
+        });
+        expect("lastUrl" in error ? error.lastUrl : undefined).toBe(undefined);
+        expect(error.message).toBe(
+          `Preview tab ${id} was closed; call preview_open without tabId to open a new tab.`,
+        );
+      }
+
+      // Open and close 62 more tabs (65 tombstones total > 64 cap) so userClosedId falls off.
+      for (let index = 0; index < 62; index += 1) {
         const opened = yield* broker.invoke<PreviewAutomationStatus>({
           scope,
           operation: "open",

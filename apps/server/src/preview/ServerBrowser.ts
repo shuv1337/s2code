@@ -670,7 +670,6 @@ const make = Effect.gen(function* () {
     string,
     {
       readonly reason: PreviewAutomationTabClosedReason;
-      readonly closedAt: number;
       readonly lastUrl: string | null;
     }
   >();
@@ -1229,7 +1228,7 @@ const make = Effect.gen(function* () {
       lastUrl = null;
     }
     tabTombstones.delete(key);
-    tabTombstones.set(key, { reason, closedAt: Date.now(), lastUrl });
+    tabTombstones.set(key, { reason, lastUrl });
     while (tabTombstones.size > TAB_TOMBSTONE_LIMIT) {
       const oldest = tabTombstones.keys().next().value;
       if (oldest === undefined) break;
@@ -2154,7 +2153,6 @@ const make = Effect.gen(function* () {
         tab.control.agentId !== null &&
         !reclaimingTabs.has(tab) &&
         tab.working === 0 &&
-        tab.recording === null &&
         // A paused viewer still holds the tab open.
         tab.viewers.size === 0 &&
         !isVisible(tab) &&
@@ -3148,10 +3146,10 @@ const make = Effect.gen(function* () {
     const lastUrlSuffix = tombstone.lastUrl === null ? "" : ` (last URL: ${tombstone.lastUrl})`;
     const message =
       tombstone.reason === "idle_expired"
-        ? `Preview tab ${tabId}${lastUrlSuffix} expired after ${AGENT_TAB_IDLE_MINUTES} minutes of inactivity; call preview_open to reopen.`
+        ? `Preview tab ${tabId}${lastUrlSuffix} expired after ${AGENT_TAB_IDLE_MINUTES} minutes of inactivity; call preview_open without tabId to open a new tab.`
         : tombstone.reason === "evicted"
-          ? `Preview tab ${tabId}${lastUrlSuffix} was evicted to free a browser slot; call preview_open to reopen.`
-          : `Preview tab ${tabId}${lastUrlSuffix} was closed; call preview_open to reopen.`;
+          ? `Preview tab ${tabId}${lastUrlSuffix} was evicted to free a browser slot; call preview_open without tabId to open a new tab.`
+          : `Preview tab ${tabId}${lastUrlSuffix} was closed; call preview_open without tabId to open a new tab.`;
     return new ServerBrowserPage.ServerBrowserOperationError({
       tag: "PreviewAutomationTabNotFoundError",
       message,
