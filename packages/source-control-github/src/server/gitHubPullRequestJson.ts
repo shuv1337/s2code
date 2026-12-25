@@ -22,6 +22,7 @@ import type {
   PullRequestMergeQueueEntry,
   PullRequestOmittedFileStat,
   PullRequestMergeability,
+  PullRequestMergeReadiness,
   PullRequestReaction,
   PullRequestReactionContent,
   PullRequestReviewCommentDraft,
@@ -454,6 +455,7 @@ export interface GitHubPullRequestDetail extends GitHubPullRequestListItem {
   readonly mergedAt: string | null;
   readonly closedAt: string | null;
   readonly checks: ReadonlyArray<PullRequestCheck>;
+  readonly mergeReadiness?: PullRequestMergeReadiness;
   readonly autoMergeEnabled?: boolean;
   readonly autoMergeMethod?: PullRequestMergeMethod;
   readonly mergeQueue?: PullRequestMergeQueueEntry;
@@ -1276,7 +1278,10 @@ export function toPullRequestCore(result: CoreResult): GitHubPullRequestCore | n
   const rollup = nodesOf(pr.commits)[0]?.commit.statusCheckRollup;
   const contexts = rollup?.contexts;
   const removal = "mergeQueueRemovals" in pr ? nodesOf(pr.mergeQueueRemovals).at(-1) : undefined;
+  const mergeReadiness =
+    "mergeStateStatus" in pr ? toMergeReadiness(pr.mergeStateStatus) : undefined;
   return {
+    ...(pr.state !== "OPEN" || mergeReadiness === undefined ? {} : { mergeReadiness }),
     ...(removal === undefined || !("id" in removal)
       ? {}
       : {
@@ -1342,7 +1347,7 @@ export function toPullRequestCore(result: CoreResult): GitHubPullRequestCore | n
       canTriage: toCanTriage(repository.viewerPermission),
       ...toPullRequestViewerFields(pr),
       ...("mergeStateStatus" in pr
-        ? { canMergeNow: IMMEDIATELY_MERGEABLE.has(pr.mergeStateStatus) }
+        ? { canMergeNow: mergeReadiness === "ready" }
         : { mergeOnlyUpdate: true }),
       mergeCapabilities: toRepositoryMergeCapabilities(repository),
       autoMergeAllowed: repository.autoMergeAllowed,
@@ -1913,12 +1918,28 @@ export function toReviewThreadCommentsPage(
   };
 }
 
-/** States in which `gh pr merge --auto` merges at once instead of arming auto-merge. */
-export const IMMEDIATELY_MERGEABLE: ReadonlySet<string> = new Set([
-  "CLEAN",
-  "HAS_HOOKS",
-  "UNSTABLE",
-]);
+/**
+ * `mergeable` only rules out conflicts; this is where branch protection shows. When "ready",
+ * `gh pr merge --auto` merges at once instead of arming auto-merge.
+ */
+export function toMergeReadiness(
+  status: GitHubSchema.MergeStateStatus,
+): PullRequestMergeReadiness | undefined {
+  switch (status) {
+    case "CLEAN":
+    case "HAS_HOOKS":
+    case "UNSTABLE":
+      return "ready";
+    case "BEHIND":
+      return "behind";
+    case "BLOCKED":
+    case "DIRTY":
+    case "DRAFT":
+      return "blocked";
+    case "UNKNOWN":
+      return undefined;
+  }
+}
 
 /**
  * GitHub answers null only to a GitHub App installation, and no API says what an installation

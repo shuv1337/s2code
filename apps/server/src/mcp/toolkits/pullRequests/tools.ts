@@ -12,6 +12,7 @@ import {
   PullRequestInvolvement,
   PullRequestListState,
   PullRequestMergeability,
+  PullRequestMergeReadiness,
   PullRequestMergeMethod,
   PullRequestReviewVerdict,
   PullRequestReviewDecision,
@@ -634,6 +635,7 @@ export const ReadPullRequestResult = Schema.Struct({
   baseBranch: Schema.String,
   headSha: Schema.NullOr(Schema.String),
   mergeability: PullRequestMergeability,
+  mergeReadiness: Schema.optional(PullRequestMergeReadiness),
   behindBy: Schema.NullOr(Schema.Int),
   autoMergeEnabled: Schema.NullOr(Schema.Boolean),
   checks: Schema.Struct({

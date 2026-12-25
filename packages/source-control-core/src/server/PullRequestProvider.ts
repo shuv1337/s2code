@@ -26,6 +26,7 @@ import type {
   PullRequestMergeQueueRemoval,
   PullRequestMergeQueueEntry,
   PullRequestMergeability,
+  PullRequestMergeReadiness,
   PullRequestOmittedFileStat,
   PullRequestReactionContent,
   PullRequestReviewCommentDraft,
@@ -301,6 +302,7 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly viewerPermissions: PullRequestViewerPermissions;
   readonly baseComparison?: PullRequestBaseComparison;
   readonly behindBy?: number;
+  readonly mergeReadiness?: PullRequestMergeReadiness;
   readonly autoMergeEnabled?: boolean;
   readonly autoMergeMethod?: PullRequestMergeMethod;
   readonly unresolvedThreadsBlockMerge?: boolean;

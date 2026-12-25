@@ -431,6 +431,35 @@ describe("pull request detail decoding", () => {
     },
   );
 
+  it.each([
+    ["OPEN", "BEHIND", "behind"],
+    ["OPEN", "BLOCKED", "blocked"],
+    ["OPEN", "CLEAN", "ready"],
+    ["OPEN", "HAS_HOOKS", "ready"],
+    ["OPEN", "UNSTABLE", "ready"],
+    ["OPEN", "UNKNOWN", undefined],
+    ["CLOSED", "BLOCKED", undefined],
+  ])(
+    "[#739] reads the branch rules apart from conflicts and green checks: %s %s",
+    (state, mergeStateStatus, readiness) => {
+      const detail = detailOf(
+        [check({ name: "Verify source", conclusion: "SUCCESS", isRequired: true })],
+        {
+          state,
+          mergeStateStatus,
+        },
+      );
+      expect(detail.mergeability).toBe("mergeable");
+      expect(detail.checks).toMatchObject([
+        { name: "Verify source", status: "success", required: true },
+      ]);
+      expect(detail.mergeReadiness).toBe(readiness);
+      expect(detail.viewerAccess.canMergeNow).toBe(
+        ["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(mergeStateStatus),
+      );
+    },
+  );
+
   const detailJson = JSON.stringify({
     comments: [{ id: "c1", body: "second", createdAt: "2026-07-04T00:00:00Z" }],
     reviews: [

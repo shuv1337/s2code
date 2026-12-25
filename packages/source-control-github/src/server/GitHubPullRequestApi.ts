@@ -125,6 +125,7 @@ import {
   searchPhrase,
   toRepositoryLabels,
   toRepositoryMergeCapabilities,
+  toMergeReadiness,
   toPullRequestActivityPage,
   toPullRequestActionSummary,
   toPullRequestCommitStats,
@@ -168,7 +169,6 @@ import {
   type GitHubReviewThreadEntry,
   type GitHubReviewThreadPage,
   type GitHubViewerAccess,
-  IMMEDIATELY_MERGEABLE,
 } from "./gitHubPullRequestJson.ts";
 import {
   gitHubActionsJobId,
@@ -4119,7 +4119,7 @@ export const make = Effect.gen(function* () {
         ) {
           return yield* new GitHubQueuedMergeMessageError({ number: input.number });
         }
-        const ready = IMMEDIATELY_MERGEABLE.has(state.mergeStateStatus);
+        const ready = toMergeReadiness(state.mergeStateStatus) === "ready";
         if (state.isMergeQueueEnabled && (ready || !repository.autoMergeAllowed)) {
           return yield* client
             .EnqueuePullRequest({
