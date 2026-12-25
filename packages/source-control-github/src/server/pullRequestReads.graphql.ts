@@ -629,6 +629,29 @@ export const PullRequestCoreFields = Schema.Struct({
 })
 export interface PullRequestCoreFields extends Schema.Struct.Type<typeof PullRequestCoreFields.fields> {}
 
+/** Represents a Git object. */
+export const GitObject = Schema.Struct({
+  __typename: GraphQL.otherTypename<Shared.Typename.GitObject>()([]),
+  /** The Git object ID */
+  oid: Shared.GitObjectID
+})
+export interface GitObject extends Schema.Struct.Type<typeof GitObject.fields> {}
+
+/**
+ * `fragment PullRequestBaseComparison on Comparison`
+ *
+ * Represents a comparison between two commit revisions.
+ */
+export const PullRequestBaseComparison = Schema.Struct({
+  /** The number of commits behind the base branch. */
+  behindBy: Shared.Int,
+  /** The base revision of this comparison. */
+  baseTarget: GitObject,
+  /** The head revision of this comparison. */
+  headTarget: GitObject
+})
+export interface PullRequestBaseComparison extends Schema.Struct.Type<typeof PullRequestBaseComparison.fields> {}
+
 /** Require all commits be made to a non-target branch and submitted via a pull request before they can be merged. */
 export const PullRequestParameters = Schema.Struct({
   __typename: Schema.Literal("PullRequestParameters"),
@@ -1156,17 +1179,10 @@ export const PullRequestStack = Schema.Struct({
 })
 export interface PullRequestStack extends Schema.Struct.Type<typeof PullRequestStack.fields> {}
 
-/** Represents a comparison between two commit revisions. */
-export const Comparison = Schema.Struct({
-  /** The number of commits behind the base branch. */
-  behindBy: Shared.Int
-})
-export interface Comparison extends Schema.Struct.Type<typeof Comparison.fields> {}
-
 /** Represents a Git reference. */
 export const PullRequestCoreRepositoryPullRequestBaseRefRef = Schema.Struct({
   /** Compares the current ref as a base ref to another head ref, if the comparison can be made. */
-  compare: Schema.NullOr(Comparison),
+  compare: Schema.NullOr(PullRequestBaseComparison),
   /** A list of rules from active Repository and Organization rulesets that apply to this ref. */
   rules: Schema.optionalKey(Schema.NullOr(PullRequestMergeRules)),
   /** Branch protection rules that are viewable by non-admins */
@@ -1211,11 +1227,12 @@ export const PullRequestCore = GraphQL.query("PullRequestCore", {
       { name: "branchRules", body: "Boolean!" }
     ],
     selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){...RepositoryMergeMethods autoMergeAllowed viewerPermission pullRequest(number:$", "number", "){...", "PullRequestCoreFields", " stack@include(if:$", "branchRules", "){baseRefName}baseRef{compare(headRef:$", "headRef", "){behindBy}rules(first:100)@include(if:$", "branchRules", "){...PullRequestMergeRules}...PullRequestLinearHistory@include(if:$", "branchRules", ")}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){...RepositoryMergeMethods autoMergeAllowed viewerPermission pullRequest(number:$", "number", "){...", "PullRequestCoreFields", " stack@include(if:$", "branchRules", "){baseRefName}baseRef{compare(headRef:$", "headRef", "){...PullRequestBaseComparison}rules(first:100)@include(if:$", "branchRules", "){...PullRequestMergeRules}...PullRequestLinearHistory@include(if:$", "branchRules", ")}}}"] }
     ],
     fragments: [
       { name: "RepositoryMergeMethods", body: ["on Repository{mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}"] },
       { name: "PullRequestCoreFields", body: ["on PullRequest{...", "PullRequestOverviewFields", " mergeStateStatus viewerCanUpdateBranch commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100)@include(if:$", "detailedChecks", "){nodes{__typename...", "CheckContext", "}pageInfo{hasNextPage endCursor}}}}}}}"] },
+      { name: "PullRequestBaseComparison", body: ["on Comparison{behindBy baseTarget{__typename oid}headTarget{__typename oid}}"] },
       { name: "PullRequestMergeRules", body: ["on RepositoryRuleConnection{nodes{type parameters{__typename...on PullRequestParameters{allowedMergeMethods}}}pageInfo{hasNextPage endCursor}}"] },
       { name: "PullRequestLinearHistory", body: ["on Ref{refUpdateRule{requiresLinearHistory}}"] },
       { name: "PullRequestOverviewFields", body: ["on PullRequest{...", "PullRequestCoreFieldsBase", " mergeQueueRemovals:timelineItems(last:1 itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT])@include(if:$", "mergeQueue", "){nodes{__typename...on RemovedFromMergeQueueEvent{id createdAt reason}}}isInMergeQueue mergeQueueEntry{state position}reviewRequests(first:$", "requestedReviewers", "){nodes{requestedReviewer{__typename...on Bot{login}}}}}"] },
@@ -1259,7 +1276,7 @@ export interface RepositoryDefaultBranchRefRef extends Schema.Struct.Type<typeof
 /** Represents a Git reference. */
 export const PullRequestOverviewRepositoryPullRequestBaseRefRef = Schema.Struct({
   /** Compares the current ref as a base ref to another head ref, if the comparison can be made. */
-  compare: Schema.NullOr(Comparison),
+  compare: Schema.NullOr(PullRequestBaseComparison),
   /** A list of rules from active Repository and Organization rulesets that apply to this ref. */
   rules: Schema.NullOr(PullRequestMergeRules),
   ...PullRequestLinearHistory.fields
@@ -1302,13 +1319,14 @@ export const PullRequestOverview = GraphQL.query("PullRequestOverview", {
       { name: "mergeQueue", body: "Boolean!" }
     ],
     selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){...RepositoryMergeMethods autoMergeAllowed viewerPermission defaultBranchRef{name rules(first:100){...PullRequestMergeRules}...PullRequestLinearHistory}pullRequest(number:$", "number", "){...", "PullRequestOverviewFields", " stack{baseRefName}baseRef{compare(headRef:$", "headRef", "){behindBy}rules(first:100){...PullRequestMergeRules}...PullRequestLinearHistory}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){...RepositoryMergeMethods autoMergeAllowed viewerPermission defaultBranchRef{name rules(first:100){...PullRequestMergeRules}...PullRequestLinearHistory}pullRequest(number:$", "number", "){...", "PullRequestOverviewFields", " stack{baseRefName}baseRef{compare(headRef:$", "headRef", "){...PullRequestBaseComparison}rules(first:100){...PullRequestMergeRules}...PullRequestLinearHistory}}}"] }
     ],
     fragments: [
       { name: "RepositoryMergeMethods", body: ["on Repository{mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}"] },
       { name: "PullRequestMergeRules", body: ["on RepositoryRuleConnection{nodes{type parameters{__typename...on PullRequestParameters{allowedMergeMethods}}}pageInfo{hasNextPage endCursor}}"] },
       { name: "PullRequestLinearHistory", body: ["on Ref{refUpdateRule{requiresLinearHistory}}"] },
       { name: "PullRequestOverviewFields", body: ["on PullRequest{...", "PullRequestCoreFieldsBase", " mergeQueueRemovals:timelineItems(last:1 itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT])@include(if:$", "mergeQueue", "){nodes{__typename...on RemovedFromMergeQueueEvent{id createdAt reason}}}isInMergeQueue mergeQueueEntry{state position}reviewRequests(first:$", "requestedReviewers", "){nodes{requestedReviewer{__typename...on Bot{login}}}}}"] },
+      { name: "PullRequestBaseComparison", body: ["on Comparison{behindBy baseTarget{__typename oid}headTarget{__typename oid}}"] },
       { name: "PullRequestCoreFieldsBase", body: ["on PullRequest{number title url body state isDraft mergeable reviewDecision additions deletions changedFiles createdAt updatedAt mergedAt mergeCommit{oid}mergedBy{__typename login avatarUrl...on User{name}}closedAt headRefName baseRefName headRefOid isCrossRepository maintainerCanModify headRepositoryOwner{__typename login}headRepository{nameWithOwner viewerPermission}headRef{id}author{__typename login avatarUrl...on User{id name}}autoMergeRequest{mergeMethod}viewerCanUpdate viewerDidAuthor reviewRequests(first:$", "requestedReviewers", "){nodes{requestedReviewer{__typename...on User{login name}...on Team{slug combinedSlug teamName:name teamAvatarUrl:avatarUrl}}}}labels(first:100){nodes{name color description}}}"] }
     ]
   },
@@ -1382,7 +1400,7 @@ export declare namespace PullRequestMergeState {
 /** Represents a Git reference. */
 export const PullRequestCoreEnterpriseRepositoryPullRequestBaseRefRef = Schema.Struct({
   /** Compares the current ref as a base ref to another head ref, if the comparison can be made. */
-  compare: Schema.NullOr(Comparison)
+  compare: Schema.NullOr(PullRequestBaseComparison)
 })
 export interface PullRequestCoreEnterpriseRepositoryPullRequestBaseRefRef extends Schema.Struct.Type<typeof PullRequestCoreEnterpriseRepositoryPullRequestBaseRefRef.fields> {}
 
@@ -1420,11 +1438,12 @@ export const PullRequestCoreEnterprise = GraphQL.query("PullRequestCoreEnterpris
       { name: "mergeQueue", body: "Boolean!" }
     ],
     selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){...RepositoryMergeMethods autoMergeAllowed viewerPermission pullRequest(number:$", "number", "){...", "PullRequestCoreFields", " baseRef{compare(headRef:$", "headRef", "){behindBy}}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){...RepositoryMergeMethods autoMergeAllowed viewerPermission pullRequest(number:$", "number", "){...", "PullRequestCoreFields", " baseRef{compare(headRef:$", "headRef", "){...PullRequestBaseComparison}}}}"] }
     ],
     fragments: [
       { name: "RepositoryMergeMethods", body: ["on Repository{mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}"] },
       { name: "PullRequestCoreFields", body: ["on PullRequest{...", "PullRequestOverviewFields", " mergeStateStatus viewerCanUpdateBranch commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100)@include(if:$", "detailedChecks", "){nodes{__typename...", "CheckContext", "}pageInfo{hasNextPage endCursor}}}}}}}"] },
+      { name: "PullRequestBaseComparison", body: ["on Comparison{behindBy baseTarget{__typename oid}headTarget{__typename oid}}"] },
       { name: "PullRequestOverviewFields", body: ["on PullRequest{...", "PullRequestCoreFieldsBase", " mergeQueueRemovals:timelineItems(last:1 itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT])@include(if:$", "mergeQueue", "){nodes{__typename...on RemovedFromMergeQueueEvent{id createdAt reason}}}isInMergeQueue mergeQueueEntry{state position}reviewRequests(first:$", "requestedReviewers", "){nodes{requestedReviewer{__typename...on Bot{login}}}}}"] },
       { name: "CheckContext", body: ["on StatusCheckRollupContext{__typename...CheckContextBase...on StatusContext{isRequired(pullRequestNumber:$", "number", ")@include(if:$", "required", ")}...on CheckRun{pendingDeploymentRequest@include(if:$", "required", "){...DeploymentReviewers}isRequired(pullRequestNumber:$", "number", ")@include(if:$", "required", ")}}"] },
       { name: "PullRequestCoreFieldsBase", body: ["on PullRequest{number title url body state isDraft mergeable reviewDecision additions deletions changedFiles createdAt updatedAt mergedAt mergeCommit{oid}mergedBy{__typename login avatarUrl...on User{name}}closedAt headRefName baseRefName headRefOid isCrossRepository maintainerCanModify headRepositoryOwner{__typename login}headRepository{nameWithOwner viewerPermission}headRef{id}author{__typename login avatarUrl...on User{id name}}autoMergeRequest{mergeMethod}viewerCanUpdate viewerDidAuthor reviewRequests(first:$", "requestedReviewers", "){nodes{requestedReviewer{__typename...on User{login name}...on Team{slug combinedSlug teamName:name teamAvatarUrl:avatarUrl}}}}labels(first:100){nodes{name color description}}}"] },
@@ -1490,14 +1509,6 @@ export const PullRequestCoreLegacyRepositoryPullRequestCommitsPullRequestCommitC
   nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestCoreLegacyRepositoryPullRequestCommitsNodesPullRequestCommit)))
 })
 export interface PullRequestCoreLegacyRepositoryPullRequestCommitsPullRequestCommitConnection extends Schema.Struct.Type<typeof PullRequestCoreLegacyRepositoryPullRequestCommitsPullRequestCommitConnection.fields> {}
-
-/** Represents a Git object. */
-export const GitObject = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.GitObject>()([]),
-  /** The Git object ID */
-  oid: Shared.GitObjectID
-})
-export interface GitObject extends Schema.Struct.Type<typeof GitObject.fields> {}
 
 /** Represents a Git reference. */
 export const PullRequestCoreLegacyRepositoryPullRequestBaseRefRef = Schema.Struct({
@@ -2901,7 +2912,7 @@ export declare namespace PullRequestMergeMessageLegacy {
 /** Represents a Git reference. */
 export const PullRequestActionStateRepositoryPullRequestBaseRefRef = Schema.Struct({
   /** Compares the current ref as a base ref to another head ref, if the comparison can be made. */
-  compare: Schema.optionalKey(Schema.NullOr(Comparison)),
+  compare: Schema.optionalKey(Schema.NullOr(PullRequestBaseComparison)),
   /** A list of rules from active Repository and Organization rulesets that apply to this ref. */
   rules: Schema.optionalKey(Schema.NullOr(PullRequestMergeRules)),
   /** Branch protection rules that are viewable by non-admins */
@@ -2940,11 +2951,12 @@ export const PullRequestActionState = GraphQL.query("PullRequestActionState", {
       { name: "branchRules", body: "Boolean!" }
     ],
     selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){...RepositoryMergeMethods autoMergeAllowed pullRequest(number:$", "number", "){...PullRequestActionFields stack@include(if:$", "branchRules", "){baseRefName}baseRef{compare(headRef:$", "headRef", ")@skip(if:$", "branchRules", "){behindBy}rules(first:100)@include(if:$", "branchRules", "){...PullRequestMergeRules}...PullRequestLinearHistory@include(if:$", "branchRules", ")}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){...RepositoryMergeMethods autoMergeAllowed pullRequest(number:$", "number", "){...PullRequestActionFields stack@include(if:$", "branchRules", "){baseRefName}baseRef{compare(headRef:$", "headRef", ")@skip(if:$", "branchRules", "){...PullRequestBaseComparison}rules(first:100)@include(if:$", "branchRules", "){...PullRequestMergeRules}...PullRequestLinearHistory@include(if:$", "branchRules", ")}}}"] }
     ],
     fragments: [
       { name: "RepositoryMergeMethods", body: ["on Repository{mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}"] },
       { name: "PullRequestActionFields", body: ["on PullRequest{id headRefOid baseRefName isMergeQueueEnabled isInMergeQueue mergeStateStatus}"] },
+      { name: "PullRequestBaseComparison", body: ["on Comparison{behindBy baseTarget{__typename oid}headTarget{__typename oid}}"] },
       { name: "PullRequestMergeRules", body: ["on RepositoryRuleConnection{nodes{type parameters{__typename...on PullRequestParameters{allowedMergeMethods}}}pageInfo{hasNextPage endCursor}}"] },
       { name: "PullRequestLinearHistory", body: ["on Ref{refUpdateRule{requiresLinearHistory}}"] }
     ]
@@ -2994,11 +3006,12 @@ export const PullRequestActionStateEnterprise = GraphQL.query("PullRequestAction
       { name: "headRef", body: "String!" }
     ],
     selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){...RepositoryMergeMethods autoMergeAllowed pullRequest(number:$", "number", "){...PullRequestActionFields baseRef{compare(headRef:$", "headRef", "){behindBy}}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){...RepositoryMergeMethods autoMergeAllowed pullRequest(number:$", "number", "){...PullRequestActionFields baseRef{compare(headRef:$", "headRef", "){...PullRequestBaseComparison}}}}"] }
     ],
     fragments: [
       { name: "RepositoryMergeMethods", body: ["on Repository{mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}"] },
-      { name: "PullRequestActionFields", body: ["on PullRequest{id headRefOid baseRefName isMergeQueueEnabled isInMergeQueue mergeStateStatus}"] }
+      { name: "PullRequestActionFields", body: ["on PullRequest{id headRefOid baseRefName isMergeQueueEnabled isInMergeQueue mergeStateStatus}"] },
+      { name: "PullRequestBaseComparison", body: ["on Comparison{behindBy baseTarget{__typename oid}headTarget{__typename oid}}"] }
     ]
   },
   variables: {

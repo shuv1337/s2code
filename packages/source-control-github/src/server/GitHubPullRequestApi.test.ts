@@ -69,6 +69,12 @@ const branchMergeRules = (rules: ReturnType<typeof branchRules>) => ({
 const refusedReviewerResponse = () =>
   Effect.succeed(output(encodeJson({ ...coreResponse(), errors: [refusedReviewer] })));
 
+const comparedAt = (headOid: string, behindBy = 2) => ({
+  behindBy,
+  baseTarget: { __typename: "Commit", oid: "base-tip" },
+  headTarget: { __typename: "Commit", oid: headOid },
+});
+
 const coreResponse = (pullRequest: Readonly<Record<string, unknown>> = {}) => ({
   data: {
     repository: {
@@ -113,7 +119,7 @@ const coreResponse = (pullRequest: Readonly<Record<string, unknown>> = {}) => ({
         viewerDidAuthor: false,
         viewerCanUpdateBranch: true,
         stack: null,
-        baseRef: { compare: { behindBy: 2 }, ...noBranchRules },
+        baseRef: { compare: comparedAt("abc123"), ...noBranchRules },
         reviewRequests: { nodes: [] },
         labels: { nodes: [] },
         commits: { nodes: [] },
@@ -2285,7 +2291,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
           isInMergeQueue: false,
           mergeStateStatus: "BLOCKED",
           baseRefName: "main",
-          baseRef: { compare: { behindBy: 2 } },
+          baseRef: { compare: comparedAt("abc123") },
           ...pullRequest,
         },
       },
@@ -2331,6 +2337,52 @@ layer("GitHubPullRequestApi.layer", (it) => {
         }
         expect(mockedMeta).toHaveBeenCalledTimes(1);
         expect(variablesOf("PullRequestSchema")).toHaveLength(1);
+      }),
+  );
+
+  it.effect(
+    "counts commits behind from the new head while the pull ref still names the old one",
+    () =>
+      Effect.gen(function* () {
+        const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const compare = "repos/acme/web/compare/base-tip...abc123?per_page=1";
+        const restReads = () =>
+          mockedExecute.mock.calls.flatMap(([call]) => (call.kind === "rest" ? [call.path] : []));
+        const core = (headOid: string) => {
+          const answer = coreResponse({
+            baseRef: { compare: comparedAt(headOid), ...noBranchRules },
+          });
+          return [["PullRequestCore", answer] as const, ...detailRoutes(answer)];
+        };
+
+        for (const host of ["github.com", "ghe.example.com"]) {
+          const input = { ...pullRequestInput, host };
+          mockedExecute.mockClear();
+          route(...core("abc123"));
+          expect((yield* api.getPullRequestDetail(input)).comparison?.behindBy).toBe(2);
+          expect(restReads()).toEqual([]);
+
+          route(...core("before-push"), [compare, { behind_by: 0 }]);
+          expect((yield* api.getPullRequestDetail(input)).comparison?.behindBy).toBe(0);
+          expect(restReads()).toEqual([compare]);
+
+          route(...core("before-push"), [compare, {}]);
+          expect((yield* api.getPullRequestDetail(input)).comparison).toEqual({
+            behindBy: null,
+            viewerCanUpdate: true,
+          });
+        }
+
+        // The head was reset to an older commit: the old head was level with the base, this one is not.
+        route(
+          [
+            "PullRequestActionState",
+            actionState({ baseRef: { compare: comparedAt("before-push", 0) } }),
+          ],
+          [compare, { behind_by: 3 }],
+        );
+        yield* api.runPullRequestAction({ ...pullRequestInput, action: "update-branch" });
+        expect(variablesOf("updatePullRequestBranch(")).toHaveLength(1);
       }),
   );
 

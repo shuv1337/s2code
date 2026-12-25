@@ -239,6 +239,18 @@ fragment PullRequestCoreFields on PullRequest {
   }
 }
 
+# GitHub moves the pull ref a moment after the branch, so `behindBy` can describe the previous
+# head. `headTarget` names the commit it counted from.
+fragment PullRequestBaseComparison on Comparison {
+  behindBy
+  baseTarget {
+    oid
+  }
+  headTarget {
+    oid
+  }
+}
+
 # The detail of a pull request with the viewer's standing on it. Pull refs let the comparison
 # (`$headRef` is `refs/pull/<number>/head`) share this read without first resolving a fork branch.
 query PullRequestCore(
@@ -263,7 +275,7 @@ query PullRequestCore(
       }
       baseRef {
         compare(headRef: $headRef) {
-          behindBy
+          ...PullRequestBaseComparison
         }
         rules(first: 100) @include(if: $branchRules) {
           ...PullRequestMergeRules
@@ -303,7 +315,7 @@ query PullRequestOverview(
       }
       baseRef {
         compare(headRef: $headRef) {
-          behindBy
+          ...PullRequestBaseComparison
         }
         rules(first: 100) {
           ...PullRequestMergeRules
@@ -343,7 +355,7 @@ query PullRequestCoreEnterprise(
       ...PullRequestCoreFields
       baseRef {
         compare(headRef: $headRef) {
-          behindBy
+          ...PullRequestBaseComparison
         }
       }
     }
@@ -1037,7 +1049,7 @@ query PullRequestActionState(
       }
       baseRef {
         compare(headRef: $headRef) @skip(if: $branchRules) {
-          behindBy
+          ...PullRequestBaseComparison
         }
         rules(first: 100) @include(if: $branchRules) {
           ...PullRequestMergeRules
@@ -1061,7 +1073,7 @@ query PullRequestActionStateEnterprise(
       ...PullRequestActionFields
       baseRef {
         compare(headRef: $headRef) {
-          behindBy
+          ...PullRequestBaseComparison
         }
       }
     }
