@@ -1017,3 +1017,328 @@ it.effect("t3_mcp_server_update keeps a stored env secret through a real save", 
     ),
   );
 });
+
+it.effect.each([{ scope: "environment" }, { scope: "project" }])(
+  "t3_mcp_server_update sets, reads, preserves, updates and clears OAuth issuer and tokenEndpoint pins ($scope)",
+  ({ scope }) => {
+    const settingsLayer = realSettingsLayer();
+    const clientRef = SecretRef.make("secret-ref:colab-client");
+    const scoped = scope === "project" ? { projectId } : {};
+    const url = "https://colab.googleapis.com/mcp";
+    const issuer = "https://accounts.google.com";
+    const tokenEndpoint = "https://oauth2.googleapis.com/token";
+    return Effect.gen(function* () {
+      const toolkit = yield* EnvironmentToolkit;
+      const update = (
+        server: Tool.Parameters<typeof EnvironmentToolkit.tools.t3_mcp_server_update>["server"],
+      ) =>
+        toolkit.handle("t3_mcp_server_update", { ...scoped, name: "colab", server }).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((items) => items.at(-1)),
+        );
+      const read = () =>
+        toolkit.handle("t3_mcp_servers_read", scoped).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((items) => items.at(-1)?.result),
+        );
+
+      const created = yield* update({
+        url,
+        oauth: {
+          clientId: "colab-client",
+          issuer,
+          tokenEndpoint,
+          clientSecret: { secretRef: clientRef },
+        },
+      });
+      expect(created?.result).toEqual({
+        servers: {
+          colab: {
+            enabled: true,
+            url,
+            headers: {},
+            oauth: {
+              clientId: "colab-client",
+              issuer,
+              tokenEndpoint,
+              clientSecret: { stored: true },
+            },
+          },
+        },
+      });
+      expect(yield* read()).toEqual(created?.result);
+
+      // Unrelated edit omitting `oauth` preserves pins along with the stored secret.
+      const disabled = yield* update({ url, enabled: false });
+      expect(disabled?.result).toEqual({
+        servers: {
+          colab: {
+            enabled: false,
+            url,
+            headers: {},
+            oauth: {
+              clientId: "colab-client",
+              issuer,
+              tokenEndpoint,
+              clientSecret: { stored: true },
+            },
+          },
+        },
+      });
+
+      // Editing `oauth` while omitting `issuer` and `tokenEndpoint` preserves both pins.
+      const renamedClient = yield* update({
+        url,
+        oauth: { clientId: "colab-client-2" },
+      });
+      expect(renamedClient?.result).toMatchObject({
+        servers: {
+          colab: {
+            oauth: {
+              clientId: "colab-client-2",
+              issuer,
+              tokenEndpoint,
+              clientSecret: { stored: true },
+            },
+          },
+        },
+      });
+
+      // Updating one pin preserves the other; clearing with "" removes only the cleared pin.
+      const updatedIssuer = yield* update({
+        url,
+        oauth: {
+          clientId: "colab-client-2",
+          issuer: "https://auth.example.com/tenant",
+          tokenEndpoint: "",
+        },
+      });
+      expect(updatedIssuer?.result).toEqual({
+        servers: {
+          colab: {
+            enabled: true,
+            url,
+            headers: {},
+            oauth: {
+              clientId: "colab-client-2",
+              issuer: "https://auth.example.com/tenant",
+              clientSecret: { stored: true },
+            },
+          },
+        },
+      });
+
+      // Clearing the remaining pin with whitespace removes it cleanly.
+      const clearedAll = yield* update({
+        url,
+        oauth: { clientId: "colab-client-2", issuer: "   " },
+      });
+      expect(clearedAll?.result).toEqual({
+        servers: {
+          colab: {
+            enabled: true,
+            url,
+            headers: {},
+            oauth: {
+              clientId: "colab-client-2",
+              clientSecret: { stored: true },
+            },
+          },
+        },
+      });
+
+      // Moving to a new URL does not carry old pins over when omitted.
+      yield* update({
+        url,
+        oauth: { clientId: "colab-client-2", issuer, tokenEndpoint, clientSecret: clear },
+      });
+      const moved = yield* update({
+        url: "https://mcp.other.example/mcp",
+        oauth: { clientId: "colab-client-2" },
+      });
+      expect(moved?.result).toEqual({
+        servers: {
+          colab: {
+            enabled: true,
+            url: "https://mcp.other.example/mcp",
+            headers: {},
+            oauth: { clientId: "colab-client-2" },
+          },
+        },
+      });
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+          Layer.provideMerge(
+            layerEnvironment({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+              consumeSecret: (input) =>
+                input.ref === clientRef
+                  ? Effect.succeed("colab-secret")
+                  : Effect.die("unexpected secretRef"),
+              settingsLayer,
+            }),
+          ),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "t3_mcp_server_update validates OAuth issuer and tokenEndpoint URLs before consuming secrets",
+  () => {
+    const clientRef = SecretRef.make("secret-ref:never-consumed");
+    let consumed = 0;
+    return Effect.gen(function* () {
+      const toolkit = yield* EnvironmentToolkit;
+      const update = (
+        oauth: NonNullable<
+          NonNullable<
+            Tool.Parameters<typeof EnvironmentToolkit.tools.t3_mcp_server_update>["server"]
+          >["oauth"]
+        >,
+      ) =>
+        toolkit
+          .handle("t3_mcp_server_update", {
+            name: "colab",
+            server: { url: "https://colab.googleapis.com/mcp", oauth },
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((items) => items.at(-1)),
+          );
+
+      for (const bad of [
+        { clientId: "c", issuer: "http://accounts.google.com" },
+        { clientId: "c", tokenEndpoint: "http://oauth2.googleapis.com/token" },
+        { clientId: "c", tokenEndpoint: "http://[::ffff:127.0.0.1]:8080/token" },
+        { clientId: "c", issuer: "ftp://accounts.google.com" },
+        { clientId: "c", tokenEndpoint: "javascript:alert(1)" },
+        { clientId: "c", issuer: "not-a-url" },
+        { clientId: "c", issuer: "https://user:pass@accounts.google.com" },
+        { clientId: "c", tokenEndpoint: "https://user@oauth2.googleapis.com/token" },
+        { clientId: "c", issuer: "https://accounts.google.com?foo=bar" },
+        { clientId: "c", issuer: "https://accounts.google.com#frag" },
+        { clientId: "c", tokenEndpoint: "https://oauth2.googleapis.com/token#frag" },
+      ]) {
+        const refused = yield* update({ ...bad, clientSecret: { secretRef: clientRef } });
+        expect(refused?.result).toMatchObject({ code: "invalid_request" });
+      }
+      expect(consumed).toBe(0);
+
+      // Sending null for a pin is rejected at schema validation and does not clear anything.
+      const nulled = yield* update({ clientId: "c", issuer: null } as never);
+      expect(nulled).toMatchObject({
+        isFailure: true,
+        result: { message: expect.stringContaining('""') },
+      });
+
+      // Loopback http:// (IPv4, localhost, IPv6 ::1) matches parseCredentialDestination.
+      for (const localPins of [
+        {
+          issuer: "http://127.0.0.1:8080/issuer",
+          tokenEndpoint: "http://localhost:8080/token",
+        },
+        {
+          issuer: "http://[::1]:8080/issuer",
+          tokenEndpoint: "http://[::1]:8080/token",
+        },
+      ]) {
+        const local = yield* update({ clientId: "c", ...localPins });
+        expect(local?.isFailure).toBe(false);
+        expect(local?.result).toMatchObject({
+          servers: {
+            colab: {
+              oauth: { clientId: "c", ...localPins },
+            },
+          },
+        });
+      }
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+          Layer.provideMerge(
+            layerEnvironment({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+              consumeSecret: () =>
+                Effect.sync(() => {
+                  consumed += 1;
+                  return "secret";
+                }),
+              updateSettings: (patch) =>
+                Effect.succeed({
+                  ...DEFAULT_SERVER_SETTINGS,
+                  mcpServers: { colab: patch.mcpServers!.colab! },
+                }),
+            }),
+          ),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect.each([{ scope: "environment" }, { scope: "project" }])(
+  "t3_mcp_server_update preserves a secretless OAuth client and pins on same-URL omit and drops them on URL repoint ($scope)",
+  ({ scope }) => {
+    const settingsLayer = realSettingsLayer();
+    const scoped = scope === "project" ? { projectId } : {};
+    const url = "https://colab.googleapis.com/mcp";
+    const issuer = "https://accounts.google.com";
+    const tokenEndpoint = "https://oauth2.googleapis.com/token";
+    return Effect.gen(function* () {
+      const toolkit = yield* EnvironmentToolkit;
+      const update = (
+        server: Tool.Parameters<typeof EnvironmentToolkit.tools.t3_mcp_server_update>["server"],
+      ) =>
+        toolkit.handle("t3_mcp_server_update", { ...scoped, name: "colab", server }).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((items) => items.at(-1)?.result),
+        );
+
+      yield* update({
+        url,
+        oauth: { clientId: "public-client", issuer, tokenEndpoint },
+      });
+
+      const disabled = yield* update({ url, enabled: false });
+      expect(disabled).toEqual({
+        servers: {
+          colab: {
+            enabled: false,
+            url,
+            headers: {},
+            oauth: { clientId: "public-client", issuer, tokenEndpoint },
+          },
+        },
+      });
+
+      const repointed = yield* update({ url: "https://mcp.other.example/mcp" });
+      expect(repointed).toEqual({
+        servers: {
+          colab: {
+            enabled: true,
+            url: "https://mcp.other.example/mcp",
+            headers: {},
+          },
+        },
+      });
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+          Layer.provideMerge(
+            layerEnvironment({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+              settingsLayer,
+            }),
+          ),
+        ),
+      ),
+    );
+  },
+);
