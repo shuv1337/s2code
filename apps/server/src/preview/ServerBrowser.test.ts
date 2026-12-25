@@ -725,6 +725,13 @@ it.live("navigate fails when the page never commits within its timeout", () =>
 
       const error = yield* navigate;
       expect(error).toMatchObject({ _tag: "PreviewAutomationTimeoutError", timeoutMs: 1_000 });
+      const status = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        tabId,
+        operation: "status",
+        input: {},
+      });
+      expect(status.loading).toBe(false);
       // Chromium answers no page command while the abandoned navigation is still pending.
       const text = yield* broker.invoke<string>({
         scope,
@@ -734,13 +741,6 @@ it.live("navigate fails when the page never commits within its timeout", () =>
       });
       expect(text).toBe("before");
       expect(error.message).toContain("The load was stopped and the tab is usable.");
-      const status = yield* broker.invoke<PreviewAutomationStatus>({
-        scope,
-        tabId,
-        operation: "status",
-        input: {},
-      });
-      expect(status.loading).toBe(false);
 
       // Accepting a "Leave site?" dialog continues the navigation it held, so nothing stops that one.
       yield* Effect.promise(async () => {
@@ -752,7 +752,9 @@ it.live("navigate fails when the page never commits within its timeout", () =>
           route.fulfill({ contentType: "text/html", body: "after" }),
         );
       });
-      expect(yield* navigate).toMatchObject({ _tag: "PreviewAutomationTimeoutError" });
+      const held = yield* navigate;
+      expect(held).toMatchObject({ _tag: "PreviewAutomationTimeoutError" });
+      expect(held.message).not.toContain("The load was stopped");
       const arrived = page.waitForURL(stalled);
       yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: true } });
       yield* Effect.promise(() => arrived);

@@ -1566,21 +1566,21 @@ const UNRESPONSIVE_SCRIPT_PROBE_MS = 1_000;
 /**
  * A same-site navigation reuses the renderer, so it never commits while a page script holds it.
  * Call before starting the navigation: Chrome does not deliver a terminate once one is pending.
- * Resolves to whether the page answered.
+ * Resolves to whether the page answered; a closed or crashed page rejects the probe instead.
  */
 export const stopUnresponsiveScript = async (cdp: CDPSession, budgetMs = Infinity) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const answered = cdp.send("Runtime.evaluate", { expression: "0" }).then(
-    () => true,
-    () => true,
+  const probe = cdp.send("Runtime.evaluate", { expression: "0" }).then(
+    () => "answered" as const,
+    () => "failed" as const,
   );
-  const expired = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), Math.min(budgetMs, UNRESPONSIVE_SCRIPT_PROBE_MS));
+  const expired = new Promise<"expired">((resolve) => {
+    timer = setTimeout(() => resolve("expired"), Math.min(budgetMs, UNRESPONSIVE_SCRIPT_PROBE_MS));
   });
-  const responsive = await Promise.race([answered, expired]).finally(() => clearTimeout(timer));
+  const outcome = await Promise.race([probe, expired]).finally(() => clearTimeout(timer));
   // Not awaited: a renderer blocked on something other than script may never acknowledge it.
-  if (!responsive) void cdp.send("Runtime.terminateExecution").catch(Function.constVoid);
-  return responsive;
+  if (outcome === "expired") void cdp.send("Runtime.terminateExecution").catch(Function.constVoid);
+  return outcome === "answered";
 };
 
 /** Terminate expired page scripts so a hung expression cannot block the tab's control queue. */

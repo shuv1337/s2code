@@ -201,7 +201,7 @@ const NAVIGATION_TIMEOUT_MS = 15_000;
 // Status reads run in the renderer; a busy page must not hold a status past the broker's grace.
 const STATUS_READ_MS = 250;
 /** Fits the broker's one-second response grace, so the agent still hears the outcome. */
-const STOPPED_LOAD_PROBE_MS = 750;
+const STOP_TIMED_OUT_LOAD_MS = 600;
 const VIEWER_NAVIGATION_OPTIONS = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
 const ACTION_TIMELINE_LIMIT = 50;
 
@@ -2360,10 +2360,14 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const withinStatusDeadline = <A>(read: Promise<A>, late: () => A): Promise<A> => {
+  const withinDeadline = <A>(
+    read: Promise<A>,
+    late: () => A,
+    timeoutMs = STATUS_READ_MS,
+  ): Promise<A> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<A>((resolve) => {
-      timer = setTimeout(() => resolve(late()), STATUS_READ_MS);
+      timer = setTimeout(() => resolve(late()), timeoutMs);
     });
     return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
   };
@@ -2394,11 +2398,11 @@ const make = Effect.gen(function* () {
     const [viewport, title] = await Promise.all([
       // A late measurement still lands in desktopViewport for the next status.
       tab.desktop
-        ? withinStatusDeadline(desktopStatusViewport(tab), () => tab.desktopViewport)
+        ? withinDeadline(desktopStatusViewport(tab), () => tab.desktopViewport)
         : tab.page.viewportSize(),
       statusUrl === null || tab.dialog
         ? null
-        : withinStatusDeadline(
+        : withinDeadline(
             tab.page.title().catch(() => ""),
             () => "",
           ).then((title) => title || null),
@@ -2460,7 +2464,7 @@ const make = Effect.gen(function* () {
 
   /** A pending dialog also leaves the probe unanswered, but its script is waiting, not stuck. */
   const leaveBusyPage = (tab: ServerTab, cdp: CDPSession, budgetMs?: number) =>
-    tab.dialog ? Promise.resolve(true) : ServerBrowserPage.stopUnresponsiveScript(cdp, budgetMs);
+    tab.dialog ? Promise.resolve() : ServerBrowserPage.stopUnresponsiveScript(cdp, budgetMs);
 
   /**
    * Playwright's timeout leaves the navigation pending, and Chromium answers no page command until
@@ -2468,10 +2472,17 @@ const make = Effect.gen(function* () {
    */
   const stopTimedOutNavigation = async (tab: ServerTab) => {
     if (tab.dialog) return undefined;
-    void stopLoading(tab, tab.cdp).catch(Function.constVoid);
-    return (await leaveBusyPage(tab, tab.cdp, STOPPED_LOAD_PROBE_MS))
+    const stopped = stopLoading(tab, tab.cdp).then(
+      () => true,
+      () => false,
+    );
+    const [loadStopped, pageAnswered] = await Promise.all([
+      withinDeadline(stopped, () => false, STOP_TIMED_OUT_LOAD_MS),
+      ServerBrowserPage.stopUnresponsiveScript(tab.cdp, STOP_TIMED_OUT_LOAD_MS),
+    ]);
+    return loadStopped && pageAnswered && !tab.closing && !tab.crash
       ? "The load was stopped and the tab is usable. If the site is slow, retry with a longer timeoutMs."
-      : "The load was stopped, but the tab's page is not responding. Open another tab with reuseExistingTab=false.";
+      : "The tab's page is not responding. Open another tab with reuseExistingTab=false.";
   };
 
   const navigate = async (
