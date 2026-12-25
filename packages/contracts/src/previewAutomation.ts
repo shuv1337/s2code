@@ -82,6 +82,14 @@ export const PreviewAutomationLoadError = Schema.Struct({
 });
 export type PreviewAutomationLoadError = typeof PreviewAutomationLoadError.Type;
 
+const PreviewAutomationDownload = Schema.Struct({
+  fileName: Schema.String,
+  path: Schema.String,
+  sizeBytes: Schema.Number,
+  url: Schema.String,
+  completedAt: Schema.String,
+});
+
 export const PreviewAutomationStatus = Schema.Struct({
   available: Schema.Boolean,
   visible: Schema.Boolean.annotate({ description: VISIBLE_DESCRIPTION }),
@@ -117,16 +125,14 @@ export const PreviewAutomationStatus = Schema.Struct({
   fileChooser: Schema.optional(
     Schema.NullOr(Schema.Struct({ multiple: Schema.Boolean, accept: Schema.String })),
   ),
-  downloads: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        fileName: Schema.String,
-        path: Schema.String,
-        sizeBytes: Schema.Number,
-        url: Schema.String,
-        completedAt: Schema.String,
-      }),
-    ),
+  downloads: Schema.optional(Schema.Array(PreviewAutomationDownload)),
+  /** Set on an open or navigate whose URL was a file: the tab kept its previous page. */
+  navigationDownload: Schema.optional(
+    Schema.Struct({
+      state: Schema.Literals(["completed", "inProgress"]),
+      message: Schema.String,
+      file: Schema.optional(PreviewAutomationDownload),
+    }),
   ),
   /** Server hosts: all thread tabs are readable; actions require ownedByCaller or an unclaimed tab without human control. */
   tabs: Schema.optional(
