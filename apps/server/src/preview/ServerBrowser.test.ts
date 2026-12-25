@@ -4441,6 +4441,22 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
       expect((yield* manager.list({ threadId: scope.thread.threadId })).sessions).toHaveLength(32);
       expect(remaining.some((session) => session.tabId === opened[3])).toBe(false);
       expect(remaining.some((session) => session.tabId === opened[4])).toBe(false);
+      for (const evictedId of [opened[2]!, opened[3]!]) {
+        const evictedError = yield* broker
+          .invoke<number>({
+            scope: asSession("agent-0"),
+            tabId: PreviewTabId.make(evictedId),
+            operation: "evaluate",
+            input: { expression: "1 + 1" },
+          })
+          .pipe(Effect.flip);
+        expect(evictedError).toMatchObject({
+          _tag: "PreviewAutomationTabNotFoundError",
+          closedReason: "evicted",
+        });
+        expect(evictedError.message).toContain("was evicted to free a browser slot");
+        expect(evictedError.message).toContain("call preview_open to reopen");
+      }
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -4732,4 +4748,177 @@ it.live(
         expect(JSON.stringify(failure)).toMatch(/recorder|encoder/i);
       }),
     ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "refreshes idle activity on read-only status checks and reports explicit inactivity expiration after idle sweep",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+        yield* Effect.addFinalizer(() => Effect.sync(() => now.mockRestore()));
+        const broker = yield* Broker.PreviewAutomationBroker;
+        yield* ServerBrowser.ServerBrowser;
+        yield* Effect.yieldNow;
+
+        const opened = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { url: "https://example.com/docs?token=secret#frag", show: false },
+        });
+        const tabId = PreviewTabId.make(opened.tabId!);
+
+        // Status inspection after 20 min refreshes usedAt so 40 min total is not reaped.
+        now.mockReturnValue(20 * 60 * 1000 + 1_000);
+        const midStatus = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "status",
+          input: {},
+        });
+        expect(midStatus.tabId).toBe(tabId);
+
+        now.mockReturnValue(40 * 60 * 1000 + 1_000);
+        yield* TestClock.adjust("2 minutes");
+        expect(
+          yield* broker.invoke<unknown>({
+            scope,
+            tabId,
+            operation: "evaluate",
+            input: { expression: "1 + 1" },
+          }),
+        ).toBeDefined();
+
+        // After >30 min without activity, the idle sweep reaps the tab and records a tombstone.
+        now.mockReturnValue(71 * 60 * 1000 + 1_000);
+        yield* TestClock.adjust("2 minutes");
+
+        const explicitError = yield* broker
+          .invoke<number>({
+            scope,
+            tabId,
+            operation: "evaluate",
+            input: { expression: "1 + 1" },
+          })
+          .pipe(Effect.flip);
+        expect(explicitError).toMatchObject({
+          _tag: "PreviewAutomationTabNotFoundError",
+          closedReason: "idle_expired",
+          idleTimeoutMinutes: 30,
+          lastUrl: "https://example.com/docs",
+        });
+        expect(explicitError.message).toContain(
+          `Preview tab ${tabId} (last URL: https://example.com/docs) expired after 30 minutes of inactivity; call preview_open to reopen.`,
+        );
+        expect(explicitError.message).not.toContain("token=secret");
+
+        const reuseError = yield* broker
+          .invoke<PreviewAutomationStatus>({
+            scope,
+            tabId,
+            operation: "open",
+            input: { show: false },
+          })
+          .pipe(Effect.flip);
+        expect(reuseError).toMatchObject({
+          _tag: "PreviewAutomationTabNotFoundError",
+          closedReason: "idle_expired",
+        });
+
+        // Implicit current-tab targeting also surfaces the idle expiration reason.
+        const implicitError = yield* broker
+          .invoke<number>({
+            scope,
+            operation: "evaluate",
+            input: { expression: "1 + 1" },
+          })
+          .pipe(Effect.flip);
+        expect(implicitError).toMatchObject({
+          _tag: "PreviewAutomationTabNotFoundError",
+          closedReason: "idle_expired",
+        });
+        expect(implicitError.message).toContain(
+          "The previously active preview tab (last URL: https://example.com/docs) expired after 30 minutes of inactivity; call preview_open to reopen.",
+        );
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("reports closed tabs and bounds the tombstone history", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* Broker.PreviewAutomationBroker;
+      const manager = yield* Manager.PreviewManager;
+      yield* ServerBrowser.ServerBrowser;
+      yield* Effect.yieldNow;
+
+      // User-closed tab (via manager.close) reports closed.
+      const userClosed = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, show: false },
+      });
+      const userClosedId = PreviewTabId.make(userClosed.tabId!);
+      yield* manager.close({ threadId: scope.thread.threadId, tabId: userClosedId });
+      yield* Effect.yieldNow;
+      const userClosedError = yield* broker
+        .invoke<number>({
+          scope,
+          tabId: userClosedId,
+          operation: "evaluate",
+          input: { expression: "1 + 1" },
+        })
+        .pipe(Effect.flip);
+      expect(userClosedError).toMatchObject({
+        _tag: "PreviewAutomationTabNotFoundError",
+        closedReason: "closed",
+      });
+      expect(userClosedError.message).toBe(
+        `Preview tab ${userClosedId} was closed; call preview_open to reopen.`,
+      );
+
+      // Open and close 64 more tabs (65 tombstones total > 64 cap) so userClosedId falls off.
+      const closedIds: Array<PreviewTabId> = [userClosedId];
+      for (let index = 0; index < 64; index += 1) {
+        const opened = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const id = PreviewTabId.make(opened.tabId!);
+        closedIds.push(id);
+        yield* broker.invoke({ scope, tabId: id, operation: "close", input: {} });
+      }
+
+      // Oldest tombstone was evicted to keep memory bounded and falls back to generic not-found.
+      const droppedOldest = yield* broker
+        .invoke<number>({
+          scope,
+          tabId: closedIds[0]!,
+          operation: "evaluate",
+          input: { expression: "1 + 1" },
+        })
+        .pipe(Effect.flip);
+      expect(droppedOldest).toMatchObject({ _tag: "PreviewAutomationTabNotFoundError" });
+      expect("closedReason" in droppedOldest ? droppedOldest.closedReason : undefined).toBe(
+        undefined,
+      );
+      expect(droppedOldest.message).toContain("was not found");
+
+      // Second-oldest and newest tombstones remain within the 64-entry bound.
+      for (const retainedId of [closedIds[1]!, closedIds.at(-1)!]) {
+        const retainedError = yield* broker
+          .invoke<number>({
+            scope,
+            tabId: retainedId,
+            operation: "evaluate",
+            input: { expression: "1 + 1" },
+          })
+          .pipe(Effect.flip);
+        expect(retainedError).toMatchObject({
+          _tag: "PreviewAutomationTabNotFoundError",
+          closedReason: "closed",
+        });
+      }
+    }),
+  ).pipe(Effect.provide(layer)),
 );

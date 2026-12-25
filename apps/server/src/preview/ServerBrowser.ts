@@ -51,6 +51,8 @@ import {
   type PreviewAutomationSetColorSchemeInput,
   type PreviewAutomationSnapshotInput,
   type PreviewAutomationStatus,
+  type PreviewAutomationTabClosedReason,
+  type PreviewAutomationTabNotFoundDetail,
   type PreviewAutomationTypeInput,
   type PreviewAutomationUploadInput,
   type PreviewAutomationWaitForInput,
@@ -564,6 +566,8 @@ const READ_OPERATIONS: ReadonlySet<PreviewAutomationRequest["operation"]> = new 
 const AGENT_TAB_LIMIT = 8;
 const SERVER_TAB_LIMIT = 32;
 const AGENT_TAB_IDLE_MS = 30 * 60 * 1000;
+const AGENT_TAB_IDLE_MINUTES = Math.round(AGENT_TAB_IDLE_MS / 60_000);
+const TAB_TOMBSTONE_LIMIT = 64;
 const IDLE_SWEEP_INTERVAL = "1 minute";
 /** Longer than almost every pause between two steps of an agent. */
 const UNWATCHED_PAINT_MS = 2 * 60 * 1000;
@@ -661,6 +665,15 @@ const make = Effect.gen(function* () {
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
   const tabs = new Map<string, ServerTab>();
+  const reclaimingTabs = new Set<ServerTab>();
+  const tabTombstones = new Map<
+    string,
+    {
+      readonly reason: PreviewAutomationTabClosedReason;
+      readonly closedAt: number;
+      readonly lastUrl: string | null;
+    }
+  >();
   const pendingTabs = new Map<
     string,
     { readonly agentId: string | null; promise?: Promise<ServerTab> }
@@ -705,14 +718,14 @@ const make = Effect.gen(function* () {
       ),
     onContextClose: (context) => {
       for (const tab of tabs.values()) {
-        if (tab.page.context() === context) dropTab(tab, true);
+        if (tab.page.context() === context) dropTab(tab, true, false, "closed");
       }
     },
   });
 
   // Playwright cannot reload a crashed page, so a fresh page takes over its tab.
   const reopenCrashedTab = async (tab: ServerTab) => {
-    if (tab.desktop) return dropTab(tab, true);
+    if (tab.desktop) return dropTab(tab, true, false, "closed");
     const key = tabKey(tab.threadId, tab.tabId);
     if (tabs.get(key) !== tab) return;
     const crash = {
@@ -1193,10 +1206,50 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const dropTab = (tab: ServerTab, closeSession: boolean, reopening = false) => {
+  const sanitizeTombstoneUrl = (url: string | null): string | null => {
+    if (url === null) return null;
+    const parsed = URL.parse(url);
+    if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) return null;
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.href.slice(0, 256);
+  };
+
+  const recordTabTombstone = (
+    key: string,
+    tab: ServerTab,
+    reason: PreviewAutomationTabClosedReason,
+  ) => {
+    let lastUrl: string | null = null;
+    try {
+      lastUrl = sanitizeTombstoneUrl(statusUrlOf(tab));
+    } catch {
+      lastUrl = null;
+    }
+    tabTombstones.delete(key);
+    tabTombstones.set(key, { reason, closedAt: Date.now(), lastUrl });
+    while (tabTombstones.size > TAB_TOMBSTONE_LIMIT) {
+      const oldest = tabTombstones.keys().next().value;
+      if (oldest === undefined) break;
+      tabTombstones.delete(oldest);
+    }
+  };
+
+  const dropTab = (
+    tab: ServerTab,
+    closeSession: boolean,
+    reopening = false,
+    closedReason?: PreviewAutomationTabClosedReason,
+  ) => {
     const key = tabKey(tab.threadId, tab.tabId);
     if (tabs.get(key) !== tab) return;
     tabs.delete(key);
+    const effectiveReason = reclaimingTabs.has(tab) ? "evicted" : closedReason;
+    if (!reopening && effectiveReason !== undefined) {
+      recordTabTombstone(key, tab, effectiveReason);
+    }
     tab.closing = true;
     tab.onViewerActive?.();
     clearAbortedNavigation(tab);
@@ -1643,8 +1696,9 @@ const make = Effect.gen(function* () {
       await control.close().catch(Function.constVoid);
       throw new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId });
     }
-    page.on("close", () => dropTab(tab, true));
+    page.on("close", () => dropTab(tab, true, false, "closed"));
     page.on("crash", () => reopenCrashedTab(tab));
+    tabTombstones.delete(key);
     tabs.set(key, tab);
     reportLiveTabs();
     // Desktop pages and popups navigate on their own and can finish loading before these listeners attach.
@@ -2093,13 +2147,14 @@ const make = Effect.gen(function* () {
   const isVisible = (tab: ServerTab, explicitReveal = false) =>
     hasActiveViewer(tab) || (tab.desktop !== null && desktopChannel.isShown(tab, !explicitReveal));
 
-  const reclaimingTabs = new Set<ServerTab>();
   const idleAgentTabs = () => {
     const cutoff = Date.now() - AGENT_TAB_IDLE_MS;
     return [...tabs.values()].filter(
       (tab) =>
         tab.control.agentId !== null &&
         !reclaimingTabs.has(tab) &&
+        tab.working === 0 &&
+        tab.recording === null &&
         // A paused viewer still holds the tab open.
         tab.viewers.size === 0 &&
         !isVisible(tab) &&
@@ -2119,7 +2174,7 @@ const make = Effect.gen(function* () {
         await runPromise(
           manager.close({ threadId: longestIdle.threadId, tabId: longestIdle.tabId }),
         );
-        dropTab(longestIdle, false);
+        dropTab(longestIdle, false, false, "evicted");
       } finally {
         reclaimingTabs.delete(longestIdle);
       }
@@ -2186,7 +2241,9 @@ const make = Effect.gen(function* () {
   // Desktop browsing bypasses streamed viewers and server input tracking,
   // so these idle signals only apply to headless tabs.
   const closeIdleAgentTabs = () => {
-    for (const tab of idleAgentTabs()) if (tab.desktop === null) dropTab(tab, true);
+    for (const tab of idleAgentTabs()) {
+      if (tab.desktop === null) dropTab(tab, true, false, "idle_expired");
+    }
   };
 
   const needsPainting = (tab: ServerTab) =>
@@ -3069,6 +3126,39 @@ const make = Effect.gen(function* () {
     );
   };
 
+  const tabNotFoundError = (
+    threadId: string,
+    tabId: string | undefined,
+    fallbackMessage: string,
+  ) => {
+    const tombstone = tabId === undefined ? undefined : tabTombstones.get(tabKey(threadId, tabId));
+    if (!tombstone) {
+      return new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationTabNotFoundError",
+        message: fallbackMessage,
+      });
+    }
+    const detail: typeof PreviewAutomationTabNotFoundDetail.Type = {
+      closedReason: tombstone.reason,
+      ...(tombstone.reason === "idle_expired"
+        ? { idleTimeoutMinutes: AGENT_TAB_IDLE_MINUTES }
+        : {}),
+      ...(tombstone.lastUrl === null ? {} : { lastUrl: tombstone.lastUrl }),
+    };
+    const lastUrlSuffix = tombstone.lastUrl === null ? "" : ` (last URL: ${tombstone.lastUrl})`;
+    const message =
+      tombstone.reason === "idle_expired"
+        ? `Preview tab ${tabId}${lastUrlSuffix} expired after ${AGENT_TAB_IDLE_MINUTES} minutes of inactivity; call preview_open to reopen.`
+        : tombstone.reason === "evicted"
+          ? `Preview tab ${tabId}${lastUrlSuffix} was evicted to free a browser slot; call preview_open to reopen.`
+          : `Preview tab ${tabId}${lastUrlSuffix} was closed; call preview_open to reopen.`;
+    return new ServerBrowserPage.ServerBrowserOperationError({
+      tag: "PreviewAutomationTabNotFoundError",
+      message,
+      detail,
+    });
+  };
+
   const requireTab = async (request: PreviewAutomationRequest) => {
     if (!request.agentSessionId)
       throw new BrowserControlInterrupted({
@@ -3090,10 +3180,11 @@ const make = Effect.gen(function* () {
             findTab(request.threadId, request.tabId).pipe(Effect.orElseSucceed(Function.constVoid)),
           );
     if (!tab) {
-      throw new ServerBrowserPage.ServerBrowserOperationError({
-        tag: "PreviewAutomationTabNotFoundError",
-        message: "No server preview tab is open for this thread. Call preview_open first.",
-      });
+      throw tabNotFoundError(
+        request.threadId,
+        request.tabId,
+        "No server preview tab is open for this thread. Call preview_open first.",
+      );
     }
     if (!READ_OPERATIONS.has(request.operation) && !tab.control.agentMayAct(request.agentSessionId))
       throw new BrowserControlInterrupted({
@@ -3101,6 +3192,7 @@ const make = Effect.gen(function* () {
           "This tab belongs to another agent session. You can read it, but open your own tab to act.",
         reason: "agentMismatch",
       });
+    tab.usedAt = Date.now();
     return tab;
   };
 
@@ -3121,13 +3213,14 @@ const make = Effect.gen(function* () {
   ): Promise<unknown> => {
     const input = request.input;
     switch (request.operation) {
-      case "status":
-        return statusWithTitle(
+      case "status": {
+        const tab =
           request.tabId === undefined
             ? latestThreadTab(request.threadId, request.agentSessionId)
-            : tabs.get(tabKey(request.threadId, request.tabId)),
-          request.agentSessionId,
-        );
+            : tabs.get(tabKey(request.threadId, request.tabId));
+        if (tab) tab.usedAt = Date.now();
+        return statusWithTitle(tab, request.agentSessionId);
+      }
       case "open": {
         if (!request.agentSessionId)
           throw new BrowserControlInterrupted({
@@ -3166,12 +3259,18 @@ const make = Effect.gen(function* () {
           const desktop = sessions.some(
             (session) => session.tabId === request.tabId && session.runtime !== "server",
           );
-          throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: desktop ? "PreviewAutomationExecutionError" : "PreviewAutomationTabNotFoundError",
-            message: desktop
-              ? "This tab belongs to the desktop runtime. This environment's server browser cannot control desktop tabs. Omit tabId to open a server tab instead."
-              : "The requested server preview tab does not exist.",
-          });
+          if (desktop) {
+            throw new ServerBrowserPage.ServerBrowserOperationError({
+              tag: "PreviewAutomationExecutionError",
+              message:
+                "This tab belongs to the desktop runtime. This environment's server browser cannot control desktop tabs. Omit tabId to open a server tab instead.",
+            });
+          }
+          throw tabNotFoundError(
+            request.threadId,
+            request.tabId,
+            "The requested server preview tab does not exist.",
+          );
         }
         // Reusing another session's tab requires explicit tabId; reading it grants no implicit takeover.
         const existing =
@@ -3338,7 +3437,7 @@ const make = Effect.gen(function* () {
           reason: "humanControl",
         });
       await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
-      dropTab(tab, false);
+      dropTab(tab, false, false, "closed");
       return {};
     }
     // Resolve dialogs outside the queue, with ownership checked, to unblock waiting clicks.
@@ -3609,7 +3708,7 @@ const make = Effect.gen(function* () {
       if (!tab) return;
       if (event.type === "closed") {
         closedSessions.add(key);
-        dropTab(tab, false);
+        dropTab(tab, false, false, "closed");
         closedSessions.delete(key);
         return;
       }
