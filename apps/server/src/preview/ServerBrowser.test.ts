@@ -2998,6 +2998,12 @@ it.live(
                 case "/stalled.pdf":
                   // Never ends, so the download outlasts the navigation.
                   return void response.writeHead(200, attachment).write("x".repeat(4096));
+                case "/slow-stalled.pdf":
+                  // oxlint-disable-next-line effecttsgo/global-timers -- A real server delays its real response to Chromium.
+                  return void setTimeout(
+                    () => response.writeHead(200, attachment).write("x".repeat(4096)),
+                    1_500,
+                  );
                 case "/cut-off.pdf":
                   response.writeHead(200, { ...attachment, "content-length": "100000" });
                   return void response.write("x".repeat(4096), () => response.destroy());
@@ -3065,11 +3071,24 @@ it.live(
             reason: expect.stringContaining(reason),
           });
         }
+
+        // The headers use up most of the request's time, so the body may only get the rest.
+        const opened = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { url: `${origin}/slow-stalled.pdf`, reuseExistingTab: false, open: false },
+          timeoutMs: 2_500,
+        });
+        expect(opened).toMatchObject({ navigationDownload: { state: "inProgress" } });
+        expect(opened.tabs?.map((tab) => tab.tabId)).toContain(opened.tabId);
       }),
     ).pipe(Effect.provide(layer)),
 );
 
-it.effect("opening a file in a new tab keeps the tab and reports the download", () =>
+it.effect.each([
+  { order: "after", downloadFirst: false },
+  { order: "before", downloadFirst: true },
+])("opening a file reports a download that starts $order its request aborts", ({ downloadFirst }) =>
   Effect.scoped(
     Effect.gen(function* () {
       const { broker } = yield* ready;
@@ -3084,7 +3103,7 @@ it.effect("opening a file in a new tab keeps the tab and reports the download", 
           failure: () => ({ errorText: "net::ERR_ABORTED" }),
         };
         page.emit("request", request);
-        page.emit("requestfailed", request);
+        if (!downloadFirst) page.emit("requestfailed", request);
         page.emit("download", {
           failure: async () => null,
           delete: async () => {},
@@ -3092,6 +3111,7 @@ it.effect("opening a file in a new tab keeps the tab and reports the download", 
           suggestedFilename: () => "report.pdf",
           url: () => url,
         });
+        if (downloadFirst) page.emit("requestfailed", request);
         throw new Error("page.goto: Download is starting");
       };
       const status = yield* broker.invoke<PreviewAutomationStatus>({
@@ -3101,6 +3121,7 @@ it.effect("opening a file in a new tab keeps the tab and reports the download", 
       });
       expect(status).toMatchObject({
         url: null,
+        loading: false,
         navigationDownload: { state: "completed", file: { fileName: "report.pdf", url } },
       });
       expect(status.tabs?.map((tab) => tab.tabId)).toContain(status.tabId);

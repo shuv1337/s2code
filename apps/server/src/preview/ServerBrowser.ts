@@ -499,6 +499,9 @@ interface ServerTab {
 
   /** The file the latest main navigation may turn out to be, instead of a page. */
   navigationFile: {
+    readonly url: string;
+    readonly generation: number;
+    /** Stays true once the download ends. */
     downloading: boolean;
     /** Null once nothing was saved. */
     readonly saved: PromiseWithResolvers<ServerDownload | null>;
@@ -1168,6 +1171,7 @@ const make = Effect.gen(function* () {
     tab.closing = true;
     tab.onViewerActive?.();
     clearAbortedNavigation(tab);
+    tab.navigationFile?.saved.resolve(null);
     // A desktop page outlives the connection unless its session closed with it.
     const end =
       (tab.desktop || reopening) && !closeSession && sessionOpen(tab) ? "reconnect" : "gone";
@@ -1461,7 +1465,12 @@ const make = Effect.gen(function* () {
       navigationGenerations.set(request, ++tab.navigationGeneration);
       clearAbortedNavigation(tab);
       if (!tab.navigationFile?.downloading) tab.navigationFile?.saved.resolve(null);
-      tab.navigationFile = { downloading: false, saved: Promise.withResolvers() };
+      tab.navigationFile = {
+        url: request.url(),
+        generation: tab.navigationGeneration,
+        downloading: false,
+        saved: Promise.withResolvers(),
+      };
       // A new navigation abandons a pending sign-in; release its paused request.
       if (tab.dialog?.type === "auth") {
         void tab.dialog.dismiss().catch(Function.constVoid);
@@ -1525,6 +1534,8 @@ const make = Effect.gen(function* () {
           settleStoppedNavigation(tab, generation);
           return;
         }
+        // The download came first, and settles the status itself.
+        if (tab.navigationFile?.downloading) return;
         const url = request.url();
         const navigationGeneration = tab.navigationGeneration;
         clearAbortedNavigation(tab);
@@ -1696,9 +1707,11 @@ const make = Effect.gen(function* () {
       /^\.[a-z0-9]{1,10}$/.test(extension) ? `${id}${extension}` : id,
     );
     // A request's URL has no fragment; its download's URL keeps one.
-    const aborted = tab.abortedNavigation;
-    const navigation =
-      aborted && download.url().split("#")[0] === aborted.url ? aborted.generation : null;
+    const requestUrl = download.url().split("#")[0];
+    // Chromium sends the download and the aborted request on separate sessions, in either order.
+    const unclaimed = tab.loading && !tab.navigationFile?.downloading ? tab.navigationFile : null;
+    const source = [tab.abortedNavigation, unclaimed].find((one) => one?.url === requestUrl);
+    const navigation = source?.generation ?? null;
     const navigationFile = navigation === null ? null : tab.navigationFile;
     if (navigation !== null) clearAbortedNavigation(tab);
     if (navigationFile) navigationFile.downloading = true;
@@ -3091,7 +3104,8 @@ const make = Effect.gen(function* () {
           found && (request.tabIdExplicit || found.control.agentId === request.agentSessionId)
             ? found
             : undefined;
-        const navigationTimeout = Math.min(request.timeoutMs, NAVIGATION_TIMEOUT_MS);
+        const navigationTimeout = () =>
+          Math.max(1, Math.min(deadlineMs - performance.now(), NAVIGATION_TIMEOUT_MS));
         const profileId = existing ? undefined : resolveOpenProfile(open.profileId);
         if (!existing) closeIdleAgentTabs();
         const tab =
@@ -3127,21 +3141,21 @@ const make = Effect.gen(function* () {
               });
             let downloaded: NavigationDownload | undefined;
             if (existing) {
-              if (url) downloaded = await navigate(tab, url, "load", navigationTimeout);
+              if (url) downloaded = await navigate(tab, url, "load", navigationTimeout());
             } else {
               // A failed open returns no tabId; a leftover hidden tab would block later reuse.
               await Promise.resolve(tab.initialNavigation)
                 .then(async () => {
                   if (url && tab.dialog?.type !== "auth") {
                     await settleOnAuth(tab, () =>
-                      tab.page.waitForLoadState("load", { timeout: navigationTimeout }),
+                      tab.page.waitForLoadState("load", { timeout: navigationTimeout() }),
                     ).catch(Function.constVoid);
                   }
                   assertNavigationSucceeded(tab);
                 })
                 .catch(async (cause: unknown) => {
                   if (!url || !isDownloadStart(cause)) throw cause;
-                  downloaded = await navigationDownload(tab, url, navigationTimeout);
+                  downloaded = await navigationDownload(tab, url, navigationTimeout());
                 })
                 .catch(async (cause: unknown) => {
                   await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
