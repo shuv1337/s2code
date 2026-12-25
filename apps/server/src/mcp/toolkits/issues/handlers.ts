@@ -2,6 +2,7 @@ import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   IssueOperationError,
   threadIssueKeysEqual,
+  type IssueCapabilities,
   type IssueDetail,
   type IssueRef,
 } from "@t3tools/contracts/issue";
@@ -36,6 +37,18 @@ interface ResolvedTarget extends IssueRef {
   /** Present when resolving the URL already read the issue. */
   readonly issue?: IssueDetail;
 }
+
+/** A tracker's capabilities less the writes the service refuses on a read-only issue. */
+const withoutWrites = (capabilities: IssueCapabilities): IssueCapabilities => ({
+  ...capabilities,
+  create: false,
+  edit: false,
+  comment: false,
+  labels: false,
+  assignees: false,
+  reactions: false,
+  ...(capabilities.internalComments === undefined ? {} : { internalComments: false }),
+});
 
 /** What the tools report from a thread shell; exported so the shape is testable without a layer. */
 function listThreadIssues(
@@ -225,15 +238,16 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
         const detail = yield* readIssue(target);
+        const writable = target.writable && detail.writable;
         return {
           ...identityOf(target),
           url: target.url ?? detail.url,
           displayKey: detail.displayKey,
           title: detail.title,
           state: detail.state,
-          writable: detail.writable,
-          capabilities: detail.capabilities,
-          states: detail.states,
+          writable,
+          capabilities: writable ? detail.capabilities : withoutWrites(detail.capabilities),
+          states: writable ? detail.states : [],
           author: detail.author?.login ?? null,
           assignees: detail.assignees.map((actor) => actor.login),
           labels: detail.labels.map((label) => label.name),
