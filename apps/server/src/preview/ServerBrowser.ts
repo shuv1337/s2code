@@ -200,6 +200,8 @@ const UNATTACHED_FILL_VIEWPORT = { width: 1280, height: 800 } as const;
 const NAVIGATION_TIMEOUT_MS = 15_000;
 // Status reads run in the renderer; a busy page must not hold a status past the broker's grace.
 const STATUS_READ_MS = 250;
+/** Fits the broker's one-second response grace, so the agent still hears the outcome. */
+const STOP_TIMED_OUT_LOAD_MS = 600;
 const VIEWER_NAVIGATION_OPTIONS = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
 const ACTION_TIMELINE_LIMIT = 50;
 
@@ -1676,6 +1678,14 @@ const make = Effect.gen(function* () {
     else void reportLoaded(tab);
   };
 
+  const stopLoading = async (tab: ServerTab, cdp: CDPSession) => {
+    const generation = tab.navigationGeneration;
+    tab.stoppedGeneration = generation;
+    await cdp.send("Page.stopLoading");
+    // Stopping a committed document need not emit Playwright's load or requestfailed events.
+    settleStoppedNavigation(tab, generation);
+  };
+
   const settleAbortedNavigation = (
     tab: ServerTab,
     generation: number,
@@ -2494,6 +2504,25 @@ const make = Effect.gen(function* () {
   const leaveBusyPage = (tab: ServerTab, cdp: CDPSession, budgetMs?: number) =>
     tab.dialog ? Promise.resolve() : ServerBrowserPage.stopUnresponsiveScript(cdp, budgetMs);
 
+  /**
+   * Playwright's timeout leaves the navigation pending, and Chromium answers no page command until
+   * it commits or stops. A dialog may be holding it, and accepting that dialog must still navigate.
+   */
+  const stopTimedOutNavigation = async (tab: ServerTab) => {
+    if (tab.dialog) return undefined;
+    const stopped = stopLoading(tab, tab.cdp).then(
+      () => true,
+      () => false,
+    );
+    const [loadStopped, pageAnswered] = await Promise.all([
+      withinDeadline(stopped, () => false, STOP_TIMED_OUT_LOAD_MS),
+      ServerBrowserPage.stopUnresponsiveScript(tab.cdp, STOP_TIMED_OUT_LOAD_MS),
+    ]);
+    return loadStopped && pageAnswered && !tab.closing && !tab.crash
+      ? "The load was stopped and the tab is usable. If the site is slow, retry with a longer timeoutMs."
+      : "The tab's page is not responding. Open another tab with reuseExistingTab=false.";
+  };
+
   const isDownloadStart = (cause: unknown) =>
     cause instanceof Error && cause.message.includes("Download is starting");
 
@@ -2580,7 +2609,14 @@ const make = Effect.gen(function* () {
             message: `Navigation to ${url} failed: ${ServerBrowserPage.parseNetError(message).description}`,
           });
         }
-        throw ServerBrowserPage.toOperationError(cause, timeout);
+        const error = ServerBrowserPage.toOperationError(cause, timeout);
+        if (error.tag !== "PreviewAutomationTimeoutError") throw error;
+        const reason = await stopTimedOutNavigation(tab);
+        throw new ServerBrowserPage.ServerBrowserOperationError({
+          tag: error.tag,
+          message: error.message,
+          detail: { timeoutMs: timeout, ...(reason === undefined ? {} : { reason }) },
+        });
       });
     if (!downloaded) assertNavigationSucceeded(tab);
     return downloaded;
@@ -3803,14 +3839,9 @@ const make = Effect.gen(function* () {
           ),
         );
         return;
-      case "stopLoading": {
-        const generation = tab.navigationGeneration;
-        tab.stoppedGeneration = generation;
-        await session.send("Page.stopLoading");
-        // Stopping a committed document need not emit Playwright's load or requestfailed events.
-        settleStoppedNavigation(tab, generation);
+      case "stopLoading":
+        await stopLoading(tab, session);
         return;
-      }
       case "reload":
         tab.pendingInitialRequestUrl = null;
         if (tab.crash) {
