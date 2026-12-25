@@ -20,6 +20,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { describe, expect, it } from "@effect/vitest";
 import {
   IssueTrackerError,
+  type IssueTrackerApi,
   type StandaloneIssueTrackerApi,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import * as DateTime from "effect/DateTime";
@@ -152,7 +153,7 @@ const defaultIssueOverrides: Partial<IssueService.IssueService["Service"]> = {
 
 interface HarnessOptions {
   readonly issues?: ReadonlyArray<ThreadIssueLink>;
-  readonly trackers?: ReadonlyArray<StandaloneIssueTrackerApi>;
+  readonly trackers?: ReadonlyArray<IssueTrackerApi>;
   readonly binding?: IssueTrackerProjectBinding;
   readonly issueOverrides?: Partial<IssueService.IssueService["Service"]> | null;
 }
@@ -543,6 +544,75 @@ describe("issue toolkit handlers", () => {
           });
         }
         expect(yield* Ref.get(harness.links)).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("read_issue advertises only the writes the write tools accept", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const written = yield* Ref.make<ReadonlyArray<string>>([]);
+        const write = ({ scope, key }: { readonly scope: string; readonly key: string }) =>
+          Ref.update(written, (issues) => [...issues, `${scope}#${key}`]);
+        const states = [
+          { category: "open", name: "open" },
+          { category: "closed", name: "closed" },
+        ] as const;
+        const capabilities = { ...detail.capabilities, reactions: true, templates: true };
+        const github: IssueTrackerApi = {
+          kind: GITHUB,
+          capabilities,
+          getViewer: () => Effect.succeed("user"),
+          listIssues: () => Effect.succeed({ items: [], nextCursor: null }),
+          getComments: () => Effect.succeed({ comments: [], nextCursor: null }),
+          getIssue: ({ scope, key }) =>
+            Effect.succeed({
+              ...detail,
+              reactions: [],
+              key,
+              url: `https://github.com/${scope}/issues/${key}`,
+              states,
+            }),
+          comment: write,
+          setState: write,
+        };
+        const harness = yield* makeHarness({ trackers: [github], issueOverrides: null });
+
+        const own = { url: "https://github.com/T3Tools/T3Code/issues/7" };
+        expect(yield* harness.call("read_issue", own)).toMatchObject({
+          writable: true,
+          capabilities,
+          states,
+        });
+        yield* harness.call("comment_on_issue", { ...own, body: "Fixed" });
+        yield* harness.call("set_issue_state", { ...own, state: "closed" });
+        const ownWrites = yield* Ref.get(written);
+        expect(ownWrites).toHaveLength(2);
+
+        const external = { url: "https://github.com/acme/api/issues/5" };
+        const read = yield* harness.call("read_issue", external);
+        expect(read).toMatchObject({ key: "5", writable: false, states: [] });
+        expect(read.capabilities).toEqual({
+          create: false,
+          edit: false,
+          comment: false,
+          labels: false,
+          assignees: false,
+          reactions: false,
+          templates: true,
+          linkedPullRequests: true,
+          events: true,
+          search: true,
+        });
+        for (const refused of [
+          harness.call("comment_on_issue", { ...external, body: "Fixed" }),
+          harness.call("set_issue_state", { ...external, state: "closed" }),
+        ]) {
+          const error = yield* refused.pipe(Effect.flip);
+          expect(error).toMatchObject({ _tag: "IssueOperationError", reason: "read-only" });
+          expect(error.message).toContain("outside the selected project");
+        }
+        expect(yield* Ref.get(written)).toEqual(ownWrites);
       }),
     ),
   );
