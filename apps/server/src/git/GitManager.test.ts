@@ -6650,6 +6650,10 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
 
         // A branch no worktree has checked out is refused, never swapped for the caller's own.
         const refused = yield* makeManager();
+        const has = refused.manager.hasLocalBranch;
+        expect(yield* has(linkedDir, "feature/sibling")).toBe(true);
+        expect(yield* has(repoDir, "feature")).toBe(false);
+        expect(yield* has(yield* makeTempDir("t3code-git-manager-plain-"), "main")).toBe(false);
         expect((yield* open(refused, "feature/idle").pipe(Effect.flip)).message).toContain(
           "feature/idle is not checked out in any worktree",
         );

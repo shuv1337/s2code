@@ -324,6 +324,8 @@ export class GitManager extends Context.Service<
       input: GitRunStackedActionInput,
       options?: GitRunStackedActionOptions,
     ) => Effect.Effect<GitRunStackedActionResult, GitManagerServiceError>;
+    /** Whether `cwd`'s repository has this exact local branch; false where it cannot be read. */
+    readonly hasLocalBranch: (cwd: string, branch: string) => Effect.Effect<boolean>;
     /** Pushes the checkout's branch when needed, then opens its PR or returns the one already open. */
     readonly createPullRequest: (input: {
       readonly cwd: string;
@@ -4041,6 +4043,21 @@ export const make = Effect.gen(function* () {
     return result;
   }, Effect.scoped);
 
+  const hasLocalBranch: GitManager["Service"]["hasLocalBranch"] = Effect.fn(
+    "GitManager.hasLocalBranch",
+  )(
+    function* (cwd, branch) {
+      const result = yield* gitCore.execute({
+        operation: "GitManager.hasLocalBranch",
+        cwd,
+        args: ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`],
+        allowNonZeroExit: true,
+      });
+      return result.exitCode === 0;
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const worktreeOfBranch = Effect.fn("GitManager.worktreeOfBranch")(function* (
     cwd: string,
     branch: string,
@@ -5639,6 +5656,7 @@ export const make = Effect.gen(function* () {
     resolvePullRequest,
     preparePullRequestThread,
     runStackedAction,
+    hasLocalBranch,
     createPullRequest,
     subscribePullRequestStateChanges: PubSub.subscribe(pullRequestStateChanges).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),

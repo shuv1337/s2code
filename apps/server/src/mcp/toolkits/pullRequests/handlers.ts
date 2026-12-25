@@ -901,6 +901,75 @@ const make = Effect.gen(function* () {
     return undefined;
   };
 
+  const environmentProjectsUnreadable = (cause: unknown) =>
+    new PullRequestForgeError({
+      local: "project-unreadable",
+      detail: "Could not read this environment's projects.",
+      cause,
+    });
+
+  /** The projects here whose own repository is `repository`, on `host` or else on their own host. */
+  const projectsCheckingOut = Effect.fn("PullRequestsToolkit.projectsCheckingOut")(function* (
+    repository: string,
+    host: string | undefined,
+  ) {
+    const known = yield* projects.listShells().pipe(Effect.mapError(environmentProjectsUnreadable));
+    const checksOut = (
+      candidate: OrchestrationProjectShell | undefined,
+    ): candidate is OrchestrationProjectShell => {
+      const identity = candidate?.repositoryIdentity;
+      const ownHost =
+        identity == null
+          ? null
+          : sourceControlDefinitions.changeRequestHost(identity, identity.provider);
+      return (
+        candidate !== undefined &&
+        ownHost != null &&
+        projectForPullRequest([candidate], { host: host ?? ownHost, repository }, undefined) !==
+          undefined
+      );
+    };
+    const matches = known.filter(checksOut);
+    if (matches.length > 0) return matches;
+    // A cold list carries no identity until it is read, so only those are resolved.
+    const resolved = yield* Effect.forEach(
+      known.filter((candidate) => candidate.repositoryIdentity == null),
+      (candidate) =>
+        pullRequests
+          .addressedProject(candidate.id)
+          .pipe(Effect.mapError(environmentProjectsUnreadable)),
+      { concurrency: 4 },
+    );
+    return resolved.filter(checksOut);
+  });
+
+  /**
+   * Where a new PR's branch is pushed from. `repository` can name only the PR's target, as from a
+   * fork, so the caller's checkout comes first. A head it lacks, such as a delegate's in another
+   * project, is looked for only in the projects that check out the named repository.
+   */
+  const createCheckout = Effect.fn("PullRequestsToolkit.createCheckout")(function* (
+    thread: OrchestrationV2ThreadShell,
+    project: OrchestrationProjectShell,
+    input: { readonly head?: string | undefined; readonly repository?: string | undefined },
+  ) {
+    const own = { cwd: yield* pullRequestCwd(thread, project), project };
+    const { head, repository } = input;
+    if (head === undefined || repository === undefined) return own;
+    if (yield* git.hasLocalBranch(own.cwd, head)) return own;
+    const identity = project.repositoryIdentity;
+    const host =
+      identity == null
+        ? undefined
+        : (sourceControlDefinitions.changeRequestHost(identity, identity.provider) ?? undefined);
+    for (const candidate of yield* projectsCheckingOut(repository, host)) {
+      if (yield* git.hasLocalBranch(candidate.workspaceRoot, head)) {
+        return { cwd: candidate.workspaceRoot, project: candidate };
+      }
+    }
+    return own;
+  });
+
   /**
    * A PR named by repository and number for a reader with no thread, such as another
    * environment's agent over a link: read through a project here that checks it out.
@@ -916,41 +985,12 @@ const make = Effect.gen(function* () {
       });
     }
     const repository = input.repository;
-    const unreadable = (cause: unknown) =>
-      new PullRequestForgeError({
-        local: "project-unreadable",
-        detail: "Could not read this environment's projects.",
-        cause,
-      });
-    const known = yield* projects.listShells().pipe(Effect.mapError(unreadable));
-    const checksOut = (candidate: OrchestrationProjectShell | undefined) => {
-      const identity = candidate?.repositoryIdentity;
-      const host =
-        identity == null
-          ? null
-          : sourceControlDefinitions.changeRequestHost(identity, identity.provider);
-      return (
-        candidate !== undefined &&
-        host != null &&
-        projectForPullRequest(
-          [candidate],
-          { host: linked?.host ?? host, repository },
-          undefined,
-        ) !== undefined
-      );
-    };
-    // A cold list carries no identity until it is read, so only those are resolved.
-    const match =
-      known.find(checksOut) ??
-      (yield* Effect.forEach(
-        known.filter((candidate) => candidate.repositoryIdentity == null),
-        (candidate) =>
-          pullRequests.addressedProject(candidate.id).pipe(Effect.mapError(unreadable)),
-        { concurrency: 4 },
-      )).find(checksOut);
+    const [match] = yield* projectsCheckingOut(repository, linked?.host);
     if (match === undefined) return yield* new PullRequestProjectNotFoundError({ repository });
     const project =
-      (yield* pullRequests.addressedProject(match.id).pipe(Effect.mapError(unreadable))) ?? match;
+      (yield* pullRequests
+        .addressedProject(match.id)
+        .pipe(Effect.mapError(environmentProjectsUnreadable))) ?? match;
     const target = linked ?? (yield* resolveTarget({ repository, number: input.number }, project));
     const ref: PullRequestRef = {
       projectId: project.id,
@@ -1690,13 +1730,13 @@ const make = Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined, false).pipe(
           Effect.mapError(projectUnreadable),
         );
-        const project = yield* projectOf(thread, PullRequestForgeError).pipe(
+        const callerProject = yield* projectOf(thread, PullRequestForgeError).pipe(
           Effect.mapError(projectUnreadable),
         );
-        if (project === undefined) {
+        if (callerProject === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
-        const cwd = yield* pullRequestCwd(thread, project);
+        const { cwd, project } = yield* createCheckout(thread, callerProject, input);
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]

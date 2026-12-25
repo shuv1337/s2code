@@ -2564,6 +2564,80 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    it.effect.each([
+      {
+        name: "the named repository's project when only it has the branch",
+        branchIn: ["/workspace/clone", "/workspace/other"],
+        opened: { cwd: "/workspace/clone", projectId: "project-clone" },
+      },
+      {
+        name: "the caller's checkout when it has the branch, as a fork does",
+        branchIn: ["/workspace/worktree", "/workspace/clone"],
+        opened: { cwd: "/workspace/worktree", projectId: PROJECT_ID },
+      },
+      {
+        name: "no unrelated project that has the branch",
+        branchIn: ["/workspace/other", "/workspace/elsewhere"],
+        opened: { cwd: "/workspace/worktree", projectId: PROJECT_ID },
+      },
+    ])("opens a named head for a named repository from $name", ({ branchIn, opened }) =>
+      Effect.gen(function* () {
+        const checkout = (id: string, host: string, repository: string) => ({
+          ...makeProject({
+            canonicalKey: `${host}/${repository}`,
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: `git@${host}:${repository}.git`,
+            },
+            provider: SourceControlProviderKind.make("github"),
+            displayName: repository,
+          }),
+          id: ProjectId.make(`project-${id}`),
+          workspaceRoot: `/workspace/${id}`,
+        });
+        const requests: Array<unknown> = [];
+        const harness = yield* makeHarness({
+          thread: { ...makeThread([]), worktreePath: "/workspace/worktree" },
+          projects: [
+            makeProject(),
+            checkout("other", "github.com", "acme/other"),
+            checkout("elsewhere", "github.example.com", "acme/widgets"),
+            checkout("stale", "github.com", "acme/widgets"),
+            checkout("clone", "github.com", "acme/widgets"),
+          ],
+          git: {
+            hasLocalBranch: (cwd, branch) =>
+              Effect.succeed(branch === "fix/widget" && branchIn.includes(cwd)),
+            createPullRequest: ({ cwd, projectId, headBranch, repository, title }) =>
+              Effect.sync(() => requests.push({ cwd, projectId, headBranch, repository })).pipe(
+                Effect.as({
+                  status: "created" as const,
+                  url: "https://github.com/acme/widgets/pull/7",
+                  number: 7,
+                  baseBranch: "main",
+                  headBranch: "fix/widget",
+                  title,
+                }),
+              ),
+          },
+        });
+        const result = yield* harness.call("pull_request_create", {
+          title: "Fix widget",
+          body: "Fixes it.",
+          head: "fix/widget",
+          repository: "Acme/Widgets",
+        });
+        expect(requests).toEqual([
+          { ...opened, headBranch: "fix/widget", repository: "Acme/Widgets" },
+        ]);
+        expect(result).toMatchObject({ repository: "acme/widgets", number: 7, created: true });
+        expect(yield* Ref.get(harness.commands)).toMatchObject([
+          { type: "thread.pull-request.link", threadId: THREAD_ID, number: 7 },
+        ]);
+      }),
+    );
+
     it.effect("updates a numbered PR in a plain origin checkout", () =>
       Effect.gen(function* () {
         const writes: Array<string> = [];
