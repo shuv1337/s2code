@@ -775,17 +775,46 @@ export class PreviewAutomationUnsupportedClientError extends Schema.TaggedError<
   }
 }
 
+export const PreviewAutomationTabClosedReason = Schema.Literals([
+  "idle_expired",
+  "evicted",
+  "closed",
+]);
+export type PreviewAutomationTabClosedReason = typeof PreviewAutomationTabClosedReason.Type;
+
+export const PreviewAutomationTabNotFoundDetail = Schema.Struct({
+  closedReason: PreviewAutomationTabClosedReason,
+  idleTimeoutMinutes: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  lastUrl: Schema.optional(Schema.String),
+});
+
 export class PreviewAutomationTabNotFoundError extends Schema.TaggedError<PreviewAutomationTabNotFoundError>()(
   "PreviewAutomationTabNotFoundError",
   {
     ...PreviewAutomationRequestErrorFields,
     ...PreviewAutomationRemoteDiagnosticFields,
+    closedReason: Schema.optional(PreviewAutomationTabClosedReason),
+    idleTimeoutMinutes: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+    lastUrl: Schema.optional(Schema.String),
   },
 ) {
   override get message(): string {
-    return this.tabId
-      ? `Preview tab ${this.tabId} was not found for ${this.operation}. Omit tabId to use the current tab, or call preview_open.`
-      : `No active preview tab was found for ${this.operation}. Call preview_open first.`;
+    const subject = this.tabId ? `Preview tab ${this.tabId}` : "The previously active preview tab";
+    const lastUrlSuffix = this.lastUrl ? ` (last URL: ${this.lastUrl})` : "";
+    switch (this.closedReason) {
+      case "idle_expired": {
+        const minutes = this.idleTimeoutMinutes ?? 30;
+        return `${subject}${lastUrlSuffix} expired after ${minutes} minutes of inactivity; call preview_open without tabId to open a new tab.`;
+      }
+      case "evicted":
+        return `${subject}${lastUrlSuffix} was evicted to free a browser slot; call preview_open without tabId to open a new tab.`;
+      case "closed":
+        return `${subject}${lastUrlSuffix} was closed; call preview_open without tabId to open a new tab.`;
+      case undefined:
+        return this.tabId
+          ? `Preview tab ${this.tabId} was not found for ${this.operation}. Omit tabId to use the current tab, or call preview_open.`
+          : `No active preview tab was found for ${this.operation}. Call preview_open first.`;
+    }
   }
 }
 

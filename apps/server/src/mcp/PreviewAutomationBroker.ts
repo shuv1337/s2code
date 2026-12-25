@@ -16,6 +16,7 @@ import {
   PreviewAutomationRecordingDeadlineExpiredError,
   PreviewAutomationRequestQueueClosedError,
   PreviewAutomationResultTooLargeError,
+  PreviewAutomationTabNotFoundDetail,
   PreviewAutomationTabNotFoundError,
   PreviewAutomationTargetNotEditableError,
   PreviewAutomationTimeoutError,
@@ -226,6 +227,7 @@ const truncateReason = (reason: string): string => {
   return reason.slice(0, splitsPair ? MAX_REASON_CHARS - 1 : MAX_REASON_CHARS);
 };
 const decodeTimeoutDetail = Schema.decodeUnknownOption(PreviewAutomationTimeoutDetail);
+const decodeTabNotFoundDetail = Schema.decodeUnknownOption(PreviewAutomationTabNotFoundDetail);
 
 const classifyResponseError = (
   context: PreviewAutomationRequestErrorContext,
@@ -268,11 +270,28 @@ const classifyResponseError = (
         ...context,
         ...remoteDiagnostics,
       });
-    case "PreviewAutomationTabNotFoundError":
+    case "PreviewAutomationTabNotFoundError": {
+      const detail = decodeTabNotFoundDetail(error.detail);
+      const lastUrl =
+        context.clientId === SERVER_BROWSER_AUTOMATION_CLIENT_ID &&
+        Option.isSome(detail) &&
+        detail.value.lastUrl !== undefined
+          ? truncateReason(detail.value.lastUrl)
+          : undefined;
       return new PreviewAutomationTabNotFoundError({
         ...context,
         ...remoteDiagnostics,
+        ...(Option.isSome(detail)
+          ? {
+              closedReason: detail.value.closedReason,
+              ...(detail.value.idleTimeoutMinutes === undefined
+                ? {}
+                : { idleTimeoutMinutes: detail.value.idleTimeoutMinutes }),
+            }
+          : {}),
+        ...(lastUrl === undefined ? {} : { lastUrl }),
       });
+    }
     case "PreviewAutomationTimeoutError": {
       const remoteTimeoutMs = readRemoteTimeoutMs(error.detail);
       const detail = decodeTimeoutDetail(error.detail);

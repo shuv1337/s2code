@@ -723,3 +723,63 @@ it.effect("forgets a current tab that closed elsewhere instead of naming it", ()
     }),
   ),
 );
+
+it.effect(
+  "preserves closedReason while clearing a stale implicit tab and ignores untrusted remote lastUrl",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* makeBroker;
+        const connected = yield* Deferred.make<void>();
+        const routed: RoutedRequest[] = [];
+        const requests = requestsFrom(
+          yield* broker.connect(makeHost({ supportedOperations: ["open", "evaluate"] })),
+          () => Deferred.doneUnsafe(connected, Effect.void),
+        );
+        yield* Stream.runForEach(requests, (request) => {
+          routed.push(request);
+          const reply = { clientId: "client-1", connectionId: request.connectionId };
+          if (request.operation === "open") {
+            return broker.respond({
+              ...reply,
+              requestId: request.requestId,
+              ok: true,
+              result: { tabId: PreviewTabId.make("tab-idle") },
+            });
+          }
+          return broker.respond({
+            ...reply,
+            requestId: request.requestId,
+            ok: false,
+            error: {
+              _tag: "PreviewAutomationTabNotFoundError",
+              message: "expired",
+              detail: {
+                closedReason: "idle_expired",
+                idleTimeoutMinutes: 30,
+                lastUrl: "https://untrusted.example/secret",
+              },
+            },
+          });
+        }).pipe(Effect.forkScoped);
+        yield* Deferred.await(connected);
+
+        yield* broker.invoke({ scope, operation: "open", input: {} });
+        const error = yield* broker
+          .invoke<void>({ scope, operation: "evaluate", input: {} })
+          .pipe(Effect.flip);
+        yield* broker.invoke({ scope, operation: "evaluate", input: {} }).pipe(Effect.ignore);
+
+        expect(error).toMatchObject({
+          _tag: "PreviewAutomationTabNotFoundError",
+          closedReason: "idle_expired",
+          idleTimeoutMinutes: 30,
+        });
+        expect(error.message).toBe(
+          "The previously active preview tab expired after 30 minutes of inactivity; call preview_open without tabId to open a new tab.",
+        );
+        expect(error.message).not.toContain("untrusted.example");
+        expect(routed.at(-1)?.tabId).toBeUndefined();
+      }),
+    ),
+);
