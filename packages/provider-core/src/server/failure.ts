@@ -10,6 +10,7 @@ import type {
 } from "@t3tools/contracts/baseSchemas";
 import {
   GoogleAccountVerificationUrl,
+  ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderFailureClass,
   type OrchestrationV2ProviderRetry,
@@ -82,12 +83,13 @@ const PERMISSION_DENIED_OUTPUT = /\bEPERM\b|Operation not permitted/u;
 
 /**
  * What to do after a provider CLI exits on its own. Only recognises the
- * output; the output itself stays out of the message.
+ * output; the output itself stays out of the message. `reason` is what the CLI
+ * said through its protocol, if anything.
  */
-export function providerProcessExitGuidance(output: unknown): string {
+export function providerProcessExitGuidance(output: unknown, reason?: string): string {
   return typeof output === "string" && PERMISSION_DENIED_OUTPUT.test(output)
     ? "It was denied access to a file or folder (EPERM). On macOS, allow S2Code under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn."
-    : "Check the server logs for the provider's output, then retry the turn.";
+    : (reason ?? "Check the server logs for the provider's output, then retry the turn.");
 }
 
 // codex_protocol::protocol::validate_thread_goal_objective
@@ -130,7 +132,7 @@ function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
   readonly streamDropped: boolean;
-  readonly processExited?: true;
+  readonly code?: string;
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
@@ -142,11 +144,11 @@ function curatedCauseMessages(cause: unknown): {
       ? `${category.summary}: ${reason}. ${category.guidance}`
       : `${category.summary}. ${category.guidance}`;
   };
-  const messages = (known?: string, processExited = false) => ({
+  const messages = (known?: string, code?: string) => ({
     known,
     category: categoryMessage(),
     streamDropped,
-    ...(processExited ? { processExited: true as const } : {}),
+    ...(code === undefined ? {} : { code }),
   });
   for (let depth = 0; depth < 16 && cause != null && !seen.has(cause); depth++) {
     seen.add(cause);
@@ -164,9 +166,16 @@ function curatedCauseMessages(cause: unknown): {
         case "ContextHandoffBudgetError":
           return messages(new ContextHandoffBudgetError().message);
         case "ContextHandoffBackgroundWorkError":
-          return messages(new ContextHandoffBackgroundWorkError().message);
-        case "AcpModelSelectionError":
+          return messages(
+            new ContextHandoffBackgroundWorkError().message,
+            ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
+          );
         case "ClaudeBackgroundWorkBlocksQueryReplacementError":
+          return messages(
+            stringField(cause, "message"),
+            ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
+          );
+        case "AcpModelSelectionError":
         case "ClaudeAppendSystemPromptFileError":
         case "ClaudeAppendSystemPromptMissingValueError":
         case "ClaudeSettingsLaunchArgError":
@@ -177,6 +186,7 @@ function curatedCauseMessages(cause: unknown): {
         case "CursorModelUnavailableError":
         case "OpenCodeServerUnreachableError":
         case "CursorSandboxUnavailableError":
+        case "CopilotSdkError":
         case "CodexGoalObjectiveTooLongError":
         case "CodexAppServerUnresponsiveError":
         case "CodexAppServerRetiredError":
@@ -233,7 +243,7 @@ function curatedCauseMessages(cause: unknown): {
           const stage = category === undefined ? `The ${exit}` : `${category.summary}: the ${exit}`;
           const guidance = providerProcessExitGuidance((cause as Record<string, unknown>).stderr);
           streamDropped = false;
-          return messages(`${stage}. ${guidance}`, true);
+          return messages(`${stage}. ${guidance}`, "process_exited");
         }
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
         case "AcpRequestError": {
@@ -380,6 +390,8 @@ const decodeVerificationUrl = Schema.decodeUnknownOption(GoogleAccountVerificati
 export function makeProviderFailure(input: {
   readonly cause?: unknown;
   readonly message?: string | undefined;
+  /** Names the CLI that wrote `message`, so its words don't read as T3's. */
+  readonly quotedFrom?: string | undefined;
   readonly code?: string | null | undefined;
   readonly class?: OrchestrationV2ProviderFailureClass;
   readonly retryable?: boolean | null;
@@ -390,18 +402,19 @@ export function makeProviderFailure(input: {
   const requestTooLarge =
     input.message !== undefined &&
     (REQUEST_TOO_LARGE_STATUS.test(input.message) || REQUEST_TOO_LARGE_REASON.test(input.message));
+  const quoted =
+    input.quotedFrom !== undefined && input.message?.trim()
+      ? `${input.quotedFrom}: ${input.message.trim()}`
+      : input.message;
   const rawMessage = requestTooLarge
     ? REQUEST_TOO_LARGE_MESSAGE
-    : (input.message ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
+    : (quoted ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
   const message = sanitizeProviderDiagnostic(rawMessage);
   const rawCode =
     input.code ??
     stringField(input.cause, "code") ??
-    (curated.processExited
-      ? "process_exited"
-      : curated.streamDropped
-        ? PROVIDER_EVENT_STREAM_CLOSED_CODE
-        : null);
+    curated.code ??
+    (curated.streamDropped ? PROVIDER_EVENT_STREAM_CLOSED_CODE : null);
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));

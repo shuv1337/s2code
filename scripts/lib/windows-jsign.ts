@@ -22,15 +22,17 @@ import { prepareWindowsSigningCopy } from "./windows-signing-copy.ts";
 const TRANSIENT_JSIGN_ERROR =
   /\bInternalError - |HTTP Error (?:429|5\d\d)\b|java\.net\.(?:SocketTimeoutException|ConnectException)\b|Connection reset\b/;
 const JSIGN_RETRIES = 3;
+// The x64 and arm64 jobs sign at the same time, so Azure sees twice this many.
+const JSIGN_PROCESSES = 4;
 const STDERR_TAIL_CHARS = 64 * 1024;
 
 export class JsignFailedError extends Schema.TaggedError<JsignFailedError>()("JsignFailedError", {
-  file: Schema.String,
+  files: Schema.Array(Schema.String),
   exitCode: Schema.Number,
   transient: Schema.Boolean,
 }) {
   override get message() {
-    return `jsign exited with code ${String(this.exitCode)} signing ${this.file}${this.transient ? " (transient Azure Trusted Signing error)" : ""}.`;
+    return `jsign exited with code ${String(this.exitCode)} signing ${this.files.join(", ")}${this.transient ? " (transient Azure Trusted Signing error)" : ""}.`;
   }
 }
 
@@ -111,7 +113,8 @@ const runJsign = Effect.fn("runJsign")(function* (
   return { exitCode, stderr };
 });
 
-export const signWithJsign = Effect.fn("signWithJsign")(function* (file: string) {
+/** Signs every file with one jsign process, so they share its startup and Azure login. */
+export const signWithJsign = Effect.fn("signWithJsign")(function* (files: ReadonlyArray<string>) {
   const { jsign, endpoint, account, profile, auth } = yield* Config.all({
     auth: Config.String("AZURE_SIGNING_AUTH").pipe(Config.withDefault("client-secret")),
     jsign: Config.String("T3CODE_JSIGN").pipe(Config.withDefault("jsign")),
@@ -139,31 +142,44 @@ export const signWithJsign = Effect.fn("signWithJsign")(function* (file: string)
   ];
 
   let attempt = 0;
-  // jsign rewrites its input in place, so each attempt signs a fresh copy and
-  // only a copy jsign finished with replaces the file (same directory, so the
-  // rename is atomic). A failed attempt never touches the original.
-  const signCopy = Effect.gen(function* () {
+  // jsign rewrites its input in place and stops at the first failure, so each
+  // attempt signs fresh copies, and they replace the files (same directory, so
+  // each rename is atomic) only once jsign finished with all of them.
+  const signCopies = Effect.gen(function* () {
     attempt++;
-    const dir = yield* fs.makeTempDirectoryScoped({
-      directory: path.dirname(file),
-      prefix: ".jsign-",
-    });
-    const copy = path.join(dir, path.basename(file));
-    yield* prepareWindowsSigningCopy(file, copy);
-    const { exitCode, stderr } = yield* runJsign(jsign, [...args, copy], auth === "oidc");
+    const copies = yield* Effect.forEach(files, (file) =>
+      Effect.gen(function* () {
+        const dir = yield* fs.makeTempDirectoryScoped({
+          directory: path.dirname(file),
+          prefix: ".jsign-",
+        });
+        const copy = path.join(dir, path.basename(file));
+        yield* prepareWindowsSigningCopy(file, copy);
+        return { file, copy };
+      }),
+    );
+    const { exitCode, stderr } = yield* runJsign(
+      jsign,
+      [...args, ...copies.map(({ copy }) => copy)],
+      auth === "oidc",
+    );
     if (exitCode !== 0) {
-      const transient = TRANSIENT_JSIGN_ERROR.test(stderr);
-      if (transient && attempt <= JSIGN_RETRIES) {
+      const error = new JsignFailedError({
+        files,
+        exitCode,
+        transient: TRANSIENT_JSIGN_ERROR.test(stderr),
+      });
+      if (error.transient && attempt <= JSIGN_RETRIES) {
         yield* Effect.logWarning(
-          `[jsign] Transient Azure Trusted Signing error signing ${file} (attempt ${String(attempt)} of ${String(JSIGN_RETRIES + 1)}); retrying.`,
+          `[jsign] ${error.message} Attempt ${String(attempt)} of ${String(JSIGN_RETRIES + 1)}; retrying.`,
         );
       }
-      return yield* new JsignFailedError({ file, exitCode, transient });
+      return yield* error;
     }
-    yield* fs.rename(copy, file);
+    yield* Effect.forEach(copies, ({ file, copy }) => fs.rename(copy, file), { discard: true });
   }).pipe(Effect.scoped);
 
-  yield* signCopy.pipe(
+  yield* signCopies.pipe(
     Effect.retry({
       schedule: Schedule.exponential("5 seconds"),
       times: JSIGN_RETRIES,
@@ -172,10 +188,31 @@ export const signWithJsign = Effect.fn("signWithJsign")(function* (file: string)
   );
 });
 
-export default function sign(configuration: { readonly path: string }): Promise<void> {
-  return signWithJsign(configuration.path).pipe(
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-    Effect.runPromise,
+const run = (effect: ReturnType<typeof signWithJsign>) =>
+  effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise);
+
+const unsignedAppFiles: Array<string> = [];
+
+/**
+ * electron-builder's `sign` hook. It is called for one file at a time, so files of the
+ * unpacked app only queue here; `afterSign` signs them together before anything packs the app.
+ */
+export async function sign(configuration: { readonly path: string }): Promise<void> {
+  if (/\/win(?:-\w+)?-unpacked\//.test(configuration.path)) {
+    unsignedAppFiles.push(configuration.path);
+    return;
+  }
+  // The installer is signed last, so this catches a build that skipped `afterSign`.
+  if (unsignedAppFiles.length > 0) {
+    throw new Error(`afterSign never signed ${unsignedAppFiles.join(", ")}.`);
+  }
+  await run(signWithJsign([configuration.path]));
+}
+
+export async function afterSign(): Promise<void> {
+  const files = unsignedAppFiles.splice(0);
+  const batches = Array.from({ length: Math.min(JSIGN_PROCESSES, files.length) }, (_, index) =>
+    files.filter((_, position) => position % JSIGN_PROCESSES === index),
   );
+  await run(Effect.forEach(batches, signWithJsign, { concurrency: "unbounded", discard: true }));
 }

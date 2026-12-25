@@ -1324,7 +1324,6 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  // refused_by: merge_ladder_exhausted · collision: none (both sides edited, nowhere the same lines)
   it.effect("restart and install leave a service with another or missing home alone", () =>
     Effect.gen(function* () {
       const { service, fs, baseDir, commands, makeService } = yield* makeHarness();

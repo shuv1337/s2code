@@ -137,6 +137,10 @@ export class GitHubCliMissingError extends Schema.TaggedError<GitHubCliMissingEr
   override get message(): string {
     return `The server could not find the GitHub CLI for ${this.host}. Connect an account in ${SETTINGS} or install gh on the server and run \`gh auth login --hostname ${this.host}\`. ${GIT_ACCESS}`;
   }
+
+  get userFacingDetail(): string {
+    return this.message;
+  }
 }
 
 export class GitHubNotSignedInError extends Schema.TaggedError<GitHubNotSignedInError>()(
@@ -148,6 +152,10 @@ export class GitHubNotSignedInError extends Schema.TaggedError<GitHubNotSignedIn
     const account = this.account === undefined ? "" : ` (account ${this.account})`;
     return `The server's GitHub CLI returned no credential for ${this.host}${account}. Run \`gh auth login --hostname ${this.host}\` as the server user or connect an account in ${SETTINGS}. ${GIT_ACCESS}`;
   }
+
+  get userFacingDetail(): string {
+    return this.message;
+  }
 }
 
 export class GitHubHostDisabledError extends Schema.TaggedError<GitHubHostDisabledError>()(
@@ -156,6 +164,10 @@ export class GitHubHostDisabledError extends Schema.TaggedError<GitHubHostDisabl
 ) {
   override get message(): string {
     return `GitHub host ${this.host} is turned off in ${SETTINGS}.`;
+  }
+
+  get userFacingDetail(): string {
+    return this.message;
   }
 }
 

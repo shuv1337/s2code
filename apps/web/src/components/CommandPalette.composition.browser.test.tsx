@@ -155,7 +155,7 @@ vi.mock("../state/environments", async (original) => ({
         entry: { target: { _tag: "PrimaryConnectionTarget" } },
         serverConfig: {
           environment: { platform: { os: "linux" }, capabilities: { projectCloneTracking: true } },
-          settings: { addProjectBaseDirectory: "/workspace/" },
+          settings: { addProjectBaseDirectory: "/workspace/", sourceControlHosts: {} },
           newProjectsRoot: "/workspace/",
           providers: [],
         },
@@ -169,7 +169,7 @@ vi.mock("../state/environments", async (original) => ({
               entry: { target: { _tag: "BearerConnectionTarget", connectionId: "saved:remote" } },
               serverConfig: {
                 environment: { platform: { os: "linux" }, capabilities: {} },
-                settings: { addProjectBaseDirectory: "/remote/" },
+                settings: { addProjectBaseDirectory: "/remote/", sourceControlHosts: {} },
                 providers: scopes.remoteProviders,
               },
             },

@@ -54,6 +54,12 @@ threads, and settings under the fork channel's home (stable: `~/.s2code-v2/userd
 along with `service.env` in that home, minus its `S2CODE_LAN` and `S2CODE_HOST` settings, so a
 new install answers only on this machine. Pass `--yes` from a script.
 
+## Use the desktop app on the same computer
+
+Only one server can use an S2Code home at a time. The desktop app normally connects to a running service instead of starting its own server. If it cannot use that service, it offers **Turn off and open**. This turns off **Settings → Environments → Local environment** and leaves the service running.
+
+If your projects don't appear, sign in to S2 Connect, or run `s2code pair` and add the link in **Settings → Environments**. To go back to the app's own server, run `s2code service uninstall`, then turn **Local environment** back on.
+
 ## Local network access
 
 A new service answers only on this machine. Other devices reach it once you

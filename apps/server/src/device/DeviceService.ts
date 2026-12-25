@@ -1481,6 +1481,13 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       );
       const closing =
         input.deviceId === undefined ? inScope : sessionsOpenedBy(inScope, input.deviceId);
+      if (input.shutdown && closing.length === 0)
+        return yield* new DeviceOperationError({
+          operation:
+            "session lookup (no matching session in this thread, so no shutdown was attempted)",
+          reason: "command_failed",
+          cause: { hostId: input.hostId, deviceId: input.deviceId },
+        });
       for (const closed of closing) {
         const host = yield* resolveHost(closed.hostId);
         yield* hostLock(host).withPermit(

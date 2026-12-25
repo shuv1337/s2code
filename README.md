@@ -6,7 +6,7 @@
 
 ![S2Code workspace showing the demo-api project thread, syntax-highlighted TypeScript code, tool execution results table, composer bar, and right-hand git panel](./docs/images/s2code-workspace.webp)
 
-S2Code forks [T3 Code](https://github.com/pingdotgg/t3code) and keeps its fast server, provider, and client architecture while removing background analytics, fingerprinting, crash reporting, and upstream contributor gatekeeping. It adds the devil-terminal identity, Apple Watch voice control, and open pull requests, and runs your existing subscriptions across Claude Code, Codex, Cursor, Grok Build, OpenCode, Google Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. S2Code is free and open source under the MIT license—nothing is sold and no hosted account is required.
+S2Code forks [T3 Code](https://github.com/pingdotgg/t3code) and keeps its fast server, provider, and client architecture while removing background analytics, fingerprinting, crash reporting, and upstream contributor gatekeeping. It adds the devil-terminal identity, Apple Watch voice control, and open pull requests, and runs your existing subscriptions across Claude Code, Codex, Cursor, Grok Build, OpenCode, Google Antigravity, Kiro, Pi, Muse Code, fx, GitHub Copilot, and any [ACP](./docs/user/providers-acp.md) agent. S2Code is free and open source under the MIT license—nothing is sold and no hosted account is required.
 
 ## See it in action
 

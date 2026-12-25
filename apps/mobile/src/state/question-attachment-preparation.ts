@@ -5,6 +5,11 @@ import {
   type ComposerMediaSource,
   type DraftComposerAttachment,
 } from "../lib/composerImages";
+import {
+  type AttachmentAddition,
+  beginAttachmentAddition,
+  endAttachmentAddition,
+} from "@t3tools/client-runtime/state/attachments";
 import { startComposerDraftOperation } from "./composerDraftOperations";
 import { changeQuestionAttachmentPreparation } from "./question-attachments";
 import {
@@ -18,6 +23,7 @@ const imagePreparations = new Map<string, Set<(threadKey: string | null) => void
 
 /** A paste or accepted picker selection can finish in the thread draft. */
 export function startQuestionImagePreparation(key: string, waitingForSelection = false) {
+  const addition = beginAttachmentAddition();
   let destination: string | null = key;
   let threadOperation: ReturnType<typeof startComposerDraftOperation> | undefined;
   const resolve = (threadKey: string | null) => {
@@ -47,11 +53,12 @@ export function startQuestionImagePreparation(key: string, waitingForSelection =
       }
       const rejected =
         target === key
-          ? scope.append(result.attachments)
-          : appendUnsentQuestionAttachments(target, result.attachments);
+          ? scope.append(result.attachments, addition)
+          : appendUnsentQuestionAttachments(target, result.attachments, false, addition);
       return { error: result.error, rejected };
     },
     finish: () => {
+      endAttachmentAddition(addition);
       threadOperation?.finish();
       if (imagePreparations.get(key) !== pending || !pending.delete(resolve)) return;
       if (pending.size === 0) imagePreparations.delete(key);
@@ -70,6 +77,7 @@ export function appendUnsentQuestionAttachments(
   threadKey: string,
   attachments: Parameters<typeof appendComposerDraftAttachments>[1],
   allOrNothing = false,
+  addition?: AttachmentAddition,
 ): number {
   const { text } = getComposerDraftSnapshot(threadKey);
   // Chips go after the draft's text, never over a selection the user left in it.
@@ -77,6 +85,7 @@ export function appendUnsentQuestionAttachments(
     appendReference: true,
     insertion: { text, start: text.length, end: text.length },
     allOrNothing,
+    ...(addition ? { addition } : {}),
   });
 }
 
@@ -94,7 +103,10 @@ export function moveQuestionAttachmentsToThread(key: string, threadKey: string):
 
 interface QuestionAttachmentScope {
   readonly isActive: () => boolean;
-  readonly append: (attachments: ReadonlyArray<DraftComposerAttachment>) => number;
+  readonly append: (
+    attachments: ReadonlyArray<DraftComposerAttachment>,
+    addition: AttachmentAddition,
+  ) => number;
 }
 
 export async function pickQuestionAttachments(
