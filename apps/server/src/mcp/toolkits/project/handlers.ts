@@ -72,6 +72,8 @@ import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { poolStartSelection } from "../../poolStart.ts";
 
+import { replaceHiddenModel } from "@t3tools/shared/listedModels";
+
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
 
 function projectFailure(error: Project.ProjectServiceError) {
@@ -694,6 +696,12 @@ const launchesThread = McpToolAccess.startsThreads(
           code: "invalid_request",
           message: "Pass pool with model, or modelSelection, not both.",
         });
+      const models = projectDefaults && {
+        settings: projectDefaults,
+        providers: yield* ProviderRegistry.ProviderRegistry.pipe(
+          Effect.flatMap((registry) => registry.getProviders),
+        ),
+      };
       const modelSelection =
         launchedModel ??
         (input.pool === undefined
@@ -708,14 +716,19 @@ const launchesThread = McpToolAccess.startsThreads(
             })) ??
         validatedModelSelection ??
         caller?.modelSelection ??
-        (projectDefaults
+        (models
           ? resolveNewThreadModelSelection({
-              defaultSelection: projectDefaults.defaultModelSelection,
-              fallbackSelection: projectDefaults.fallbackModelSelection,
-              providers: yield* ProviderRegistry.ProviderRegistry.pipe(
-                Effect.flatMap((registry) => registry.getProviders),
+              defaultSelection: replaceHiddenModel(
+                models,
+                projectId,
+                models.settings.defaultModelSelection,
               ),
-              settings: projectDefaults,
+              fallbackSelection: replaceHiddenModel(
+                models,
+                projectId,
+                models.settings.fallbackModelSelection,
+              ),
+              ...models,
               projectId,
               now: DateTime.toEpochMillis(yield* DateTime.now),
             }).selection

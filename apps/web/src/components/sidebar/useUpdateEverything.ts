@@ -75,11 +75,11 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
   }));
   // The fork's desktop feed can differ from npm; follow the version the app can install.
   const targetVersion = resolveFleetTargetVersion(appVersion, localUpdateVersion);
-  const { targets: previewServers, skipped } = collectServerUpdateTargets(
-    machines,
-    targetVersion,
-    resolve,
-  );
+  const {
+    targets: previewServers,
+    skipped,
+    hasRefusal,
+  } = collectServerUpdateTargets(machines, targetVersion, resolve);
   const moving = previewServers.filter((server) => server.trackOnly !== true);
   const restarts = collectRestartingMachines(machines, moving, localUpdateVersion !== null);
   const providers = useProviderUpdates();
@@ -101,6 +101,7 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
 
   return {
     hasUpdates: previewServers.length > 0 || providers.machines.length > 0,
+    hasRefusedServer: hasRefusal,
     machines,
     ...view,
     restarts,

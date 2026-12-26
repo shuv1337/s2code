@@ -201,7 +201,7 @@ export function evaluatePullRequestWatch(
   const checkName = github ? gitHubCheckName : nameOf;
   const unfinished = checks.filter((check) => check.status === "pending" || held.includes(check));
   const newlyAwaiting: PullRequestCheck[] = [];
-  // What passed before a hold is not news on the first read, or when an older version told of it.
+  // What passed before a hold is not news on the first read, or when an older version saw it.
   let passedEarlier = watch.headSha === null && held.length > 0;
   const failedBefore = new Set(failedChecks);
   // Upgrade each name from a persisted watch to one matching job without announcing it again.
@@ -238,8 +238,9 @@ export function evaluatePullRequestWatch(
       const key = approvalKey(check);
       if (awaitingNow.has(key)) continue;
       awaitingNow.add(key);
+      // v0.1.17 saved a bare run URL even when it silently recorded the initial hold.
       if (awaitingApproval.includes(workflowRunOf(key) ?? "")) passedEarlier = true;
-      else if (!awaitingApproval.includes(key)) newlyAwaiting.push(check);
+      if (!awaitingApproval.includes(key)) newlyAwaiting.push(check);
     }
 
     // Reads can omit a hold. Keep a run's until its jobs show up, and a check's until it has a
