@@ -63,6 +63,12 @@ export function useAvailableSettingsSearchItems(scopeSearch: SettingsScopeSearch
         environment.connection.phase === "connected" &&
         environment.serverConfig?.environment.capabilities.deleteOldToolCalls === true,
     ) === true;
+  const hasProjectOrchestrationEnvironment =
+    environments.some(
+      (environment) =>
+        environment.connection.phase === "connected" &&
+        environment.serverConfig?.environment.capabilities.projectOrchestration === true,
+    ) === true;
   const hasAgentFeedbackEnvironment =
     environments.some(
       (environment) =>
@@ -109,6 +115,7 @@ export function useAvailableSettingsSearchItems(scopeSearch: SettingsScopeSearch
     hasPeerLinkHost,
     hasFastWorktreeCheckoutEnvironment,
     hasDeleteOldToolCallsEnvironment,
+    hasProjectOrchestrationEnvironment,
     hasAgentFeedbackEnvironment,
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,

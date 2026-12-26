@@ -72,6 +72,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  GitForkIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -142,6 +143,17 @@ import { useScratchProject } from "../hooks/useScratchProject";
 import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
 import { useStartTriage } from "../hooks/useStartTriage";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
+import {
+  withoutProjectOrchestratorThreads,
+  projectOrchestratorTitle,
+  projectOrchestrationTitle,
+  projectOrchestrationDescription,
+  projectOrchestrationKeywords,
+} from "@t3tools/client-runtime/state/project-orchestration";
+import {
+  projectOrchestratorEnvironmentIdsAtom,
+  useOpenProjectOrchestrator,
+} from "../state/projectOrchestration";
 import { useNewProject } from "../hooks/useNewProject";
 import { useSetEnvironmentPinned } from "../hooks/useEnvironmentPin";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
@@ -504,6 +516,7 @@ function OpenCommandPaletteDialog(props: {
   });
   const { scratchEnvironmentId, scratchWorkspaceRootFor, startScratchThread } = useScratchProject();
   const startTriage = useStartTriage();
+  const openProjectOrchestrator = useOpenProjectOrchestrator();
   const lookupRepository = useAtomQueryRunner(sourceControlEnvironment.repository, {
     reportFailure: false,
   });
@@ -913,15 +926,17 @@ function OpenCommandPaletteDialog(props: {
     activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
   const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
   const scratchTargetEnvironmentId = scratchEnvironmentId(currentProjectEnvironmentId);
+  const connectedEnvironmentList = environments
+    .filter((environment) => environment.connection.phase === "connected")
+    .map((environment) => environment.environmentId);
+  const orchestratorEnvironmentIds = useAtomValue(projectOrchestratorEnvironmentIdsAtom);
   const supportsTriage = (environmentId: EnvironmentId | null) =>
     environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
       ?.environment.capabilities.triage === true;
   const triageEnvironmentId = pickTriageEnvironment({
     onScreen: currentProjectEnvironmentId,
     primary: primaryEnvironmentId,
-    connected: environments
-      .filter((environment) => environment.connection.phase === "connected")
-      .map((environment) => environment.environmentId),
+    connected: connectedEnvironmentList,
     supportsTriage,
   });
   const canTriage =
@@ -1016,6 +1031,10 @@ function OpenCommandPaletteDialog(props: {
     [browseNavigation],
   );
 
+  const readProjectThreads = () =>
+    filterSearchableThreads(
+      withoutProjectOrchestratorThreads(readVisibleThreadShells(), orchestratorEnvironmentIds),
+    );
   const openProjectFromSearch = async (project: (typeof projects)[number]) => {
     const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
     const groupedProjectKeys = group
@@ -1027,7 +1046,7 @@ function OpenCommandPaletteDialog(props: {
       : null;
     const now = new Date().toISOString();
     // Exclude subagents, delegated tasks, side chats, workflow steps, and departed copies so opening a project lands on a top-level thread.
-    const openableThreads = filterSearchableThreads(readVisibleThreadShells()).filter(
+    const openableThreads = readProjectThreads().filter(
       (thread) => thread.settledOverride !== "settled" && !effectiveSnoozed(thread, { now }),
     );
     const latestThread = groupedProjectKeys
@@ -1584,6 +1603,35 @@ function OpenCommandPaletteDialog(props: {
       icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "chat.newWithoutProject",
       run: () => startScratchThread(scratchTargetEnvironmentId),
+    });
+  }
+
+  for (const environmentId of orchestratorEnvironmentIds) {
+    const orchestratorLabel = messages(projectOrchestratorTitle);
+    const orchestrationLabel = messages(projectOrchestrationTitle);
+    const orchestrationSummary = messages(projectOrchestrationDescription);
+    const environmentLabel =
+      environments.length > 1 || orchestratorEnvironmentIds.length > 1
+        ? (environmentLabelById.get(environmentId) ??
+          projectEnvironmentLocationById.get(environmentId)?.label ??
+          environmentId)
+        : null;
+    actionItems.push({
+      kind: "action",
+      value: `action:open-project-orchestrator:${environmentId}`,
+      searchTerms: [
+        orchestratorLabel,
+        orchestrationLabel,
+        orchestrationSummary,
+        messages(projectOrchestrationKeywords),
+        ...(environmentLabel ? [environmentLabel] : []),
+      ],
+      title: gt`Open ${{ title: orchestratorLabel }}`,
+      description: environmentLabel ?? orchestrationSummary,
+      icon: <GitForkIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await openProjectOrchestrator(environmentId);
+      },
     });
   }
 
@@ -2397,9 +2445,7 @@ function OpenCommandPaletteDialog(props: {
         return;
       }
       const latestThread = getLatestThreadForProject(
-        filterSearchableThreads(readVisibleThreadShells()).filter(
-          (thread) => thread.environmentId === existing.environmentId,
-        ),
+        readProjectThreads().filter((thread) => thread.environmentId === existing.environmentId),
         existing.id,
         clientSettings.sidebarThreadSortOrder,
       );

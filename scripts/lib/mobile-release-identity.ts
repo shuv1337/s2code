@@ -28,6 +28,10 @@ export const MOBILE_VARIANTS = {
     androidPackage: "dev.shuv.shuv2code",
   },
 } as const;
+
+// Expo prebuild names the workspace, scheme and product after the app without spaces.
+export const MOBILE_DEV_IOS_TARGET = MOBILE_VARIANTS.development.appName.replaceAll(" ", "");
+
 type Environment = Readonly<Record<string, string | undefined>>;
 // oxlint-disable-next-line effecttsgo/extends-native-error -- Thrown synchronously from Expo config and release preflight, outside Effect.
 export class MobileReleaseConfigurationError extends Error {}

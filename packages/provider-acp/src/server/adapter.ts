@@ -2857,9 +2857,10 @@ const unwrapLoadedUserText = (
   atMessageEnd: boolean,
 ): string => {
   // The cut can clip a quoted block or split a real one, so only the uncut text can be judged.
-  const [start, end] = t3UserTextRange(uncut.text);
-  // No envelope: at most a runtime block follows the user's text.
-  if (start === 0) return atMessageEnd ? text.slice(0, shownOffset(uncut.parts, end)) : text;
+  const [start, end] = t3UserTextRange(uncut.text, atMessageEnd);
+  // A plain follow-up can still carry project guidance just before an attachment.
+  if (start === 0)
+    return end === uncut.text.length ? text : text.slice(0, shownOffset(uncut.parts, end));
   const recovered = boundedContentText(uncut.text.slice(start, end));
   if (recovered.length === end - start) return recovered;
   // Chunks are cut one by one, so together they can show more, unless a cut left a hole.

@@ -106,6 +106,7 @@ import {
   ThreadListWorkingShelfHeader,
   ThreadListInboxHeader,
 } from "../threads/thread-list-items";
+import { ProjectOrchestratorRows } from "../threads/ProjectOrchestratorRows";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
@@ -160,6 +161,8 @@ interface HomeScreenProps {
   readonly onOpenThread: OpenThread;
   readonly projects: ReadonlyArray<EnvironmentProject>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  /** The machines whose Orchestrator row leads this list; `threads` leaves their thread out. */
+  readonly orchestratorEnvironmentIds: ReadonlyArray<EnvironmentId>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly catalogState: WorkspaceState;
   readonly environments: ReadonlyArray<
@@ -225,11 +228,11 @@ const ANDROID_LIST_TOP_SPACER_HEIGHT = 16;
 function createListScrollAnchor() {
   let anchor: { readonly key: string; readonly viewOffset: number } | null = null;
   return {
-    record: (state: LegendListState | undefined) => {
+    record: (state: LegendListState | undefined, headerHeight: number) => {
       const row = state?.data[state.start] as { readonly key: string } | undefined;
       if (!state || !row) return;
-      // Row positions exclude the list header (the spacer below); the scroll offset includes it.
-      const top = state.positionAtIndex(state.start) + ANDROID_LIST_TOP_SPACER_HEIGHT;
+      // Row positions exclude the list header; the scroll offset includes it.
+      const top = state.positionAtIndex(state.start) + headerHeight;
       anchor = { key: row.key, viewOffset: top - state.scroll };
     },
     resolve: (rows: ReadonlyArray<{ readonly key: string }>): ListScrollTarget | undefined => {
@@ -277,6 +280,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
   const [initialScrollOffset] = useState(() => workspace?.getScrollOffset("threads") ?? 0);
   const [scrollAnchor] = useState(createListScrollAnchor);
+  const androidListHeaderHeightRef = useRef(ANDROID_LIST_TOP_SPACER_HEIGHT);
   const primaryColumn = use(NativePrimaryColumnContext);
   const sidebarSurface = usePaneRole() === "sidebar" && primaryColumn !== null;
   const contentBackground = sidebarSurface ? "bg-drawer" : "bg-screen";
@@ -385,7 +389,9 @@ export function HomeScreen(props: HomeScreenProps) {
         "threads",
         Math.max(0, event.nativeEvent.contentOffset.y + contentTopInset),
       );
-      if (Platform.OS === "android") scrollAnchor.record(listRef.current?.getState());
+      if (Platform.OS === "android") {
+        scrollAnchor.record(listRef.current?.getState(), androidListHeaderHeightRef.current);
+      }
     }
     clearTimeout(activationTimerRef.current);
     activationTimerRef.current = setTimeout(
@@ -588,7 +594,7 @@ export function HomeScreen(props: HomeScreenProps) {
   });
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
-  const { onSelectThread, onNewThreadInProject } = props;
+  const { onSelectThread, onNewThreadInProject, onOpenThread, orchestratorEnvironmentIds } = props;
   // A row listed for a message match opens the thread at that message, by
   // tap or by shortcut.
   const selectThread = (thread: EnvironmentThreadShell) => {
@@ -1004,11 +1010,39 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
 
+  const listSidePadding = {
+    paddingLeft: (contentSideInsets?.left ?? 0) + (sidebarSurface ? 8 : 0) + androidListGutter,
+    paddingRight: (contentSideInsets?.right ?? 0) + (sidebarSurface ? 8 : 0) + androidListGutter,
+  };
+  const orchestratorRows =
+    orchestratorEnvironmentIds.length === 0 ? null : (
+      <ProjectOrchestratorRows
+        environmentIds={orchestratorEnvironmentIds}
+        pane={sidebarSurface ? "sidebar" : "screen"}
+        selectedThreadKey={selectedThreadKey}
+        onOpenThread={onOpenThread}
+      />
+    );
+  // An Orchestrator row is a conversation to open, so an unfiltered list never says it has none.
+  const hidesEmptyMessage = orchestratorRows !== null && !emptyState.loading;
+  // An empty list has no scroll content to carry the rows, so they sit above its message.
+  const orchestratorRowsAboveEmpty = (topInset: number) =>
+    orchestratorRows === null ? null : (
+      <View
+        className={Platform.OS === "android" ? undefined : contentBackground}
+        style={{ ...listSidePadding, paddingTop: topInset }}
+      >
+        {Platform.OS === "ios" ? null : <HomeTopContentSpacer />}
+        {orchestratorRows}
+      </View>
+    );
+
   if (!hasAnyThreads) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
           <View className="flex-1">
+            {orchestratorRowsAboveEmpty(emptyTopInset)}
             <View
               className={cn(
                 "flex-1 items-center justify-center px-8",
@@ -1017,36 +1051,38 @@ export function HomeScreen(props: HomeScreenProps) {
               style={{
                 paddingBottom:
                   Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
-                paddingTop: emptyTopInset,
+                paddingTop: orchestratorRows === null ? emptyTopInset : 0,
                 paddingLeft: 32 + (contentSideInsets?.left ?? 0),
                 paddingRight: 32 + (contentSideInsets?.right ?? 0),
               }}
             >
-              <View className="w-full max-w-[430px]">
-                <EmptyState
-                  title={emptyState.title}
-                  detail={emptyState.detail}
-                  actionLabel={emptyState.showsAddEnvironment ? gt`Add environment` : undefined}
-                  onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
-                  action={
-                    Platform.OS === "android" && emptyState.showsAddEnvironment ? (
-                      <FloatingActionButton
-                        label={gt`Add environment`}
-                        icon="plus"
-                        variant="extended"
-                        tone="primary"
-                        onPress={props.onAddConnection}
-                      />
-                    ) : undefined
-                  }
-                  variant="plain"
-                />
-                {emptyState.loading ? (
-                  <View className="mt-4 items-center">
-                    <AppActivityIndicator colorClassName="accent-icon-muted" />
-                  </View>
-                ) : null}
-              </View>
+              {hidesEmptyMessage ? null : (
+                <View className="w-full max-w-[430px]">
+                  <EmptyState
+                    title={emptyState.title}
+                    detail={emptyState.detail}
+                    actionLabel={emptyState.showsAddEnvironment ? gt`Add environment` : undefined}
+                    onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
+                    action={
+                      Platform.OS === "android" && emptyState.showsAddEnvironment ? (
+                        <FloatingActionButton
+                          label={gt`Add environment`}
+                          icon="plus"
+                          variant="extended"
+                          tone="primary"
+                          onPress={props.onAddConnection}
+                        />
+                      ) : undefined
+                    }
+                    variant="plain"
+                  />
+                  {emptyState.loading ? (
+                    <View className="mt-4 items-center">
+                      <AppActivityIndicator colorClassName="accent-icon-muted" />
+                    </View>
+                  ) : null}
+                </View>
+              )}
             </View>
             {recentSearchesOverlay}
           </View>
@@ -1056,40 +1092,48 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const topSpacer = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
-
-  const listHeader = (
-    <>
-      {topSpacer}
-      {Platform.OS === "ios" && workspace ? (
-        <ThreadListFilters
-          gutter={sidebarSurface ? 8 : 0}
-          environments={props.environments}
-          projects={pickableProjectGroups(
-            sortHomeProjectScopes({
-              scopes: projectScopes,
-              threads: props.threads,
-              pendingTasks: [],
-              projectSortOrder: "updated_at",
-            }),
-          ).map((scope) => ({
-            key: scope.key,
-            label: scope.title,
-          }))}
-          selectedEnvironmentId={props.selectedEnvironmentId}
-          selectedProjectKey={props.selectedProjectKey}
-          onEnvironmentChange={props.onEnvironmentChange}
-          onProjectChange={props.onProjectChange}
-          selectionActive={selectionMode}
-          onToggleSelectionMode={
-            visibleThreads.length > 0 || selectionMode
-              ? () => (selectionMode ? cancelSelection() : startSelection())
-              : undefined
-          }
-        />
-      ) : null}
-    </>
-  );
+  const listHeader =
+    Platform.OS === "ios" ? (
+      <>
+        {workspace ? (
+          <ThreadListFilters
+            gutter={sidebarSurface ? 8 : 0}
+            environments={props.environments}
+            projects={pickableProjectGroups(
+              sortHomeProjectScopes({
+                scopes: projectScopes,
+                threads: props.threads,
+                pendingTasks: [],
+                projectSortOrder: "updated_at",
+              }),
+            ).map((scope) => ({
+              key: scope.key,
+              label: scope.title,
+            }))}
+            selectedEnvironmentId={props.selectedEnvironmentId}
+            selectedProjectKey={props.selectedProjectKey}
+            onEnvironmentChange={props.onEnvironmentChange}
+            onProjectChange={props.onProjectChange}
+            selectionActive={selectionMode}
+            onToggleSelectionMode={
+              visibleThreads.length > 0 || selectionMode
+                ? () => (selectionMode ? cancelSelection() : startSelection())
+                : undefined
+            }
+          />
+        ) : null}
+        {orchestratorRows}
+      </>
+    ) : (
+      <View
+        onLayout={(event) => {
+          androidListHeaderHeightRef.current = event.nativeEvent.layout.height;
+        }}
+      >
+        <HomeTopContentSpacer />
+        {orchestratorRows}
+      </View>
+    );
 
   const listEmpty =
     hasSearchQuery && threadSearch.isPending ? (
@@ -1116,13 +1160,13 @@ export function HomeScreen(props: HomeScreenProps) {
         detail={gt`Choose another project or create a new task.`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
-    ) : selectedEnvironmentLabel ? (
+    ) : selectedEnvironmentLabel && orchestratorRows === null ? (
       <EmptyState
         title={gt`No threads in ${{ name: selectedEnvironmentLabel }}`}
         detail={gt`Choose another environment or create a new task.`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
-    ) : (
+    ) : orchestratorRows !== null ? null : (
       <EmptyState
         title={gt`No threads yet`}
         detail={gt`Create a task to start a new coding session.`}
@@ -1135,6 +1179,7 @@ export function HomeScreen(props: HomeScreenProps) {
       <View className={containerClassName}>
         <ScreenContent surface="screen">
           <View className="flex-1">
+            {orchestratorRowsAboveEmpty(0)}
             <View
               className="flex-1 items-center justify-center px-4"
               style={{ paddingBottom: insets.bottom }}
@@ -1204,7 +1249,9 @@ export function HomeScreen(props: HomeScreenProps) {
                 }
                 // Rows inset their own content, so the card needs the same inset to clear the edges.
                 ListEmptyComponent={
-                  <View className={sidebarSurface ? "px-3" : "px-5"}>{listEmpty}</View>
+                  listEmpty === null ? null : (
+                    <View className={sidebarSurface ? "px-3" : "px-5"}>{listEmpty}</View>
+                  )
                 }
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}
@@ -1221,13 +1268,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 keyboardShouldPersistTaps="handled"
                 {...scrollGateHandlers}
                 scrollEventThrottle={16}
-                contentContainerStyle={{
-                  paddingLeft:
-                    (contentSideInsets?.left ?? 0) + (sidebarSurface ? 8 : 0) + androidListGutter,
-                  paddingRight:
-                    (contentSideInsets?.right ?? 0) + (sidebarSurface ? 8 : 0) + androidListGutter,
-                  paddingBottom: listPaddingBottom,
-                }}
+                contentContainerStyle={{ ...listSidePadding, paddingBottom: listPaddingBottom }}
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>

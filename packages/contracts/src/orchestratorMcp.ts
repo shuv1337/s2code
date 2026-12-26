@@ -380,6 +380,42 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
 
+export const OrchestratorMcpDispatchProjectsInput = Schema.Struct({
+  clientRequestId: OrchestratorMcpClientRequestId,
+  goal: TrimmedNonEmptyString.check(Schema.isMaxLength(48_000)),
+  constraints: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(12_000))),
+  assignments: Schema.Array(
+    Schema.Struct({
+      projectId: ProjectId,
+      brief: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(48_000))),
+      kind: Schema.Literals(["write", "research"]),
+      modelSelection: Schema.optional(OrchestratorMcpModelSelection),
+      hold: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(12)),
+});
+export type OrchestratorMcpDispatchProjectsInput = typeof OrchestratorMcpDispatchProjectsInput.Type;
+
+export const OrchestratorMcpDispatchProjectsResult = Schema.Struct({
+  assignments: Schema.Array(
+    Schema.Union([
+      Schema.Struct({
+        projectId: ProjectId,
+        status: Schema.Literal("delegated"),
+        selection: Schema.Literals(["explicit", "provisional"]),
+        task: OrchestratorMcpDelegateTaskResult,
+      }),
+      Schema.Struct({
+        projectId: ProjectId,
+        status: Schema.Literal("held"),
+        reason: Schema.String,
+      }),
+    ]),
+  ),
+});
+export type OrchestratorMcpDispatchProjectsResult =
+  typeof OrchestratorMcpDispatchProjectsResult.Type;
+
 export const OrchestratorMcpTaskStatusInput = Schema.Struct({
   taskId: NodeId,
 });

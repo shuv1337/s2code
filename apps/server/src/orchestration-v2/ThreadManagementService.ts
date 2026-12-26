@@ -649,6 +649,26 @@ export interface ThreadManagementServiceShape {
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   /** Only accepted commands made a message and a run; dispatch replays a rejected one. */
   readonly hasAcceptedReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
+  readonly claimProjectDispatch: (input: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+    readonly payloadFingerprint: string;
+  }) => Effect.Effect<
+    "accepted" | "replay" | "conflict",
+    CommandReceiptStore.CommandReceiptStoreV2Error | Orchestrator.OrchestratorV2Error
+  >;
+  readonly recordProjectHold: (input: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+    readonly error: string;
+  }) => Effect.Effect<
+    boolean,
+    CommandReceiptStore.CommandReceiptStoreV2Error | Orchestrator.OrchestratorV2Error
+  >;
+  readonly readProjectHold: (
+    commandId: CommandId,
+    threadId: ThreadId,
+  ) => Effect.Effect<string | null, CommandReceiptStore.CommandReceiptStoreV2Error>;
   readonly waitForThread: (
     input: ThreadManagementWaitInput,
   ) => Effect.Effect<ThreadManagementWaitResult, ThreadManagementError>;
@@ -2957,6 +2977,49 @@ const make = Effect.gen(function* () {
     isProviderInstanceEnabledForProject,
     hasReceipt,
     hasAcceptedReceipt,
+    claimProjectDispatch: Effect.fn("ThreadManagementService.claimProjectDispatch")(
+      function* (input) {
+        // Claim the entire batch before a child can start. A replay can read its tasks, never
+        // launch a previously held sibling just because permissions or availability changed.
+        const commandType = "project.dispatch";
+        const inserted = yield* receipts.insertIfAbsent({
+          ...input,
+          commandType,
+          acceptedAt: yield* DateTime.now,
+          resultSequence: yield* orchestrator.getThreadEventSequence(input.threadId),
+          status: "accepted",
+          error: null,
+        });
+        if (inserted) return "accepted" as const;
+        const existing = yield* receipts.getByCommandId(input.commandId);
+        return Option.isSome(existing) &&
+          existing.value.threadId === input.threadId &&
+          existing.value.commandType === commandType &&
+          existing.value.payloadFingerprint === input.payloadFingerprint
+          ? ("replay" as const)
+          : ("conflict" as const);
+      },
+    ),
+    recordProjectHold: Effect.fn("ThreadManagementService.recordProjectHold")(function* (input) {
+      return yield* receipts.insertIfAbsent({
+        ...input,
+        commandType: "project.assignment",
+        acceptedAt: yield* DateTime.now,
+        resultSequence: yield* orchestrator.getThreadEventSequence(input.threadId),
+        status: "rejected",
+      });
+    }),
+    readProjectHold: Effect.fn("ThreadManagementService.readProjectHold")(
+      function* (commandId, threadId) {
+        const receipt = yield* receipts.getByCommandId(commandId);
+        return Option.isSome(receipt) &&
+          receipt.value.threadId === threadId &&
+          receipt.value.commandType === "project.assignment" &&
+          receipt.value.status === "rejected"
+          ? receipt.value.error
+          : null;
+      },
+    ),
     waitForThread,
     closeAfterRun,
     closeThread,

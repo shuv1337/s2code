@@ -175,6 +175,7 @@
     "./state/issues": "./src/state/issues.ts",
     "./state/pull-requests": "./src/state/pullRequests.ts",
     "./state/project-grouping": "./src/state/projectGrouping.ts",
+    "./state/project-orchestration": "./src/state/projectOrchestration.ts",
     "./state/scratch-project-title": "./src/state/scratchProjectTitle.ts",
     "./state/relay": "./src/state/relayDiscovery.ts",
     "./state/review": "./src/state/review.ts",

@@ -8,6 +8,10 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { providerMessageTextWithAttachmentPaths } from "./attachmentPrompt.ts";
+import {
+  projectOrchestrationInstructions,
+  stripT3PromptInstructions,
+} from "./orchestrationInstructions.ts";
 
 const document = ChatFileAttachment.make({
   id: ChatAttachmentId.make("file-document"),
@@ -28,6 +32,21 @@ const resolveAttachmentPath = (attachment: { readonly id: string; readonly name:
   `/attachments/${attachment.id}${attachment.name.slice(attachment.name.lastIndexOf("."))}`;
 
 describe("provider attachment prompts", () => {
+  it.effect("keeps attachment paths in the request when replaying an Orchestrator turn", () =>
+    Effect.gen(function* () {
+      const text = "Use the attached spec.";
+      const guidance = projectOrchestrationInstructions("0123456789abcdef");
+      const input = { attachments: [document, image], resolveAttachmentPath };
+      const direct = yield* providerMessageTextWithAttachmentPaths({ ...input, text });
+      const managed = yield* providerMessageTextWithAttachmentPaths({
+        ...input,
+        text: text + guidance,
+      });
+      assert.equal(stripT3PromptInstructions(managed), direct);
+      assert.equal(managed, direct + guidance);
+    }),
+  );
+
   it.effect("lists extracted text only when the host resolves it", () =>
     Effect.gen(function* () {
       const path = "/attachments/report.docx";

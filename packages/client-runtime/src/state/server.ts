@@ -1587,6 +1587,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverPrepareTriage,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    openProjectOrchestrator: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:open-project-orchestrator",
+      tag: WS_METHODS.serverOpenProjectOrchestrator,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     databaseStorage,
     databaseCompactionRecommendations,
     reclaimDatabaseSpace,

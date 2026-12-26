@@ -1,0 +1,114 @@
+import { describe, expect, it } from "@effect/vitest";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+
+import { selectProjectModel } from "./orchestrationModels.ts";
+
+const projectId = ProjectId.make("project:alpha");
+const codexId = ProviderInstanceId.make("codex");
+const claudeId = ProviderInstanceId.make("claudeAgent");
+
+const project: Project = {
+  id: projectId,
+  title: "Alpha",
+  workspaceRoot: "/workspace/alpha",
+  defaultModelSelection: null,
+  scripts: [],
+  createdAt: "2026-08-01T00:00:00.000Z",
+  updatedAt: "2026-08-01T00:00:00.000Z",
+  deletedAt: null,
+};
+
+const makeProvider = (
+  instanceId: ProviderInstanceId,
+  driver: string,
+  modelSlug: string,
+): ServerProvider => ({
+  instanceId,
+  driver: ProviderDriverKind.make(driver),
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  checkedAt: "2026-08-01T00:00:00.000Z",
+  auth: { status: "authenticated" },
+  supportedRuntimeModes: ["approval-required", "full-access"],
+  models: [
+    {
+      slug: modelSlug,
+      name: modelSlug,
+      isCustom: false,
+      capabilities: null,
+    },
+  ],
+  skills: [],
+  slashCommands: [],
+});
+
+describe("selectProjectModel", () => {
+  it("skips a provider disabled for the project and picks a project-enabled provider", () => {
+    const providers = [
+      makeProvider(codexId, "codex", "gpt-5.4"),
+      makeProvider(claudeId, "claudeAgent", "claude-sonnet-4-6"),
+    ];
+    const settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        [claudeId]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+      },
+      projectSettingsOverrides: {
+        [projectId]: {
+          providerInstances: {
+            [codexId]: { enabled: false },
+          },
+        },
+      },
+    };
+
+    const selected = selectProjectModel({
+      project,
+      providers,
+      capable: new Set([codexId, claudeId]),
+      settings,
+      now: Date.parse("2026-08-01T00:00:00.000Z"),
+    });
+
+    expect(selected).toEqual({ instanceId: claudeId, model: "claude-sonnet-4-6" });
+  });
+
+  it("never substitutes another provider when an explicit selection is disabled for the project", () => {
+    const providers = [
+      makeProvider(codexId, "codex", "gpt-5.4"),
+      makeProvider(claudeId, "claudeAgent", "claude-sonnet-4-6"),
+    ];
+    const settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        [claudeId]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+      },
+      projectSettingsOverrides: {
+        [projectId]: {
+          providerInstances: {
+            [codexId]: { enabled: false },
+          },
+        },
+      },
+    };
+
+    const selected = selectProjectModel({
+      project,
+      providers,
+      capable: new Set([codexId, claudeId]),
+      settings,
+      now: Date.parse("2026-08-01T00:00:00.000Z"),
+      explicit: { instanceId: codexId, model: "gpt-5.4" },
+    });
+
+    expect(selected).toBeUndefined();
+  });
+});

@@ -325,6 +325,7 @@ const callSnapshot = (args: Record<string, unknown>) => callTool("preview_snapsh
 const layerRecordingTools = (calls: Array<unknown>) => {
   const RecordingToolkit = Toolkit.make(
     OrchestratorToolkit.tools.delegate_task,
+    OrchestratorToolkit.tools.dispatch_projects,
     OrchestratorToolkit.tools.create_threads,
     OrchestratorToolkit.tools.schedule_task,
     AttachmentToolkit.tools.t3_attachment_prepare_upload,
@@ -349,6 +350,7 @@ const layerRecordingTools = (calls: Array<unknown>) => {
     RecordingToolkit,
     McpToolAccess.toLayer(RecordingToolkit, {
       delegate_task: record,
+      dispatch_projects: record,
       create_threads: record,
       schedule_task: record,
       t3_attachment_prepare_upload: record,
@@ -747,6 +749,27 @@ it.effect.each([
     expect(error).toBeInstanceOf(McpSchema.InvalidParams);
     expect(error.message).toContain('Unknown argument "target.modelName"');
     expect(error.message).toContain("target.model,");
+    expect(calls).toEqual([]);
+  }).pipe(Effect.provide(layerRecordingTools(calls)));
+});
+
+it.effect("rejects misspelled assignment holds and model pins before routing", () => {
+  const calls: Array<unknown> = [];
+  return Effect.gen(function* () {
+    for (const extra of [
+      { held: true },
+      { model: "pinned" },
+      { modelSelection: { instanceId: "test", model: "pinned", option: {} } },
+    ]) {
+      const error = yield* Effect.flip(
+        callTool("dispatch_projects", {
+          clientRequestId: "request",
+          goal: "Test both sides.",
+          assignments: [{ projectId: "project-a", kind: "write", ...extra }],
+        }),
+      );
+      expect(error).toBeInstanceOf(McpSchema.InvalidParams);
+    }
     expect(calls).toEqual([]);
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });

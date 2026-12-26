@@ -1,4 +1,8 @@
 import { backgroundCompactionDescription } from "@t3tools/client-runtime/contract-labels";
+import {
+  projectOrchestrationDescription,
+  projectOrchestrationTitle,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import { T, useGT, useMessages } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
 import { Notice } from "../../components/ui/Notice";
@@ -114,6 +118,13 @@ export function SettingsLabsRouteScreen() {
           icon="arrow.down.right.and.arrow.up.left"
           setting="backgroundCompactionEnabled"
           description={m(backgroundCompactionDescription)}
+        />
+        <MachineBetaSection
+          title={m(projectOrchestrationTitle)}
+          icon="arrow.triangle.branch"
+          capability="projectOrchestration"
+          setting="projectOrchestrationEnabled"
+          description={m(projectOrchestrationDescription)}
         />
       </ScrollView>
     </SettingsScreen>
@@ -332,7 +343,8 @@ type MachineBetaSetting =
   | "fastWorktreeCheckout"
   | "deleteOldToolCalls"
   | "threadGroupsEnabled"
-  | "backgroundCompactionEnabled";
+  | "backgroundCompactionEnabled"
+  | "projectOrchestrationEnabled";
 
 /** One switch per connected machine that offers the beta, since each machine's own setting decides. */
 function MachineBetaSection({
@@ -344,7 +356,11 @@ function MachineBetaSection({
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
-  readonly capability?: "fastWorktreeCheckout" | "deleteOldToolCalls" | "threadGroups";
+  readonly capability?:
+    | "fastWorktreeCheckout"
+    | "deleteOldToolCalls"
+    | "threadGroups"
+    | "projectOrchestration";
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {

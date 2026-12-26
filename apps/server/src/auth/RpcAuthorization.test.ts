@@ -78,6 +78,12 @@ describe("RPC authorization scopes", () => {
     );
   });
 
+  it("requires permission to operate threads before opening the Orchestrator", () => {
+    const method = WS_METHODS.serverOpenProjectOrchestrator;
+    expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    expect(clientRpcRequiredScopes(method, {})).toEqual([AuthOrchestrationOperateScope]);
+  });
+
   it("keeps triage, which seeds an agent that reads logs and the database, behind operate scope", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverPrepareTriage)).toBe(
       AuthOrchestrationOperateScope,

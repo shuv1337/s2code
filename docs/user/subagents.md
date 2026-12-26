@@ -2,6 +2,16 @@
 
 S2Code supports running parallel agents—either spawned natively by a provider or delegated through S2Code's orchestration tools—so a parent thread can split up research, implementation, or reviews across models, worktrees, or machines.
 
+## Coordinate work across projects
+
+Turn on **Project orchestration** in **Settings → Labs** for the environment that contains your projects. Open **Orchestrator** at the top of the thread list. You can start with a plain request.
+
+> Rename the field `name` to `displayName` in the API and Web projects. Test both. Stop before merging.
+
+Name each project and say what needs to stay on hold. The Orchestrator can use an available model for each assignment, or you can request a specific one. If that model is unavailable, the assignment stays on hold while independent work can continue. Code changes run in separate Git worktrees. Research can use a shared checkout.
+
+Follow the linked threads in **Lineage** to check results, answer questions and review approvals. Turning off the Lab removes the top entry and stops new project dispatches. Existing work continues, and turning it back on returns you to the same conversation. You can still use ordinary project threads for direct conversations.
+
 ## Two kinds of subagents
 
 | Type                          | How it starts                                                                                                                                                        | Interactive?                                | Where approvals go                                       |

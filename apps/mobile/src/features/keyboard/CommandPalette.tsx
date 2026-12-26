@@ -57,16 +57,23 @@ import {
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { environmentPresentations } from "../../state/presentation";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { projectOrchestratorEnvironmentIdsAtom } from "../../state/project-orchestrator-atom";
 import { useThreadSearch } from "../../state/queries";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useCanShareWithGuest } from "../threads/useCanShareWithGuest";
 import { useCanMoveThreads } from "../../state/threadHandoff";
 import { useCanMoveThreadWorkspace } from "../threads/useThreadWorkspace";
+import { useOpenProjectOrchestrator } from "../threads/useOpenProjectOrchestrator";
 import {
   threadCanChangeProject,
   threadCanStartHandoff,
 } from "@t3tools/client-runtime/state/peerLinks";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+import {
+  projectOrchestratorTitle,
+  projectOrchestrationKeywords,
+  withoutProjectOrchestratorThreads,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -119,8 +126,12 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   copyThreadReference: "link",
 };
 
+// One action per machine that lists Orchestrator.
+const ORCHESTRATOR_KEY_PREFIX = "orchestrator:";
+
 function itemIcon(item: CommandPaletteItem): AppSymbolName {
   if (item.kind === "thread") return "text.bubble";
+  if (item.key.startsWith(ORCHESTRATOR_KEY_PREFIX)) return "arrow.triangle.branch";
   return ACTION_ICONS[item.key] ?? "ellipsis";
 }
 
@@ -251,6 +262,7 @@ export function CommandPalette(props: {
 }) {
   const navigation = useNavigation();
   const gt = useGT();
+  const m = useMessages();
   const selectTab = useSelectWorkspaceTab();
   const { themeVariables } = useAppearancePreferences();
   const selectDetail = useSelectWorkspaceDetail();
@@ -321,6 +333,10 @@ export function CommandPalette(props: {
     useAtomValue(serverEnvironment.prepareTriage.permissionAtom(triageEnvironmentId)) &&
     triageEnvironmentId !== null &&
     serverConfigs.get(triageEnvironmentId)?.environment.capabilities.triage === true;
+  const orchestratorEnvironmentIds = useAtomValue(projectOrchestratorEnvironmentIdsAtom);
+  const openOrchestrator = useOpenProjectOrchestrator((params) =>
+    selectDetail({ name: "Thread", params }),
+  );
   const canShareWithGuest = useCanShareWithGuest(activeThreadRef?.environmentId ?? null);
   const canMoveThreads = useCanMoveThreads(activeThreadRef?.environmentId ?? null);
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
@@ -437,6 +453,24 @@ export function CommandPalette(props: {
         run: () => void savePreferences({ boringSidebarEnabled: !boringSidebarEnabled }),
       });
     }
+    // After New thread: each listed machine's Orchestrator, in place of its thread below.
+    actions.splice(
+      1,
+      0,
+      ...orchestratorEnvironmentIds.map((environmentId): CommandPaletteItem => {
+        const environmentLabel = savedConnectionsById[environmentId]?.environmentLabel;
+        return {
+          key: `${ORCHESTRATOR_KEY_PREFIX}${environmentId}`,
+          kind: "action",
+          title: m(projectOrchestratorTitle),
+          ...(environments.length > 1 && environmentLabel !== undefined
+            ? { detail: gt`On ${{ environment: environmentLabel }}` }
+            : {}),
+          searchTerms: [m(projectOrchestrationKeywords)],
+          run: () => void openOrchestrator(environmentId),
+        };
+      }),
+    );
     if (canTriage) {
       const triageEnvironmentLabel = savedConnectionsById[triageEnvironmentId]?.environmentLabel;
       actions.push({
@@ -561,7 +595,9 @@ export function CommandPalette(props: {
             }),
         };
       });
-    const threadItems: CommandPaletteItem[] = filterSearchableThreads(threads).map((thread) => {
+    const threadItems: CommandPaletteItem[] = filterSearchableThreads(
+      withoutProjectOrchestratorThreads(threads, orchestratorEnvironmentIds),
+    ).map((thread) => {
       const project = projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId));
       const environment =
         savedConnectionsById[thread.environmentId]?.environmentLabel ?? thread.environmentId;
@@ -605,6 +641,9 @@ export function CommandPalette(props: {
     boringSidebarEnabled,
     savePreferences,
     environments.length,
+    orchestratorEnvironmentIds,
+    openOrchestrator,
+    m,
     canTriage,
     canShareWithGuest,
     canMoveThreads,

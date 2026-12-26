@@ -17,6 +17,8 @@ import {
   OrchestratorMcpCreateThreadsResult,
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpDispatchProjectsInput,
+  OrchestratorMcpDispatchProjectsResult,
   OrchestratorMcpDeleteScheduledTaskInput,
   OrchestratorMcpDeleteScheduledTaskResult,
   OrchestratorMcpEnvironmentTarget,
@@ -125,6 +127,20 @@ const DelegateTaskTool = Tool.make("delegate_task", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const DispatchProjectsTool = Tool.make("dispatch_projects", {
+  description:
+    "For user-requested project orchestration only. Send a shared goal and constraints to independent local project IDs. Include each scope, explicit model and any hold (no launch). Writers use worktrees, research shares a checkout. No secrets. Stop before merging. Report each link, result and missing proof separately.",
+  parameters: OrchestratorMcpDispatchProjectsInput,
+  success: OrchestratorMcpDispatchProjectsResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Dispatch project assignments")
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutProjectOrchestration);
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
@@ -421,6 +437,7 @@ export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   OrchestratorUsageLimitsTool,
   DelegateTaskTool,
+  DispatchProjectsTool,
   TaskStatusTool,
   TaskCancelTool,
   WorkflowStopTool,

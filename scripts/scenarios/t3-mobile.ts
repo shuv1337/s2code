@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 
 import { APP_DIR, MOBILE, MOBILE_T3_HOME } from "../e2e.config.ts";
 import {
+  MOBILE_DEV_IOS_TARGET,
   MOBILE_VARIANTS,
   mobileDevClientAppId,
   mobileDevClientUrl,
@@ -40,7 +41,7 @@ const devClientPath = Effect.gen(function* () {
     yield* HostProcess.HomeDirectory,
     ".cache/t3code/native-clients/artifacts/ios/development",
     fingerprint,
-    "T3CodeDev.app",
+    `${MOBILE_DEV_IOS_TARGET}.app`,
   );
 });
 

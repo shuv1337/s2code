@@ -10,6 +10,7 @@ import {
   withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import { appendPromptContext } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -94,7 +95,7 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
         withMessageReferences(message, session, false),
         previous.createdBy,
       );
-      const joined = [promptText, text].filter((part) => part !== "").join("\n\n");
+      const joined = appendPromptContext(promptText, text);
       const files = [...attachments, ...message.attachments];
       if (
         joined.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS ||

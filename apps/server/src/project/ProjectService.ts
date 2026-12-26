@@ -1,4 +1,5 @@
 import { CommandId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isProjectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -957,6 +958,18 @@ export const make = Effect.gen(function* () {
     );
     if (projectThreads.length > 0 && input.force !== true) {
       return yield* new ProjectNotEmptyError({ projectId });
+    }
+    // Cascades commit child deletions directly. Refuse before deleting even the first sibling.
+    if (
+      projectThreads.some(
+        (thread) => thread.creationSource === "server" && isProjectOrchestratorThreadId(thread.id),
+      )
+    ) {
+      return yield* new ProjectInvalidError({
+        projectId,
+        detail:
+          "The No project workspace contains this environment's Orchestrator conversation and cannot be removed.",
+      });
     }
     // A thread the client did not list was either counted unloaded at its snapshot or changed since.
     // Subagent and side-chat threads are left out: clients neither hold nor count them.
