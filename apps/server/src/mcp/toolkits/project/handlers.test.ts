@@ -53,6 +53,8 @@ const clientLaunchHarness = (input: {
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
   readonly overrideScripts?: readonly ProjectScript[];
+  /** The environment's default model, for a project without its own, turned off in the model list. */
+  readonly hiddenEnvironmentModel?: ModelSelection;
   readonly defaultAutoPull?: boolean;
   readonly launched: Array<ThreadLaunch.ThreadLaunchInput>;
   readonly workspaceRoot?: string;
@@ -70,7 +72,10 @@ const clientLaunchHarness = (input: {
   };
   // The project's own default model, which a test can clear between launches.
   const projectDefaults: { model: ModelSelection | null } = {
-    model: input.overrideModel === undefined ? modelSelection : null,
+    model:
+      input.overrideModel === undefined && input.hiddenEnvironmentModel === undefined
+        ? modelSelection
+        : null,
   };
   const layerDependencies = Layer.mergeAll(
     Layer.mock(ProviderRegistry.ProviderRegistry)({
@@ -83,6 +88,17 @@ const clientLaunchHarness = (input: {
         ? {}
         : { providerInstances: input.providerInstances }),
       fallbackModelSelection: input.fallbackModel ?? null,
+      ...(input.hiddenEnvironmentModel === undefined
+        ? {}
+        : {
+            defaultModelSelection: input.hiddenEnvironmentModel,
+            providerModelPreferences: {
+              [input.hiddenEnvironmentModel.instanceId]: {
+                hiddenModels: [input.hiddenEnvironmentModel.model],
+                modelOrder: [],
+              },
+            },
+          }),
       ...(input.defaultAutoPull === undefined ? {} : { defaultAutoPull: input.defaultAutoPull }),
       ...(input.defaultRuntimeMode === undefined
         ? {}
@@ -1371,6 +1387,47 @@ const deletedProject = (id: ProjectId) => ({
   updatedAt: "2026-01-01T00:00:00.000Z",
   deletedAt: "2026-01-01T00:00:00.000Z",
 });
+
+it.effect("a client's launch passes over a hidden environment default", () =>
+  Effect.gen(function* () {
+    const launched: ThreadLaunch.ThreadLaunchInput[] = [];
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const { projectId, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched,
+      hiddenEnvironmentModel: { instanceId, model: "claude-opus" },
+      providers: [
+        {
+          instanceId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00Z",
+          models: ["claude-opus", "claude-sonnet"].map((slug) => ({
+            slug,
+            name: slug,
+            isCustom: false,
+            capabilities: null,
+          })),
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    yield* toolkit
+      .handle("t3_thread_launch", { projectId, title: "Hidden default" })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(launched[0]?.modelSelection).toEqual({ instanceId, model: "claude-sonnet" });
+  }),
+);
 
 it.effect("an agent cannot delete the built-in scratch project, even with force", () =>
   Effect.gen(function* () {

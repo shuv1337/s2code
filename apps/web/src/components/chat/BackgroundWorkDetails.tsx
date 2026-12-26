@@ -339,6 +339,7 @@ function BackgroundWorkDetailsContent(
                   const followUps = backgroundWorkFollowUpsLabel(members.length - 1, m);
                   const status = (
                     <BackgroundWorkStatus
+                      environmentId={props.environmentId}
                       label={
                         waiting
                           ? gt({ context: "status of background work" })`Waiting`
