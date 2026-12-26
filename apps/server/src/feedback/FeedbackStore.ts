@@ -42,10 +42,13 @@ import {
 } from "./FeedbackReport.ts";
 
 const CARD_PREFIX = "turn-item:feedback-request:";
+// The card can be answered after a restart. Keep older cards and their UUIDs intact.
+const CLI_CARD_PREFIX = `${CARD_PREFIX}cli:`;
 
 /** A requested report waiting for the user's answer, shown in its run. */
 export interface FeedbackCard {
   readonly reportId: string;
+  readonly source: FeedbackSource;
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly nodeId: NodeId;
@@ -127,7 +130,9 @@ const make = Effect.gen(function* () {
         threadId: card.threadId,
         runId: card.runId,
         nodeId: card.nodeId,
-        turnItemId: TurnItemId.make(`${CARD_PREFIX}${card.reportId}`),
+        turnItemId: TurnItemId.make(
+          `${card.source === "cli" ? CLI_CARD_PREFIX : CARD_PREFIX}${card.reportId}`,
+        ),
         preview: card.preview,
         ...(conversationTrace === undefined ? {} : { conversationTrace }),
         feedbackStatus,
@@ -303,8 +308,10 @@ const make = Effect.gen(function* () {
       return yield* fail("not_found");
     }
     if (item.feedbackStatus !== "pending") return yield* fail("already_answered");
+    const cli = item.id.startsWith(CLI_CARD_PREFIX);
     const card = {
-      reportId: item.id.slice(CARD_PREFIX.length),
+      reportId: item.id.slice(cli ? CLI_CARD_PREFIX.length : CARD_PREFIX.length),
+      source: cli ? ("cli" as const) : ("mcp" as const),
       threadId: input.threadId,
       runId: item.runId,
       nodeId: item.nodeId,
@@ -347,7 +354,7 @@ const make = Effect.gen(function* () {
             ...item.preview,
             trace,
             userRequested: true,
-            source: "mcp" as const,
+            source: card.source,
             id: card.reportId,
             threadId: input.threadId,
             createdAt: DateTime.formatIso(yield* DateTime.now),
@@ -362,7 +369,9 @@ const make = Effect.gen(function* () {
           }
           const sent = yield* deliver(
             report,
-            run === undefined ? {} : providerDimensions(providerList, run.modelSelection),
+            run === undefined || card.source === "cli"
+              ? {}
+              : providerDimensions(providerList, run.modelSelection),
           );
           // Telemetry off keeps the report on this machine, so the card says not sent.
           yield* sent ? settle("sent", trace) : settle("cancelled");

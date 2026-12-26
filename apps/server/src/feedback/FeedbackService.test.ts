@@ -19,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { forkCliCommand } from "../cli/invocation.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -130,7 +131,7 @@ const harness = Effect.gen(function* () {
   );
   const items = yield* Ref.make(turnItems);
   const telemetry = yield* Ref.make(true);
-  const runId = yield* Ref.make(RunId.make("run:1"));
+  const runId = yield* Ref.make<RunId | null>(RunId.make("run:1"));
   const events = yield* Ref.make<ReadonlyArray<readonly [string, unknown]>>([]);
   // Every feedback card the service records, in order.
   const cards = yield* Queue.unbounded<CardRecord>();
@@ -388,6 +389,53 @@ const requested = { ...input, userRequested: true };
 const decodeFeedbackInput = Schema.decodeUnknownSync(FeedbackInput);
 const fromThread = { source: "mcp" as const, threadId };
 
+it.effect("reviews CLI feedback on the last started turn without enabling automatic reports", () =>
+  Effect.gen(function* () {
+    const { mode, runId, events, cards, layer } = yield* harness;
+    yield* Ref.set(mode, "on-request");
+    yield* Ref.set(runId, null);
+    yield* Effect.gen(function* () {
+      const feedback = yield* Feedback.FeedbackService;
+      const review = feedback.submit(
+        { ...requested, kind: "missing_capability" },
+        { source: "cli", threadId },
+      );
+      for (const decision of ["decline", "send"] as const) {
+        const proposal = yield* review;
+        expect(proposal).toMatchObject({ status: "awaiting_approval" });
+        const card = yield* Queue.take(cards);
+        expect(proposal).toMatchObject({
+          note: expect.stringContaining(card.turnItemId.split(":").at(-1)!),
+        });
+        expect(card).toMatchObject({
+          threadId,
+          runId: "run:6",
+          nodeId: "node:6",
+          feedbackStatus: "pending",
+        });
+        expect(yield* listFeedbackReports).toEqual([]);
+        expect(yield* Ref.get(events)).toEqual([]);
+        yield* answer(card, decision);
+        expect((yield* Queue.take(cards)).feedbackStatus).toBe(
+          decision === "send" ? "sent" : "declined",
+        );
+      }
+      expect(yield* listFeedbackReports).toMatchObject([
+        {
+          id: expect.any(String),
+          kind: "missing_capability",
+          source: "cli",
+          userRequested: true,
+          sent: true,
+        },
+      ]);
+      expect(yield* Ref.get(events)).toHaveLength(1);
+      expect((yield* Ref.get(events))[0]?.[1]).not.toHaveProperty("provider");
+      expect(yield* Ref.get(mode)).toBe("on-request");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("stores nothing and fails when agent feedback is off", () =>
   Effect.gen(function* () {
     const { mode, events, layer } = yield* harness;
@@ -576,7 +624,7 @@ it.effect(
           "Agent feedback is set to When I ask: send a report only when the user asks for one.",
         );
         expect(yield* refused({}, { source: "cli" })).toBe(
-          "Agent feedback is set to When I ask: ask your agent in a thread to send it, so you can approve what is sent.",
+          `Agent feedback is set to When I ask. Add --thread <id> to review this report in S2Code. Use \`${forkCliCommand("thread list")}\` to find the ID.`,
         );
         yield* Ref.set(mode, "auto");
         expect(yield* Ref.get(events)).toEqual([]);

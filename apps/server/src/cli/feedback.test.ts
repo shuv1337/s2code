@@ -97,6 +97,32 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
       port: 3_773,
     });
     const submit = ["--kind", "bug", "--subject", "general", "--expected", "a", "--actual", "b"];
+    yield* persistServerRuntimeState({ path: runtimeStatePath, state: runtimeState });
+    const review = [...submit, "--thread", "thread-review"];
+    const pending = { status: "awaiting_approval", note: "Review in the thread." };
+    yield* Command.runWith(feedbackCommand, { version: "0.0.0" })([
+      ...review,
+      "--base-dir",
+      baseDir,
+    ]).pipe(
+      Effect.provideService(ThreadToolSessionConnector, () =>
+        Effect.succeed({
+          call: (name, args) => {
+            expect(name).toBe("t3_feedback_review");
+            expect(args).toEqual({
+              kind: "bug",
+              subject: "general",
+              expected: "a",
+              actual: "b",
+              workaround: "",
+              threadId: "thread-review",
+            });
+            return Effect.succeed({ structuredContent: pending });
+          },
+        }),
+      ),
+    );
+    expect((yield* TestConsole.logLines).at(-1)).toBe(JSON.stringify(pending));
     const cases: ReadonlyArray<{
       readonly args: ReadonlyArray<string>;
       readonly running?: false;
@@ -104,6 +130,7 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
       readonly stderr: string;
     }> = [
       { args: submit, call: (tool) => Effect.fail(hidden(tool)), stderr: FEEDBACK_OFF_MESSAGE },
+      { args: review, call: (tool) => Effect.fail(hidden(tool)), stderr: FEEDBACK_OFF_MESSAGE },
       // The list reads this machine's database, never the agent tools.
       { args: ["list"], stderr: FEEDBACK_OFF_MESSAGE },
       {
