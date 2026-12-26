@@ -36,6 +36,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2TurnItem,
+  isMovedThreadId,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
@@ -235,6 +236,8 @@ import {
   validateDelegationAliasTarget,
 } from "../modelAliases/mcpModelAliases.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
+
+import { replaceHiddenModel } from "@t3tools/shared/listedModels";
 
 const TASK_WAKE_EVENTS = [
   { thread: "parent", eventType: "subagent.updated" },
@@ -1868,8 +1871,11 @@ const make = Effect.gen(function* () {
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
     );
-    const selection = resolveProjectSettings(settings, project.id, project).settings
-      .defaultModelSelection;
+    const selection = replaceHiddenModel(
+      { settings, providers: yield* providerRegistry.getProviders },
+      project.id,
+      resolveProjectSettings(settings, project.id, project).settings.defaultModelSelection,
+    );
     if (selection === null)
       return yield* failure(
         "invalid_request",
@@ -2088,7 +2094,10 @@ const make = Effect.gen(function* () {
         threadManagement,
         scope,
         threadId,
-        `Thread ${threadId} is no longer available.`,
+        // Handoff sources of every version match this exact text when an import never landed.
+        scope.client?.linked === true && isMovedThreadId(threadId)
+          ? `Thread ${threadId} is no longer available.`
+          : `Thread ${threadId} was not found.`,
       );
     }
     const input = { projectId: shell.projectId, threadId: shell.id };
