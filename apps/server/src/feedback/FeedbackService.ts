@@ -164,18 +164,25 @@ const make = Effect.fn("FeedbackService.make")(function* (
       (runId === null && caller.source !== "cli")
     )
       return yield* new FeedbackApprovalError({});
+    const isEligibleFallbackRun = (candidate: {
+      readonly startedAt: unknown;
+      readonly status: unknown;
+    }) => candidate.startedAt !== null && candidate.status !== "rolled_back";
     const runs = yield* Effect.gen(function* () {
-      // Records cannot filter on started, so widen past the unstarted (queued) runs the last
-      // read found. Each pass reads more runs than the one before, until it holds enough
-      // started runs or the whole thread.
+      // Records cannot filter on started or rolled_back, so widen past unstarted (queued)
+      // runs—and rolled-back runs when picking a CLI fallback turn—until enough eligible
+      // runs are loaded or the whole thread has been read.
       const window = feedbackTraceWindow(input.turns);
       let limit = window;
       let runs = (yield* threads.getThreadRecords(threadId, ["runs"], { latestRunLimit: limit }))
         .runs;
       while (runs.length === limit) {
-        const unstarted = runs.filter((candidate) => candidate.startedAt === null).length;
-        if (runs.length - unstarted >= window) break;
-        limit = window + unstarted;
+        const excluded = runs.filter(
+          (candidate) =>
+            candidate.startedAt === null || (runId === null && candidate.status === "rolled_back"),
+        ).length;
+        if (runs.length - excluded >= window) break;
+        limit = window + excluded;
         runs = (yield* threads.getThreadRecords(threadId, ["runs"], { latestRunLimit: limit }))
           .runs;
       }
@@ -185,9 +192,7 @@ const make = Effect.fn("FeedbackService.make")(function* (
     // has no conversation to review and must never receive the card.
     const run =
       runId === null
-        ? runs.findLast(
-            (candidate) => candidate.startedAt !== null && candidate.status !== "rolled_back",
-          )
+        ? runs.findLast(isEligibleFallbackRun)
         : (yield* threads
             .getThreadRecords(threadId, ["runs"], { runIds: [runId] })
             .pipe(Effect.mapError(storageError))).runs.find((candidate) => candidate.id === runId);

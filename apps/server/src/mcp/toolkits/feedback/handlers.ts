@@ -2,10 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
 import { forkCliCommand } from "../../../cli/invocation.ts";
-import {
-  automaticFeedbackNote,
-  FEEDBACK_CLI_CLIENT_LABEL,
-} from "../../../feedback/FeedbackReport.ts";
+import { automaticFeedbackNote } from "../../../feedback/FeedbackReport.ts";
 import * as Feedback from "../../../feedback/FeedbackService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -19,7 +16,7 @@ export const layer = McpToolAccess.toLayer(FeedbackToolkit, {
         const feedback = yield* Feedback.FeedbackService;
         return yield* feedback
           .submit(input, {
-            source: scope.client?.label === FEEDBACK_CLI_CLIENT_LABEL ? "cli" : "mcp",
+            source: scope.client?.localCli === true ? "cli" : "mcp",
             ...(scope.thread === undefined ? {} : { threadId: scope.thread.threadId }),
           })
           .pipe(
@@ -61,8 +58,7 @@ export const layer = McpToolAccess.toLayer(FeedbackToolkit, {
       if (!McpInvocationContext.canRequestFeedbackReview(scope)) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
-          message:
-            "Only a full-access client outside a thread can select a feedback review thread.",
+          message: "Only the local CLI with full access can select a feedback review thread.",
         });
       }
       const { threadId, ...fields } = input;

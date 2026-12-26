@@ -133,7 +133,7 @@ export class FeedbackStorageError extends Schema.TaggedError<FeedbackStorageErro
   }
 }
 
-/** The MCP client label `t3 feedback` signs in with, so its reports count as `cli`. */
+/** Display label for `t3 feedback` CLI sessions; CLI provenance comes from the signed `localCli` claim. */
 export const FEEDBACK_CLI_CLIENT_LABEL = "t3 feedback cli";
 
 /** Listed `t3` command paths a report may name. */

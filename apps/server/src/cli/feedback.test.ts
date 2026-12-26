@@ -28,17 +28,23 @@ import {
 import { feedbackCommand } from "./feedback.ts";
 import { ThreadToolSessionConnector } from "./thread.ts";
 
+const issuedSessions: Array<{ readonly label: string; readonly localCli: boolean | undefined }> =
+  [];
+
 vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../auth/EnvironmentAuth.ts")>();
   return {
     ...actual,
     layerRuntime: Layer.mock(actual.EnvironmentAuth)({
-      issueMcpClientSession: () =>
-        Effect.map(DateTime.now, (expiresAt) => ({
-          sessionId: AuthSessionId.make("test-session"),
-          token: "synthetic-token",
-          expiresAt,
-        })),
+      issueMcpClientSession: (input) =>
+        Effect.map(DateTime.now, (expiresAt) => {
+          issuedSessions.push({ label: input.label, localCli: input.localCli });
+          return {
+            sessionId: AuthSessionId.make("test-session"),
+            token: "synthetic-token",
+            expiresAt,
+          };
+        }),
       revokeSession: () => Effect.succeed(true),
     }),
   };
@@ -123,6 +129,7 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
       ),
     );
     expect((yield* TestConsole.logLines).at(-1)).toBe(JSON.stringify(pending));
+    expect(issuedSessions.at(-1)).toMatchObject({ localCli: true });
     const cases: ReadonlyArray<{
       readonly args: ReadonlyArray<string>;
       readonly running?: false;

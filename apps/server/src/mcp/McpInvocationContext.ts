@@ -18,7 +18,6 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
-import { FEEDBACK_CLI_CLIENT_LABEL } from "../feedback/FeedbackReport.ts";
 
 const ALL_MCP_CAPABILITIES = [
   "preview",
@@ -48,6 +47,8 @@ export interface McpClientCaller {
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).
    */
   readonly linked?: boolean | undefined;
+  /** Issued directly by this host's local CLI, never through OAuth registration. */
+  readonly localCli?: boolean | undefined;
   /** When a peer link's session ends unless it is used again, answered as `T3-Link-Expires-At`. */
   readonly linkExpiresAt?: DateTime.Utc | undefined;
   /**
@@ -294,13 +295,13 @@ export const hiddenWhileFeedbackOff = (): boolean => {
   return scope?.agentFeedback !== undefined && scope.agentFeedback !== "off";
 };
 
-/** A label selects the CLI surface. Access still requires the owner's broadest permitted mode. */
+/** Only a local CLI session has this surface; access still requires the owner's broadest permitted mode. */
 export const canRequestFeedbackReview = (scope: McpInvocationScope): boolean => {
   if (
     scope.thread !== undefined ||
     scope.client?.access !== "full-access" ||
     scope.client.linked ||
-    scope.client.label !== FEEDBACK_CLI_CLIENT_LABEL
+    scope.client.localCli !== true
   )
     return false;
   const modes = clientModeCeiling(scope.client);

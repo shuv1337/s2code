@@ -306,6 +306,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
         // the project's default mode, never at this ceiling by default.
         access: "full-access",
         peerLink: false,
+        localCli: true,
         client: { deviceType: "bot" },
       }),
       (session) =>
