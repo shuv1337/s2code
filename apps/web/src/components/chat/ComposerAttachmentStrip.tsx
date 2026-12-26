@@ -5,7 +5,11 @@ import type {
   SnapShotSource,
 } from "@t3tools/contracts/chatAttachment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { addedOrderIndex, formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import {
+  addedOrderIndex,
+  attachmentPickerLimits,
+  formatAttachmentSize,
+} from "@t3tools/client-runtime/state/attachments";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { T, useGT, useMessages, plural, part } from "gt-react";
@@ -854,11 +858,27 @@ export function ComposerAttachInput({
   );
 }
 
+export function ComposerAttachmentLimits({
+  maxFileBytes,
+}: {
+  readonly maxFileBytes: number | null;
+}) {
+  const limits = attachmentPickerLimits(maxFileBytes, useMessages());
+  return (
+    <span className="block text-xs leading-relaxed">
+      {limits.files ? <span className="block">{limits.files}</span> : null}
+      {limits.images}
+    </span>
+  );
+}
+
 export function ComposerAttachButton({
+  maxFileBytes,
   onOpenPicker,
   onPickFolder,
   onAddSecret,
 }: {
+  readonly maxFileBytes: number;
   readonly onOpenPicker: () => void;
   /** Present when a folder can be attached; the button then opens a menu. */
   readonly onPickFolder?: (() => void) | undefined;
@@ -884,6 +904,7 @@ export function ComposerAttachButton({
         label={
           <>
             <T>Attach files</T>
+            <ComposerAttachmentLimits maxFileBytes={maxFileBytes} />
           </>
         }
       >
@@ -910,9 +931,16 @@ export function ComposerAttachButton({
         {icon}
       </SharedTooltipTrigger>
       <MenuPopup align="start" {...composerFloatingLayerProps}>
-        <MenuItem onClick={onOpenPicker}>
-          <FileIcon />
-          <T context="attach menu item, opens a file picker">Files…</T>
+        <MenuItem onClick={onOpenPicker} className="items-start">
+          <FileIcon className="mt-0.5" />
+          <span className="min-w-0 max-w-72 whitespace-normal">
+            <span className="block">
+              <T context="attach menu item, opens a file picker">Files…</T>
+            </span>
+            <span className="text-current/80">
+              <ComposerAttachmentLimits maxFileBytes={maxFileBytes} />
+            </span>
+          </span>
         </MenuItem>
         {onPickFolder ? (
           <MenuItem onClick={onPickFolder}>

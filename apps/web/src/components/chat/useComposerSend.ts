@@ -134,12 +134,13 @@ import {
   type ComposerDispatchMode,
   type ForkLatest,
 } from "@t3tools/client-runtime/state/composer-dispatch";
+import { attachmentBatchLimitMessage } from "@t3tools/client-runtime/state/attachments";
+import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
 import {
   getUploadedAttachments,
   refreshExpiredAttachmentUploads,
   readAttachmentUpload,
   releaseDraftAttachments,
-  retryAttachmentUpload,
   startAttachmentUpload,
 } from "../../lib/attachmentUploadQueue";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -212,23 +213,36 @@ function clearSentStaleModelAlias(
 
 function liveAttachmentCapabilities(
   environmentId: EnvironmentId,
-  files: ReadonlyArray<ComposerFileAttachment>,
+  { files, attachments }: Pick<ReturnType<typeof snapshotComposerSend>, "files" | "attachments">,
   m: M,
 ) {
   const config = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId) ?? null;
   const supportsAttachmentUploads = config !== null;
   return {
     supportsAttachmentUploads,
-    fileBlockReason: fileAttachmentCapabilityBlockReason(
-      {
-        files,
-        environmentId,
-        attachmentUploadsCapabilityKnown: config !== null,
-        supportsAttachmentUploads,
-        ...environmentFileUploadLimit(config, readPreparedConnection(environmentId)),
-      },
-      m,
-    ),
+    fileBlockReason:
+      attachmentBatchLimitMessage(attachments, m) ??
+      (supportsAttachmentUploads
+        ? attachmentUploadBlockReason(
+            {
+              attachments,
+              environmentId,
+              readUpload: readAttachmentUpload,
+              requireReady: false,
+            },
+            m,
+          )
+        : null) ??
+      fileAttachmentCapabilityBlockReason(
+        {
+          files,
+          environmentId,
+          attachmentUploadsCapabilityKnown: config !== null,
+          supportsAttachmentUploads,
+          ...environmentFileUploadLimit(config, readPreparedConnection(environmentId)),
+        },
+        m,
+      ),
   };
 }
 
@@ -685,11 +699,11 @@ export function useComposerSend(input: ComposerSendInput) {
       attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>,
     ) => {
       for (const attachment of attachments) {
-        const upload =
-          readAttachmentUpload(attachment.id)?.status === "failed"
-            ? retryAttachmentUpload
-            : startAttachmentUpload;
-        upload({ environmentId, image: attachment, draftTarget: composerDraftTarget });
+        startAttachmentUpload({
+          environmentId,
+          image: attachment,
+          draftTarget: composerDraftTarget,
+        });
       }
     };
     const warnStrandedThreadContext = (
@@ -765,7 +779,7 @@ export function useComposerSend(input: ComposerSendInput) {
         sendableTerminalContexts,
         replyTo,
       });
-      const capabilities = liveAttachmentCapabilities(environmentId, snapshot.files, m);
+      const capabilities = liveAttachmentCapabilities(environmentId, snapshot, m);
       if (capabilities.fileBlockReason !== null) {
         setThreadError(activeThread.id, capabilities.fileBlockReason);
         return;
@@ -1280,7 +1294,7 @@ export function useComposerSend(input: ComposerSendInput) {
     }
 
     const readLiveAttachmentCapabilities = () =>
-      liveAttachmentCapabilities(environmentId, composerFilesSnapshot, m);
+      liveAttachmentCapabilities(environmentId, sendSnapshot, m);
 
     const multipleTargets: MultipleModelTarget[] = [];
     for (const resolved of resolveMultipleModelTargets(

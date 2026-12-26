@@ -99,9 +99,11 @@ const PNG = Uint8Array.from(
 );
 
 /** Accepts every attachment upload without sending its bytes, until disposed. */
-function acceptAttachmentUploads(): Disposable {
+function acceptAttachmentUploads(failOnce: readonly string[] = []): Disposable {
+  let nextId = 1;
+  const failures = new Set(failOnce);
   const mint = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
-    Effect.succeed({ attachmentId: "upload-1", relativeUrl: "/upload", expiresAt: 0 }),
+    Effect.succeed({ attachmentId: `upload-${nextId++}`, relativeUrl: "/upload", expiresAt: 0 }),
   );
   // Sending verifies each ready upload still exists on the server.
   const verify = answerRpc(WS_METHODS.assetsCreateUrl, () =>
@@ -110,8 +112,10 @@ function acceptAttachmentUploads(): Disposable {
   const status = vi.spyOn(XMLHttpRequest.prototype, "status", "get").mockReturnValue(200);
   const send = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
     this: XMLHttpRequest,
+    body,
   ) {
-    queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
+    const event = body instanceof File && failures.delete(body.name) ? "error" : "load";
+    queueMicrotask(() => this.dispatchEvent(new ProgressEvent(event)));
   });
   return {
     [Symbol.dispose]: () => {
@@ -784,6 +788,53 @@ it("a file picked after the phone composer collapses still attaches", async () =
   input!.dispatchEvent(new Event("change", { bubbles: true }));
 
   await expect.element(page.getByRole("img", { name: "picked.png" })).toBeVisible();
+});
+
+it("keeps a picked batch in the draft until the user removes or retries failed files", async () => {
+  const thread = threadWithHistory("thread-batch", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  using _uploads = acceptAttachmentUploads(["sales.pdf", "notes.pdf"]);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("Compare these reports");
+  const input = document.querySelector<HTMLInputElement>(
+    'form[data-chat-composer-form] input[type="file"]',
+  )!;
+  expect(input.multiple).toBe(true);
+  const files = new DataTransfer();
+  for (const name of ["sales.pdf", "forecast.pdf", "notes.pdf"]) {
+    files.items.add(new File([name], name, { type: "application/pdf" }));
+  }
+  input.files = files.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  const retry = page.getByRole("button", { name: /^Retry upload for sales\.pdf/ });
+  await expect.element(retry).toBeVisible();
+  const remove = page.getByRole("button", { name: "Remove notes.pdf", exact: true });
+  await expect.element(remove).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await userEvent.click(remove);
+  const draft = useComposerDraftStore
+    .getState()
+    .getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, thread.id));
+  expect(draft?.prompt).toContain("Compare these reports");
+  expect(draft?.files.map((file) => file.name)).toEqual(["sales.pdf", "forecast.pdf"]);
+  await expect
+    .element(page.getByText("Retry or remove failed uploads before sending."))
+    .toBeVisible();
+  expect(XMLHttpRequest.prototype.send).toHaveBeenCalledTimes(3);
+  const messages = () =>
+    dispatchedCommands().filter((command) => command.type === "message.dispatch");
+  expect(messages()).toHaveLength(0);
+  await userEvent.click(retry);
+  await userEvent.click(page.getByRole("button", { name: "Submit message", exact: true }));
+  await vi.waitFor(() => expect(messages()).toHaveLength(1));
+  expect(XMLHttpRequest.prototype.send).toHaveBeenCalledTimes(4);
+  expect(messages()[0]).toMatchObject({
+    text: expect.stringContaining("Compare these reports"),
+    attachments: [{ name: "sales.pdf" }, { name: "forecast.pdf" }],
+  });
 });
 
 it("a stashed prompt ending in a file chip restores with the chip", async () => {

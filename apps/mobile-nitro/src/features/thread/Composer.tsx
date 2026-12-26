@@ -117,6 +117,7 @@ import {
   trackDraftImport,
   uploadAttachmentsForSend,
   useAttachmentUploadStatuses,
+  useMaxFileAttachmentBytes,
   useDraftAttachments,
   useDraftImportsPending,
 } from "../../state/composerAttachments.ts";
@@ -921,10 +922,7 @@ export const Composer = memo(function Composer(props: {
     !draftImportsPending(draftKey) &&
     readDraftAttachments(draftKey) === attachments;
   const uploadStatuses = useAttachmentUploadStatuses();
-  const supportsFiles = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-    (config) => config?.environment.capabilities.fileAttachments !== undefined,
-  );
+  const maxFileBytes = useMaxFileAttachmentBytes(environmentId);
   const supportsPastedSecretFiles = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.pastedSecretFiles === true,
@@ -1186,7 +1184,8 @@ export const Composer = memo(function Composer(props: {
   const dictationBusy = phase === "preparing" || transcribing;
   const attachmentBlock = attachmentSendBlockReason(
     environmentId,
-    [...keptAttachments.map(({ id }) => ({ id })), ...attachments],
+    attachments,
+    keptAttachments,
     uploadStatuses,
   );
   const reviewCommentCount = useAtomValue(pendingReviewCommentsAtom(props.threadRef), (comments) =>
@@ -1799,7 +1798,7 @@ export const Composer = memo(function Composer(props: {
     <AttachButton
       size={BUTTON}
       enabled={editable}
-      supportsFiles={supportsFiles}
+      maxFileBytes={maxFileBytes}
       {...(canAddSecret ? { onAddSecret: addSecret } : {})}
       onPick={(source) =>
         void pickDraftAttachments({

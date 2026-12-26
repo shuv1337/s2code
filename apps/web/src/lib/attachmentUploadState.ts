@@ -38,24 +38,27 @@ export function attachmentUploadFailureText(
 
 export function attachmentUploadBlockReason(
   input: {
-    readonly imageIds: ReadonlyArray<string>;
-    readonly uploadsByImageId: Readonly<Record<string, AttachmentUploadState>>;
+    readonly attachments: ReadonlyArray<{ readonly id: string }>;
+    readonly readUpload: (id: string) => AttachmentUploadState | undefined;
+    /** Plain messages may wait for uploads after dispatch. Answers and redirects cannot. */
+    readonly requireReady: boolean;
     readonly environmentId: EnvironmentId;
   },
   resolve: MessageResolver = mSource,
 ): string | null {
   let pending = 0;
 
-  for (const imageId of input.imageIds) {
-    const upload = input.uploadsByImageId[imageId];
-    // Send retries failed uploads, so they must not disable it.
-    if (upload?.status === "failed" && upload.environmentId === input.environmentId) continue;
+  for (const { id } of input.attachments) {
+    const upload = input.readUpload(id);
+    if (upload?.status === "failed" && upload.environmentId === input.environmentId) {
+      return resolve(msg("Retry or remove failed uploads before sending."));
+    }
     if (upload?.status !== "ready" || upload.environmentId !== input.environmentId) {
       pending += 1;
     }
   }
 
-  if (pending > 0) {
+  if (input.requireReady && pending > 0) {
     return pending === 1
       ? resolve(msg("Attachment still uploading"))
       : resolve(msg("Attachments still uploading"));

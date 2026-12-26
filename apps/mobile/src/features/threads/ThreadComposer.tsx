@@ -712,6 +712,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     {
       environmentId: props.environmentId,
       attachments: draftAttachments,
+      keptAttachments: queuedEditAttachments,
       connected: props.connectionState === "connected",
       serverConfig: props.serverConfig,
       connection: preparedConnection,
@@ -1148,9 +1149,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               <ComposerAttachmentButton
                 size={usesLargeControls ? "large" : "regular"}
                 disabled={isEditorLocked}
-                supportsFiles={
-                  props.serverConfig?.environment.capabilities.fileAttachments !== undefined
-                }
+                maxFileBytes={maxFileUploadBytes}
                 onPickMedia={props.onPickDraftMedia}
                 onPickFiles={props.onPickDraftFiles}
                 {...(canAddSecret
