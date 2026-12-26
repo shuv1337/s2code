@@ -27,6 +27,8 @@ On macOS and Windows, S2Code requests the host GPU for smoother Android emulator
 
 Enable **Settings → Devices → Agents can use devices** so agents can drive devices through `agent-device` (restart existing agent sessions after enabling). First iOS tap builds a small test runner once per server (~2 minutes).
 
+Two XCTest sessions on the same iOS simulator can interfere. While a test runs, inspect the screen in the Device panel or use the test’s screenshot attachments. If the agent’s snapshot runner exits, let the test finish and ask the agent to reopen the app and retry the snapshot. Use a separate simulator for interactive work during the test.
+
 When an agent opens a device, it floats over chat by default (disable **Settings → Browser → Auto-show floating preview** to open in the right panel instead). On mobile, tap the device button above the composer to watch and interact.
 
 ## Remote connections
