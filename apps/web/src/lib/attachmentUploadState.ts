@@ -36,7 +36,7 @@ export function attachmentUploadFailureText(
   return upload.reasonMessage === undefined ? upload.reason : resolve(upload.reasonMessage);
 }
 
-export function attachmentUploadBlockReason(
+export function attachmentUploadBlocker(
   input: {
     readonly attachments: ReadonlyArray<{ readonly id: string }>;
     readonly readUpload: (id: string) => AttachmentUploadState | undefined;
@@ -45,13 +45,16 @@ export function attachmentUploadBlockReason(
     readonly environmentId: EnvironmentId;
   },
   resolve: MessageResolver = mSource,
-): string | null {
+): { readonly status: "failed" | "uploading"; readonly message: string } | null {
   let pending = 0;
 
   for (const { id } of input.attachments) {
     const upload = input.readUpload(id);
     if (upload?.status === "failed" && upload.environmentId === input.environmentId) {
-      return resolve(msg("Retry or remove failed uploads before sending."));
+      return {
+        status: "failed",
+        message: resolve(msg("Retry or remove failed uploads before sending.")),
+      };
     }
     if (upload?.status !== "ready" || upload.environmentId !== input.environmentId) {
       pending += 1;
@@ -59,9 +62,13 @@ export function attachmentUploadBlockReason(
   }
 
   if (input.requireReady && pending > 0) {
-    return pending === 1
-      ? resolve(msg("Attachment still uploading"))
-      : resolve(msg("Attachments still uploading"));
+    return {
+      status: "uploading",
+      message:
+        pending === 1
+          ? resolve(msg("Attachment still uploading"))
+          : resolve(msg("Attachments still uploading")),
+    };
   }
   return null;
 }

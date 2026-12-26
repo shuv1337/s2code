@@ -117,6 +117,7 @@ import {
   startAttachmentUpload,
   useAttachmentUploadStore,
 } from "./attachmentUploadQueue";
+import { attachmentUploadBlocker } from "./attachmentUploadState";
 
 type ProgressListener = (event: {
   readonly lengthComputable: boolean;
@@ -616,6 +617,30 @@ describe("attachmentUploadQueue", () => {
       expect(removeCalls).toEqual([]);
     } finally {
       useComposerDraftStore.getState().clearComposerContent(draftId);
+    }
+  });
+
+  it("shows a failed upload before pending uploads for both messages and answers", async () => {
+    const pending = makeImage("pending");
+    const rejected = makeImage("rejected");
+    const batch = {
+      attachments: [pending, rejected],
+      environmentId: firstEnvironment,
+      readUpload: readAttachmentUpload,
+    };
+    for (const image of batch.attachments)
+      startAttachmentUpload({ environmentId: firstEnvironment, image });
+    await Promise.resolve();
+    expect(attachmentUploadBlocker({ ...batch, requireReady: false })).toBeNull();
+    expect(attachmentUploadBlocker({ ...batch, requireReady: true })?.status).toBe("uploading");
+    const settled = awaitAttachmentUploads([rejected.id]);
+    TestXmlHttpRequest.requests[1]!.complete(500);
+    await settled;
+    for (const requireReady of [false, true]) {
+      expect(attachmentUploadBlocker({ ...batch, requireReady })).toEqual({
+        status: "failed",
+        message: "Retry or remove failed uploads before sending.",
+      });
     }
   });
 

@@ -206,7 +206,7 @@ import {
   startAttachmentUpload,
   useAttachmentUploadStore,
 } from "../../lib/attachmentUploadQueue";
-import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
+import { attachmentUploadBlocker } from "../../lib/attachmentUploadState";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import {
@@ -1205,8 +1205,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const requireReady =
     questionAttachmentTarget !== null ||
     pendingApprovals.some((approval) => !heldRequestIds.has(approval.requestId));
-  const uploadBlockReason = supportsAttachmentUploads
-    ? attachmentUploadBlockReason(
+  const uploadBlocker = supportsAttachmentUploads
+    ? attachmentUploadBlocker(
         {
           attachments: draftAttachments,
           environmentId,
@@ -1216,7 +1216,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         m,
       )
     : null;
-  const attachmentWarning = batchLimitError ?? (requireReady ? null : uploadBlockReason);
+  const attachmentWarning =
+    batchLimitError ?? (uploadBlocker?.status === "failed" ? uploadBlocker.message : null);
   const attachmentBlockReason =
     (keys.length
       ? duplicateNames
@@ -1234,7 +1235,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? needsReattachFileCount === 1
         ? gt`Attach the interrupted file again or remove it`
         : gt`Attach the interrupted files again or remove them`
-      : uploadBlockReason);
+      : (uploadBlocker?.message ?? null));
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const addComposerDraftImages = useComposerDraftStore((store) => store.addImages);
   const removeComposerDraftImage = useComposerDraftStore((store) => store.removeImage);

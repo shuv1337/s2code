@@ -135,7 +135,7 @@ import {
   type ForkLatest,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { attachmentBatchLimitMessage } from "@t3tools/client-runtime/state/attachments";
-import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
+import { attachmentUploadBlocker } from "../../lib/attachmentUploadState";
 import {
   getUploadedAttachments,
   refreshExpiredAttachmentUploads,
@@ -218,21 +218,20 @@ function liveAttachmentCapabilities(
 ) {
   const config = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId) ?? null;
   const supportsAttachmentUploads = config !== null;
+  const uploadBlocker = supportsAttachmentUploads
+    ? attachmentUploadBlocker(
+        {
+          attachments,
+          environmentId,
+          readUpload: readAttachmentUpload,
+          requireReady: false,
+        },
+        m,
+      )
+    : null;
   return {
     supportsAttachmentUploads,
     fileBlockReason:
-      attachmentBatchLimitMessage(attachments, m) ??
-      (supportsAttachmentUploads
-        ? attachmentUploadBlockReason(
-            {
-              attachments,
-              environmentId,
-              readUpload: readAttachmentUpload,
-              requireReady: false,
-            },
-            m,
-          )
-        : null) ??
       fileAttachmentCapabilityBlockReason(
         {
           files,
@@ -242,7 +241,10 @@ function liveAttachmentCapabilities(
           ...environmentFileUploadLimit(config, readPreparedConnection(environmentId)),
         },
         m,
-      ),
+      ) ??
+      attachmentBatchLimitMessage(attachments, m) ??
+      uploadBlocker?.message ??
+      null,
   };
 }
 
