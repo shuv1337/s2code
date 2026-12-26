@@ -19980,7 +19980,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
-    if (managementId !== undefined && commandThreadId(command) === managementId) {
+    if (
+      managementId !== undefined &&
+      (commandThreadId(command) === managementId ||
+        (command.type === "thread.fork" && command.sourceThreadId === managementId))
+    ) {
       if (command.type === "thread.delete" && command.onlyIfUnused)
         return { events: [], effects: [] };
       if (

@@ -413,6 +413,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           const thread = makeThread([makeLink(5)]);
           const delegate = ThreadId.make("thread:independent-delegate");
           const nested = ThreadId.make("thread:nested");
+          const launched = ThreadId.make("thread:launched-from-assignment");
           const ancestors = new Map([
             [
               delegate,
@@ -428,6 +429,13 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
                 delegatedFrom: { environmentId, threadId: delegate, title: "Tests" },
               },
             ],
+            [
+              launched,
+              {
+                ...McpToolAccessTestkit.liveThreadShell(launched),
+                launchedFrom: { threadId: delegate },
+              } as ReturnType<typeof v2PullRequestThread>,
+            ],
           ]);
           const descendants: ReadonlyArray<PullRequestTestThread> = [
             { ...thread, id: projectOrchestratorThreadId(environmentId) },
@@ -438,6 +446,14 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
                 parentThreadId: nested,
                 relationshipToParent: "subagent",
                 rootThreadId: nested,
+              },
+            },
+            {
+              ...thread,
+              lineage: {
+                parentThreadId: launched,
+                relationshipToParent: "fork",
+                rootThreadId: launched,
               },
             },
           ];

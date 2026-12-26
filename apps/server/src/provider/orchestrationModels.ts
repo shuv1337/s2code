@@ -6,7 +6,10 @@ import {
   type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts/server";
-import type { ServerSettings } from "@t3tools/contracts/settings";
+import {
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
 import { sanitizeProviderDiagnostic } from "@t3tools/provider-core/server/failure";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { usageLimitInstanceIssue } from "@t3tools/shared/usageLimits";
@@ -93,6 +96,7 @@ export function selectProjectModel(input: {
     const { instanceId, supportedRuntimeModes } = provider;
     if (explicit && explicit.instanceId !== instanceId) continue;
     if (
+      !resolveProjectProviderInstanceEnabled(settings, projectId, instanceId) ||
       providerConstraints(provider, capable.has(instanceId)).length > 0 ||
       (supportedRuntimeModes?.length && !supportedRuntimeModes.includes("approval-required"))
     )

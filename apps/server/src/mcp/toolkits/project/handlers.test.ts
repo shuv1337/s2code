@@ -14,7 +14,11 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
-import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorProjectionError,
+  OrchestratorRuntimeModeAboveCeilingError,
+} from "../../../orchestration-v2/Orchestrator.ts";
+import { ProjectionStoreThreadNotFoundError } from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -166,6 +170,15 @@ const clientLaunchHarness = (input: {
               } as unknown as OrchestrationV2ThreadShell),
         );
       },
+      getThreadRecords: ((threadId: ThreadId) =>
+        threadId === input.callerThread?.id
+          ? Effect.succeed({ thread: input.callerThread })
+          : Effect.fail(
+              new OrchestratorProjectionError({
+                threadId,
+                cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+              }),
+            )) as never,
     }),
     Layer.mock(ThreadLaunch.ThreadLaunchService)({
       checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
@@ -502,6 +515,11 @@ it.effect("a worker launched by a thread starts with that thread's tool override
         activeRunId: "run:bot",
         archivedAt: null,
         deletedAt: null,
+        lineage: {
+          rootThreadId: ThreadId.make("thread:bot"),
+          parentThreadId: null,
+          relationshipToParent: null,
+        },
       } as unknown as OrchestrationV2ThreadShell,
     });
     const toolkit = yield* ProjectToolkit.pipe(
@@ -515,6 +533,56 @@ it.effect("a worker launched by a thread starts with that thread's tool override
 
     expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
   }),
+);
+
+it.effect(
+  "refuses t3_thread_launch from a project assignment thread to preserve the merge hold",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const assignmentId = ThreadId.make(
+        "thread:delegated-task:command%3Amcp%3Aproject-dispatch%253Areq%3Across-project-launch%3A0",
+      );
+      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "approval-required",
+        launched,
+        callerThread: {
+          id: assignmentId,
+          projectId: ProjectId.make("project:client-target"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus",
+          },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          activeRunId: "run:assignment",
+          archivedAt: null,
+          deletedAt: null,
+          lineage: {
+            rootThreadId: assignmentId,
+            parentThreadId: null,
+            relationshipToParent: null,
+          },
+        } as unknown as OrchestrationV2ThreadShell,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const result = yield* toolkit
+        .handle("t3_thread_launch", { projectId, title: "Escape", modelSelection })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+      expect(result.at(-1)?.result).toMatchObject({
+        code: "capability_denied",
+        message: expect.stringContaining("merge hold"),
+      });
+      expect(launched).toEqual([]);
+    }),
 );
 
 it.effect("a launch with a model its provider does not advertise creates no thread", () =>

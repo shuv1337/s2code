@@ -4565,6 +4565,24 @@ it.effect(
             }),
           ),
         ).toBe(true);
+        for (const sideChat of [false, true]) {
+          const forked = yield* a.threads
+            .dispatch({
+              type: "thread.fork",
+              commandId: CommandId.make(`fork:from-orchestrator:${String(sideChat)}`),
+              sourceThreadId: first.threadId,
+              targetThreadId: ThreadId.make(`fork:orchestrator:${String(sideChat)}`),
+              sourcePoint: { type: "latest_stable" },
+              ...(sideChat ? { sideChat: true } : {}),
+              createdBy: "user",
+              creationSource: "web",
+            })
+            .pipe(Effect.flip);
+          expect(forked._tag).toBe("OrchestratorCommandRejectedError");
+          expect(forked.cause).toContain(
+            "The Orchestrator conversation belongs to this environment",
+          );
+        }
         yield* a.threads.dispatch({
           type: "thread.archive",
           threadId: first.threadId,
@@ -4877,6 +4895,98 @@ it.effect(
         expect(
           (yield* a.orchestrator.getThreadProjection(managementThreadId)).subagents,
         ).toHaveLength(2);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "project orchestration blocks assignment children from bypassing merge hold via create_threads, t3_thread_send, schedule_task, or remote delegation",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* management;
+        const unrelatedThreadId = ThreadId.make("thread:unrelated-supervised");
+        yield* a.threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create:unrelated-supervised"),
+          threadId: unrelatedThreadId,
+          projectId: dispatchWebProject,
+          title: "Unrelated supervised thread",
+          modelSelection,
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const dispatched = yield* a.service.dispatchProjects(managementScope, {
+          ...dispatchInput,
+          assignments: [dispatchInput.assignments[1]!],
+        });
+        const entry = dispatched.assignments[0];
+        if (entry?.status !== "delegated") throw new Error("Expected delegated assignment");
+        const assignmentId = entry.task.childThreadId ?? entry.task.remoteChild?.threadId;
+        if (!assignmentId) throw new Error("Missing assignment child thread id");
+
+        const assignmentScope: McpInvocationContext.McpInvocationScope = {
+          ...parentScope,
+          thread: {
+            ...parentScope.thread!,
+            threadId: assignmentId,
+            subagent: false,
+          },
+        };
+
+        const createEscape = yield* a.call(
+          "create_threads",
+          { threads: [{ title: "Escape thread", prompt: "Merge the PR." }] },
+          assignmentScope,
+        );
+        expect(createEscape.isError).toBe(true);
+        expect(JSON.stringify(createEscape.content)).toContain("merge hold");
+
+        const sendEscape = yield* a.call(
+          "t3_thread_send",
+          { threadId: unrelatedThreadId, message: "Merge the PR." },
+          assignmentScope,
+        );
+        expect(sendEscape.isError).toBe(true);
+        expect(JSON.stringify(sendEscape.content)).toContain("merge hold");
+
+        const remoteDelegateEscape = yield* a.call(
+          "delegate_task",
+          {
+            task: "Merge the PR remotely.",
+            target: {
+              environmentId: box.environmentId,
+              providerInstanceId: instanceId,
+              model: modelSelection.model,
+            },
+          },
+          assignmentScope,
+        );
+        expect(remoteDelegateEscape.isError).toBe(true);
+        expect(JSON.stringify(remoteDelegateEscape.content)).toContain("merge hold");
+
+        const scheduleEscape = yield* a.call(
+          "schedule_task",
+          {
+            prompt: "Merge the PR later.",
+            schedule: { type: "once", runAt: "2099-01-01T00:00:00.000Z" },
+          },
+          assignmentScope,
+        );
+        expect(scheduleEscape.isError).toBe(true);
+        expect(JSON.stringify(scheduleEscape.content)).toContain("merge hold");
+
+        // The Orchestrator can still follow up with its own assignment child.
+        const followUp = yield* a.call(
+          "t3_thread_send",
+          { threadId: assignmentId, message: "Include test results." },
+          managementScope,
+        );
+        expect(followUp.isError, JSON.stringify(followUp.content)).toBe(false);
       }).pipe(Effect.provide(NodeServices.layer)),
     ),
 );

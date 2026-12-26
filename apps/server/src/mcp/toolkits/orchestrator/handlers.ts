@@ -7,7 +7,7 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { readCaller } from "../../threadAccess.ts";
+import { PROJECT_HOLD_OWNER_WORK_MESSAGE, readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -175,6 +175,7 @@ const handlers = {
             sendMode,
           });
         }),
+      { projectHoldRefused: PROJECT_HOLD_OWNER_WORK_MESSAGE },
     ),
   ),
   list_scheduled_tasks: McpToolAccess.reads((input) =>
@@ -254,6 +255,7 @@ const handlers = {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           return yield* service.sendToThread(scope, input);
         }),
+      { restrictProjectHoldToDescendants: true },
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.
     (input, environmentId, sent) =>

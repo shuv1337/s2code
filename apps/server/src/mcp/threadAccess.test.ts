@@ -16,7 +16,12 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
-import { assertTargetWithinLimits, readThread } from "./threadAccess.ts";
+import {
+  assertProjectMergeAllowed,
+  assertProjectThreadSendAllowed,
+  assertTargetWithinLimits,
+  readThread,
+} from "./threadAccess.ts";
 
 const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
 const claudeCode: McpInvocationContext.McpClientCaller = {
@@ -174,4 +179,189 @@ it.effect("tells callers when an environmentId was passed as threadId", () =>
     expect(error.message).toContain("t3-thread://v2/<environmentId>/<threadId>");
     expect(error.message).not.toContain("t3_environment_links");
   }),
+);
+
+it.effect(
+  "assertProjectMergeAllowed traverses launchedFrom, delegatedFrom, and lineage and stops on cycles",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const projectId = ProjectId.make("project:thread-access");
+      const assignmentId = ThreadId.make(
+        "thread:delegated-task:command%3Amcp%3Aproject-dispatch%253Areq%3Across-project-launch%3A0",
+      );
+      const launchedId = ThreadId.make("thread:launched-from-assignment");
+      const nestedLaunchedId = ThreadId.make("thread:launched-from-launched");
+      const remoteLaunchedId = ThreadId.make("thread:launched-from-remote-assignment");
+      const ordinaryId = ThreadId.make("thread:ordinary");
+
+      const create = (
+        threadId: ThreadId,
+        extra: {
+          readonly launchedFrom?: {
+            readonly threadId: ThreadId;
+            readonly environmentId?: EnvironmentId;
+          };
+          readonly delegatedFrom?: {
+            readonly environmentId: EnvironmentId;
+            readonly threadId: ThreadId;
+            readonly title: string;
+          };
+        } = {},
+      ) =>
+        orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${threadId}`),
+          threadId,
+          projectId,
+          title: threadId,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "agent",
+          creationSource: "mcp",
+          ...extra,
+        });
+
+      yield* create(assignmentId);
+      yield* create(launchedId, { launchedFrom: { threadId: assignmentId } });
+      yield* create(nestedLaunchedId, { launchedFrom: { threadId: launchedId } });
+      yield* create(remoteLaunchedId, {
+        launchedFrom: {
+          environmentId: EnvironmentId.make("environment:remote"),
+          threadId: assignmentId,
+        },
+      });
+      yield* create(ordinaryId);
+
+      for (const id of [launchedId, nestedLaunchedId, remoteLaunchedId]) {
+        const shell = (yield* threads.getThreadShell(id))!;
+        const error = yield* assertProjectMergeAllowed({
+          scope: client,
+          threads,
+          caller: shell,
+        }).pipe(Effect.flip);
+        expect(error).toMatchObject({
+          code: "capability_denied",
+          message: expect.stringContaining("on hold"),
+        });
+      }
+
+      const ordinaryShell = (yield* threads.getThreadShell(ordinaryId))!;
+      yield* assertProjectMergeAllowed({ scope: client, threads, caller: ordinaryShell });
+
+      // A cyclic provenance graph terminates cleanly without infinite recursion.
+      const cycleA = ThreadId.make("thread:cycle-a");
+      const cycleB = ThreadId.make("thread:cycle-b");
+      const cyclicThreads = new Map([
+        [
+          cycleA,
+          {
+            ...liveThreadShell(cycleA),
+            delegatedFrom: {
+              environmentId: client.environmentId,
+              threadId: cycleB,
+              title: "B",
+            },
+          },
+        ],
+        [
+          cycleB,
+          {
+            ...liveThreadShell(cycleB),
+            delegatedFrom: {
+              environmentId: client.environmentId,
+              threadId: cycleA,
+              title: "A",
+            },
+          },
+        ],
+      ]);
+      const cyclicManagement = ThreadManagement.ThreadManagementService.of({
+        ...threads,
+        getThreadShell: (id) => Effect.succeed(cyclicThreads.get(id) ?? null),
+      });
+      yield* assertProjectMergeAllowed({
+        scope: client,
+        threads: cyclicManagement,
+        caller: cyclicThreads.get(cycleA)!,
+      });
+    }).pipe(Effect.provide(makeThreadsLayer())),
+);
+
+it.effect(
+  "assertProjectThreadSendAllowed permits held threads to send only to their descendants",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const projectId = ProjectId.make("project:thread-access");
+      const assignmentId = ThreadId.make(
+        "thread:delegated-task:command%3Amcp%3Aproject-dispatch%253Areq%3Across-project-launch%3A1",
+      );
+      const childId = ThreadId.make("thread:assignment-child-delegate");
+      const grandchildId = ThreadId.make("thread:assignment-grandchild");
+      const unrelatedId = ThreadId.make("thread:unrelated");
+
+      const create = (
+        threadId: ThreadId,
+        extra: {
+          readonly delegatedFrom?: {
+            readonly environmentId: EnvironmentId;
+            readonly threadId: ThreadId;
+            readonly title: string;
+          };
+          readonly launchedFrom?: { readonly threadId: ThreadId };
+        } = {},
+      ) =>
+        orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`send-test:${threadId}`),
+          threadId,
+          projectId,
+          title: threadId,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "agent",
+          creationSource: "mcp",
+          ...extra,
+        });
+
+      yield* create(assignmentId);
+      yield* create(childId, {
+        delegatedFrom: {
+          environmentId: client.environmentId,
+          threadId: assignmentId,
+          title: "Assignment",
+        },
+      });
+      yield* create(grandchildId, { launchedFrom: { threadId: childId } });
+      yield* create(unrelatedId);
+
+      const assignment = (yield* threads.getThreadShell(assignmentId))!;
+      const child = (yield* threads.getThreadShell(childId))!;
+      const grandchild = (yield* threads.getThreadShell(grandchildId))!;
+      const unrelated = (yield* threads.getThreadShell(unrelatedId))!;
+
+      yield* assertProjectThreadSendAllowed({ scope: client, threads, caller: assignment }, child);
+      yield* assertProjectThreadSendAllowed(
+        { scope: client, threads, caller: assignment },
+        grandchild,
+      );
+      yield* assertProjectThreadSendAllowed({ scope: client, threads, caller: unrelated }, child);
+
+      for (const caller of [assignment, child]) {
+        const refused = yield* assertProjectThreadSendAllowed(
+          { scope: client, threads, caller },
+          unrelated,
+        ).pipe(Effect.flip);
+        expect(refused.code).toBe("capability_denied");
+      }
+    }).pipe(Effect.provide(makeThreadsLayer())),
 );

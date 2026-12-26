@@ -37,10 +37,15 @@ import {
   assertBroadestAccess,
   assertFullAccess,
   assertLiveCaller,
-  assertTargetWithinLimits,
+  assertProjectActionAllowed,
   assertProjectMergeAllowed,
+  assertProjectThreadSendAllowed,
+  assertTargetWithinLimits,
   type Caller,
   loadCaller,
+  PROJECT_HOLD_LAUNCH_MESSAGE,
+  PROJECT_HOLD_OWNER_WORK_MESSAGE,
+  PROJECT_HOLD_REMOTE_SEND_MESSAGE,
   readCaller,
   unavailable,
 } from "./threadAccess.ts";
@@ -209,11 +214,19 @@ export const writes = <P, A, E, R>(
   options?: {
     /** Whether a linked caller may make it, as for uploads its own sends need. */
     readonly linkedCallers?: "allowed" | { readonly refused: string };
+    /** Refuse threads under a project-assignment merge hold, both locally and before forwarding. */
+    readonly projectHoldRefused?: string;
   },
-) =>
-  declare(
+) => {
+  const checked =
+    options?.projectHoldRefused === undefined
+      ? orchestratingCaller
+      : orchestratingCaller.pipe(
+          Effect.tap((caller) => assertProjectActionAllowed(caller, options.projectHoldRefused!)),
+        );
+  return declare(
     (params: P) =>
-      orchestratingCaller.pipe(
+      checked.pipe(
         Effect.tap((caller) =>
           options?.linkedCallers === "allowed"
             ? Effect.void
@@ -224,8 +237,9 @@ export const writes = <P, A, E, R>(
         ),
         Effect.flatMap(() => handle(params)),
       ),
-    () => orchestratingCaller,
+    () => checked,
   );
+};
 
 /**
  * Drives work that runs for this environment's owner in modes its definition picks, such as a
@@ -238,6 +252,7 @@ export const writesOwnerWork = <P, A, E, R>(
   const check = orchestratingCaller.pipe(
     Effect.tap((caller) => assertNotLinked(caller, what)),
     Effect.tap((caller) => assertBroadestAccess(caller, what)),
+    Effect.tap((caller) => assertProjectActionAllowed(caller, PROJECT_HOLD_OWNER_WORK_MESSAGE)),
   );
   return declare(
     (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
@@ -267,6 +282,7 @@ export const writesWithCapability = <P, A, E, R>(
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: { readonly restrictProjectHoldToDescendants?: boolean },
 ) =>
   declare(
     (params: P) =>
@@ -280,6 +296,9 @@ export const writesThreads = <P, A, E, R>(
           if (target !== null && target.deletedAt === null) {
             yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
             yield* assertSameLink(caller, target);
+            if (options?.restrictProjectHoldToDescendants) {
+              yield* assertProjectThreadSendAllowed(caller, target);
+            }
           }
         }
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
@@ -295,7 +314,14 @@ export const writesThreads = <P, A, E, R>(
           ),
         );
       }),
-    () => writingCaller,
+    () =>
+      options?.restrictProjectHoldToDescendants
+        ? writingCaller.pipe(
+            Effect.tap((caller) =>
+              assertProjectActionAllowed(caller, PROJECT_HOLD_REMOTE_SEND_MESSAGE),
+            ),
+          )
+        : writingCaller,
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
@@ -343,9 +369,14 @@ export const startsThreads = <P, A, E, R>(
       Effect.gen(function* () {
         const caller = yield* writingCaller;
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
+        yield* assertProjectActionAllowed(caller, PROJECT_HOLD_LAUNCH_MESSAGE);
         return yield* handle(params, yield* started(caller, params));
       }),
-    (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
+    (params: P) =>
+      writingCaller.pipe(
+        Effect.tap((caller) => assertProjectActionAllowed(caller, PROJECT_HOLD_LAUNCH_MESSAGE)),
+        Effect.flatMap((caller) => started(caller, params)),
+      ),
   );
 };
 

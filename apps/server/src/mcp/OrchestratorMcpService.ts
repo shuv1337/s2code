@@ -198,9 +198,14 @@ import {
   withoutAgentModePicks,
 } from "./delegatedTaskModes.ts";
 import {
+  assertProjectActionAllowed,
+  assertProjectThreadSendAllowed,
   assertSendableThread,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
+  PROJECT_HOLD_LAUNCH_MESSAGE,
+  PROJECT_HOLD_OWNER_WORK_MESSAGE,
+  PROJECT_HOLD_REMOTE_DELEGATE_MESSAGE,
   assertTargetWithinLimits,
   isLiveCallerShell,
   projectDispatchNamespace,
@@ -3180,6 +3185,10 @@ const make = Effect.gen(function* () {
   const service: OrchestratorMcpServiceShape = OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
+      yield* assertProjectActionAllowed(
+        { scope, threads: threadManagement, caller: parent?.thread },
+        PROJECT_HOLD_LAUNCH_MESSAGE,
+      );
       const projectId = yield* resolveProjectTarget(scope, parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
@@ -3285,6 +3294,10 @@ const make = Effect.gen(function* () {
     updateScheduledTask: Effect.fn("OrchestratorMcpService.updateScheduledTask")(
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
+        yield* assertProjectActionAllowed(
+          { scope, threads: threadManagement, caller: parent?.thread },
+          PROJECT_HOLD_OWNER_WORK_MESSAGE,
+        );
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         if (
@@ -4086,6 +4099,15 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(from);
         const scope = yield* requireThreadScope(from, "delegate_task");
+        const caller = yield* threadManagement
+          .getThreadShell(scope.thread.threadId)
+          .pipe(Effect.mapError(threadManagementFailure));
+        if (caller !== null) {
+          yield* assertProjectActionAllowed(
+            { scope, threads: threadManagement, caller },
+            PROJECT_HOLD_REMOTE_DELEGATE_MESSAGE,
+          );
+        }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -4715,6 +4737,10 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
+        yield* assertProjectActionAllowed(
+          { scope, threads: threadManagement, caller: parent.thread },
+          PROJECT_HOLD_LAUNCH_MESSAGE,
+        );
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||
@@ -5339,6 +5365,10 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       yield* assertSendableThread(target.thread, parent?.thread.id);
+      yield* assertProjectThreadSendAllowed(
+        { scope, threads: threadManagement, caller: parent?.thread },
+        target.thread,
+      );
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);

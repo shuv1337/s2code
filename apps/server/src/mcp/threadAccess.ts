@@ -6,6 +6,7 @@ import { CommandId, EnvironmentId, ThreadId, type ProjectId } from "@t3tools/con
 import { isProjectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import {
   isProviderNativeSubagentThread,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -30,6 +31,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -228,41 +230,198 @@ export interface Caller {
   readonly limits: CallerLimits;
 }
 
+type ThreadProvenance = Pick<
+  OrchestrationV2AppThread,
+  "id" | "lineage" | "delegatedFrom" | "launchedFrom"
+>;
+
+export interface ProjectHoldCaller {
+  readonly scope: Pick<McpInvocationContext.McpInvocationScope, "environmentId" | "client">;
+  readonly threads: Pick<
+    ThreadManagement.ThreadManagementService["Service"],
+    "getThreadRecords" | "getThreadShell"
+  >;
+  readonly caller: ThreadProvenance | undefined;
+}
+
 const heldForProjectWork = (id: ThreadId) =>
   isProjectOrchestratorThreadId(id) || isProjectAssignment(id);
 
-export const assertProjectMergeAllowed = Effect.fn("mcp.assertProjectMergeAllowed")(function* ({
+const isThreadNotFoundProjectionError = (error: OrchestratorV2Error): boolean =>
+  error._tag === "OrchestratorProjectionError" &&
+  Predicate.isTagged(error.cause, "ProjectionStoreThreadNotFoundError");
+
+// Shells omit `launchedFrom`, so read the thread row first and fall back to the shell only when absent.
+const readThreadProvenance = (
+  threads: ProjectHoldCaller["threads"],
+  threadId: ThreadId,
+  fallback?: ThreadProvenance,
+): Effect.Effect<ThreadProvenance, OrchestratorMcpFailure> =>
+  threads.getThreadRecords(threadId, []).pipe(
+    Effect.map(({ thread }): ThreadProvenance => thread),
+    Effect.catchIf(isThreadNotFoundProjectionError, () =>
+      fallback !== undefined
+        ? Effect.succeed(fallback)
+        : threads.getThreadShell(threadId).pipe(
+            Effect.mapError(unavailable),
+            Effect.flatMap((shell) =>
+              shell === null ? Effect.fail(unavailable()) : Effect.succeed<ThreadProvenance>(shell),
+            ),
+          ),
+    ),
+    Effect.mapError((error) => (error._tag === "OrchestratorMcpFailure" ? error : unavailable())),
+  );
+
+const provenanceParentRefs = (
+  thread: ThreadProvenance,
+  environmentId: EnvironmentId,
+): ReadonlyArray<{ readonly threadId: ThreadId; readonly local: boolean }> => {
+  const refs: Array<{ readonly threadId: ThreadId; readonly local: boolean }> = [];
+  if (thread.lineage?.rootThreadId !== undefined && thread.lineage.rootThreadId !== thread.id) {
+    refs.push({ threadId: thread.lineage.rootThreadId, local: true });
+  }
+  if (thread.lineage?.parentThreadId != null) {
+    refs.push({ threadId: thread.lineage.parentThreadId, local: true });
+  }
+  if (thread.delegatedFrom != null) {
+    refs.push({
+      threadId: thread.delegatedFrom.threadId,
+      local: thread.delegatedFrom.environmentId === environmentId,
+    });
+  }
+  if (thread.launchedFrom != null) {
+    refs.push({
+      threadId: thread.launchedFrom.threadId,
+      local:
+        thread.launchedFrom.environmentId === undefined ||
+        thread.launchedFrom.environmentId === environmentId,
+    });
+  }
+  return refs;
+};
+
+export const isCallerHeldForProjectWork = Effect.fn("mcp.isCallerHeldForProjectWork")(function* ({
   caller,
   scope,
   threads,
-}: Caller) {
+}: ProjectHoldCaller): Effect.fn.Return<boolean, OrchestratorMcpFailure> {
+  if (caller === undefined) {
+    const sender = scope.client?.senderThread?.threadId;
+    return sender !== undefined && heldForProjectWork(sender);
+  }
+  if (
+    heldForProjectWork(caller.id) ||
+    (caller.lineage?.rootThreadId !== undefined &&
+      heldForProjectWork(caller.lineage.rootThreadId)) ||
+    (caller.delegatedFrom != null && heldForProjectWork(caller.delegatedFrom.threadId)) ||
+    (caller.launchedFrom != null && heldForProjectWork(caller.launchedFrom.threadId))
+  ) {
+    return true;
+  }
+  const start = yield* readThreadProvenance(threads, caller.id, caller);
   const seen = new Set<ThreadId>();
-  let thread = caller;
-  while (thread !== undefined) {
-    const parent = thread.delegatedFrom?.threadId ?? thread.lineage.parentThreadId;
+  const stack: Array<ThreadProvenance> = [start];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (seen.has(current.id)) continue;
+    seen.add(current.id);
     if (
-      heldForProjectWork(thread.id) ||
-      heldForProjectWork(thread.lineage.rootThreadId) ||
-      (parent !== null && heldForProjectWork(parent))
+      heldForProjectWork(current.id) ||
+      (current.lineage?.rootThreadId !== undefined &&
+        heldForProjectWork(current.lineage.rootThreadId))
     ) {
-      return yield* new OrchestratorMcpFailure({
-        code: "capability_denied",
-        message:
-          "Merging and auto-merge are on hold for this project assignment. Return the result to the owner.",
-      });
+      return true;
     }
-    if (
-      parent === null ||
-      (thread.delegatedFrom != null && thread.delegatedFrom.environmentId !== scope.environmentId)
-    )
-      return;
-    if (seen.has(parent)) return yield* unavailable();
-    seen.add(thread.id);
-    const ancestor = yield* threads.getThreadShell(parent).pipe(Effect.mapError(unavailable));
-    if (ancestor === null) return yield* unavailable();
-    thread = ancestor;
+    for (const ref of provenanceParentRefs(current, scope.environmentId)) {
+      if (heldForProjectWork(ref.threadId)) return true;
+      if (ref.local && !seen.has(ref.threadId)) {
+        stack.push(yield* readThreadProvenance(threads, ref.threadId));
+      }
+    }
+  }
+  return false;
+});
+
+const isThreadDescendantOf = Effect.fn("mcp.isThreadDescendantOf")(function* (
+  threads: ProjectHoldCaller["threads"],
+  environmentId: EnvironmentId,
+  target: ThreadProvenance,
+  ancestorId: ThreadId,
+): Effect.fn.Return<boolean, OrchestratorMcpFailure> {
+  if (target.id === ancestorId) return true;
+  const start = yield* readThreadProvenance(threads, target.id, target);
+  const seen = new Set<ThreadId>();
+  const stack: Array<ThreadProvenance> = [start];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (seen.has(current.id)) continue;
+    seen.add(current.id);
+    if (current.id === ancestorId) return true;
+    for (const ref of provenanceParentRefs(current, environmentId)) {
+      if (!ref.local) continue;
+      if (ref.threadId === ancestorId) return true;
+      if (!seen.has(ref.threadId)) {
+        stack.push(yield* readThreadProvenance(threads, ref.threadId));
+      }
+    }
+  }
+  return false;
+});
+
+export const PROJECT_HOLD_LAUNCH_MESSAGE =
+  "Cannot launch an independent thread while this project assignment has a merge hold. Use local delegate_task for child work or return the result to the owner.";
+
+export const PROJECT_HOLD_REMOTE_DELEGATE_MESSAGE =
+  "Cannot delegate to a linked environment while this project assignment has a merge hold. Keep child work in this environment or return the result to the owner.";
+
+export const PROJECT_HOLD_REMOTE_SEND_MESSAGE =
+  "Cannot send to a linked environment while this project assignment has a merge hold. Return the result to the owner.";
+
+export const PROJECT_HOLD_OWNER_WORK_MESSAGE =
+  "Cannot start or change independent owner work while this project assignment has a merge hold. Return the result to the owner.";
+
+export const assertProjectActionAllowed = Effect.fn("mcp.assertProjectActionAllowed")(function* (
+  caller: ProjectHoldCaller,
+  message: string,
+) {
+  if (yield* isCallerHeldForProjectWork(caller)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message,
+    });
   }
 });
+
+export const assertProjectMergeAllowed = Effect.fn("mcp.assertProjectMergeAllowed")(function* (
+  caller: ProjectHoldCaller,
+) {
+  yield* assertProjectActionAllowed(
+    caller,
+    "Merging and auto-merge are on hold for this project assignment. Return the result to the owner.",
+  );
+});
+
+export const assertProjectThreadSendAllowed = Effect.fn("mcp.assertProjectThreadSendAllowed")(
+  function* (caller: ProjectHoldCaller, target: ThreadProvenance) {
+    if (!(yield* isCallerHeldForProjectWork(caller))) return;
+    if (
+      caller.caller !== undefined &&
+      (yield* isThreadDescendantOf(
+        caller.threads,
+        caller.scope.environmentId,
+        target,
+        caller.caller.id,
+      ))
+    ) {
+      return;
+    }
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "Threads under a project assignment merge hold can send only to threads they delegated. Return the result to the owner.",
+    });
+  },
+);
 
 export const readCaller = Effect.fn("mcp.readCaller")(function* () {
   const scope = yield* McpInvocationContext.McpInvocationContext;
