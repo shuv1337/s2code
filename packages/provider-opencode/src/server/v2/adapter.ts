@@ -4355,6 +4355,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
               turn.tools.delete(event.data.id);
               return yield* syncRosterAncestors(state);
             }
+            if (endedShells.get(shellId) === state.sessionId) {
+              shellInfo.delete(shellId);
+              yield* emitTool(state, turn, event.data.id, "completed", {
+                output: textOf(event.data.content),
+                metadata: event.data.metadata,
+              });
+              turn.tools.delete(event.data.id);
+              return yield* syncRosterAncestors(state);
+            }
             shells.set(shellId, {
               state,
               directory: startedIn ?? recovered?.directory ?? ended?.directory ?? state.directory,

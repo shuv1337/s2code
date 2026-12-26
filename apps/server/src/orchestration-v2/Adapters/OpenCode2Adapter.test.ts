@@ -1474,13 +1474,14 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       Effect.gen(function* () {
         const info = shellInfo("sh_late");
         const version = mark === "waiting" ? "2.2.1" : "2.2.6";
+        const moved = mark !== "waiting";
         const gate = makeProviderReplayGate(["launch", "exit"]);
         const offer =
           yield* Deferred.make<ProviderContinuationRequests.ProviderContinuationRequest>();
         const launch = toolOk(
           "call-late",
           "shell",
-          { command: info.command, background: true },
+          { command: info.command, ...(moved ? {} : { background: true }) },
           [{ type: "text", text: "Launched" }],
           { shellID: info.id },
           false,
@@ -1490,7 +1491,18 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           [
             ...promptSeq(),
             execStart(),
+            ...(moved ? steerSeq(STEER_ID, "follow up") : []),
             ...launch.slice(0, 2),
+            ...(moved
+              ? [
+                  ev("session.tool.progress", {
+                    ...toolOf(SESSION, "call-late"),
+                    metadata: { shellID: info.id },
+                  }),
+                  ...req("session.background", { sessionID: SESSION }),
+                  delivered(STEER_ID),
+                ]
+              : []),
             ...reconnected(
               { [SESSION]: { type: "running" } },
               undefined,
@@ -1540,6 +1552,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           { version, replayGate: gate },
         ).pipe(offerLayer((request) => Deferred.succeed(offer, request).pipe(Effect.asVoid)));
         const turn = yield* thread.startTurn("hi");
+        if (moved) yield* turn.steer("follow up");
         yield* Effect.promise(() => gate.waitForReached("launch"));
         const setWait = (awaited: boolean) =>
           session.awaitBackgroundTasks!({
@@ -1557,7 +1570,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             taskId: info.id,
             kind: "command",
             description: info.command,
-            ...(mark === "waiting" ? { awaited: true, needsUserAction: true } : {}),
+            ...(mark === "waiting"
+              ? { awaited: true, needsUserAction: true }
+              : mark === "unmarked"
+                ? { awaited: true }
+                : {}),
           },
         ]);
         gate.release("exit");
@@ -1573,6 +1590,111 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         assert.include(
           commands.map((item) => item.output),
           "ready done",
+        );
+      }),
+  );
+
+  it.effect.each(["exited", "stopped"] as const)(
+    "does not resurrect a recovered shell when its launch result arrives after it %s",
+    (end) =>
+      Effect.gen(function* () {
+        const info = shellInfo("sh_late");
+        const gate = makeProviderReplayGate(["launch"]);
+        const launch = toolOk(
+          "call-late",
+          "shell",
+          { command: info.command },
+          [{ type: "text", text: "Launched" }],
+          { shellID: info.id },
+          false,
+          "launch",
+        );
+        const { harness, session, thread } = yield* openResumed(
+          [
+            ...promptSeq(),
+            execStart(),
+            ...steerSeq(STEER_ID, "follow up"),
+            ...launch.slice(0, 2),
+            ev("session.tool.progress", {
+              ...toolOf(SESSION, "call-late"),
+              metadata: { shellID: info.id },
+            }),
+            ...req("session.background", { sessionID: SESSION }),
+            delivered(STEER_ID),
+            ...reconnected(
+              { [SESSION]: { type: "running" } },
+              undefined,
+              { content: [] },
+              [],
+              [
+                ...req("rpc.call", "<any>", { output: null }),
+                ...reqData("job.list", { kind: "shell" }, [
+                  {
+                    kind: "shell",
+                    shellID: info.id,
+                    sessionID: SESSION,
+                    command: info.command,
+                    status: "running",
+                  },
+                ]),
+                ...req("shell.get", { id: info.id }, dirResp(info)),
+                ...shellOut("ready", 5),
+              ],
+            ),
+            ...openRequests(),
+            ...(end === "exited"
+              ? [
+                  ev("shell.exited", { id: info.id, exit: 0, status: "exited" }),
+                  ...shellOut(" done", 10, 10, { id: info.id, cursor: "5" }),
+                ]
+              : [
+                  ...shellOut("", 5, 5, { id: info.id, cursor: "5" }),
+                  ...req("shell.remove", { id: info.id }),
+                ]),
+            ...launch.slice(2),
+            execOk(),
+          ],
+          { version: "2.2.6", replayGate: gate },
+        );
+        const turn = yield* thread.startTurn("hi");
+        yield* turn.steer("follow up");
+        if (end === "stopped") {
+          yield* harness.awaitEventOf(
+            "provider_thread.updated",
+            (event) =>
+              event.providerThread.pendingBackgroundTasks?.some(
+                (task) => task.taskId === info.id,
+              ) === true,
+          );
+          yield* session.stopTask!({
+            providerThread: thread.currentProviderThread(),
+            taskId: info.id,
+          });
+        }
+        yield* Effect.promise(() => gate.waitForReached("launch"));
+        gate.release("launch");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.deepEqual(thread.currentProviderThread().pendingBackgroundTasks, []);
+        assert.isFalse(yield* session.hasPendingBackgroundWork!);
+        assert.deepEqual(
+          yield* session.awaitBackgroundTasks!({
+            providerThread: thread.currentProviderThread(),
+            taskIds: [info.id],
+            awaited: true,
+            needsUserAction: true,
+          }),
+          { matched: [], unmatchedKind: "finished" },
+        );
+        const commands = harness.turnItems().filter((item) => item.type === "command_execution");
+        assert.deepEqual(
+          commands.map((item) => ({ status: item.status, output: item.output })),
+          [
+            { status: "completed", output: "Launched" },
+            {
+              status: end === "exited" ? "completed" : "interrupted",
+              output: end === "exited" ? "ready done" : "ready",
+            },
+          ],
         );
       }),
   );
