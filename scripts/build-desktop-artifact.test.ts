@@ -2385,7 +2385,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             );
           }
 
-          assert.equal(WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT, 90);
+          assert.equal(WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT, 100);
           assert.equal((yield* validate).fileCount, WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT);
 
           const extraRuntimeFile = path.join(fixture.packagedAppDir, "runtime-file-overflow.bin");
