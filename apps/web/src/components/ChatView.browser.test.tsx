@@ -56,6 +56,7 @@ import {
   readComposerDraftPrompt,
   useComposerDraftStore,
 } from "~/composerDraftStore";
+import { useAttachmentUploadStore } from "~/lib/attachmentUploadQueue";
 import { buildMessageContext } from "~/lib/composerContextRecords";
 import {
   forgetVoiceRecording,
@@ -814,7 +815,11 @@ it("keeps a picked batch in the draft until the user removes or retries failed f
   const remove = page.getByRole("button", { name: "Remove notes.pdf", exact: true });
   await expect.element(remove).toBeVisible();
   await userEvent.keyboard("{Enter}");
+  const uploadStates = () => Object.values(useAttachmentUploadStore.getState().uploadsByImageId);
+  expect(uploadStates().filter((upload) => upload.status === "failed")).toHaveLength(2);
   await userEvent.click(remove);
+  // A failed upload that outlives its chip would start again on the next reconnect.
+  expect(uploadStates().filter((upload) => upload.status === "failed")).toHaveLength(1);
   const draft = useComposerDraftStore
     .getState()
     .getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, thread.id));
@@ -835,6 +840,72 @@ it("keeps a picked batch in the draft until the user removes or retries failed f
     text: expect.stringContaining("Compare these reports"),
     attachments: [{ name: "sales.pdf" }, { name: "forecast.pdf" }],
   });
+});
+
+it("retries, removes and restores annotations whose screenshot failed to upload", async () => {
+  const thread = threadWithHistory("thread-annotations", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  using _uploads = acceptAttachmentUploads(["first.png", "second.png"]);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  await act(async () => {
+    const store = useComposerDraftStore.getState();
+    for (const id of ["first", "second"]) {
+      const file = new File([PNG], `${id}.png`, { type: "image/png" });
+      store.addImages(threadRef, [
+        {
+          type: "image",
+          id,
+          name: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+          previewUrl: URL.createObjectURL(file),
+          file,
+        },
+      ]);
+      store.addPreviewAnnotation(threadRef, {
+        id,
+        pageUrl: `https://${id}.test`,
+        pageTitle: id,
+        comment: `Fix ${id}`,
+        elements: [],
+        regions: [],
+        strokes: [],
+        styleChanges: [],
+        screenshot: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      });
+    }
+  });
+  const retries = page.getByRole("button", { name: /^Retry upload for / });
+  await vi.waitFor(() => expect(retries.elements()).toHaveLength(2));
+  const uploadStatus = (id: string) =>
+    useAttachmentUploadStore.getState().uploadsByImageId[id]?.status;
+
+  await userEvent.click(retries.first());
+  await vi.waitFor(() => expect(uploadStatus("first")).toBe("ready"));
+  await vi.waitFor(() => expect(retries.elements()).toHaveLength(1));
+
+  await userEvent.click(page.getByRole("button", { name: /^Remove / }));
+  await vi.waitFor(() => expect(retries.elements()).toHaveLength(0));
+  expect(uploadStatus("second")).toBeUndefined();
+  expect(
+    useComposerDraftStore
+      .getState()
+      .getComposerDraft(threadRef)
+      ?.images.map((image) => image.id),
+  ).toEqual(["first"]);
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await vi.waitFor(() => expect(uploadStatus("second")).toBe("ready"));
+  await userEvent.click(page.getByRole("button", { name: "Submit message", exact: true }));
+  await vi.waitFor(() =>
+    expect(
+      dispatchedCommands().filter((command) => command.type === "message.dispatch"),
+    ).toMatchObject([{ attachments: [{ name: "first.png" }, { name: "second.png" }] }]),
+  );
 });
 
 it("a stashed prompt ending in a file chip restores with the chip", async () => {

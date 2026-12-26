@@ -115,6 +115,7 @@ import {
   releaseDraftAttachments,
   retryAttachmentUpload,
   startAttachmentUpload,
+  stopRemovedAttachmentUpload,
   useAttachmentUploadStore,
 } from "./attachmentUploadQueue";
 import { attachmentUploadBlocker } from "./attachmentUploadState";
@@ -718,6 +719,42 @@ describe("attachmentUploadQueue", () => {
       status: "ready",
       environmentId: firstEnvironment,
     });
+  });
+
+  it("never uploads a removed file again on reconnect, and uploads it once undo restores it", async () => {
+    const file = makeFile("removed-after-failure");
+    const input = { environmentId: firstEnvironment, image: file };
+    startAttachmentUpload(input);
+    await Promise.resolve();
+    const failed = awaitAttachmentUploads([file.id]);
+    TestXmlHttpRequest.requests[0]!.fail();
+    await failed;
+    expect(readAttachmentUpload(file.id)?.status).toBe("failed");
+
+    stopRemovedAttachmentUpload(file.id);
+    const bystander = makeFile("bystander");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: bystander });
+    await Promise.resolve();
+    const bystanderFailed = awaitAttachmentUploads([bystander.id]);
+    TestXmlHttpRequest.requests[1]!.fail();
+    await bystanderFailed;
+    setConnected(firstEnvironment, false);
+    setConnected(firstEnvironment, true);
+    // The file still in the draft retries, which shows the reconnect was handled.
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(3));
+    expect(TestXmlHttpRequest.requests[2]!.body).toBe(bystander.file);
+    expect(readAttachmentUpload(file.id)).toBeUndefined();
+
+    startAttachmentUpload(input);
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(4));
+    const restored = awaitAttachmentUploads([file.id]);
+    TestXmlHttpRequest.requests[3]!.complete();
+    await restored;
+    expect(readAttachmentUpload(file.id)?.status).toBe("ready");
+
+    // Undo also needs the finished upload of a removed file.
+    stopRemovedAttachmentUpload(file.id);
+    expect(readAttachmentUpload(file.id)?.status).toBe("ready");
   });
 
   it("uses a single POST for files over 32 MiB when chunkedUploads is absent", async () => {

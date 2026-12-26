@@ -202,6 +202,7 @@ import { prepareImageForAttachment } from "../../lib/imageCompression";
 import {
   releaseAttachmentUpload,
   releaseDraftAttachment,
+  stopRemovedAttachmentUpload,
   retryAttachmentUpload,
   startAttachmentUpload,
   useAttachmentUploadStore,
@@ -1071,12 +1072,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     // Without it a failed file's name keeps opening its preview, as it did before the retry.
     ...(canOperateThread
       ? {
-          retryFileUpload: (fileId: string) => {
-            const file = composerFiles.find((candidate) => candidate.id === fileId);
-            if (!file) return;
+          retryUpload: (attachmentId: string) => {
+            const attachment = [...composerImages, ...composerFiles].find(
+              (candidate) => candidate.id === attachmentId,
+            );
+            if (!attachment) return;
             retryAttachmentUpload({
               environmentId,
-              image: file,
+              image: attachment,
               draftTarget: attachmentDraftTarget,
             });
           },
@@ -2321,6 +2324,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       retained: retainedContextPayloads,
     });
     for (const annotationId of attachmentChanges.annotationIdsToRemove) {
+      stopRemovedAttachmentUpload(annotationId);
       removeComposerDraftPreviewAnnotation(composerDraftTarget, annotationId);
     }
     for (const restored of attachmentChanges.annotationsToRestore) {
@@ -2330,6 +2334,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
     }
     for (const fileId of attachmentChanges.filesToRemove) {
+      stopRemovedAttachmentUpload(fileId);
       removeComposerDraftFile(attachmentDraftTarget, fileId);
     }
     if (attachmentChanges.filesToRestore.length > 0) {

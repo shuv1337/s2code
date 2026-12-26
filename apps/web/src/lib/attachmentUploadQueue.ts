@@ -657,25 +657,39 @@ export function releasePersistedAttachmentUpload(input: {
   deletePendingUpload(input.environmentId, input.attachmentId);
 }
 
+/** Drops the current attempt and goes back to the upload that finished before it, if any. */
+function resetAttachmentUpload(imageId: string): void {
+  const upload = readAttachmentUpload(imageId);
+  const held = heldUploads.get(imageId);
+  cancelAttachmentUpload(imageId);
+  // The failed upload stays cached until dropped, and the next start must be a fresh one.
+  if (held) uploads.invalidate(jobKey(held.job));
+  if (upload?.status === "failed" && upload.attachmentId) {
+    deletePendingUpload(upload.environmentId, upload.attachmentId);
+  }
+  if (upload && "previous" in upload && upload.previous) {
+    setUploadState(imageId, upload.previous);
+  } else {
+    clearUploadState(imageId);
+  }
+}
+
+/**
+ * Stops the unfinished upload of an attachment whose chip was removed, so a reconnect cannot
+ * retry it. A finished upload stays, because undo can still bring the attachment back.
+ */
+export function stopRemovedAttachmentUpload(imageId: string): void {
+  const upload = readAttachmentUpload(imageId);
+  if (upload && upload.status !== "ready") resetAttachmentUpload(imageId);
+}
+
 export function retryAttachmentUpload(input: {
   readonly environmentId: EnvironmentId;
   readonly image: ComposerImageAttachment | ComposerFileAttachment;
   readonly draftTarget?: ComposerThreadTarget;
 }): void {
   if (!canOperate(input.environmentId)) return;
-  const previous = readAttachmentUpload(input.image.id);
-  const held = heldUploads.get(input.image.id);
-  cancelAttachmentUpload(input.image.id);
-  // The failed upload stays cached until dropped, and the retry must start a fresh one.
-  if (held) uploads.invalidate(jobKey(held.job));
-  if (previous?.status === "failed" && previous.attachmentId) {
-    deletePendingUpload(previous.environmentId, previous.attachmentId);
-  }
-  if (previous && "previous" in previous && previous.previous) {
-    setUploadState(input.image.id, previous.previous);
-  } else {
-    clearUploadState(input.image.id);
-  }
+  resetAttachmentUpload(input.image.id);
   startAttachmentUpload(input);
 }
 

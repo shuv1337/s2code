@@ -20,8 +20,14 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { videoMimeType } from "@t3tools/shared/video";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
-import { MessageCircleIcon, MousePointerClickIcon, QuoteIcon, XIcon } from "lucide-react";
-import { createContext, type ReactElement, type ReactNode, use } from "react";
+import {
+  MessageCircleIcon,
+  MousePointerClickIcon,
+  QuoteIcon,
+  RefreshCwIcon,
+  XIcon,
+} from "lucide-react";
+import { type ComponentProps, createContext, type ReactElement, type ReactNode, use } from "react";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import { ComposerContextActionsContext } from "./composerContextActions";
@@ -84,6 +90,7 @@ export type ComposerDraftContextRecord =
       kind: "preview-annotation";
       record: PreviewAnnotationPayload;
       screenshot?: ComposerImageAttachment | undefined;
+      upload?: AttachmentUploadState | undefined;
     }
   | {
       kind: "image";
@@ -190,6 +197,7 @@ export function composerContextRecordsFromDraft(input: {
       kind: "preview-annotation",
       record,
       screenshot: imagesById.get(record.id),
+      upload: imagesById.has(record.id) ? input.uploadsByImageId?.[record.id] : undefined,
     });
   }
   for (const record of input.threadContexts ?? []) {
@@ -208,6 +216,8 @@ function ContextChip(props: {
   details: ReactNode;
   detailsMode: ContextPresentationCapability["details"];
   kind: ContextChipKind;
+  /** Marks the chip as failed and says why next to its name for assistive technology. */
+  failure?: string | undefined;
 }) {
   const m = useMessages();
   const kindLabel = m(props.kindLabel);
@@ -217,7 +227,8 @@ function ContextChip(props: {
         kind={props.kind}
         icon={props.icon}
         label={props.label}
-        accessibleLabel={kindLabel + ", " + props.label}
+        accessibleLabel={[kindLabel, props.label, props.failure].filter(Boolean).join(", ")}
+        state={props.failure ? "invalid" : undefined}
       >
         {props.details}
       </ContextChipPopover>
@@ -279,6 +290,17 @@ function ImageContextChip(props: {
   );
 }
 
+function FailedUploadButton(props: ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-destructive-foreground hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      onMouseDown={(event) => event.preventDefault()}
+      {...props}
+    />
+  );
+}
+
 function FileContextChip(props: {
   record: ComposerFileAttachment;
   upload: AttachmentUploadState | undefined;
@@ -295,7 +317,7 @@ function FileContextChip(props: {
   const isVideo = videoMimeType(props.record) !== null;
   // A failed file has no row in the composer, so its name carries the retry.
   const retry =
-    !needsReattach && props.upload?.status === "failed" ? actions.retryFileUpload : undefined;
+    !needsReattach && props.upload?.status === "failed" ? actions.retryUpload : undefined;
   const record = props.record;
   const duration = voiceMessageDuration(record);
   const displayName = duration === null ? record.name : messages(msg("Voice"));
@@ -356,15 +378,9 @@ function FileContextChip(props: {
   return (
     <span className="inline-flex max-w-full items-center align-middle">
       {chip}
-      <button
-        type="button"
-        aria-label={gt`Remove ${{ name: displayName }}`}
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-destructive-foreground hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={props.onRemove}
-      >
+      <FailedUploadButton aria-label={gt`Remove ${{ name: displayName }}`} onClick={props.onRemove}>
         <XIcon className="size-3.5" />
-      </button>
+      </FailedUploadButton>
     </span>
   );
 }
@@ -526,13 +542,21 @@ function ComposerReviewCommentDetails({ comment }: { comment: ReviewCommentConte
 function PreviewAnnotationContextChip(props: {
   annotation: PreviewAnnotationPayload;
   screenshot: ComposerImageAttachment | undefined;
+  upload: AttachmentUploadState | undefined;
   detailsMode: ContextPresentationCapability["details"];
+  onRemove: (() => void) | undefined;
 }) {
+  const gt = useGT();
   const m = useMessages();
-  return (
+  const { retryUpload } = use(ComposerContextActionsContext);
+  const label = previewAnnotationContextLabel(props.annotation, m);
+  const failure =
+    props.upload?.status === "failed" ? attachmentUploadFailureText(props.upload, m) : undefined;
+  const chip = (
     <ContextChip
       icon={<MousePointerClickIcon />}
-      label={previewAnnotationContextLabel(props.annotation, m)}
+      label={label}
+      failure={failure}
       kindLabel={msg("Preview annotation")}
       details={
         <ComposerPreviewAnnotationDetails
@@ -543,6 +567,31 @@ function PreviewAnnotationContextChip(props: {
       detailsMode={props.detailsMode}
       kind="preview-annotation"
     />
+  );
+  if (failure === undefined) return chip;
+  // The screenshot has no row of its own in the composer, so its chip carries both ways out.
+  return (
+    <span className="inline-flex max-w-full items-center align-middle">
+      {chip}
+      {retryUpload ? (
+        <SharedTooltipTrigger
+          render={
+            <FailedUploadButton
+              aria-label={gt`Retry upload for ${{ name: label }}`}
+              onClick={() => retryUpload(props.annotation.id)}
+            />
+          }
+          label={failure}
+        >
+          <RefreshCwIcon className="size-3.5" />
+        </SharedTooltipTrigger>
+      ) : null}
+      {props.onRemove ? (
+        <FailedUploadButton aria-label={gt`Remove ${{ name: label }}`} onClick={props.onRemove}>
+          <XIcon className="size-3.5" />
+        </FailedUploadButton>
+      ) : null}
+    </span>
   );
 }
 
@@ -694,7 +743,9 @@ const composerContextPresentationRegistry = createContextPresentationRegistry<
           <PreviewAnnotationContextChip
             annotation={entry.record}
             screenshot={entry.screenshot}
+            upload={entry.upload}
             detailsMode={definition.capabilities.details}
+            onRemove={context.onRemove}
           />
         ) : (
           <UnresolvedContextChip label={context.label} />
