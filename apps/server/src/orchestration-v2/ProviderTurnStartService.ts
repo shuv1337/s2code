@@ -71,6 +71,7 @@ import {
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EventSink from "./EventSink.ts";
+import * as ProjectOrchestration from "./ProjectOrchestration.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import {
   backgroundCompactionApplyReason,
@@ -503,6 +504,9 @@ export const layer: Layer.Layer<
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     // Optional so the orchestration core keeps running without the provider registry in tests.
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+    const projectOrchestration = yield* Effect.serviceOption(
+      ProjectOrchestration.ProjectOrchestration,
+    );
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -2077,10 +2081,14 @@ export const layer: Layer.Layer<
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const userText =
+      const requestText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+      const userText =
+        Option.isSome(projectOrchestration) && !goalCommand && !isProviderCommand(providerMessage)
+          ? yield* projectOrchestration.value.preparePrompt(projection.thread, message, requestText)
+          : requestText;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
       const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);

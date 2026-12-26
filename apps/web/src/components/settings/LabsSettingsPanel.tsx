@@ -2,6 +2,10 @@ import {
   backgroundCompactionDescription,
   managedCapabilityDenial,
 } from "@t3tools/client-runtime/contract-labels";
+import {
+  projectOrchestrationDescription,
+  projectOrchestrationTitle,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
 import { TriangleAlertIcon, XIcon } from "lucide-react";
@@ -58,6 +62,7 @@ export function LabsSettingsPanel() {
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         {/* Clerk is only mounted when this build has T3 Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
+        <ProjectOrchestrationRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
         <ModelAliasesSettings />
@@ -513,6 +518,42 @@ function DeleteOldToolCallsRow() {
           checked={settings.deleteOldToolCalls}
           onCheckedChange={(checked) => updateSettings({ deleteOldToolCalls: Boolean(checked) })}
           aria-label={gt`Delete old tool calls`}
+        />
+      }
+    />
+  );
+}
+
+function ProjectOrchestrationRow() {
+  const searchableSetting = useSearchableSetting();
+  const { scope, connectedEnvironments } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const m = useMessages();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    connectedEnvironments.length === 0 ||
+    connectedEnvironments.some(
+      (environment) =>
+        environment.serverConfig?.environment.capabilities.projectOrchestration !== true,
+    )
+  )
+    return null;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("project-orchestration")}
+      settingKeys={["projectOrchestrationEnabled"]}
+      description={m(projectOrchestrationDescription)}
+      control={
+        <ScopedSwitch
+          settingKeys={["projectOrchestrationEnabled"]}
+          checked={settings.projectOrchestrationEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ projectOrchestrationEnabled: Boolean(checked) })
+          }
+          aria-label={m(projectOrchestrationTitle)}
         />
       }
     />

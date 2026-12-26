@@ -1,3 +1,4 @@
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import {
   EnvironmentId,
   GitRefName,
@@ -102,13 +103,14 @@ const invocation = (
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
   client?: McpInvocationContext.McpClientCaller,
   inThread = true,
+  threadId = THREAD_ID,
 ): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("environment-1"),
   requestNamespace: "provider-session-1",
   thread:
     inThread && client === undefined
       ? {
-          threadId: THREAD_ID,
+          threadId,
           providerSessionId: "provider-session-1",
           providerInstanceId: ProviderInstanceId.make("codex"),
         }
@@ -198,6 +200,7 @@ function makeLink(
 
 interface HarnessOptions {
   readonly thread?: PullRequestTestThread;
+  readonly ancestors?: ReadonlyMap<ThreadId, ReturnType<typeof v2PullRequestThread>>;
   readonly project?: OrchestrationProjectShell;
   readonly reject?: (command: OrchestrationCommand) => string | null;
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
@@ -364,7 +367,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
                   activeRunId: RunId.make("run:pr-test"),
                   status: "running",
                 }
-              : McpToolAccessTestkit.liveThreadShell(id),
+              : (options.ancestors?.get(id) ?? McpToolAccessTestkit.liveThreadShell(id)),
           ),
       }),
     ),
@@ -390,7 +393,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       ),
       Effect.provideService(
         McpInvocationContext.McpInvocationContext,
-        invocation(capabilities, options.client, inThread),
+        invocation(capabilities, options.client, inThread, thread.id),
       ),
       Effect.provide(layerDependencies),
     );
@@ -399,6 +402,61 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
 
 it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
   describe("pull request toolkit handlers", () => {
+    it.effect(
+      "refuses merges and auto-merge from project assignments before contacting a forge",
+      () =>
+        Effect.gen(function* () {
+          const environmentId = EnvironmentId.make("environment-1");
+          const assignment = ThreadId.make(
+            "thread:delegated-task:command%3Amcp%3Aproject-dispatch%253Arequest%3Across-project-launch%3A0",
+          );
+          const thread = makeThread([makeLink(5)]);
+          const delegate = ThreadId.make("thread:independent-delegate");
+          const nested = ThreadId.make("thread:nested");
+          const ancestors = new Map([
+            [
+              delegate,
+              {
+                ...McpToolAccessTestkit.liveThreadShell(delegate),
+                delegatedFrom: { environmentId, threadId: assignment, title: "API" },
+              },
+            ],
+            [
+              nested,
+              {
+                ...McpToolAccessTestkit.liveThreadShell(nested),
+                delegatedFrom: { environmentId, threadId: delegate, title: "Tests" },
+              },
+            ],
+          ]);
+          const descendants: ReadonlyArray<PullRequestTestThread> = [
+            { ...thread, id: projectOrchestratorThreadId(environmentId) },
+            { ...thread, id: assignment },
+            {
+              ...thread,
+              lineage: {
+                parentThreadId: nested,
+                relationshipToParent: "subagent",
+                rootThreadId: nested,
+              },
+            },
+          ];
+          for (const child of descendants) {
+            const harness = yield* makeHarness({ thread: child, ancestors });
+            for (const auto of [false, true]) {
+              const error = yield* harness
+                .call("pull_request_merge", { expectedHeadSha: "head-1", auto })
+                .pipe(Effect.flip);
+              expect(error).toMatchObject({
+                code: "capability_denied",
+                message: expect.stringContaining("on hold"),
+              });
+            }
+            expect(yield* Ref.get(harness.commands)).toEqual([]);
+          }
+        }),
+    );
+
     it.effect("refuses a credential without the pull-requests capability", () =>
       Effect.gen(function* () {
         const harness = yield* makeHarness();

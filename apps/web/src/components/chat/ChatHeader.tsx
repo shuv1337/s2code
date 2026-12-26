@@ -15,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
+import { projectOrchestratorDisplayTitle } from "@t3tools/client-runtime/state/project-orchestration";
 import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
@@ -89,7 +90,7 @@ function resolveRenameCommit(input: {
 export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
-  activeThreadTitle,
+  activeThreadTitle: rawActiveThreadTitle,
   activeThreadLinkOrigin,
   isServerThread,
   activeProject,
@@ -105,6 +106,14 @@ export const ChatHeader = memo(function ChatHeader({
 }: ChatHeaderProps) {
   const gt = useGT();
   const m = useMessages();
+  const activeThreadTitle = projectOrchestratorDisplayTitle(
+    {
+      environmentId: activeThreadEnvironmentId,
+      id: activeThreadId,
+      title: rawActiveThreadTitle,
+    },
+    m,
+  );
   const projects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const iconFallbacks = useProjectIconFallbacks(activeProject, projectGroupingSettings);

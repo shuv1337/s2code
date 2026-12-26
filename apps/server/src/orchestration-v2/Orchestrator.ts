@@ -1,3 +1,4 @@
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
@@ -2182,9 +2183,17 @@ const threadIdsNeedingBodies = (command: DispatchCommand): ReadonlyArray<ThreadI
   }
 };
 
+// A client can supply both a thread ID and a creation source. Only the native opener owns this ID.
+export const OpeningProjectOrchestrator = Context.Reference<boolean>(
+  "t3/orchestration-v2/OpeningProjectOrchestrator",
+  { defaultValue: () => false },
+);
+
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const identity = Option.getOrUndefined(yield* Effect.serviceOption(ServerEnvironmentIdentity));
   const localEnvironmentId = yield* identity?.getEnvironmentId ?? Effect.undefined;
+  const managementId =
+    localEnvironmentId === undefined ? undefined : projectOrchestratorThreadId(localEnvironmentId);
   const delegatedCompletionWakeDetail = formatDelegatedCompletionWakeDetail.bind(
     null,
     localEnvironmentId,
@@ -19971,6 +19980,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
+    if (managementId !== undefined && commandThreadId(command) === managementId) {
+      if (command.type === "thread.delete" && command.onlyIfUnused)
+        return { events: [], effects: [] };
+      if (
+        command.type === "thread.delete" ||
+        command.type === "thread.workspace.move" ||
+        command.type === "thread.project.adopt-folder" ||
+        command.type === "thread.fork" ||
+        (command.type === "thread.create" && !(yield* OpeningProjectOrchestrator))
+      ) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "The Orchestrator conversation belongs to this environment. Archive it or turn off project orchestration in Settings → Labs.",
+        });
+      }
+    }
     switch (command.type) {
       case "thread.create": {
         yield* dispatchThreadCreate(command, events);

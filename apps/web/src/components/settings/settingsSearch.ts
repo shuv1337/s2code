@@ -4,6 +4,12 @@ import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/uti
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts/keybindings";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
+import {
+  projectOrchestratorTitle,
+  projectOrchestrationKeywords,
+  projectOrchestrationDescription,
+  projectOrchestrationTitle,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import {
   sourceControlClients,
@@ -81,6 +87,7 @@ export interface SettingsSearchItem {
   readonly peerLinksOnly?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly deleteOldToolCallsOnly?: boolean;
+  readonly projectOrchestrationOnly?: boolean;
   readonly agentFeedbackOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
@@ -100,6 +107,7 @@ export interface SettingsSearchAvailability {
   readonly hasPeerLinkHost?: boolean;
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   readonly hasDeleteOldToolCallsEnvironment?: boolean;
+  readonly hasProjectOrchestrationEnvironment?: boolean;
   readonly hasAgentFeedbackEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
@@ -679,6 +687,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [msg("beta share guest invite link teammate watch s2 connect tunnel")],
+  },
+  {
+    id: "project-orchestration",
+    title: projectOrchestrationTitle,
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    projectOrchestrationOnly: true,
+    searchTerms: [
+      projectOrchestrationDescription,
+      projectOrchestratorTitle,
+      projectOrchestrationKeywords,
+    ],
   },
   {
     id: "workflows-beta",
@@ -1939,6 +1959,7 @@ export function getSettingsSearchTargetScope(targetId: string) {
         scope: item.scope ?? SETTINGS_CATEGORY_SCOPES[item.to],
         ...(item.requiresThreadAutoSettlement ? { requiresThreadAutoSettlement: true } : {}),
         ...(item.agentFeedbackOnly ? { agentFeedbackOnly: true } : {}),
+        ...(item.projectOrchestrationOnly ? { projectOrchestrationOnly: true } : {}),
       }
     : null;
 }
@@ -2033,6 +2054,8 @@ export function filterAvailableSettingsSearchItems(
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
+      (!item.projectOrchestrationOnly ||
+        availability.hasProjectOrchestrationEnvironment === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true),

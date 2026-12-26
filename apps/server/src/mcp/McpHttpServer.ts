@@ -34,7 +34,10 @@ import { AuthSessionId, ThreadId, type RunId } from "@t3tools/contracts/baseSche
 import { DeviceToolError } from "@t3tools/contracts/device";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpDispatchProjectsInput,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
 import { PreviewAutomationError } from "@t3tools/contracts/previewAutomation";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 
@@ -344,11 +347,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback: settings.agentFeedback.mode,
       workflows: settings.workflowsEnabled,
       threadGroups: settings.threadGroupsEnabled,
+      projectOrchestration: settings.projectOrchestrationEnabled,
     })),
     Effect.orElseSucceed(() => ({
       agentFeedback: "off" as const,
       workflows: false,
       threadGroups: false,
+      projectOrchestration: false,
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
@@ -473,7 +478,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
+    const { agentFeedback, workflows, threadGroups, projectOrchestration } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
@@ -493,6 +498,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       threadGroups,
+      projectOrchestration,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -725,6 +731,10 @@ const unknownArgumentsMessage = (unknown: ReadonlyArray<string>, acceptedText: s
 };
 
 const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const decodeProjectDispatch = Schema.decodeUnknownResult(
+  Schema.toCodecJson(OrchestratorMcpDispatchProjectsInput),
+  { onExcessProperty: "error" },
+);
 
 /**
  * Rejects top-level arguments the advertised schema does not list, naming them, and the same inside
@@ -751,6 +761,11 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
       const unknown = Object.keys(input).filter((key) => !accepted.has(key));
       if (unknown.length > 0)
         return `${unknownArgumentsMessage(unknown, acceptedText)}${unknown.includes("url") ? urlHint : ""}`;
+      if (tool.name === "dispatch_projects") {
+        // Ignoring a misspelled assignment key could silently drop an explicit model or a hold.
+        const decoded = decodeProjectDispatch(input);
+        return decoded._tag === "Failure" ? decoded.failure.message : undefined;
+      }
       if (acceptedTarget === undefined) return undefined;
       const target =
         typeof input.target === "string"
@@ -1171,6 +1186,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
  */
 const HANDOFF_TOOLS: ReadonlySet<string> = new Set([
   "delegate_task",
+  "dispatch_projects",
   "create_threads",
   "t3_thread_launch",
   "t3_thread_send",

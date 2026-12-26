@@ -28,6 +28,7 @@ import {
   useEnvironments,
   usePrimaryEnvironment,
 } from "../state/environments";
+import { useIsOpeningProjectOrchestrator } from "../state/projectOrchestration";
 import { expectsPrimaryEnvironment, useEnvironmentShellHasSnapshot } from "../state/shell";
 
 const PRIMARY_STARTUP_TIMEOUT_MS = 5_000;
@@ -51,6 +52,7 @@ function IndexDraftLanding() {
   const primary = usePrimaryEnvironment();
   const primaryHasSnapshot = useEnvironmentShellHasSnapshot(primary?.environmentId ?? null);
   const connected = useConnectedEnvironmentIds();
+  const openingOrchestrator = useIsOpeningProjectOrchestrator();
   const handleNewThread = useNewThreadHandler();
   const router = useRouter();
   // Read at effect time; this page can stay mounted while the router is already navigating away.
@@ -81,8 +83,13 @@ function IndexDraftLanding() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts a draft thread in the most recent project and navigates to it while still on the index
   useEffect(() => {
-    // Starting a draft after the user has left would replace the page they picked.
-    if (mostRecentProject === null || startedAttemptRef.current === attempt || !isStillOnIndex()) {
+    // Starting a draft after the user has left, or while Orchestrator is opening No project, would replace the page they picked.
+    if (
+      openingOrchestrator ||
+      mostRecentProject === null ||
+      startedAttemptRef.current === attempt ||
+      !isStillOnIndex()
+    ) {
       return;
     }
     const projectRef = scopeProjectRef(mostRecentProject.environmentId, mostRecentProject.id);
@@ -99,7 +106,7 @@ function IndexDraftLanding() {
       .catch(() => {
         setStartState((state) => ({ ...state, failed: true }));
       });
-  }, [attempt, handleNewThread, mostRecentProject]);
+  }, [attempt, handleNewThread, mostRecentProject, openingOrchestrator]);
 
   if (mostRecentProject !== null) {
     return startState.failed ? (

@@ -18,6 +18,11 @@ import {
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
+import {
+  projectOrchestratorTitle,
+  projectOrchestrationKeywords,
+  withoutProjectOrchestratorThreads,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -70,6 +75,10 @@ import { environmentPresentations } from "../../state/environments.ts";
 import { beginNewChat, newChatDraftAtom, selectNewChatProject } from "../../state/newChat.ts";
 import { readNewThreadProject } from "../../state/newThreadProject.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
+import {
+  openProjectOrchestrator,
+  projectOrchestratorEnvironmentIdsAtom,
+} from "../../state/projectOrchestrator.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { useThreadSearch } from "../../state/threadList.ts";
@@ -141,8 +150,12 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
 
 const ROW_MIN_HEIGHT = 50;
 
+// One action per machine that lists Orchestrator.
+const ORCHESTRATOR_KEY_PREFIX = "orchestrator:";
+
 function itemIcon(item: CommandPaletteItem): string {
   if (item.kind === "thread") return "text.bubble";
+  if (item.key.startsWith(ORCHESTRATOR_KEY_PREFIX)) return "arrow.triangle.branch";
   return ACTION_ICONS[item.key] ?? "ellipsis";
 }
 
@@ -312,6 +325,7 @@ function OpenCommandPaletteContent() {
   const threads = useAtomValue(paletteThreadShellsAtom);
   const draft = useAtomValue(newChatDraftAtom);
   const boringSidebarEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.boringSidebarEnabled);
+  const orchestratorEnvironmentIds = useAtomValue(projectOrchestratorEnvironmentIdsAtom);
 
   const selection = useAtomValue(selectionAtom);
   const inputRef = useRef<TextInputRef | null>(null);
@@ -531,6 +545,28 @@ function OpenCommandPaletteContent() {
       run: () => void savePreferences({ boringSidebarEnabled: !boringSidebarEnabled }),
     });
 
+    // After New thread: each listed machine's Orchestrator, in place of its thread below.
+    actions.splice(
+      1,
+      0,
+      ...orchestratorEnvironmentIds.map((environmentId): CommandPaletteItem => {
+        const label = labelByEnvironmentId.get(environmentId);
+        return {
+          key: `${ORCHESTRATOR_KEY_PREFIX}${environmentId}`,
+          kind: "action",
+          title: m(projectOrchestratorTitle),
+          ...(presentations.length > 1 && label
+            ? { detail: m(msg`On ${{ environment: label }}`) }
+            : {}),
+          searchTerms: [m(projectOrchestrationKeywords)],
+          run: () =>
+            void openProjectOrchestrator(environmentId, (threadId) =>
+              openAppLink({ kind: "thread", environmentId, threadId }),
+            ),
+        };
+      }),
+    );
+
     if (canTriage && triageEnvironmentId !== null) {
       const label = labelByEnvironmentId.get(triageEnvironmentId);
       actions.push({
@@ -629,7 +665,9 @@ function OpenCommandPaletteContent() {
         };
       });
 
-    const threadItems: CommandPaletteItem[] = filterSearchableThreads(threads).map((thread) => {
+    const threadItems: CommandPaletteItem[] = filterSearchableThreads(
+      withoutProjectOrchestratorThreads(threads, orchestratorEnvironmentIds),
+    ).map((thread) => {
       const project = projectByKey.get(scopedKey(thread.environmentId, thread.projectId));
       const environment =
         labelByEnvironmentId.get(thread.environmentId) ?? String(thread.environmentId);
@@ -675,6 +713,7 @@ function OpenCommandPaletteContent() {
     canTriage,
     labelByEnvironmentId,
     m,
+    orchestratorEnvironmentIds,
     presentations.length,
     projectOrder,
     projects,

@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   NodeId,
   ProjectId,
@@ -9,6 +10,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -109,6 +111,45 @@ function nativeThreadCreated(projectId: ProjectId, threadId: ThreadId) {
     }),
   );
 }
+
+it.effect("refuses forced removal before deleting a sibling of an archived Orchestrator", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:scratch");
+    const management = projectOrchestratorThreadId(EnvironmentId.make("local"));
+    const sibling = ThreadId.make("thread:newer");
+    yield* seedProject(projectId);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* ProjectService.make;
+      const archived = nativeThreadCreated(projectId, management);
+      const other = nativeThreadCreated(projectId, sibling);
+      const later = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
+      yield* eventSink.write({
+        events: [
+          {
+            ...archived,
+            payload: { ...archived.payload, creationSource: "server", archivedAt: later },
+          },
+          { ...other, payload: { ...other.payload, createdAt: later } },
+        ],
+      });
+      const rejected = yield* service
+        .delete({
+          commandId: CommandId.make("command:remove-scratch"),
+          projectId,
+          force: true,
+        })
+        .pipe(Effect.flip);
+      assert.equal(rejected._tag, "ProjectInvalidError");
+      assert.isTrue(Option.isSome(yield* service.getById(projectId)));
+      assert.isNotNull((yield* projections.getThread(management)).archivedAt);
+      for (const id of [sibling, management]) {
+        assert.isNull((yield* projections.getThread(id)).deletedAt);
+      }
+    }).pipe(Effect.provide(layerServices));
+  }).pipe(Effect.provide(layerDatabase)),
+);
 
 it.effect("retries a partial project deletion without repeating child events or cleanup", () =>
   Effect.gen(function* () {

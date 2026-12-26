@@ -56,6 +56,8 @@ import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferenc
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
+import { withoutProjectOrchestratorThreads } from "@t3tools/client-runtime/state/project-orchestration";
+import { projectOrchestratorEnvironmentIdsAtom } from "../../state/project-orchestrator-atom";
 import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
 import { DEFAULT_THREAD_ROW_PERMISSIONS } from "../../state/thread-row-permissions";
 import {
@@ -107,6 +109,7 @@ import {
   ThreadListWorkingShelfHeader,
   ThreadListInboxHeader,
 } from "./thread-list-items";
+import { ProjectOrchestratorRows } from "./ProjectOrchestratorRows";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
@@ -216,7 +219,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   } = threadListActions;
   const [selection, setSelection] = useState<ThreadSelectionState>(IDLE_THREAD_SELECTION);
   const pendingTasks = usePendingNewTasks();
-  const launchingThreads = useLaunchingThreads(threads);
+  const loadedThreads = useLaunchingThreads(threads);
   const activeNewTask = useActiveNewTask();
   const queuedThreadKeys = useQueuedThreadKeys();
   const selectDetail = useSelectWorkspaceDetail();
@@ -233,6 +236,18 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   );
   const { options, setSelectedEnvironmentId, setSelectedProjectKey } =
     useHomeListOptions(availableEnvironmentIds);
+  const orchestratorEnvironmentIds = useAtomValue(projectOrchestratorEnvironmentIdsAtom);
+  // A search lists matches only, so Orchestrator's thread is found as an ordinary row there.
+  const listedOrchestratorEnvironmentIds = searching
+    ? []
+    : orchestratorEnvironmentIds.filter(
+        (environmentId) =>
+          options.selectedEnvironmentId === null || environmentId === options.selectedEnvironmentId,
+      );
+  const launchingThreads = withoutProjectOrchestratorThreads(
+    loadedThreads,
+    listedOrchestratorEnvironmentIds,
+  );
   const searchEnvironmentIds =
     options.selectedEnvironmentId === null
       ? workspaceEnvironments
@@ -507,7 +522,13 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     }
   };
   // Destructure callback props; capturing all props would invalidate these row-closing handlers on unrelated changes.
-  const { onSelectThread, onOpenThreadPullRequests, onNewThreadInProject, searchQuery } = props;
+  const {
+    onSelectThread,
+    onOpenThread,
+    onOpenThreadPullRequests,
+    onNewThreadInProject,
+    searchQuery,
+  } = props;
   // A row listed for a message match opens the thread at that message, by
   // tap or by shortcut.
   const handleSelectThread = (thread: EnvironmentThreadShell) => {
@@ -812,6 +833,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         );
     }
   };
+  const orchestratorRows =
+    listedOrchestratorEnvironmentIds.length === 0 ? null : (
+      <ProjectOrchestratorRows
+        environmentIds={listedOrchestratorEnvironmentIds}
+        pane="sidebar"
+        selectedThreadKey={activeNewTask ? null : selectedThreadKey}
+        onOpenThread={onOpenThread}
+      />
+    );
   const header = (
     <WorkspaceListHeader
       accessibilityLabel={gt`${{ appName: "S2Code" }}, Threads`}
@@ -852,42 +882,47 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     !catalogState.isLoadingConnections &&
     !catalogState.hasReadyEnvironment &&
     !catalogState.hasConnectingEnvironment;
-  const listEmpty = (
-    <View>
-      <Text
-        className={
-          Platform.OS === "android"
-            ? "px-4 py-4 text-center text-sm text-drawer-foreground-muted"
-            : "px-2 py-4 text-sm text-drawer-foreground-muted"
-        }
-      >
-        {catalogState.isLoadingConnections
-          ? gt`Loading threads…`
-          : showAddEnvironment
-            ? gt`No environments connected`
-            : props.searchQuery.trim().length > 0
-              ? threadSearch.isPending
-                ? gt`Searching thread messages…`
-                : threadSearch.failed
-                  ? gt`Couldn't search thread messages`
-                  : gt`No matching threads`
-              : selectedProjectScope !== null
-                ? gt`No threads in ${{ project: selectedProjectScope.title }}`
-                : gt`No threads yet`}
-      </Text>
-      {showAddEnvironment ? (
-        <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
-          <Button
-            tone="primary"
-            size="compact"
-            icon="plus"
-            label={gt`Add environment`}
-            onPress={props.onOpenEnvironmentSettings}
-          />
-        </View>
-      ) : null}
-    </View>
-  );
+  const emptyMessage = catalogState.isLoadingConnections
+    ? gt`Loading threads…`
+    : showAddEnvironment
+      ? gt`No environments connected`
+      : props.searchQuery.trim().length > 0
+        ? threadSearch.isPending
+          ? gt`Searching thread messages…`
+          : threadSearch.failed
+            ? gt`Couldn't search thread messages`
+            : gt`No matching threads`
+        : selectedProjectScope !== null
+          ? gt`No threads in ${{ project: selectedProjectScope.title }}`
+          : // An Orchestrator row is a conversation to open, so the list never says it has none.
+            orchestratorRows !== null
+            ? null
+            : gt`No threads yet`;
+  const listEmpty =
+    emptyMessage === null ? null : (
+      <View>
+        <Text
+          className={
+            Platform.OS === "android"
+              ? "px-4 py-4 text-center text-sm text-drawer-foreground-muted"
+              : "px-2 py-4 text-sm text-drawer-foreground-muted"
+          }
+        >
+          {emptyMessage}
+        </Text>
+        {showAddEnvironment ? (
+          <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
+            <Button
+              tone="primary"
+              size="compact"
+              icon="plus"
+              label={gt`Add environment`}
+              onPress={props.onOpenEnvironmentSettings}
+            />
+          </View>
+        ) : null}
+      </View>
+    );
 
   const recentSearchesOverlay = (
     <RecentSearchList
@@ -943,6 +978,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={orchestratorRows}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>
@@ -975,7 +1011,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         }}
       >
         {listItems.length === 0 ? (
-          <View className="flex-1 items-center justify-center">{listEmpty}</View>
+          <>
+            {/* An empty list has no scroll content to carry the rows. */}
+            {orchestratorRows === null ? null : <View className="pt-1.5">{orchestratorRows}</View>}
+            <View className="flex-1 items-center justify-center">{listEmpty}</View>
+          </>
         ) : (
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>
@@ -1007,6 +1047,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={orchestratorRows}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>

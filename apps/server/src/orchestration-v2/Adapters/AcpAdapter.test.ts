@@ -56,6 +56,7 @@ import {
 } from "@t3tools/provider-acp-registry/testing";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
+  projectOrchestrationInstructions,
   t3AcpInstructions,
   t3AcpPromptWithInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -3405,6 +3406,9 @@ describe("AcpAdapter", () => {
       const image = { type: "image", mimeType: "image/png", data: "aGVsbG8=" } as const;
       const imageLabel = "[ACP image (image/png)]";
       const imageOnlyEnvelope = t3AcpPromptWithInstructions({ prompt: "", state });
+      const guidance = projectOrchestrationInstructions("0123456789abcdef");
+      const projectRequest =
+        'Use the design.\n\n[Attached image "page.png" is saved at: /tmp/page.png]';
       const quotedRuntime = `Explain this:${runtimeBlock}`;
       const question = "\nWhy is this here?";
       for (const whole of [false, true]) {
@@ -3414,6 +3418,9 @@ describe("AcpAdapter", () => {
         ]);
         assert.deepEqual(yield* replayed([imageOnlyEnvelope, image, runtimeBlock], whole), [
           imageLabel,
+        ]);
+        assert.deepEqual(yield* replayed([projectRequest + guidance, image, runtimeBlock], whole), [
+          `${projectRequest}${separator}${imageLabel}`,
         ]);
         // Only a trailing runtime block is T3's: a quoted one before more content stays.
         assert.deepEqual(yield* replayed([quotedRuntime, image, question], whole), [

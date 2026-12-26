@@ -1,4 +1,5 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -14,6 +15,8 @@ import { CommandPalette } from "./CommandPaletteHost";
 import { filterCommandPaletteGroups } from "./CommandPalette.logic";
 
 const entities = vi.hoisted(() => ({
+  orchestratorEnvironments: [] as ReadonlyArray<EnvironmentId>,
+  openOrchestrator: vi.fn(async (_environmentId: EnvironmentId) => undefined),
   projects: [] as ReadonlyArray<Project>,
   threads: [] as ReadonlyArray<Thread>,
   activeThread: undefined as Thread | undefined,
@@ -21,6 +24,14 @@ const entities = vi.hoisted(() => ({
   preloadThreadPullRequestsPanel: vi.fn(),
 }));
 vi.mock("./CommandPalette.logic", { spy: true });
+vi.mock("../state/projectOrchestration", async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...(await original<typeof import("../state/projectOrchestration")>()),
+    projectOrchestratorEnvironmentIdsAtom: Atom.make(() => entities.orchestratorEnvironments),
+    useOpenProjectOrchestrator: () => entities.openOrchestrator,
+  };
+});
 vi.mock("./chat/rightPanelSurfacePreload", async (original) => ({
   ...(await original<typeof import("./chat/rightPanelSurfacePreload")>()),
   preloadThreadPullRequestsPanel: entities.preloadThreadPullRequestsPanel,
@@ -65,6 +76,8 @@ function setup(state: Partial<typeof entities> = {}) {
   removeLocalStorageItem(LAST_USED_PROJECT_STORAGE_KEY);
   useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
   entities.projects = state.projects ?? [];
+  entities.orchestratorEnvironments = state.orchestratorEnvironments ?? [];
+  entities.openOrchestrator.mockClear();
   entities.threads = state.threads ?? [];
   entities.activeThread = state.activeThread;
   entities.handleNewThread.mockClear();
@@ -117,6 +130,49 @@ function makeSearchableThreads(count: number) {
 }
 
 describe("CommandPalette open intents", () => {
+  it("offers one Orchestrator action per eligible environment and keeps project navigation direct", async () => {
+    const project = makeProject("Scratchpad");
+    const local = project.environmentId;
+    const remote = EnvironmentId.make("remote");
+    const direct = makeThreadFixture({
+      id: ThreadId.make("direct"),
+      environmentId: local,
+      projectId: project.id,
+      title: "Notes",
+      latestUserMessageAt: "2026-03-01T00:00:00.000Z",
+    });
+    const manager = {
+      ...direct,
+      id: projectOrchestratorThreadId(local),
+      title: "Management conversation",
+      latestUserMessageAt: "2026-03-02T00:00:00.000Z",
+    };
+    setup({
+      projects: [project],
+      threads: [manager, direct],
+      orchestratorEnvironments: [local, remote],
+    });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette({ query: "Orchestrator" });
+    const actions = page.getByRole("option", { name: /Open Orchestrator/ });
+    await vi.waitFor(() => expect(actions.elements()).toHaveLength(2));
+    const remoteAction = page.getByRole("option", { name: /Open Orchestrator.*Remote/i });
+    await remoteAction.click();
+    expect(entities.openOrchestrator).toHaveBeenCalledExactlyOnceWith(remote);
+    openCommandPalette({ query: "Management conversation" });
+    await expect.element(page.getByTestId("command-palette")).toBeVisible();
+    await expect
+      .element(page.getByRole("option", { name: /Management conversation/ }))
+      .not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    openCommandPalette({ query: "Scratchpad" });
+    await page
+      .getByRole("option", { name: /Scratchpad/ })
+      .first()
+      .click();
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/direct"));
+  });
+
   it("opens a searched project's latest listed thread, not a newer subagent, delegated task, or parked thread", async () => {
     const environmentId = EnvironmentId.make("local");
     const projectId = ProjectId.make("acme");

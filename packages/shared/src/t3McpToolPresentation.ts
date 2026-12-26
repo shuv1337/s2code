@@ -236,6 +236,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "usage-limits",
   ),
   delegate_task: tool(["Delegate", "Delegating", "Delegated", "a child task"], "delegate"),
+  dispatch_projects: tool(
+    ["Dispatch", "Dispatching", "Dispatched", "project assignments"],
+    "delegate",
+  ),
   task_status: tool(["Get", "Getting", "Got", "delegated task status"], "task-status"),
   task_cancel: tool(
     ["Cancel", "Canceling", "Requested cancellation of", "a delegated task"],

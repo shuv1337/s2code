@@ -18,6 +18,9 @@ export const THREAD_LIST_SIDEBAR_ROW_CONTAINER_STYLE = {
   overflow: "hidden",
 } satisfies ViewStyle;
 
+/** Frames a list-pane row that has no swipe actions, wherever that pane's thread rows are cards. */
+export const THREAD_LIST_SCREEN_ROW_CONTAINER_STYLE: ViewStyle | undefined = undefined;
+
 export const THREAD_LIST_GROUP_INSETS = {
   headingClassName: "pl-5",
   railClassName: "left-5",

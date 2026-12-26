@@ -1,4 +1,8 @@
 import { backgroundCompactionDescription } from "@t3tools/client-runtime/contract-labels";
+import {
+  projectOrchestrationDescription,
+  projectOrchestrationTitle,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -35,7 +39,8 @@ type MachineBetaSetting =
   | "fastWorktreeCheckout"
   | "deleteOldToolCalls"
   | "threadGroupsEnabled"
-  | "backgroundCompactionEnabled";
+  | "backgroundCompactionEnabled"
+  | "projectOrchestrationEnabled";
 
 const updateSettings = (environmentId: EnvironmentId, patch: ServerSettingsPatch) =>
   runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
@@ -75,6 +80,9 @@ export function LabsScreen() {
   );
   const oldToolCalls = environments.filter(
     (entry) => entry.config.environment.capabilities.deleteOldToolCalls === true,
+  );
+  const orchestration = environments.filter(
+    (entry) => entry.config.environment.capabilities.projectOrchestration === true,
   );
   return (
     <SettingsPage>
@@ -171,6 +179,21 @@ export function LabsScreen() {
               key={entry.environmentId}
               environment={entry}
               setting="backgroundCompactionEnabled"
+            />
+          ))}
+        </GroupedSection>
+      )}
+      {orchestration.length === 0 ? null : (
+        <GroupedSection
+          key="orchestration"
+          title={m(msg`Beta: ${{ feature: m(projectOrchestrationTitle) }}`)}
+          footer={m(projectOrchestrationDescription)}
+        >
+          {orchestration.map((entry) => (
+            <MachineBetaRow
+              key={entry.environmentId}
+              environment={entry}
+              setting="projectOrchestrationEnabled"
             />
           ))}
         </GroupedSection>

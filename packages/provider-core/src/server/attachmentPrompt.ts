@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
+import { appendPromptContext } from "./orchestrationInstructions.ts";
 
 const encodePromptJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -191,14 +192,14 @@ export const providerMessageTextWithAttachmentPaths = Effect.fn(
       path === null
         ? `[Attached ${attachment.type} "${attachment.name}" is unavailable: could not resolve a saved path for attachment '${attachment.id}'.]`
         : `[Attached ${attachment.type} "${attachment.name}" is saved at: ${path}${extracted ? ` (text extracted to: ${extracted})` : ""}]`;
-    text = text ? `${text}\n\n${context}` : context;
+    text = appendPromptContext(text, context);
   }
 
   const truncationNotice =
     "[Optional captured-window context was truncated to fit the prompt budget. Attachments are listed above.]";
   let truncated = false;
   const appendContext = (context: string) => {
-    const candidate = text ? `${text}\n\n${context}` : context;
+    const candidate = appendPromptContext(text, context);
     if (candidate.length + 2 + truncationNotice.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
       text = candidate;
     } else {
@@ -242,9 +243,9 @@ export const providerMessageTextWithAttachmentPaths = Effect.fn(
     );
   }
 
-  const full = [text, ...contexts].filter(Boolean).join("\n\n");
+  const full = appendPromptContext(text, contexts.join("\n\n"));
   if (full.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS) return full;
   for (const context of contexts) appendContext(context);
 
-  return truncated ? `${text}\n\n${truncationNotice}` : text;
+  return truncated ? appendPromptContext(text, truncationNotice) : text;
 });

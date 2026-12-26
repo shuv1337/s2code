@@ -21,14 +21,18 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadLaunchInput,
+  type OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
@@ -36,6 +40,7 @@ import {
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -46,11 +51,14 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
+import { openCommandPalette } from "~/commandPaletteBus";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentSession } from "~/state/session";
 import { environmentThreadDetails } from "~/state/threads";
 import {
+  clearComposerDraftsEnvironment,
   composerFileNeedsReattach,
   DraftId,
   readComposerDraftPrompt,
@@ -69,7 +77,9 @@ import {
 } from "~/components/chat/preparingComposerImages";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
+import { isThreadRoutePathname } from "~/threadRoutes";
 import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
@@ -142,14 +152,61 @@ function holdRpc<Input>(method: string, end: Effect.Effect<never, Error>) {
   return { calls, release, [Symbol.dispose]: () => answer[Symbol.dispose]() };
 }
 
+const fakeEnvironmentCapabilities = vi.hoisted(() => ({
+  current: {} as Record<string, boolean>,
+}));
+
+function withEnvironmentCapabilities(capabilities: Record<string, boolean>): Disposable {
+  fakeEnvironmentCapabilities.current = capabilities;
+  return {
+    [Symbol.dispose]: () => {
+      fakeEnvironmentCapabilities.current = {};
+    },
+  };
+}
+
 // The socket is the only fake layer.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
-  const [actual, { fakeDriver }, Layer] = await Promise.all([
+  const [actual, { fakeDriver }, Layer, EffectMod, StreamMod] = await Promise.all([
     importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
     import("../../test/fakeEnvironment"),
     import("effect/Layer"),
+    import("effect/Effect"),
+    import("effect/Stream"),
   ]);
-  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  const patchConfig = <T extends { readonly environment: { readonly capabilities: object } }>(
+    config: T,
+  ): T =>
+    Object.keys(fakeEnvironmentCapabilities.current).length === 0
+      ? config
+      : {
+          ...config,
+          environment: {
+            ...config.environment,
+            capabilities: {
+              ...config.environment.capabilities,
+              ...fakeEnvironmentCapabilities.current,
+            },
+          },
+        };
+  return {
+    ...actual,
+    layer: Layer.succeed(actual.ConnectionDriver, {
+      ...fakeDriver,
+      connect: (entry) =>
+        EffectMod.map(fakeDriver.connect(entry), (lease) => ({
+          ...lease,
+          session: {
+            ...lease.session,
+            initialConfig: EffectMod.map(lease.session.initialConfig, patchConfig),
+            subscribeServerConfig: () =>
+              StreamMod.map(lease.session.subscribeServerConfig(), (event) =>
+                event.type === "snapshot" ? { ...event, config: patchConfig(event.config) } : event,
+              ),
+          },
+        })),
+    }),
+  };
 });
 
 // Null runs the real compression; a test sets it to hold an image in preparation.
@@ -2074,4 +2131,508 @@ it("opening the sidebar sheet with its shortcut closes the composer model picker
     expect(document.querySelector('[data-mobile="true"][data-open]')).not.toBeNull(),
   );
   await expect.element(search).not.toBeInTheDocument();
+});
+
+it("gates Orchestrator on Labs and permissions without changing ordinary chat commands", async () => {
+  await page.viewport(1400, 900);
+  const providerWithOrchestrate = {
+    ...CODEX_PROVIDER,
+    slashCommands: [{ name: "orchestrate", description: "Provider orchestrate" }],
+  };
+  const thread = threadWithHistory("orchestrate-thread", 1);
+
+  {
+    using _capabilities = withEnvironmentCapabilities({ projectOrchestration: true });
+    using _environment = installFakeEnvironment([thread], {
+      acceptCommands: true,
+      providers: [providerWithOrchestrate],
+    });
+    let currentSettings = DEFAULT_SERVER_SETTINGS;
+    const savedPatches: Array<unknown> = [];
+    using _save = answerRpc(
+      WS_METHODS.serverUpdateSettings,
+      (input: { readonly patch: Record<string, unknown> }) => {
+        savedPatches.push(input.patch);
+        currentSettings = { ...currentSettings, ...input.patch };
+        return Effect.succeed(currentSettings);
+      },
+    );
+    await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    await expect.element(page.getByTestId("sidebar-orchestrator-row")).not.toBeInTheDocument();
+
+    act(() => openCommandPalette());
+    await expect.element(page.getByTestId("command-palette")).toBeVisible();
+    await expect
+      .element(page.getByTestId("command-palette").getByText("Open Orchestrator"))
+      .not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByTestId("command-palette")).not.toBeInTheDocument();
+
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.click(editor);
+    await insertText("/orch");
+    await expect.element(page.getByText("Provider orchestrate")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    useComposerDraftStore.getState().setPrompt(scopeThreadRef(ENVIRONMENT_ID, thread.id), "");
+
+    await userEvent.click(editor);
+    await insertText("/orchestrate API, Web: Rename name to displayName.");
+    await page.getByRole("button", { name: "Submit message", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(dispatchedCommands()).toContainEqual(
+        expect.objectContaining({
+          type: "message.dispatch",
+          text: "/orchestrate API, Web: Rename name to displayName.",
+        }),
+      ),
+    );
+
+    await act(() => app.router.navigate({ to: "/settings/labs" }));
+    const toggle = page.getByRole("switch", { name: "Project orchestration" });
+    await expect.element(toggle).not.toBeChecked();
+    act(() => (toggle.element() as HTMLElement).click());
+    await vi.waitFor(() => expect(savedPatches).toEqual([{ projectOrchestrationEnabled: true }]));
+    await expect.element(toggle).toBeChecked();
+    await expect.element(page.getByTestId("sidebar-orchestrator-row")).toBeInTheDocument();
+    act(() => (toggle.element() as HTMLElement).click());
+    await vi.waitFor(() =>
+      expect(savedPatches).toEqual([
+        { projectOrchestrationEnabled: true },
+        { projectOrchestrationEnabled: false },
+      ]),
+    );
+    await expect.element(toggle).not.toBeChecked();
+    await expect.element(page.getByTestId("sidebar-orchestrator-row")).not.toBeInTheDocument();
+  }
+
+  {
+    using _capabilities = withEnvironmentCapabilities({ projectOrchestration: true });
+    using _environment = installFakeEnvironment([thread], {
+      providers: [providerWithOrchestrate],
+      settings: { projectOrchestrationEnabled: true },
+    });
+    const baseFetch = globalThis.fetch;
+    let currentScopes: ReadonlyArray<string> = [
+      AuthOrchestrationReadScope,
+      AuthOrchestrationOperateScope,
+    ];
+    using _scopedFetch = (() => {
+      const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+          window.location.href,
+        );
+        if (url.pathname === "/api/auth/session") {
+          return new Response(
+            JSON.stringify({
+              authenticated: true,
+              auth: {
+                policy: "loopback-browser",
+                bootstrapMethods: ["one-time-token"],
+                sessionMethods: ["browser-session-cookie"],
+                sessionCookieName: "t3_session",
+              },
+              scopes: currentScopes,
+              permissions: currentScopes,
+              sessionMethod: "browser-session-cookie",
+              expiresAt: "2099-01-01T00:00:00.000Z",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return baseFetch(input, init);
+      });
+      appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
+      return {
+        [Symbol.dispose]: () => {
+          spy.mockRestore();
+          appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
+        },
+      };
+    })();
+    await using _app = await openApp("/settings/labs");
+    const lockedGroup = page.getByRole("group", { name: "Project orchestration" });
+    await expect.element(lockedGroup).toHaveAttribute("aria-disabled", "true");
+    await expect.element(page.getByTestId("sidebar-orchestrator-row")).toBeInTheDocument();
+
+    currentScopes = [AuthOrchestrationReadScope];
+    act(() => appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID)));
+    await expect.element(page.getByTestId("sidebar-orchestrator-row")).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    act(() => openCommandPalette());
+    await expect.element(page.getByTestId("command-palette")).toBeVisible();
+    await expect
+      .element(page.getByTestId("command-palette").getByText("Open Orchestrator"))
+      .not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+  }
+});
+
+it("opens one Orchestrator above projects and pins, keeping work accessible on disable", async () => {
+  await page.viewport(1400, 900);
+  const orchestratorThreadId = projectOrchestratorThreadId(ENVIRONMENT_ID);
+  const scratchProjectId = ProjectId.make("project-scratch");
+  const at = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+  const reconnectPrimaryEnvironment = async () => {
+    await runAtomCommand(appAtomRegistry, environmentCatalog.setEnabled, {
+      environmentId: ENVIRONMENT_ID,
+      enabled: false,
+    });
+    await runAtomCommand(appAtomRegistry, environmentCatalog.setEnabled, {
+      environmentId: ENVIRONMENT_ID,
+      enabled: true,
+    });
+  };
+
+  {
+    using _capabilities = withEnvironmentCapabilities({ projectOrchestration: true });
+    using _environment = installFakeEnvironment([], {
+      settings: { projectOrchestrationEnabled: true },
+    });
+    let pushShellItems: ((items: ReadonlyArray<OrchestrationV2ShellStreamItem>) => void) | null =
+      null;
+    using _emptyShell = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeShell, () =>
+      Stream.callback<OrchestrationV2ShellStreamItem>((queue) =>
+        Effect.sync(() => {
+          const push = (items: ReadonlyArray<OrchestrationV2ShellStreamItem>) => {
+            Queue.offerAllUnsafe(queue, items);
+          };
+          pushShellItems = push;
+          push([
+            {
+              kind: "snapshot",
+              snapshot: {
+                schemaVersion: 1,
+                snapshotSequence: 100,
+                projects: [],
+                threads: [],
+                archivedThreads: [],
+              },
+            },
+            { kind: "synchronized" },
+          ]);
+        }),
+      ),
+    );
+    await reconnectPrimaryEnvironment();
+    // A fresh install has no persisted drafts. Other tests exercise draft recovery across reloads.
+    using cleanup = new DisposableStack();
+    const previousDrafts = useComposerDraftStore.getState();
+    cleanup.defer(() => useComposerDraftStore.setState(previousDrafts, true));
+    clearComposerDraftsEnvironment(ENVIRONMENT_ID);
+    let shouldRefuseOpen = true;
+    const openCalls: Array<unknown> = [];
+    using _openOrchestrator = answerRpc(WS_METHODS.serverOpenProjectOrchestrator, (input) => {
+      openCalls.push(input);
+      if (shouldRefuseOpen) {
+        return Effect.fail(
+          new OrchestrationDispatchCommandError({
+            message: "Orchestrator host refused open.",
+          }),
+        );
+      }
+      return Effect.succeed({ threadId: orchestratorThreadId, projectId: scratchProjectId });
+    });
+    const orchestratorShell = {
+      id: orchestratorThreadId,
+      projectId: scratchProjectId,
+      title: "Orchestrator",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimeMode: "full-access" as const,
+      interactionMode: "default" as const,
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: {
+        rootThreadId: orchestratorThreadId,
+        parentThreadId: null,
+        relationshipToParent: null,
+      },
+      forkedFrom: null,
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      latestRunId: null,
+      activeRunId: null,
+      status: "idle" as const,
+      pendingRuntimeRequest: null,
+      latestVisibleMessage: null,
+      latestUserMessageAt: null,
+      hasActionableProposedPlan: false,
+      itemCount: 0,
+      visibleItemCount: 0,
+      createdAt: at,
+      updatedAt: at,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: at,
+      deletedAt: null,
+    };
+    using _subscribeOrchestratorThread = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.subscribeThread,
+      (input: { readonly threadId: ThreadId }) => {
+        if (input.threadId !== orchestratorThreadId) return Stream.never;
+        return Stream.fromIterable<OrchestrationV2ThreadStreamItem>([
+          {
+            kind: "snapshot",
+            snapshotSequence: 2,
+            projection: {
+              thread: {
+                id: orchestratorShell.id,
+                projectId: orchestratorShell.projectId,
+                title: orchestratorShell.title,
+                providerInstanceId: orchestratorShell.providerInstanceId,
+                modelSelection: orchestratorShell.modelSelection,
+                runtimeMode: orchestratorShell.runtimeMode,
+                interactionMode: orchestratorShell.interactionMode,
+                branch: null,
+                worktreePath: null,
+                activeProviderThreadId: null,
+                lineage: orchestratorShell.lineage,
+                forkedFrom: null,
+                createdBy: "user",
+                creationSource: "web",
+                createdAt: at,
+                updatedAt: at,
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: at,
+                deletedAt: null,
+              },
+              runs: [],
+              attempts: [],
+              nodes: [],
+              subagents: [],
+              providerSessions: [],
+              providerThreads: [],
+              providerTurns: [],
+              runtimeRequests: [],
+              messages: [],
+              plans: [],
+              turnItems: [],
+              checkpointScopes: [],
+              checkpoints: [],
+              contextHandoffs: [],
+              contextTransfers: [],
+              visibleTurnItems: [],
+              updatedAt: at,
+            },
+          },
+          { kind: "synchronized" },
+        ]);
+      },
+    );
+
+    await using app = await openApp("/");
+    await expect.element(page.getByText("What should we work on?")).toBeVisible();
+    await expect.element(page.getByText("No projects yet")).toBeVisible();
+    const orchestratorRow = page.getByTestId("sidebar-orchestrator-row");
+    await expect.element(orchestratorRow).toBeVisible();
+    expect(app.router.state.location.pathname).toBe("/");
+    expect(
+      orchestratorRow
+        .element()
+        .compareDocumentPosition(page.getByText("No projects yet").element()) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const heroAddProjectButton = page
+      .getByRole("main")
+      .getByRole("button", { name: "Add project", exact: true })
+      .element() as HTMLElement;
+    heroAddProjectButton.focus();
+    expect(document.activeElement).toBe(heroAddProjectButton);
+
+    await userEvent.click(orchestratorRow);
+    await expect.element(page.getByText("Could not open Orchestrator")).toBeVisible();
+    await expect.element(page.getByText("Orchestrator host refused open.")).toBeVisible();
+    expect(app.router.state.location.pathname).toBe("/");
+    expect(document.activeElement).toBe(heroAddProjectButton);
+
+    shouldRefuseOpen = false;
+    await userEvent.click(orchestratorRow);
+    await vi.waitFor(() =>
+      expect(
+        isThreadRoutePathname(
+          app.router.state.location.pathname,
+          scopeThreadRef(ENVIRONMENT_ID, orchestratorThreadId),
+        ),
+      ).toBe(true),
+    );
+    expect(openCalls).toEqual([{}, {}]);
+    expect(dispatchedCommands()).toEqual([]);
+    await expect.element(orchestratorRow).toHaveAttribute("aria-current", "page");
+    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+
+    act(() => {
+      if (!pushShellItems) throw new Error("pushShellItems missing");
+      pushShellItems([
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 1,
+            snapshotSequence: 101,
+            projects: [
+              {
+                id: scratchProjectId,
+                title: "No project",
+                workspaceRoot: "/workspace/.t3/scratch",
+                repositoryIdentity: null,
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: "2026-03-17T19:12:28.000Z",
+                updatedAt: "2026-03-17T19:12:28.000Z",
+              },
+              {
+                id: PROJECT_ID,
+                title: "render",
+                workspaceRoot: "/workspace/render",
+                repositoryIdentity: null,
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: "2026-03-17T19:12:28.000Z",
+                updatedAt: "2026-03-17T19:12:28.000Z",
+              },
+            ],
+            threads: [orchestratorShell],
+            archivedThreads: [],
+          },
+        },
+        { kind: "synchronized" },
+      ]);
+    });
+    await expect.element(page.getByTestId("sidebar-row-card")).not.toBeInTheDocument();
+    await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
+
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+      boringSidebarEnabled: true,
+    });
+    await expect.element(orchestratorRow).toBeVisible();
+    await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
+
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    await page.getByRole("combobox", { name: "Projects", exact: true }).click();
+    await page.getByRole("option", { name: /render/ }).click();
+    await expect.element(page.getByText("No threads in render yet")).toBeVisible();
+    await page.getByRole("button", { name: "Show all projects" }).click();
+    await expect.element(page.getByText("No threads in render yet")).not.toBeInTheDocument();
+  }
+
+  {
+    const existingOrchestrator = {
+      ...threadWithHistory(orchestratorThreadId, 1),
+      id: orchestratorThreadId,
+      title: "Orchestrator",
+    };
+    const sameTitleOrdinary = {
+      ...threadWithHistory("user-named-orchestrator", 1),
+      title: "Orchestrator",
+    };
+    const pinnedOrdinary = {
+      ...threadWithHistory("pinned-task", 1),
+      title: "Pinned task",
+    };
+    using _capabilities = withEnvironmentCapabilities({ projectOrchestration: true });
+    using _environment = installFakeEnvironment(
+      [existingOrchestrator, sameTitleOrdinary, pinnedOrdinary],
+      {
+        acceptCommands: true,
+        settings: { projectOrchestrationEnabled: true },
+      },
+    );
+    await reconnectPrimaryEnvironment();
+    let currentSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectOrchestrationEnabled: true,
+    };
+    using _save = answerRpc(
+      WS_METHODS.serverUpdateSettings,
+      (input: { readonly patch: Record<string, unknown> }) => {
+        currentSettings = { ...currentSettings, ...input.patch };
+        return Effect.succeed(currentSettings);
+      },
+    );
+    const paletteOpenCalls: Array<unknown> = [];
+    using _openOrchestrator = answerRpc(WS_METHODS.serverOpenProjectOrchestrator, (input) => {
+      paletteOpenCalls.push(input);
+      return Effect.succeed({ threadId: orchestratorThreadId, projectId: PROJECT_ID });
+    });
+
+    await using app = await openApp("/");
+    await vi.waitFor(() => expect(app.router.state.location.pathname).toMatch(/^\/draft\//));
+    const draftId = DraftId.make(app.router.state.location.pathname.slice("/draft/".length));
+    const draftEditor = page.getByTestId("composer-editor");
+    await userEvent.click(draftEditor);
+    await insertText("Keep this unsent project draft");
+    await vi.waitFor(() =>
+      expect(readComposerDraftPrompt(draftId)).toBe("Keep this unsent project draft"),
+    );
+
+    const pinnedRowKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, pinnedOrdinary.id));
+    const sameTitleRowKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, sameTitleOrdinary.id));
+    const orchestratorRowKey = scopedThreadKey(
+      scopeThreadRef(ENVIRONMENT_ID, orchestratorThreadId),
+    );
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector(`[data-thread-item="${CSS.escape(sameTitleRowKey)}"]`),
+      ).not.toBeNull();
+      expect(
+        document.querySelector(`[data-thread-item="${CSS.escape(pinnedRowKey)}"]`),
+      ).not.toBeNull();
+    });
+    expect(
+      document.querySelector(`[data-thread-item="${CSS.escape(orchestratorRowKey)}"]`),
+    ).toBeNull();
+
+    const orchestratorRow = page.getByTestId("sidebar-orchestrator-row");
+    await expect.element(orchestratorRow).toBeVisible();
+    const firstOrdinaryItem = document.querySelector<HTMLElement>("[data-thread-item]")!;
+    expect(
+      orchestratorRow.element().compareDocumentPosition(firstOrdinaryItem) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    act(() => openCommandPalette());
+    await expect.element(page.getByTestId("command-palette")).toBeVisible();
+    const paletteItem = page.getByTestId("command-palette").getByText("Open Orchestrator");
+    await expect.element(paletteItem).toBeVisible();
+    await userEvent.click(paletteItem);
+
+    await vi.waitFor(() =>
+      expect(
+        isThreadRoutePathname(
+          app.router.state.location.pathname,
+          scopeThreadRef(ENVIRONMENT_ID, orchestratorThreadId),
+        ),
+      ).toBe(true),
+    );
+    await expect.element(page.getByText(`Answer 0 for ${orchestratorThreadId}.`)).toBeVisible();
+    expect(paletteOpenCalls).toEqual([{}]);
+    expect(readComposerDraftPrompt(draftId)).toBe("Keep this unsent project draft");
+    expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual(
+      [],
+    );
+
+    await act(() => app.router.navigate({ to: "/settings/labs" }));
+    const toggle = page.getByRole("switch", { name: "Project orchestration" });
+    await expect.element(toggle).toBeChecked();
+    act(() => (toggle.element() as HTMLElement).click());
+    await expect.element(toggle).not.toBeChecked();
+    await expect.element(page.getByTestId("sidebar-orchestrator-row")).not.toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector(`[data-thread-item="${CSS.escape(orchestratorRowKey)}"]`),
+      ).not.toBeNull(),
+    );
+  }
 });

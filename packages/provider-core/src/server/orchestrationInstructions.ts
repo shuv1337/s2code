@@ -167,6 +167,44 @@ export function t3AcpPromptWithInstructions(input: {
   return `${T3_REQUEST_OPEN}${input.prompt}${T3_REQUEST_CLOSE}${signed(t3AcpInstructions(input.state))}${T3_INSTRUCTIONS_CLOSE}`;
 }
 
+const PROJECT_OPEN = "\n\n<s2_project_orchestration>\n";
+const PROJECT_CLOSE = "\n</s2_project_orchestration>";
+
+function projectGuidance(requestId: string) {
+  return `This is the Orchestrator conversation. Answer questions and status requests directly from available evidence. Do not start work for a question or a proposal. Resolve the user's named local projects with t3_project_list. Ask about ambiguous destinations. Never guess a project or widen scope.
+Only when the user asks to start project work, use dispatch_projects once with clientRequestId "${requestId}". Discover missing tools with tool_search. Send a shared goal, constraints and one independent brief per project. Include the agreed interface, required tests and evidence. Use write for isolated changes or research for shared read-only work. Set modelSelection only for explicit requests. Preserve each hold. Never bypass a denial, retry blocked work or merge.
+Report each child link, provider and model, evidence, holds and unresolved work separately. Surface questions and approvals. Wait for completion notifications, then verify results against the shared goal before claiming success.`;
+}
+
+export function projectOrchestrationInstructions(requestId: string) {
+  return PROJECT_OPEN + signed(projectGuidance(requestId)) + PROJECT_CLOSE;
+}
+
+function isSignedGuidance(block: string) {
+  const marker = block.lastIndexOf("\n\n[T3 Code ");
+  return marker !== -1 && block === signed(block.slice(0, marker));
+}
+
+// The first preview wrote the same guidance without a digest. Preserve pasted or edited examples.
+function projectRequestEnd(text: string) {
+  const trimmed = text.trimEnd();
+  if (!trimmed.endsWith(PROJECT_CLOSE)) return text.length;
+  const start = trimmed.lastIndexOf(PROJECT_OPEN);
+  if (start === -1) return text.length;
+  const body = trimmed.slice(start + PROJECT_OPEN.length, -PROJECT_CLOSE.length);
+  if (isSignedGuidance(body)) return start;
+  const requestId = /clientRequestId "([a-f0-9]{16})"/.exec(body)?.[1];
+  return requestId && body === projectGuidance(requestId) ? start : text.length;
+}
+
+/** Keep the request contiguous so replay can recover it even when a provider clips the prompt. */
+export function appendPromptContext(text: string, context: string): string {
+  if (!context) return text;
+  const end = projectRequestEnd(text);
+  const request = end === 0 ? context : text.slice(0, end) + "\n\n" + context;
+  return request + text.slice(end);
+}
+
 const T3_PROMPT_START = /^<(?:user_request|t3_code(?:_orchestration)?_instructions)>/;
 // Instructions-first: Cursor's envelope, and ACP conversations from before the request went first.
 const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
@@ -210,30 +248,41 @@ function requestFirstRange(text: string): readonly [start: number, end: number] 
   const block = text.slice(end + T3_REQUEST_CLOSE.length);
   const blockEnd = block.indexOf(T3_INSTRUCTIONS_CLOSE);
   if (blockEnd === -1) return undefined;
-  const guidanceEnd = block.lastIndexOf("\n\n[T3 Code ", blockEnd);
-  if (guidanceEnd === -1 || block.slice(0, blockEnd) !== signed(block.slice(0, guidanceEnd))) {
-    return undefined;
-  }
+  if (!isSignedGuidance(block.slice(0, blockEnd))) return undefined;
   const rest = block.slice(blockEnd + T3_INSTRUCTIONS_CLOSE.length).trimStart();
   return rest === "" || isT3RuntimeBlock(rest) ? [T3_REQUEST_OPEN.length, end] : undefined;
 }
 
 /** The display cut can split the envelope or a trailing runtime block. */
 export function mayContainT3PromptInstructions(text: string): boolean {
-  return T3_PROMPT_START.test(text) || text.includes(T3_RUNTIME_START);
+  return (
+    T3_PROMPT_START.test(text) ||
+    text.includes(T3_RUNTIME_START) ||
+    text.includes("<s2_project_orchestration>")
+  );
 }
 
-/** Where the user's own text sits in an echoed or replayed prompt; all of `text` when T3 added nothing. */
-export function t3UserTextRange(text: string): readonly [start: number, end: number] {
+function promptRange(text: string, atMessageEnd: boolean): readonly [start: number, end: number] {
   const requestFirst = requestFirstRange(text);
   if (requestFirst !== undefined) return requestFirst;
   const instructionsFirst = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text)?.indices;
   const instructionsFirstRequest = instructionsFirst?.[1] ?? instructionsFirst?.[2];
   if (instructionsFirstRequest !== undefined) return instructionsFirstRequest;
+  // An attachment can follow this text run. A runtime block quoted before it belongs to the user.
+  if (!atMessageEnd) return [0, text.length];
   // ACP can append changed runtime instructions to a plain follow-up without a separator.
   const start = text.lastIndexOf(T3_RUNTIME_START);
   if (start === -1 || !isT3RuntimeBlock(text.slice(start))) return [0, text.length];
   return [0, text.slice(0, start).replace(/(?:^\s+|\r?\n)$/, "").length];
+}
+
+/** Where the user's own text sits in an echoed or replayed prompt. */
+export function t3UserTextRange(
+  text: string,
+  atMessageEnd = true,
+): readonly [start: number, end: number] {
+  const [start, end] = promptRange(text, atMessageEnd);
+  return [start, start + projectRequestEnd(text.slice(start, end))];
 }
 
 /** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */

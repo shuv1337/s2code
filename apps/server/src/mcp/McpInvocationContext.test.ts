@@ -1,3 +1,4 @@
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -104,3 +105,39 @@ it("acts at an administrator's ceiling for a client approved above it", () => {
     ).runtimeModeCeiling,
   ).toBe("auto");
 });
+
+it.effect(
+  "offers dispatch_projects only to the enabled environment's own Orchestrator session",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("test");
+      const thread = {
+        threadId: projectOrchestratorThreadId(environmentId),
+        providerSessionId: "session",
+        providerInstanceId: ProviderInstanceId.make("test"),
+      };
+      const enabled: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: "session",
+        client: undefined,
+        thread,
+        projectOrchestration: true,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const visible = (scope: McpInvocationContext.McpInvocationScope) =>
+        Effect.sync(McpInvocationContext.hiddenWithoutProjectOrchestration).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        );
+      expect(yield* visible(enabled)).toBe(true);
+      expect(yield* visible({ ...enabled, projectOrchestration: false })).toBe(false);
+      expect(yield* visible({ ...enabled, environmentId: EnvironmentId.make("another") })).toBe(
+        false,
+      );
+      expect(
+        yield* visible({ ...enabled, thread: { ...thread, threadId: ThreadId.make("ordinary") } }),
+      ).toBe(false);
+      expect(yield* visible({ ...enabled, thread: { ...thread, subagent: true } })).toBe(false);
+      expect(yield* visible({ ...enabled, capabilities: new Set() })).toBe(false);
+    }),
+);

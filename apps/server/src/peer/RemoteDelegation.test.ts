@@ -1,3 +1,5 @@
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import * as ProjectOrchestration from "../orchestration-v2/ProjectOrchestration.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -22,7 +24,11 @@ import {
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
-import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts/orchestratorMcp";
+import {
+  type OrchestratorMcpDispatchProjectsInput,
+  type OrchestratorMcpDispatchProjectsResult,
+  type OrchestratorMcpThreadReadInput,
+} from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -60,6 +66,8 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import { isProjectAssignment } from "../mcp/threadAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -109,9 +117,15 @@ const box = descriptorOf("environment-box", "Box", { runScopedThreadWait: true }
 /** The box on a version whose thread waits name the thread's latest answer, whoever sent it. */
 const olderBox = descriptorOf("environment-box", "Box");
 const boxProject = ProjectId.make("project:box");
+const dispatchApiProject = ProjectId.make("project:dispatch-writer");
+const dispatchWebProject = ProjectId.make("project:dispatch-research");
+const dispatchBlockedProject = ProjectId.make("project:dispatch-blocked");
+const dispatchHeldProject = ProjectId.make("project:dispatch-held");
 const instanceId = ProviderInstanceId.make("codex");
 const driver = ProviderDriverKind.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.4" };
+const explicitWriterModel = { instanceId, model: "fixture-explicit" };
+const projectModel = { instanceId, model: "fixture-project" };
 
 type LaunchedWith = Pick<
   ThreadLaunch.ThreadLaunchInput,
@@ -983,6 +997,7 @@ const makeLaptop = (
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  scratchRoot = "/home/me/app",
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -1016,26 +1031,66 @@ const makeLaptop = (
       Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
     );
+    const app = boxProjects.at(-1)!;
+    const catalog: ReadonlyArray<Project> = [
+      app,
+      {
+        ...app,
+        id: ProjectId.make("project:laptop"),
+        title: "Laptop",
+        workspaceRoot: "/home/me/app",
+      },
+      { ...app, id: dispatchApiProject, title: "API" },
+      {
+        ...app,
+        id: dispatchWebProject,
+        title: "Web",
+        workspaceRoot: "/srv/web",
+        defaultModelSelection: projectModel,
+      },
+      { ...app, id: dispatchBlockedProject, title: "Blocked" },
+      {
+        ...app,
+        id: dispatchHeldProject,
+        title: "Archived",
+        archivedAt: "2026-10-02T00:00:00.000Z",
+      },
+    ];
     const localProjects = Layer.mock(ProjectService.ProjectService)({
-      getById: (id) =>
-        Effect.succeed(
-          id === boxProject
-            ? Option.some(boxProjects.at(-1)!)
-            : id === ProjectId.make("project:laptop")
-              ? Option.some({
-                  ...boxProjects.at(-1)!,
-                  id,
-                  title: "Laptop",
-                  workspaceRoot: "/home/me/app",
-                })
-              : Option.none(),
+      getByWorkspaceRoot: (root) =>
+        FileSystem.FileSystem.pipe(
+          Effect.flatMap((fs) => fs.realPath(root)),
+          Effect.map((path) =>
+            Option.fromNullishOr(catalog.find((project) => project.workspaceRoot === path)),
+          ),
+          Effect.orDie,
+          Effect.provide(NodeServices.layer),
         ),
+      getById: (id) =>
+        Effect.succeed(Option.fromNullishOr(catalog.find((project) => project.id === id))),
+      listShells: () => Effect.succeed(catalog),
     });
+    const provider = boxPoolMember(instanceId, 0);
+    const providers = [
+      {
+        ...provider,
+        models: [
+          ...provider.models,
+          ...[explicitWriterModel, projectModel].map(({ model }) => ({
+            slug: model,
+            name: model,
+            isCustom: false,
+            capabilities: null,
+          })),
+        ],
+      },
+    ];
     const localProviders = Layer.mock(ProviderRegistry.ProviderRegistry)({
-      getProviders: Effect.succeed([boxPoolMember(instanceId, 0)]),
-      refreshInstance: () => Effect.succeed([boxPoolMember(instanceId, 0)]),
+      getProviders: Effect.succeed(providers),
+      refreshInstance: () => Effect.succeed(providers),
     });
     const worktrees: Array<{ cwd: string; refName: string }> = [];
+    const scratchProjects: Array<ProjectId> = [];
     const localLaunch = ThreadLaunch.layer.pipe(
       Layer.provide(
         Layer.mock(CheckpointStore.CheckpointStore)({
@@ -1063,7 +1118,7 @@ const makeLaptop = (
               worktrees.push(input);
               return {
                 worktree: {
-                  path: "/srv/app-worktrees/local-child",
+                  path: `${input.cwd}-worktrees/local-child`,
                   refName: input.newRefName ?? input.refName,
                 },
               };
@@ -1091,7 +1146,30 @@ const makeLaptop = (
       ),
       Layer.provide(Layer.mock(TaskFolders.TaskFolders)({ plan: () => Effect.succeed(null) })),
     );
-    const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
+    const layerHere = Layer.mergeAll(
+      ProjectOrchestration.layer.pipe(
+        Layer.provide(NodeServices.layer),
+        Layer.provide(
+          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(laptop.environmentId),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            scratchRoot: Effect.succeedSome(scratchRoot),
+            ensureScratchProject: Effect.sync(() => {
+              const projectId = ProjectId.make("project:laptop");
+              scratchProjects.push(projectId);
+              return { projectId };
+            }),
+            isScratchProject: (id) => Effect.succeed(id === "project:laptop"),
+          }),
+        ),
+      ),
+      McpHttpServer.layerOrchestratorToolkit,
+      OrchestratorMcpService.layer,
+    ).pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
@@ -1151,7 +1229,7 @@ const makeLaptop = (
       Layer.provide(
         Layer.mock(GitVcsDriver.GitVcsDriver)({
           resolveCommit: ({ cwd, revision }) => {
-            expect(cwd).toBe("/srv/app");
+            expect(["/srv/app", "/srv/web"]).toContain(cwd);
             expect(revision).toBe("HEAD");
             return Effect.succeed({ commitSha: "target-head" });
           },
@@ -1166,12 +1244,16 @@ const makeLaptop = (
     );
     const here = yield* Layer.build(layerHere);
     const server = Context.get(here, McpServer.McpServer);
+    const service = Context.get(here, OrchestratorMcpService.OrchestratorMcpService);
     return {
       worktrees,
+      scratchProjects,
+      management: Context.get(here, ProjectOrchestration.ProjectOrchestration),
       links: Context.get(linking, PeerLinks.PeerLinks),
       settings: Context.get(linking, ServerSettings.ServerSettingsService),
       threadSettings: Context.get(here, ServerSettings.ServerSettingsService),
       launch: Context.get(here, ThreadLaunch.ThreadLaunchService),
+      service,
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
@@ -1309,6 +1391,20 @@ const seedParent = (
       ],
     });
   });
+
+const awaitPrepared = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  threadId: ThreadId,
+) =>
+  laptopEnv.orchestrator
+    .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
+    .pipe(
+      Stream.filter(
+        (stored) =>
+          stored.event.type === "run.updated" && stored.event.payload.status !== "preparing",
+      ),
+      Stream.runHead,
+    );
 
 const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
   laptopEnv
@@ -4354,4 +4450,433 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
       });
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
+);
+
+const dispatchGoal = "Rename name to displayName in the API and web client. Test both sides.";
+const dispatchConstraints = "Stop before merging. Ask before running paid tests.";
+const dispatchInput: OrchestratorMcpDispatchProjectsInput = {
+  clientRequestId: "displayName",
+  goal: dispatchGoal,
+  constraints: dispatchConstraints,
+  assignments: [
+    {
+      projectId: dispatchApiProject,
+      kind: "write",
+      brief: "Change the JSON response.",
+      modelSelection: explicitWriterModel,
+    },
+    {
+      projectId: dispatchWebProject,
+      kind: "research",
+      brief: "Inspect the rendering contract.",
+    },
+  ],
+};
+
+const managementThreadId = projectOrchestratorThreadId(laptop.environmentId);
+const managementScope: McpInvocationContext.McpInvocationScope = {
+  ...parentScope,
+  thread: { ...parentScope.thread!, threadId: managementThreadId },
+};
+
+const managementEnvironment = Effect.gen(function* () {
+  const offers = yield* SubscriptionRef.make<
+    ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+  >([]);
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* fs.makeTempDirectoryScoped({ prefix: "s2-fresh-home-" });
+  return yield* makeLaptop(
+    yield* SqlitePersistence.layerMemory.pipe(Layer.build),
+    offers,
+    undefined,
+    Effect.void,
+    `${home}/scratch`,
+  );
+});
+
+const management = Effect.gen(function* () {
+  const a = yield* managementEnvironment;
+  yield* a.settings.updateSettings({ projectOrchestrationEnabled: true });
+  const { threadId } = yield* a.management.open();
+  yield* a.threads.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make("command:manage:display-name"),
+    messageId: MessageId.make("message:manage:display-name"),
+    createdBy: "user",
+    creationSource: "web",
+    threadId,
+    text: dispatchGoal,
+    attachments: [],
+    dispatchMode: { type: "queue_after_active" },
+  });
+  return a;
+});
+
+it.effect(
+  "project orchestration opens a single durable conversation only in an enabled environment",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* managementEnvironment;
+        expect((yield* a.management.open().pipe(Effect.flip)).message).toContain("Labs");
+        expect(yield* a.projections.countThreads()).toBe(0);
+        yield* a.settings.updateSettings({
+          projectOrchestrationEnabled: true,
+          providerModelPreferences: {
+            [instanceId]: {
+              hiddenModels: [modelSelection.model, explicitWriterModel.model, projectModel.model],
+              modelOrder: [],
+            },
+          },
+        });
+        expect((yield* a.management.open().pipe(Effect.flip)).message).toContain(
+          "Connect a provider",
+        );
+        expect(a.scratchProjects).toHaveLength(0);
+        yield* a.settings.updateSettings({
+          providerModelPreferences: { [instanceId]: { hiddenModels: [], modelOrder: [] } },
+        });
+        const [first, second] = yield* Effect.all([a.management.open(), a.management.open()], {
+          concurrency: 2,
+        });
+        expect(first).toEqual({ threadId: managementThreadId, projectId: "project:laptop" });
+        expect(second).toEqual(first);
+        expect(a.scratchProjects).toHaveLength(1);
+        const { thread, runs } = yield* a.orchestrator.getThreadProjection(first.threadId);
+        expect(thread).toMatchObject({
+          creationSource: "server",
+          title: "Orchestrator",
+          runtimeMode: "approval-required",
+        });
+        expect(runs).toHaveLength(0);
+        yield* a.threads.dispatch({
+          type: "thread.delete",
+          threadId: first.threadId,
+          onlyIfUnused: true,
+          commandId: CommandId.make("cleanup:orchestrator"),
+        });
+        expect(yield* a.management.open()).toEqual(first);
+        expect(
+          yield* Effect.isFailure(
+            a.threads.dispatch({
+              type: "thread.delete",
+              threadId: first.threadId,
+              commandId: CommandId.make("delete:orchestrator"),
+            }),
+          ),
+        ).toBe(true);
+        yield* a.threads.dispatch({
+          type: "thread.archive",
+          threadId: first.threadId,
+          commandId: CommandId.make("archive:management"),
+        });
+        yield* a.settings.updateSettings({ projectOrchestrationEnabled: false });
+        expect((yield* a.management.open().pipe(Effect.flip)).message).toContain("Labs");
+        yield* a.settings.updateSettings({ projectOrchestrationEnabled: true });
+        expect(yield* a.management.open()).toEqual(first);
+        expect(
+          (yield* a.orchestrator.getThreadProjection(first.threadId)).thread.archivedAt,
+        ).toBeNull();
+        expect(yield* a.projections.countThreads()).toBe(1);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect("project orchestration reserves only the environment's own thread ID", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const a = yield* managementEnvironment;
+      const create = (threadId: ThreadId) =>
+        a.threads.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "server",
+          commandId: CommandId.make("create:" + threadId),
+          threadId,
+          projectId: ProjectId.make("project:laptop"),
+          title: "Orchestrator",
+          modelSelection,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+      expect(yield* Effect.isFailure(create(managementThreadId))).toBe(true);
+      yield* create(parentThreadId);
+      yield* a.threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("cleanup:ordinary"),
+        threadId: parentThreadId,
+        onlyIfUnused: true,
+      });
+      expect(yield* a.threads.getThreadShell(parentThreadId)).toBeNull();
+      yield* a.settings.updateSettings({ projectOrchestrationEnabled: true });
+      expect((yield* a.management.open()).threadId).toBe(managementThreadId);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
+it.effect(
+  "project orchestration guides only the management conversation and leaves the user message intact",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* management;
+        const { thread, messages } = yield* a.orchestrator.getThreadProjection(managementThreadId);
+        const message = messages[0]!;
+        expect(message.text).toBe(dispatchGoal);
+        const prompt = yield* a.management.preparePrompt(thread, message, message.text);
+        expect(prompt).toContain("dispatch_projects");
+        expect(prompt).toContain("t3_project_list");
+        expect(yield* a.management.preparePrompt(thread, message, message.text)).toBe(prompt);
+        yield* seedParent(a);
+        const ordinary = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(yield* a.management.preparePrompt(ordinary.thread, message, message.text)).toBe(
+          dispatchGoal,
+        );
+        expect(
+          (yield* a.service.dispatchProjects(parentScope, dispatchInput).pipe(Effect.flip)).code,
+        ).toBe("capability_denied");
+        yield* a.settings.updateSettings({ projectOrchestrationEnabled: false });
+        expect(yield* a.management.preparePrompt(thread, message, message.text)).toBe(dispatchGoal);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "project orchestration requires an enabled environment, a capable caller and its active run",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* management;
+        const dispatch = a.service.dispatchProjects;
+        yield* a.settings.updateSettings({ projectOrchestrationEnabled: false });
+        const disabled = yield* dispatch(managementScope, dispatchInput).pipe(Effect.flip);
+        expect(disabled).toMatchObject({
+          code: "capability_denied",
+          message: expect.stringContaining("Labs"),
+        });
+        yield* a.settings.updateSettings({ projectOrchestrationEnabled: true });
+        const denied = yield* dispatch(
+          { ...managementScope, capabilities: new Set() },
+          dispatchInput,
+        ).pipe(Effect.flip);
+        expect(denied.code).toBe("capability_denied");
+        const stale = yield* dispatch(managementScope, dispatchInput, RunId.make("run:stale")).pipe(
+          Effect.flip,
+        );
+        expect(stale.code).toBe("parent_not_active");
+        const delegated = yield* dispatch(
+          { ...managementScope, thread: { ...managementScope.thread!, subagent: true } },
+          dispatchInput,
+        ).pipe(Effect.flip);
+        expect(delegated.code).toBe("capability_denied");
+        expect(yield* a.projections.countThreads()).toBe(1);
+        expect(a.worktrees).toEqual([]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect.each(["write", "research"] as const)(
+  "project orchestration links the API writer and Web %s with separate scopes and a merge hold",
+  (webKind) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* management;
+        const request = {
+          ...dispatchInput,
+          assignments: [
+            dispatchInput.assignments[0]!,
+            {
+              projectId: dispatchWebProject,
+              kind: webKind,
+              brief:
+                webKind === "write"
+                  ? "Update the profile renderer and its tests."
+                  : "Inspect the rendering contract.",
+            },
+          ],
+        };
+        const call = yield* a.call("dispatch_projects", request, {
+          ...managementScope,
+          projectOrchestration: true,
+        });
+        expect(call.isError, JSON.stringify(call.content)).toBe(false);
+        const { assignments } = call.structuredContent as OrchestratorMcpDispatchProjectsResult;
+        expect(assignments).toMatchObject([
+          {
+            status: "delegated",
+            projectId: dispatchApiProject,
+            selection: "explicit",
+            task: { model: explicitWriterModel.model },
+          },
+          {
+            status: "delegated",
+            projectId: dispatchWebProject,
+            selection: "provisional",
+            task: { model: projectModel.model },
+          },
+        ]);
+        for (const entry of assignments) {
+          if (entry.status !== "delegated") throw new Error(entry.reason);
+          const api = entry.projectId === dispatchApiProject;
+          const writer = api || webKind === "write";
+          const id = entry.task.childThreadId ?? entry.task.remoteChild?.threadId;
+          if (!id) throw new Error("Missing child");
+          expect(isProjectAssignment(id)).toBe(true);
+          expect(entry.task.link).toContain(id);
+          if (writer) yield* awaitPrepared(a, id);
+          const child = yield* a.orchestrator.getThreadProjection(id);
+          expect(child.thread).toMatchObject({
+            projectId: entry.projectId,
+            runtimeMode: "approval-required",
+            interactionMode: writer ? "default" : "plan",
+            worktreePath: writer ? `/srv/${api ? "app" : "web"}-worktrees/local-child` : null,
+            delegatedFrom: { environmentId: laptop.environmentId, threadId: managementThreadId },
+          });
+          const prompt = child.messages.find((message) => message.role === "user")!.text;
+          expect(prompt).toContain(dispatchGoal);
+          expect(prompt).toContain(dispatchConstraints);
+          expect(prompt).toContain(api ? "API" : "Web");
+          expect(prompt).toContain(request.assignments[api ? 0 : 1]!.brief);
+          expect(prompt).not.toContain(request.assignments[api ? 1 : 0]!.brief);
+        }
+        expect(a.worktrees.toSorted((a, b) => a.cwd.localeCompare(b.cwd))).toMatchObject([
+          { cwd: "/srv/app", refName: "target-head" },
+          ...(webKind === "write" ? [{ cwd: "/srv/web", refName: "target-head" }] : []),
+        ]);
+        expect(
+          (yield* a.orchestrator.getThreadProjection(managementThreadId)).subagents,
+        ).toHaveLength(2);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "project orchestration respects scope, plan mode and hidden selections without blocking shared research",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* management;
+        yield* a.settings.updateSettings({
+          providerModelPreferences: {
+            [instanceId]: {
+              hiddenModels: [explicitWriterModel.model, projectModel.model],
+              modelOrder: [],
+            },
+          },
+        });
+        const { assignments } = yield* a.service.dispatchProjects(managementScope, {
+          ...dispatchInput,
+          assignments: [
+            { projectId: ProjectId.make("unknown"), kind: "write" },
+            { projectId: ProjectId.make("project:laptop"), kind: "write" },
+            dispatchInput.assignments[0]!,
+          ],
+        });
+        expect(assignments).toMatchObject([
+          { status: "held", reason: expect.stringContaining("not found") },
+          { status: "held", reason: expect.stringContaining("isolated Git checkout") },
+          { status: "held", reason: expect.stringContaining("No substitute") },
+        ]);
+        yield* a.orchestrator.dispatch({
+          type: "thread.interaction-mode.set",
+          commandId: CommandId.make("plan:management"),
+          threadId: managementThreadId,
+          interactionMode: "plan",
+        });
+        const limited = yield* a.service.dispatchProjects(managementScope, {
+          ...dispatchInput,
+          clientRequestId: "plan",
+        });
+        expect(limited.assignments).toMatchObject([
+          { status: "held", reason: expect.stringContaining("plan-mode") },
+          { status: "delegated", selection: "provisional", task: { model: modelSelection.model } },
+        ]);
+        expect(a.worktrees).toEqual([]);
+        expect(yield* a.projections.countThreads()).toBe(2);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "project orchestration preserves held siblings, rejects changed replays and permits new work in one project",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* management;
+        yield* a.settings.updateSettings({
+          projectOrchestrationEnabled: true,
+          projectSettingsOverrides: {
+            [dispatchBlockedProject]: { providerInstances: { [instanceId]: { enabled: false } } },
+          },
+        });
+        const input: OrchestratorMcpDispatchProjectsInput = {
+          ...dispatchInput,
+          assignments: [
+            { projectId: dispatchWebProject, kind: "research" },
+            {
+              projectId: dispatchApiProject,
+              kind: "write",
+              modelSelection: { instanceId, model: "unavailable" },
+            },
+            { projectId: dispatchBlockedProject, kind: "write" },
+            { projectId: dispatchHeldProject, kind: "research" },
+            { projectId: dispatchApiProject, kind: "write", hold: "Wait for owner" },
+          ],
+        };
+        const dispatch = a.service.dispatchProjects;
+        const [first, duplicate] = yield* Effect.all(
+          [dispatch(managementScope, input), dispatch(managementScope, input)],
+          { concurrency: 2 },
+        );
+        expect(first.assignments).toMatchObject([
+          { status: "delegated", selection: "provisional" },
+          { status: "held", reason: expect.stringContaining("No substitute") },
+          { status: "held" },
+          { status: "held" },
+          { status: "held", reason: "Wait for owner" },
+        ]);
+        expect(duplicate.assignments).toEqual(first.assignments);
+        yield* a.settings.updateSettings({
+          projectSettingsOverrides: {
+            [dispatchBlockedProject]: { providerInstances: { [instanceId]: { enabled: true } } },
+          },
+        });
+        const replay = yield* dispatch(managementScope, input);
+        expect(replay.assignments).toEqual(first.assignments);
+        for (const changed of [
+          { ...input, goal: "Another goal" },
+          {
+            ...input,
+            assignments: input.assignments.map((entry) => ({ ...entry, brief: "Changed scope" })),
+          },
+          {
+            ...input,
+            assignments: input.assignments.map((entry) => ({ ...entry, projectId: boxProject })),
+          },
+        ]) {
+          const refused = yield* dispatch(managementScope, changed).pipe(Effect.flip);
+          expect(refused.code).toBe("invalid_request");
+        }
+        expect(yield* a.projections.countThreads()).toBe(2);
+        expect(a.worktrees).toEqual([]);
+        const next = yield* dispatch(managementScope, {
+          ...input,
+          clientRequestId: "another",
+          assignments: input.assignments.slice(0, 1),
+        });
+        expect(next.assignments[0]).toMatchObject({ status: "delegated" });
+        expect(yield* a.projections.countThreads()).toBe(3);
+        yield* a.settings.updateSettings({ projectOrchestrationEnabled: false });
+        expect(
+          (yield* dispatch(managementScope, { ...input, clientRequestId: "disabled" }).pipe(
+            Effect.flip,
+          )).code,
+        ).toBe("capability_denied");
+        expect(
+          (yield* a.orchestrator.getThreadProjection(managementThreadId)).subagents,
+        ).toHaveLength(2);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
 );

@@ -203,6 +203,7 @@ describe("searchSettings", () => {
       "days-before-auto-settle",
       "linked-environments",
       "agent-feedback",
+      "project-orchestration",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
   });
@@ -280,10 +281,16 @@ describe("searchSettings", () => {
       managedTunnelActive: true,
       hasPeerLinkHost: true,
       hasFastWorktreeCheckoutEnvironment: true,
+      hasProjectOrchestrationEnvironment: true,
       hasAgentFeedbackEnvironment: true,
       hasTextGeneratorsEnvironment: true,
       hasSecretProvidersEnvironment: true,
     }).filter((item) => item.to === "/settings/labs");
+
+    expect(searchSettings("orchestrate", labsItems)[0]?.id).toBe("project-orchestration");
+    expect(getSettingsSearchTargetScope("project-orchestration")?.projectOrchestrationOnly).toBe(
+      true,
+    );
 
     const blockedInAllScope = labsItems
       .filter(

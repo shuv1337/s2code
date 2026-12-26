@@ -10,9 +10,12 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { NativeClientError, nativeBuildMode, resolveArtifact } from "./mobile-native-client.ts";
 import { installedBinary } from "./mobile-native-client.ts";
-import { mobileDevClientUrl } from "./lib/mobile-release-identity.ts";
-import { mobileDevClientAppId } from "./lib/mobile-release-identity.ts";
-import { resolveMobileIosBundleIdentifier } from "./lib/mobile-release-identity.ts";
+import {
+  MOBILE_DEV_IOS_TARGET,
+  mobileDevClientAppId,
+  mobileDevClientUrl,
+  resolveMobileIosBundleIdentifier,
+} from "./lib/mobile-release-identity.ts";
 import Plist from "plist";
 import { verifyEasIosBundleId } from "./mobile-native-client.ts";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -145,6 +148,7 @@ it("opens the fork's development client and matches its iOS simulator bundle", (
   assert.strictEqual(url.protocol, "s2code-dev:");
   assert.strictEqual(url.hostname, "expo-development-client");
   assert.strictEqual(url.searchParams.get("url"), metro);
+  assert.strictEqual(MOBILE_DEV_IOS_TARGET, "S2CodeDev");
   assert.strictEqual(mobileDevClientAppId("ios", {}), "dev.shuv.shuv2code.dev");
 
   const env = {

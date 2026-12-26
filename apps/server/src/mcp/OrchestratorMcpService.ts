@@ -1,4 +1,15 @@
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import {
+  selectProjectModel,
+  providerConstraints,
+  visibleModels,
+  withWorkspaceModels,
+  type ModelPreferences,
+} from "../provider/orchestrationModels.ts";
+export { withWorkspaceModels } from "../provider/orchestrationModels.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 
 import {
   CommandId,
@@ -12,6 +23,7 @@ import {
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  isProjectDispatchParent,
   sideChatContextThreadId,
   idleCompactionOf,
   isOrchestrationV2WorkActive,
@@ -39,6 +51,8 @@ import {
   type OrchestratorMcpCreatedThread,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpDelegateTaskResult,
+  type OrchestratorMcpDispatchProjectsInput,
+  type OrchestratorMcpDispatchProjectsResult,
   type OrchestratorMcpDeleteScheduledTaskInput,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
@@ -189,6 +203,7 @@ import {
   MAX_WAIT_TIMEOUT_MS,
   assertTargetWithinLimits,
   isLiveCallerShell,
+  projectDispatchNamespace,
   launchCommandId,
   readableDelegatedTaskId,
   targetRequired,
@@ -269,7 +284,13 @@ export interface OrchestratorMcpServiceShape {
   readonly delegateTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpDelegateTaskInput,
+    expectedRunId?: RunId,
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  readonly dispatchProjects: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpDispatchProjectsInput,
+    expectedRunId?: RunId,
+  ) => Effect.Effect<OrchestratorMcpDispatchProjectsResult, OrchestratorMcpFailure>;
   readonly taskStatus: (
     scope: McpInvocationScope,
     taskId: NodeId,
@@ -440,20 +461,6 @@ const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set([
 ]);
 const LISTED_MODEL_LIMIT = 8;
 
-type ModelPreferences =
-  | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
-  | undefined;
-
-/** The models the user has not hidden, in their chosen order. */
-function visibleModels(provider: ServerProvider, preferences: ModelPreferences) {
-  const order = preferences?.modelOrder ?? [];
-  const rank = new Map(order.map((slug, index) => [slug, index]));
-  const rankOf = (model: ServerProviderModel) => rank.get(model.slug) ?? order.length;
-  return provider.models
-    .filter((model) => model.isCustom || !preferences?.hiddenModels?.includes(model.slug))
-    .toSorted((a, b) => rankOf(a) - rankOf(b));
-}
-
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
  * Whole provider words select the provider; partial words filter models when any match.
@@ -560,20 +567,6 @@ function antigravitySuffixedModel(provider: ServerProvider, model: string) {
   }
 }
 
-/** A folder's own provider config can add models that only its workspace snapshot lists. */
-export const withWorkspaceModels = (
-  providers: ReadonlyArray<ServerProvider>,
-  cwd: string | undefined,
-): ReadonlyArray<ServerProvider> =>
-  cwd === undefined
-    ? providers
-    : providers.map((provider) => {
-        const models = provider.workspaceSnapshots?.find(
-          (snapshot) => snapshot.cwd === cwd,
-        )?.models;
-        return models === undefined ? provider : { ...provider, models };
-      });
-
 const withV = (version: string) => (version.startsWith("v") ? version : `v${version}`);
 
 /**
@@ -627,40 +620,6 @@ export const requireAdvertisedModel = (provider: ServerProvider, model: string) 
     ),
   );
 };
-
-/** With `poolCanReplace`, leaves out what pool failover moves a named instance away from. */
-function providerConstraints(
-  provider: ServerProvider | undefined,
-  supportsOrchestrationV2: boolean,
-  poolCanReplace = false,
-): ReadonlyArray<string> {
-  const constraints: Array<string> = [];
-  if (!supportsOrchestrationV2) {
-    constraints.push("No V2 provider adapter is registered.");
-  }
-  if (provider === undefined) return constraints;
-  if (!poolCanReplace && !isProviderAvailable(provider)) {
-    constraints.push(provider.unavailableReason ?? "Provider driver is unavailable.");
-  }
-  if (!provider.enabled) {
-    if (!poolCanReplace) constraints.push("Provider instance is disabled.");
-    // Disabled snapshots contain placeholders for installation, health, and auth.
-    return constraints;
-  }
-  if (!poolCanReplace && !provider.installed) {
-    constraints.push("Provider executable is not installed.");
-  }
-  if (provider.status === "disabled" || (!poolCanReplace && provider.status === "error")) {
-    constraints.push(
-      (provider.message && sanitizeProviderDiagnostic(provider.message)) ||
-        `Provider status is ${provider.status}.`,
-    );
-  }
-  if (!poolCanReplace && provider.auth.status === "unauthenticated") {
-    constraints.push("Provider is not authenticated.");
-  }
-  return constraints;
-}
 
 /** Older persisted selections or providers without descriptors can still hold options a model does not declare. */
 function knownOptions(
@@ -3210,7 +3169,15 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  return OrchestratorMcpService.of({
+  const dispatchLocks = yield* KeyedLock.make<CommandId>();
+  const dispatchSettings = serverSettings.getSettings.pipe(
+    Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+    Effect.filterOrFail(
+      (settings) => settings.projectOrchestrationEnabled === true,
+      () => failure("capability_denied", "Project orchestration is off in Settings → Labs."),
+    ),
+  );
+  const service: OrchestratorMcpServiceShape = OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(scope, parent, input.projectId);
@@ -3890,7 +3857,223 @@ const make = Effect.gen(function* () {
         notices: [...notices],
       };
     }),
-    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+    dispatchProjects: Effect.fn("OrchestratorMcpService.dispatchProjects")(
+      function* (callerScope, input, expectedRunId) {
+        yield* dispatchSettings;
+        const { scope, parent } = yield* loadThreadCaller(callerScope, "dispatch_projects");
+        const run = ThreadManagementService.latestActiveRun(parent);
+        if (
+          scope.client !== undefined ||
+          scope.thread.subagent ||
+          scope.thread.threadId !== projectOrchestratorThreadId(scope.environmentId) ||
+          parent.thread.creationSource !== "server" ||
+          !isProjectDispatchParent(parent.thread)
+        ) {
+          return yield* failure(
+            "capability_denied",
+            "Start a project assignment from a local management thread.",
+          );
+        }
+        if (
+          parent.thread.archivedAt !== null ||
+          parent.thread.deletedAt !== null ||
+          run?.rootNodeId == null ||
+          run.providerInstanceId !== scope.thread.providerInstanceId ||
+          (expectedRunId !== undefined && expectedRunId !== run.id)
+        ) {
+          return yield* failure(
+            "parent_not_active",
+            "The management thread no longer owns this run.",
+          );
+        }
+        const commandId = yield* launchCommandId(
+          `project-dispatch:${parent.thread.id}`,
+          input.clientRequestId,
+        ).pipe(Effect.provideService(Digest.Digest, digest));
+        const dispatchScope = { ...scope, requestNamespace: projectDispatchNamespace(commandId) };
+        return yield* dispatchLocks.withLock(
+          commandId,
+          Effect.gen(function* () {
+            const claim = yield* threadManagement
+              .claimProjectDispatch({
+                commandId,
+                threadId: parent.thread.id,
+                payloadFingerprint: canonicalJsonDigest(input),
+              })
+              .pipe(
+                Effect.mapError(() =>
+                  failure("orchestration_error", "Unable to record the project dispatch."),
+                ),
+              );
+            if (claim === "conflict") {
+              return yield* failure(
+                "invalid_request",
+                "This clientRequestId already belongs to a different assignment. Use a new ID for new work.",
+              );
+            }
+            const catalog =
+              claim === "replay" || input.assignments.every((entry) => entry.hold !== undefined)
+                ? undefined
+                : yield* Effect.all([loadProviders, loadOrchestrationCapableInstanceIds()], {
+                    concurrency: "unbounded",
+                  });
+            const holdId = (index: number) =>
+              stableCommandId({
+                scope: dispatchScope,
+                operation: "project-hold",
+                requestKey: String(index),
+              });
+            const dispatch = Effect.fn("OrchestratorMcpService.dispatchAssignment")(function* (
+              assignment: OrchestratorMcpDispatchProjectsInput["assignments"][number],
+              index: number,
+            ): Effect.fn.Return<
+              OrchestratorMcpDispatchProjectsResult["assignments"][number],
+              OrchestratorMcpFailure
+            > {
+              const { projectId, kind, modelSelection, brief, hold } = assignment;
+              if (hold !== undefined) return { projectId, status: "held", reason: hold };
+              const key = String(index);
+              const selection = modelSelection === undefined ? "provisional" : "explicit";
+              if (catalog === undefined) {
+                const reason = yield* threadManagement
+                  .readProjectHold(holdId(index), parent.thread.id)
+                  .pipe(
+                    Effect.mapError(() =>
+                      failure("orchestration_error", "Unable to read the original hold."),
+                    ),
+                  );
+                if (reason !== null) return { projectId, status: "held", reason };
+                const taskId = IdAllocator.derive.delegatedTaskNode({
+                  commandId: stableCommandId({
+                    scope: dispatchScope,
+                    operation:
+                      projectId === parent.thread.projectId ? "delegate-task" : "remote-delegate",
+                    requestKey: key,
+                  }),
+                });
+                const task = yield* readTask(dispatchScope, taskId).pipe(
+                  Effect.mapError(() =>
+                    failure(
+                      "task_not_found",
+                      "No recorded task is available for this assignment. Check Lineage before starting new work.",
+                    ),
+                  ),
+                );
+                return { projectId, status: "delegated", selection, task };
+              }
+              const project = yield* requireProject(projectId);
+              if (
+                project.id !== projectId ||
+                project.archivedAt != null ||
+                project.deletedAt != null
+              ) {
+                return yield* failure("invalid_request", "This project is unavailable.");
+              }
+              const writing = kind === "write";
+              if (writing && parent.thread.interactionMode === "plan") {
+                return yield* failure(
+                  "capability_denied",
+                  "A plan-mode thread cannot dispatch a writer.",
+                );
+              }
+              const settings = yield* dispatchSettings;
+              const [available, capable] = catalog;
+              if (writing && projectId === parent.thread.projectId) {
+                return yield* failure(
+                  "invalid_request",
+                  "Writers require a project with an isolated Git checkout.",
+                );
+              }
+              const target = selectProjectModel({
+                project,
+                providers: available,
+                capable,
+                settings,
+                now: yield* Clock.currentTimeMillis,
+                explicit: modelSelection,
+                inherited: parent.thread.modelSelection,
+              });
+              if (!target) {
+                return yield* failure(
+                  "model_unavailable",
+                  modelSelection
+                    ? `The requested model ${modelSelection.instanceId}/${modelSelection.model} is unavailable for this project. No substitute was used.`
+                    : "No eligible supervised model is available for this project.",
+                );
+              }
+              const task = yield* service.delegateTask(
+                dispatchScope,
+                {
+                  clientRequestId: key,
+                  title: graphemePrefix(
+                    `${project.title} · ${firstLineTitle(brief ?? input.goal)}`,
+                    120,
+                  ),
+                  task: [
+                    `Project: ${project.title}. Work only inside this project's ${writing ? "assigned worktree" : "shared checkout, without making changes"}.`,
+                    `Shared goal: ${input.goal}`,
+                    ...(brief === undefined ? [] : [`Your scope: ${brief}`]),
+                    ...(input.constraints === undefined
+                      ? []
+                      : [`Owner constraints: ${input.constraints}`]),
+                    "Stop before merging. Ask the owner before paid or out-of-scope actions. Report what you changed, the checks and their results, and any missing proof or decisions.",
+                  ].join("\n\n"),
+                  role: writing ? "implementation" : "research",
+                  isolation: writing ? "worktree" : "shared",
+                  interactionMode: writing ? "default" : "plan",
+                  mode: "async",
+                  runtimeMode: "approval-required",
+                  target: {
+                    projectId,
+                    providerInstanceId: target.instanceId,
+                    model: target.model,
+                    ...(modelSelection?.options === undefined
+                      ? {}
+                      : { options: modelSelection.options }),
+                  },
+                },
+                run.id,
+              );
+              return { projectId, status: "delegated", selection, task };
+            });
+            const assignments = yield* Effect.forEach(
+              input.assignments,
+              (entry, index) =>
+                dispatch(entry, index).pipe(
+                  Effect.tapError((error) =>
+                    claim !== "accepted"
+                      ? Effect.void
+                      : threadManagement
+                          .recordProjectHold({
+                            commandId: holdId(index),
+                            threadId: parent.thread.id,
+                            error: error.message,
+                          })
+                          .pipe(
+                            Effect.catch(() =>
+                              Effect.logWarning("Unable to preserve the project assignment hold", {
+                                commandId,
+                                index,
+                              }),
+                            ),
+                          ),
+                  ),
+                  Effect.catch((error) =>
+                    Effect.succeed({
+                      projectId: entry.projectId,
+                      status: "held" as const,
+                      reason: error.message,
+                    }),
+                  ),
+                ),
+              { concurrency: 4 },
+            );
+            return { assignments };
+          }),
+        );
+      },
+    ),
+    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (from, input, runId) {
       const withResolvedInstance = (task: OrchestratorMcpDelegateTaskResult) =>
         input.target?.pool === undefined
           ? task
@@ -3899,10 +4082,10 @@ const make = Effect.gen(function* () {
       const environmentId =
         input.target === undefined
           ? undefined
-          : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+          : PeerForwarding.remoteTarget(from, input.target.environmentId);
       if (input.target !== undefined && environmentId !== undefined) {
-        yield* requireCapability(callerScope);
-        const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        yield* requireCapability(from);
+        const scope = yield* requireThreadScope(from, "delegate_task");
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -3915,7 +4098,13 @@ const make = Effect.gen(function* () {
             : readTask(scope, taskId, false, true),
         );
       }
-      const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      const { scope, parent } = yield* loadThreadCaller(from, "delegate_task");
+      if (runId !== undefined && ThreadManagementService.latestActiveRun(parent)?.id !== runId) {
+        return yield* failure(
+          "parent_not_active",
+          "The management run ended before this assignment started.",
+        );
+      }
       const route = yield* validateDelegationAliasTarget(input.target);
       if (
         input.target?.projectId !== undefined &&
@@ -5459,6 +5648,7 @@ const make = Effect.gen(function* () {
         );
     }),
   });
+  return service;
 });
 
 export const layer: Layer.Layer<
