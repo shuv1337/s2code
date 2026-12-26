@@ -1056,6 +1056,7 @@ describe("relay managed tunnel recovery", () => {
     return Effect.gen(function* () {
       expect(
         yield* recoverEnvironmentTunnelRecord({
+          dnsMissing: false,
           userId: "user-1",
           environmentId: "environment-1",
           environmentPublicKey: "public-key",
@@ -1101,6 +1102,7 @@ describe("relay managed tunnel recovery", () => {
     return Effect.gen(function* () {
       const error = yield* Effect.flip(
         recoverEnvironmentTunnelRecord({
+          dnsMissing: false,
           userId: "user-1",
           environmentId: "environment-1",
           environmentPublicKey: "different-public-key",

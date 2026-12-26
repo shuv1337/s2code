@@ -215,6 +215,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
       scratchRoot: Effect.succeedNone,
       settledScratchRoot: Effect.succeedNone,
+      relocateScratchProject: Effect.die("unused"),
       ensureScratchProject: Effect.die("unused"),
       isScratchProject: () => Effect.succeed(false),
       folderForThread: () => Effect.succeedNone,

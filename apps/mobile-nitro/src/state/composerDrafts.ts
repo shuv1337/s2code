@@ -32,6 +32,8 @@ import { appAtomRegistry } from "./registry.ts";
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
 import { ModelAliasName } from "@t3tools/contracts/modelAliases";
 
+import { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+
 /**
  * apps/mobile's composer drafts: each composer's unsent text and the context records its mention
  * chips name, kept as a file beside the environment caches so a draft survives leaving the thread
@@ -50,6 +52,7 @@ const NewChat = Schema.Struct({
   startFromOrigin: Schema.NullOr(Schema.Boolean),
   repositories: Schema.NullOr(Schema.Array(Schema.String)),
   pullRequestReference: Schema.optionalKey(Schema.String),
+  group: Schema.optionalKey(ThreadGroup),
 });
 
 // What a new chat's composer holds only in memory: its model and permission picks and its files,

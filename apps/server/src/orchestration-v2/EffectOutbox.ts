@@ -187,13 +187,13 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "provider-session.apply-model-selection": "control",
   "provider-session.apply-thread-title": "control",
   "delegated-tasks.stop": "control",
+  "provider-thread.rollback": "control",
   "provider-turn.start": "turns",
   "provider-turn.restart": "turns",
   "provider-turn.steer": "turns",
   "provider-runtime.continue": "turns",
   "thread-title.generate": "titles",
   "checkpoint.capture": "housekeeping",
-  "provider-thread.rollback": "housekeeping",
   "scheduled-tasks.cleanup": "housekeeping",
   "terminal.cleanup": "housekeeping",
   "preview.cleanup": "housekeeping",
@@ -449,6 +449,30 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         discard: true,
       });
     };
+    interface SettledRow {
+      readonly effect_id: string;
+      readonly effect_type: string;
+      readonly thread_id: string;
+    }
+    // Settling an effect can free capacity in its lane and unblock its thread's later effects,
+    // nothing else. An idle lane that wakes scans the whole backlog to find that out.
+    const wakeAfterSettling = (settled: SettledRow) =>
+      sql<{ readonly effect_type: string }>`
+        SELECT DISTINCT effect_type FROM orchestration_v2_effect_outbox
+        WHERE thread_id = ${settled.thread_id} AND status = 'pending'
+      `.pipe(
+        Effect.map((pending) => [
+          ...new Set(
+            [settled, ...pending].map(({ effect_type }): EffectLane =>
+              Object.hasOwn(EFFECT_LANE_BY_TYPE, effect_type)
+                ? EFFECT_LANE_BY_TYPE[effect_type as OrchestrationEffectRequestV2["type"]]
+                : "housekeeping",
+            ),
+          ),
+        ]),
+        Effect.orElseSucceed(() => EFFECT_LANES),
+        Effect.flatMap((lanes) => notifyAvailable(lanes)),
+      );
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       availableBefore?: string,
@@ -949,7 +973,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       succeed: Effect.fn("EffectOutbox.succeed")(
         function* ({ effectId, workerId }) {
           const now = DateTime.formatIso(yield* DateTime.now);
-          const rows = yield* sql<{ readonly effect_id: string }>`
+          const rows = yield* sql<SettledRow>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'succeeded',
@@ -960,14 +984,15 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE effect_id = ${effectId}
               AND status = 'running'
               AND lease_owner = ${workerId}
-            RETURNING effect_id
+            RETURNING effect_id, effect_type, thread_id
           `;
-          if (rows.length === 1) {
+          const settled = rows[0];
+          if (settled !== undefined) {
             cancellationSignals.delete(effectId);
             yield* signalSettled([effectId]);
-            yield* notifyAvailable();
+            yield* wakeAfterSettling(settled);
           }
-          return rows.length === 1;
+          return settled !== undefined;
         },
         (effect, { effectId }) =>
           effect.pipe(
@@ -1012,7 +1037,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       fail: Effect.fn("EffectOutbox.fail")(
         function* ({ effectId, workerId, error, receiptError }) {
           const now = DateTime.formatIso(yield* DateTime.now);
-          const rows = yield* sql<{ readonly effect_id: string }>`
+          const rows = yield* sql<SettledRow>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'failed',
@@ -1023,7 +1048,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE effect_id = ${effectId}
               AND status = 'running'
               AND lease_owner = ${workerId}
-            RETURNING effect_id
+            RETURNING effect_id, effect_type, thread_id
           `;
           if (rows.length === 1 && receiptError !== undefined) {
             yield* sql`
@@ -1031,12 +1056,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               WHERE command_id = (SELECT command_id FROM orchestration_v2_effect_outbox WHERE effect_id = ${effectId})
             `;
           }
-          if (rows.length === 1) {
+          const settled = rows[0];
+          if (settled !== undefined) {
             cancellationSignals.delete(effectId);
             yield* signalSettled([effectId]);
-            yield* notifyAvailable();
+            yield* wakeAfterSettling(settled);
           }
-          return rows.length === 1;
+          return settled !== undefined;
         },
         (effect, { effectId }) =>
           effect.pipe(

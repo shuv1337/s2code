@@ -786,12 +786,13 @@ const npmGlobalInstall = (
   const link = NodePath.join(prefix, "bin", command);
   NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
   NodeFS.symlinkSync(target, link);
+  NodeFS.writeFileSync(NodePath.join(prefix, "bin", "npm"), "#!/bin/sh\n", { mode: 0o755 });
   return link;
 };
 const resolveUpdate = (generation: "v1" | "v2", binaryPath: string) =>
   ProviderMaintenance.resolveProviderMaintenanceCapabilitiesEffect(openCodeUpdateFor(generation), {
     binaryPath,
-    env: { PATH: "" },
+    env: { PATH: NodePath.dirname(binaryPath) },
   }).pipe(
     Effect.provideService(
       ChildProcessSpawner.ChildProcessSpawner,
@@ -991,6 +992,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const bunBinary = NodePath.join(bunRoot, "bin", "opencode");
       NodeFS.mkdirSync(NodePath.dirname(bunBinary), { recursive: true });
       NodeFS.symlinkSync(bunTarget, bunBinary);
+      NodeFS.writeFileSync(NodePath.join(bunRoot, "bin", "bun"), "#!/bin/sh\n", { mode: 0o755 });
       const bun = yield* resolveUpdate("v2", bunBinary);
       assert.strictEqual(bun.packageName, "shuvcode-node-darwin-arm64");
       assert.deepStrictEqual(bun.update?.args, [

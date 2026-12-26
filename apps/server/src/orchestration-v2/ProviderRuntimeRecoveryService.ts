@@ -52,6 +52,8 @@ import {
 } from "./RestartBackgroundNote.ts";
 import { isSecretRequestWake } from "./NotificationMailbox.ts";
 
+import * as SqlError from "effect/sql/SqlError";
+
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
   "ProviderRuntimeRecoveryError",
   {
@@ -66,6 +68,15 @@ export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRun
 }
 
 const isProviderRuntimeRecoveryError = Schema.is(ProviderRuntimeRecoveryError);
+const isProjectionStoreError = Schema.is(ProjectionStore.ProjectionStoreV2Error);
+
+function isUnreadableThread(error: ProviderRuntimeRecoveryError): boolean {
+  if (error.operation !== "read-projections" || !isProjectionStoreError(error.cause)) return false;
+  // Some reads wrap their failure in more than one projection error.
+  let cause: unknown = error.cause;
+  while (isProjectionStoreError(cause)) cause = cause.cause;
+  return !SqlError.isSqlError(cause);
+}
 
 const MAX_RESENDS = 3;
 // Planned Desktop/service update restarts finish within a minute; older shutdown resends come from a normal quit.
@@ -1335,21 +1346,40 @@ export const make = Effect.gen(function* () {
       // Read and decide on the writer so shared sessions see earlier updates in this group.
       const reconcileGroup = Effect.gen(function* () {
         for (const threadId of threadIds.slice(offset, offset + groupSize)) {
-          const projection = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderRuntimeRecoveryError({
-                  operation: "read-projections",
-                  threadId,
-                  cause,
-                }),
+          const reconciled = yield* Effect.gen(function* () {
+            const projection = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "read-projections",
+                    threadId,
+                    cause,
+                  }),
+              ),
+            );
+            const enabled =
+              continueAfterRestart !== null &&
+              resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
+                .continueThreadsAfterServerUpdate;
+            const result = yield* reconcileProjection(
+              projection,
+              trigger,
+              enabled,
+              stoppedThisPass,
+            );
+            return { projection, result };
+          }).pipe(
+            // One undecodable row must not stop the other threads, or the server, from starting.
+            // A failing database still does. A thread's events are written after its last read.
+            Effect.catchIf(isUnreadableThread, (cause) =>
+              Effect.logWarning("Skipped an unreadable thread during runtime recovery", {
+                threadId,
+                cause,
+              }).pipe(Effect.as(undefined)),
             ),
           );
-          const enabled =
-            continueAfterRestart !== null &&
-            resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
-              .continueThreadsAfterServerUpdate;
-          const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
+          if (reconciled === undefined) continue;
+          const { projection, result } = reconciled;
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);

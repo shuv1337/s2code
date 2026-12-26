@@ -36,13 +36,13 @@ import {
   OrchestratorMcpThreadListInput,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadInput,
-  OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
   OrchestratorMcpUsageLimitsInput,
   OrchestratorMcpUsageLimitsResult,
+  OrchestratorMcpThreadReadPage,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   ThreadMetadataMcpUpdateInput,
@@ -281,7 +281,7 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
     "Read any thread by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Cut-off text: `itemId`, `textOffset=nextTextOffset`. Reading a child's final result marks it delivered. In your reply, name it as its `link` verbatim.",
   parameters: OrchestratorMcpThreadReadInput,
-  success: OrchestratorMcpThreadReadResult,
+  success: OrchestratorMcpThreadReadPage,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,

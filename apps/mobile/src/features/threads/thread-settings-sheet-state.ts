@@ -61,8 +61,9 @@ export function applySavedModelOptions(
   saved: ModelSelection,
   options: ReadonlyArray<ProviderOptionSelection>,
 ): ModelSelection {
-  rememberModelOptions(saved.instanceId, saved.model, options);
-  return { ...saved, options };
+  const selection = { ...saved, options };
+  rememberModelOptions(selection);
+  return selection;
 }
 
 /** A thread's sheet shows its saved pick as the pool's shown member but saves edits to the pick. */
