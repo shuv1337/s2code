@@ -84,7 +84,7 @@ const reportSettingsFile = Effect.fn("runDoctor.reportSettingsFile")(function* (
   }
   if (report.value._tag === "Rejected") {
     yield* Console.log(
-      `Settings file rejected: ${report.value.settingsPath}\n  T3 Code is using default settings and cannot save changes until this file is fixed:\n  ${report.value.reason.replaceAll("\n", "\n  ")}`,
+      `Settings file rejected: ${report.value.settingsPath}\n  S2Code is using default settings and cannot save changes until this file is fixed:\n  ${report.value.reason.replaceAll("\n", "\n  ")}`,
     );
     return;
   }
