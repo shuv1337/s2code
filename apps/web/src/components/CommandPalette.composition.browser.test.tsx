@@ -8,7 +8,6 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { act, render, stubGlobal } from "../../test/render";
-import { CommandPalette } from "./CommandPalette";
 import { toastManager } from "./ui/toast";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId } from "../composerDraftStore";
@@ -26,6 +25,8 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+
+import { CommandPalette } from "./CommandPaletteHost";
 
 const createdProject = {
   _tag: "Success",

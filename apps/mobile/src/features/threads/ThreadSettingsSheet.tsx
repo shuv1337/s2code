@@ -1371,11 +1371,15 @@ export function ExistingThreadSettingsRouteScreen({
       reportedModelSelection={reportedModelSelection}
       onSelectModel={(option) => {
         const selection = withStoredThreadModelOptions(option, selectedThread.modelSelection);
-        rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
+        rememberModelOptions(selection);
         updateModelSelection(selection);
       }}
       restoreSelection={withRememberedModelOptions}
-      onUpdateOptionSelections={(options) => updateModelSelection(withSavedModelOptions(options))}
+      onUpdateOptionSelections={(options) => {
+        const selection = withSavedModelOptions(options);
+        rememberModelOptions(selection);
+        updateModelSelection(selection);
+      }}
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
       onClose={() => navigation.goBack()}

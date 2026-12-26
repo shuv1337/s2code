@@ -2,9 +2,9 @@ import { getMessages, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
 
-import { APP_VERSION } from "~/branding";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isElectron } from "~/env";
+import { useRunningAppVersion } from "~/state/desktopUpdate";
 import { useEnvironments } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentUpdateStatesAtom, serverEnvironment } from "~/state/server";
@@ -58,6 +58,7 @@ export type ReportLocalUpdateError = (title: string, description: string) => voi
 export function useUpdateEverything(localUpdateVersion: string | null) {
   const { environments } = useEnvironments();
   const resolve = useMessages();
+  const appVersion = useRunningAppVersion();
   const environmentIds = environmentIdsKey(environments.map(({ environmentId }) => environmentId));
   const sessionStates = useAtomValue(environmentSessionStatesAtom(environmentIds));
   const updateStates = useAtomValue(environmentUpdateStatesAtom(environmentIds));
@@ -73,7 +74,7 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
     updateState: updateStates[index]!,
   }));
   // The fork's desktop feed can differ from npm; follow the version the app can install.
-  const targetVersion = resolveFleetTargetVersion(APP_VERSION, localUpdateVersion);
+  const targetVersion = resolveFleetTargetVersion(appVersion, localUpdateVersion);
   const { targets: previewServers, skipped } = collectServerUpdateTargets(
     machines,
     targetVersion,
@@ -118,7 +119,7 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
       };
       const { localVersion, servers } = await prepareFleetUpdate(
         machines,
-        APP_VERSION,
+        appVersion,
         installLocal ? localUpdateVersion : null,
         downloadLocal && (() => downloadLocal(reportLocalError)),
         resolve,

@@ -4792,6 +4792,22 @@ it.effect(
         now.mockReturnValue(71 * 60 * 1000 + 1_000);
         yield* TestClock.adjust("2 minutes");
 
+        // Check the implicit target first. Any missing-tab response clears the current assignment.
+        const implicitError = yield* broker
+          .invoke<number>({
+            scope,
+            operation: "evaluate",
+            input: { expression: "1 + 1" },
+          })
+          .pipe(Effect.flip);
+        expect(implicitError).toMatchObject({
+          _tag: "PreviewAutomationTabNotFoundError",
+          closedReason: "idle_expired",
+        });
+        expect(implicitError.message).toBe(
+          "The previously active preview tab (last URL: https://example.com/docs) expired after 30 minutes of inactivity; call preview_open without tabId to open a new tab.",
+        );
+
         const explicitError = yield* broker
           .invoke<number>({
             scope,
@@ -4827,22 +4843,6 @@ it.effect(
         });
         expect(reuseError.message).toBe(
           `Preview tab ${tabId} (last URL: https://example.com/docs) expired after 30 minutes of inactivity; call preview_open without tabId to open a new tab.`,
-        );
-
-        // Implicit current-tab targeting also surfaces the idle expiration reason.
-        const implicitError = yield* broker
-          .invoke<number>({
-            scope,
-            operation: "evaluate",
-            input: { expression: "1 + 1" },
-          })
-          .pipe(Effect.flip);
-        expect(implicitError).toMatchObject({
-          _tag: "PreviewAutomationTabNotFoundError",
-          closedReason: "idle_expired",
-        });
-        expect(implicitError.message).toBe(
-          "The previously active preview tab (last URL: https://example.com/docs) expired after 30 minutes of inactivity; call preview_open without tabId to open a new tab.",
         );
 
         // An idle tab with an abandoned recording is still reclaimed after AGENT_TAB_IDLE_MS.

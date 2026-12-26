@@ -95,20 +95,20 @@ describe("scopeProjectSettingsGroup", () => {
   });
 });
 
-describe("project removal confirmation", () => {
-  const local = {
-    id: ProjectId.make("shared-id"),
-    environmentId: EnvironmentId.make("local"),
-    title: "Repo",
-    workspaceRoot: "/work/repo",
-    environmentLabel: "Local",
-  };
-  const remote = {
-    ...local,
-    environmentId: EnvironmentId.make("remote"),
-    environmentLabel: "Remote",
-  };
+const local = {
+  id: ProjectId.make("shared-id"),
+  environmentId: EnvironmentId.make("local"),
+  title: "Repo",
+  workspaceRoot: "/work/repo",
+  environmentLabel: "Local",
+};
+const remote = {
+  ...local,
+  environmentId: EnvironmentId.make("remote"),
+  environmentLabel: "Remote",
+};
 
+describe("project removal", () => {
   const parentId = ThreadId.make("parent");
   const listed = { rootThreadId: parentId, parentThreadId: null, relationshipToParent: null };
   const child = { rootThreadId: parentId, parentThreadId: parentId };
@@ -118,6 +118,7 @@ describe("project removal confirmation", () => {
       members: [local],
       groupMemberCount: 2,
       hasOtherMembers: false,
+      checkouts: [local, remote],
       displayName: "Repo",
       threads: [
         { id: parentId, environmentId: local.environmentId, projectId: local.id, lineage: listed },
@@ -152,11 +153,35 @@ describe("project removal confirmation", () => {
     );
   });
 
+  it("moves unsent work only to a checkout that is still there, on its own machine first", () => {
+    const clone = { ...remote, id: ProjectId.make("clone") };
+    const checkouts = [local, remote, clone];
+    const { draftMoves } = planProjectRemoval({
+      members: checkouts,
+      groupMemberCount: 3,
+      hasOtherMembers: false,
+      checkouts,
+      displayName: "Repo",
+      threads: [],
+    });
+    expect(draftMoves([remote])).toEqual([{ from: remote, to: clone }]);
+    // Removing the project stopped at its last checkout, which then takes the work of the others.
+    expect(draftMoves([remote, clone])).toEqual([
+      { from: remote, to: local },
+      { from: clone, to: local },
+    ]);
+    // With all gone nothing moves, so no files upload to a machine that lost the project.
+    expect(draftMoves(checkouts).map(({ to }) => to)).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+describe("project removal confirmation", () => {
   it("keeps an environment-filtered group scoped to its selected checkout", () => {
     const plan = planProjectRemoval({
       members: [remote],
       groupMemberCount: 1,
       hasOtherMembers: true,
+      checkouts: [local, remote],
       displayName: "Repo",
       threads: [],
     });
@@ -176,6 +201,7 @@ describe("project removal confirmation", () => {
       members: [local, remote],
       groupMemberCount: 2,
       hasOtherMembers: false,
+      checkouts: [local, remote],
       displayName: "Repo",
       threads: [],
     });

@@ -33,7 +33,9 @@ choice, and `s2code status` to see it.
 The background service is not available on Windows, so there `s2code up` prints the
 `s2code serve` command to keep running in a terminal. You can also keep the desktop
 app running with its local environment enabled. Closing the desktop app's last
-window stops its local server. Saving your sign-in alone does not start a server
+window stops its local server unless you enable **Settings → Labs → Keep running in tray**
+on Windows or Linux. That keeps the server and notifications running until you choose **Quit**
+from the tray icon. Linux requires a desktop with a system tray. Saving your sign-in alone does not start a server
 or make the machine reachable.
 
 On your other device, sign in to the same S2 Connect account and choose the

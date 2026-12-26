@@ -319,7 +319,7 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
       yield* TestClock.adjust(Duration.seconds(10));
       expect(yield* Fiber.join(stalled)).toMatchObject({
         code: "orchestration_error",
-        message: PeerMcpClient.transportFailure.sessionNotStarted.message,
+        message: expect.stringMatching(/did not start a session.*Retry once in a moment/),
       });
     }
 
@@ -354,6 +354,16 @@ const answering = (answers: ReadonlyArray<number | "drop">) => {
 
 it.effect.each([
   {
+    name: "a peer no address answers as",
+    answers: [],
+    silent: true,
+    says: [
+      /^Box did not answer at https:\/\/peer\.example, https:\/\/box\.example\. /,
+      /the call did not run there/,
+      /Retrying right away rarely helps/,
+    ],
+  },
+  {
     name: "a session that never starts",
     answers: ["drop"],
     says: [/did not start a session/, /The call did not run there/, /Retry once/],
@@ -361,7 +371,7 @@ it.effect.each([
   {
     name: "a gateway error before the session starts",
     answers: [502],
-    says: [/answered HTTP 502 instead of T3 Code/, /The call did not run there/, /Retry once/],
+    says: [/answered HTTP 502 instead of S2Code/, /The call did not run there/, /Retry once/],
   },
   {
     name: "a reply lost after the tool request left",
@@ -371,18 +381,33 @@ it.effect.each([
   {
     name: "a tunnel timeout on the tool request",
     answers: [200, 202, 524],
-    says: [/answered HTTP 524 instead of T3 Code/, /may still have run there/, /Retry a read once/],
+    says: [/answered HTTP 524 instead of S2Code/, /may still have run there/, /Retry a read once/],
   },
 ] as const)("tells the agent what failed and whether to retry: $name", (failure) =>
   Effect.gen(function* () {
     const outcomes: Array<string | null> = [];
     const probe = yield* probeThrough(answering(failure.answers), {
       recordOutcome: (_environmentId, outcome) => Effect.sync(() => outcomes.push(outcome.error)),
+      ...("silent" in failure
+        ? {
+            resolve: () =>
+              Effect.fail(
+                PeerLinks.LinkedPeerSilent.at({
+                  label: "Box",
+                  urls: ["https://peer.example", "https://box.example"],
+                }),
+              ),
+          }
+        : {}),
     });
     const failed = yield* Effect.flip(probe);
     // Still the code RemoteDelegation follows again, unlike a revoked or expired link.
     expect(failed.code).toBe("orchestration_error");
     for (const said of failure.says) expect(failed.message).toMatch(said);
+    // A user is shown the same failure without the last pattern, the advice to the agent.
+    const diagnosis = PeerMcpClient.isPeerTransportFailure(failed) ? failed.diagnosis : "";
+    for (const said of failure.says.slice(0, -1)) expect(diagnosis).toMatch(said);
+    expect(diagnosis).not.toMatch(failure.says.at(-1)!);
     // A lost transport says nothing lasting about the link, so the listing stays clean.
     expect(outcomes).toEqual([]);
   }),

@@ -139,6 +139,11 @@ export class OpenCodeReplayController {
   exited = false;
   exits = 0;
 
+  expectsOperation(operation: string): boolean {
+    const entry = this.transcript.entries[this.cursor];
+    return entry?.type === "expect_outbound" && frameRecord(entry.frame)?.type === operation;
+  }
+
   get finished(): boolean {
     return this.cursor >= this.transcript.entries.length;
   }

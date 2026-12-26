@@ -1,5 +1,5 @@
 import { EnvironmentId, type ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
+import type { OrchestratorMcpThreadReadPage } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -228,7 +228,7 @@ describe("Spec: History eviction", () => {
           let output = "";
           let textOffset: number | null | undefined = "pnpm build\n".length;
           while (textOffset != null) {
-            const read: OrchestratorMcpThreadReadResult = yield* mcp.readThread(scopeOf(thread), {
+            const read: OrchestratorMcpThreadReadPage = yield* mcp.readThread(scopeOf(thread), {
               threadId: thread,
               itemId,
               view: "activity",
