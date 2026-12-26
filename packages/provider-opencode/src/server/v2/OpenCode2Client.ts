@@ -2,6 +2,7 @@ import * as Path from "effect/Path";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import { Event, OpenCode } from "@opencode/client/effect";
 import { OpenCodeEvent } from "@opencode/protocol/groups/event";
+import { Mcp } from "@opencode/schema/mcp";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -24,6 +25,7 @@ import {
   OpenCode2SilentStreamError,
   ScriptJobs,
   ShellJobs,
+  type NativeMcpMatchOutcome,
   type OpenCode2Api,
   type OpenCode2StreamEvent,
   type OpenCode2UnreadableStart,
@@ -34,6 +36,7 @@ export {
   OpenCode2Client,
   OpenCode2ImageError,
   OpenCode2SilentStreamError,
+  type NativeMcpMatchOutcome,
   type OpenCode2Api,
   type OpenCode2StreamEvent,
   type OpenCode2UnreadableStart,
@@ -81,16 +84,43 @@ const NativeLocalMcp = Schema.Struct({
   environment: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   disabled: Schema.optionalKey(Schema.Boolean),
 });
+export type NativeLocalMcp = typeof NativeLocalMcp.Type;
 const decodeNativeLocalMcp = Schema.decodeUnknownOption(NativeLocalMcp);
+
+const NativeMcpLocalLaunch = Schema.Struct({
+  type: Schema.Literal("local"),
+  command: Schema.String,
+  argCount: Schema.Int,
+  cwd: Schema.String,
+  envKeys: Schema.Array(Schema.String),
+});
+const NativeMcpLaunch = Schema.Union([
+  NativeMcpLocalLaunch,
+  Schema.Struct({ type: Schema.Literal("remote") }),
+]);
+export type NativeMcpLaunchSummary = typeof NativeMcpLaunch.Type;
+const decodeNativeMcpLaunch = Schema.decodeUnknownOption(NativeMcpLaunch);
+
 const McpStatuses = Schema.Struct({
   data: Schema.Array(
-    Schema.Struct({ name: Schema.String, status: Schema.Struct({ status: Schema.String }) }),
+    Schema.Struct({
+      name: Schema.String,
+      status: Schema.Struct({ status: Schema.String }),
+      launch: Schema.optionalKey(Schema.Unknown),
+    }),
   ),
 });
+const McpMatchesResponse = Schema.Struct({
+  data: Schema.Struct({
+    matches: Schema.Boolean,
+  }),
+});
+const encodeMcpServerConfig = Schema.encodeUnknownEffect(Mcp.ServerConfig);
 
 export interface NativeMcpSnapshot {
-  readonly servers: ReadonlyMap<string, typeof NativeLocalMcp.Type | undefined>;
+  readonly servers: ReadonlyMap<string, NativeLocalMcp | undefined>;
   readonly statusByName: ReadonlyMap<string, string>;
+  readonly launchByName: ReadonlyMap<string, NativeMcpLaunchSummary>;
 }
 
 // Shuvcode reports parse/load failures at "$" and invalid settings at their JSON path.
@@ -321,7 +351,7 @@ export const make: Effect.Effect<OpenCode2Client["Service"], never, HttpClient.H
                   },
                   { concurrency: 2 },
                 );
-                const servers = new Map<string, typeof NativeLocalMcp.Type | undefined>();
+                const servers = new Map<string, NativeLocalMcp | undefined>();
                 for (const entry of entries) {
                   if (entry.type !== "document") continue;
                   if (entry.experimental?.diagnostics?.some(({ path }) => affectsNativeMcp(path))) {
@@ -335,11 +365,18 @@ export const make: Effect.Effect<OpenCode2Client["Service"], never, HttpClient.H
                     servers.set(name, Option.getOrUndefined(decodeNativeLocalMcp(server)));
                   }
                 }
+                const launchByName = new Map<string, NativeMcpLaunchSummary>();
+                for (const { name, launch } of statuses.data) {
+                  if (launch === undefined) continue;
+                  const decoded = decodeNativeMcpLaunch(launch);
+                  if (Option.isSome(decoded)) launchByName.set(name, decoded.value);
+                }
                 return {
                   servers,
                   statusByName: new Map(
                     statuses.data.map(({ name, status }) => [name, status.status]),
                   ),
+                  launchByName,
                 } satisfies NativeMcpSnapshot;
               },
               Effect.timeout(INVENTORY_TIMEOUT),
@@ -347,6 +384,37 @@ export const make: Effect.Effect<OpenCode2Client["Service"], never, HttpClient.H
                 Effect.logDebug("Could not read OpenCode native MCP configuration or status.").pipe(
                   Effect.annotateLogs({ errorTag: causeErrorTag(cause) }),
                   Effect.as(undefined),
+                ),
+              ),
+            ),
+            nativeMcpMatches: Effect.fn("OpenCode2Client.nativeMcpMatches")(
+              function* (input: {
+                readonly server: string;
+                readonly directory: string;
+                readonly config: Mcp.ServerConfig;
+              }) {
+                // Reject empty and dot-segment names before URL resolution so path traversal is impossible.
+                if (input.server === "" || input.server === "." || input.server === "..") {
+                  return "unmatched" as const;
+                }
+                const config = yield* encodeMcpServerConfig(input.config);
+                const request = yield* HttpClientRequest.post(
+                  `/api/experimental/mcp/${encodeURIComponent(input.server)}/matches`,
+                  { urlParams: { "location[directory]": input.directory } },
+                ).pipe(HttpClientRequest.bodyJson({ config }));
+                const response = yield* authenticatedAtBase.execute(request);
+                if (response.status === 404 || response.status === 405) {
+                  return "unsupported" as const;
+                }
+                const ok = yield* HttpClientResponse.filterStatusOk(response);
+                const { data } = yield* HttpClientResponse.schemaBodyJson(McpMatchesResponse)(ok);
+                return data.matches ? ("matched" as const) : ("unmatched" as const);
+              },
+              Effect.timeout(INVENTORY_TIMEOUT),
+              Effect.catchCause((cause) =>
+                Effect.logDebug("Could not verify OpenCode native MCP launch identity.").pipe(
+                  Effect.annotateLogs({ errorTag: causeErrorTag(cause) }),
+                  Effect.as("error" as const),
                 ),
               ),
             ),

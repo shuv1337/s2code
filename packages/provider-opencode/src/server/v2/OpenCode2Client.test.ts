@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import { Session } from "@opencode/client/effect";
+import { Mcp } from "@opencode/schema/mcp";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -119,6 +120,53 @@ describe("OpenCode2Client native MCP snapshot", () => {
         statuses.map((status) => [status, status]),
       );
       assert.isUndefined(snapshot!.statusByName.get("absent"));
+      assert.deepEqual([...snapshot!.launchByName], []);
+    }),
+  );
+
+  it.effect("decodes optional GET /api/mcp launch summaries and ignores unknown shapes", () =>
+    Effect.gen(function* () {
+      const localLaunch = {
+        type: "local" as const,
+        command: "notes-mcp",
+        argCount: 2,
+        cwd: worktree,
+        envKeys: ["NOTES_PROFILE"],
+      };
+      const connection = yield* connectForNativeMcp((path) =>
+        Effect.sync(() =>
+          Response.json(
+            path === "/api/config"
+              ? []
+              : {
+                  data: [
+                    { name: "local", status: { status: "connected" }, launch: localLaunch },
+                    {
+                      name: "remote",
+                      status: { status: "connected" },
+                      launch: {
+                        type: "remote",
+                        origin: "https://mcp.example",
+                        queryKeys: [],
+                        headerKeys: ["authorization"],
+                      },
+                    },
+                    {
+                      name: "future",
+                      status: { status: "connected" },
+                      launch: { type: "socket", path: "/tmp/mcp.sock" },
+                    },
+                    { name: "shadowed", status: { status: "connected" } },
+                  ],
+                },
+          ),
+        ),
+      );
+      const snapshot = yield* connection.nativeMcpSnapshot(worktree);
+      assert.deepEqual(snapshot?.launchByName.get("local"), localLaunch);
+      assert.deepEqual(snapshot?.launchByName.get("remote"), { type: "remote" });
+      assert.isUndefined(snapshot?.launchByName.get("future"));
+      assert.isUndefined(snapshot?.launchByName.get("shadowed"));
     }),
   );
 
@@ -183,6 +231,214 @@ describe("OpenCode2Client native MCP snapshot", () => {
       yield* TestClock.adjust("5 seconds");
       assert.isUndefined(yield* Fiber.join(pending));
       assert.isTrue(yield* Deferred.isDone(bodyCancelled));
+    }),
+  );
+});
+
+describe("OpenCode2Client native MCP matches", () => {
+  const connectForMatches = (
+    respond: (request: {
+      readonly method: string;
+      readonly pathname: string;
+      readonly directory: string | null;
+      readonly authorization: string | undefined;
+      readonly body: unknown;
+    }) => Effect.Effect<Response>,
+    baseUrl = "http://127.0.0.1:4096/",
+  ) =>
+    Effect.gen(function* () {
+      const transport = HttpClient.make((request, url) => {
+        const raw =
+          request.body._tag === "Uint8Array"
+            ? new TextDecoder().decode(request.body.body)
+            : undefined;
+        return respond({
+          method: request.method,
+          pathname: url.pathname,
+          directory: url.searchParams.get("location[directory]"),
+          authorization: request.headers.authorization,
+          body: raw === undefined ? undefined : JSON.parse(raw),
+        }).pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response)));
+      });
+      const opencode = yield* OpenCode2Client.make.pipe(
+        Effect.provideService(HttpClient.HttpClient, transport),
+      );
+      return yield* opencode.connect({ baseUrl, password: "test-password" });
+    });
+
+  it.effect(
+    "verifies local and remote configs via POST /api/experimental/mcp/:server/matches",
+    () =>
+      Effect.gen(function* () {
+        const seen: Array<{ readonly pathname: string; readonly body: unknown }> = [];
+        const connection = yield* connectForMatches((request) =>
+          Effect.sync(() => {
+            assert.strictEqual(request.method, "POST");
+            assert.strictEqual(request.authorization, utf8Basic("test-password"));
+            assert.strictEqual(request.directory, worktree);
+            seen.push({ pathname: request.pathname, body: request.body });
+            return Response.json({
+              location: { directory: worktree },
+              data: { matches: seen.length !== 2 },
+            });
+          }),
+        );
+
+        const localConfig = new Mcp.LocalConfig({
+          type: "local",
+          command: ["/opt/notes/bin/notes-mcp", "--profile", "work"],
+          environment: { NOTES_TOKEN: "secret-1" },
+        });
+        const remoteConfig = new Mcp.RemoteConfig({
+          type: "remote",
+          url: "https://notes.example/mcp?team=core",
+          headers: { Authorization: "Bearer secret-2" },
+        });
+
+        assert.strictEqual(
+          yield* connection.nativeMcpMatches({
+            server: "notes",
+            directory: worktree,
+            config: localConfig,
+          }),
+          "matched",
+        );
+        assert.strictEqual(
+          yield* connection.nativeMcpMatches({
+            server: "notes",
+            directory: worktree,
+            config: localConfig,
+          }),
+          "unmatched",
+        );
+        assert.strictEqual(
+          yield* connection.nativeMcpMatches({
+            server: "remote-notes",
+            directory: worktree,
+            config: remoteConfig,
+          }),
+          "matched",
+        );
+
+        assert.deepEqual(seen, [
+          {
+            pathname: "/api/experimental/mcp/notes/matches",
+            body: {
+              config: {
+                type: "local",
+                command: ["/opt/notes/bin/notes-mcp", "--profile", "work"],
+                environment: { NOTES_TOKEN: "secret-1" },
+              },
+            },
+          },
+          {
+            pathname: "/api/experimental/mcp/notes/matches",
+            body: {
+              config: {
+                type: "local",
+                command: ["/opt/notes/bin/notes-mcp", "--profile", "work"],
+                environment: { NOTES_TOKEN: "secret-1" },
+              },
+            },
+          },
+          {
+            pathname: "/api/experimental/mcp/remote-notes/matches",
+            body: {
+              config: {
+                type: "remote",
+                url: "https://notes.example/mcp?team=core",
+                headers: { Authorization: "Bearer secret-2" },
+              },
+            },
+          },
+        ]);
+      }),
+  );
+
+  it.effect("URL-encodes special server names and rejects dot-segment traversal", () =>
+    Effect.gen(function* () {
+      const pathnames: Array<string> = [];
+      const connection = yield* connectForMatches((request) =>
+        Effect.sync(() => {
+          pathnames.push(request.pathname);
+          return Response.json({ data: { matches: true } });
+        }),
+      );
+      const config = new Mcp.LocalConfig({ type: "local", command: ["notes-mcp"] });
+
+      for (const unsafe of ["", ".", ".."]) {
+        assert.strictEqual(
+          yield* connection.nativeMcpMatches({ server: unsafe, directory: worktree, config }),
+          "unmatched",
+        );
+      }
+      assert.deepEqual(pathnames, []);
+
+      for (const name of ["../evil", "team/notes?x=1#frag", "notes mcp", "a%2Fb"]) {
+        assert.strictEqual(
+          yield* connection.nativeMcpMatches({ server: name, directory: worktree, config }),
+          "matched",
+        );
+      }
+      assert.deepEqual(pathnames, [
+        "/api/experimental/mcp/..%2Fevil/matches",
+        "/api/experimental/mcp/team%2Fnotes%3Fx%3D1%23frag/matches",
+        "/api/experimental/mcp/notes%20mcp/matches",
+        "/api/experimental/mcp/a%252Fb/matches",
+      ]);
+    }),
+  );
+
+  it.effect.each([
+    { label: "404 Not Found (older daemon)", status: 404, expected: "unsupported" as const },
+    { label: "405 Method Not Allowed", status: 405, expected: "unsupported" as const },
+    { label: "500 Internal Server Error", status: 500, expected: "error" as const },
+    { label: "invalid JSON", rawBody: "not json", expected: "error" as const },
+    { label: "missing data wrapper", jsonBody: { matches: true }, expected: "error" as const },
+    {
+      label: "non-boolean matches field",
+      jsonBody: { data: { matches: "true" } },
+      expected: "error" as const,
+    },
+  ])("fails closed on $label", ({ status, rawBody, jsonBody, expected }) =>
+    Effect.gen(function* () {
+      const connection = yield* connectForMatches(() =>
+        Effect.sync(() =>
+          rawBody !== undefined
+            ? new Response(rawBody, { status: status ?? 200 })
+            : Response.json(jsonBody ?? { error: "failed" }, { status: status ?? 200 }),
+        ),
+      );
+      const result = yield* connection.nativeMcpMatches({
+        server: "notes",
+        directory: worktree,
+        config: new Mcp.LocalConfig({ type: "local", command: ["notes-mcp"] }),
+      });
+      assert.strictEqual(result, expected);
+    }),
+  );
+
+  it.effect("cancels and fails closed when nativeMcpMatches times out", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const cancelled = yield* Deferred.make<void>();
+      const connection = yield* connectForMatches(() =>
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.ensuring(Deferred.succeed(cancelled, undefined)),
+        ),
+      );
+      const pending = yield* connection
+        .nativeMcpMatches({
+          server: "notes",
+          directory: worktree,
+          config: new Mcp.LocalConfig({ type: "local", command: ["notes-mcp"] }),
+        })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("5 seconds");
+      assert.strictEqual(yield* Fiber.join(pending), "error");
+      assert.isTrue(yield* Deferred.isDone(cancelled));
     }),
   );
 });

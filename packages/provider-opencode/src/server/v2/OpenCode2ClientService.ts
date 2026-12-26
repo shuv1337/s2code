@@ -1,5 +1,6 @@
 import type { Event, OpenCodeClient } from "@opencode/client/effect";
 import type { OpenCodeEvent } from "@opencode/protocol/groups/event";
+import type { Mcp } from "@opencode/schema/mcp";
 import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -92,10 +93,17 @@ export const NativeImageJob = Schema.Struct({
   model: Schema.String,
 });
 
+export type NativeMcpMatchOutcome = "matched" | "unmatched" | "unsupported" | "error";
+
 /** events resolves on subscription acceptance; subscribe before work because the stream is volatile. */
 export interface OpenCode2Api {
   readonly client: OpenCodeClient;
   readonly nativeMcpSnapshot: (directory: string) => Effect.Effect<NativeMcpSnapshot | undefined>;
+  readonly nativeMcpMatches: (input: {
+    readonly server: string;
+    readonly directory: string;
+    readonly config: Mcp.ServerConfig;
+  }) => Effect.Effect<NativeMcpMatchOutcome>;
   readonly usageLimits: (
     directory: string | undefined,
   ) => Effect.Effect<ServerProviderUsageLimits | undefined>;

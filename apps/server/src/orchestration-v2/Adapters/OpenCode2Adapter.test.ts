@@ -5885,6 +5885,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       readonly onPrompt?: (input: unknown) => void;
       readonly onMcpAdd?: (input: unknown) => void;
       readonly nativeMcp?: NonNullable<Parameters<typeof openCode2ReplayRuntime>[1]>["nativeMcp"];
+      readonly nativeMcpMatches?: NonNullable<
+        Parameters<typeof openCode2ReplayRuntime>[1]
+      >["nativeMcpMatches"];
       readonly hostEnvironment?: NodeJS.ProcessEnv;
       readonly launchEnvironment?: NodeJS.ProcessEnv;
       readonly directory?: string;
@@ -5940,6 +5943,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ...(options?.onPrompt === undefined ? {} : { onPrompt: options.onPrompt }),
           ...(options?.onMcpAdd === undefined ? {} : { onMcpAdd: options.onMcpAdd }),
           ...(options?.nativeMcp === undefined ? {} : { nativeMcp: options.nativeMcp }),
+          ...(options?.nativeMcpMatches === undefined
+            ? {}
+            : { nativeMcpMatches: options.nativeMcpMatches }),
           ...(options?.hostEnvironment === undefined
             ? {}
             : { hostEnvironment: options.hostEnvironment }),
@@ -8246,10 +8252,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     it.effect.each([
       { label: "matching connected native server", status: "connected", suppress: true },
       {
-        label: "matching pending server on a local external daemon",
+        label: "pending server on a local external daemon stays unsuppressed",
         status: "pending",
         external: true,
-        suppress: true,
       },
       {
         label: "bare user command on an external daemon whose PATH is unknown",
@@ -8306,10 +8311,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       { label: "absent native config", absent: true },
       { label: "absent status (policy denied) after one bounded boot wait", waits: true },
       {
-        label: "cold directory that reports pending after booting",
+        label: "cold directory that reports pending after booting stays unsuppressed",
         status: "pending",
         coldReads: 3,
-        suppress: true,
       },
       {
         label: "cold directory that reports connected after booting",
@@ -8347,6 +8351,33 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         noCandidate: true,
         noDiscovery: true,
       },
+      {
+        label: "runtime-replaced native Executor (daemon matches: false)",
+        status: "connected",
+        matchOutcome: "false" as const,
+      },
+      {
+        label: "older daemon without experimental.mcp.matches (404)",
+        status: "connected",
+        matchOutcome: "404" as const,
+      },
+      {
+        label: "experimental.mcp.matches server error (500)",
+        status: "connected",
+        matchOutcome: "500" as const,
+      },
+      {
+        label: "redacted modern /api/config verified by daemon matches: true",
+        status: "connected",
+        redactedConfig: true,
+        suppress: true,
+      },
+      {
+        label: "redacted modern /api/config rejected by daemon matches: false",
+        status: "connected",
+        redactedConfig: true,
+        matchOutcome: "false" as const,
+      },
     ])("resolves a user's Executor server for $label", (scenario) =>
       Effect.gen(function* () {
         const { command, other, alias, primaryPath, otherPath, project } =
@@ -8377,6 +8408,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                 nativeDocument({
                   [name]: {
                     ...native,
+                    ...(scenario.redactedConfig === true
+                      ? { command: [nativeCommand, "[redacted]", "[redacted]"] }
+                      : {}),
                     ...(scenario.disabled === true ? { disabled: true } : {}),
                     ...(scenario.differentOrigin === true
                       ? { command: [command, "mcp", "--host=https://other-executor.test"] }
@@ -8488,6 +8522,25 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                     : [nativeMcpStatus(statusName, scenario.status)],
               });
             },
+            nativeMcpMatches: ({ server, directory: matchDir, config: candidate }) => {
+              requests.push(["matches", matchDir]);
+              assert.equal(server, name);
+              assert.equal(matchDir, directory);
+              if (scenario.matchOutcome === "404") {
+                return Response.json({ message: "Not Found" }, { status: 404 });
+              }
+              if (scenario.matchOutcome === "500") {
+                return Response.json({ message: "Internal Error" }, { status: 500 });
+              }
+              if (scenario.matchOutcome === "false") {
+                return Response.json({ location: { directory }, data: { matches: false } });
+              }
+              assert.deepEqual(candidate, {
+                type: "local",
+                command: [nativeCommand, "mcp", `--host=${executorOrigin}`],
+              });
+              return Response.json({ location: { directory }, data: { matches: true } });
+            },
           },
         ).pipe(Effect.provideService(Clock.Clock, observedClock), Effect.forkScoped);
         const retries =
@@ -8528,6 +8581,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ...expected,
             ...Array.from({ length: includeExecutor ? 2 : 1 }, () => directory),
           ]);
+        const expectedMatches =
+          scenario.suppress === true || scenario.matchOutcome !== undefined
+            ? [directory, directory]
+            : [];
+        assert.deepEqual(calls("matches"), expectedMatches);
       }).pipe(Effect.scoped),
     );
 
@@ -8549,7 +8607,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       url: "https://notes.example/mcp",
       headers: [],
     };
-    // Shuvcode starts both copies itself, so only one written the same way is the same server.
+    // Shuvcode starts both copies itself, so only one verified by the daemon is the same server.
     it.effect.each<{
       readonly label: string;
       readonly skipped?: true;
@@ -8558,11 +8616,29 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       readonly external?: true;
       readonly user?: McpServerTransport;
       readonly native?: unknown;
+      readonly launch?: Record<string, unknown>;
+      readonly matchResponse?: "true" | "false" | "404" | "405" | "500" | "malformed";
+      readonly expectMatchCalls?: number;
       /** No command server of the user's could be Shuvcode's, so its config is never read. */
       readonly reads?: 0;
     }>([
-      { label: "written the same and connected", skipped: true },
-      { label: "written the same and pending", status: "pending", skipped: true },
+      { label: "written the same and connected", skipped: true, expectMatchCalls: 2 },
+      { label: "written the same and pending stays unsuppressed", status: "pending" },
+      {
+        label: "mismatched launch summary (argCount) skips matches call and keeps registration",
+        launch: { type: "local", command: notes, argCount: 9, cwd: WORK, envKeys: [] },
+        expectMatchCalls: 0,
+      },
+      {
+        label: "mismatched launch summary (envKeys) skips matches call and keeps registration",
+        launch: { type: "local", command: notes, argCount: 2, cwd: WORK, envKeys: ["EXTRA"] },
+        expectMatchCalls: 0,
+      },
+      {
+        label: "mismatched launch summary (remote type) skips matches call and keeps registration",
+        launch: { type: "remote", origin: "https://notes.example", queryKeys: [], headerKeys: [] },
+        expectMatchCalls: 0,
+      },
       {
         label: "the same bare command on an external daemon, with the same variables",
         external: true,
@@ -8571,6 +8647,88 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           environment: { PATH: "/opt/notes/bin", NOTES_PROFILE: "work" },
         }),
         skipped: true,
+        expectMatchCalls: 2,
+      },
+      {
+        label: "runtime-replaced via mcp.add (--profile work vs --profile personal)",
+        user: {
+          type: "stdio",
+          command: notes,
+          args: ["--stdio", "--profile", "work"],
+          env: [],
+        },
+        native: { type: "local", command: [notes, "--stdio", "--profile", "work"] },
+        launch: { type: "local", command: notes, argCount: 3, cwd: WORK, envKeys: [] },
+        matchResponse: "false",
+        expectMatchCalls: 2,
+      },
+      {
+        label: "redacted modern /api/config confirmed by daemon matches: true",
+        user: userNotes(notes, { NOTES_TOKEN: "secret-1" }),
+        native: {
+          type: "local",
+          command: [notes, "[redacted]", "[redacted]"],
+          environment: { NOTES_TOKEN: "[redacted]" },
+        },
+        launch: {
+          type: "local",
+          command: notes,
+          argCount: 2,
+          cwd: WORK,
+          envKeys: ["NOTES_TOKEN"],
+        },
+        skipped: true,
+        expectMatchCalls: 2,
+      },
+      {
+        label: "redacted modern /api/config rejected by daemon matches: false",
+        user: userNotes(notes, { NOTES_TOKEN: "secret-1" }),
+        native: {
+          type: "local",
+          command: [notes, "[redacted]", "[redacted]"],
+          environment: { NOTES_TOKEN: "[redacted]" },
+        },
+        launch: {
+          type: "local",
+          command: notes,
+          argCount: 2,
+          cwd: WORK,
+          envKeys: ["NOTES_TOKEN"],
+        },
+        matchResponse: "false",
+        expectMatchCalls: 2,
+      },
+      {
+        label: "older daemon returning 404 for experimental.mcp.matches fails closed",
+        launch: { type: "local", command: notes, argCount: 2, cwd: WORK, envKeys: [] },
+        matchResponse: "404",
+        expectMatchCalls: 2,
+      },
+      {
+        label: "older daemon returning 405 for experimental.mcp.matches fails closed",
+        matchResponse: "405",
+        expectMatchCalls: 2,
+      },
+      {
+        label: "daemon returning 500 for experimental.mcp.matches fails closed",
+        matchResponse: "500",
+        expectMatchCalls: 2,
+      },
+      {
+        label: "daemon returning malformed JSON for experimental.mcp.matches fails closed",
+        matchResponse: "malformed",
+        expectMatchCalls: 2,
+      },
+      {
+        label: "special characters in native server name are URL-encoded safely",
+        name: "../team/notes?x=1#frag",
+        skipped: true,
+        expectMatchCalls: 2,
+      },
+      {
+        label: "dot-segment native server name fails closed without issuing a matches request",
+        name: "..",
+        expectMatchCalls: 0,
       },
       { label: "disabled in its config", native: nativeNotes(notes, { disabled: true }) },
       { label: "failed", status: "failed" },
@@ -8620,6 +8778,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const name = scenario.name ?? "notes";
         const kept = scenario.skipped !== true;
         let reads = 0;
+        let matchCalls = 0;
         const { runtime, thread } = yield* resumed(
           [
             out("session.update", {
@@ -8669,9 +8828,44 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                   ? [nativeDocument({ [name]: scenario.native ?? nativeNotes() })]
                   : {
                       location: { directory: directory ?? WORK },
-                      data: [nativeMcpStatus(name, scenario.status ?? "connected")],
+                      data: [
+                        {
+                          ...nativeMcpStatus(name, scenario.status ?? "connected"),
+                          ...(scenario.launch === undefined ? {} : { launch: scenario.launch }),
+                        },
+                      ],
                     },
               );
+            },
+            nativeMcpMatches: ({ server, rawServer, directory, config: candidate }) => {
+              matchCalls++;
+              assert.equal(server, name);
+              assert.equal(rawServer, encodeURIComponent(name));
+              assert.equal(directory, WORK);
+              if (scenario.matchResponse === "404") {
+                return Response.json({ message: "Not Found" }, { status: 404 });
+              }
+              if (scenario.matchResponse === "405") {
+                return Response.json({ message: "Method Not Allowed" }, { status: 405 });
+              }
+              if (scenario.matchResponse === "500") {
+                return Response.json({ message: "Internal Error" }, { status: 500 });
+              }
+              if (scenario.matchResponse === "malformed") {
+                return new Response("not json", { status: 200 });
+              }
+              if (transport.type === "stdio") {
+                const env = Object.fromEntries(transport.env.map((v) => [v.name, v.value]));
+                assert.deepEqual(candidate, {
+                  type: "local",
+                  command: [transport.command, ...transport.args],
+                  ...(Object.keys(env).length === 0 ? {} : { environment: env }),
+                });
+              }
+              return Response.json({
+                location: { directory: WORK },
+                data: { matches: scenario.matchResponse !== "false" },
+              });
             },
           },
         );
@@ -8681,7 +8875,101 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         // Resume and the turn each read the config and the status once; each registered user
         // server then lists its status once to decide whether to connect it.
         assert.equal(reads, (scenario.reads ?? 4) + (kept ? 2 : 1));
+        assert.equal(matchCalls, scenario.expectMatchCalls ?? 0);
       }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "short-circuits redundant matches calls after 404 within a pass and fails closed on timeout",
+      () =>
+        Effect.gen(function* () {
+          yield* setUserServer("notes", userNotes(), "short-circuit-404");
+          let matchCalls = 0;
+          let hangMatches = false;
+          const hungMatch = yield* Deferred.make<void>();
+          const { runtime, thread } = yield* resumed(
+            [
+              out("session.update", {
+                sessionID: SESSION,
+                permissions: userServerRules(
+                  [
+                    { action: `${userDocsName}_*`, resource: "*", effect: "allow" },
+                    { action: `${userNotesName}_*`, resource: "*", effect: "allow" },
+                  ],
+                  false,
+                ),
+              }),
+              reply("session.update", null),
+              ...addT3Mcp(),
+              out("mcp.add", {
+                server: userNotesName,
+                "location[directory]": WORK,
+                config: { type: "local", command: [notes, "--stdio", "--team=docs"] },
+              }),
+              reply("mcp.add", null),
+              ...addUserDocs(),
+              ...executorPrompt,
+              ...addT3Mcp(),
+              out("mcp.add", {
+                server: userNotesName,
+                "location[directory]": WORK,
+                config: { type: "local", command: [notes, "--stdio", "--team=docs"] },
+              }),
+              reply("mcp.add", null),
+              ...addUserDocs(),
+              ...executorPrompt,
+              removeMcp(threadMcpName),
+              removeMcp(userNotesName),
+              removeMcp(userDocsName),
+              reply("mcp.remove", null),
+              reply("mcp.remove", null),
+              reply("mcp.remove", null),
+            ],
+            {
+              version: "2.2.6",
+              mcpReachable: true,
+              nativeMcp: (resource, directory) =>
+                Response.json(
+                  resource === "config"
+                    ? [nativeDocument({ "notes-a": nativeNotes(), "notes-b": nativeNotes() })]
+                    : {
+                        location: { directory: directory ?? WORK },
+                        data: [
+                          nativeMcpStatus("notes-a", "connected"),
+                          nativeMcpStatus("notes-b", "connected"),
+                        ],
+                      },
+                ),
+              nativeMcpMatches: () => {
+                matchCalls++;
+                if (hangMatches) {
+                  Deferred.doneUnsafe(hungMatch, Exit.void);
+                  return new Promise<Response>(() => {});
+                }
+                return Response.json({ message: "Not Found" }, { status: 404 });
+              },
+            },
+          );
+          // Resume had two matching native candidates; 404 on the first short-circuited the second.
+          assert.equal(matchCalls, 1);
+
+          const terminal1 = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+          yield* runtime.startTurn(turnInput(thread));
+          assert.equal((yield* Fiber.join(terminal1))?.status, "completed");
+          // Turn 1 also short-circuited after one 404.
+          assert.equal(matchCalls, 2);
+
+          // Turn 2: a hung matches call times out after 5s per candidate and fails closed.
+          hangMatches = true;
+          const terminal2 = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+          const turn2 = yield* runtime.startTurn(turnInput(thread)).pipe(Effect.forkScoped);
+          yield* Deferred.await(hungMatch);
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust("5 seconds");
+          yield* Fiber.join(turn2);
+          assert.equal((yield* Fiber.join(terminal2))?.status, "completed");
+          assert.equal(matchCalls, 4);
+        }).pipe(Effect.scoped),
     );
 
     it.effect("refreshes native Executor each turn and removes a deduplicated user server", () =>
@@ -8737,6 +9025,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                       data: [nativeMcpStatus("executor", nativeEnabled ? "connected" : "disabled")],
                     },
               ),
+            nativeMcpMatches: ({ server }) =>
+              Response.json({
+                location: { directory: WORK },
+                data: { matches: nativeEnabled && server === "executor" },
+              }),
           },
         );
         for (const enabled of [false, true, true, false]) {
