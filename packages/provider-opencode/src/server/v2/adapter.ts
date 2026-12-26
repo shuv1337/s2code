@@ -3201,7 +3201,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
                     tool: { name: "shell", input: { command: info.command } },
                   }),
               command: info.command,
-              awaited: marked?.awaited === true || held?.awaited.has(info.id) === true,
+              ...(marked?.awaited === true || held?.awaited.has(info.id) === true
+                ? { awaited: true }
+                : {}),
               ...(marked?.needsUserAction === true || held?.needsUserAction.has(info.id) === true
                 ? { needsUserAction: true }
                 : {}),
@@ -4329,6 +4331,30 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
             const ended = replaying?.ended.get(shellId);
             const recovered = shells.get(shellId);
             const startedIn = known?.directory ?? replaying?.shellDirectories.get(shellId);
+            // Inventory can publish the job before OpenCode acknowledges its launch.
+            // Keep that job's row, output cursor and any wait set or cleared since recovery.
+            if (
+              recovered?.state === state &&
+              recovered.running &&
+              ended === undefined &&
+              (known === undefined || known.status === "running")
+            ) {
+              recovered.awaited ??=
+                tool.movedForSteer === true || replaying?.awaited.has(shellId) === true;
+              recovered.needsUserAction ??= replaying?.needsUserAction.has(shellId) === true;
+              if (startedIn !== undefined) {
+                recovered.directory = startedIn;
+                recovered.directoryUnconfirmed = false;
+              }
+              if (recovered.turn !== turn || recovered.toolId !== event.data.id) {
+                yield* emitTool(state, turn, event.data.id, "completed", {
+                  output: textOf(event.data.content),
+                  metadata: event.data.metadata,
+                });
+              }
+              turn.tools.delete(event.data.id);
+              return yield* syncRosterAncestors(state);
+            }
             shells.set(shellId, {
               state,
               directory: startedIn ?? recovered?.directory ?? ended?.directory ?? state.directory,
