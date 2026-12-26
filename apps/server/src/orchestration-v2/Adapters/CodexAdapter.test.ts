@@ -1950,18 +1950,32 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         authorizationHeader: "Bearer test",
         browserToolsAvailable: true,
       });
+      let terminalRunning = true;
       const { thread, controller } = yield* openCodexHarness({
         scenario,
         client: {
-          onRequest: (method, _params, _ctrl, fallback) =>
-            method === "config/read"
-              ? Effect.succeed({ config: {}, origins: {} })
-              : method === "thread/unsubscribe"
-                ? Effect.succeed({ status: "notLoaded" })
-                : fallback(),
+          onRequest: (method, params, ctrl, fallback) => {
+            if (method === "config/read") return Effect.succeed({ config: {}, origins: {} });
+            if (method === "thread/backgroundTerminals/list") {
+              return Effect.succeed({
+                data: terminalRunning ? [{ processId: "4242" }] : [],
+                nextCursor: null,
+              });
+            }
+            if (method === "thread/unsubscribe") {
+              const { threadId } = params as { readonly threadId: string };
+              return ctrl
+                .emitNotification("thread/closed", { threadId })
+                .pipe(Effect.as({ status: "unsubscribed" }));
+            }
+            return fallback();
+          },
         },
       });
-      for (const mode of ["off", "on-request", "auto", "off"] as const) {
+      yield* settings.updateSettings({ agentFeedback: { mode: "on-request" } });
+      yield* thread.turn("Keep the terminal running");
+      terminalRunning = false;
+      for (const mode of ["on-request", "auto", "off"] as const) {
         yield* settings.updateSettings({ agentFeedback: { mode } });
         yield* thread.turn("Check the tools");
       }

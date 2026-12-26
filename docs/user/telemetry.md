@@ -29,7 +29,9 @@ expected, a confusing instruction, or a missing capability. Choose a mode in **A
   go out without asking you. `s2code feedback --kind bug --subject "s2code thread send" --expected "…" --actual "…"`
   sends one the same way, so the command without a thread works only in this mode.
 
-If the agent cannot find the feedback tool, use `s2code thread list` to find the thread ID. In
+After you enable feedback, Codex refreshes its tools on the next turn with no background
+terminals running. To review a report while a command keeps running, or if the agent cannot
+find the feedback tool, use `s2code thread list` to find the thread ID. In
 **When I ask** or **Automatic**, the following command opens a review card in that thread.
 Replace `THREAD_ID` and the example text with your own.
 

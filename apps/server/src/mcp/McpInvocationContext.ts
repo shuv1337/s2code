@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
+import { FEEDBACK_CLI_CLIENT_LABEL } from "../feedback/FeedbackReport.ts";
 
 const ALL_MCP_CAPABILITIES = [
   "preview",
@@ -293,11 +294,20 @@ export const hiddenWhileFeedbackOff = (): boolean => {
   return scope?.agentFeedback !== undefined && scope.agentFeedback !== "off";
 };
 
-/** Only a standalone, full-access client can select a thread for a feedback card. */
+/** A label selects the CLI surface. Access still requires the owner's broadest permitted mode. */
 export const canRequestFeedbackReview = (scope: McpInvocationScope): boolean => {
-  if (scope.thread !== undefined || scope.client === undefined || scope.client.linked) return false;
+  if (
+    scope.thread !== undefined ||
+    scope.client?.access !== "full-access" ||
+    scope.client.linked ||
+    scope.client.label !== FEEDBACK_CLI_CLIENT_LABEL
+  )
+    return false;
   const modes = clientModeCeiling(scope.client);
-  return modes.runtimeMode === "full-access" && modes.interactionMode === "default";
+  return (
+    modes.runtimeMode === (scope.runtimeModeCeiling ?? "full-access") &&
+    modes.interactionMode === "default"
+  );
 };
 
 export const feedbackReviewForClients = (): boolean => {

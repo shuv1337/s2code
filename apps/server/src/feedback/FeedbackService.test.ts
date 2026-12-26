@@ -430,6 +430,7 @@ it.effect("reviews CLI feedback on the last started turn without enabling automa
         },
       ]);
       expect(yield* Ref.get(events)).toHaveLength(1);
+      expect((yield* Ref.get(events))[0]?.[1]).not.toHaveProperty("provider");
       expect(yield* Ref.get(mode)).toBe("on-request");
     }).pipe(Effect.provide(layer));
   }),

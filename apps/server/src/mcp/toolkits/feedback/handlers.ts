@@ -76,9 +76,11 @@ export const layer = McpToolAccess.toLayer(FeedbackToolkit, {
                 code:
                   error._tag === "FeedbackStorageError" ? "orchestration_error" : "invalid_request",
                 message:
-                  error._tag === "FeedbackApprovalError"
-                    ? `Choose an unarchived thread with at least one started turn. Use \`${forkCliCommand("thread list")}\` to find its ID.`
-                    : error.message,
+                  error._tag === "FeedbackLimitError" && error.scope === "cards"
+                    ? "This turn has reached its feedback review limit. Start a new turn or choose another thread."
+                    : error._tag === "FeedbackApprovalError"
+                      ? `Choose an unarchived thread with at least one started turn. Use \`${forkCliCommand("thread list")}\` to find its ID.`
+                      : error.message,
               }),
           ),
         );

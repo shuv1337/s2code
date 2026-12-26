@@ -9649,13 +9649,18 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               pinned !== undefined &&
               mcpServerNames !== undefined &&
               (pinned.backgroundCompaction !== asyncCompaction ||
+                [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)) ||
+                // An idle HTTP session can miss tools/list_changed. Unloading kills terminals,
+                // so defer a feedback-only refresh until we know there are none left.
                 (pinned.hasT3Mcp &&
                   mcpSession !== undefined &&
-                  pinned.feedbackVisible !== (agentFeedback !== "off")) ||
-                [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)))
+                  pinned.feedbackVisible !== (agentFeedback !== "off") &&
+                  (yield* listBackgroundTerminals(threadId).pipe(
+                    Effect.map((terminals) => terminals.length === 0),
+                    Effect.orElseSucceed(() => false),
+                  ))))
             ) {
-              // An idle HTTP session can miss tools/list_changed. Reload only the affected
-              // thread when the feedback tool appears or disappears, as for other pinned config.
+              // A fresh load drops obsolete server overrides and refreshes pinned settings.
               // Like withLoadedThread, resume with the thread's saved model and cwd.
               yield* unsubscribeNativeThread(threadId);
               loadedConfig.delete(threadId);

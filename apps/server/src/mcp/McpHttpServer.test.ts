@@ -1763,6 +1763,7 @@ it.effect("limits manual reviews to full-access clients with feedback on", () =>
       } satisfies McpInvocationContext.McpInvocationScope;
       const clients = new Map<string, McpInvocationContext.McpInvocationScope>([
         ["cliToken", cliScope],
+        ["outside", { ...cliScope, client: { ...cliScope.client, label: "Other client" } }],
         ["reader", { ...cliScope, client: { ...cliScope.client, access: "read-only" } }],
         ["linked", { ...cliScope, client: { ...cliScope.client, linked: true } }],
         [
@@ -1771,12 +1772,22 @@ it.effect("limits manual reviews to full-access clients with feedback on", () =>
             ...cliScope,
             client: {
               ...cliScope.client,
-              narrowedTo: { runtimeMode: "auto", interactionMode: "default" },
+              narrowedTo: { runtimeMode: "approval-required", interactionMode: "default" },
             },
           },
         ],
       ]);
-      const settingsContext = yield* Layer.build(ServerSettings.layerTest());
+      // The local CLI still has the broadest permitted mode on a managed install.
+      const settingsContext = yield* Layer.build(
+        ServerSettings.layerTest(
+          {},
+          {
+            organization: "Test",
+            lockedSettings: [],
+            limits: { maxRuntimeMode: "auto" },
+          },
+        ),
+      );
       const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
       const reviews: Array<unknown> = [];
       const serverLayer = McpHttpServer.layerMcpTransport(
@@ -1899,7 +1910,7 @@ it.effect("limits manual reviews to full-access clients with feedback on", () =>
           name: "t3_feedback_review",
           arguments: { ...proposal, threadId: "thread-feedback" },
         });
-      for (const token of [agentToken, "reader", "linked", "narrowed"]) {
+      for (const token of [agentToken, "reader", "linked", "narrowed", "outside"]) {
         expect(yield* listed(token)).not.toContain("t3_feedback_review");
         expect(yield* review(token)).toMatchObject({ error: { code: -32602 } });
       }

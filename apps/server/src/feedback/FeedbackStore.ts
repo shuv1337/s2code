@@ -369,7 +369,9 @@ const make = Effect.gen(function* () {
           }
           const sent = yield* deliver(
             report,
-            run === undefined ? {} : providerDimensions(providerList, run.modelSelection),
+            run === undefined || card.source === "cli"
+              ? {}
+              : providerDimensions(providerList, run.modelSelection),
           );
           // Telemetry off keeps the report on this machine, so the card says not sent.
           yield* sent ? settle("sent", trace) : settle("cancelled");
