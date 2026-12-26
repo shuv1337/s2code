@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  appendPromptContext,
   stripT3PromptInstructions,
   projectOrchestrationInstructions,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
@@ -161,6 +162,21 @@ describe("T3 device instructions", () => {
     const quote = request + "\n\n<s2_project_orchestration>Example</s2_project_orchestration>";
     assert.equal(stripT3PromptInstructions(quote), quote);
     assert.equal(stripT3PromptInstructions(quote + guidance), quote);
+    const edited = prompt.replace("This is the Orchestrator", "Example from the Orchestrator");
+    assert.equal(stripT3PromptInstructions(edited), edited);
+    const earlier = prompt.replace(/\n\n\[T3 Code [a-f0-9]{16}\]/, "");
+    assert.notEqual(earlier, prompt);
+    assert.equal(stripT3PromptInstructions(earlier), request);
+  });
+
+  it("retains steers joined before the first prompt reaches the provider", () => {
+    const guidance = projectOrchestrationInstructions("0123456789abcdef");
+    const steer = "Also test Web.\nStop before merging.";
+    const joined = appendPromptContext("Update API." + guidance, steer);
+    assert.equal(joined, "Update API.\n\n" + steer + guidance);
+    assert.equal(stripT3PromptInstructions(joined), "Update API.\n\n" + steer);
+    assert.equal(appendPromptContext("", steer), steer);
+    assert.equal(appendPromptContext(joined, ""), joined);
   });
 
   it("strips echoed T3 prompt-instruction envelopes without mangling normal prose", () => {
