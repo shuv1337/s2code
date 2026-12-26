@@ -19,6 +19,7 @@ import * as Stream from "effect/Stream";
 import Plist from "plist";
 
 import {
+  MOBILE_DEV_IOS_TARGET,
   MOBILE_NATIVE_CLIENT_ENV,
   MOBILE_VARIANTS,
   mobileDevClientAppId,
@@ -166,7 +167,7 @@ const clientApps = {
       ios: MOBILE_VARIANTS.development.iosBundleIdentifier,
       android: MOBILE_VARIANTS.development.androidPackage,
     },
-    artifactNames: { ios: "T3CodeDev.app", android: "app-debug.apk" },
+    artifactNames: { ios: `${MOBILE_DEV_IOS_TARGET}.app`, android: "app-debug.apk" },
     variant: "development",
     install: "vp run mobile:install",
     next: "start Metro with vp run dev:client",
@@ -879,9 +880,9 @@ const buildExpo = Effect.fn("nativeClient.buildExpo")(function* (
     [
       "xcodebuild",
       "-workspace",
-      path.join(app, "ios/T3CodeDev.xcworkspace"),
+      path.join(app, "ios", `${MOBILE_DEV_IOS_TARGET}.xcworkspace`),
       "-scheme",
-      "T3CodeDev",
+      MOBILE_DEV_IOS_TARGET,
       ...simulatorBuild,
       "-derivedDataPath",
       output,
