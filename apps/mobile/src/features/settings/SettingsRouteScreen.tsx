@@ -19,11 +19,17 @@ import { useNavigationState } from "@react-navigation/native";
 import { use, type ComponentProps } from "react";
 import { Platform, View } from "react-native";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
+import {
+  projectOrchestrationTitle,
+  projectOrchestratorTitle,
+  projectOrchestrationKeywords,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import { deriveProjectGroupLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
+import { useEnvironments } from "../../state/environments";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
@@ -248,6 +254,12 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
+  // Labs lists every connected machine's betas, whatever the settings filter is narrowed to.
+  const offersProjectOrchestration = useEnvironments().environments.some(
+    (environment) =>
+      environment.connection.phase === "connected" &&
+      environment.serverConfig?.environment.capabilities.projectOrchestration === true,
+  );
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
@@ -323,7 +335,12 @@ function useSettingsIndexSections(): SettingsListSection[] {
               ? [msg({ context: "settings search keyword" })`agent feedback`]
               : [],
         },
-        page("SettingsLabs", "flask", gt`Labs`),
+        {
+          ...page("SettingsLabs", "flask", gt`Labs`),
+          terms: offersProjectOrchestration
+            ? [projectOrchestrationTitle, projectOrchestratorTitle, projectOrchestrationKeywords]
+            : [],
+        },
         page("SettingsAbout", "info.circle", gt`About`),
         page("SettingsArchive", "archivebox", gt`Archive`),
       ],

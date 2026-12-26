@@ -38,6 +38,7 @@ import {
   assertFullAccess,
   assertLiveCaller,
   assertTargetWithinLimits,
+  assertProjectMergeAllowed,
   type Caller,
   loadCaller,
   readCaller,
@@ -245,15 +246,23 @@ export const writesOwnerWork = <P, A, E, R>(
 };
 
 /** Requires handler capability checks, not thread control; linked work is refused the same way. */
-export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
+export const writesWithCapability = <P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  operation?: "merge",
+) => {
+  const checked =
+    operation === "merge"
+      ? writingCaller.pipe(Effect.tap(assertProjectMergeAllowed))
+      : writingCaller;
+  return declare(
     (params: P) =>
-      writingCaller.pipe(
+      checked.pipe(
         Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
         Effect.flatMap(() => handle(params)),
       ),
-    () => writingCaller,
+    () => checked,
   );
+};
 
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
@@ -474,6 +483,7 @@ const linksUnavailable = new OrchestratorMcpFailure({
 const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenFromOutsideClients,
   McpInvocationContext.hiddenWithoutBackgroundWait,
+  McpInvocationContext.hiddenWithoutProjectOrchestration,
 ]);
 
 /**

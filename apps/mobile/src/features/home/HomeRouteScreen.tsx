@@ -20,6 +20,8 @@ import { useRememberThreadSearch } from "./useThreadSearchHistory";
 import { useProjects } from "../../state/entities";
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
+import { withoutProjectOrchestratorThreads } from "@t3tools/client-runtime/state/project-orchestration";
+import { projectOrchestratorEnvironmentIdsAtom } from "../../state/project-orchestrator-atom";
 import {
   searchThreadShellsAtom,
   steadyNavigationThreadShellsAtom,
@@ -158,6 +160,22 @@ export function HomeRouteScreen() {
     setSelectedProjectKey,
   } = useHomeListOptions(availableEnvironmentIds);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
+  const orchestratorEnvironmentIds = useAtomValue(projectOrchestratorEnvironmentIdsAtom);
+  // A search lists matches only, so Orchestrator's thread is found as an ordinary row there.
+  const listedOrchestratorEnvironmentIds = useMemo(
+    () =>
+      searching
+        ? []
+        : orchestratorEnvironmentIds.filter(
+            (environmentId) =>
+              selectedEnvironmentId === null || environmentId === selectedEnvironmentId,
+          ),
+    [orchestratorEnvironmentIds, searching, selectedEnvironmentId],
+  );
+  const listedThreads = useMemo(
+    () => withoutProjectOrchestratorThreads(threads, listedOrchestratorEnvironmentIds),
+    [threads, listedOrchestratorEnvironmentIds],
+  );
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
@@ -290,6 +308,7 @@ export function HomeRouteScreen() {
         onSelectionChange={setSelection}
         onHasSelectableThreadsChange={setHasSelectableThreads}
         onStartNewTask={startNewTask}
+        orchestratorEnvironmentIds={listedOrchestratorEnvironmentIds}
         pendingTasks={pendingTasks}
         projectGroupingMode={listOptions.projectGroupingMode}
         projects={projects}
@@ -299,7 +318,7 @@ export function HomeRouteScreen() {
         selectedEnvironmentId={selectedEnvironmentId}
         selectedProjectKey={selectedProjectKey}
         selection={effectiveSelection}
-        threads={threads}
+        threads={listedThreads}
         visible={visible}
       />
     </>

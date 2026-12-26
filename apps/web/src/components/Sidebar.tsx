@@ -1,10 +1,18 @@
+import {
+  isProjectOrchestratorThread,
+  withoutProjectOrchestratorThreads,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  projectOrchestratorThreadId,
+  type ScopedProjectRef,
+  type ScopedThreadRef,
+} from "@t3tools/contracts/environment";
 import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -171,6 +179,11 @@ import {
 } from "../state/entities";
 import { usePagePanelRef } from "../state/pagePanel";
 import { environmentPresentations } from "../state/presentation";
+import {
+  openingProjectOrchestratorIdsAtom,
+  projectOrchestratorEnvironmentIdsAtom,
+  useOpenProjectOrchestrator,
+} from "../state/projectOrchestration";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
@@ -301,6 +314,7 @@ import {
   useDraftTerminalLabels,
   useSidebarDrafts,
 } from "./sidebar/SidebarDraftBlock";
+import { SidebarOrchestratorBlock } from "./sidebar/SidebarOrchestratorBlock";
 import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
@@ -419,6 +433,7 @@ function SidebarSortableContext({
 const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map();
 const EMPTY_THREADS: readonly EnvironmentThreadShell[] = [];
 const EMPTY_DRAFT_IDS: readonly DraftId[] = [];
+const EMPTY_ORCHESTRATOR_IDS: readonly EnvironmentId[] = [];
 
 const REVEAL_ROW_CLASS_NAME =
   "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default";
@@ -1056,6 +1071,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const setThreadGroup = useOrchestrationCommand(threadEnvironment.setGroup, {
     reportFailure: false,
   });
+  const openProjectOrchestrator = useOpenProjectOrchestrator();
+  const orchestratorEnvironmentIds = useAtomValue(projectOrchestratorEnvironmentIdsAtom);
+  const openingOrchestratorEnvironmentIds = useAtomValue(openingProjectOrchestratorIdsAtom);
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
     onError: (error) => {
       toastManager.add(
@@ -1235,6 +1253,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     excludedEnvironmentIds.size === 0
       ? allThreads
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
+  const visibleOrchestratorEnvironmentIds =
+    excludedEnvironmentIds.size === 0
+      ? orchestratorEnvironmentIds
+      : orchestratorEnvironmentIds.filter((id) => !excludedEnvironmentIds.has(id));
+  const visibleOrchestratorEnvironmentSet = new Set(visibleOrchestratorEnvironmentIds);
+  const isShownAsOrchestratorRow = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
+    visibleOrchestratorEnvironmentSet.has(thread.environmentId) &&
+    isProjectOrchestratorThread(thread);
+  const orchestratorThreadsByEnvironmentId = new Map<EnvironmentId, EnvironmentThreadShell>();
+  if (visibleOrchestratorEnvironmentSet.size > 0) {
+    for (const thread of threads) {
+      if (isShownAsOrchestratorRow(thread))
+        orchestratorThreadsByEnvironmentId.set(thread.environmentId, thread);
+    }
+  }
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -1244,6 +1277,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
+  const ordinaryListedThreads = withoutProjectOrchestratorThreads(
+    listedThreads,
+    visibleOrchestratorEnvironmentIds,
+  );
   const routeRowThreadKey =
     routeThreadRef === null
       ? null
@@ -1276,7 +1313,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // An unsent draft's key names no thread, so it never scans the list.
     findThread: (key) =>
       key === routeRowThreadKey
-        ? threads.find((candidate) => threadShellKey(candidate) === key)
+        ? ordinaryListedThreads.find((candidate) => threadShellKey(candidate) === key)
         : undefined,
   });
   const revealProjectGroup =
@@ -1513,7 +1550,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
-    threads: listedThreads,
+    threads: ordinaryListedThreads,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -1552,9 +1589,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
+  const allSearchableThreads =
+    orchestratorThreadsByEnvironmentId.size === 0
+      ? searchableThreads
+      : [...orchestratorThreadsByEnvironmentId.values(), ...searchableThreads];
   const searchCandidates = isSearchingThreads
-    ? filterSearchableThreads(searchableThreads)
-    : searchableThreads;
+    ? filterSearchableThreads(allSearchableThreads)
+    : allSearchableThreads;
   const searchProjectTitleOf = (thread: EnvironmentThreadShell) => {
     const project = projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
     return project && !project.isScratch ? project.title : null;
@@ -1683,11 +1724,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draftTerminalLabels,
     excludedEnvironmentIds,
   );
-  // Draft rows sit above the threads, so jumps and traversal reach them first.
+  // Orchestrator and draft rows sit above the threads, so jumps and traversal reach them first.
   // Search hides them, so they drop out while it is open.
+  const listedOrchestratorIds = showThreadList
+    ? visibleOrchestratorEnvironmentIds
+    : EMPTY_ORCHESTRATOR_IDS;
+  const orchestratorEnvironmentByRowKey = new Map<string, EnvironmentId>(
+    listedOrchestratorIds.map((environmentId) => [
+      scopedThreadKey(scopeThreadRef(environmentId, projectOrchestratorThreadId(environmentId))),
+      environmentId,
+    ]),
+  );
   const listedDraftIds = showThreadList ? draftIds : EMPTY_DRAFT_IDS;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
-  const orderedRowKeys = [...draftIdByRowKey.keys(), ...orderedThreadKeys];
+  const orderedRowKeys = [
+    ...orchestratorEnvironmentByRowKey.keys(),
+    ...draftIdByRowKey.keys(),
+    ...orderedThreadKeys,
+  ];
   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
   const routeRowKey = draftIdByRowKey.has(routeDraftRowKey) ? routeDraftRowKey : routeRowThreadKey;
 
@@ -1701,6 +1755,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     return mapping;
   })();
+
+  const activateProjectOrchestrator = useStableCallback((environmentId: EnvironmentId) => {
+    void openProjectOrchestrator(environmentId, {
+      onBeforeNavigate: () => {
+        if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
+          clearSelection();
+        }
+        if (isMobile) {
+          setOpenMobile(false);
+        }
+      },
+      onSameThread: (threadRef) => {
+        if (!isMobile && !window.matchMedia("(pointer: coarse)").matches) {
+          const { terminalOpen } = selectThreadTerminalUiState(
+            useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+            threadRef,
+          );
+          if (!terminalOpen) composerRef?.current?.focusAtEnd();
+        }
+      },
+    });
+  });
 
   const navigateToThread = (threadRef: ScopedThreadRef, state?: HistoryState) => {
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
@@ -2078,14 +2154,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     };
   };
 
-  const attachTreeRef = (node: HTMLUListElement) => {
-    const detachMotion = attachListMotionRef(node);
-    const detachTree = attachSidebarTree(node);
-    return () => {
-      detachTree?.();
-      detachMotion();
-    };
-  };
+  const attachTreeRef = (node: HTMLElement | null) => attachSidebarTree(node);
 
   // Folder rows drag out to the composer or onto another project's folder. Folders own their
   // order, so nothing sorts in the list.
@@ -2495,9 +2564,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
   const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
+  const hasOrchestratorRows = visibleOrchestratorEnvironmentIds.length > 0;
+  const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
+  const hasEmptyStateFallback =
+    !hasOrchestratorRows ||
+    projects.length === 0 ||
+    scopedProjectGroups.length > 0 ||
+    hasEnvironmentFilter;
   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     showThreadList &&
+    hasEmptyStateFallback &&
     draftIds.length === 0 &&
     !hasProjectFolders &&
     pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
@@ -3431,7 +3508,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         // Search results also reach threads in collapsed shelves, which are not rendered rows.
         const thread =
           threadByKeyRef.current.get(threadKey) ??
-          searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
+          allSearchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
         if (!thread) return;
         const threadWorkspacePath =
           thread.worktreePath ??
@@ -3705,14 +3782,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       });
       const navigateToRowKey = (targetRowKey: string | null) => {
         if (!targetRowKey) return false;
+        const targetOrchestratorEnvironmentId = orchestratorEnvironmentByRowKey.get(targetRowKey);
         const targetDraftId = draftIdByRowKey.get(targetRowKey);
         const targetThread = threadByKey.get(targetRowKey);
-        if (targetDraftId === undefined && !targetThread) return false;
+        if (
+          targetOrchestratorEnvironmentId === undefined &&
+          targetDraftId === undefined &&
+          !targetThread
+        ) {
+          return false;
+        }
         event.preventDefault();
         event.stopPropagation();
-        if (targetDraftId !== undefined) navigateToDraft(targetDraftId);
-        else if (targetThread)
+        if (targetOrchestratorEnvironmentId !== undefined) {
+          activateProjectOrchestrator(targetOrchestratorEnvironmentId);
+        } else if (targetDraftId !== undefined) {
+          navigateToDraft(targetDraftId);
+        } else if (targetThread) {
           navigateToThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
+        }
         return true;
       };
       // Traversal runs before a focused editor can consume the key. Jumps wait for the
@@ -3743,10 +3831,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       window.removeEventListener("keydown", onBubbleKeyDown);
     };
   }, [
+    activateProjectOrchestrator,
     draftIdByRowKey,
     keybindings,
     navigateToDraft,
     navigateToThread,
+    orchestratorEnvironmentByRowKey,
     orderedRowKeys,
     routeRowKey,
     shortcutPanelRef,
@@ -3764,7 +3854,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     : null;
 
   const viewed = newThreadContext.activeThread ?? newThreadContext.activeDraftThread;
-  const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
   const canReuseCurrentProject = shouldCreateNewThreadInCurrentProject(
     hasEnvironmentFilter,
     scopeGroups.length,
@@ -3904,7 +3993,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
-        <SidebarGroup className="flex-1" role="presentation">
+        <SidebarGroup ref={attachTreeRef} className="flex-1" role="presentation">
           {showRecentSearches ? (
             <>
               <SidebarRecentSearches
@@ -3983,6 +4072,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             )
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
+          {showThreadList ? (
+            <SidebarOrchestratorBlock
+              environmentIds={visibleOrchestratorEnvironmentIds}
+              openingEnvironmentIds={openingOrchestratorEnvironmentIds}
+              threadsByEnvironmentId={orchestratorThreadsByEnvironmentId}
+              showEnvironmentLabel={environments.length > 1}
+              showDivider={draftIds.length > 0 || sidebarListItems.length > 0 || showEmptyState}
+              environmentLabelById={environmentLabelById}
+              environmentMachineById={environmentMachineById}
+              snoozeNow={snoozeNow}
+              routeRowThreadKey={routeRowThreadKey}
+              jumpLabelByKey={showJumpHints ? jumpLabelByKey : null}
+              onOpen={activateProjectOrchestrator}
+            />
+          ) : null}
           {showEmptyState ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
@@ -4020,9 +4124,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 </>
               ) : hasEnvironmentFilter ? (
                 <>
-                  <span>
-                    <T>No threads in the selected environments</T>
-                  </span>
+                  {hasOrchestratorRows ? null : (
+                    <span>
+                      <T>No threads in the selected environments</T>
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => changeEnvironmentFilter(new Set())}
@@ -4057,7 +4163,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 snoozedThreadCount={snoozedThreads.length}
               >
                 <ul
-                  ref={attachTreeRef}
+                  ref={attachListMotionRef}
                   // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
                   // controls.
                   role="presentation"

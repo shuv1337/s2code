@@ -948,6 +948,7 @@ const unreadableSettings = (
   continueThreadsAfterServerUpdate: false,
   usageHistoryRetentionDays: "unlimited",
   deleteOldToolCalls: false,
+  projectOrchestrationEnabled: false,
   requireConnectDeviceApproval: true,
   enablePreviewTunnel: false,
   enableAgentBrowserAccess: false,

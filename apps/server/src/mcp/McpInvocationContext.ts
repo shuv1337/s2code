@@ -1,3 +1,4 @@
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -176,6 +177,7 @@ export interface McpInvocationScope {
   readonly workflows?: boolean;
   /** True while Labs → Thread groups is on here; `/mcp` reads it per request. Unset is off. */
   readonly threadGroups?: boolean;
+  readonly projectOrchestration?: boolean;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
@@ -245,6 +247,19 @@ export const hiddenWithoutBackgroundWait = (): boolean => {
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return (
     scope === undefined || (scope.thread !== undefined && scope.capabilities.has("background-wait"))
+  );
+};
+
+export const hiddenWithoutProjectOrchestration = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope?.projectOrchestration === true &&
+    scope.capabilities.has("orchestration") &&
+    scope.client === undefined &&
+    scope.thread !== undefined &&
+    !scope.thread.subagent &&
+    scope.thread.threadId === projectOrchestratorThreadId(scope.environmentId)
   );
 };
 

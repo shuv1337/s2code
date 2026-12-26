@@ -25,6 +25,10 @@ import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useThreadPopout } from "../threadPopoutStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
+import {
+  clearConfirmedProjectOrchestratorOpen,
+  confirmedProjectOrchestratorKeysAtom,
+} from "../state/projectOrchestration";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../state/threads";
@@ -101,7 +105,11 @@ export function ThreadRouteView({
     draftId === null ? null : store.getPromotedDraftRedirect(draftId),
   );
   const serverThreadRef = target.kind === "server" ? target.threadRef : null;
+  const serverThreadKey = serverThreadRef ? scopedThreadKey(serverThreadRef) : null;
   const serverThreadShell = useQuietThreadShell(serverThreadRef);
+  const confirmedOrchestratorKeys = useAtomValue(confirmedProjectOrchestratorKeysAtom);
+  const confirmedOrchestratorOpen =
+    serverThreadKey !== null && confirmedOrchestratorKeys.includes(serverThreadKey);
   // One view per thread: its own window has the chat, so this one offers the way back.
   const poppedOut = useThreadPopout(serverThreadRef) !== undefined;
   const shellStatus = useEnvironmentShellStatus(serverThreadRef?.environmentId ?? null);
@@ -156,6 +164,7 @@ export function ThreadRouteView({
   const hidingAnywhere = useAnyEnvironmentHiding();
   const draftRedirectShell = useQuietThreadShell(draftRedirect ?? null);
   const hiddenByTagFilter = serverThreadRef !== null && hiddenKeys.has(threadKey(serverThreadRef));
+  const awaitingConfirmedShell = confirmedOrchestratorOpen && serverThreadShell === null;
   // Cached detail can predate a tag or an archive, so while hiding an off-shell thread opens only
   // as the child of a loaded, visible parent (lineage never changes); anything else stays closed.
   const offShellBlocked =
@@ -166,7 +175,7 @@ export function ThreadRouteView({
       unlistedParentShell !== null &&
       !hiddenKeys.has(unlistedParentKey)
     );
-  const renderState = resolveThreadRouteRenderState({
+  const rawRenderState = resolveThreadRouteRenderState({
     bootstrapComplete,
     serverThreadExists: serverThreadShell !== null,
     serverThreadDeleted: serverThreadShell?.deletedAt != null,
@@ -174,11 +183,23 @@ export function ThreadRouteView({
     draftThreadExists: draftThread !== null,
     environmentUnreachable,
   });
+  const renderState: ThreadRouteRenderState =
+    awaitingConfirmedShell && rawRenderState === "missing" ? "loading" : rawRenderState;
   const loadFailure = useThreadLoadFailure(
     unlistedThreadRef,
     renderState,
     unlistedThreadDetail.error,
   );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the confirmed-open hold once the thread shell lands or the route leaves it
+  useEffect(() => {
+    if (serverThreadKey === null) return;
+    if (serverThreadShell !== null) {
+      clearConfirmedProjectOrchestratorOpen(serverThreadKey);
+      return;
+    }
+    return () => clearConfirmedProjectOrchestratorOpen(serverThreadKey);
+  }, [serverThreadKey, serverThreadShell]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending file drops and navigates the router home once a server thread is confirmed missing
   useEffect(() => {
@@ -257,7 +278,8 @@ export function ThreadRouteView({
     view = <ThreadLoadFailedState error={loadFailure} />;
   } else if (offShellBlocked) {
     // Before the shell bootstraps, a listed visible thread can still look off-shell.
-    if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;
+    if (!awaitingConfirmedShell && bootstrapComplete && unlistedThread !== null)
+      redirect = <Navigate to="/" replace />;
   } else if (poppedOut) {
     view = (
       <>

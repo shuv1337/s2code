@@ -78,7 +78,10 @@ import {
   withoutSidebarRowItem,
 } from "@t3tools/client-runtime/thread-row-layout";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import {
+  projectOrchestratorThreadId,
+  type EnvironmentMachineKind,
+} from "@t3tools/contracts/environment";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts/keybindings";
 import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSearch";
 import { msg } from "gt-i18n";
@@ -131,6 +134,8 @@ import {
 } from "../../state/olderSettledShelf.ts";
 import type { Preferences } from "../../state/preferences.logic.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
+import { withoutProjectOrchestratorThreads } from "@t3tools/client-runtime/state/project-orchestration";
+import { projectOrchestratorEnvironmentIdsAtom } from "../../state/projectOrchestrator.ts";
 import {
   environmentOperateScopesAtom,
   environmentServerConfigsAtom,
@@ -182,6 +187,7 @@ import {
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands.ts";
 import { openPendingTask, PendingTaskRow } from "./PendingTaskRow.tsx";
+import { ProjectOrchestratorRow } from "./ProjectOrchestratorRow.tsx";
 import { useScreenSize } from "../thread/embedWidth.ts";
 import {
   HomeEmptyState,
@@ -222,6 +228,7 @@ type Rows = {
   inbox: { readonly sidebarPane: boolean };
   shelfGap: null;
   chips: { readonly groups: ReadonlyArray<FilterGroup | ChipButton> };
+  orchestrator: Parameters<typeof ProjectOrchestratorRow>[0];
   group: Parameters<typeof ThreadGroupHeader>[0] & { readonly sidebarPane: boolean };
   thread: ThreadRowData;
   threadGroup: ThreadRowData;
@@ -278,6 +285,7 @@ const chatRenderers: ListRenderers<Rows> = {
   inbox: ({ item }) => <InboxHeader sidebarPane={item.data.sidebarPane} />,
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
+  orchestrator: ({ item }) => <ProjectOrchestratorRow {...item.data} />,
   group: ({ item }) => <ThreadGroupHeader {...item.data} />,
   thread: ({ item }) => <ThreadListRow {...item.data} />,
   threadGroup: ({ item }) => <ThreadListRow {...item.data} />,
@@ -368,6 +376,7 @@ function measureChatRows(
   const renderers: ListRenderers<Rows> = {
     ...chatRenderers,
     chips: measured("chips"),
+    orchestrator: measured("orchestrator"),
     group: measured("group"),
     thread: measured("thread"),
     threadGroup: measured("threadGroup"),
@@ -405,6 +414,11 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
   inbox: (left, right) => left.data.sidebarPane === right.data.sidebarPane,
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
+  orchestrator: (left, right) =>
+    left.data.environmentId === right.data.environmentId &&
+    left.data.environmentLabel === right.data.environmentLabel &&
+    left.data.selected === right.data.selected &&
+    left.data.sidebarPane === right.data.sidebarPane,
   group: (left, right) =>
     threadGroupHeadingsEqual(left.data.heading, right.data.heading) &&
     left.data.sharedWakeLabelText === right.data.sharedWakeLabelText &&
@@ -677,7 +691,7 @@ function ChatsContent() {
     focused,
   );
   const launching = useAtomValueWhileVisible(launchingChatsAtom, focused);
-  const threads = useMemo(() => withLaunchingThreads(shells, launching), [shells, launching]);
+  const loadedThreads = useMemo(() => withLaunchingThreads(shells, launching), [shells, launching]);
   const activeDraftKey = useAtomValue(newChatDraftAtom, (draft) =>
     inSidebar && selectedSplitDetail?.name === "NewChat" && draft !== null
       ? `${draft.environmentId}:${draft.threadId}`
@@ -721,6 +735,24 @@ function ChatsContent() {
     )
       ? savedFilters.environmentId
       : "all";
+  const orchestratorEnvironmentIds = useAtomValueWhileVisible(
+    projectOrchestratorEnvironmentIdsAtom,
+    focused,
+  );
+  // A search lists matches only, so Orchestrator's thread is found as an ordinary row there.
+  const listedOrchestratorEnvironmentIds = useMemo(
+    () =>
+      searching
+        ? []
+        : orchestratorEnvironmentIds.filter(
+            (environmentId) => environmentFilter === "all" || environmentId === environmentFilter,
+          ),
+    [orchestratorEnvironmentIds, searching, environmentFilter],
+  );
+  const threads = useMemo(
+    () => withoutProjectOrchestratorThreads(loadedThreads, listedOrchestratorEnvironmentIds),
+    [loadedThreads, listedOrchestratorEnvironmentIds],
+  );
   const projectGroupingMode = preferences.projectGroupingMode;
   const projectScopes = useMemo(
     () =>
@@ -1407,6 +1439,8 @@ function ChatsContent() {
 
   const selectedEnvironmentLabel =
     environmentFilter === "all" ? null : (labelByEnvironmentId.get(environmentFilter) ?? null);
+  // An Orchestrator row is a conversation to open, so an unfiltered list never says it has none.
+  const orchestratorListed = listedOrchestratorEnvironmentIds.length > 0;
   const listEmpty =
     searchQuery !== "" && threadSearch.isPending
       ? {
@@ -1430,7 +1464,7 @@ function ChatsContent() {
                 title: m(msg`No threads in ${{ name: projectScope.title }}`),
                 detail: m(msg("Choose another project or create a new task.")),
               }
-            : environmentFilter !== "all"
+            : environmentFilter !== "all" && !orchestratorListed
               ? {
                   title:
                     selectedEnvironmentLabel === null
@@ -1438,10 +1472,12 @@ function ChatsContent() {
                       : m(msg`No threads in ${{ name: selectedEnvironmentLabel }}`),
                   detail: m(msg("Choose another environment or create a new task.")),
                 }
-              : {
-                  title: m(msg("No threads yet")),
-                  detail: m(msg("Create a task to start a new coding session.")),
-                };
+              : orchestratorListed
+                ? null
+                : {
+                    title: m(msg("No threads yet")),
+                    detail: m(msg("Create a task to start a new coding session.")),
+                  };
 
   const [rows] = useState(() => new ListDataSource<Rows>({ isContentEqualByType: rowContent }));
   const [noticeClearance, setNoticeClearance] = useState(0);
@@ -1505,14 +1541,23 @@ function ChatsContent() {
     return thread ? { environmentId: thread.environmentId, projectId: thread.projectId } : null;
   }, [selectedThreadKey, threads]);
 
-  const { title: emptyTitle, detail: emptyDetail } = listEmpty;
+  // Orchestrator rows keep the list up when it has no threads, over what the empty screen says.
+  const showsList = hasAnyThreads || orchestratorListed;
+  const emptyState = deriveHomeEmptyState(workspaceState, projects.length, m);
+  const emptyCard = hasAnyThreads
+    ? listEmpty
+    : orchestratorListed && !emptyState.loading
+      ? null
+      : emptyState;
+  const emptyTitle = emptyCard?.title ?? null;
+  const emptyDetail = emptyCard?.detail ?? null;
   const hiddenSettledCount = layout.hiddenSettledCount;
 
   // Chats stays mounted under a thread. Submit rows only when Chats is visible. A layout effect
   // hands rows known at mount to the list in the commit that mounts it; the list applies them in
   // a microtask, so they draw in the same frame instead of a scheduler turn later.
   useLayoutEffect(() => {
-    if (!focused || !hasAnyThreads) return;
+    if (!focused || !showsList) return;
     // Android keeps Environment/Project filters in the header's funnel menu like apps/mobile.
     const shownChips = Platform.OS === "android" ? [] : rowChips;
     const chips =
@@ -1638,11 +1683,11 @@ function ChatsContent() {
         });
       }
     }
-    if (listRows.length === 0)
+    if (listRows.length === 0 && emptyTitle !== null)
       listRows.push({
         type: "empty",
         key: "empty",
-        data: { title: emptyTitle, detail: emptyDetail },
+        data: { title: emptyTitle, detail: emptyDetail ?? "" },
       });
     if (settledShelfExpanded && hiddenSettledCount > 0) {
       listRows.push({
@@ -1656,7 +1701,19 @@ function ChatsContent() {
         },
       });
     }
-    const next: ListItem<Rows>[] = [...chips, ...listRows];
+    const orchestratorRows = listedOrchestratorEnvironmentIds.map((environmentId) => ({
+      type: "orchestrator" as const,
+      key: `orchestrator:${environmentId}`,
+      data: {
+        environmentId,
+        environmentLabel:
+          environmentCount > 1 ? (labelByEnvironmentId.get(environmentId) ?? null) : null,
+        selected:
+          selectedThreadKey === `${environmentId}:${projectOrchestratorThreadId(environmentId)}`,
+        sidebarPane: inSidebar,
+      },
+    }));
+    const next: ListItem<Rows>[] = [...chips, ...orchestratorRows, ...listRows];
     if (gap > 0) {
       const firstShelf = next.findIndex(
         (row) => row.type === "shelf" && (!workingShelfFirst || row.data.kind !== "working"),
@@ -1689,7 +1746,9 @@ function ChatsContent() {
     submit();
   }, [
     focused,
-    hasAnyThreads,
+    showsList,
+    listedOrchestratorEnvironmentIds,
+    selectedThreadKey,
     environmentCount,
     rowChipsKey,
     rowChips,
@@ -1738,7 +1797,6 @@ function ChatsContent() {
     openAppLink({ kind: "settings", screen: { name: "Environments" } });
   const openAddEnvironment = () =>
     openAppLink({ kind: "settings", screen: { name: "AddEnvironment" } });
-  const emptyState = deriveHomeEmptyState(workspaceState, projects.length, m);
 
   useHardwareKeyboardCommand(THREAD_JUMP_KEYBINDING_COMMANDS, (command) => {
     if (deletingSelection) return false;
@@ -1912,7 +1970,7 @@ function ChatsContent() {
           : {})}
         railCompose
       />
-      {hasAnyThreads ? (
+      {showsList ? (
         chatsList
       ) : (
         <HomeEmptyState

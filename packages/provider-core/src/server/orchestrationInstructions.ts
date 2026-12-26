@@ -151,6 +151,28 @@ export function t3AcpPromptWithInstructions(input: {
   return `<t3_code_instructions>\n${t3AcpInstructions(input.state)}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
+export function projectOrchestrationInstructions(requestId: string) {
+  return `
+
+<s2_project_orchestration>
+This is the Orchestrator conversation. Answer questions and status requests directly from available evidence. Do not start work for a question or a proposal. Resolve the user's named local projects with t3_project_list. Ask about ambiguous destinations. Never guess a project or widen scope.
+Only when the user asks to start project work, use dispatch_projects once with clientRequestId "${requestId}". Discover missing tools with tool_search. Send a shared goal, constraints and one independent brief per project. Include the agreed interface, required tests and evidence. Use write for isolated changes or research for shared read-only work. Set modelSelection only for explicit requests. Preserve each hold. Never bypass a denial, retry blocked work or merge.
+Report each child link, provider and model, evidence, holds and unresolved work separately. Surface questions and approvals. Wait for completion notifications, then verify results against the shared goal before claiming success.
+</s2_project_orchestration>`;
+}
+
+// ACP can echo both a wrapped first prompt and a plain follow-up. Keep quoted examples intact.
+function withoutProjectInstructions(text: string): string {
+  if (!text.trimEnd().endsWith("</s2_project_orchestration>")) return text;
+  const start = text.lastIndexOf("\n\n<s2_project_orchestration>");
+  if (start === -1) return text;
+  const suffix = text.slice(start).trimEnd();
+  const requestId = /clientRequestId "([a-f0-9]{16})"/.exec(suffix)?.[1];
+  return requestId && suffix === projectOrchestrationInstructions(requestId)
+    ? text.slice(0, start)
+    : text;
+}
+
 const T3_PROMPT_START = /^<t3_code(?:_orchestration)?_instructions>/;
 const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
   /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
@@ -191,21 +213,29 @@ export function startsWithT3PromptInstructions(text: string): boolean {
 
 /** The display cut can split the envelope or a trailing runtime block. */
 export function mayContainT3PromptInstructions(text: string): boolean {
-  return T3_PROMPT_START.test(text) || text.includes(T3_RUNTIME_START);
+  return (
+    T3_PROMPT_START.test(text) ||
+    text.includes(T3_RUNTIME_START) ||
+    text.includes("<s2_project_orchestration>")
+  );
 }
 
 /** Where the user's text ends before a trailing runtime block, or -1 when the text ends otherwise. */
 export function t3RuntimeSuffixStart(text: string): number {
   const start = text.lastIndexOf(T3_RUNTIME_START);
-  if (start === -1 || !isT3RuntimeBlock(text.slice(start))) return -1;
-  return text.slice(0, start).replace(/(?:^\s+|\r?\n)$/, "").length;
+  const plain =
+    start === -1 || !isT3RuntimeBlock(text.slice(start))
+      ? text
+      : text.slice(0, start).replace(/(?:^\s+|\r?\n)$/, "");
+  const end = withoutProjectInstructions(plain).length;
+  return end === text.length ? -1 : end;
 }
 
 /** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
 export function stripT3PromptInstructions(text: string): string {
   if (T3_PROMPT_START.test(text)) {
     const match = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text);
-    return match?.[1] ?? match?.[2] ?? text;
+    return withoutProjectInstructions(match?.[1] ?? match?.[2] ?? text);
   }
   // ACP can append changed runtime instructions to a plain follow-up without a separator.
   const end = t3RuntimeSuffixStart(text);

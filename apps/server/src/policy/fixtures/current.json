@@ -84,6 +84,7 @@
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },
     "previousWorktreesDirectories": { "value": [], "locked": true },
+    "projectOrchestrationEnabled": { "value": false, "locked": true },
     "projectSettingsFolded": { "value": false, "locked": true },
     "promptSuggestionsEnabled": { "value": true, "locked": true },
     "providerDisplayNamesMigrated": { "value": false, "locked": true },

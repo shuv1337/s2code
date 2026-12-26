@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
+import {
+  projectOrchestrationTitle,
+  projectOrchestratorTitle,
+  projectOrchestrationKeywords,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import { msg, type Msg } from "gt-i18n";
 import { useMemo, useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";
@@ -24,7 +29,7 @@ import {
 } from "../../navigation/splitView.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { cloudAccountAtom, cloudAccountLoadedAtom } from "../../state/cloud.ts";
-import { environmentCatalog } from "../../state/environments.ts";
+import { environmentCatalog, environmentPresentations } from "../../state/environments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { useIOSChromePosture } from "../../ui/chromePosture.ts";
 import { GroupedRow, GroupedSection, SidebarList } from "../../ui/Grouped.tsx";
@@ -191,6 +196,7 @@ function settingsSections(input: {
   readonly accountLoaded: boolean;
   readonly noServerTargets: boolean;
   readonly hasAgentFeedback: boolean;
+  readonly hasProjectOrchestration: boolean;
   readonly m: MessageResolver;
 }): ReadonlyArray<SettingsListSection> {
   const m = input.m;
@@ -597,6 +603,9 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`fast worktree checkout`,
             msg({ context: "settings search keyword" })`background compaction`,
             msg("Delete old tool calls"),
+            ...(input.hasProjectOrchestration
+              ? [projectOrchestrationTitle, projectOrchestratorTitle, projectOrchestrationKeywords]
+              : []),
           ],
           open: openPage("Labs"),
         },
@@ -662,6 +671,16 @@ export function SettingsScreen() {
       : (account.email ?? m(msg("Signed in")));
   const environmentCount = catalog.entries.size;
   const { noServerTargets, hasAgentFeedback } = environmentMenu;
+  // Labs lists every connected machine's betas, whatever the settings filter is narrowed to.
+  const hasProjectOrchestration = useAtomValue(
+    environmentPresentations.presentationsAtom,
+    (presentations) =>
+      [...presentations.values()].some(
+        (presentation) =>
+          presentation.connection.phase === "connected" &&
+          presentation.serverConfig?.environment.capabilities.projectOrchestration === true,
+      ),
+  );
   const allSections = useMemo(
     () =>
       settingsSections({
@@ -671,6 +690,7 @@ export function SettingsScreen() {
         accountLoaded,
         noServerTargets,
         hasAgentFeedback,
+        hasProjectOrchestration,
         m,
       }),
     [
@@ -680,6 +700,7 @@ export function SettingsScreen() {
       accountLoaded,
       noServerTargets,
       hasAgentFeedback,
+      hasProjectOrchestration,
       m,
     ],
   );

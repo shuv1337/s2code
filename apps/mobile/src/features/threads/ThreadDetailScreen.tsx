@@ -1,3 +1,7 @@
+import {
+  isProjectOrchestrator,
+  projectOrchestratorPrompt,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
@@ -2337,7 +2341,9 @@ function ThreadDetailBody(
                             ? props.activePendingApproval.supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
-                            : gt`Ask anything`
+                            : isProjectOrchestrator(props.serverConfig, props.selectedThread.id)
+                              ? messages(projectOrchestratorPrompt)
+                              : gt`Ask anything`
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}

@@ -54,6 +54,13 @@ const handlers = {
       return yield* service.delegateTask(scope, input);
     }),
   ),
+  dispatch_projects: McpToolAccess.actsAsCaller((input, activeRunId) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      return yield* service.dispatchProjects(scope, input, activeRunId ?? undefined);
+    }),
+  ),
   task_status: McpToolAccess.actsAsCaller(({ taskId }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;

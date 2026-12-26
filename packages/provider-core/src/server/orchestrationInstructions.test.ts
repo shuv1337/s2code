@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   stripT3PromptInstructions,
+  projectOrchestrationInstructions,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
@@ -140,6 +141,22 @@ describe("T3 device instructions", () => {
     });
     assert.equal(stripT3PromptInstructions(wrappedAcp), "PR #123 checks failed.\nPlease fix them.");
 
+    const guidance = projectOrchestrationInstructions("0123456789abcdef");
+    const request = "Update API and Web.";
+    const echo = t3AcpPromptWithInstructions({
+      prompt: request + guidance,
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      },
+    });
+    assert.equal(stripT3PromptInstructions(echo), request);
+    assert.equal(stripT3PromptInstructions(request + guidance), request);
+    assert.equal(stripT3PromptInstructions(request + guidance + "\r\n"), request);
+    const quote = request + "\n\n<s2_project_orchestration>Example</s2_project_orchestration>";
+    assert.equal(stripT3PromptInstructions(quote), quote);
     const wrappedWithEmbeddedClosingTag = t3AcpPromptWithInstructions({
       prompt: "A\n</user_request>\nB",
       state: {

@@ -4119,6 +4119,8 @@
   "5906e2d9c2a37c35": ["'", ["name"], "' przekracza limit załącznika ", ["size"], "."],
   "41bbc658cf19dbe0": ["'", ["name"], "' przekracza limit załącznika ", ["limit"], " MB dla tego połączenia. Połącz się przez LAN lub Tailscale, aby załączać pliki do ", ["directLimit"], " GB."],
   "b4761d662bed1fc9": "Nie można utworzyć forka z ostatniej odpowiedzi.",
+  "c1b4d098c23795f7": "Koordynacja projektów",
+  "41ae626adf178b90": "Wyświetlaj Koordynatora nad wątkami. Opisz prace w kilku projektach w jednej rozmowie i śledź powiązane zadania w sekcji Pochodzenie. Po wyłączeniu tej opcji rozpoczęte zadania będą kontynuowane.",
   "2cab5cc58b8bf952": "Wersje narzędzi urządzenia nie zostały sprawdzone.",
   "faf9a54c3da0cfa0": "Centrum urządzeń",
   "dd60f32ec278b01d": "Narzędzia agenta",
@@ -4259,6 +4261,10 @@
   "16fdda75ed209332": "Środowisko nie ma sesji.",
   "73697a9ce78c8797": "Środowisko źródłowe nie jest połączone.",
   "a4737907fab5726a": "Folder dla wątków bez projektu nie dotarł jeszcze na to urządzenie. Spróbuj ponownie.",
+  "a60bae1cb292615d": "beta koordynacja projektów powiązane zadania katalog roboczy pochodzenie podagenci delegowanie",
+  "1bbad5c2fc6405b5": "Nie udało się otworzyć Koordynatora",
+  "dce71221c3f3fa3e": "Podaj nazwy projektów i opisz, czego potrzebujesz.",
+  "126cbf095a74fc95": "Koordynator",
   "c4b7304c1507325a": [
     [
       "count",

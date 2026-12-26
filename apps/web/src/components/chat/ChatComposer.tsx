@@ -1,3 +1,7 @@
+import {
+  isProjectOrchestrator,
+  projectOrchestratorPrompt,
+} from "@t3tools/client-runtime/state/project-orchestration";
 import { copySnapshot } from "./copySnapshot";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -1174,6 +1178,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     names.add(key.name);
     return false;
   });
+  const managingProjects = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => isProjectOrchestrator(config, activeThreadId),
+  );
   const supportsPastedSecretFiles = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.pastedSecretFiles === true,
@@ -5466,7 +5474,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             ? gt`Choose a project above to start a thread`
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                              : (offeredPromptSuggestion ??
+                                m(
+                                  managingProjects
+                                    ? projectOrchestratorPrompt
+                                    : DEFAULT_COMPOSER_PLACEHOLDER,
+                                ))
                     }
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (

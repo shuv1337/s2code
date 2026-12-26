@@ -2008,45 +2008,47 @@ const make = Effect.gen(function* () {
         return identityOf(target);
       }),
     ),
-    pull_request_merge: McpToolAccess.writesWithCapability((input) =>
-      Effect.gen(function* () {
-        const { target, ref } = yield* locate(input, "write");
-        // A host whose plain merge lands the layers below takes no stack scope.
-        const stack =
-          input.stack === true && !(yield* pullRequests.mergeLandsStack(ref))
-            ? yield* stackMergeScope(ref, input)
-            : {};
-        const summary = yield* pullRequests
-          .runAction({
-            replyWithSummary: true,
-            ...ref,
-            action: input.auto === true ? "enable-auto-merge" : "merge",
-            expectedHeadSha: input.expectedHeadSha,
-            ...(input.method === undefined ? {} : { mergeMethod: input.method }),
-            ...(input.squashSubject === undefined ? {} : { squashSubject: input.squashSubject }),
-            ...(input.squashBody === undefined ? {} : { squashBody: input.squashBody }),
-            ...stack,
-          })
-          .pipe(Effect.mapError(forgeFailure));
-        const mergeResult = (state: PullRequestState) => ({
-          ...identityOf(target),
-          state,
-          ...(state === "merged" ? { next: PULL_REQUEST_ENDED_CLOSING } : {}),
-        });
-        if (summary?.state === "merged") return mergeResult(summary.state);
-        // The host has acted by now, so a failed read is not a failed merge: an error here
-        // would invite a second merge.
-        return yield* pullRequests.summary({ ...ref, allowStale: false }).pipe(
-          Effect.match({
-            onSuccess: ({ state }) => mergeResult(state),
-            onFailure: (error) => ({
-              ...identityOf(target),
-              state: null,
-              note: `${input.auto === true ? "Auto-merge is on" : "The host accepted the merge"}, but reading the PR afterwards failed: ${error.message} Do not ${input.auto === true ? "enable it" : "merge"} again. pull_request_read shows its state.`,
+    pull_request_merge: McpToolAccess.writesWithCapability(
+      (input) =>
+        Effect.gen(function* () {
+          const { target, ref } = yield* locate(input, "write");
+          // A host whose plain merge lands the layers below takes no stack scope.
+          const stack =
+            input.stack === true && !(yield* pullRequests.mergeLandsStack(ref))
+              ? yield* stackMergeScope(ref, input)
+              : {};
+          const summary = yield* pullRequests
+            .runAction({
+              replyWithSummary: true,
+              ...ref,
+              action: input.auto === true ? "enable-auto-merge" : "merge",
+              expectedHeadSha: input.expectedHeadSha,
+              ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+              ...(input.squashSubject === undefined ? {} : { squashSubject: input.squashSubject }),
+              ...(input.squashBody === undefined ? {} : { squashBody: input.squashBody }),
+              ...stack,
+            })
+            .pipe(Effect.mapError(forgeFailure));
+          const mergeResult = (state: PullRequestState) => ({
+            ...identityOf(target),
+            state,
+            ...(state === "merged" ? { next: PULL_REQUEST_ENDED_CLOSING } : {}),
+          });
+          if (summary?.state === "merged") return mergeResult(summary.state);
+          // The host has acted by now, so a failed read is not a failed merge: an error here
+          // would invite a second merge.
+          return yield* pullRequests.summary({ ...ref, allowStale: false }).pipe(
+            Effect.match({
+              onSuccess: ({ state }) => mergeResult(state),
+              onFailure: (error) => ({
+                ...identityOf(target),
+                state: null,
+                note: `${input.auto === true ? "Auto-merge is on" : "The host accepted the merge"}, but reading the PR afterwards failed: ${error.message} Do not ${input.auto === true ? "enable it" : "merge"} again. pull_request_read shows its state.`,
+              }),
             }),
-          }),
-        );
-      }),
+          );
+        }),
+      "merge",
     ),
     ci_logs: McpToolAccess.reads((input) =>
       Effect.gen(function* () {

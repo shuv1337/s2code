@@ -17,6 +17,15 @@ export const ORCHESTRATION_PROTOCOL_VERSION_TEXT = "2";
 export const ORCHESTRATION_PROTOCOL_QUERY_PARAM = "orchestrationProtocol";
 export const ORCHESTRATION_PROTOCOL_HEADER = "x-t3-orchestration-protocol";
 
+const projectOrchestratorPrefix = "thread:project-orchestrator:";
+
+/** All clients address one server-owned management conversation per environment. */
+export const projectOrchestratorThreadId = (environmentId: EnvironmentId) =>
+  ThreadId.make(projectOrchestratorPrefix + environmentId);
+
+export const isProjectOrchestratorThreadId = (id: ThreadId) =>
+  id.startsWith(projectOrchestratorPrefix);
+
 /** Wire shapes a client understands, comma-separated; a client that omits one gets the older shape. */
 export const CLIENT_CAPABILITIES_QUERY_PARAM = "clientCapabilities";
 /** Secret fields may hold a secret provider reference instead of a string. */
@@ -228,6 +237,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadHandoffBlocked: Schema.optionalKey(Schema.Boolean),
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
+  projectOrchestration: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so
       a linked environment's calls keep its agent's limits. Another environment
       links to this one only when it is set. */

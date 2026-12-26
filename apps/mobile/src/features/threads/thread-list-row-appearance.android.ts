@@ -20,6 +20,10 @@ export const THREAD_LIST_SIDEBAR_ROW_CONTAINER_STYLE = {
   marginVertical: 2,
 } satisfies ViewStyle;
 
+/** Frames a list-pane row that has no swipe actions, wherever that pane's thread rows are cards. */
+export const THREAD_LIST_SCREEN_ROW_CONTAINER_STYLE: ViewStyle | undefined =
+  THREAD_LIST_SIDEBAR_ROW_CONTAINER_STYLE;
+
 export const THREAD_LIST_GROUP_INSETS = {
   headingClassName: "pl-3",
   railClassName: "left-3",
