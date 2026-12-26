@@ -345,7 +345,8 @@ const fingerprint = Effect.fn("nativeClient.fingerprint")(function* (platform: N
     ?.split("=")[1];
   if (!hash || !/^[a-f0-9]{40,64}$/.test(hash))
     return yield* new NativeClientError({ message: "Expo did not return a native fingerprint." });
-  return hash;
+  // Cache entries include the bundle name. A pre-rename entry cannot satisfy the new path.
+  return platform === "ios" ? yield* digest(`${MOBILE_DEV_IOS_TARGET}:${hash}`) : hash;
 });
 
 const runtimeName = (runtime: string) =>
