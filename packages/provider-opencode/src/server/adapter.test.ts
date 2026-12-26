@@ -60,6 +60,32 @@ import {
 } from "./adapter.ts";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
+import { renewMcpRegistration } from "./v2/adapter.ts";
+
+it.effect("OpenCode v2 reconnect discards connection state and stops the previous MCP start", () =>
+  Effect.gen(function* () {
+    const config = {
+      name: "t3",
+      directory: "/work",
+      url: "http://test.invalid",
+      credential: "Bearer test",
+    };
+    const statusChanged = yield* Deferred.make<void>();
+    const fiber = yield* Deferred.await(statusChanged).pipe(
+      Effect.as(true),
+      Effect.forkChild({ startImmediately: true }),
+    );
+    const fresh = yield* renewMcpRegistration({
+      ...config,
+      connected: true,
+      statusChanged,
+      start: { fiber },
+    });
+    assert.deepEqual(fresh, config);
+    const exit = fiber.pollUnsafe();
+    assert.isTrue(exit !== undefined && Exit.hasInterrupts(exit));
+  }),
+);
 
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeSettings = Schema.decodeEffect(OpenCodeSettings);

@@ -8688,7 +8688,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               out("session.get", { sessionID: SESSION }),
               replyData("session.get", sessionInfo()),
               ...addT3Mcp(),
-              ...(restoreFails ? listMcp(threadMcpName, "connected") : []),
+              ...(restoreFails
+                ? []
+                : [
+                    ...listMcp(threadMcpName, "failed"),
+                    ...req("mcp.connect", { server: threadMcpName, "location[directory]": WORK }),
+                  ]),
+              ...listMcp(threadMcpName, "connected"),
               out("session.prompt", { sessionID: SESSION, text: "<any>" }),
               promptAccepted,
               event("session.execution.succeeded", { sessionID: SESSION }),
@@ -8714,11 +8720,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           const next = yield* runtime
             .startTurn({ ...turnInput(thread), runOrdinal: 2, providerTurnOrdinal: 2 })
             .pipe(Effect.forkScoped);
-          if (restoreFails) {
-            yield* TestClock.adjust("249 millis");
-            assert.lengthOf(prompts, 1, "prompted before the newly registered tools settled");
-            yield* TestClock.adjust("1 millis");
-          }
+          yield* TestClock.adjust("249 millis");
+          assert.lengthOf(prompts, 1, "prompted before the newly registered tools settled");
+          yield* TestClock.adjust("1 millis");
           yield* Fiber.join(next);
           assert.equal((yield* Fiber.join(nextTerminal))?.status, "completed");
         }).pipe(Effect.scoped),
@@ -8750,6 +8754,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ...addT3Mcp(),
             ...unsent,
             ...addT3Mcp(),
+            ...listMcp(threadMcpName, "connected"),
             promptOut,
             promptAccepted,
             event("session.execution.succeeded", { sessionID: SESSION }),
@@ -8765,6 +8770,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
         const started = yield* runtime.startTurn(turnInput(thread)).pipe(Effect.forkScoped);
         yield* TestClock.adjust("250 millis");
+        yield* TestClock.adjust("250 millis");
+        assert.deepEqual(calls, ["add", "prompt", "add", "add"]);
         yield* TestClock.adjust("250 millis");
         yield* Fiber.join(started);
         assert.equal((yield* Fiber.join(terminal))?.status, "completed");
@@ -8834,7 +8841,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                       body: { message: "Unavailable" },
                     }),
                   ]
-                : [added!]),
+                : [added!, ...(cut === true ? [] : listMcp(threadMcpName, "connected"))]),
               // The kept turn is still OpenCode's to stop. A second prompt here would not match.
               ...(cut === true
                 ? []
@@ -8882,6 +8889,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           } else {
             yield* Deferred.await(answering);
             yield* Deferred.succeed(release, undefined);
+            if (!fails) yield* TestClock.adjust("250 millis");
             assert.isTrue(Exit.isSuccess(yield* Fiber.join(started)));
             assert.isFalse(Deferred.isDoneUnsafe(terminal), "the answering turn was not kept");
             yield* runtime.interruptTurn({

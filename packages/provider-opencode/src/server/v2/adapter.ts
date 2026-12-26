@@ -414,6 +414,13 @@ interface McpRegistration extends McpAddress {
   readonly credential: string;
 }
 
+export const renewMcpRegistration = Effect.fnUntraced(function* (registration: McpRegistration) {
+  // A start belongs to the session scope and can still be waiting on the previous daemon.
+  if (registration.start !== undefined) yield* Fiber.interrupt(registration.start.fiber);
+  const { name, url, credential, directory } = registration;
+  return { name, url, credential, directory };
+});
+
 const sameRegistration = (left: McpRegistration, right: McpRegistration) =>
   left.name === right.name &&
   left.directory === right.directory &&
@@ -5750,14 +5757,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       currentScope = scope;
       yield* Scope.close(previous, Exit.void);
       // A restarted server forgets runtime MCP registrations, even if a turn is still open in T3.
-      const registrations = [...threads.values()].flatMap((state) => {
-        const registration = state.t3Mcp;
-        if (registration === undefined) return [];
+      const registrations: Array<{ state: ThreadState; registration: McpRegistration }> = [];
+      for (const state of threads.values()) {
+        if (state.t3Mcp === undefined) continue;
+        const registration = yield* renewMcpRegistration(state.t3Mcp);
+        state.t3Mcp = registration;
         state.mcp = state.mcp.filter(
           (mcp) => mcp.name !== registration.name || mcp.directory !== registration.directory,
         );
-        return [{ state, registration }];
-      });
+        registrations.push({ state, registration });
+      }
       if (registrations.length > 0 && (yield* next.mcpReachable)) {
         let restored = false;
         yield* Effect.forEach(

@@ -169,7 +169,12 @@ const make = Effect.gen(function* () {
   const compute = Effect.fn("WrappedService.compute")(function* (
     aliases: ReadonlyMap<string, string>,
   ) {
-    const resolveModel = makeModelResolver(aliases, yield* providers.getProviders);
+    const registry = yield* providers.getProviders;
+    const drivers = new Map<string, string>(
+      registry.map(({ instanceId, driver }) => [instanceId, driver]),
+    );
+    const driverOf = (id: string | null) => (id === null ? null : (drivers.get(id) ?? id));
+    const resolveModel = makeModelResolver(aliases, registry);
     const [promptRows, settledRows, turnRows, taskRows, rateTable] = yield* Effect.all([
       readPrompts.pipe(readOnly, Effect.mapError(readFailed)),
       readSettledThreads.pipe(readOnly, Effect.mapError(readFailed)),
@@ -251,11 +256,12 @@ const make = Effect.gen(function* () {
       if (!(usd > 0) || !Number.isFinite(usd)) continue;
       if (Number.isFinite(endedAt) && endedAt < earliestAt) earliestAt = endedAt;
       const t = thread(row.threadId);
-      const m = model(row.ranBy, row.model);
-      const key = `${t}:${m ?? ""}:${row.ranBy ?? ""}`;
+      const driver = driverOf(row.ranBy) ?? "";
+      const m = model(driver, row.model);
+      const key = `${t}:${m ?? ""}:${driver}`;
       const existing = spendTotals.get(key);
       if (existing) existing.usd += usd;
-      else spendTotals.set(key, { t, m, d: row.ranBy ?? "", usd });
+      else spendTotals.set(key, { t, m, d: driver, usd });
       if (Number.isFinite(endedAt)) {
         const dayMs = Math.floor(endedAt / 86_400_000) * 86_400_000;
         const dayKey = `${t}:${dayMs}`;
@@ -285,7 +291,8 @@ const make = Effect.gen(function* () {
 
     const prompts = promptRows
       .map((row): WrappedHistory["prompts"][number] => {
-        const named = model(row.driver, row.model);
+        const driver = driverOf(row.driver);
+        const named = model(driver, row.model);
         const typed =
           row.firstCharacter !== "/" &&
           !row.messageId.startsWith("async-answer:") &&
@@ -293,10 +300,7 @@ const make = Effect.gen(function* () {
         return {
           t: thread(row.threadId),
           at: Date.parse(row.sentAt),
-          f:
-            named === undefined
-              ? wrappedFamilyOf(row.driver, row.model ?? "")
-              : models[named]!.family,
+          f: named === undefined ? wrappedFamilyOf(driver, row.model ?? "") : models[named]!.family,
           // A thread without stored runs only knows the last model it used.
           ...(row.runId === null || named === undefined ? {} : { m: named }),
           ...(row.source === "mobile" ? { phone: 1 } : {}),
@@ -310,7 +314,7 @@ const make = Effect.gen(function* () {
       settled: settledRows.map((row) => [thread(row.threadId), Date.parse(row.settledAt)] as const),
       turns,
       tasks: taskRows.map((row) => {
-        const from = model(row.fromDriver, row.fromModel);
+        const from = model(driverOf(row.fromDriver), row.fromModel);
         const to = model(row.toDriver, row.toModel);
         return {
           t: thread(row.threadId),
