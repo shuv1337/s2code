@@ -22,6 +22,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
@@ -84,7 +85,7 @@ import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import { AuthStandardClientScopes, type AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as ProviderAccountSync from "../peer/ProviderAccountSync.ts";
@@ -1752,17 +1753,58 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
         capabilities: new Set(["orchestration"]),
       });
       const agentToken = agentIssued.config.authorizationHeader.slice("Bearer ".length);
-      // Any OAuth client can register under the label `t3 feedback` signs in with.
-      const cliScope: McpInvocationContext.McpInvocationScope = {
+      const cliScope = {
         environmentId,
         requestNamespace: "cliToken",
         thread: undefined,
-        client: { sessionId: "cli", label: FEEDBACK_CLI_CLIENT_LABEL, access: "full-access" },
+        client: {
+          sessionId: "cli",
+          label: FEEDBACK_CLI_CLIENT_LABEL,
+          access: "full-access",
+          localCli: true,
+        },
         capabilities: new Set(["orchestration"]),
         issuedAt: 1,
-      };
-      const settingsContext = yield* Layer.build(ServerSettings.layerTest());
+      } satisfies McpInvocationContext.McpInvocationScope;
+      const clients = new Map<string, McpInvocationContext.McpInvocationScope>([
+        ["cliToken", cliScope],
+        [
+          "outside",
+          {
+            ...cliScope,
+            client: {
+              sessionId: "outside",
+              label: FEEDBACK_CLI_CLIENT_LABEL,
+              access: "full-access",
+            },
+          },
+        ],
+        ["reader", { ...cliScope, client: { ...cliScope.client, access: "read-only" } }],
+        ["linked", { ...cliScope, client: { ...cliScope.client, linked: true } }],
+        [
+          "narrowed",
+          {
+            ...cliScope,
+            client: {
+              ...cliScope.client,
+              narrowedTo: { runtimeMode: "approval-required", interactionMode: "default" },
+            },
+          },
+        ],
+      ]);
+      // The local CLI still has the broadest permitted mode on a managed install.
+      const settingsContext = yield* Layer.build(
+        ServerSettings.layerTest(
+          {},
+          {
+            organization: "Test",
+            lockedSettings: [],
+            limits: { maxRuntimeMode: "auto" },
+          },
+        ),
+      );
       const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
+      const reviews: Array<unknown> = [];
       const serverLayer = McpHttpServer.layerMcpTransport(
         Layer.mergeAll(
           McpHttpServer.toolkitRegistration(FeedbackToolkit, FeedbackHandlers.layer),
@@ -1775,7 +1817,13 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
           Layer.succeed(
             Feedback.FeedbackService,
             Feedback.FeedbackService.of({
-              submit: () => Effect.die("unused feedback"),
+              submit: (input, caller) => {
+                reviews.push({ input, caller });
+                return Effect.succeed({
+                  status: "awaiting_approval" as const,
+                  note: "Review in thread",
+                });
+              },
             }),
           ),
         ),
@@ -1784,7 +1832,7 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
           Layer.succeed(McpHttpServer.McpClientAuthenticator)({
             authenticate: (request) =>
               Effect.succeed(
-                request.headers.authorization === "Bearer cliToken" ? cliScope : undefined,
+                clients.get(request.headers.authorization?.slice("Bearer ".length) ?? ""),
               ),
           }),
         ),
@@ -1863,11 +1911,225 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
 
       yield* settings.updateSettings({ agentFeedback: { mode: "on-request" } });
       expect(yield* found).toEqual(expect.arrayContaining(["t3_feedback"]));
-      for (const token of [agentToken, "cliToken"]) {
-        expect(yield* listed(token)).toEqual(["t3_feedback"]);
+      expect(yield* listed(agentToken)).toEqual(["t3_feedback"]);
+      expect(yield* listed("cliToken")).toEqual(["t3_feedback", "t3_feedback_review"]);
+      const proposal = {
+        kind: "missing_capability",
+        subject: "general",
+        expected: "a",
+        actual: "b",
+        workaround: "",
+      };
+      const review = (token: string) =>
+        rpc(token, "tools/call", {
+          name: "t3_feedback_review",
+          arguments: { ...proposal, threadId: "thread-feedback" },
+        });
+      for (const token of [agentToken, "reader", "linked", "narrowed", "outside"]) {
+        expect(yield* listed(token)).not.toContain("t3_feedback_review");
+        expect(yield* review(token)).toMatchObject({ error: { code: -32602 } });
       }
+      expect(reviews).toEqual([]);
+      expect(yield* review("cliToken")).toMatchObject({
+        result: { structuredContent: { status: "awaiting_approval" } },
+      });
+      expect(reviews).toEqual([
+        {
+          input: { ...proposal, userRequested: true, turns: 1 },
+          caller: { source: "cli", threadId: "thread-feedback" },
+        },
+      ]);
+      yield* settings.updateSettings({ agentFeedback: { mode: "off" } });
+      expect(yield* review("cliToken")).toMatchObject({ error: { code: -32602 } });
+      expect(reviews).toHaveLength(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "blocks OAuth clients registered with the feedback CLI label from t3_feedback_review",
+  () => {
+    const settingsLayer = ServerSettings.layerTest({ agentFeedback: { mode: "on-request" } });
+    const authBaseLayer = Layer.mergeAll(
+      EnvironmentAuth.layer,
+      McpSessionRegistry.layer,
+      settingsLayer,
+    ).pipe(
+      Layer.provideMerge(layerEnvironment),
+      Layer.provideMerge(Sqlite.layerMemory),
+      Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provideMerge(ManagedPolicy.layerTest()),
+      Layer.provideMerge(ServerEnvironment.layerIdentity),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-feedback-oauth-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    const oauthLayer = Layer.mergeAll(McpOAuth.layer, McpOAuth.layerMcpClientAuthenticator).pipe(
+      Layer.provideMerge(authBaseLayer),
+    );
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const oauth = yield* McpOAuth.McpOAuth;
+        const urls: McpOAuth.McpOAuthUrls = {
+          issuer: "http://127.0.0.1",
+          resource: "http://127.0.0.1/mcp",
+        };
+        const redirectUri = "http://localhost:51234/callback";
+        const codeVerifier = `${"a".repeat(43)}-verifier-for-tests`;
+        const codeChallenge = "DeB41nTVkPwpbbYecrnqtVq7VXLezustdHAK4SWt13c";
+
+        const registered = yield* oauth.register({
+          client_name: FEEDBACK_CLI_CLIENT_LABEL,
+          redirect_uris: ["http://localhost/callback"],
+          token_endpoint_auth_method: "none",
+        });
+        const authorization = yield* oauth.validateAuthorization({
+          urls,
+          request: {
+            response_type: "code",
+            client_id: registered.clientId,
+            redirect_uri: redirectUri,
+            code_challenge: codeChallenge,
+            code_challenge_method: "S256",
+            resource: urls.resource,
+          },
+        });
+        const pairing = yield* auth.issuePairingCredential({ scopes: AuthStandardClientScopes });
+        const approvalRequest = HttpServerRequest.fromWeb(
+          new Request("http://127.0.0.1/oauth/mcp/decision", { method: "POST" }),
+        );
+        const redirectTo = yield* oauth.approve({
+          request: approvalRequest,
+          authorization,
+          decision: { _tag: "pairing-code", code: pairing.credential, access: "full-access" },
+        });
+        const code = new URL(redirectTo).searchParams.get("code")!;
+        const oauthToken = yield* oauth.exchangeCode({
+          request: HttpServerRequest.fromWeb(
+            new Request("http://127.0.0.1/oauth/mcp/token", { method: "POST" }),
+          ),
+          urls,
+          token: {
+            grant_type: "authorization_code",
+            code: Redacted.make(code),
+            redirect_uri: redirectUri,
+            client_id: registered.clientId,
+            code_verifier: Redacted.make(codeVerifier),
+            resource: urls.resource,
+          },
+        });
+        const localCli = yield* auth.issueMcpClientSession({
+          label: FEEDBACK_CLI_CLIENT_LABEL,
+          access: "full-access",
+          peerLink: false,
+          localCli: true,
+          client: { deviceType: "bot" },
+        });
+
+        const submissions: Array<{ readonly input: unknown; readonly caller: unknown }> = [];
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          McpHttpServer.toolkitRegistration(FeedbackToolkit, FeedbackHandlers.layer),
+        ).pipe(
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(
+            Layer.succeed(
+              Feedback.FeedbackService,
+              Feedback.FeedbackService.of({
+                submit: (input, caller) => {
+                  submissions.push({ input, caller });
+                  return Effect.succeed({
+                    status: "awaiting_approval" as const,
+                    note: "Review in thread",
+                  });
+                },
+              }),
+            ),
+          ),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+
+        const httpClient = yield* HttpClient.HttpClient;
+        const rpc = (token: string, method: string, params: object) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+            };
+            const initialize = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const response = yield* httpClient.post("/mcp", {
+              headers: {
+                ...headers,
+                "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                "mcp-protocol-version": "2025-06-18",
+              },
+              body: HttpBody.text(
+                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                "application/json",
+              ),
+            });
+            return (yield* response.json) as {
+              readonly result?: {
+                readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                readonly structuredContent?: { readonly status?: string };
+              };
+              readonly error?: unknown;
+            };
+          });
+
+        const listed = (token: string) =>
+          rpc(token, "tools/list", {}).pipe(
+            Effect.map((body) => body.result?.tools?.map((tool) => tool.name)),
+          );
+        const proposal = {
+          kind: "bug",
+          subject: "general",
+          expected: "a",
+          actual: "b",
+          workaround: "",
+        };
+
+        expect(yield* listed(oauthToken.access_token)).toEqual(["t3_feedback"]);
+        expect(
+          yield* rpc(oauthToken.access_token, "tools/call", {
+            name: "t3_feedback_review",
+            arguments: { ...proposal, threadId: "thread-feedback" },
+          }),
+        ).toMatchObject({ error: { code: -32602 } });
+        expect(
+          yield* rpc(oauthToken.access_token, "tools/call", {
+            name: "t3_feedback",
+            arguments: proposal,
+          }),
+        ).toMatchObject({ result: { structuredContent: { status: "awaiting_approval" } } });
+        expect(submissions).toEqual([
+          {
+            input: { ...proposal, userRequested: false, turns: 1 },
+            caller: { source: "mcp" },
+          },
+        ]);
+
+        expect(yield* listed(localCli.token)).toEqual(["t3_feedback", "t3_feedback_review"]);
+        expect(
+          yield* rpc(localCli.token, "tools/call", {
+            name: "t3_feedback_review",
+            arguments: { ...proposal, threadId: "thread-feedback" },
+          }),
+        ).toMatchObject({ result: { structuredContent: { status: "awaiting_approval" } } });
+        expect(submissions.at(-1)).toEqual({
+          input: { ...proposal, userRequested: true, turns: 1 },
+          caller: { source: "cli", threadId: "thread-feedback" },
+        });
+      }),
+    ).pipe(Effect.provide(oauthLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
+  },
 );
 
 it.effect(

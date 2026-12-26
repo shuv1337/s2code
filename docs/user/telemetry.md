@@ -27,7 +27,23 @@ expected, a confusing instruction, or a missing capability. Choose a mode in **A
 - **Automatic**: agents also report S2Code problems they hit on their own, such as a tool that
   failed and made them find another way. These reports carry no outline and no message text, and
   go out without asking you. `s2code feedback --kind bug --subject "s2code thread send" --expected "…" --actual "…"`
-  sends one the same way, so it works only in this mode.
+  sends one the same way, so the command without a thread works only in this mode.
+
+After you enable feedback, Codex refreshes its tools on the next turn with no background
+terminals running. To review a report while a command keeps running, or if the agent cannot
+find the feedback tool, use `s2code thread list` to find the thread ID. In
+**When I ask** or **Automatic**, the following command opens a review card in that thread.
+Replace `THREAD_ID` and the example text with your own.
+
+```sh
+s2code feedback --thread THREAD_ID --kind missing_capability --subject general \
+  --expected "Select several files at once" --actual "The picker accepts one file"
+```
+
+The thread needs at least one started turn. An idle thread shows the card on its last started
+turn. Choose **Send** or **Don't send** in the card. After sending, `s2code feedback list --json`
+shows whether the report with the ID printed by the command was delivered. Opening the card leaves
+your feedback mode unchanged.
 
 When you ask your agent for a report, in either mode, S2Code shows it in the thread as a card
 with exactly what would leave your machine, and sends it only if you press **Send**. The agent

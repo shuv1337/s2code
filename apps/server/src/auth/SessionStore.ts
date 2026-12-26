@@ -67,6 +67,8 @@ export interface VerifiedSession {
   readonly watchRestriction?: WatchRestriction;
   /** An MCP client that is another T3 Code environment's peer link. */
   readonly peerLink?: true;
+  /** A session issued directly by this host's local CLI, never via OAuth registration. */
+  readonly localCli?: true;
 }
 
 export interface VerifiedWebSocketTicket extends VerifiedSession {
@@ -415,6 +417,7 @@ export class SessionStore extends Context.Service<
       readonly runtimeModeCeiling?: RuntimeMode;
       readonly watchRestriction?: WatchRestriction;
       readonly peerLink?: boolean;
+      readonly localCli?: boolean;
       /**
        * Atomically revoke active sessions with the same subject and method
        * before storing this session.
@@ -515,6 +518,8 @@ const SessionClaims = Schema.Struct({
   watch: Schema.optionalKey(WatchRestriction),
   /** Signed, so a client cannot shed its peer link's limits. */
   plk: Schema.optionalKey(Schema.Literal(1)),
+  /** Signed, so only sessions issued locally by this host's CLI carry it. */
+  cli: Schema.optionalKey(Schema.Literal(1)),
   /** Signed, so only sessions issued as renewable can renew. */
   rnw: Schema.optionalKey(Schema.Literal(1)),
   iat: Schema.Number,
@@ -764,6 +769,7 @@ const make = Effect.gen(function* () {
         ...(input?.runtimeModeCeiling ? { rtc: input.runtimeModeCeiling } : {}),
         ...(input?.watchRestriction ? { watch: input.watchRestriction } : {}),
         ...(input?.peerLink === true ? { plk: 1 as const } : {}),
+        ...(input?.localCli === true ? { cli: 1 as const } : {}),
         ...(input?.renewalWindow ? { rnw: 1 as const } : {}),
         iat: issuedAt.epochMilliseconds,
         exp: expiresAt.epochMilliseconds,
@@ -946,6 +952,7 @@ const make = Effect.gen(function* () {
         ...(claims.rtc ? { runtimeModeCeiling: claims.rtc } : {}),
         ...(claims.watch ? { watchRestriction: claims.watch } : {}),
         ...(claims.plk === 1 ? { peerLink: true as const } : {}),
+        ...(claims.cli === 1 ? { localCli: true as const } : {}),
       } satisfies VerifiedSession;
     },
   );

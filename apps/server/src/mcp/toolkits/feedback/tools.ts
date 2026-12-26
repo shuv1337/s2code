@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -33,4 +34,20 @@ export const FeedbackToolkit = Toolkit.make(
   })
     .annotate(Tool.Destructive, false)
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileFeedbackOff),
+  Tool.make("t3_feedback_review", {
+    ...shared,
+    description:
+      "Show a feedback proposal for the user to approve in the selected thread. This never sends the report directly.",
+    parameters: Schema.Struct({
+      threadId: ThreadId,
+      kind: FeedbackInput.fields.kind,
+      subject: FeedbackInput.fields.subject,
+      expected: FeedbackInput.fields.expected,
+      actual: FeedbackInput.fields.actual,
+      workaround: FeedbackInput.fields.workaround,
+    }),
+    success: FeedbackAwaitingApproval,
+  })
+    .annotate(Tool.Destructive, false)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.feedbackReviewForClients),
 );

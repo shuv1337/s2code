@@ -385,19 +385,22 @@ it.effect(
     }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 
+// Count tools a thread can see, even if their setting is off in this fixture.
+const isAgentTool = ({ annotations }: { readonly annotations: Context.Context<never> }) => {
+  const enabled = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+  return (
+    enabled !== McpInvocationContext.hiddenFromThreads &&
+    enabled !== McpInvocationContext.linkedCallersOnly &&
+    enabled !== McpInvocationContext.feedbackReviewForClients
+  );
+};
+
 // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth
 // needs the agent-context-increase label. Lower the values when the text shrinks.
 it.effect("agent context matches the committed budget", () =>
   Effect.gen(function* () {
     const mcp = yield* McpServer.McpServer;
-    // No McpInvocationContext here, so EnabledWhen answers as for an agent, not a peer link.
-    const agentTools = mcp.tools.filter(
-      ({ annotations }) =>
-        Context.getOrUndefined(annotations, McpSchema.EnabledWhen) !==
-          McpInvocationContext.hiddenFromThreads &&
-        Context.getOrUndefined(annotations, McpSchema.EnabledWhen) !==
-          McpInvocationContext.linkedCallersOnly,
-    );
+    const agentTools = mcp.tools.filter(isAgentTool);
     const measured = {
       claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
       codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
@@ -464,13 +467,7 @@ it.effect("agent context matches the committed budget", () =>
 it.effect("compact eager MCP toolset stays valid and within the agy schema budget", () =>
   Effect.gen(function* () {
     const mcp = yield* McpServer.McpServer;
-    const agentTools = mcp.tools.filter(
-      ({ annotations }) =>
-        Context.getOrUndefined(annotations, McpSchema.EnabledWhen) !==
-          McpInvocationContext.hiddenFromThreads &&
-        Context.getOrUndefined(annotations, McpSchema.EnabledWhen) !==
-          McpInvocationContext.linkedCallersOnly,
-    );
+    const agentTools = mcp.tools.filter(isAgentTool);
     const agentToolsByName = new Map(agentTools.map(({ tool }) => [tool.name, tool]));
     const unknownTools = [...McpToolExposure.COMPACT_EAGER_TOOLS].filter(
       (name) => !agentToolsByName.has(name),
@@ -513,13 +510,7 @@ it.effect("compact dynamic tool_search stays bounded and skips already-eager too
   Effect.gen(function* () {
     const mcp = yield* McpServer.McpServer;
     const exposure = yield* McpToolExposure.McpToolExposure;
-    const agentTools = mcp.tools.filter(
-      ({ annotations }) =>
-        Context.getOrUndefined(annotations, McpSchema.EnabledWhen) !==
-          McpInvocationContext.hiddenFromThreads &&
-        Context.getOrUndefined(annotations, McpSchema.EnabledWhen) !==
-          McpInvocationContext.linkedCallersOnly,
-    );
+    const agentTools = mcp.tools.filter(isAgentTool);
     const sessionId = "compact-budget-session";
     const maxListedBytes = 36_500 + McpToolExposure.COMPACT_DYNAMIC_MAX_BYTES;
     const listedBytes = () =>

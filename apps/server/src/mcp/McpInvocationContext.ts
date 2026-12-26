@@ -47,6 +47,8 @@ export interface McpClientCaller {
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).
    */
   readonly linked?: boolean | undefined;
+  /** Issued directly by this host's local CLI, never through OAuth registration. */
+  readonly localCli?: boolean | undefined;
   /** When a peer link's session ends unless it is used again, answered as `T3-Link-Expires-At`. */
   readonly linkExpiresAt?: DateTime.Utc | undefined;
   /**
@@ -291,6 +293,28 @@ export const hiddenWhileFeedbackOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.agentFeedback !== undefined && scope.agentFeedback !== "off";
+};
+
+/** Only a local CLI session has this surface; access still requires the owner's broadest permitted mode. */
+export const canRequestFeedbackReview = (scope: McpInvocationScope): boolean => {
+  if (
+    scope.thread !== undefined ||
+    scope.client?.access !== "full-access" ||
+    scope.client.linked ||
+    scope.client.localCli !== true
+  )
+    return false;
+  const modes = clientModeCeiling(scope.client);
+  return (
+    modes.runtimeMode === (scope.runtimeModeCeiling ?? "full-access") &&
+    modes.interactionMode === "default"
+  );
+};
+
+export const feedbackReviewForClients = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope !== undefined && canRequestFeedbackReview(scope) && hiddenWhileFeedbackOff();
 };
 
 /** `McpSchema.EnabledWhen` for workflow event types: outside clients only, while Workflows is on. */

@@ -1,8 +1,10 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
@@ -18,6 +20,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import {
   FEEDBACK_CLI_CLIENT_LABEL,
   FEEDBACK_OFF_MESSAGE,
+  FeedbackAwaitingApproval,
   FeedbackInput,
   FeedbackOffError,
   FeedbackSubmitResult,
@@ -138,6 +141,13 @@ const feedbackListCommand = Command.make("list", { ...authLocationFlags, json: j
 
 export const feedbackCommand = Command.make("feedback", {
   ...projectLocationFlags,
+  thread: Flag.String("thread").pipe(
+    Flag.withSchema(ThreadId),
+    Flag.withDescription(
+      "Open a review card in this thread. Nothing is sent until you choose Send.",
+    ),
+    Flag.optional,
+  ),
   kind: Flag.Literals("kind", FeedbackInput.fields.kind.literals).pipe(
     Flag.withDescription("What went wrong."),
   ),
@@ -154,17 +164,20 @@ export const feedbackCommand = Command.make("feedback", {
   ),
 }).pipe(
   Command.withDescription(
-    "Send feedback about S2Code. Set Agent feedback to Automatic in Settings > Maintenance to send from the CLI. To review a report first, ask your agent in a thread.",
+    "Use --thread <id> to review feedback in S2Code with When I ask or Automatic. Without --thread, sending requires Automatic.",
   ),
-  Command.withHandler(({ baseDir, kind, subject, expected, actual, workaround }) =>
+  Command.withHandler(({ baseDir, thread, kind, subject, expected, actual, workaround }) =>
     withThreadTools(
       { baseDir, json: true, clientLabel: FEEDBACK_CLI_CLIENT_LABEL },
       Effect.fn("cli.feedback.submit")(function* (tools) {
-        const report = yield* tools.call(
-          "t3_feedback",
-          { kind, subject, expected, actual, workaround },
-          FeedbackSubmitResult,
-        );
+        const fields = { kind, subject, expected, actual, workaround };
+        const report = yield* Option.isSome(thread)
+          ? tools.call(
+              "t3_feedback_review",
+              { ...fields, threadId: thread.value },
+              FeedbackAwaitingApproval,
+            )
+          : tools.call("t3_feedback", fields, FeedbackSubmitResult);
         yield* printJson(report);
       }),
     ).pipe(Effect.catchTags({ ThreadToolMissingError: feedbackOff }), reportThreadErrors),

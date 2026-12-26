@@ -19,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { forkCliCommand } from "../cli/invocation.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -101,67 +102,68 @@ const turnItems = [
   item(6, { type: "dynamic_tool", toolName: "t3-code-thread_1_t3_feedback", status: "running" }),
 ];
 
-const harness = Effect.gen(function* () {
-  const mode = yield* Ref.make<AgentFeedbackMode>("auto");
-  // As in the service: updates and snapshots share one lock, and a read outside the lock can
-  // capture the settings and finish later. Arming `reading` makes the next read signal `begun`;
-  // an unlocked read signals after capturing and returns what it captured only on `release`.
-  const settingsLock = yield* Semaphore.make(1);
-  const reading = yield* Ref.make<
-    | { readonly begun: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> }
-    | undefined
-  >(undefined);
-  const readSettings = Ref.get(mode).pipe(
-    Effect.map((mode) => ({ ...DEFAULT_SERVER_SETTINGS, agentFeedback: { mode } })),
-  );
-  const unlockedRead = Effect.gen(function* () {
-    const captured = yield* readSettings;
-    const armed = yield* Ref.getAndSet(reading, undefined);
-    if (armed !== undefined) {
-      yield* Deferred.succeed(armed.begun, undefined);
-      yield* Deferred.await(armed.release);
-    }
-    return captured;
-  });
-  const snapshotBegins = Ref.getAndSet(reading, undefined).pipe(
-    Effect.flatMap((armed) =>
-      armed === undefined ? Effect.void : Deferred.succeed(armed.begun, undefined),
-    ),
-  );
-  const items = yield* Ref.make(turnItems);
-  const telemetry = yield* Ref.make(true);
-  const runId = yield* Ref.make(RunId.make("run:1"));
-  const events = yield* Ref.make<ReadonlyArray<readonly [string, unknown]>>([]);
-  // Every feedback card the service records, in order.
-  const cards = yield* Queue.unbounded<CardRecord>();
-  // The cards as the thread stores them, each its latest record.
-  const shown = yield* Ref.make(new Map<string, CardRecord>());
-  // Faults and gates for card records, and a signal when an answer reads its card.
-  const failRecords = yield* Ref.make(false);
-  // Each gate holds the first record of its status until released.
-  const recordGates = yield* Ref.make<
-    ReadonlyArray<{
-      readonly status: CardRecord["feedbackStatus"];
-      readonly entered: Deferred.Deferred<void>;
-      readonly release: Deferred.Deferred<void>;
-    }>
-  >([]);
-  // The projection rows the store reads share the database, as in the server.
-  const threads = Layer.unwrap(
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      for (const run of runs) {
-        yield* sql`INSERT INTO orchestration_v2_projection_runs ${sql.insert({
-          run_id: run.id,
-          thread_id: threadId,
-          ordinal: run.ordinal,
-          provider: "codex",
-          status: "running",
-          requested_at: "2026-01-01T00:00:00.000Z",
-          payload_json: "{}",
-        })}`;
+const makeHarness = (threadRuns: ReadonlyArray<OrchestrationV2Run> = runs) =>
+  Effect.gen(function* () {
+    const mode = yield* Ref.make<AgentFeedbackMode>("auto");
+    // As in the service: updates and snapshots share one lock, and a read outside the lock can
+    // capture the settings and finish later. Arming `reading` makes the next read signal `begun`;
+    // an unlocked read signals after capturing and returns what it captured only on `release`.
+    const settingsLock = yield* Semaphore.make(1);
+    const reading = yield* Ref.make<
+      | { readonly begun: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> }
+      | undefined
+    >(undefined);
+    const readSettings = Ref.get(mode).pipe(
+      Effect.map((mode) => ({ ...DEFAULT_SERVER_SETTINGS, agentFeedback: { mode } })),
+    );
+    const unlockedRead = Effect.gen(function* () {
+      const captured = yield* readSettings;
+      const armed = yield* Ref.getAndSet(reading, undefined);
+      if (armed !== undefined) {
+        yield* Deferred.succeed(armed.begun, undefined);
+        yield* Deferred.await(armed.release);
       }
-      const project = (card: CardRecord) => sql`
+      return captured;
+    });
+    const snapshotBegins = Ref.getAndSet(reading, undefined).pipe(
+      Effect.flatMap((armed) =>
+        armed === undefined ? Effect.void : Deferred.succeed(armed.begun, undefined),
+      ),
+    );
+    const items = yield* Ref.make(turnItems);
+    const telemetry = yield* Ref.make(true);
+    const runId = yield* Ref.make<RunId | null>(RunId.make("run:1"));
+    const events = yield* Ref.make<ReadonlyArray<readonly [string, unknown]>>([]);
+    // Every feedback card the service records, in order.
+    const cards = yield* Queue.unbounded<CardRecord>();
+    // The cards as the thread stores them, each its latest record.
+    const shown = yield* Ref.make(new Map<string, CardRecord>());
+    // Faults and gates for card records, and a signal when an answer reads its card.
+    const failRecords = yield* Ref.make(false);
+    // Each gate holds the first record of its status until released.
+    const recordGates = yield* Ref.make<
+      ReadonlyArray<{
+        readonly status: CardRecord["feedbackStatus"];
+        readonly entered: Deferred.Deferred<void>;
+        readonly release: Deferred.Deferred<void>;
+      }>
+    >([]);
+    // The projection rows the store reads share the database, as in the server.
+    const threads = Layer.unwrap(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        for (const run of threadRuns) {
+          yield* sql`INSERT INTO orchestration_v2_projection_runs ${sql.insert({
+            run_id: run.id,
+            thread_id: threadId,
+            ordinal: run.ordinal,
+            provider: "codex",
+            status: run.status ?? "running",
+            requested_at: "2026-01-01T00:00:00.000Z",
+            payload_json: "{}",
+          })}`;
+        }
+        const project = (card: CardRecord) => sql`
         INSERT INTO orchestration_v2_projection_turn_items ${sql.insert({
           turn_item_id: card.turnItemId,
           thread_id: threadId,
@@ -179,159 +181,161 @@ const harness = Effect.gen(function* () {
         })}
         ON CONFLICT (turn_item_id) DO UPDATE SET status = excluded.status
         WHERE orchestration_v2_projection_turn_items.status = 'waiting'`;
-      return Layer.mock(Threads.ThreadManagementService)({
-        dispatch: (command) =>
-          Effect.gen(function* () {
-            const card = command as CardRecord;
-            if (card.feedbackStatus !== "pending" && (yield* Ref.get(failRecords))) {
-              return yield* new FeedbackStorageError({ cause: "The card record failed." });
-            }
-            const gate = (yield* Ref.get(recordGates)).find(
-              (candidate) => candidate.status === card.feedbackStatus,
-            );
-            if (gate !== undefined) {
-              yield* Ref.update(recordGates, (gates) => gates.filter((other) => other !== gate));
-              yield* Deferred.succeed(gate.entered, undefined);
-              yield* Deferred.await(gate.release);
-            }
-            yield* Ref.update(shown, (cards) => {
-              const existing = cards.get(card.turnItemId);
-              // A decided card stays decided, as the orchestrator keeps it.
-              return existing === undefined || existing.feedbackStatus === "pending"
-                ? new Map(cards).set(card.turnItemId, card)
-                : cards;
-            });
-            yield* project(card).pipe(Effect.orDie);
-            yield* Queue.offer(cards, card);
-            return {};
-          }) as never,
-        getThreadRecords: (_threadId, fields, filter) =>
-          Effect.gen(function* () {
-            const stored = yield* Ref.get(items);
-            const wanted = fields as ReadonlyArray<string>;
-            const selected =
-              filter?.runIds === undefined
-                ? filter?.latestRunLimit === undefined
-                  ? runs
-                  : runs.slice(-filter.latestRunLimit)
-                : runs.filter((run) => filter.runIds?.includes(run.id));
-            return {
-              ...(wanted.includes("runs") ? { runs: selected } : {}),
-              ...(wanted.includes("turnItems")
-                ? {
-                    turnItems: filter?.turnItemTypes?.includes("feedback_request")
-                      ? [...(yield* Ref.get(shown)).values()].map(
-                          ({ type: _record, commandId: _id, turnItemId, ...card }) => ({
-                            ...card,
-                            type: "feedback_request",
-                            id: turnItemId,
-                          }),
-                        )
-                      : stored.filter(
-                          (item) =>
-                            filter?.turnItemRunIds?.includes(item.runId) === true &&
-                            filter.turnItemTypes?.includes(item.type) === true,
-                        ),
-                  }
-                : {}),
-            };
-          }) as never,
-        getThreadShell: () =>
-          Ref.get(runId).pipe(
-            Effect.map((activeRunId) => ({
-              ...liveThreadShell(threadId, { activeRunId }),
-              modelSelection: { instanceId, model: "gpt-5.5" },
-              branch: "acme/secret-launch",
-              worktreePath: "/srv/checkouts/acme-app-7",
-            })),
-          ),
-      });
-    }),
-  );
-  const layer = Feedback.layer(() => ["t3_thread_read", "t3_feedback"]).pipe(
-    Layer.provideMerge(Store.layer),
-    Layer.provideMerge(
-      Layer.mergeAll(
-        threads,
-        Layer.mock(Settings.ServerSettingsService)({
-          getSettings: unlockedRead,
-          withSettingsSnapshot: (use) =>
-            snapshotBegins.pipe(
-              Effect.andThen(settingsLock.withPermits(1)(readSettings.pipe(Effect.flatMap(use)))),
+        return Layer.mock(Threads.ThreadManagementService)({
+          dispatch: (command) =>
+            Effect.gen(function* () {
+              const card = command as CardRecord;
+              if (card.feedbackStatus !== "pending" && (yield* Ref.get(failRecords))) {
+                return yield* new FeedbackStorageError({ cause: "The card record failed." });
+              }
+              const gate = (yield* Ref.get(recordGates)).find(
+                (candidate) => candidate.status === card.feedbackStatus,
+              );
+              if (gate !== undefined) {
+                yield* Ref.update(recordGates, (gates) => gates.filter((other) => other !== gate));
+                yield* Deferred.succeed(gate.entered, undefined);
+                yield* Deferred.await(gate.release);
+              }
+              yield* Ref.update(shown, (cards) => {
+                const existing = cards.get(card.turnItemId);
+                // A decided card stays decided, as the orchestrator keeps it.
+                return existing === undefined || existing.feedbackStatus === "pending"
+                  ? new Map(cards).set(card.turnItemId, card)
+                  : cards;
+              });
+              yield* project(card).pipe(Effect.orDie);
+              yield* Queue.offer(cards, card);
+              return {};
+            }) as never,
+          getThreadRecords: (_threadId, fields, filter) =>
+            Effect.gen(function* () {
+              const stored = yield* Ref.get(items);
+              const wanted = fields as ReadonlyArray<string>;
+              const selected =
+                filter?.runIds === undefined
+                  ? filter?.latestRunLimit === undefined
+                    ? threadRuns
+                    : threadRuns.slice(-filter.latestRunLimit)
+                  : threadRuns.filter((run) => filter.runIds?.includes(run.id));
+              return {
+                ...(wanted.includes("runs") ? { runs: selected } : {}),
+                ...(wanted.includes("turnItems")
+                  ? {
+                      turnItems: filter?.turnItemTypes?.includes("feedback_request")
+                        ? [...(yield* Ref.get(shown)).values()].map(
+                            ({ type: _record, commandId: _id, turnItemId, ...card }) => ({
+                              ...card,
+                              type: "feedback_request",
+                              id: turnItemId,
+                            }),
+                          )
+                        : stored.filter(
+                            (item) =>
+                              filter?.turnItemRunIds?.includes(item.runId) === true &&
+                              filter.turnItemTypes?.includes(item.type) === true,
+                          ),
+                    }
+                  : {}),
+              };
+            }) as never,
+          getThreadShell: () =>
+            Ref.get(runId).pipe(
+              Effect.map((activeRunId) => ({
+                ...liveThreadShell(threadId, { activeRunId }),
+                modelSelection: { instanceId, model: "gpt-5.5" },
+                branch: "acme/secret-launch",
+                worktreePath: "/srv/checkouts/acme-app-7",
+              })),
             ),
-        }),
-        Layer.mock(FeedbackRelayDelivery.FeedbackRelayDelivery)({
-          deliver: (report, dimensions) =>
-            Ref.get(telemetry).pipe(
-              Effect.tap((on) =>
-                on
-                  ? Ref.update(events, (rows) => [
-                      ...rows,
-                      [
-                        "agent.feedback",
-                        {
-                          kind: report.kind,
-                          subject: report.subject,
-                          expected: report.expected,
-                          actual: report.actual,
-                          workaround: report.workaround,
-                          userRequested: report.userRequested,
-                          trace: report.trace,
-                          source: report.source,
-                          ...dimensions,
-                        },
-                      ] as const,
-                    ])
-                  : Effect.void,
+        });
+      }),
+    );
+    const layer = Feedback.layer(() => ["t3_thread_read", "t3_feedback"]).pipe(
+      Layer.provideMerge(Store.layer),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          threads,
+          Layer.mock(Settings.ServerSettingsService)({
+            getSettings: unlockedRead,
+            withSettingsSnapshot: (use) =>
+              snapshotBegins.pipe(
+                Effect.andThen(settingsLock.withPermits(1)(readSettings.pipe(Effect.flatMap(use)))),
               ),
-            ),
-        }),
-        Layer.mock(Projects.ProjectService)({
-          getById: () =>
-            Effect.succeedSome({
-              title: "Acme Payments",
-              workspaceRoot: "/srv/acme-app",
-              repositoryIdentity: {
-                canonicalKey: "github.com/acme/payments",
-                locator: {
-                  source: "git-remote",
-                  remoteName: "origin",
-                  remoteUrl: "git@github.com:acme/payments.git",
+          }),
+          Layer.mock(FeedbackRelayDelivery.FeedbackRelayDelivery)({
+            deliver: (report, dimensions) =>
+              Ref.get(telemetry).pipe(
+                Effect.tap((on) =>
+                  on
+                    ? Ref.update(events, (rows) => [
+                        ...rows,
+                        [
+                          "agent.feedback",
+                          {
+                            kind: report.kind,
+                            subject: report.subject,
+                            expected: report.expected,
+                            actual: report.actual,
+                            workaround: report.workaround,
+                            userRequested: report.userRequested,
+                            trace: report.trace,
+                            source: report.source,
+                            ...dimensions,
+                          },
+                        ] as const,
+                      ])
+                    : Effect.void,
+                ),
+              ),
+          }),
+          Layer.mock(Projects.ProjectService)({
+            getById: () =>
+              Effect.succeedSome({
+                title: "Acme Payments",
+                workspaceRoot: "/srv/acme-app",
+                repositoryIdentity: {
+                  canonicalKey: "github.com/acme/payments",
+                  locator: {
+                    source: "git-remote",
+                    remoteName: "origin",
+                    remoteUrl: "git@github.com:acme/payments.git",
+                  },
                 },
-              },
-            } as unknown as Project),
-        }),
-        Layer.mock(Providers.ProviderRegistry)({
-          getProviders: Effect.succeed([
-            {
-              instanceId,
-              driver: "codex",
-              auth: { status: "authenticated" },
-              models: [{ slug: "gpt-5.5", isCustom: false }],
-            } as unknown as ServerProvider,
-          ]),
-        }),
-        NodeCrypto.layerSecureRandom,
-        ToolFailures.layer,
+              } as unknown as Project),
+          }),
+          Layer.mock(Providers.ProviderRegistry)({
+            getProviders: Effect.succeed([
+              {
+                instanceId,
+                driver: "codex",
+                auth: { status: "authenticated" },
+                models: [{ slug: "gpt-5.5", isCustom: false }],
+              } as unknown as ServerProvider,
+            ]),
+          }),
+          NodeCrypto.layerSecureRandom,
+          ToolFailures.layer,
+        ),
       ),
-    ),
-    Layer.provideMerge(SqlitePersistence.layerMemory),
-  );
-  return {
-    mode,
-    settingsLock,
-    reading,
-    items,
-    telemetry,
-    runId,
-    events,
-    cards,
-    shown,
-    failRecords,
-    recordGates,
-    layer,
-  };
-});
+      Layer.provideMerge(SqlitePersistence.layerMemory),
+    );
+    return {
+      mode,
+      settingsLock,
+      reading,
+      items,
+      telemetry,
+      runId,
+      events,
+      cards,
+      shown,
+      failRecords,
+      recordGates,
+      layer,
+    };
+  });
+
+const harness = makeHarness();
 
 type CardRecord = Extract<
   Parameters<Threads.ThreadManagementService["Service"]["dispatch"]>[0],
@@ -387,6 +391,93 @@ const input = {
 const requested = { ...input, userRequested: true };
 const decodeFeedbackInput = Schema.decodeUnknownSync(FeedbackInput);
 const fromThread = { source: "mcp" as const, threadId };
+
+it.effect("reviews CLI feedback on the last started turn without enabling automatic reports", () =>
+  Effect.gen(function* () {
+    const { mode, runId, events, cards, layer } = yield* harness;
+    yield* Ref.set(mode, "on-request");
+    yield* Ref.set(runId, null);
+    yield* Effect.gen(function* () {
+      const feedback = yield* Feedback.FeedbackService;
+      const review = feedback.submit(
+        { ...requested, kind: "missing_capability" },
+        { source: "cli", threadId },
+      );
+      for (const decision of ["decline", "send"] as const) {
+        const proposal = yield* review;
+        expect(proposal).toMatchObject({ status: "awaiting_approval" });
+        const card = yield* Queue.take(cards);
+        expect(proposal).toMatchObject({
+          note: expect.stringContaining(card.turnItemId.split(":").at(-1)!),
+        });
+        expect(card).toMatchObject({
+          threadId,
+          runId: "run:6",
+          nodeId: "node:6",
+          feedbackStatus: "pending",
+        });
+        expect(yield* listFeedbackReports).toEqual([]);
+        expect(yield* Ref.get(events)).toEqual([]);
+        yield* answer(card, decision);
+        expect((yield* Queue.take(cards)).feedbackStatus).toBe(
+          decision === "send" ? "sent" : "declined",
+        );
+      }
+      expect(yield* listFeedbackReports).toMatchObject([
+        {
+          id: expect.any(String),
+          kind: "missing_capability",
+          source: "cli",
+          userRequested: true,
+          sent: true,
+        },
+      ]);
+      expect(yield* Ref.get(events)).toHaveLength(1);
+      expect((yield* Ref.get(events))[0]?.[1]).not.toHaveProperty("provider");
+      expect(yield* Ref.get(mode)).toBe("on-request");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("widens CLI fallback lookup past five or more rolled-back turns", () =>
+  Effect.gen(function* () {
+    const rolledBack = (ordinal: number) => ({
+      ...run(ordinal),
+      status: "rolled_back" as const,
+    });
+    const withSurvivingTurn = yield* makeHarness([run(1), ...[2, 3, 4, 5, 6, 7].map(rolledBack)]);
+    yield* Ref.set(withSurvivingTurn.mode, "on-request");
+    yield* Ref.set(withSurvivingTurn.runId, null);
+    yield* Effect.gen(function* () {
+      const feedback = yield* Feedback.FeedbackService;
+      const proposal = yield* feedback.submit(
+        { ...requested, kind: "bug" },
+        { source: "cli", threadId },
+      );
+      expect(proposal).toMatchObject({ status: "awaiting_approval" });
+      const card = yield* Queue.take(withSurvivingTurn.cards);
+      expect(card).toMatchObject({
+        threadId,
+        runId: "run:1",
+        nodeId: "node:1",
+        feedbackStatus: "pending",
+      });
+      yield* answer(card, "send");
+      expect((yield* Queue.take(withSurvivingTurn.cards)).feedbackStatus).toBe("sent");
+    }).pipe(Effect.provide(withSurvivingTurn.layer));
+
+    const onlyRolledBack = yield* makeHarness([1, 2, 3, 4, 5, 6].map(rolledBack));
+    yield* Ref.set(onlyRolledBack.mode, "on-request");
+    yield* Ref.set(onlyRolledBack.runId, null);
+    yield* Effect.gen(function* () {
+      const feedback = yield* Feedback.FeedbackService;
+      const error = yield* Effect.flip(
+        feedback.submit({ ...requested, kind: "bug" }, { source: "cli", threadId }),
+      );
+      expect(error._tag).toBe("FeedbackApprovalError");
+    }).pipe(Effect.provide(onlyRolledBack.layer));
+  }),
+);
 
 it.effect("stores nothing and fails when agent feedback is off", () =>
   Effect.gen(function* () {
@@ -576,7 +667,7 @@ it.effect(
           "Agent feedback is set to When I ask: send a report only when the user asks for one.",
         );
         expect(yield* refused({}, { source: "cli" })).toBe(
-          "Agent feedback is set to When I ask: ask your agent in a thread to send it, so you can approve what is sent.",
+          `Agent feedback is set to When I ask. Add --thread <id> to review this report in S2Code. Use \`${forkCliCommand("thread list")}\` to find the ID.`,
         );
         yield* Ref.set(mode, "auto");
         expect(yield* Ref.get(events)).toEqual([]);

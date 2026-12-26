@@ -1937,6 +1937,69 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("refreshes the loaded thread when feedback tools appear or disappear", () =>
+    Effect.gen(function* () {
+      const scenario = "feedback-tool-toggle";
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("test"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: `provider-session-${scenario}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: true,
+      });
+      let terminalRunning = true;
+      const { thread, controller } = yield* openCodexHarness({
+        scenario,
+        client: {
+          onRequest: (method, params, ctrl, fallback) => {
+            if (method === "config/read") return Effect.succeed({ config: {}, origins: {} });
+            if (method === "thread/backgroundTerminals/list") {
+              return Effect.succeed({
+                data: terminalRunning ? [{ processId: "4242" }] : [],
+                nextCursor: null,
+              });
+            }
+            if (method === "thread/unsubscribe") {
+              const { threadId } = params as { readonly threadId: string };
+              return ctrl
+                .emitNotification("thread/closed", { threadId })
+                .pipe(Effect.as({ status: "unsubscribed" }));
+            }
+            return fallback();
+          },
+        },
+      });
+      yield* settings.updateSettings({ agentFeedback: { mode: "on-request" } });
+      yield* thread.turn("Keep the terminal running");
+      terminalRunning = false;
+      for (const mode of ["on-request", "auto", "off"] as const) {
+        yield* settings.updateSettings({ agentFeedback: { mode } });
+        yield* thread.turn("Check the tools");
+      }
+      assert.deepEqual(
+        controller
+          .requests()
+          .map(({ method }) => method)
+          .filter((method) =>
+            ["thread/unsubscribe", "thread/resume", "turn/start"].includes(method),
+          ),
+        [
+          "turn/start",
+          "thread/unsubscribe",
+          "thread/resume",
+          "turn/start",
+          "turn/start",
+          "thread/unsubscribe",
+          "thread/resume",
+          "turn/start",
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("adds session MCP servers, stdio thread ids, user MCP servers and skill switches", () =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";

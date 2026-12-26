@@ -5,6 +5,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import { forkCliCommand } from "../cli/invocation.ts";
+
 // Code points, as the scrubber caps them, so a valid input stays a valid report after redaction.
 const FeedbackText = Schema.String.check(Schema.isMaxCodePoints(300));
 
@@ -117,7 +119,7 @@ export class FeedbackNotRequestedError extends Schema.TaggedError<FeedbackNotReq
 ) {
   override get message() {
     return this.source === "cli"
-      ? "Agent feedback is set to When I ask: ask your agent in a thread to send it, so you can approve what is sent."
+      ? `Agent feedback is set to When I ask. Add --thread <id> to review this report in S2Code. Use \`${forkCliCommand("thread list")}\` to find the ID.`
       : "Agent feedback is set to When I ask: send a report only when the user asks for one.";
   }
 }
@@ -131,7 +133,7 @@ export class FeedbackStorageError extends Schema.TaggedError<FeedbackStorageErro
   }
 }
 
-/** The MCP client label `t3 feedback` signs in with, so its reports count as `cli`. */
+/** Display label for `t3 feedback` CLI sessions; CLI provenance comes from the signed `localCli` claim. */
 export const FEEDBACK_CLI_CLIENT_LABEL = "t3 feedback cli";
 
 /** Listed `t3` command paths a report may name. */
