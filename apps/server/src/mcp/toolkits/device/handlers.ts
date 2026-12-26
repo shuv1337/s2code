@@ -94,6 +94,11 @@ function agentDeviceQuickStart(
     // needs its app. device_open does not run open itself: on iOS that can start a minutes-long
     // XCTest runner build.
     "Every app launch, deep link, tap, text entry, alert, setting, screenshot and recording on this device goes through it. Run open <bundle-or-package-id> (apps lists them) before snapshots, CLI screenshots or input; it starts the session they need. Use device_screenshot just to look.",
+    ...(device.platform === "ios" && !device.physical
+      ? [
+          "Snapshots and input can interfere with another XCTest session on this simulator. While the test runs, inspect the screen with device_screenshot or the test's PNG attachments. If the runner exits, wait for the test to finish, then run open <bundle-id> and retry snapshot -i. Use a separate simulator for concurrent interaction.",
+        ]
+      : []),
     `  ${run("open <bundle-or-package-id> --relaunch")}  # restarts the app; Expo dev clients connect to their Metro, --metro-port <port> picks it`,
     `  ${run("open <bundle-or-package-id> <deep-link-url>")}`,
     `  ${run("snapshot -i")}  # accessibility tree with @eN refs`,
