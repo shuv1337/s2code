@@ -1,6 +1,7 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
+import { forkCliCommand } from "../../../cli/invocation.ts";
 import {
   automaticFeedbackNote,
   FEEDBACK_CLI_CLIENT_LABEL,
@@ -53,5 +54,39 @@ export const layer = McpToolAccess.toLayer(FeedbackToolkit, {
           );
       }),
     { linkedCallers: { refused: "submit feedback" } },
+  ),
+  t3_feedback_review: McpToolAccess.writesOwnerWork("request a feedback review", (input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (!McpInvocationContext.canRequestFeedbackReview(scope)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Only a full-access client outside a thread can select a feedback review thread.",
+        });
+      }
+      const { threadId, ...fields } = input;
+      const feedback = yield* Feedback.FeedbackService;
+      const review = yield* feedback
+        .submit({ ...fields, userRequested: true, turns: 1 }, { source: "cli", threadId })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code:
+                  error._tag === "FeedbackStorageError" ? "orchestration_error" : "invalid_request",
+                message:
+                  error._tag === "FeedbackApprovalError"
+                    ? `Choose an unarchived thread with at least one started turn. Use \`${forkCliCommand("thread list")}\` to find its ID.`
+                    : error.message,
+              }),
+          ),
+        );
+      if ("status" in review) return review;
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The server did not return a feedback review card.",
+      });
+    }),
   ),
 });

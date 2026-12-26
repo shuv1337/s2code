@@ -293,6 +293,19 @@ export const hiddenWhileFeedbackOff = (): boolean => {
   return scope?.agentFeedback !== undefined && scope.agentFeedback !== "off";
 };
 
+/** Only a standalone, full-access client can select a thread for a feedback card. */
+export const canRequestFeedbackReview = (scope: McpInvocationScope): boolean => {
+  if (scope.thread !== undefined || scope.client === undefined || scope.client.linked) return false;
+  const modes = clientModeCeiling(scope.client);
+  return modes.runtimeMode === "full-access" && modes.interactionMode === "default";
+};
+
+export const feedbackReviewForClients = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope !== undefined && canRequestFeedbackReview(scope) && hiddenWhileFeedbackOff();
+};
+
 /** `McpSchema.EnabledWhen` for workflow event types: outside clients only, while Workflows is on. */
 export const hiddenUnlessWorkflowEvents = (): boolean => {
   const fiber = Fiber.getCurrent();

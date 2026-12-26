@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { forkCliCommand } from "../cli/invocation.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Projects from "../project/ProjectService.ts";
@@ -35,7 +36,7 @@ import {
 } from "./FeedbackTrace.ts";
 import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
 
-/** A requested report needs a thread with an active turn to show the user its card. */
+/** A requested report needs a turn in the user's thread to hold its card. */
 export class FeedbackApprovalError extends Schema.TaggedError<FeedbackApprovalError>()(
   "FeedbackApprovalError",
   {},
@@ -156,15 +157,14 @@ const make = Effect.fn("FeedbackService.make")(function* (
     }
 
     const threadId = caller.threadId!;
-    const run =
-      runId === null
-        ? undefined
-        : (yield* threads
-            .getThreadRecords(threadId, ["runs"], { runIds: [runId] })
-            .pipe(Effect.mapError(storageError))).runs.find((candidate) => candidate.id === runId);
-    if (run === undefined || run.rootNodeId === null) return yield* new FeedbackApprovalError({});
-    // Both traces are built now, so the card shows exactly what each choice sends.
-    const traces = yield* Effect.gen(function* () {
+    if (
+      thread === undefined ||
+      thread.deletedAt !== null ||
+      thread.archivedAt !== null ||
+      (runId === null && caller.source !== "cli")
+    )
+      return yield* new FeedbackApprovalError({});
+    const runs = yield* Effect.gen(function* () {
       // Records cannot filter on started, so widen past the unstarted (queued) runs the last
       // read found. Each pass reads more runs than the one before, until it holds enough
       // started runs or the whole thread.
@@ -179,6 +179,21 @@ const make = Effect.fn("FeedbackService.make")(function* (
         runs = (yield* threads.getThreadRecords(threadId, ["runs"], { latestRunLimit: limit }))
           .runs;
       }
+      return runs;
+    }).pipe(Effect.mapError(storageError));
+    // A manual review can arrive after the agent has finished. A queued prompt
+    // has no conversation to review and must never receive the card.
+    const run =
+      runId === null
+        ? runs.findLast(
+            (candidate) => candidate.startedAt !== null && candidate.status !== "rolled_back",
+          )
+        : (yield* threads
+            .getThreadRecords(threadId, ["runs"], { runIds: [runId] })
+            .pipe(Effect.mapError(storageError))).runs.find((candidate) => candidate.id === runId);
+    if (run === undefined || run.rootNodeId === null) return yield* new FeedbackApprovalError({});
+    // Both traces are built now, so the card shows exactly what each choice sends.
+    const traces = yield* Effect.gen(function* () {
       const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
         turnItemRunIds: runs.map((candidate) => candidate.id),
         turnItemTypes: FEEDBACK_TRACE_ITEM_TYPES,
@@ -200,13 +215,18 @@ const make = Effect.fn("FeedbackService.make")(function* (
     }).pipe(Effect.mapError(storageError));
     yield* store.showCard({
       reportId: id,
+      source: caller.source,
       threadId,
       runId: run.id,
       nodeId: run.rootNodeId,
       preview: { ...fields, trace: traces.outline },
       conversationTrace: traces.conversation.textTurns > 0 ? traces.conversation : null,
     });
-    return { status: "awaiting_approval", note: FEEDBACK_AWAITING_APPROVAL_NOTE } as const;
+    const note =
+      caller.source === "cli"
+        ? `Review this report in the selected thread. Nothing was sent. After you choose Send, check \`${forkCliCommand("feedback list --json")}\` for report ${id} and its delivery status.`
+        : FEEDBACK_AWAITING_APPROVAL_NOTE;
+    return { status: "awaiting_approval", note } as const;
   });
 
   return FeedbackService.of({ submit });
