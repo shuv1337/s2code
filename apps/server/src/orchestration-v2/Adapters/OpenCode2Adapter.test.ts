@@ -652,12 +652,13 @@ const toolOk = (
   content: ReadonlyArray<Record<string, unknown>>,
   metadata: Record<string, unknown> = {},
   executed = false,
+  resultLabel?: string,
 ) => {
   const t = toolOf(SESSION, id);
   return [
     ev("session.tool.input.started", { ...t, name }),
     ev("session.tool.called", { ...t, name, input, executed }),
-    ev("session.tool.success", { ...t, content, metadata, executed }, undefined, 2),
+    ev("session.tool.success", { ...t, content, metadata, executed }, resultLabel, 2),
   ];
 };
 const subagentStart = (sid: string, id: string, child: string, description: string, bg = true) => {
@@ -1465,6 +1466,100 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               ],
         );
       }),
+  );
+
+  it.effect("keeps a wait set after reconnect when the shell launch result arrives late", () =>
+    Effect.gen(function* () {
+      const info = shellInfo("sh_late");
+      const gate = makeProviderReplayGate(["launch", "exit"]);
+      const offer =
+        yield* Deferred.make<ProviderContinuationRequests.ProviderContinuationRequest>();
+      const launch = toolOk(
+        "call-late",
+        "shell",
+        { command: info.command, background: true },
+        [{ type: "text", text: "Launched" }],
+        { shellID: info.id },
+        false,
+        "launch",
+      );
+      const { harness, session, thread } = yield* openResumed(
+        [
+          ...promptSeq(),
+          execStart(),
+          ...launch.slice(0, 2),
+          ...reconnected(
+            { [SESSION]: { type: "running" } },
+            undefined,
+            { content: [] },
+            [],
+            [
+              ...req("shell.list", "<any>", dirResp([info])),
+              ...req("shell.get", { id: info.id }, dirResp(info)),
+              ...shellOut("ready", 5),
+            ],
+          ),
+          ...openRequests(),
+          ...launch.slice(2),
+          execOk(),
+          ev("shell.exited", { id: info.id, exit: 0, status: "exited" }, "exit"),
+          ...shellOut(" done", 10, 10, { id: info.id, cursor: "5" }),
+          ev("session.inbox.enqueued", {
+            sessionID: SESSION,
+            inboxID: "msg_shell_report",
+            item: {
+              type: "synthetic",
+              delivery: "steer",
+              payload: {
+                text: "Shell finished",
+                metadata: { source: "shell", shellID: info.id, state: "completed" },
+              },
+            },
+          }),
+          execStart(),
+          delivered("msg_shell_report"),
+          textEnded("msg_reply", "Checks passed"),
+          execOk(),
+        ],
+        { version: "2.2.1", replayGate: gate },
+      ).pipe(offerLayer((request) => Deferred.succeed(offer, request).pipe(Effect.asVoid)));
+      const turn = yield* thread.startTurn("hi");
+      yield* Effect.promise(() => gate.waitForReached("launch"));
+      assert.deepEqual(
+        yield* session.awaitBackgroundTasks!({
+          providerThread: thread.currentProviderThread(),
+          taskIds: [info.id],
+          awaited: true,
+          needsUserAction: true,
+        }),
+        { matched: [info.id] },
+      );
+      gate.release("launch");
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.deepEqual(thread.currentProviderThread().pendingBackgroundTasks, [
+        {
+          taskId: info.id,
+          kind: "command",
+          description: info.command,
+          awaited: true,
+          needsUserAction: true,
+        },
+      ]);
+      gate.release("exit");
+      const wake = yield* Deferred.await(offer);
+      assert.equal(wake.detail, "Shell finished");
+      const continuation = yield* startContinuation(thread, wake);
+      assert.equal((yield* continuation.awaitTerminal()).status, "completed");
+      assert.deepEqual(asstTexts(harness), ["Checks passed"]);
+      assert.deepEqual(thread.currentProviderThread().pendingBackgroundTasks, []);
+      assert.isFalse(yield* session.hasPendingBackgroundWork!);
+      const commands = harness.turnItems().filter((item) => item.type === "command_execution");
+      assert.isTrue(commands.every((item) => item.status === "completed"));
+      assert.include(
+        commands.map((item) => item.output),
+        "ready done",
+      );
+    }),
   );
 
   it.effect("recovers and stops shells launched on either side of a missed session move", () =>
