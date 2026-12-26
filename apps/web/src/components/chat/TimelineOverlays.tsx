@@ -2,8 +2,13 @@ import { T } from "gt-react";
 import { ChevronDownIcon, PaperclipIcon } from "lucide-react";
 
 import { Button } from "../ui/button";
+import { ComposerAttachmentLimits } from "./ComposerAttachmentStrip";
 
-export function WorkspaceFileDropOverlay() {
+export function WorkspaceFileDropOverlay({
+  maxFileBytes,
+}: {
+  readonly maxFileBytes: number | null;
+}) {
   return (
     <div
       className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary/60 bg-primary/[0.035]"
@@ -11,10 +16,13 @@ export function WorkspaceFileDropOverlay() {
     >
       <div
         role="status"
-        className="flex items-center gap-2 rounded-full border border-primary/25 bg-background/95 px-4 py-2.5 text-sm font-medium text-foreground shadow-lg"
+        className="flex flex-col items-center gap-1 rounded-2xl border border-primary/25 bg-background/95 px-4 py-3 text-center text-sm text-foreground shadow-lg"
       >
-        <PaperclipIcon className="size-4 text-primary" aria-hidden="true" />
-        <T>Drop files to attach</T>
+        <span className="flex items-center gap-2 font-medium">
+          <PaperclipIcon className="size-4 text-primary" aria-hidden="true" />
+          <T>Drop files to attach</T>
+        </span>
+        <ComposerAttachmentLimits maxFileBytes={maxFileBytes} />
       </div>
     </div>
   );

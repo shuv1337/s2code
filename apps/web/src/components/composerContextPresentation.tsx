@@ -20,7 +20,7 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { videoMimeType } from "@t3tools/shared/video";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
-import { MessageCircleIcon, MousePointerClickIcon, QuoteIcon } from "lucide-react";
+import { MessageCircleIcon, MousePointerClickIcon, QuoteIcon, XIcon } from "lucide-react";
 import { createContext, type ReactElement, type ReactNode, use } from "react";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
@@ -322,7 +322,7 @@ function FileContextChip(props: {
       />
     );
   }
-  return (
+  const chip = (
     <FileChip
       name={displayName}
       isVideo={isVideo}
@@ -350,6 +350,22 @@ function FileContextChip(props: {
           : attachmentTooltip({ ...record, name: displayName }, props.upload, messages, locale)
       }
     />
+  );
+  // On a failed upload the chip retries instead of opening the preview with its Remove action.
+  if (!retry || !props.onRemove) return chip;
+  return (
+    <span className="inline-flex max-w-full items-center align-middle">
+      {chip}
+      <button
+        type="button"
+        aria-label={gt`Remove ${{ name: displayName }}`}
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-destructive-foreground hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={props.onRemove}
+      >
+        <XIcon className="size-3.5" />
+      </button>
+    </span>
   );
 }
 

@@ -18,12 +18,15 @@ The composer renders Markdown live as you type and reveals raw markers when your
 
 ## Attach files
 
-Attach up to **100 files** per message:
+Select several files at once in the picker or drop them together into the composer.
+One message can include up to **100 attachments**. The attachment menu shows the limits for your current connection.
 
 - **Images**: Up to 10 MiB each, 80 MiB total per message. HEIC/HEIF photos are converted to JPEG, and oversized photos are resized automatically.
 - **Other files (including videos)**: Up to 2 GiB each (subject to environment limits). Video attachments pass a file path; only [Antigravity](./providers-antigravity.md#skills-and-attachments) sends supported videos natively to Gemini models.
 
-Files upload to the environment's machine as soon as you attach them, and all uploads must finish before sending. Provider and model limits still apply.
+Each file starts uploading when you attach it. You can press Send while uploads are in progress.
+The agent receives one message once all the files are ready. If an upload fails, select the failed file to retry it or remove it to send the rest.
+Your prompt and the other attachments stay in the draft. Provider and model limits still apply.
 
 - **Web and desktop**: Drag, paste, or pick files. Reloading before an upload finishes requires re-attaching.
 - **Mobile**: Pick files, share into S2Code via the system share sheet, or drag images in Android split screen.

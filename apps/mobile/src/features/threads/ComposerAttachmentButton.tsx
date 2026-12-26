@@ -1,4 +1,5 @@
 import type { MenuAction } from "@react-native-menu/menu";
+import { attachmentPickerLimits } from "@t3tools/client-runtime/state/attachments";
 import { msg, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Pressable } from "react-native";
@@ -19,7 +20,7 @@ const SECRET_MENU_ACTION: MenuAction = { id: "secret", title: msg("Add Secret"),
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
   readonly size?: "regular" | "large";
-  readonly supportsFiles?: boolean;
+  readonly maxFileBytes?: number | undefined;
   readonly children?: ReactNode;
   readonly onPickMedia: (source: ComposerMediaSource) => Promise<void>;
   readonly onPickFiles?: () => Promise<void>;
@@ -28,6 +29,7 @@ export function ComposerAttachmentButton(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const limits = attachmentPickerLimits(props.maxFileBytes ?? null, m);
   const { scale } = useAndroidControlSizing();
   const { camera, captureMedia } = useComposerCamera();
   const label = props.children ? gt`Add image` : gt`Add attachment`;
@@ -51,7 +53,7 @@ export function ComposerAttachmentButton(props: {
 
   const actions = [
     ...MEDIA_MENU_ACTIONS,
-    ...(props.supportsFiles && props.onPickFiles ? [FILES_MENU_ACTION] : []),
+    ...(limits.files !== null && props.onPickFiles ? [FILES_MENU_ACTION] : []),
     ...(props.onAddSecret ? [SECRET_MENU_ACTION] : []),
   ];
 
@@ -68,10 +70,12 @@ export function ComposerAttachmentButton(props: {
           actions={actions.map((action) => ({
             ...action,
             title: m(
-              action.id === "camera" && props.supportsFiles
+              action.id === "camera" && limits.files !== null
                 ? msg("Take Photo or Video")
                 : action.title,
             ),
+            ...(action.id === "files" && limits.files !== null ? { subtitle: limits.files } : {}),
+            ...(action.id === "photos" ? { subtitle: limits.images } : {}),
           }))}
           onPressAction={({ nativeEvent }) => {
             if (nativeEvent.event === "camera") {

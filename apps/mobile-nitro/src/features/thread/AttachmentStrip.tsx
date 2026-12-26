@@ -1,4 +1,5 @@
 import { wholeUploadPercent } from "@t3tools/client-runtime/upload-progress";
+import { attachmentPickerLimits } from "@t3tools/client-runtime/state/attachments";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -53,16 +54,17 @@ export function AttachButton(props: {
   readonly size: number;
   readonly enabled: boolean;
   /** Without server config only photos can be offered. */
-  readonly supportsFiles: boolean;
+  readonly maxFileBytes: number | null;
   readonly onPick: (source: "media" | "camera" | "files") => void;
   /** Present when the environment can keep a key out of chat. */
   readonly onAddSecret?: () => void;
 }) {
   const theme = useTheme();
   const m = useMessages();
+  const limits = attachmentPickerLimits(props.maxFileBytes, m);
   const items = [
     ...MEDIA_MENU,
-    ...(props.supportsFiles ? [FILES_MENU_ITEM] : []),
+    ...(limits.files !== null ? [FILES_MENU_ITEM] : []),
     ...(props.onAddSecret ? [SECRET_MENU_ITEM] : []),
   ];
   return (
@@ -81,8 +83,12 @@ export function AttachButton(props: {
           items={items.map((item) => ({
             ...item,
             title: m(
-              item.id === "camera" && props.supportsFiles ? msg("Take Photo or Video") : item.title,
+              item.id === "camera" && limits.files !== null
+                ? msg("Take Photo or Video")
+                : item.title,
             ),
+            ...(item.id === "files" && limits.files !== null ? { subtitle: limits.files } : {}),
+            ...(item.id === "media" ? { subtitle: limits.images } : {}),
           }))}
           onSelect={(id) => {
             const item = items.find((candidate) => candidate.id === id);

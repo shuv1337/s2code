@@ -146,6 +146,7 @@ export function QuestionAttachments(props: {
   if (!selectedThread || props.question.allowCustomAnswer === false) return null;
   const { environmentId, id: threadId } = selectedThread;
   const capabilities = configs.get(environmentId)?.environment.capabilities;
+  const maxFileBytes = environmentFileAttachmentUploadBytes(capabilities, preparedConnection);
   const canAttach = capabilities !== undefined;
   const key = questionAttachmentDraftKey(
     environmentId,
@@ -160,7 +161,7 @@ export function QuestionAttachments(props: {
       const result = await pickQuestionAttachments({
         key,
         kind,
-        maxUploadBytes: environmentFileAttachmentUploadBytes(capabilities, preparedConnection),
+        maxUploadBytes: maxFileBytes,
         resizeImages: await loadResizeImageAttachments(),
         isActive: () => scope.active,
         append: (attachments, addition) => append(key, attachments, addition),
@@ -178,7 +179,7 @@ export function QuestionAttachments(props: {
       {canAttach ? (
         <ComposerAttachmentButton
           disabled={props.disabled}
-          supportsFiles={capabilities.fileAttachments !== undefined}
+          maxFileBytes={maxFileBytes}
           onPickMedia={pick}
           onPickFiles={() => pick("files")}
         />

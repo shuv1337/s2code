@@ -1,4 +1,6 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { attachmentBatchLimitMessage } from "@t3tools/client-runtime/state/attachments";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import type { AttachmentUploadStatus } from "@t3tools/client-runtime/state/attachment-uploads";
@@ -83,6 +85,7 @@ export function composerAttachmentUploadBlockReason(
   input: {
     readonly environmentId: EnvironmentId;
     readonly attachments: ReadonlyArray<DraftComposerAttachment>;
+    readonly keptAttachments?: ReadonlyArray<ChatAttachment>;
     readonly connected: boolean;
     readonly serverConfig: UploadServerConfig | null;
     readonly connection?: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null;
@@ -90,7 +93,13 @@ export function composerAttachmentUploadBlockReason(
   },
   resolve: MessageResolver = mSource,
 ): string | null {
-  if (!input.connected) return null;
+  const batchError = attachmentBatchLimitMessage(
+    input.keptAttachments?.length
+      ? [...input.keptAttachments, ...input.attachments]
+      : input.attachments,
+    resolve,
+  );
+  if (batchError !== null || !input.connected) return batchError;
   for (const attachment of input.attachments) {
     if (!canUploadComposerAttachment(attachment, input.serverConfig, input.connection)) continue;
     const state = input.states[composerAttachmentUploadKey(input.environmentId, attachment.id)];

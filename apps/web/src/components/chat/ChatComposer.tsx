@@ -206,7 +206,7 @@ import {
   startAttachmentUpload,
   useAttachmentUploadStore,
 } from "../../lib/attachmentUploadQueue";
-import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
+import { attachmentUploadBlocker } from "../../lib/attachmentUploadState";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import {
@@ -352,7 +352,10 @@ import {
   type ComposerDispatchMode,
   type ForkLatest,
 } from "@t3tools/client-runtime/state/composer-dispatch";
-import type { AttachmentAddition } from "@t3tools/client-runtime/state/attachments";
+import {
+  attachmentBatchLimitMessage,
+  type AttachmentAddition,
+} from "@t3tools/client-runtime/state/attachments";
 import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
 import {
   providerSkillHasFile,
@@ -1192,6 +1195,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const [savingKeys, setSavingKeys] = useState(false);
   const savingRef = useRef(false);
+  const draftAttachments = [...composerImages, ...composerFiles];
+  const batchLimitError = attachmentBatchLimitMessage(
+    activeEditingQueuedAttachments?.length
+      ? [...activeEditingQueuedAttachments.map(({ attachment }) => attachment), ...draftAttachments]
+      : draftAttachments,
+    m,
+  );
+  const requireReady =
+    questionAttachmentTarget !== null ||
+    pendingApprovals.some((approval) => !heldRequestIds.has(approval.requestId));
+  const uploadBlocker = supportsAttachmentUploads
+    ? attachmentUploadBlocker(
+        {
+          attachments: draftAttachments,
+          environmentId,
+          readUpload: (id) => uploadsByImageId[id],
+          requireReady,
+        },
+        m,
+      )
+    : null;
+  const attachmentWarning =
+    batchLimitError ?? (uploadBlocker?.status === "failed" ? uploadBlocker.message : null);
   const attachmentBlockReason =
     (keys.length
       ? duplicateNames
@@ -1204,24 +1230,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? gt`Update this server to send files with question answers`
       : null) ??
     fileCapabilityBlockReason ??
-    (supportsAttachmentUploads
-      ? needsReattachFileCount > 0
-        ? needsReattachFileCount === 1
-          ? gt`Attach the interrupted file again or remove it`
-          : gt`Attach the interrupted files again or remove them`
-        : // A plain send waits for its uploads. Answers and approval redirects need them first.
-          questionAttachmentTarget ||
-            pendingApprovals.some((approval) => !heldRequestIds.has(approval.requestId))
-          ? attachmentUploadBlockReason(
-              {
-                imageIds: [...composerImages, ...composerFiles].map((attachment) => attachment.id),
-                uploadsByImageId,
-                environmentId,
-              },
-              m,
-            )
-          : null
-      : null);
+    batchLimitError ??
+    (supportsAttachmentUploads && needsReattachFileCount > 0
+      ? needsReattachFileCount === 1
+        ? gt`Attach the interrupted file again or remove it`
+        : gt`Attach the interrupted files again or remove them`
+      : (uploadBlocker?.message ?? null));
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const addComposerDraftImages = useComposerDraftStore((store) => store.addImages);
   const removeComposerDraftImage = useComposerDraftStore((store) => store.removeImage);
@@ -5076,6 +5090,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerAttachButton =
     showComposerAttachAction && !speechInput.freezesEditor ? (
       <ComposerAttachButton
+        maxFileBytes={fileStagingLimit}
         onOpenPicker={() => composerAttachInputRef.current?.click()}
         onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
         onAddSecret={
@@ -5397,6 +5412,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
                 {composerAttachmentMediaRow}
                 {composerAttachmentFileList}
+                {attachmentWarning ? (
+                  <div
+                    role="alert"
+                    className="px-3 pb-1 text-xs text-destructive-foreground wrap-anywhere"
+                  >
+                    {attachmentWarning}
+                  </div>
+                ) : null}
               </div>
 
               <div

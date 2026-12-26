@@ -12,6 +12,8 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { AtomCommand } from "./runtime.ts";
 import {
   directFileAttachmentUploadBytes,
+  attachmentBatchLimitMessage,
+  attachmentPickerLimits,
   previewFileMimeType,
   runAttachmentUploadCycle,
   addedOrderIndex,
@@ -62,6 +64,33 @@ const uploadInput: AttachmentCreateUploadUrlInput = {
   mimeType: "application/pdf",
   sizeBytes: 3,
 };
+
+it("shows the route's file limit and names the image that puts a batch over its limit", () => {
+  const mb = 1024 * 1024;
+  expect(attachmentPickerLimits(2048 * mb)).toEqual({
+    files: "Up to 100 attachments · 2 GB per file",
+    images: "Images up to 10 MB each · 80 MB total",
+  });
+  expect(attachmentPickerLimits(50 * mb).files).toBe("Up to 100 attachments · 50 MB per file");
+  const batch = [
+    { type: "file", name: "slides.pdf", sizeBytes: 150 * mb },
+    ...Array.from({ length: 8 }, (_, i) => ({
+      type: "image",
+      name: `${i}.png`,
+      sizeBytes: 10 * mb,
+    })),
+  ];
+  expect(attachmentBatchLimitMessage(batch)).toBeNull();
+  expect(
+    attachmentBatchLimitMessage([
+      ...batch,
+      { type: "image", name: "extra.png", sizeBytes: 1 },
+      { type: "file", name: "notes.txt", sizeBytes: 32 },
+    ]),
+  ).toBe(
+    "'extra.png' exceeds the 80 MB total image limit. Remove an image or choose a smaller one.",
+  );
+});
 
 describe("runAttachmentUploadCycle", () => {
   it.effect("aborts the transfer and deletes the fresh mint when interrupted", () =>
