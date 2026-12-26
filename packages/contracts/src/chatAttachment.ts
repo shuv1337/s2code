@@ -14,7 +14,7 @@ import {
 export const PROVIDER_SEND_TURN_MAX_INPUT_CHARS = 120_000;
 export const PROVIDER_SEND_TURN_MAX_ATTACHMENTS = 100;
 export const PROVIDER_SEND_TURN_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
+export const PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
 export const PROVIDER_SEND_TURN_MAX_FILE_BYTES = 50 * 1024 * 1024;
 /** The file upload ceiling across chunked routes and direct routes. */
 export const PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -243,17 +243,25 @@ export const ChatAttachment = Schema.Union([
 ]);
 export type ChatAttachment = typeof ChatAttachment.Type;
 
+/** Keep the offending image so a composer can identify it before dispatch. */
+export function firstImageOverTotalLimit<T extends Pick<ChatAttachment, "type" | "sizeBytes">>(
+  attachments: ReadonlyArray<T>,
+): T | undefined {
+  let imageBytes = 0;
+  for (const attachment of attachments) {
+    if (attachment.type !== "image") continue;
+    imageBytes += attachment.sizeBytes;
+    if (imageBytes > PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES) return attachment;
+  }
+}
+
 export function getProviderAttachmentLimitError(
   attachments: ReadonlyArray<Pick<ChatAttachment, "type" | "mimeType" | "sizeBytes">>,
 ): string | undefined {
   if (attachments.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
     return `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} files per message or question response.`;
   }
-  const imageBytes = attachments.reduce(
-    (total, attachment) => total + (attachment.type === "image" ? attachment.sizeBytes : 0),
-    0,
-  );
-  if (imageBytes > PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES) {
+  if (firstImageOverTotalLimit(attachments) !== undefined) {
     return "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.";
   }
 }

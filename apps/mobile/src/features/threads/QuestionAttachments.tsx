@@ -16,7 +16,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { View, type TextInputInstance } from "react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
+import { AttachmentBlockWarning } from "../../components/AttachmentBlockWarning";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
+import { composerAttachmentUploadBlockReason } from "../../lib/composerAttachmentUploadQueue";
+import { composerAttachmentUploadsAtom } from "../../state/composer-attachment-uploads";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useNavigation } from "@react-navigation/native";
 import { useMessages, useGT } from "gt-react-native";
@@ -61,6 +64,7 @@ export function QuestionAttachments(props: {
   const [previewVideo, setPreviewVideo] = useState<VideoPreviewSource | null>(null);
   const configs = useServerConfigs();
   const drafts = useAtomValue(composerDraftsAtom);
+  const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const focusedRef = useRef(false);
   const onInputFocusChange = props.onInputFocusChange;
   // The caller keys this component by request and question, so unmounting ends any open
@@ -146,6 +150,7 @@ export function QuestionAttachments(props: {
   if (!selectedThread || props.question.allowCustomAnswer === false) return null;
   const { environmentId, id: threadId } = selectedThread;
   const capabilities = configs.get(environmentId)?.environment.capabilities;
+  const maxFileBytes = environmentFileAttachmentUploadBytes(capabilities, preparedConnection);
   const canAttach = capabilities !== undefined;
   const key = questionAttachmentDraftKey(
     environmentId,
@@ -154,13 +159,25 @@ export function QuestionAttachments(props: {
     props.question.id,
   );
   const attachments = drafts[key]?.attachments ?? [];
+  // Submit is off for the same reason, so this has to match the check in useSelectedThreadRequests.
+  const blockReason = composerAttachmentUploadBlockReason(
+    {
+      environmentId,
+      attachments,
+      connected: true,
+      serverConfig: configs.get(environmentId) ?? null,
+      connection: preparedConnection,
+      states: uploadStates,
+    },
+    m,
+  );
   const pick = async (kind: ComposerMediaSource | "files") => {
     const scope = pickerScope.current;
     const picked = await settlePromise(async () => {
       const result = await pickQuestionAttachments({
         key,
         kind,
-        maxUploadBytes: environmentFileAttachmentUploadBytes(capabilities, preparedConnection),
+        maxUploadBytes: maxFileBytes,
         resizeImages: await loadResizeImageAttachments(),
         isActive: () => scope.active,
         append: (attachments, addition) => append(key, attachments, addition),
@@ -178,7 +195,7 @@ export function QuestionAttachments(props: {
       {canAttach ? (
         <ComposerAttachmentButton
           disabled={props.disabled}
-          supportsFiles={capabilities.fileAttachments !== undefined}
+          maxFileBytes={maxFileBytes}
           onPickMedia={pick}
           onPickFiles={() => pick("files")}
         />
@@ -205,6 +222,7 @@ export function QuestionAttachments(props: {
           })
         }
       />
+      {blockReason !== null ? <AttachmentBlockWarning reason={blockReason} /> : null}
       <FilePreviewModal source={previewFile} onRequestClose={() => setPreviewFile(null)} />
       <VideoPreviewModal source={previewVideo} onRequestClose={() => setPreviewVideo(null)} />
       <TextInputWrapper onPaste={paste}>

@@ -10,6 +10,7 @@ import {
 } from "@t3tools/client-runtime/state/attachment-uploads";
 import {
   type AttachmentAddition,
+  attachmentBatchLimitMessage,
   beginAttachmentAddition,
   createAttachmentEnvironmentAtoms,
   deletePendingAttachmentUpload,
@@ -33,6 +34,7 @@ import {
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  type ChatAttachment,
   type ChatFileAttachment,
   type ChatImageAttachment,
   type PastedTextAttachmentSource,
@@ -242,6 +244,13 @@ function maxFileAttachmentBytes(config: UploadConfig, connection: UploadConnecti
     fileAttachments.maxUploadBytes,
     isDirectUploadConnection(connection, fileAttachments.tailscalePeer),
     fileAttachments.chunkedUploads === true,
+  );
+}
+
+export function useMaxFileAttachmentBytes(environmentId: EnvironmentId): number | null {
+  const connection = useAtomValue(environmentSession.preparedConnectionValueAtom(environmentId));
+  return useAtomValue(serverEnvironment.configValueAtom(environmentId), (config) =>
+    maxFileAttachmentBytes(config, Option.getOrNull(connection)),
   );
 }
 
@@ -677,16 +686,18 @@ export function takeDraftAttachments(
 /** apps/mobile's composerAttachmentUploadBlockReason: a failed upload blocks send until retried. */
 export function attachmentSendBlockReason(
   environmentId: EnvironmentId,
-  attachments: ReadonlyArray<{ readonly id: string }>,
+  attachments: ReadonlyArray<DraftAttachment>,
+  keptAttachments: ReadonlyArray<ChatAttachment>,
   statuses: Readonly<Record<string, AttachmentUploadStatus>>,
   resolve: MessageResolver = mNow,
 ): string | null {
-  if (attachments.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
-    return resolve(
-      msg`Remove attachments until there are at most ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }}.`,
-    );
-  }
-  return attachments.some(
+  const batch = [
+    ...keptAttachments,
+    ...attachments.map(({ id, kind, name, sizeBytes }) => ({ id, type: kind, name, sizeBytes })),
+  ];
+  const batchError = attachmentBatchLimitMessage(batch, resolve);
+  if (batchError !== null) return batchError;
+  return batch.some(
     (attachment) => statuses[uploadKey(environmentId, attachment.id)]?.status === "failed",
   )
     ? resolve(msg("Retry or remove the failed attachment"))

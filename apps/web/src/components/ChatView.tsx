@@ -29,7 +29,10 @@ import {
 } from "./ChatView.logic";
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
 import { usePullRequestLinking } from "../hooks/usePullRequestLinking";
-import { environmentFileUploadLimit } from "./chat/composerAttachmentFiles";
+import {
+  environmentFileUploadLimit,
+  fileAttachmentStagingLimit,
+} from "./chat/composerAttachmentFiles";
 import { useComposerSelection } from "./chat/useComposerSelection";
 import { useComposerFocus } from "./chat/useComposerFocus";
 import { useProjectCloneBanner } from "./chat/useProjectCloneBanner";
@@ -4286,7 +4289,15 @@ export default function ChatView(props: ChatViewProps) {
             onDrop={workspaceFileDropHandlers.onDrop}
           >
             <ThreadFind stepRef={findStepRef} onClose={focusComposerStable} />
-            {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
+            {isWorkspaceFileDragActive ? (
+              <WorkspaceFileDropOverlay
+                maxFileBytes={fileAttachmentStagingLimit({
+                  attachmentUploadsCapabilityKnown,
+                  supportsAttachmentUploads,
+                  maxFileAttachmentBytes,
+                })}
+              />
+            ) : null}
             <ChatBannerLane
               environmentId={activeThread.environmentId}
               providerStatus={visibleProviderStatus}

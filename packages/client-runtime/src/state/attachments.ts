@@ -5,8 +5,12 @@ import type {
 } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  firstImageOverTotalLimit,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_UPLOAD_FILE_BYTES,
 } from "@t3tools/contracts/chatAttachment";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -273,25 +277,68 @@ export function formatAttachmentSize(
   return resolve(msg`${{ size: format.format(sizeBytes / (1024 * 1024)) }} MB`);
 }
 
+function formatAttachmentLimit(maxUploadBytes: number, resolve: M): string {
+  const gb = 1024 * 1024 * 1024;
+  if (maxUploadBytes >= gb && maxUploadBytes % gb === 0) {
+    return resolve(msg`${{ count: maxUploadBytes / gb }} GB`);
+  }
+  return maxUploadBytes >= 1024 * 1024 && maxUploadBytes % (1024 * 1024) === 0
+    ? resolve(msg`${{ count: maxUploadBytes / (1024 * 1024) }} MB`)
+    : maxUploadBytes >= 1024 && maxUploadBytes % 1024 === 0
+      ? resolve(msg`${{ count: maxUploadBytes / 1024 }} KB`)
+      : resolve(
+          msg`${plural(
+            { count: maxUploadBytes },
+            {
+              one: part`${{ count: maxUploadBytes }} byte`,
+              other: part`${{ count: maxUploadBytes }} bytes`,
+            },
+          )}`,
+        );
+}
+
+/** The file cap depends on the current connection. Only prepared images share a byte limit. */
+export function attachmentPickerLimits(maxFileBytes: number | null, resolve: M = mSource) {
+  const each = formatAttachmentLimit(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES, resolve);
+  const total = formatAttachmentLimit(PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES, resolve);
+  return {
+    files:
+      maxFileBytes === null
+        ? null
+        : resolve(
+            msg`Up to ${{ count: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} attachments · ${{ size: formatAttachmentLimit(maxFileBytes, resolve) }} per file`,
+          ),
+    images: resolve(msg`Images up to ${{ each }} each · ${{ total }} total`),
+  };
+}
+
+export function attachmentBatchLimitMessage(
+  attachments: ReadonlyArray<{
+    readonly type: string;
+    readonly name: string;
+    readonly sizeBytes: number;
+  }>,
+  resolve: M = mSource,
+): string | null {
+  if (attachments.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+    return resolve(
+      msg`Remove attachments until there are at most ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }}.`,
+    );
+  }
+  const over = firstImageOverTotalLimit(attachments);
+  if (!over) return null;
+  const total = formatAttachmentLimit(PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES, resolve);
+  return resolve(
+    msg`'${{ name: over.name }}' exceeds the ${{ total }} total image limit. Remove an image or choose a smaller one.`,
+  );
+}
+
 export function fileAttachmentTooLargeMessage(
   name: string,
   maxUploadBytes: number,
   resolve: M = mSource,
 ): string {
-  const size =
-    maxUploadBytes >= 1024 * 1024 && maxUploadBytes % (1024 * 1024) === 0
-      ? resolve(msg`${{ count: maxUploadBytes / (1024 * 1024) }} MB`)
-      : maxUploadBytes >= 1024 && maxUploadBytes % 1024 === 0
-        ? resolve(msg`${{ count: maxUploadBytes / 1024 }} KB`)
-        : resolve(
-            msg`${plural(
-              { count: maxUploadBytes },
-              {
-                one: part`${{ count: maxUploadBytes }} byte`,
-                other: part`${{ count: maxUploadBytes }} bytes`,
-              },
-            )}`,
-          );
+  const size = formatAttachmentLimit(maxUploadBytes, resolve);
   return resolve(msg`'${{ name }}' exceeds the ${{ size }} attachment limit.`);
 }
 

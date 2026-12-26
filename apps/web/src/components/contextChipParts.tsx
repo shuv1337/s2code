@@ -55,6 +55,7 @@ export function ContextChipPopover(props: {
   accessibleLabel: string;
   /** Overrides the kind's accent color. */
   accent?: string | undefined;
+  state?: "invalid" | undefined;
   onPreload?: (() => void) | undefined;
   children: ReactNode;
 }) {
@@ -65,6 +66,7 @@ export function ContextChipPopover(props: {
         render={
           <ContextChip
             kind={props.kind}
+            {...(props.state ? { state: props.state } : {})}
             style={
               props.accent
                 ? ({ "--context-chip-accent": props.accent } as CSSProperties)
