@@ -25,6 +25,7 @@ import * as CommandReceiptStore from "../src/orchestration-v2/CommandReceiptStor
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as EventStore from "../src/orchestration-v2/EventStore.ts";
 import * as LegacyV1ThreadImporter from "../src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
+import * as OrchestratorWeights from "../src/orchestration-v2/OrchestratorWeights.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../src/orchestration-v2/ProviderAdapterRegistry.ts";
@@ -162,9 +163,10 @@ const layerLaunch = ThreadLaunch.layer.pipe(Layer.provideMerge(layerProjectOrche
  * environment's own SQLite database, settings, secrets, orchestration, and peer-link layers.
  * Tests that customize a service can provide their override before providing this layer.
  */
-export const layerMcpToolkitSupport = ScheduledTaskService.layer.pipe(
-  Layer.provideMerge(layerLaunch),
-);
+export const layerMcpToolkitSupport = Layer.merge(
+  ScheduledTaskService.layer,
+  OrchestratorWeights.layer,
+).pipe(Layer.provideMerge(layerLaunch));
 
 const defaultEnvironmentDescriptor: ExecutionEnvironmentDescriptor = {
   environmentId: EnvironmentId.make("env-local"),

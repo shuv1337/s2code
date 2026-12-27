@@ -1,4 +1,5 @@
 import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import * as OrchestratorWeights from "../orchestration-v2/OrchestratorWeights.ts";
 import * as ProjectOrchestration from "../orchestration-v2/ProjectOrchestration.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -938,8 +939,9 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean, options?: BoxOption
       }),
     ),
     Layer.provide(
-      Layer.merge(
+      Layer.mergeAll(
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        Layer.mock(OrchestratorWeights.OrchestratorWeights)({}),
         Layer.mock(ThreadSearch.ThreadSearch)({}),
       ),
     ),
@@ -1239,7 +1241,12 @@ const makeLaptop = (
       Layer.provideMerge(layerThreads),
       Layer.provide(localProviders),
       Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
-      Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+      Layer.provide(
+        Layer.merge(
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          Layer.mock(OrchestratorWeights.OrchestratorWeights)({}),
+        ),
+      ),
       Layer.provide(localProjects),
       Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
