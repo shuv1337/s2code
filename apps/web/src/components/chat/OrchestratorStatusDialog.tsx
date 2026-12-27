@@ -5,6 +5,7 @@ import {
   orchestratorAccessSummary,
   orchestratorConfidenceExplanation,
   orchestratorConfidenceLabel,
+  orchestratorPendingAccessNote,
   orchestratorRubricExplanation,
   orchestratorRubricRows,
   orchestratorSlashCommandDescription,
@@ -57,7 +58,7 @@ interface OrchestratorStatusProps {
   readonly environmentId: EnvironmentId;
   readonly runtimeMode: RuntimeMode;
   /** The composer's mode is not the thread's yet; the next message applies it. */
-  readonly runtimeModePending: boolean;
+  readonly pendingRuntimeMode: RuntimeMode | null;
   readonly onDraftComparison: () => void;
 }
 
@@ -155,10 +156,8 @@ function OrchestratorStatusSections(
         aside={<Badge variant="outline">{m(runtimeModeConfig[runtimeMode].label)}</Badge>}
       >
         <p>{orchestratorAccessSummary(runtimeMode, m)}</p>
-        {props.runtimeModePending ? (
-          <p>
-            <T>You changed the mode in the composer. It applies from your next message.</T>
-          </p>
+        {props.pendingRuntimeMode !== null ? (
+          <p>{orchestratorPendingAccessNote(props.pendingRuntimeMode, m)}</p>
         ) : null}
       </Section>
 

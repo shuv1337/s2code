@@ -3160,6 +3160,8 @@ export default function ChatView(props: ChatViewProps) {
     activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing;
   const freshSessionCommandAvailable = freshSessionAvailable && canRunThreadCommand;
   const isOrchestratorThread = isProjectOrchestrator(serverConfig, activeThreadId);
+  const storedRuntimeMode = activeThread?.runtimeMode ?? runtimeMode;
+  const pendingRuntimeMode = storedRuntimeMode === runtimeMode ? null : runtimeMode;
   const orchestratorSession = useThreadStructureValue(
     routeThreadDetailRef,
     selectOrchestratorSession,
@@ -3264,8 +3266,8 @@ export default function ChatView(props: ChatViewProps) {
           orchestratorStatusBannerItem(
             {
               environmentId,
-              runtimeMode,
-              runtimeModePending: runtimeMode !== activeThread?.runtimeMode,
+              runtimeMode: storedRuntimeMode,
+              pendingRuntimeMode,
               onOpenDetails: () => openOrchestratorStatusStable("orchestrator"),
               onDraftComparison: draftOrchestratorComparisonStable,
               onDismiss: () =>
@@ -5115,8 +5117,8 @@ export default function ChatView(props: ChatViewProps) {
         <OrchestratorStatusDialogHost
           threadKey={activeThreadKey}
           environmentId={environmentId}
-          runtimeMode={runtimeMode}
-          runtimeModePending={runtimeMode !== activeThread?.runtimeMode}
+          runtimeMode={storedRuntimeMode}
+          pendingRuntimeMode={pendingRuntimeMode}
           onDraftComparison={draftOrchestratorComparisonStable}
         />
       ) : null}

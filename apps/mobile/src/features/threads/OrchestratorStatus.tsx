@@ -9,6 +9,7 @@ import {
   orchestratorCommandsHint,
   orchestratorConfidenceExplanation,
   orchestratorConfidenceLabel,
+  orchestratorPendingAccessNote,
   orchestratorRubricExplanation,
   orchestratorRubricRows,
   orchestratorSessionMarker,
@@ -104,9 +105,7 @@ function AccessSummary(props: {
     <>
       <Text className={props.className}>{orchestratorAccessSummary(stored, m)}</Text>
       {drafted !== undefined && drafted !== stored ? (
-        <Text className={props.className}>
-          <T>You changed the mode in the composer. It applies from your next message.</T>
-        </Text>
+        <Text className={props.className}>{orchestratorPendingAccessNote(drafted, m)}</Text>
       ) : null}
     </>
   );

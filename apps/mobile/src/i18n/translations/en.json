@@ -6389,7 +6389,6 @@
   "09aed3da4b11b09b": "Clear all trials",
   "d4f657c3c85352a1": "Clear all Orchestrator trials?",
   "a67e02f9b11586b7": "This removes all recorded trials and their measured weights from this environment.",
-  "5d177acb6365af3d": "You changed the mode in the composer. It applies from your next message.",
   "1d47561cbb8cee03": "Orchestrator is unavailable. Check the connection and the Project orchestration setting for this environment.",
   "4c4ae2cb182b783e": "Ask Orchestrator to compare models to record your first trial.",
   "c370c0fa6b743b39": "No trials recorded yet.",

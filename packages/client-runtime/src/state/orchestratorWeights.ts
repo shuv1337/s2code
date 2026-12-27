@@ -186,6 +186,25 @@ export const orchestratorRubricRows = (
     weight: snapshot.rubric[criterion],
   }));
 
+export function orchestratorAccessLabel(mode: RuntimeMode, resolve: M): string {
+  switch (mode) {
+    case "approval-required":
+      return resolve(msg("Supervised"));
+    case "auto-accept-edits":
+      return resolve(msg("Auto-accept edits"));
+    case "auto":
+      return resolve(msg("Auto"));
+    case "full-access":
+      return resolve(msg("Full access"));
+  }
+}
+
+export function orchestratorPendingAccessNote(mode: RuntimeMode, resolve: M): string {
+  return resolve(
+    msg`Changes to ${{ mode: orchestratorAccessLabel(mode, resolve) }} from your next message.`,
+  );
+}
+
 /** What project assignments get from this thread's runtime mode. */
 export function orchestratorAccessSummary(mode: RuntimeMode, resolve: M = mSource): string {
   switch (mode) {

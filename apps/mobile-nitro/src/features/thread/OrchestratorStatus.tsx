@@ -9,6 +9,7 @@ import {
   orchestratorConfidenceExplanation,
   orchestratorConfidenceLabel,
   orchestratorCriterionLabel,
+  orchestratorPendingAccessNote,
   orchestratorRubricExplanation,
   orchestratorRubricRows,
   orchestratorSessionMarker,
@@ -184,25 +185,6 @@ function readComparisonTarget(ref: ScopedThreadRef): OrchestratorComposerTarget 
   });
 }
 
-function runtimeModeLabel(mode: RuntimeMode) {
-  switch (mode) {
-    case "approval-required":
-      return msg("Supervised");
-    case "auto-accept-edits":
-      return msg("Auto-accept edits");
-    case "auto":
-      return msg("Auto");
-    case "full-access":
-      return msg("Full access");
-  }
-}
-
-function pendingAccessNote(mode: RuntimeMode, resolve: MessageResolver): string {
-  return resolve(
-    msg`Changes to ${{ mode: resolve(runtimeModeLabel(mode)) }} from your next message.`,
-  );
-}
-
 /**
  * Appends the comparison prompt after the saved draft. Waits until that draft is loaded, and
  * skips the write when the composer is collecting approval feedback or a queued edit.
@@ -356,7 +338,8 @@ function accessCopy(
       access.stored === null
         ? resolve(CHECKING_ACCESS)
         : orchestratorAccessSummary(access.stored, resolve),
-    detail: access.pending === null ? undefined : pendingAccessNote(access.pending, resolve),
+    detail:
+      access.pending === null ? undefined : orchestratorPendingAccessNote(access.pending, resolve),
   };
 }
 

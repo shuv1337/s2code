@@ -1,6 +1,7 @@
 import {
   orchestratorAccessSummary,
   orchestratorCommandsHint,
+  orchestratorPendingAccessNote,
 } from "@t3tools/client-runtime/state/orchestrator-weights";
 import { projectOrchestratorTitle } from "@t3tools/client-runtime/state/project-orchestration";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -18,7 +19,7 @@ interface OrchestratorStatusBannerInput {
   readonly environmentId: EnvironmentId;
   readonly runtimeMode: RuntimeMode;
   /** The composer's mode is not the thread's yet; the next message applies it. */
-  readonly runtimeModePending: boolean;
+  readonly pendingRuntimeMode: RuntimeMode | null;
   readonly onOpenDetails: () => void;
   readonly onDraftComparison: () => void;
 }
@@ -69,12 +70,9 @@ function StatusBody(props: OrchestratorStatusBannerInput) {
       <ComposerBanner.Body className="flex flex-col gap-1 pe-2 pb-1.5 text-muted-foreground">
         <p className="text-foreground">
           {orchestratorAccessSummary(props.runtimeMode, m)}
-          {props.runtimeModePending ? (
-            <>
-              {" "}
-              <T>This applies from your next message.</T>
-            </>
-          ) : null}
+          {props.pendingRuntimeMode !== null
+            ? ` ${orchestratorPendingAccessNote(props.pendingRuntimeMode, m)}`
+            : null}
         </p>
         {detail ? <p>{detail}</p> : null}
         <p>{orchestratorCommandsHint(m)}</p>
