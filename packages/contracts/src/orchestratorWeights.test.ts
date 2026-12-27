@@ -1,7 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Schema from "effect/Schema";
 
 import { ProviderInstanceId } from "./providerInstance.ts";
-import { summarizeOrchestratorTrials, type OrchestratorTrial } from "./orchestratorWeights.ts";
+import { ThreadId } from "./baseSchemas.ts";
+import {
+  OrchestratorRecordTrialsInput,
+  summarizeOrchestratorTrials,
+  type OrchestratorTrial,
+} from "./orchestratorWeights.ts";
 
 const trial = (
   id: string,
@@ -41,5 +47,36 @@ describe("summarizeOrchestratorTrials", () => {
     expect(snapshot.models.map((model) => model.confidence)).toEqual(["medium", "low"]);
     expect(snapshot.recentTrials[0]?.id).toBe("d");
     expect(snapshot.updatedAt).toBe("2026-12-04T00:00:00.000Z");
+  });
+});
+
+describe("OrchestratorRecordTrialsInput", () => {
+  const decode = Schema.decodeUnknownExit(OrchestratorRecordTrialsInput);
+  const input = (scores: unknown) => ({
+    trials: [{ instanceId: "codex", model: "fast", task: "Fix a failing test", scores }],
+  });
+
+  it("rejects trials that judged nothing, including unknown criteria", () => {
+    expect(decode(input({}))._tag).toBe("Failure");
+    expect(decode(input({ vibes: 90 }))._tag).toBe("Failure");
+  });
+
+  it("accepts a legitimate zero", () => {
+    expect(decode(input({ correctness: 0 }))._tag).toBe("Success");
+  });
+});
+
+describe("repeated trials", () => {
+  it("counts one trial delivered twice once, and never counts unjudged trials", () => {
+    const threadId = ThreadId.make("thread-1");
+    const snapshot = summarizeOrchestratorTrials([
+      { ...trial("a", "fast", "2026-12-01T00:00:00.000Z", { correctness: 40 }), threadId },
+      { ...trial("b", "fast", "2026-12-01T00:01:00.000Z", { correctness: 60 }), threadId },
+      trial("c", "empty", "2026-12-02T00:00:00.000Z", {}),
+    ]);
+    expect(snapshot.trialCount).toBe(1);
+    expect(
+      snapshot.models.map((model) => [model.model, model.trialCount, model.weightedScore]),
+    ).toEqual([["fast", 1, 60]]);
   });
 });

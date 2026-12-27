@@ -28,7 +28,7 @@ export const ORCHESTRATOR_DEFAULT_RUBRIC: Readonly<Record<OrchestratorRubricCrit
 const CriterionScore = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
 
 /** Scores from 0 to 100. A criterion left out was not judged and does not count. */
-export const OrchestratorCriterionScores = Schema.Struct({
+const CriterionScoresFields = Schema.Struct({
   correctness: Schema.optionalKey(CriterionScore),
   quality: Schema.optionalKey(CriterionScore),
   instructionAdherence: Schema.optionalKey(CriterionScore),
@@ -36,7 +36,19 @@ export const OrchestratorCriterionScores = Schema.Struct({
   time: Schema.optionalKey(CriterionScore),
   quotaEfficiency: Schema.optionalKey(CriterionScore),
 });
+export const OrchestratorCriterionScores = CriterionScoresFields;
 export type OrchestratorCriterionScores = typeof OrchestratorCriterionScores.Type;
+
+/** True when a trial judged at least one rubric criterion. Unknown keys never count. */
+export const hasJudgedCriterion = (scores: OrchestratorCriterionScores) =>
+  ORCHESTRATOR_RUBRIC_CRITERIA.some((criterion) => scores[criterion] !== undefined);
+
+/** Recorded scores must judge something, so an empty object cannot create a measured model. */
+const JudgedCriterionScores = OrchestratorCriterionScores.check(
+  Schema.makeFilter(hasJudgedCriterion, {
+    description: "at least one rubric criterion scored from 0 to 100",
+  }),
+);
 
 export const OrchestratorTrialId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 
@@ -45,7 +57,7 @@ export const OrchestratorTrialInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
   task: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
-  scores: OrchestratorCriterionScores,
+  scores: JudgedCriterionScores,
   note: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
   /** The thread the trial ran in, when there is one. */
   threadId: Schema.optionalKey(ThreadId),
@@ -130,13 +142,41 @@ export function orchestratorConfidence(trialCount: number): OrchestratorConfiden
   return "low";
 }
 
+/** Identifies one trial, so a repeated delivery of it is not counted as new evidence. */
+export const orchestratorTrialKey = (
+  trial: Pick<OrchestratorTrialInput, "instanceId" | "model" | "task" | "threadId">,
+) =>
+  trial.threadId === undefined
+    ? undefined
+    : [trial.instanceId, trial.model, trial.task, trial.threadId].join("\u0000");
+
+/** Trials that count as evidence: judged ones, keeping only the newest of each repeated trial. */
+export function countedOrchestratorTrials(
+  trials: ReadonlyArray<OrchestratorTrial>,
+): ReadonlyArray<OrchestratorTrial> {
+  const newest = new Map<string, OrchestratorTrial>();
+  const counted: Array<OrchestratorTrial> = [];
+  for (const trial of trials) {
+    if (!hasJudgedCriterion(trial.scores)) continue;
+    const key = orchestratorTrialKey(trial);
+    if (key === undefined) {
+      counted.push(trial);
+      continue;
+    }
+    const previous = newest.get(key);
+    if (previous === undefined || trial.recordedAt >= previous.recordedAt) newest.set(key, trial);
+  }
+  return [...counted, ...newest.values()];
+}
+
 /** Averages each criterion a model's trials judged, then weights the judged criteria only. */
 export function summarizeOrchestratorTrials(
   trials: ReadonlyArray<OrchestratorTrial>,
   rubric: Readonly<Record<OrchestratorRubricCriterion, number>> = ORCHESTRATOR_DEFAULT_RUBRIC,
 ): OrchestratorWeightsSnapshot {
+  const counted = countedOrchestratorTrials(trials);
   const byModel = new Map<string, Array<OrchestratorTrial>>();
-  for (const trial of trials) {
+  for (const trial of counted) {
     const key = `${trial.instanceId}\u0000${trial.model}`;
     const group = byModel.get(key);
     if (group === undefined) byModel.set(key, [trial]);
@@ -171,7 +211,7 @@ export function summarizeOrchestratorTrials(
       ),
     };
   });
-  const newestFirst = [...trials].sort((left, right) =>
+  const newestFirst = [...counted].sort((left, right) =>
     right.recordedAt.localeCompare(left.recordedAt),
   );
   return {
@@ -181,7 +221,7 @@ export function summarizeOrchestratorTrials(
         right.weightedScore - left.weightedScore || right.trialCount - left.trialCount,
     ),
     recentTrials: newestFirst.slice(0, ORCHESTRATOR_RECENT_TRIALS),
-    trialCount: trials.length,
+    trialCount: counted.length,
     updatedAt: newestFirst[0]?.recordedAt ?? null,
   };
 }

@@ -83,7 +83,7 @@ export function orchestratorWeightsHeadline(
       return resolve(msg("Model weights have not been measured yet"));
     case "measured": {
       const { modelCount, trialCount } = indicator;
-      return resolve(msg`${{ modelCount }} models measured from ${{ trialCount }} trials`);
+      return resolve(msg`Measured models: ${{ modelCount }}. Trials: ${{ trialCount }}.`);
     }
   }
 }
@@ -180,25 +180,25 @@ export function orchestratorAccessSummary(mode: RuntimeMode, resolve: M = mSourc
     case "full-access":
       return resolve(
         msg(
-          "Project assignments inherit Full access from this thread. A provider without it steps down to its broadest mode, and narrower nested requests stay narrower.",
+          "Project assignments inherit Full access from this thread. Provider support, managed policy, narrower nested requests and an agent's own approval rules can still limit them.",
         ),
       );
     case "auto":
       return resolve(
         msg(
-          "Project assignments inherit Auto from this thread. Choose Full access in the composer to let them run without approvals.",
+          "Project assignments inherit Auto from this thread. Choose Full access in the composer for broader access, within provider and policy limits.",
         ),
       );
     case "auto-accept-edits":
       return resolve(
         msg(
-          "Project assignments inherit Auto-accept edits from this thread. Choose Full access in the composer to let them run without approvals.",
+          "Project assignments inherit Auto-accept edits from this thread. Choose Full access in the composer for broader access, within provider and policy limits.",
         ),
       );
     case "approval-required":
       return resolve(
         msg(
-          "Project assignments run Supervised, like this thread, and each asks for approval. Choose Full access in the composer to let them run unattended.",
+          "Project assignments run Supervised, like this thread, and ask for approvals. Choose Full access in the composer for broader access, within provider and policy limits.",
         ),
       );
   }
