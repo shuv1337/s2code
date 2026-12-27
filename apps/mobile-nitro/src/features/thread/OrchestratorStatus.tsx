@@ -5,6 +5,7 @@ import {
   ORCHESTRATOR_SLASH_COMMANDS,
   orchestratorAccessSummary,
   orchestratorCommandsHint,
+  orchestratorComparisonDraft,
   orchestratorConfidenceExplanation,
   orchestratorConfidenceLabel,
   orchestratorCriterionLabel,
@@ -59,7 +60,6 @@ import { confirm, showAlert } from "../../ui/uikit.ts";
 import { isUnsupportedServer } from "../../widgets/homeWidgetsRuntime.ts";
 import { SettingsPage } from "../settings/controls.tsx";
 import { queueComposerDraft } from "./Composer.tsx";
-import { orchestratorComparisonDraft } from "./orchestratorComparisonDraft.ts";
 import { dismissOrchestratorStatus } from "./orchestratorStatusDismissal.ts";
 
 export const ORCHESTRATOR_STATUS_TITLE = msg({

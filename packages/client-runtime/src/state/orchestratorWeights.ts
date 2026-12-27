@@ -230,6 +230,18 @@ export const ORCHESTRATOR_MEASURE_PROMPT =
   "Run a model comparison to measure the Orchestrator weights. First ask me which task, project and models to compare, and confirm before any paid runs. Score each trial from 0 to 100 on correctness, quality, instruction adherence, independence, time and quota efficiency, then record the results with orchestrator_record_trials.";
 
 /**
+ * Composer text after "Draft a comparison". An empty draft becomes the prompt. Text the user
+ * already wrote stays, with the prompt on a new paragraph. A draft that already ends with the
+ * prompt is left alone (`null`).
+ */
+export function orchestratorComparisonDraft(current: string): string | null {
+  const trimmed = current.trim();
+  if (trimmed === "") return ORCHESTRATOR_MEASURE_PROMPT;
+  if (trimmed.endsWith(ORCHESTRATOR_MEASURE_PROMPT)) return null;
+  return `${current.trimEnd()}\n\n${ORCHESTRATOR_MEASURE_PROMPT}`;
+}
+
+/**
  * The Orchestrator's current provider session: its latest fresh-context run (`/clear`), or
  * `"start"` before any. A new marker means a new session, which shows the status card again.
  */

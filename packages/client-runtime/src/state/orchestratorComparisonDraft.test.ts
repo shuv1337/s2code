@@ -1,7 +1,6 @@
-import { ORCHESTRATOR_MEASURE_PROMPT } from "@t3tools/client-runtime/state/orchestrator-weights";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
 
-import { orchestratorComparisonDraft } from "./orchestratorComparisonDraft.ts";
+import { ORCHESTRATOR_MEASURE_PROMPT, orchestratorComparisonDraft } from "./orchestratorWeights.ts";
 
 describe("orchestratorComparisonDraft", () => {
   it("fills an empty composer and keeps text the user already wrote", () => {
