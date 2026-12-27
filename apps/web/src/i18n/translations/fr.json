@@ -12460,7 +12460,7 @@
   "0423fedc1a75d222": [["workflow"], " · démarré ", ["unit", "select", { "hours": ["il y a ", ["count"], " h"], "minutes": ["il y a ", ["count"], " min"], "now": "à l’instant", "other": ["il y a ", ["count"], " j"] }]],
   "945d51eefb352167": "Un invité a envoyé un message à ce fil. Consultez-le avant de reporter le fil.",
   "1e7db752035af50b": "Ce fil est encore en train de démarrer un tour. Réessayez une fois qu’il est en cours.",
-  "af82430ae1f4707a": "Afficher une notification lorsqu’une machine demande à rejoindre T3 Connect. Fermer la notification ou refuser la demande suspend les notifications pendant 24 heures.",
+  "af82430ae1f4707a": "Afficher une notification lorsqu’une machine demande à être ajoutée. Fermer la notification ou refuser la demande suspend les notifications pendant 24 heures.",
   "01a419e11bbdf6df": "Ajouter une machine",
   "db97f5806fa2df30": "Nom déclaré",
   "66d9d64f86af6d49": "Utilisez des lettres, des chiffres et des tirets bas pour le nom, sans commencer par un chiffre.",

@@ -21,6 +21,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpClient from "effect/http/HttpClient";
 
 import {
@@ -64,8 +65,6 @@ import {
   isSameInstallationChannel,
   SEPARATE_CHANNEL_INSTALL_MESSAGE,
 } from "@t3tools/shared/channelIdentity";
-
-import * as SubscriptionRef from "effect/SubscriptionRef";
 
 const isPreflightBlocked = Schema.is(PinnedRuntimePreflightBlockedError);
 
