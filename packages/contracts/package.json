@@ -56,6 +56,7 @@
     "./orchestrationProject": "./src/orchestrationProject.ts",
     "./orchestrationV2": "./src/orchestrationV2.ts",
     "./orchestratorMcp": "./src/orchestratorMcp.ts",
+    "./orchestratorWeights": "./src/orchestratorWeights.ts",
     "./peerLink": "./src/peerLink.ts",
     "./preview": "./src/preview.ts",
     "./previewAutomation": "./src/previewAutomation.ts",

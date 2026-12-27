@@ -1592,6 +1592,17 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverOpenProjectOrchestrator,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    /** The environment's measured model weights; only subscribed while Orchestrator UI shows them. */
+    orchestratorWeights: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:orchestrator-weights",
+      tag: WS_METHODS.serverSubscribeOrchestratorWeights,
+      idleTtlMs: 0,
+    }),
+    clearOrchestratorTrials: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:clear-orchestrator-trials",
+      tag: WS_METHODS.serverClearOrchestratorTrials,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     databaseStorage,
     databaseCompactionRecommendations,
     reclaimDatabaseSpace,

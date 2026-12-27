@@ -1,0 +1,222 @@
+import {
+  ORCHESTRATOR_RUBRIC_CRITERIA,
+  type OrchestratorConfidence,
+  type OrchestratorModelWeight,
+  type OrchestratorRubricCriterion,
+  type OrchestratorWeightsSnapshot,
+} from "@t3tools/contracts/orchestratorWeights";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import * as Atom from "effect/reactivity/Atom";
+import { mSource, msg, type M } from "gt-i18n";
+
+/** Client-only commands offered in the Orchestrator conversation. None reach a provider. */
+export const ORCHESTRATOR_SLASH_COMMANDS = ["weights", "confidence", "orchestrator"] as const;
+export type OrchestratorSlashCommand = (typeof ORCHESTRATOR_SLASH_COMMANDS)[number];
+
+export function orchestratorSlashCommandDescription(
+  command: OrchestratorSlashCommand,
+  resolve: M = mSource,
+): string {
+  switch (command) {
+    case "weights":
+      return resolve(msg("Show measured model weights and the scoring rubric"));
+    case "confidence":
+      return resolve(msg("Show how many trials back each model's score"));
+    case "orchestrator":
+      return resolve(msg("Show Orchestrator status, access and commands"));
+  }
+}
+
+/**
+ * The Orchestrator command a whole draft names, or null. Only exact commands match, so
+ * `/weights tune` and ordinary text still go to the agent.
+ */
+export function parseOrchestratorSlashCommand(text: string): OrchestratorSlashCommand | null {
+  const match = /^\/([a-z]+)$/u.exec(text.trim());
+  const name = match?.[1];
+  return name !== undefined && (ORCHESTRATOR_SLASH_COMMANDS as ReadonlyArray<string>).includes(name)
+    ? (name as OrchestratorSlashCommand)
+    : null;
+}
+
+export type OrchestratorWeightsIndicator =
+  | { readonly kind: "loading" }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "unmeasured" }
+  | {
+      readonly kind: "measured";
+      readonly top: OrchestratorModelWeight;
+      readonly modelCount: number;
+      readonly trialCount: number;
+      readonly lowConfidenceCount: number;
+      readonly updatedAt: string | null;
+    };
+
+/** `snapshot` is undefined while loading and null when the server cannot provide one. */
+export function orchestratorWeightsIndicator(
+  snapshot: OrchestratorWeightsSnapshot | null | undefined,
+): OrchestratorWeightsIndicator {
+  if (snapshot === undefined) return { kind: "loading" };
+  if (snapshot === null) return { kind: "unavailable" };
+  const top = snapshot.models[0];
+  if (top === undefined) return { kind: "unmeasured" };
+  return {
+    kind: "measured",
+    top,
+    modelCount: snapshot.models.length,
+    trialCount: snapshot.trialCount,
+    lowConfidenceCount: snapshot.models.filter((model) => model.confidence === "low").length,
+    updatedAt: snapshot.updatedAt,
+  };
+}
+
+export function orchestratorWeightsHeadline(
+  indicator: OrchestratorWeightsIndicator,
+  resolve: M = mSource,
+): string {
+  switch (indicator.kind) {
+    case "loading":
+      return resolve(msg("Checking model weights…"));
+    case "unavailable":
+      return resolve(msg("Model weights are unavailable on this environment"));
+    case "unmeasured":
+      return resolve(msg("Model weights have not been measured yet"));
+    case "measured": {
+      const { modelCount, trialCount } = indicator;
+      return resolve(msg`${{ modelCount }} models measured from ${{ trialCount }} trials`);
+    }
+  }
+}
+
+export function orchestratorWeightsDetail(
+  indicator: OrchestratorWeightsIndicator,
+  resolve: M = mSource,
+): string {
+  switch (indicator.kind) {
+    case "loading":
+      return "";
+    case "unavailable":
+      return resolve(
+        msg("Update this environment's S2Code server to measure and keep model weights."),
+      );
+    case "unmeasured":
+      return resolve(
+        msg(
+          "Only the default rubric exists, and it is not a result. Draft a comparison when you want measured weights. Nothing runs until you send it.",
+        ),
+      );
+    case "measured": {
+      const model = indicator.top.model;
+      const score = String(indicator.top.weightedScore);
+      const confidence = orchestratorConfidenceLabel(indicator.top.confidence, resolve);
+      return resolve(msg`Highest: ${{ model }} at ${{ score }}, ${{ confidence }} confidence.`);
+    }
+  }
+}
+
+export function orchestratorConfidenceLabel(
+  confidence: OrchestratorConfidence,
+  resolve: M = mSource,
+): string {
+  switch (confidence) {
+    case "low":
+      return resolve(msg("low"));
+    case "medium":
+      return resolve(msg("medium"));
+    case "high":
+      return resolve(msg("high"));
+  }
+}
+
+export function orchestratorConfidenceExplanation(resolve: M = mSource): string {
+  return resolve(
+    msg(
+      "Confidence counts the trials behind a score: low under 3, medium 3 or 4, high 5 or more. It does not reflect quota or provider health.",
+    ),
+  );
+}
+
+export function orchestratorRubricExplanation(resolve: M = mSource): string {
+  return resolve(
+    msg(
+      "Rubric weights are defaults used to combine trial scores. They are not measurements, and the Orchestrator never changes routing from them on its own.",
+    ),
+  );
+}
+
+export function orchestratorCriterionLabel(
+  criterion: OrchestratorRubricCriterion,
+  resolve: M = mSource,
+): string {
+  switch (criterion) {
+    case "correctness":
+      return resolve(msg("Correctness"));
+    case "quality":
+      return resolve(msg("Quality and maintainability"));
+    case "instructionAdherence":
+      return resolve(msg("Instruction adherence"));
+    case "independence":
+      return resolve(msg("Independence and recovery"));
+    case "time":
+      return resolve(msg("Time"));
+    case "quotaEfficiency":
+      return resolve(msg("Quota efficiency"));
+  }
+}
+
+export const orchestratorRubricRows = (
+  snapshot: Pick<OrchestratorWeightsSnapshot, "rubric">,
+  resolve: M = mSource,
+) =>
+  ORCHESTRATOR_RUBRIC_CRITERIA.map((criterion) => ({
+    criterion,
+    label: orchestratorCriterionLabel(criterion, resolve),
+    weight: snapshot.rubric[criterion],
+  }));
+
+/** What project assignments get from this thread's runtime mode. */
+export function orchestratorAccessSummary(mode: RuntimeMode, resolve: M = mSource): string {
+  switch (mode) {
+    case "full-access":
+      return resolve(
+        msg(
+          "Project assignments inherit Full access from this thread. A provider without it steps down to its broadest mode, and narrower nested requests stay narrower.",
+        ),
+      );
+    case "auto":
+      return resolve(
+        msg(
+          "Project assignments inherit Auto from this thread. Choose Full access in the composer to let them run without approvals.",
+        ),
+      );
+    case "auto-accept-edits":
+      return resolve(
+        msg(
+          "Project assignments inherit Auto-accept edits from this thread. Choose Full access in the composer to let them run without approvals.",
+        ),
+      );
+    case "approval-required":
+      return resolve(
+        msg(
+          "Project assignments run Supervised, like this thread, and each asks for approval. Choose Full access in the composer to let them run unattended.",
+        ),
+      );
+  }
+}
+
+export function orchestratorCommandsHint(resolve: M = mSource): string {
+  return resolve(msg("Type /weights, /confidence or /orchestrator for details."));
+}
+
+/**
+ * A draft the user reviews and sends; it never starts a comparison by itself. Agent prompts stay
+ * English.
+ */
+export const ORCHESTRATOR_MEASURE_PROMPT =
+  "Run a model comparison to measure the Orchestrator weights. First ask me which task, project and models to compare, and confirm before any paid runs. Score each trial from 0 to 100 on correctness, quality, instruction adherence, independence, time and quota efficiency, then record the results with orchestrator_record_trials.";
+
+/** Orchestrator threads whose status card was dismissed this app session. */
+export const dismissedOrchestratorStatusKeysAtom = Atom.make<ReadonlyArray<string>>([]).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("dismissed-orchestrator-status-keys"),
+);
