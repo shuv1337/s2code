@@ -1018,6 +1018,7 @@ const makeLaptop = (
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
   scratchRoot = "/home/me/app",
+  unavailableShellForProject?: ProjectId,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -1051,6 +1052,25 @@ const makeLaptop = (
       Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
     );
+    const layerMcpThreads =
+      unavailableShellForProject === undefined
+        ? layerThreads
+        : Layer.effect(
+            ThreadManagement.ThreadManagementService,
+            Effect.gen(function* () {
+              const threads = yield* ThreadManagement.ThreadManagementService;
+              return {
+                ...threads,
+                getThreadShell: (threadId) =>
+                  threads.getThreadShell(threadId).pipe(
+                    Effect.filterOrFail(
+                      (shell) => shell?.projectId !== unavailableShellForProject,
+                      () => new Orchestrator.OrchestratorProjectionError({ threadId }),
+                    ),
+                  ),
+              } satisfies ThreadManagement.ThreadManagementService["Service"];
+            }),
+          ).pipe(Layer.provideMerge(layerThreads));
     const app = boxProjects.at(-1)!;
     const catalog: ReadonlyArray<Project> = [
       app,
@@ -1238,7 +1258,7 @@ const makeLaptop = (
         ),
       ),
       Layer.provide(NodeCrypto.layer),
-      Layer.provideMerge(layerThreads),
+      Layer.provideMerge(layerMcpThreads),
       Layer.provide(localProviders),
       Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
       Layer.provide(
@@ -4505,7 +4525,10 @@ const managementScope: McpInvocationContext.McpInvocationScope = {
   thread: { ...parentScope.thread!, threadId: managementThreadId },
 };
 
-const makeManagementEnvironment = (maxRuntimeMode?: RuntimeMode) =>
+const makeManagementEnvironment = (
+  maxRuntimeMode?: RuntimeMode,
+  unavailableShellForProject?: ProjectId,
+) =>
   Effect.gen(function* () {
     const offers = yield* SubscriptionRef.make<
       ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
@@ -4534,13 +4557,16 @@ const makeManagementEnvironment = (maxRuntimeMode?: RuntimeMode) =>
       linking,
       Effect.void,
       `${home}/scratch`,
+      unavailableShellForProject,
     );
   });
 
 const managementEnvironment = makeManagementEnvironment();
 
-const management = Effect.gen(function* () {
-  const a = yield* managementEnvironment;
+const startManagement = Effect.fn("RemoteDelegationTest.startManagement")(function* (
+  environment: ReturnType<typeof makeManagementEnvironment>,
+) {
+  const a = yield* environment;
   yield* a.settings.updateSettings({
     projectOrchestrationEnabled: true,
     defaultRuntimeMode: "full-access",
@@ -4559,6 +4585,7 @@ const management = Effect.gen(function* () {
   });
   return a;
 });
+const management = startManagement(managementEnvironment);
 
 it.effect(
   "project orchestration opens a single durable conversation only in an enabled environment",
@@ -4778,15 +4805,18 @@ it.effect(
 );
 
 it.effect.each([
-  { webKind: "research", runtimeMode: "full-access" },
-  { webKind: "research", runtimeMode: "approval-required" },
-  { webKind: "write", runtimeMode: "auto" },
+  { webKind: "research", runtimeMode: "full-access", webShell: "available" },
+  { webKind: "research", runtimeMode: "approval-required", webShell: "available" },
+  { webKind: "write", runtimeMode: "auto", webShell: "available" },
+  { webKind: "research", runtimeMode: "full-access", webShell: "unavailable" },
 ] as const)(
-  "project orchestration links the API writer and Web $webKind in $runtimeMode mode with a merge hold",
-  ({ webKind, runtimeMode }) =>
+  "project orchestration links the API writer and Web $webKind in $runtimeMode mode with a merge hold (Web shell $webShell)",
+  ({ webKind, runtimeMode, webShell }) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const a = yield* management;
+        const a = yield* webShell === "available"
+          ? management
+          : startManagement(makeManagementEnvironment(undefined, dispatchWebProject));
         if (runtimeMode !== "full-access") {
           yield* a.threads.dispatch({
             type: "thread.runtime-mode.set",
@@ -4831,9 +4861,23 @@ it.effect.each([
         ]);
         for (const entry of assignments) {
           if (entry.status !== "delegated") throw new Error(entry.reason);
-          expect(entry.runtimeMode).toBe(runtimeMode);
-          expect(entry).not.toHaveProperty("runtimeModeNote");
           const api = entry.projectId === dispatchApiProject;
+          if (!api && webShell === "unavailable") {
+            expect(entry).not.toHaveProperty("runtimeMode");
+            expect(entry.runtimeModeNote).toBe(
+              "Access mode is unavailable; check the assignment in Lineage.",
+            );
+            const replay = yield* a.service.dispatchProjects(managementScope, request);
+            expect(replay.assignments[1]).toMatchObject({
+              status: "delegated",
+              runtimeModeNote: entry.runtimeModeNote,
+              task: { taskId: entry.task.taskId },
+            });
+            expect(replay.assignments[1]).not.toHaveProperty("runtimeMode");
+          } else {
+            expect(entry.runtimeMode).toBe(runtimeMode);
+            expect(entry).not.toHaveProperty("runtimeModeNote");
+          }
           const writer = api || webKind === "write";
           const id = entry.task.childThreadId ?? entry.task.remoteChild?.threadId;
           if (!id) throw new Error("Missing child");

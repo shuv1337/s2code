@@ -54,7 +54,7 @@ const CORRUPT_DETAIL = TrimmedNonEmptyString.make(
   "Recorded Orchestrator model trials on disk are corrupt or unreadable.",
 );
 const INVALID_TRIAL_DETAIL = TrimmedNonEmptyString.make(
-  "Each recorded trial must judge at least one rubric criterion from 0 to 100.",
+  "Each recorded trial needs a threadId or trialKey and at least one rubric score from 0 to 100.",
 );
 const WRITE_FAILED_DETAIL = TrimmedNonEmptyString.make(
   "Could not save Orchestrator model trials to disk.",
@@ -126,7 +126,7 @@ const make = Effect.gen(function* () {
     return [...decoded.trials].sort(compareNewestFirst).slice(0, ORCHESTRATOR_MAX_TRIALS);
   });
 
-  const writeTrials = Effect.fn("OrchestratorWeights.writeTrials")(function* (
+  const commitTrials = Effect.fn("OrchestratorWeights.commitTrials")(function* (
     trials: ReadonlyArray<OrchestratorTrial>,
   ) {
     const encoded = yield* encodePersistedWeights({ version: 1, trials }).pipe(
@@ -134,22 +134,23 @@ const make = Effect.gen(function* () {
     );
     const uuid = yield* random.uuidV4().pipe(mapFailure("writeFailed", WRITE_FAILED_DETAIL));
     const tempPath = `${filePath}.${uuid}.tmp`;
-    yield* Effect.gen(function* () {
+    const snapshot = summarizeOrchestratorTrials(trials);
+    return yield* Effect.gen(function* () {
       yield* fileSystem.makeDirectory(config.stateDir, { recursive: true });
       yield* fileSystem.writeFileString(tempPath, `${encoded}\n`);
-      yield* fileSystem.rename(tempPath, filePath);
+      // Once the rename starts, subscribers must see the committed snapshot.
+      yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          yield* fileSystem.rename(tempPath, filePath);
+          const seq = yield* Ref.updateAndGet(sequence, (current) => current + 1);
+          yield* PubSub.publish(updates, { seq, snapshot });
+        }),
+      );
+      return snapshot;
     }).pipe(
       Effect.ensuring(fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore)),
       mapFailure("writeFailed", WRITE_FAILED_DETAIL),
     );
-  });
-
-  // Covered by the enclosing recordTrials or clearTrials span.
-  const publishSnapshot = Effect.fnUntraced(function* (trials: ReadonlyArray<OrchestratorTrial>) {
-    const next = summarizeOrchestratorTrials(trials);
-    const seq = yield* Ref.updateAndGet(sequence, (current) => current + 1);
-    yield* PubSub.publish(updates, { seq, snapshot: next });
-    return next;
   });
 
   const readSequencedSnapshot = lock.withPermits(1)(
@@ -201,31 +202,24 @@ const make = Effect.gen(function* () {
     yield* requireEnabled;
     const existing = yield* readTrials;
     const incomingByKey = new Map<string, OrchestratorTrial>();
-    const incomingWithoutKey: Array<OrchestratorTrial> = [];
-    for (const trial of validated.trials) {
+    for (const trial of validated.trials.toReversed()) {
+      const key = orchestratorTrialKey(trial);
+      if (key === undefined || incomingByKey.has(key)) continue;
       const uuid = yield* random.uuidV4().pipe(mapFailure("writeFailed", WRITE_FAILED_DETAIL));
-      const created: OrchestratorTrial = {
+      incomingByKey.set(key, {
         ...trial,
         id: OrchestratorTrialId.make(`trial:${uuid}`),
         recordedAt,
-      };
-      const key = orchestratorTrialKey(created);
-      if (key === undefined) {
-        incomingWithoutKey.push(created);
-      } else {
-        incomingByKey.set(key, created);
-      }
+      });
     }
     const retained = existing.filter((trial) => {
       const key = orchestratorTrialKey(trial);
       return key === undefined || !incomingByKey.has(key);
     });
-    const incomingNewestFirst = [...incomingWithoutKey, ...incomingByKey.values()].reverse();
-    const nextTrials = [...incomingNewestFirst, ...retained]
+    const nextTrials = [...incomingByKey.values(), ...retained]
       .sort(compareNewestFirst)
       .slice(0, ORCHESTRATOR_MAX_TRIALS);
-    yield* writeTrials(nextTrials);
-    return yield* publishSnapshot(nextTrials);
+    return yield* commitTrials(nextTrials);
   }, lock.withPermits(1));
 
   const clearTrials: OrchestratorWeights["Service"]["clearTrials"] = Effect.fn(
@@ -235,15 +229,11 @@ const make = Effect.gen(function* () {
       mapFailure("writeFailed", WRITE_FAILED_DETAIL),
     );
     yield* requireEnabled;
-    if (validated.trialIds === undefined) {
-      yield* writeTrials([]);
-      return yield* publishSnapshot([]);
-    }
+    if (validated.trialIds === undefined) return yield* commitTrials([]);
     const existing = yield* readTrials;
     const removeIds = new Set<string>(validated.trialIds);
     const nextTrials = existing.filter((trial) => !removeIds.has(trial.id));
-    yield* writeTrials(nextTrials);
-    return yield* publishSnapshot(nextTrials);
+    return yield* commitTrials(nextTrials);
   }, lock.withPermits(1));
 
   return OrchestratorWeights.of({

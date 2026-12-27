@@ -324,24 +324,18 @@ it.effect(
         expect(isInvalidParams(deniedRead)).toBe(true);
       }
 
-      const emptyScores = yield* call(
-        "orchestrator_record_trials",
-        {
-          trials: [
-            {
-              instanceId: "codex",
-              model: "gpt-6.1-sol",
-              task: "Fix parser bug",
-              scores: {},
-            },
-          ],
-        },
-        orchestratorScope,
-      ).pipe(Effect.exit);
-      expect(
-        emptyScores._tag === "Failure" ||
-          (emptyScores._tag === "Success" && emptyScores.value.isError),
-      ).toBe(true);
+      const { threadId: _threadId, ...trialWithoutIdentity } = sampleTrials.trials[0]!;
+      for (const invalidTrial of [
+        { ...sampleTrials.trials[0]!, scores: {} },
+        trialWithoutIdentity,
+      ]) {
+        const invalid = yield* call(
+          "orchestrator_record_trials",
+          { trials: [invalidTrial] },
+          orchestratorScope,
+        ).pipe(Effect.flip);
+        expect(isInvalidParams(invalid)).toBe(true);
+      }
 
       const firstRecord = yield* call(
         "orchestrator_record_trials",

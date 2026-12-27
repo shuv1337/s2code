@@ -4007,11 +4007,17 @@ const make = Effect.gen(function* () {
                     : yield* threadManagement
                         .getThreadShell(childId)
                         .pipe(Effect.orElseSucceed(() => null));
+                const delegated = {
+                  projectId: assignment.projectId,
+                  status: "delegated",
+                  selection: assignment.modelSelection === undefined ? "provisional" : "explicit",
+                  task,
+                } as const;
                 if (child === null) {
-                  return yield* failure(
-                    "task_not_found",
-                    "The assignment was dispatched, but its access mode is unavailable. Check Lineage before starting new work.",
-                  );
+                  return {
+                    ...delegated,
+                    runtimeModeNote: "Access mode is unavailable; check the assignment in Lineage.",
+                  };
                 }
                 const { runtimeMode } = child;
                 const runtimeModeNote =
@@ -4021,13 +4027,10 @@ const make = Effect.gen(function* () {
                       ? `Managed policy limits this assignment to ${runtimeMode}.`
                       : `Provider ${child.modelSelection.instanceId} is using ${runtimeMode} for this assignment. The Orchestrator uses ${parent.thread.runtimeMode}.`;
                 return {
-                  projectId: assignment.projectId,
-                  status: "delegated",
-                  selection: assignment.modelSelection === undefined ? "provisional" : "explicit",
+                  ...delegated,
                   runtimeMode,
                   ...(runtimeModeNote === undefined ? {} : { runtimeModeNote }),
-                  task,
-                } as const;
+                };
               },
             );
             const dispatch = Effect.fn("OrchestratorMcpService.dispatchAssignment")(function* (
@@ -4160,8 +4163,6 @@ const make = Effect.gen(function* () {
                             ),
                           ),
                   ),
-                  // A failed shell read must not persist a hold over a task that already launched.
-                  Effect.flatMap((outcome) => describe(entry, outcome)),
                   Effect.catch((error) =>
                     Effect.succeed({
                       projectId: entry.projectId,
@@ -4169,6 +4170,7 @@ const make = Effect.gen(function* () {
                       reason: error.message,
                     }),
                   ),
+                  Effect.flatMap((outcome) => describe(entry, outcome)),
                 ),
               { concurrency: 4 },
             );

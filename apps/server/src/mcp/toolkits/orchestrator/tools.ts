@@ -141,7 +141,7 @@ const OrchestratorWeightsTool = Tool.make("orchestrator_weights", {
 
 const OrchestratorRecordTrialsTool = Tool.make("orchestrator_record_trials", {
   description:
-    "Record scores (0-100) only from model-comparison trials that actually ran. Never estimate or invent scores. Pass `threadId` for each trial's thread to deduplicate repeats. Never changes routing automatically.",
+    "Record scores (0-100) only from model-comparison trials that ran. Each trial needs its `threadId` or a stable `trialKey`. Retries replace the trial. Never changes routing automatically.",
   parameters: OrchestratorRecordTrialsInput,
   success: OrchestratorWeightsSnapshot,
   failure: OrchestratorMcpFailure,

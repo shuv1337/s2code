@@ -13,6 +13,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -36,7 +37,9 @@ const makeTrial = (
   task: overrides.task ?? "Fix parser edge case",
   scores: overrides.scores,
   ...(overrides.note === undefined ? {} : { note: overrides.note }),
-  ...(overrides.threadId === undefined ? {} : { threadId: overrides.threadId }),
+  ...(overrides.threadId === undefined
+    ? { trialKey: overrides.trialKey ?? overrides.task ?? "parser-trial" }
+    : { threadId: overrides.threadId }),
 });
 
 const makeEnvLayer = (enabled: boolean) =>
@@ -160,89 +163,144 @@ describe("OrchestratorWeights", () => {
       }).pipe(Effect.scoped, Effect.provide(makeEnvLayer(true))),
   );
 
-  it.effect(
-    "rejects empty scores, accepts a zero score, and replaces duplicate trial deliveries",
-    () =>
+  it.effect("rejects empty scores and accepts a zero score", () =>
+    Effect.gen(function* () {
+      const weights = yield* buildStoreInstance;
+
+      const emptyError = yield* weights
+        .recordTrials({
+          trials: [makeTrial({ scores: {} })],
+        })
+        .pipe(Effect.flip);
+      expect(emptyError).toMatchObject({
+        _tag: "OrchestratorWeightsError",
+        reason: "writeFailed",
+      });
+
+      const unknownOnlyError = yield* weights
+        .recordTrials({
+          trials: [
+            makeTrial({
+              scores: { vibes: 95 } as unknown as OrchestratorTrialInput["scores"],
+            }),
+          ],
+        })
+        .pipe(Effect.flip);
+      expect(unknownOnlyError._tag).toBe("OrchestratorWeightsError");
+
+      const zeroSnapshot = yield* weights.recordTrials(
+        {
+          trials: [
+            makeTrial({
+              model: "zero-model",
+              scores: { correctness: 0 },
+            }),
+          ],
+        },
+        IsoDateTime.make("2026-12-27T11:00:00.000Z"),
+      );
+      expect(zeroSnapshot.trialCount).toBe(1);
+      expect(zeroSnapshot.models[0]).toMatchObject({
+        model: "zero-model",
+        trialCount: 1,
+        weightedScore: 0,
+      });
+    }).pipe(Effect.scoped, Effect.provide(makeEnvLayer(true))),
+  );
+
+  it.effect.each([
+    { label: "threadId", identity: { threadId: ThreadId.make("thread-repeat") } },
+    { label: "trialKey", identity: { trialKey: "parser-trial" } },
+  ])(
+    "keeps the last of five deliveries identified by $label within and across calls",
+    ({ identity }) =>
       Effect.gen(function* () {
         const weights = yield* buildStoreInstance;
-
-        const emptyError = yield* weights
-          .recordTrials({
-            trials: [makeTrial({ scores: {} })],
-          })
-          .pipe(Effect.flip);
-        expect(emptyError).toMatchObject({
-          _tag: "OrchestratorWeightsError",
-          reason: "writeFailed",
-        });
-
-        const unknownOnlyError = yield* weights
-          .recordTrials({
-            trials: [
-              makeTrial({
-                scores: { vibes: 95 } as unknown as OrchestratorTrialInput["scores"],
-              }),
-            ],
-          })
-          .pipe(Effect.flip);
-        expect(unknownOnlyError._tag).toBe("OrchestratorWeightsError");
-
-        const zeroSnapshot = yield* weights.recordTrials(
-          {
-            trials: [
-              makeTrial({
-                model: "zero-model",
-                scores: { correctness: 0 },
-              }),
-            ],
-          },
-          IsoDateTime.make("2026-12-27T11:00:00.000Z"),
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const filePath = path.join(
+          config.stateDir,
+          OrchestratorWeights.ORCHESTRATOR_WEIGHTS_FILE_NAME,
         );
-        expect(zeroSnapshot.trialCount).toBe(1);
-        expect(zeroSnapshot.models[0]).toMatchObject({
-          model: "zero-model",
+        const deliveries = [40, 50, 60, 70, 80].map((correctness) =>
+          makeTrial({ ...identity, scores: { correctness } }),
+        );
+
+        const batch = yield* weights.recordTrials({ trials: deliveries });
+        expect(batch).toMatchObject({
           trialCount: 1,
-          weightedScore: 0,
+          models: [{ trialCount: 1, confidence: "low", weightedScore: 80 }],
+        });
+        expect(JSON.parse(yield* fs.readFileString(filePath))).toMatchObject({
+          trials: [{ ...identity, scores: { correctness: 80 } }],
         });
 
-        const sharedThread = ThreadId.make("thread-repeat");
-        yield* weights.recordTrials(
-          {
-            trials: [
-              makeTrial({
-                model: "dedup-model",
-                task: "Benchmark parser",
-                threadId: sharedThread,
-                scores: { correctness: 40 },
-              }),
-            ],
-          },
-          IsoDateTime.make("2026-12-27T11:01:00.000Z"),
-        );
-        const deduped = yield* weights.recordTrials(
-          {
-            trials: [
-              makeTrial({
-                model: "dedup-model",
-                task: "Benchmark parser",
-                threadId: sharedThread,
-                scores: { correctness: 85 },
-              }),
-            ],
-          },
-          IsoDateTime.make("2026-12-27T11:02:00.000Z"),
-        );
-
-        expect(deduped.trialCount).toBe(2);
-        const dedupModel = deduped.models.find((entry) => entry.model === "dedup-model");
-        expect(dedupModel).toMatchObject({
-          trialCount: 1,
-          weightedScore: 85,
-          lastRecordedAt: "2026-12-27T11:02:00.000Z",
+        for (const trial of deliveries.toReversed()) {
+          const recorded = yield* weights.recordTrials({ trials: [trial] });
+          expect(recorded).toMatchObject({
+            trialCount: 1,
+            models: [{ trialCount: 1, confidence: "low", weightedScore: trial.scores.correctness }],
+          });
+        }
+        expect(JSON.parse(yield* fs.readFileString(filePath))).toMatchObject({
+          trials: [{ ...identity, scores: { correctness: 40 } }],
         });
+      }).pipe(Effect.scoped, Effect.provide(makeEnvLayer(true))),
+  );
 
-        const reloaded = yield* (yield* buildStoreInstance).snapshot();
-        expect(reloaded.trialCount).toBe(2);
+  it.effect.each(["record", "clear"] as const)(
+    "publishes an interrupted %s after the disk rename",
+    (operation) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        const input = { trials: [makeTrial({ scores: { correctness: 90 } })] };
+        if (operation === "clear") {
+          yield* (yield* buildStoreInstance).recordTrials(input);
+        }
+
+        const renamed = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const finishedRename = yield* Deferred.make<void>();
+        const store = yield* buildStoreInstance.pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            rename: (from, to) =>
+              fs
+                .rename(from, to)
+                .pipe(
+                  Effect.andThen(Deferred.succeed(renamed, undefined)),
+                  Effect.andThen(Deferred.await(resume)),
+                  Effect.andThen(Deferred.succeed(finishedRename, undefined)),
+                  Effect.asVoid,
+                ),
+          }),
+        );
+        const subscribed = yield* Deferred.make<void>();
+        const updates = yield* store.changes.pipe(
+          Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* Deferred.await(subscribed);
+
+        const mutation = operation === "record" ? store.recordTrials(input) : store.clearTrials({});
+        const writer = yield* Effect.forkChild(mutation);
+        yield* Effect.raceFirst(Deferred.await(renamed), Fiber.join(writer));
+        yield* Effect.sync(() => writer.interruptUnsafe());
+        yield* Deferred.succeed(resume, undefined);
+        expect(Exit.hasInterrupts(yield* Fiber.await(writer))).toBe(true);
+        expect(yield* Deferred.isDone(finishedRename)).toBe(true);
+
+        const [before, after] = yield* Fiber.join(updates);
+        expect(before?.trialCount).toBe(operation === "record" ? 0 : 1);
+        expect(after?.trialCount).toBe(operation === "record" ? 1 : 0);
+        expect(yield* store.snapshot()).toEqual(after);
+        expect(
+          (yield* fs.readDirectory(config.stateDir)).filter((name) => name.endsWith(".tmp")),
+        ).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(makeEnvLayer(true))),
   );
 
