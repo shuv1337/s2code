@@ -242,8 +242,9 @@ export function orchestratorComparisonDraft(current: string): string | null {
 }
 
 /**
- * The Orchestrator's current provider session: its latest fresh-context run (`/clear`), or
- * `"start"` before any. A new marker means a new session, which shows the status card again.
+ * The Orchestrator's current provider session, from its fresh-context runs (`/clear`): how many
+ * there are and the latest one's id. A new marker means a new session, which shows the status
+ * card again.
  */
 export function orchestratorSessionMarker(
   runs: ReadonlyArray<{
@@ -252,14 +253,15 @@ export function orchestratorSessionMarker(
     readonly freshContext?: boolean | undefined;
   }>,
 ): string {
-  return (
-    runs.findLast((run) => run.freshContext === true && run.status !== "rolled_back")?.id ?? "start"
-  );
+  const fresh = runs.filter((run) => run.freshContext === true && run.status !== "rolled_back");
+  return `${fresh.length}:${fresh.at(-1)?.id ?? "start"}`;
 }
+
+const sessionOrdinal = (marker: string) => Number.parseInt(marker, 10);
 
 export interface OrchestratorStatusDismissal {
   readonly session: string;
-  /** Dismissed after `/clear` armed a fresh session, so it covers the session that send starts. */
+  /** Dismissed after `/clear` armed a fresh session, so it also covers the one session it starts. */
   readonly armed: boolean;
 }
 
@@ -272,7 +274,9 @@ export function isOrchestratorStatusDismissed(
   dismissal: OrchestratorStatusDismissal | undefined,
   session: string,
 ): boolean {
-  return dismissal !== undefined && (dismissal.session === session || dismissal.armed);
+  if (dismissal === undefined) return false;
+  if (dismissal.session === session) return true;
+  return dismissal.armed && sessionOrdinal(session) === sessionOrdinal(dismissal.session) + 1;
 }
 
 export function withOrchestratorStatusDismissed(
