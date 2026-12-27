@@ -3215,6 +3215,17 @@ const make = Effect.gen(function* () {
   });
 
   const dispatchLocks = yield* KeyedLock.make<CommandId>();
+  const delegationMode = (scope: McpThreadInvocationScope, mode: RuntimeMode) => {
+    let limit = mode;
+    for (const ceiling of [
+      serverSettings.managedPolicy?.limits?.maxRuntimeMode,
+      scope.runtimeModeCeiling,
+    ]) {
+      if (ceiling !== undefined && runtimeModeRank(ceiling) < runtimeModeRank(limit))
+        limit = ceiling;
+    }
+    return limit;
+  };
   const dispatchSettings = serverSettings.getSettings.pipe(
     Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
     Effect.filterOrFail(
@@ -3914,6 +3925,7 @@ const make = Effect.gen(function* () {
       function* (callerScope, input, expectedRunId) {
         yield* dispatchSettings;
         const { scope, parent } = yield* loadThreadCaller(callerScope, "dispatch_projects");
+        const runtimeModeLimit = delegationMode(scope, parent.thread.runtimeMode);
         const run = ThreadManagementService.latestActiveRun(parent);
         if (
           scope.client !== undefined ||
@@ -3976,17 +3988,55 @@ const make = Effect.gen(function* () {
                 operation: "project-hold",
                 requestKey: String(index),
               });
+            type DispatchOutcome =
+              | OrchestratorMcpDelegateTaskResult
+              | Extract<
+                  OrchestratorMcpDispatchProjectsResult["assignments"][number],
+                  { status: "held" }
+                >;
+            const describe = Effect.fn("OrchestratorMcpService.describeProjectAssignment")(
+              function* (
+                assignment: OrchestratorMcpDispatchProjectsInput["assignments"][number],
+                task: DispatchOutcome,
+              ) {
+                if (task.status === "held") return task;
+                const childId = task.childThreadId ?? task.remoteChild?.threadId;
+                const child =
+                  childId === undefined
+                    ? null
+                    : yield* threadManagement
+                        .getThreadShell(childId)
+                        .pipe(Effect.orElseSucceed(() => null));
+                if (child === null) {
+                  return yield* failure(
+                    "task_not_found",
+                    "The assignment was dispatched, but its access mode is unavailable. Check Lineage before starting new work.",
+                  );
+                }
+                const { runtimeMode } = child;
+                const runtimeModeNote =
+                  runtimeMode === parent.thread.runtimeMode
+                    ? undefined
+                    : runtimeMode === runtimeModeLimit
+                      ? `Managed policy limits this assignment to ${runtimeMode}.`
+                      : `Provider ${child.modelSelection.instanceId} is using ${runtimeMode} for this assignment. The Orchestrator uses ${parent.thread.runtimeMode}.`;
+                return {
+                  projectId: assignment.projectId,
+                  status: "delegated",
+                  selection: assignment.modelSelection === undefined ? "provisional" : "explicit",
+                  runtimeMode,
+                  ...(runtimeModeNote === undefined ? {} : { runtimeModeNote }),
+                  task,
+                } as const;
+              },
+            );
             const dispatch = Effect.fn("OrchestratorMcpService.dispatchAssignment")(function* (
               assignment: OrchestratorMcpDispatchProjectsInput["assignments"][number],
               index: number,
-            ): Effect.fn.Return<
-              OrchestratorMcpDispatchProjectsResult["assignments"][number],
-              OrchestratorMcpFailure
-            > {
+            ): Effect.fn.Return<DispatchOutcome, OrchestratorMcpFailure> {
               const { projectId, kind, modelSelection, brief, hold } = assignment;
               if (hold !== undefined) return { projectId, status: "held", reason: hold };
               const key = String(index);
-              const selection = modelSelection === undefined ? "provisional" : "explicit";
               if (catalog === undefined) {
                 const reason = yield* threadManagement
                   .readProjectHold(holdId(index), parent.thread.id)
@@ -4004,7 +4054,7 @@ const make = Effect.gen(function* () {
                     requestKey: key,
                   }),
                 });
-                const task = yield* readTask(dispatchScope, taskId).pipe(
+                return yield* readTask(dispatchScope, taskId).pipe(
                   Effect.mapError(() =>
                     failure(
                       "task_not_found",
@@ -4012,7 +4062,6 @@ const make = Effect.gen(function* () {
                     ),
                   ),
                 );
-                return { projectId, status: "delegated", selection, task };
               }
               const project = yield* requireProject(projectId);
               if (
@@ -4042,6 +4091,7 @@ const make = Effect.gen(function* () {
                 providers: available,
                 capable,
                 settings,
+                runtimeMode: runtimeModeLimit,
                 now: yield* Clock.currentTimeMillis,
                 explicit: modelSelection,
                 inherited: parent.thread.modelSelection,
@@ -4051,10 +4101,10 @@ const make = Effect.gen(function* () {
                   "model_unavailable",
                   modelSelection
                     ? `The requested model ${modelSelection.instanceId}/${modelSelection.model} is unavailable for this project. No substitute was used.`
-                    : "No eligible supervised model is available for this project.",
+                    : "No eligible model can run within the Orchestrator's access limits for this project.",
                 );
               }
-              const task = yield* service.delegateTask(
+              return yield* service.delegateTask(
                 dispatchScope,
                 {
                   clientRequestId: key,
@@ -4075,7 +4125,7 @@ const make = Effect.gen(function* () {
                   isolation: writing ? "worktree" : "shared",
                   interactionMode: writing ? "default" : "plan",
                   mode: "async",
-                  runtimeMode: "approval-required",
+                  runtimeMode: "inherit",
                   target: {
                     projectId,
                     providerInstanceId: target.instanceId,
@@ -4087,7 +4137,6 @@ const make = Effect.gen(function* () {
                 },
                 run.id,
               );
-              return { projectId, status: "delegated", selection, task };
             });
             const assignments = yield* Effect.forEach(
               input.assignments,
@@ -4111,6 +4160,8 @@ const make = Effect.gen(function* () {
                             ),
                           ),
                   ),
+                  // A failed shell read must not persist a hold over a task that already launched.
+                  Effect.flatMap((outcome) => describe(entry, outcome)),
                   Effect.catch((error) =>
                     Effect.succeed({
                       projectId: entry.projectId,
@@ -4160,7 +4211,12 @@ const make = Effect.gen(function* () {
             : readTask(scope, taskId, false, true),
         );
       }
-      const { scope, parent } = yield* loadThreadCaller(from, "delegate_task");
+      const { scope, parent: caller } = yield* loadThreadCaller(from, "delegate_task");
+      const limit = delegationMode(scope, caller.thread.runtimeMode);
+      const parent =
+        limit === caller.thread.runtimeMode
+          ? caller
+          : { ...caller, thread: { ...caller.thread, runtimeMode: limit } };
       if (runId !== undefined && ThreadManagementService.latestActiveRun(parent)?.id !== runId) {
         return yield* failure(
           "parent_not_active",

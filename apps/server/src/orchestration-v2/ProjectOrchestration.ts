@@ -2,12 +2,16 @@ import { projectOrchestrationInstructions } from "@t3tools/provider-core/server/
 import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import {
   isProjectDispatchParent,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
 } from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
+import type { ServerSettings as ServerSettingsValues } from "@t3tools/contracts/settings";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -17,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { resolveRuntimeMode } from "../mcp/delegatedTaskModes.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -101,21 +106,53 @@ export const layer = Layer.effect(
           const [providers, capable] = yield* Effect.all([registry.getProviders, adapters.list()], {
             concurrency: "unbounded",
           });
-          const modelSelection = selectProjectModel({
-            project,
-            providers,
-            capable: new Set(capable),
-            settings: current,
-            now: yield* Clock.currentTimeMillis,
+          const instances = new Set(capable);
+          const select = Effect.fn("ProjectOrchestration.select")(function* (
+            project: Project | undefined,
+            values: ServerSettingsValues,
+          ) {
+            const { defaultRuntimeMode } = resolveProjectSettings(
+              values,
+              project?.id ?? null,
+              project,
+            ).settings;
+            const limit =
+              clampManagedRuntimeMode(settings.managedPolicy, defaultRuntimeMode) ??
+              "approval-required";
+            const modelSelection = selectProjectModel({
+              project,
+              providers,
+              capable: instances,
+              settings: values,
+              runtimeMode: limit,
+              now: yield* Clock.currentTimeMillis,
+            });
+            if (modelSelection === undefined) {
+              return yield* unavailable(
+                "Connect a provider in Settings → Providers that can run within the Orchestrator's access limits.",
+              );
+            }
+            const runtimeMode = yield* resolveRuntimeMode(limit, "inherit", {
+              modelSelection,
+              supportedRuntimeModes: providers.find(
+                (provider) => provider.instanceId === modelSelection.instanceId,
+              )?.supportedRuntimeModes,
+            });
+            return { modelSelection, runtimeMode };
           });
-          if (modelSelection === undefined) {
-            return yield* unavailable(
-              "Connect a provider that supports supervised work in Settings → Providers to start the Orchestrator.",
-            );
-          }
+          const initial = yield* select(project, current);
           yield* enabled;
           const { projectId } = yield* folders.ensureScratchProject;
-          yield* enabled;
+          const latest = yield* enabled;
+          // Bootstrap can recover a relocated scratch project with its own defaults.
+          const scratch =
+            project?.id === projectId
+              ? project
+              : Option.getOrUndefined(yield* projects.getById(projectId));
+          if (scratch === undefined)
+            return yield* unavailable("The Orchestrator's project is unavailable.");
+          const { modelSelection, runtimeMode } =
+            scratch === project && current === latest ? initial : yield* select(scratch, latest);
           yield* launch
             .launch({
               commandId: CommandId.make(`open:${threadId}`),
@@ -125,7 +162,7 @@ export const layer = Layer.effect(
               titleRenamed: true,
               createdBy: "user",
               creationSource: "server",
-              runtimeMode: "approval-required",
+              runtimeMode,
               interactionMode: "default",
               workspaceStrategy: { type: "root" },
               modelSelection,

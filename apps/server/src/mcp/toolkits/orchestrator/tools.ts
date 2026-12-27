@@ -130,7 +130,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const DispatchProjectsTool = Tool.make("dispatch_projects", {
   description:
-    "For user-requested project orchestration only. Send a shared goal and constraints to independent local project IDs. Include each scope, explicit model and any hold (no launch). Writers use worktrees, research shares a checkout. No secrets. Stop before merging. Report each link, result and missing proof separately.",
+    "For user-requested project orchestration only. Send a shared goal and constraints to independent local project IDs. Include each scope, explicit model and any hold (no launch). Writers use worktrees, research shares a checkout. Assignments inherit the Orchestrator's access within provider and policy limits. Agent approval rules still apply. Report each link, runtimeMode and any runtimeModeNote up front. No secrets. Stop before merging. Report results and missing proof separately.",
   parameters: OrchestratorMcpDispatchProjectsInput,
   success: OrchestratorMcpDispatchProjectsResult,
   failure: OrchestratorMcpFailure,

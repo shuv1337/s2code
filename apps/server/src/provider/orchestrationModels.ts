@@ -1,6 +1,7 @@
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { Project } from "@t3tools/contracts/project";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   isProviderAvailable,
   type ServerProvider,
@@ -13,6 +14,7 @@ import {
 import { sanitizeProviderDiagnostic } from "@t3tools/provider-core/server/failure";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { usageLimitInstanceIssue } from "@t3tools/shared/usageLimits";
+import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 
 export type ModelPreferences =
   | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
@@ -82,6 +84,7 @@ export function selectProjectModel(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly capable: ReadonlySet<ProviderInstanceId>;
   readonly settings: ServerSettings;
+  readonly runtimeMode: RuntimeMode;
   readonly now: number;
   readonly explicit?: ModelSelection | undefined;
   readonly inherited?: ModelSelection | undefined;
@@ -89,6 +92,7 @@ export function selectProjectModel(input: {
   const { project, settings, capable, now, explicit, inherited } = input;
   const providers = withWorkspaceModels(input.providers, project?.workspaceRoot);
   const projectId = project?.id ?? null;
+  const maxRank = runtimeModeRank(input.runtimeMode);
   const preferred = resolveProjectSettings(settings, projectId, project).settings
     .defaultModelSelection;
   let fallback: ModelSelection | undefined;
@@ -98,7 +102,8 @@ export function selectProjectModel(input: {
     if (
       !resolveProjectProviderInstanceEnabled(settings, projectId, instanceId) ||
       providerConstraints(provider, capable.has(instanceId)).length > 0 ||
-      (supportedRuntimeModes?.length && !supportedRuntimeModes.includes("approval-required"))
+      (supportedRuntimeModes?.length &&
+        !supportedRuntimeModes.some((mode) => runtimeModeRank(mode) <= maxRank))
     )
       continue;
     for (const { slug: model } of visibleModels(

@@ -31,6 +31,7 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { SECRET_REQUEST_OPEN_IN_TASK_NOTE } from "@t3tools/contracts/secretRequest";
 import { expect, it } from "@effect/vitest";
@@ -1263,6 +1264,7 @@ const makeLaptop = (
     const server = Context.get(here, McpServer.McpServer);
     const service = Context.get(here, OrchestratorMcpService.OrchestratorMcpService);
     return {
+      providers,
       worktrees,
       scratchProjects,
       management: Context.get(here, ProjectOrchestration.ProjectOrchestration),
@@ -4496,24 +4498,46 @@ const managementScope: McpInvocationContext.McpInvocationScope = {
   thread: { ...parentScope.thread!, threadId: managementThreadId },
 };
 
-const managementEnvironment = Effect.gen(function* () {
-  const offers = yield* SubscriptionRef.make<
-    ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-  >([]);
-  const fs = yield* FileSystem.FileSystem;
-  const home = yield* fs.makeTempDirectoryScoped({ prefix: "s2-fresh-home-" });
-  return yield* makeLaptop(
-    yield* SqlitePersistence.layerMemory.pipe(Layer.build),
-    offers,
-    undefined,
-    Effect.void,
-    `${home}/scratch`,
-  );
-});
+const makeManagementEnvironment = (maxRuntimeMode?: RuntimeMode) =>
+  Effect.gen(function* () {
+    const offers = yield* SubscriptionRef.make<
+      ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+    >([]);
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "s2-fresh-home-" });
+    const linking =
+      maxRuntimeMode === undefined
+        ? undefined
+        : yield* layerLinkingEnvironment(
+            laptop,
+            undefined,
+            undefined,
+            ServerSettings.layerTest(
+              {},
+              {
+                organization: "Acme",
+                lockedSettings: [],
+                limits: { maxRuntimeMode },
+              },
+            ),
+          ).pipe(Layer.build);
+    return yield* makeLaptop(
+      yield* SqlitePersistence.layerMemory.pipe(Layer.build),
+      offers,
+      linking,
+      Effect.void,
+      `${home}/scratch`,
+    );
+  });
+
+const managementEnvironment = makeManagementEnvironment();
 
 const management = Effect.gen(function* () {
   const a = yield* managementEnvironment;
-  yield* a.settings.updateSettings({ projectOrchestrationEnabled: true });
+  yield* a.settings.updateSettings({
+    projectOrchestrationEnabled: true,
+    defaultRuntimeMode: "full-access",
+  });
   const { threadId } = yield* a.management.open();
   yield* a.threads.dispatch({
     type: "message.dispatch",
@@ -4539,6 +4563,7 @@ it.effect(
         expect(yield* a.projections.countThreads()).toBe(0);
         yield* a.settings.updateSettings({
           projectOrchestrationEnabled: true,
+          defaultRuntimeMode: "full-access",
           providerModelPreferences: {
             [instanceId]: {
               hiddenModels: [modelSelection.model, explicitWriterModel.model, projectModel.model],
@@ -4563,7 +4588,7 @@ it.effect(
         expect(thread).toMatchObject({
           creationSource: "server",
           title: "Orchestrator",
-          runtimeMode: "approval-required",
+          runtimeMode: "full-access",
         });
         expect(runs).toHaveLength(0);
         yield* a.threads.dispatch({
@@ -4601,6 +4626,16 @@ it.effect(
           );
         }
         yield* a.threads.dispatch({
+          type: "thread.runtime-mode.set",
+          threadId: first.threadId,
+          commandId: CommandId.make("supervise:management"),
+          runtimeMode: "approval-required",
+        });
+        expect(yield* a.management.open()).toEqual(first);
+        expect((yield* a.threads.getThreadShell(first.threadId))?.runtimeMode).toBe(
+          "approval-required",
+        );
+        yield* a.threads.dispatch({
           type: "thread.archive",
           threadId: first.threadId,
           commandId: CommandId.make("archive:management"),
@@ -4609,12 +4644,35 @@ it.effect(
         expect((yield* a.management.open().pipe(Effect.flip)).message).toContain("Labs");
         yield* a.settings.updateSettings({ projectOrchestrationEnabled: true });
         expect(yield* a.management.open()).toEqual(first);
-        expect(
-          (yield* a.orchestrator.getThreadProjection(first.threadId)).thread.archivedAt,
-        ).toBeNull();
+        expect(yield* a.threads.getThreadShell(first.threadId)).toMatchObject({
+          archivedAt: null,
+          runtimeMode: "approval-required",
+        });
         expect(yield* a.projections.countThreads()).toBe(1);
       }).pipe(Effect.provide(NodeServices.layer)),
     ),
+);
+
+it.effect("project orchestration bounds the scratch default by policy and provider support", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const a = yield* makeManagementEnvironment("auto");
+      yield* a.settings.updateSettings({
+        projectOrchestrationEnabled: true,
+        defaultRuntimeMode: "approval-required",
+        projectSettingsOverrides: {
+          [ProjectId.make("project:laptop")]: { defaultRuntimeMode: "full-access" },
+        },
+      });
+      a.providers[0]!.supportedRuntimeModes = [
+        "full-access",
+        "auto-accept-edits",
+        "approval-required",
+      ];
+      const { threadId } = yield* a.management.open();
+      expect((yield* a.threads.getThreadShell(threadId))?.runtimeMode).toBe("auto-accept-edits");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
 );
 
 it.effect("project orchestration reserves only the environment's own thread ID", () =>
@@ -4712,12 +4770,24 @@ it.effect(
     ),
 );
 
-it.effect.each(["write", "research"] as const)(
-  "project orchestration links the API writer and Web %s with separate scopes and a merge hold",
-  (webKind) =>
+it.effect.each([
+  { webKind: "research", runtimeMode: "full-access" },
+  { webKind: "research", runtimeMode: "approval-required" },
+  { webKind: "write", runtimeMode: "auto" },
+] as const)(
+  "project orchestration links the API writer and Web $webKind in $runtimeMode mode with a merge hold",
+  ({ webKind, runtimeMode }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const a = yield* management;
+        if (runtimeMode !== "full-access") {
+          yield* a.threads.dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make("limit:management"),
+            threadId: managementThreadId,
+            runtimeMode,
+          });
+        }
         const request = {
           ...dispatchInput,
           assignments: [
@@ -4754,6 +4824,8 @@ it.effect.each(["write", "research"] as const)(
         ]);
         for (const entry of assignments) {
           if (entry.status !== "delegated") throw new Error(entry.reason);
+          expect(entry.runtimeMode).toBe(runtimeMode);
+          expect(entry).not.toHaveProperty("runtimeModeNote");
           const api = entry.projectId === dispatchApiProject;
           const writer = api || webKind === "write";
           const id = entry.task.childThreadId ?? entry.task.remoteChild?.threadId;
@@ -4764,7 +4836,7 @@ it.effect.each(["write", "research"] as const)(
           const child = yield* a.orchestrator.getThreadProjection(id);
           expect(child.thread).toMatchObject({
             projectId: entry.projectId,
-            runtimeMode: "approval-required",
+            runtimeMode,
             interactionMode: writer ? "default" : "plan",
             worktreePath: writer ? `/srv/${api ? "app" : "web"}-worktrees/local-child` : null,
             delegatedFrom: { environmentId: laptop.environmentId, threadId: managementThreadId },
@@ -4783,6 +4855,59 @@ it.effect.each(["write", "research"] as const)(
         expect(
           (yield* a.orchestrator.getThreadProjection(managementThreadId)).subagents,
         ).toHaveLength(2);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "project orchestration reports provider and policy limits and replays the child's current mode",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* management;
+        a.providers[0]!.supportedRuntimeModes = ["auto", "approval-required", "auto-accept-edits"];
+        const request: OrchestratorMcpDispatchProjectsInput = {
+          ...dispatchInput,
+          assignments: [dispatchInput.assignments[1]!],
+        };
+        const dispatch = a.service.dispatchProjects;
+        const result = yield* dispatch(managementScope, request);
+        const [entry] = result.assignments;
+        if (entry?.status !== "delegated" || !entry.task.remoteChild)
+          throw new Error("Missing Web assignment");
+        expect(entry.runtimeMode).toBe("auto");
+        expect(entry.runtimeModeNote).toContain("auto");
+        const threadId = entry.task.remoteChild.threadId;
+        expect((yield* a.threads.getThreadShell(threadId))?.runtimeMode).toBe("auto");
+        expect(yield* dispatch(managementScope, request)).toEqual(result);
+        yield* a.threads.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("supervise:web"),
+          threadId,
+          runtimeMode: "approval-required",
+        });
+        const replay = yield* dispatch(managementScope, request);
+        expect(replay.assignments[0]).toMatchObject({
+          status: "delegated",
+          runtimeMode: "approval-required",
+          runtimeModeNote: expect.stringContaining("approval-required"),
+          task: { taskId: entry.task.taskId },
+        });
+        expect(yield* a.projections.countThreads()).toBe(2);
+        const limited = yield* dispatch(
+          { ...managementScope, runtimeModeCeiling: "auto-accept-edits" },
+          {
+            ...request,
+            clientRequestId: "limited",
+            assignments: [{ projectId: ProjectId.make("project:laptop"), kind: "research" }],
+          },
+        );
+        expect(limited.assignments[0]).toMatchObject({
+          status: "delegated",
+          runtimeMode: "auto-accept-edits",
+          runtimeModeNote: expect.stringContaining("policy"),
+          task: { childThreadId: expect.any(String) },
+        });
       }).pipe(Effect.provide(NodeServices.layer)),
     ),
 );
@@ -4954,6 +5079,17 @@ it.effect(
             subagent: false,
           },
         };
+
+        expect(entry.runtimeMode).toBe("full-access");
+        const nested = yield* a.service.delegateTask(assignmentScope, {
+          task: "Double-check the rendering contract.",
+          runtimeMode: "approval-required",
+        });
+        if (!nested.childThreadId) throw new Error("Missing nested child");
+        expect(yield* a.threads.getThreadShell(nested.childThreadId)).toMatchObject({
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+        });
 
         const createEscape = yield* a.call(
           "create_threads",
