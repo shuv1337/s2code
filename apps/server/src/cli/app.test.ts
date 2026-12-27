@@ -15,6 +15,7 @@ import * as NetService from "@t3tools/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as CliError from "effect/cli/CliError";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { describe, expect, vi, beforeEach } from "vite-plus/test";
 
@@ -304,6 +305,9 @@ describe("fork desktop app command", () => {
                 _tag: "Failure",
                 failure: { _tag: "DesktopAppUnreachableError" },
               });
+              // The directory problem keeps its cause in the report, not only "start the desktop app".
+              assert(result._tag === "Failure");
+              expect(CliError.getUserMessage(result.failure)).toBeUndefined();
             }).pipe(Effect.scoped),
           "/tmp",
         );
@@ -357,11 +361,14 @@ describe("fork desktop app command", () => {
         const error = yield* runCli(["app", "--base-dir", baseDir]).pipe(Effect.flip);
 
         expect(error).toMatchObject({
-          _tag: "DesktopAppUnreachableError",
-          candidateAddresses: [expect.any(String)],
-          workspaceRoot: yield* HostProcess.WorkingDirectory,
+          _tag: "UserError",
           message: expect.stringContaining("Could not reach the fork desktop app."),
-          cause: { code: "ENOENT" },
+          cause: {
+            _tag: "DesktopAppUnreachableError",
+            candidateAddresses: [expect.any(String)],
+            workspaceRoot: yield* HostProcess.WorkingDirectory,
+            cause: { code: "ENOENT" },
+          },
         });
         expect(yield* pathExists(baseDir)).toBe(false);
       }),
@@ -471,8 +478,14 @@ describe("fork desktop app command", () => {
         const flagError = yield* runCli(["app", "--base-dir", baseDir]).pipe(Effect.flip);
         const envError = yield* runCli(["app"], { T3CODE_HOME: baseDir }).pipe(Effect.flip);
 
-        expect(flagError).toMatchObject({ _tag: "DesktopAppUnreachableError" });
-        expect(envError).toMatchObject({ _tag: "DesktopAppUnreachableError" });
+        expect(flagError).toMatchObject({
+          _tag: "UserError",
+          cause: { _tag: "DesktopAppUnreachableError" },
+        });
+        expect(envError).toMatchObject({
+          _tag: "UserError",
+          cause: { _tag: "DesktopAppUnreachableError" },
+        });
         expect(development.received).toHaveLength(0);
       }).pipe(Effect.provideService(HostProcess.HomeDirectory, root), Effect.scoped),
     ),

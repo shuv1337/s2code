@@ -38,6 +38,10 @@ export const WRAPPED_VENDOR_NAMES: Readonly<Record<string, string>> = {
   muse: "Muse Code",
 };
 
+/** The retired Grok driver lists no models, so everything it ran goes by its vendor's name. */
+export const retiredVendorName = (driver: string | null) =>
+  driver === "grok" ? WRAPPED_VENDOR_NAMES[driver] : undefined;
+
 export function wrappedFamilyOf(driver: string | null, model: string): WrappedFamily {
   if (/claude/i.test(model)) return "claude";
   if (/gemini/i.test(model)) return "gemini";

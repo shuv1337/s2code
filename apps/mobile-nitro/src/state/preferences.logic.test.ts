@@ -108,6 +108,7 @@ describe("decodePreferences", () => {
       workingShelfIncludeGrouped: false,
       workingShelfFirst: true,
       boringSidebarEnabled: true,
+      foldBackgroundUpdates: true,
       labsWarningAccepted: true,
       useLastProjectForNewThreads: false,
       lastThreadProject: { environmentId: "env-1", projectId: "proj-1" },

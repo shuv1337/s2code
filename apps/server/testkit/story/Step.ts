@@ -72,7 +72,7 @@ export type Step =
       readonly expected: boolean;
     }
   | { readonly _tag: "ResumeQueuedRuns" }
-  | { readonly _tag: "FailWrites"; readonly failing: boolean }
+  | { readonly _tag: "FailWrites"; readonly failing: boolean | "refused" }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Perform";
@@ -181,8 +181,8 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 
-/** While `failing`, every event write fails with SQLITE_FULL. */
-export const failWrites = (failing: boolean): Step => ({ _tag: "FailWrites", failing });
+/** While `failing`, every event write fails with SQLITE_FULL, or with a constraint when "refused". */
+export const failWrites = (failing: boolean | "refused"): Step => ({ _tag: "FailWrites", failing });
 
 /** Reads or changes the server where no command or provider event reaches, or checks a service. */
 export const perform = <E>(

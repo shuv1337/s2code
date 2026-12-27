@@ -281,6 +281,9 @@ import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { claudeBackgroundMcpTaskInput } from "./claude_background_mcp_task/input.ts";
 import { assertClaudeBackgroundMcpTaskOutput } from "./claude_background_mcp_task/output.ts";
 
+import { claudeAutoModeBlockedInput } from "./claude_auto_mode_blocked/input.ts";
+import { assertClaudeAutoModeBlockedOutput } from "./claude_auto_mode_blocked/output.ts";
+
 export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixture> = [
   {
     name: "grok_auto_blocked_command",
@@ -567,6 +570,21 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         transcriptFile: new URL("./claude_auto_mode/claude_transcript.ndjson", import.meta.url),
         modelSelection: CLAUDE_MODEL_SELECTION,
         assertOutput: assertClaudeAutoModeOutput,
+      },
+    ],
+  },
+  {
+    name: "claude_auto_mode_blocked",
+    buildInput: claudeAutoModeBlockedInput,
+    providers: [
+      {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        transcriptFile: new URL(
+          "./claude_auto_mode_blocked/claude_transcript.ndjson",
+          import.meta.url,
+        ),
+        modelSelection: CLAUDE_MODEL_SELECTION,
+        assertOutput: assertClaudeAutoModeBlockedOutput,
       },
     ],
   },

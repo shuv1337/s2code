@@ -185,4 +185,15 @@ describe("DesktopEnvironment", () => {
       assert.equal(production.stateDir, "/Users/alice/.s2code-v2/userdata");
     }),
   );
+
+  it.effect("ignores a relative XDG_CONFIG_HOME", () =>
+    Effect.gen(function* () {
+      const environment = yield* makeEnvironment(
+        { platform: "linux", homeDirectory: "/home/alice" },
+        { XDG_CONFIG_HOME: "config" },
+      );
+
+      assert.equal(environment.appDataDirectory, "/home/alice/.config");
+    }),
+  );
 });

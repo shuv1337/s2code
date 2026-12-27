@@ -565,8 +565,10 @@ function unavailableRequirement(
   if (error.accessHint !== undefined) return error.accessHint;
   const requirement = requirementOf(error.provider);
   if (requirement === undefined) return undefined;
-  if (error.reason === "missing-tool") return requirement.missing;
-  return requirement.unauthenticated ?? error.detail;
+  return (
+    (error.reason === "missing-tool" ? requirement.missing : requirement.unauthenticated) ??
+    error.detail
+  );
 }
 
 function repositoryReadError(

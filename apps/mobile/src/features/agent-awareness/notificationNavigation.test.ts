@@ -1,9 +1,15 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { NotificationResponse } from "expo-notifications";
 import * as Notifications from "expo-notifications";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
-import { installAgentNotificationNavigation } from "./notificationNavigation";
+import { setAndroidThreadOnScreen } from "./androidNotifications";
+import {
+  installAgentNotificationNavigation,
+  setAgentNotificationPathname,
+  showAgentNotificationThread,
+} from "./notificationNavigation";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 
 import {
@@ -325,6 +331,45 @@ describe("installAgentNotificationNavigation", () => {
       }
     },
   );
+
+  it("keeps only the open thread's alerts quiet when its id has a colon", async () => {
+    vi.mocked(Notifications.getLastNotificationResponseAsync).mockReset().mockResolvedValue(null);
+    const dispose = installAgentNotificationNavigation(vi.fn());
+    const { handleNotification } = vi
+      .mocked(Notifications.setNotificationHandler)
+      .mock.calls.at(-1)![0]!;
+    const showsBanner = async (threadId: string) => {
+      const deepLink = `/threads/env/${encodeURIComponent(threadId)}`;
+      const { notification } = responseWithData({ deepLink }) as NotificationResponse;
+      return (await handleNotification(notification)).shouldShowBanner;
+    };
+
+    const hideThread = showAgentNotificationThread({
+      environmentId: EnvironmentId.make("env"),
+      threadId: ThreadId.make("mcp:launch:1"),
+    });
+    try {
+      setAgentNotificationPathname("/threads/env/mcp:launch:1/files");
+      expect(setAndroidThreadOnScreen).toHaveBeenLastCalledWith("/threads/env/mcp%3Alaunch%3A1");
+      expect(await showsBanner("mcp:launch:1")).toBe(false);
+      expect(await showsBanner("mcp:launch:2")).toBe(true);
+
+      // React Navigation's path while the side inspector is open on a wide layout.
+      setAgentNotificationPathname("/threads/env/mcp:launch:1?inspector=%5Bobject%20Object%5D");
+      expect(setAndroidThreadOnScreen).toHaveBeenLastCalledWith("/threads/env/mcp%3Alaunch%3A1");
+      expect(await showsBanner("mcp:launch:1")).toBe(false);
+      expect(await showsBanner("mcp:launch:2")).toBe(true);
+
+      hideThread();
+      setAgentNotificationPathname("/");
+      expect(setAndroidThreadOnScreen).toHaveBeenLastCalledWith(null);
+      expect(await showsBanner("mcp:launch:1")).toBe(true);
+    } finally {
+      hideThread();
+      setAgentNotificationPathname("/");
+      dispose();
+    }
+  });
 
   it("skips consuming the cold-start notification intent if disposed before root navigation is ready", async () => {
     const response = responseWithData({

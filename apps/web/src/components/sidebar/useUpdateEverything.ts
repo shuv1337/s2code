@@ -14,7 +14,7 @@ import {
   getProviderUpdateRunOutcome,
   type ProviderUpdateRunOutcome,
 } from "@t3tools/client-runtime/provider-update-all";
-import { useProviderUpdates } from "../ProviderUpdatesAction";
+import { useProviderUpdates, useUncheckedProvidersNote } from "../ProviderUpdatesAction";
 import { canUpdateServer, type ServerUpdateOutcome, useServerUpdate } from "../ServerUpdateAction";
 import {
   closeFinishedUpdateRun,
@@ -83,6 +83,7 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
   const moving = previewServers.filter((server) => server.trackOnly !== true);
   const restarts = collectRestartingMachines(machines, moving, localUpdateVersion !== null);
   const providers = useProviderUpdates();
+  const uncheckedProvidersNote = useUncheckedProvidersNote();
   const updateServer = useServerUpdate();
   const stageServerUpdate = useAtomCommand(serverEnvironment.stageServerUpdate, {
     reportFailure: false,
@@ -105,6 +106,7 @@ export function useUpdateEverything(localUpdateVersion: string | null) {
     machines,
     ...view,
     restarts,
+    uncheckedProvidersNote,
     run: async ({
       downloadLocal,
       resolveInstallVersion,

@@ -120,7 +120,7 @@ export function credentialRejectionHint(input: CredentialOrigin): string {
       return `GitHub rejected the server environment token for ${host}. ${variables} overrides the gh login. Update or unset it where the server starts and restart the server, or save a token in ${SETTINGS}. ${GIT_ACCESS}`;
     }
     case "settings":
-      return `GitHub rejected the saved token for ${host}. Replace or remove it in ${SETTINGS}. ${GIT_ACCESS}`;
+      return `GitHub rejected the token saved in Settings for ${host}. Replace or remove it in ${SETTINGS}. ${GIT_ACCESS}`;
     case "app":
       return `GitHub rejected the app sign-in for ${host}. Sign in again under ${SETTINGS}. ${GIT_ACCESS}`;
     case "gh":
@@ -135,7 +135,7 @@ export class GitHubCliMissingError extends Schema.TaggedError<GitHubCliMissingEr
   { host: Schema.String },
 ) {
   override get message(): string {
-    return `The server could not find the GitHub CLI for ${this.host}. Connect an account in ${SETTINGS} or install gh on the server and run \`gh auth login --hostname ${this.host}\`. ${GIT_ACCESS}`;
+    return `The server could not find the GitHub CLI for ${this.host}. Connect an account in ${SETTINGS} or set ${isGitHubDotCom(this.host) ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN and GH_HOST"}, or install gh on the server and run \`gh auth login --hostname ${this.host}\`. ${GIT_ACCESS}`;
   }
 
   get userFacingDetail(): string {
