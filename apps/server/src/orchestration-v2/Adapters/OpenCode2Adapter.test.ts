@@ -4971,6 +4971,63 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect(
+    "cancels a stale MCP add on reconnect and removes the restored server after its add",
+    () =>
+      Effect.gen(function* () {
+        const mcp = yield* McpProviderSessions.McpProviderSessions;
+        yield* Effect.addFinalizer(() => mcp.clear(threadId));
+        yield* setMcpSession(mcp);
+        const restoring = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const calls: string[] = [];
+        let requests = 0;
+        const { harness, thread } = yield* openResumed(
+          [
+            ...addT3At(WORK),
+            ...promptSeq("<any>", PROMPT_ID),
+            ...reconnected({}, "succeeded", {}, [], addT3At(WORK)),
+            ...req("mcp.remove", { server: movedServer, "location[directory]": WORK }),
+          ],
+          {
+            beforeResponse: (path) => {
+              if (!path.endsWith(movedServer)) return Effect.void;
+              requests += 1;
+              if (requests === 1) {
+                return Effect.never.pipe(
+                  Effect.onInterrupt(() => Effect.sync(() => calls.push("interrupted"))),
+                );
+              }
+              if (requests === 2) {
+                calls.push("restoring");
+                return Deferred.succeed(restoring, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.tap(Effect.sync(() => calls.push("restored"))),
+                );
+              }
+              calls.push("removed");
+              return Effect.void;
+            },
+          },
+        );
+        const turn = yield* thread.turn("hi").pipe(Effect.forkScoped);
+        // Both the initial start and the restore outlive the turn's inventory deadline.
+        yield* TestClock.adjust("5 seconds");
+        yield* Deferred.await(restoring);
+        yield* TestClock.adjust("5 seconds");
+        assert.deepEqual(calls, ["interrupted", "restoring"]);
+        assert.equal((yield* Fiber.join(turn)).terminal.status, "completed");
+        const unload = yield* harness.session.unloadThread!({
+          providerThread: thread.currentProviderThread(),
+        }).pipe(Effect.forkScoped);
+        yield* TestClock.adjust(0);
+        assert.isUndefined(unload.pollUnsafe());
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(unload);
+        assert.deepEqual(calls, ["interrupted", "restoring", "restored", "removed"]);
+      }),
+  );
+
   it.effect("removes the moved server once an add the unload outran lands", () =>
     Effect.gen(function* () {
       const mcp = yield* McpProviderSessions.McpProviderSessions;
@@ -5037,14 +5094,19 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         movedTo(movedWorktree),
         ...addT3At(movedWorktree, "<hang>"),
         execOk(),
-        ...req("mcp.remove", { server: movedServer, "location[directory]": movedWorktree }),
         ...req("mcp.remove", { server: movedServer, "location[directory]": WORK }),
+        ...req("mcp.remove", { server: movedServer, "location[directory]": movedWorktree }),
       ]);
       const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
       yield* TestClock.adjust("250 millis");
       assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
       yield* TestClock.adjust("5 seconds");
-      yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });
+      // Unload removes the original server first. Shutdown retries the one blocked on its add.
+      const unload = yield* harness.session.unloadThread!({
+        providerThread: thread.currentProviderThread(),
+      }).pipe(Effect.forkScoped);
+      yield* TestClock.adjust("5 seconds");
+      yield* Fiber.join(unload);
     }),
   );
 

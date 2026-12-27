@@ -1609,6 +1609,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       return goalHoldsTurn(state);
     };
     let client = connection.client;
+    let mcpDisconnected = Deferred.makeUnsafe<never>();
     const sessionScope = yield* Effect.scope;
     const platform = yield* HostProcess.Platform;
     const directoryKey = (directory: string) => {
@@ -5842,31 +5843,29 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         ),
       );
     });
-    // Re-adding an unchanged config keeps its existing connection.
-    const addT3Mcp = Effect.fnUntraced(function* (registration: McpRegistration) {
-      return yield* client.mcp
-        .add({
-          server: registration.name,
-          location: { directory: registration.directory },
-          config: new Mcp.RemoteConfig({
-            type: "remote",
-            url: registration.url,
-            headers: { Authorization: registration.credential },
-            oauth: false,
-          }),
-        })
-        .pipe(
-          Effect.timeout(INVENTORY_TIMEOUT),
-          Effect.as(true),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Could not add an MCP server to OpenCode.", {
-              server: registration.name,
-              errorTag: causeErrorTag(cause),
-              reasonCount: cause.reasons.length,
-            }).pipe(Effect.as(false)),
-          ),
-        );
-    });
+    const addT3Mcp = (registration: McpRegistration) =>
+      addMcp(
+        registration,
+        new Mcp.RemoteConfig({
+          type: "remote",
+          url: registration.url,
+          headers: { Authorization: registration.credential },
+          oauth: false,
+        }),
+      );
+
+    const restoreT3Mcp = (registration: McpRegistration) =>
+      addT3Mcp(registration).pipe(
+        Effect.timeout(INVENTORY_TIMEOUT),
+        Effect.as(true),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not add an MCP server to OpenCode.", {
+            server: registration.name,
+            errorTag: causeErrorTag(cause),
+            reasonCount: cause.reasons.length,
+          }).pipe(Effect.as(false)),
+        ),
+      );
 
     const reconnectOnce = Effect.gen(function* () {
       // Release the borrow on every failure, including reconnect interruption, so spawned servers can idle-stop.
@@ -5895,6 +5894,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         },
       };
       currentScope = scope;
+      const disconnected = mcpDisconnected;
+      mcpDisconnected = Deferred.makeUnsafe<never>();
+      yield* Deferred.interrupt(disconnected);
       yield* Scope.close(previous, Exit.void);
       // A restarted server forgets runtime MCP registrations, even if a turn is still open in T3.
       const registrations: Array<{ state: ThreadState; registration: McpRegistration }> = [];
@@ -5914,10 +5916,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
           ({ state, registration }) =>
             Effect.gen(function* () {
               if (threads.get(state.sessionId) !== state) return;
-              if (yield* addT3Mcp(registration)) {
-                state.mcp = [...state.mcp, registration];
-                restored = true;
-              }
+              // Unload must queue a removal even if the restore outlives this wait.
+              state.mcp = [...state.mcp, registration];
+              if (yield* restoreT3Mcp(registration)) restored = true;
             }),
           { concurrency: 4, discard: true },
         ).pipe(Effect.timeout(INVENTORY_TIMEOUT), Effect.ignore);
@@ -6604,9 +6605,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
     const addMcp = (mcp: McpAddress, config: Mcp.LocalConfig | Mcp.RemoteConfig) =>
       writeMcp(
         mcp,
-        client.mcp
-          .add({ server: mcp.name, location: { directory: mcp.directory }, config })
-          .pipe(Effect.timeout(MCP_WRITE_TIMEOUT)),
+        // Unload leaves the add running ahead of its removal. Only a new connection retires it.
+        Effect.raceFirst(
+          Deferred.await(mcpDisconnected),
+          client.mcp
+            .add({ server: mcp.name, location: { directory: mcp.directory }, config })
+            .pipe(Effect.timeout(MCP_WRITE_TIMEOUT)),
+        ),
       ).pipe(Effect.flatMap(Fiber.join));
 
     /** False when OpenCode refused or has not answered in time; the removal then goes on by itself. */
@@ -6689,7 +6694,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       // Tracked as established only once added, so a failed add still counts as new to the next turn.
       const follow = Effect.gen(function* () {
         // Shutdown can interrupt an add that OpenCode still applies.
-        const added = yield* addT3Mcp(registration).pipe(
+        const added = yield* restoreT3Mcp(registration).pipe(
           Effect.onInterrupt(() => removeMcp(registration)),
         );
         const live = threads.get(state.sessionId) === state;
@@ -6841,15 +6846,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
       let settle = mcp.connected === undefined;
       // Idle Location eviction drops runtime MCP servers without clearing T3's cache.
       // Re-adding an unchanged config keeps its existing connection, or its failure.
-      yield* addMcp(
-        mcp,
-        new Mcp.RemoteConfig({
-          type: "remote",
-          url: mcp.url,
-          headers: { Authorization: mcp.credential },
-          oauth: false,
-        }),
-      );
+      yield* addT3Mcp(mcp);
       if (mcp.connected) return true;
       // An add or connect cut short leaves the server pending for good on OpenCode 2.4.0.
       let status = yield* readStatus.pipe(
