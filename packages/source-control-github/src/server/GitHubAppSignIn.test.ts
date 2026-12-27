@@ -33,6 +33,7 @@ import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
 
 type Reply = { readonly status?: number; readonly body: unknown };
 interface Sent {
+  readonly method: string;
   readonly host: string;
   readonly path: string;
   readonly form: URLSearchParams;
@@ -71,6 +72,7 @@ function harness(options: {
     const body =
       request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
     const sent: Sent = {
+      method: request.method,
       host: url.host,
       path: url.pathname,
       form: new URLSearchParams(body),
@@ -451,12 +453,8 @@ describe("GitHub requests with the app sign-in", () => {
     () => {
       vi.stubEnv("GH_TOKEN", "stale-server-token");
       const { layer, requests } = harness({
-        handle: (sent) => {
-          if (sent.body.includes("query PullRequestNodeId")) {
-            return { body: { data: { repository: { pullRequest: { id: "PR_7" } } } } };
-          }
-          return sent.token === "gh-token" ? answerUser(sent) : { status: 401, body: {} };
-        },
+        handle: (sent) =>
+          sent.token === "gh-token" ? answerUser(sent) : { status: 401, body: {} },
       });
       return Effect.gen(function* () {
         const prs = yield* GitHubPullRequestProvider.make;
@@ -485,9 +483,10 @@ describe("GitHub requests with the app sign-in", () => {
         expect(link.detail).toBe(read.accessHint);
         const update = yield* Effect.flip(prs.updateChangeRequest!({ ...ref, body: "new body" }));
         expect(update.accessHint).toBe(read.accessHint);
-        expect(
-          requests.filter((sent) => sent.body.includes("mutation UpdatePullRequest")),
-        ).toHaveLength(1);
+        const updates = requests.filter((sent) => sent.method === "PATCH");
+        expect(updates).toHaveLength(1);
+        expect(updates[0]?.path).toBe("/repos/acme/web/pulls/7");
+        expect(JSON.parse(updates[0]!.body)).toEqual({ body: "new body" });
         expect(requests.every((sent) => sent.token === "stale-server-token")).toBe(true);
 
         vi.stubEnv("GH_TOKEN", "");
