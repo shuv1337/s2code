@@ -122,6 +122,8 @@ import * as Path from "effect/Path";
 import * as FileSystem from "effect/FileSystem";
 import * as Config from "effect/Config";
 
+import * as LaunchNotices from "../mcp/LaunchNotices.ts";
+
 const layerOfflineHttpClient = Layer.succeed(
   HttpClient.HttpClient,
   HttpClient.make((request) =>
@@ -316,6 +318,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
   Layer.mock(ProviderAccountSync.ProviderAccountSync)({}),
   PeerLinkRequests.layer,
   RemoteDelegation.layer,
+  LaunchNotices.layer,
   ThreadHandoff.layer,
   HandoffImport.layer,
   ThreadIssueService.layer,

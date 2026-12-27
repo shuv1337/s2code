@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as ServerConfig from "../config.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -97,6 +98,7 @@ const dependencies = (
     Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
     Layer.mock(ProjectService.ProjectService)({}),
     Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+    SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer)),
     Layer.mock(GitVcsDriver.GitVcsDriver)({}),
     Layer.mock(SecretRequests.SecretRequests)({}),
     Layer.mock(RemoteDelegation.RemoteDelegation)({}),

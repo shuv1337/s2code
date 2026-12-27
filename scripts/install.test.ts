@@ -312,6 +312,41 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
   },
 );
 
+describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("install.sh t3 command", () => {
+  // The fork refuses every desktop-owned link, including a newer nightly.
+  it("keeps a desktop launcher that runs a newer build than the default channel", async () => {
+    await using dir = await NodeFSP.mkdtempDisposable(
+      NodePath.join(NodeOS.tmpdir(), "s2code-desktop-link-"),
+    );
+    const root = dir.path;
+    const home = NodePath.join(root, "home");
+    const binDir = NodePath.join(root, "bin");
+    const link = NodePath.join(binDir, "s2code-nightly");
+    const desktop = NodePath.join(home, "bin/t3");
+    await NodeFSP.mkdir(binDir);
+    await NodeFSP.mkdir(NodePath.dirname(desktop), { recursive: true });
+    await NodeFSP.writeFile(desktop, "#!/bin/sh\necho 's2code v1.2.4-nightly.20261226.1'\n", {
+      mode: 0o755,
+    });
+    await NodeFSP.symlink(desktop, link);
+    await NodeFSP.writeFile(
+      NodePath.join(binDir, "curl"),
+      `#!/bin/sh\nfor out; do :; done\necho '[{"tag_name": "v1.2.3-nightly.20261225.1"}]' > "$out"\nprintf 200\n`,
+      { mode: 0o755 },
+    );
+    const result = await installOver({
+      root,
+      script: "install.sh",
+      home,
+      binDir,
+      env: { S2CODE_VERSION: "", PATH: `${binDir}:/usr/bin:/bin` },
+    });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("Refusing to replace a command owned by another installation");
+    expect(await NodeFSP.readlink(link)).toBe(desktop);
+  });
+});
+
 /** Runs an installer for a version that is already unpacked, so only the s2code command step runs. */
 async function installOver(input: {
   readonly script: "install.sh" | "install.ps1";

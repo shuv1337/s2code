@@ -61,6 +61,8 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
+import * as LaunchNotices from "../../LaunchNotices.ts";
+
 const shared = {
   success: Project,
   failure: OrchestratorMcpFailure,
@@ -268,6 +270,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   dependencies: [
     ...shared.dependencies,
     ThreadLaunchService.ThreadLaunchService,
+    LaunchNotices.LaunchNotices,
     ManagedProjectFolders.ManagedProjectFolders,
     GitVcsDriver.GitVcsDriver,
     FileSystem.FileSystem,

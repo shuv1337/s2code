@@ -1509,7 +1509,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     .spawn(
       ChildProcess.make(containedSpawnCommand.command, containedSpawnCommand.args, {
         ...(options.spawn.cwd ? { cwd: options.spawn.cwd } : {}),
-        ...(spawnEnvironment ? { env: spawnEnvironment } : {}),
+        ...(spawnEnvironment || scopedLaunch?.env
+          ? { env: { ...spawnEnvironment, ...scopedLaunch?.env } }
+          : {}),
         extendEnv: spawnExtendsEnv(options.spawn),
         // Windows `detached` gives the child its own console, which breaks stdio pipes through
         // `.cmd` shims; taskkill /T cleans up the tree there without it.
@@ -1796,17 +1798,18 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           Option.isSome(gate) &&
           gate.value.active &&
           notification.sessionId === gate.value.sessionId;
-        if (
-          loadingThisSession &&
-          sessionUpdateCountsAsLoadReplayActivity(notification, gate.value.sessionId)
-        ) {
-          const lastActivityAtMillis = yield* Clock.currentTimeMillis;
-          yield* Ref.set(
-            sessionLoadGateRef,
-            Option.some({
-              ...gate.value,
-              lastActivityAtMillis,
-            }),
+        if (loadingThisSession) {
+          const lastActivityAtNanos = yield* Clock.monotonicTimeNanos;
+          const lastActivityAtMillis = sessionUpdateCountsAsLoadReplayActivity(
+            notification,
+            gate.value.sessionId,
+          )
+            ? yield* Clock.currentTimeMillis
+            : gate.value.lastActivityAtMillis;
+          yield* Ref.update(sessionLoadGateRef, (current) =>
+            Option.isSome(current) && current.value.sessionId === notification.sessionId
+              ? Option.some({ ...current.value, lastActivityAtNanos, lastActivityAtMillis })
+              : current,
           );
         }
         if (sessionUpdateIsReplay(notification)) {
@@ -2151,11 +2154,25 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             active: true,
             sessionId: loadPayload.sessionId,
             lastActivityAtMillis: undefined,
+            lastActivityAtNanos: yield* Clock.monotonicTimeNanos,
             idleGap: sessionLoadReplayIdleGap,
             initializeResult,
           }),
         );
 
+        // A long history can take longer than the deadline to replay, so the deadline counts from
+        // the last replayed update, not from the request.
+        const replayWentIdle = Effect.gen(function* () {
+          while (true) {
+            const gate = yield* Ref.get(sessionLoadGateRef);
+            if (Option.isNone(gate)) return yield* Effect.sleep(sessionLoadTimeout);
+            const idleUntil =
+              gate.value.lastActivityAtNanos + Duration.toNanosUnsafe(sessionLoadTimeout);
+            const now = yield* Clock.monotonicTimeNanos;
+            if (now >= idleUntil) return;
+            yield* Effect.sleep(Duration.nanos(idleUntil - now));
+          }
+        });
         yield* cancelLateSessionLoad;
         return yield* Effect.gen(function* () {
           yield* logRequest({
@@ -2168,7 +2185,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           // still bounds it and the runtime scope cancels it on shutdown.
           const responseFiber = yield* acp.agent
             .loadSession(loadPayload)
-            .pipe(Effect.timeoutOption(sessionLoadTimeout), Effect.forkIn(runtimeScope));
+            .pipe(
+              Effect.asSome,
+              Effect.raceFirst(
+                replayWentIdle.pipe(Effect.as(Option.none<EffectAcpSchema.LoadSessionResponse>())),
+              ),
+              Effect.forkIn(runtimeScope),
+            );
           const awaitResponse = Fiber.join(responseFiber).pipe(
             Effect.map(Option.map((response) => ({ response, provisional: false }))),
           );
@@ -2187,10 +2210,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 })
               : awaitResponse;
           const loaded = yield* loadOrReplayIdle.pipe(
-            Effect.timeoutOption(sessionLoadTimeout),
             Effect.flatMap((result) =>
               Effect.fromOption(
-                Option.flatten(result),
+                result,
                 () =>
                   new EffectAcpErrors.AcpTransportError({
                     operation: "call-rpc",

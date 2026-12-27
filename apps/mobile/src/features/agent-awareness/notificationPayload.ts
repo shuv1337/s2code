@@ -1,3 +1,4 @@
+import { parseActiveThreadPath } from "../keyboard/hardwareKeyboardCommands";
 import { EnvironmentId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
 import { IosPushAlertData } from "@t3tools/contracts/iosPush";
 import * as Option from "effect/Option";
@@ -47,9 +48,24 @@ function threadFromDeepLink(value: string): AgentNotificationThread | null {
   }
 }
 
+function encodeThreadDeepLink(input: {
+  readonly environmentId: string;
+  readonly threadId: string;
+}): string | null {
+  if (input.environmentId.length === 0 || input.threadId.length === 0) {
+    return null;
+  }
+  try {
+    return `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Encoded like the links in alerts; navigation paths leave characters such as `:` plain. */
 export function threadDeepLinkOnScreen(pathname: string): string | null {
-  const match = /^\/threads\/([^/]+)\/([^/]+)(?:\/|$)/.exec(pathname);
-  return match?.[1] && match[2] ? `/threads/${match[1]}/${match[2]}` : null;
+  const thread = parseActiveThreadPath(pathname);
+  return thread && encodeThreadDeepLink(thread);
 }
 
 export function sameNotificationThread(a: AgentNotificationThread, b: AgentNotificationThread) {

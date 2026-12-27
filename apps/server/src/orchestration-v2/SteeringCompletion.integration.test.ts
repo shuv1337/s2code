@@ -2520,10 +2520,18 @@ it.effect("does not re-deliver a queued delegated wake that Stop dropped", () =>
         accepted.subagents.find((task) => task.id === taskId)?.completionDelivery?.state,
         "delivered",
       );
-      // Stop ends the turn and the provider drops the queued wake unread.
+      // The provider drop marks the result unread. Only Stop cancels it when the run ends.
+      const wake = accepted.turnItems.find(
+        (item) => item.runId === userRun.runId && item.type === "notification",
+      );
+      assert.isDefined(wake);
+      assert.equal(wake.status, "completed");
       const wakeDropped = yield* orchestrator.streamDomainEvents.pipe(
         Stream.filter(
-          (event) => event.type === "turn-item.updated" && event.payload.status === "cancelled",
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.id === wake.id &&
+            event.payload.status === "pending",
         ),
         Stream.take(1),
         Stream.runDrain,
@@ -2553,6 +2561,7 @@ it.effect("does not re-deliver a queued delegated wake that Stop dropped", () =>
       yield* worker.drain();
       yield* Fiber.join(sentinelDequeued);
       const final = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(final.turnItems.find((item) => item.id === wake.id)?.status, "cancelled");
       assert.equal(
         final.subagents.find((task) => task.id === taskId)?.completionDelivery?.state,
         "delivered",

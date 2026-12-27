@@ -28,6 +28,7 @@ import {
 import { reviewBody, toMergeability, workflowRunIdOf } from "./gitHubPullRequestJson.ts";
 import * as Arr from "effect/Array";
 import type {
+  GitHubPullRequestChecksRead,
   GitHubPullRequestCore,
   GitHubPullRequestListItem,
   GitHubUnfinishedWorkflowRun,
@@ -87,11 +88,6 @@ const CAPABILITIES: PullRequestCapabilities = {
   // after a push is CI that never started rather than a read that saw nothing.
   checksAlwaysReport: true,
   withheldFileDiff: true,
-};
-
-const UNAVAILABLE_REQUIREMENT = {
-  missing:
-    "The server could not find the GitHub CLI. Connect an account in Settings → Source control & issues or install gh on the server and run `gh auth login`. Git remote access can use different credentials from the GitHub API.",
 };
 
 /**
@@ -449,7 +445,7 @@ export const make = Effect.gen(function* () {
 
   const readApprovals = (
     input: NumberedRef,
-    pullRequest: GitHubPullRequestCore,
+    pullRequest: GitHubPullRequestChecksRead,
   ): Effect.Effect<
     { readonly runs: ReadonlyArray<GitHubWorkflowRunApproval>; readonly unavailable: boolean },
     GitHubPullRequestApi.GitHubPullRequestApiError
@@ -597,7 +593,8 @@ export const make = Effect.gen(function* () {
   const provider = {
     kind: SourceControlProviderKind.make("github"),
     capabilities: CAPABILITIES,
-    unavailableRequirement: UNAVAILABLE_REQUIREMENT,
+    // What works differs per host, so the error's own detail says it.
+    unavailableRequirement: {},
     readsPublicHostWithoutCheckout: true,
     batchesReads: true,
     mergeMessageRewrite: removeAgentCredits,

@@ -249,7 +249,7 @@ function makeSubcommandEntries(
     {
       name: "feedback",
       description:
-        "Send feedback about S2Code. Set Agent feedback to Automatic in Settings > Maintenance to send from the CLI. To review a report first, ask your agent in a thread.",
+        "Use --thread <id> to review feedback in S2Code with When I ask or Automatic. Without --thread, sending requires Automatic.",
       load: () => import("./cli/feedback.ts").then((m) => m.feedbackCommand),
     },
     {
@@ -405,6 +405,8 @@ async function buildCli({
       ),
     ),
     Command.withSubcommands(subcommands),
+    // Scripts read a command's result from stdout. runServerCommand switches this back.
+    Command.provideSync(References.LogToStderr, true),
   );
 }
 

@@ -92,6 +92,7 @@ const createRun = Effect.fn(function* (
   threadId: ThreadId,
   status: OrchestrationV2Run["status"] = "completed",
   ordinal = 1,
+  overrides: Partial<OrchestrationV2Run> = {},
   at = old,
 ) {
   const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -117,6 +118,7 @@ const createRun = Effect.fn(function* (
       completedAt: ["completed", "rolled_back", "failed"].includes(status) ? at : null,
       checkpointId: null,
       contextHandoffId: null,
+      ...overrides,
     },
   });
   return runId;
@@ -300,7 +302,7 @@ it.effect(
       yield* createSecretCard(secret, yield* createRun(secret));
       const movedPastSecret = yield* createThread("completed-after-secret");
       yield* createSecretCard(movedPastSecret, yield* createRun(movedPastSecret));
-      yield* createRun(movedPastSecret, "completed", 2, DateTime.add(old, { seconds: 1 }));
+      yield* createRun(movedPastSecret, "completed", 2, {}, DateTime.add(old, { seconds: 1 }));
       // A scheduled check's blank reply is quiet; a report is not.
       const checks = new Map<string, ThreadId>();
       for (const [name, reply] of [
@@ -410,6 +412,68 @@ it.effect(
         "ProjectionStoreThreadNotFoundError",
       );
     }).pipe(Effect.provide(layerSql)),
+);
+
+// regression: #18386
+it.effect("sql: blocked tool calls hold settlement until the user opens the thread", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const denied = yield* createThread("denied");
+    const deniedRun = yield* createRun(denied, "completed", 1, { permissionDenied: true });
+    const held = yield* createThread("denied-held-successor");
+    const heldBehind = yield* createRun(held, "completed", 1, { permissionDenied: true });
+    yield* createRun(held, "queued", 2, { queueHeld: true });
+    const opened = yield* createThread("denied-opened", { lastVisitedAt: old });
+    yield* createRun(opened, "completed", 1, { permissionDenied: true });
+    const reopened = yield* createThread("denied-visited-before", {
+      lastVisitedAt: DateTime.subtract(old, { minutes: 1 }),
+    });
+    yield* createRun(reopened, "completed", 1, { permissionDenied: true });
+    const answered = yield* createThread("denied-answered");
+    yield* createRun(answered, "completed", 1, { permissionDenied: true });
+    const answer = yield* createRun(answered, "completed", 2);
+
+    const candidates = yield* store.getSettlementCandidates();
+    const settles = (threadId: ThreadId) =>
+      ThreadSettlementService.resolveAutoSettlementAt({
+        thread: candidates.find((thread) => thread.id === threadId)!,
+        pullRequest: null,
+        nowMs: DateTime.toEpochMillis(now),
+        autoSettleAfterDays: 7,
+        autoSettleOnMerge: false,
+      }) !== null;
+    assert.deepEqual([denied, held, reopened, opened, answered].map(settles), [
+      false,
+      false,
+      false,
+      true,
+      true,
+    ]);
+    // A delegated thread's outcome goes to its parent, so nobody has to open it.
+    const blocked = candidates.find((thread) => thread.id === denied)!;
+    const lineage = { ...blocked.lineage, relationshipToParent: "subagent" as const };
+    assert.isTrue(
+      ThreadSettlementService.isAutoSettlementCandidate(
+        { ...blocked, lineage },
+        DateTime.toEpochMillis(now),
+      ),
+    );
+
+    const { threads } = yield* store.getShellSnapshot({ location: "active" });
+    for (const [threadId, runId, permissionDenied] of [
+      [denied, deniedRun, true],
+      [held, heldBehind, true],
+      [answered, answer, false],
+    ] as const) {
+      const memory = ProjectionStore.threadShellFromProjection(
+        yield* store.getThreadProjection(threadId),
+      );
+      for (const shell of [threads.find((thread) => thread.id === threadId)!, memory]) {
+        assert.equal(shell.latestRunId, runId);
+        assert.equal(shell.latestRunPermissionDenied, permissionDenied);
+      }
+    }
+  }).pipe(Effect.provide(layerSql)),
 );
 
 const pullRequestLink = (number: number) => ({

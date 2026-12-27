@@ -106,6 +106,8 @@ Run `s2code connect request status` to check progress or `s2code connect request
 
 ## Pair over a LAN or private network
 
+- **Plain HTTP on a LAN**: A link can use a machine's plain `http://` IP address in a private range (`10.x`, `172.16–31.x`, `192.168.x`) when it is the only kind of address offered. If you also offer an HTTPS, Tailscale, or S2 Connect address, as picking a machine from the list does when it has one, the link uses only that and never falls back to plain HTTP. Forget an existing encrypted link before switching to plain HTTP. Plain HTTP to any other address or hostname is refused, except loopback and Tailscale addresses. If the server sends its requests through a proxy, add the exact LAN address to `NO_PROXY` (ranges like `192.168.0.0/16` don't work). Otherwise the link's credentials pass through the proxy unencrypted.
+
 Use direct pairing when the other device can reach the host's network address.
 
 On a desktop host, open **Settings → Sharing & access**, enable **Network access**,
