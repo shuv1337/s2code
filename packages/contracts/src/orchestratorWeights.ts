@@ -95,10 +95,7 @@ export const OrchestratorWeightsSnapshot = Schema.Struct({
 export type OrchestratorWeightsSnapshot = typeof OrchestratorWeightsSnapshot.Type;
 
 export const OrchestratorRecordTrialsInput = Schema.Struct({
-  trials: Schema.Array(OrchestratorTrialInput).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(50),
-  ),
+  trials: Schema.Array(OrchestratorTrialInput).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
 });
 export type OrchestratorRecordTrialsInput = typeof OrchestratorRecordTrialsInput.Type;
 
@@ -174,13 +171,14 @@ export function summarizeOrchestratorTrials(
       ),
     };
   });
-  const newestFirst = trials.toSorted((left, right) =>
+  const newestFirst = [...trials].sort((left, right) =>
     right.recordedAt.localeCompare(left.recordedAt),
   );
   return {
     rubric: { ...rubric },
-    models: models.toSorted(
-      (left, right) => right.weightedScore - left.weightedScore || right.trialCount - left.trialCount,
+    models: models.sort(
+      (left, right) =>
+        right.weightedScore - left.weightedScore || right.trialCount - left.trialCount,
     ),
     recentTrials: newestFirst.slice(0, ORCHESTRATOR_RECENT_TRIALS),
     trialCount: trials.length,
