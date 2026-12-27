@@ -40,7 +40,7 @@ export const OrchestratorCriterionScores = CriterionScoresFields;
 export type OrchestratorCriterionScores = typeof OrchestratorCriterionScores.Type;
 
 /** True when a trial judged at least one rubric criterion. Unknown keys never count. */
-export const hasJudgedCriterion = (scores: OrchestratorCriterionScores) =>
+const hasJudgedCriterion = (scores: OrchestratorCriterionScores) =>
   ORCHESTRATOR_RUBRIC_CRITERIA.some((criterion) => scores[criterion] !== undefined);
 
 /** Recorded scores must judge something, so an empty object cannot create a measured model. */
@@ -134,9 +134,9 @@ export class OrchestratorWeightsError extends Schema.TaggedError<OrchestratorWei
 /** The store keeps at most this many trials, dropping the oldest. */
 export const ORCHESTRATOR_MAX_TRIALS = 500;
 /** Trials listed in a snapshot's `recentTrials`. */
-export const ORCHESTRATOR_RECENT_TRIALS = 20;
+const ORCHESTRATOR_RECENT_TRIALS = 20;
 
-export function orchestratorConfidence(trialCount: number): OrchestratorConfidence {
+function orchestratorConfidence(trialCount: number): OrchestratorConfidence {
   if (trialCount >= 5) return "high";
   if (trialCount >= 3) return "medium";
   return "low";
@@ -151,7 +151,7 @@ export const orchestratorTrialKey = (
     : [trial.instanceId, trial.model, trial.task, trial.threadId].join("\u0000");
 
 /** Trials that count as evidence: judged ones, keeping only the newest of each repeated trial. */
-export function countedOrchestratorTrials(
+function countedOrchestratorTrials(
   trials: ReadonlyArray<OrchestratorTrial>,
 ): ReadonlyArray<OrchestratorTrial> {
   const newest = new Map<string, OrchestratorTrial>();

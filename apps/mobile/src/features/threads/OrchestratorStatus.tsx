@@ -373,14 +373,11 @@ function RecentTrials({
     clearingRef.current = true;
     setClearing(true);
     setError(null);
-    try {
-      const result = await clearTrials({ environmentId, input });
-      if (AsyncResult.isFailure(result) && !isAtomCommandInterrupted(result)) {
-        setError(atomCommandFailureMessage(result, m));
-      }
-    } finally {
-      clearingRef.current = false;
-      setClearing(false);
+    const result = await clearTrials({ environmentId, input });
+    clearingRef.current = false;
+    setClearing(false);
+    if (AsyncResult.isFailure(result) && !isAtomCommandInterrupted(result)) {
+      setError(atomCommandFailureMessage(result, m));
     }
   };
   return (
