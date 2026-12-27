@@ -31,6 +31,8 @@ const presentations: Partial<Record<keyof TabStackRoutes | keyof SettingsRoutes,
   ThreadBackgroundWork: sheet(0.82),
   ThreadGuestShare: sheet(0.5),
   ThreadHandoff: sheet(0.6),
+  // A long form: access, weights, trials, and commands.
+  OrchestratorStatus: sheet(0.85),
   ThreadWorkspace: sheet(0.62),
   NativeChildWork: sheet(0.65),
   ThreadGroupEdit: sheet(0.75),

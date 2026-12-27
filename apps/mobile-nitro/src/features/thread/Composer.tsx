@@ -1,3 +1,4 @@
+import { parseOrchestratorSlashCommand } from "@t3tools/client-runtime/state/orchestrator-weights";
 import {
   isProjectOrchestrator,
   projectOrchestratorPrompt,
@@ -207,6 +208,8 @@ import {
   useComposerLocalCommands,
 } from "./composerLocalCommands.ts";
 import { ComposerFeedback } from "./ComposerFeedback.tsx";
+import { clearOrchestratorStatusDismissal } from "./orchestratorStatusDismissal.ts";
+import { orchestratorStatusSection } from "./orchestratorStatusSection.ts";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
 import { useDictation } from "./dictation.ts";
 import { globalVoiceSession } from "../voice/voiceSession.ts";
@@ -911,6 +914,13 @@ export const Composer = memo(function Composer(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const operateDenied = connected && !canOperate;
   const redirectsApproval = (props.run?.approvals.length ?? 0) > 0;
+  const orchestratorThread = isProjectOrchestrator(picks.config, props.threadRef.threadId);
+  // A pending question, approval feedback, or a queued edit sends the draft as typed.
+  const offersOrchestrator =
+    orchestratorThread &&
+    queuedEdit === null &&
+    !redirectsApproval &&
+    (props.run?.userInput ?? null) === null;
   const modelAlias = queuedEdit === null && !redirectsApproval ? picks.modelAlias : undefined;
   const modelUnavailable =
     modelAlias === undefined &&
@@ -1210,15 +1220,19 @@ export const Composer = memo(function Composer(props: {
   const canSendDictation =
     sendOpen && (recording || (transcribing && !dictation.rawAudio)) && !dictation.sendQueued;
   const controls = props.run?.controls;
-  const draftRunsLocally = composerRunsDraftLocally({
-    text: draft,
-    holdsOnlyText: attachments.length === 0,
-    sideChat: props.run !== undefined && props.onSend === undefined && !redirectsApproval,
-    usageLimits: local.offersUsageLimits,
-    codexFeedback: local.codexFeedback && !redirectsApproval,
-    fork: local.handlesFork,
-    freshSession: local.offersFreshSession && !redirectsApproval,
-  });
+  // An exact Orchestrator command stays in this composer. Attachments do not make it a message.
+  const orchestratorLocal = offersOrchestrator && parseOrchestratorSlashCommand(draft) !== null;
+  const draftRunsLocally =
+    orchestratorLocal ||
+    composerRunsDraftLocally({
+      text: draft,
+      holdsOnlyText: attachments.length === 0,
+      sideChat: props.run !== undefined && props.onSend === undefined && !redirectsApproval,
+      usageLimits: local.offersUsageLimits,
+      codexFeedback: local.codexFeedback && !redirectsApproval,
+      fork: local.handlesFork,
+      freshSession: local.offersFreshSession && !redirectsApproval,
+    });
   const presentation = resolveComposerSendPresentation(
     {
       editingQueuedMessage: queuedEdit !== null,
@@ -1262,6 +1276,17 @@ export const Composer = memo(function Composer(props: {
     sendingReviewCommentIds: NonNullable<Parameters<typeof takeReviewComments>[2]>,
   ) => {
     setError(null);
+    // Exact /weights, /confidence, and /orchestrator open the status sheet. Never send them.
+    // A question, approval feedback, or queued edit keeps the text and sends or saves it.
+    const orchestratorCommand = offersOrchestrator ? parseOrchestratorSlashCommand(text) : null;
+    if (orchestratorCommand !== null) {
+      clearDraft();
+      navigation.push("OrchestratorStatus", {
+        environmentId,
+        section: orchestratorStatusSection(orchestratorCommand),
+      });
+      return;
+    }
     const approvals = props.run?.approvals ?? [];
     // A redirect's text answers its approval, so a command there is that text.
     const threadCommand =
@@ -1328,6 +1353,9 @@ export const Composer = memo(function Composer(props: {
       isClearComposerCommand(text)
     ) {
       setFreshSessionPending(composerKey, true);
+      if (orchestratorThread) {
+        clearOrchestratorStatusDismissal(environmentId, props.threadRef.threadId);
+      }
       clearDraft();
       return;
     }
@@ -1604,9 +1632,7 @@ export const Composer = memo(function Composer(props: {
       ? m(msg("Send feedback to decline this request"))
       : m(msg("Send a message to decline and redirect the agent"))
     : (props.placeholder ??
-      (isProjectOrchestrator(picks.config, props.threadRef.threadId)
-        ? m(projectOrchestratorPrompt)
-        : m(msg("Ask anything"))));
+      (orchestratorThread ? m(projectOrchestratorPrompt) : m(msg("Ask anything"))));
   const message = error ?? attachmentBlock;
   const compatibility = local.provider?.compatibilityAdvisory;
   const advisory =
@@ -1951,6 +1977,7 @@ export const Composer = memo(function Composer(props: {
         onSettle={menuSettle}
         onExpandSkill={menuExpandSkill}
         onAddSecret={canAddSecret ? addSecret : null}
+        offersOrchestrator={offersOrchestrator}
       />
       {recording || transcribing ? <DictationLevelPill levels={dictation.levels} /> : null}
       {props.accessory}

@@ -60,6 +60,8 @@ export type AddProjectRoutes = {
   AddProjectNew: { readonly environmentId?: EnvironmentId } | undefined;
 };
 
+export type OrchestratorStatusSection = "access" | "weights" | "confidence" | "trials" | "commands";
+
 /** Screens a tab pushes onto its own stack, so the tab bar stays (in the iPhone Duo's rail). */
 export type DetailRoutes = AddProjectRoutes & {
   /** A new-thread draft (`state/newChat.ts`); its first message creates the thread. */
@@ -76,6 +78,11 @@ export type DetailRoutes = AddProjectRoutes & {
     readonly threadId: ThreadId;
     readonly title: string;
     readonly subtitle: string;
+  };
+  /** Access, measured weights, confidence, trials, and local commands for one Orchestrator. */
+  OrchestratorStatus: {
+    readonly environmentId: EnvironmentId;
+    readonly section?: OrchestratorStatusSection;
   };
   PullRequest: {
     readonly environmentId: EnvironmentId;
