@@ -2,59 +2,72 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   comparisonDraftAllowed,
-  orchestratorCommandForSend,
   orchestratorComposerSendTarget,
+  resolveComposerSubmission,
 } from "./orchestratorComposer.logic.ts";
 
-describe("orchestrator composer commands", () => {
-  it("intercepts an exact command on a normal send, including while a question card is open", () => {
-    const duringQuestion = orchestratorComposerSendTarget({
-      queuedEdit: false,
-      approvalFeedback: false,
-      questionCardOpen: true,
-    });
-    expect(duringQuestion).toBe("message");
-    expect(orchestratorCommandForSend("/weights", duringQuestion)).toBe("weights");
-    expect(orchestratorCommandForSend("  /confidence  ", "message")).toBe("confidence");
-    expect(orchestratorCommandForSend("/orchestrator", "message")).toBe("orchestrator");
-    expect(orchestratorCommandForSend("/weights tune", "message")).toBeNull();
+const message = { orchestratorThread: true, target: "message", sendBlocked: false } as const;
 
-    // The question card wins over approval chrome, so this composer is still a normal send.
-    const questionBesideApproval = orchestratorComposerSendTarget({
-      queuedEdit: false,
-      approvalFeedback: true,
-      questionCardOpen: true,
-    });
-    expect(orchestratorCommandForSend("/weights", questionBesideApproval)).toBe("weights");
+describe("orchestrator composer commands", () => {
+  it("keeps local status commands available when a provider send is blocked", () => {
+    const blocked = { ...message, sendBlocked: true };
+    for (const command of ["weights", "confidence", "orchestrator"]) {
+      expect(resolveComposerSubmission({ ...blocked, text: `  /${command}  ` })).toEqual({
+        kind: "status",
+        command,
+      });
+    }
+    expect(resolveComposerSubmission({ ...blocked, text: "/weights tune" }).kind).toBe("blocked");
+    expect(resolveComposerSubmission({ ...blocked, text: "send this" }).kind).toBe("blocked");
+    expect(
+      resolveComposerSubmission({ ...blocked, orchestratorThread: false, text: "/weights" }).kind,
+    ).toBe("blocked");
+    expect(
+      resolveComposerSubmission({ ...message, orchestratorThread: false, text: "/weights" }).kind,
+    ).toBe("send");
+  });
+
+  it("intercepts commands while the question card collects an answer in its own draft", () => {
+    for (const approvalFeedback of [false, true]) {
+      const target = orchestratorComposerSendTarget({
+        queuedEdit: false,
+        approvalFeedback,
+        questionCardOpen: true,
+      });
+      expect(resolveComposerSubmission({ ...message, target, text: "/weights" })).toEqual({
+        kind: "status",
+        command: "weights",
+      });
+    }
+    expect(resolveComposerSubmission({ ...message, text: "/weights tune" }).kind).toBe("send");
   });
 
   it("leaves answers, approval feedback, and queued edits as typed", () => {
-    expect(orchestratorCommandForSend("/weights", "answer")).toBeNull();
-    expect(orchestratorCommandForSend("/confidence", "approval-feedback")).toBeNull();
-    expect(orchestratorCommandForSend("/orchestrator", "queued-edit")).toBeNull();
-
     const feedback = orchestratorComposerSendTarget({
       queuedEdit: false,
       approvalFeedback: true,
       questionCardOpen: false,
     });
     expect(feedback).toBe("approval-feedback");
-    expect(orchestratorCommandForSend("/weights", feedback)).toBeNull();
-
     const queued = orchestratorComposerSendTarget({
       queuedEdit: true,
       approvalFeedback: true,
       questionCardOpen: true,
     });
     expect(queued).toBe("queued-edit");
-    expect(orchestratorCommandForSend("/weights", queued)).toBeNull();
+    for (const target of ["answer", feedback, queued] as const) {
+      const input = { ...message, text: "/confidence", target };
+      expect(resolveComposerSubmission(input).kind).toBe("send");
+      expect(resolveComposerSubmission({ ...input, sendBlocked: true }).kind).toBe("blocked");
+    }
   });
 
-  it("adds a comparison draft only to a normal composer after saved drafts have loaded", () => {
-    expect(comparisonDraftAllowed("message", true)).toBe(true);
-    expect(comparisonDraftAllowed("message", false)).toBe(false);
-    expect(comparisonDraftAllowed("answer", true)).toBe(false);
-    expect(comparisonDraftAllowed("approval-feedback", true)).toBe(false);
-    expect(comparisonDraftAllowed("queued-edit", true)).toBe(false);
+  it("never adds a comparison to a queued voice send or another composer's draft", () => {
+    expect(comparisonDraftAllowed("message", true, false)).toBe(true);
+    expect(comparisonDraftAllowed("message", true, true)).toBe(false);
+    expect(comparisonDraftAllowed("message", false, false)).toBe(false);
+    expect(comparisonDraftAllowed("answer", true, false)).toBe(false);
+    expect(comparisonDraftAllowed("approval-feedback", true, false)).toBe(false);
+    expect(comparisonDraftAllowed("queued-edit", true, false)).toBe(false);
   });
 });

@@ -209,8 +209,8 @@ import {
 import { ComposerFeedback } from "./ComposerFeedback.tsx";
 import { clearOrchestratorStatusDismissal } from "./orchestratorStatusDismissal.ts";
 import {
-  orchestratorCommandForSend,
   orchestratorComposerSendTarget,
+  resolveComposerSubmission,
 } from "./orchestratorComposer.logic.ts";
 import { orchestratorStatusSection } from "./orchestratorStatusSection.ts";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
@@ -580,11 +580,11 @@ function writeDraft(composerKey: string, draftKey: string, text: string) {
   else setComposerDraftText(draftKey, text);
 }
 
-function hasQueuedDictationSend(key: string) {
+export function hasQueuedDictationSend(key: string) {
   return globalVoiceSession.getSnapshot().pendingSend?.ownerKey === key;
 }
 
-export function useComposerQuoteLocked(ref: ScopedThreadRef) {
+export function useQueuedDictationSend(ref: ScopedThreadRef) {
   const key = draftKeyOf(ref);
   return useSyncExternalStore(globalVoiceSession.subscribe, () => hasQueuedDictationSend(key));
 }
@@ -1219,17 +1219,18 @@ export const Composer = memo(function Composer(props: {
   const workspaceBlocked = props.workspaceMissing === true && queuedEdit === null;
   const sendBlocked =
     workspaceBlocked || attachmentBlock !== null || operateDenied || modelUnavailable;
-  const sendOpen = !sendBlocked && !importsPending && canEdit && !sendInFlight && !savingPaste;
-  const canSend = hasContent && sendOpen && !dictating;
+  const submissionFor = (text: string) =>
+    resolveComposerSubmission({ text, orchestratorThread, target: sendTarget, sendBlocked });
+  const submission = submissionFor(draft);
+  const composerReady = !importsPending && canEdit && !sendInFlight && !savingPaste;
+  const sendOpen = !sendBlocked && composerReady;
+  const canSend = hasContent && composerReady && !dictating && submission.kind !== "blocked";
   // Send stops the microphone. Check the draft again once the recording or transcript lands.
   const canSendDictation =
     sendOpen && (recording || (transcribing && !dictation.rawAudio)) && !dictation.sendQueued;
   const controls = props.run?.controls;
-  // An exact Orchestrator command stays in this composer. Attachments do not make it a message.
-  const orchestratorLocal =
-    orchestratorThread && orchestratorCommandForSend(draft, sendTarget) !== null;
   const draftRunsLocally =
-    orchestratorLocal ||
+    submission.kind === "status" ||
     composerRunsDraftLocally({
       text: draft,
       holdsOnlyText: attachments.length === 0,
@@ -1282,28 +1283,7 @@ export const Composer = memo(function Composer(props: {
     sendingReviewCommentIds: NonNullable<Parameters<typeof takeReviewComments>[2]>,
   ) => {
     setError(null);
-    // Exact /weights, /confidence, and /orchestrator open the status sheet. Never send them.
-    // Approval feedback and a queued edit keep the text. A question card does not: its answer
-    // is a different draft, so this composer still intercepts.
     const approvals = props.run?.approvals ?? [];
-    const orchestratorCommand = orchestratorThread
-      ? orchestratorCommandForSend(
-          text,
-          orchestratorComposerSendTarget({
-            queuedEdit: queuedEdit !== null,
-            approvalFeedback: approvals.length > 0,
-            questionCardOpen: props.run?.userInput != null,
-          }),
-        )
-      : null;
-    if (orchestratorCommand !== null) {
-      clearDraft();
-      navigation.push("OrchestratorStatus", {
-        environmentId,
-        section: orchestratorStatusSection(orchestratorCommand),
-      });
-      return;
-    }
     // A redirect's text answers its approval, so a command there is that text.
     const threadCommand =
       props.run !== undefined &&
@@ -1571,6 +1551,17 @@ export const Composer = memo(function Composer(props: {
     const sending = attachments;
     const typed = draftRef.current;
     const text = trimMessageText(typed);
+    const current = submissionFor(text);
+    if (current.kind === "blocked") return;
+    if (current.kind === "status") {
+      setError(null);
+      clearDraft();
+      navigation.push("OrchestratorStatus", {
+        environmentId,
+        section: orchestratorStatusSection(current.command),
+      });
+      return;
+    }
     const records = composerDraftContext(draftKey, text);
     const sendingReviewCommentIds = new Set(
       appAtomRegistry

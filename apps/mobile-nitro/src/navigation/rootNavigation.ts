@@ -129,6 +129,12 @@ function hasTab(tab: keyof TabRoutes): boolean {
   return tabsState()?.routes.some((route) => route.name === tab) === true;
 }
 
+/** Settings hosts thread details when Chats is hidden or in overflow. */
+export function threadDetailTab() {
+  const chats: keyof TabRoutes = "Chats";
+  return hasTab(chats) ? chats : "SettingsTab";
+}
+
 function stackOf(tab: keyof TabRoutes): NavState | undefined {
   const stack = tabsState()?.routes.find((route) => route.name === tab)?.state;
   // A partial state (no key) belongs to a tab that has not mounted yet.
@@ -236,8 +242,7 @@ export function toggleActiveInspector(): boolean {
 /** Navigates to NewChat using the already-prepared `newChatDraftAtom`. */
 export function openNewChatWithDraft(): void {
   if (container === null || !container.isReady()) return;
-  const targetTab: keyof TabRoutes = hasTab("Chats") ? "Chats" : "SettingsTab";
-  showDetailInTab(targetTab, { name: "NewChat" }, [], (route) => route.name === "NewChat");
+  showDetailInTab(threadDetailTab(), { name: "NewChat" }, [], (route) => route.name === "NewChat");
 }
 
 /** Opens a scheduled task in Settings, with the ScheduledTasks list underneath it. */
@@ -350,7 +355,7 @@ const routeParams = (route: { readonly params?: object }) =>
   (route.params ?? {}) as Readonly<Record<string, unknown>>;
 
 function isThreadOnActiveStack(ref: ScopedThreadRef): boolean {
-  const chats = stackOf(hasTab("Chats") ? "Chats" : "SettingsTab");
+  const chats = stackOf(threadDetailTab());
   if (!chats) return false;
   return chats.routes.some(
     (route) =>
@@ -406,7 +411,7 @@ export function openAppLink(link: AppLink): void {
   }
   switch (link.kind) {
     case "chats":
-      container.navigate("Tabs", { screen: hasTab("Chats") ? "Chats" : "SettingsTab" });
+      container.navigate("Tabs", { screen: threadDetailTab() });
       return;
     case "wrapped":
       if (hasTab("UsageTab")) {
@@ -532,7 +537,7 @@ export function openAppLink(link: AppLink): void {
         routeParams(route).environmentId === link.environmentId &&
         routeParams(route).threadId === link.threadId;
       // An unmounted tab gets its stack on a later state change, which resolves the prompt then.
-      const tab = hasTab("Chats") ? "Chats" : "SettingsTab";
+      const tab = threadDetailTab();
       const tabMounted = stackOf(tab) !== undefined;
       showDetailInTab(
         tab,

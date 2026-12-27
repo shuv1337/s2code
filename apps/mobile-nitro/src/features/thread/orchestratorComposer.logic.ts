@@ -1,7 +1,4 @@
-import {
-  parseOrchestratorSlashCommand,
-  type OrchestratorSlashCommand,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
+import { parseOrchestratorSlashCommand } from "@t3tools/client-runtime/state/orchestrator-weights";
 
 /**
  * Where the text in the thread composer is going.
@@ -26,21 +23,27 @@ export function orchestratorComposerSendTarget(input: {
 }
 
 /**
- * Exact `/weights`, `/confidence`, and `/orchestrator` stay on the device for a normal send.
- * An answer, approval feedback, or queued edit is the user's text and is left as typed.
+ * Only local status commands can run when sending is blocked. Resolve against the live editor
+ * text again at submit time since a keyboard edit can arrive before the next render.
  */
-export function orchestratorCommandForSend(
-  text: string,
-  target: OrchestratorComposerTarget,
-): OrchestratorSlashCommand | null {
-  if (target !== "message") return null;
-  return parseOrchestratorSlashCommand(text);
+export function resolveComposerSubmission(input: {
+  readonly text: string;
+  readonly orchestratorThread: boolean;
+  readonly target: OrchestratorComposerTarget;
+  readonly sendBlocked: boolean;
+}) {
+  if (input.orchestratorThread && input.target === "message") {
+    const command = parseOrchestratorSlashCommand(input.text);
+    if (command !== null) return { kind: "status", command } as const;
+  }
+  return input.sendBlocked ? ({ kind: "blocked" } as const) : ({ kind: "send" } as const);
 }
 
 /** A comparison may be added only to the thread's own composer, after its saved text has loaded. */
 export function comparisonDraftAllowed(
   target: OrchestratorComposerTarget,
   draftsReady: boolean,
+  sendQueued: boolean,
 ): boolean {
-  return draftsReady && target === "message";
+  return draftsReady && !sendQueued && target === "message";
 }

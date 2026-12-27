@@ -3,7 +3,7 @@ import {
   htmlRenderCitation,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
-import { insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
+import { insertComposerCitation, useQueuedDictationSend } from "./Composer.tsx";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts/assistantCitations";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
@@ -394,7 +394,7 @@ export function HtmlRenderScreen() {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const theme = useTheme();
   const params = useRoute().params as DetailRoutes["HtmlRender"];
-  const locked = useComposerQuoteLocked(params);
+  const locked = useQueuedDictationSend(params);
   const resource = htmlRenderResource(params.attachmentId, params.title);
   const page = useHtmlRenderPage(params.environmentId, resource);
   // Android sets no time limit, so a load over a connection that went silent never fails.

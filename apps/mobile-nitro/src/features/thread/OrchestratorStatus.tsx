@@ -71,7 +71,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { confirm, showAlert } from "../../ui/uikit.ts";
 import { isUnsupportedServer } from "../../widgets/homeWidgetsRuntime.ts";
 import { SettingsPage } from "../settings/controls.tsx";
-import { queueComposerDraft } from "./Composer.tsx";
+import { hasQueuedDictationSend, queueComposerDraft, useQueuedDictationSend } from "./Composer.tsx";
 import {
   comparisonDraftAllowed,
   orchestratorComposerSendTarget,
@@ -185,27 +185,16 @@ function readComparisonTarget(ref: ScopedThreadRef): OrchestratorComposerTarget 
   });
 }
 
-/**
- * Appends the comparison prompt after the saved draft. Waits until that draft is loaded, and
- * skips the write when the composer is collecting approval feedback or a queued edit.
- * Uses the append path so an in-progress dictation is not cancelled.
- */
 async function placeOrchestratorComparisonDraft(ref: ScopedThreadRef): Promise<boolean> {
   await waitForComposerDraftsLoaded();
-  const target = readComparisonTarget(ref);
-  if (!comparisonDraftAllowed(target, true)) {
+  const key = `${ref.environmentId}:${ref.threadId}`;
+  // A voice send can be queued while the Orchestrator opens. Never append to an armed send.
+  if (!comparisonDraftAllowed(readComparisonTarget(ref), true, hasQueuedDictationSend(key))) {
     alertComparisonBusy();
     return false;
   }
-  const next = orchestratorComparisonDraft(
-    readComposerDraft(`${ref.environmentId}:${ref.threadId}`).text,
-  );
-  if (next === null) return true;
-  if (!comparisonDraftAllowed(readComparisonTarget(ref), true)) {
-    alertComparisonBusy();
-    return false;
-  }
-  queueComposerDraft(ref, next, "append");
+  const next = orchestratorComparisonDraft(readComposerDraft(key).text);
+  if (next !== null) queueComposerDraft(ref, next, "append");
   return true;
 }
 
@@ -280,6 +269,7 @@ function useOrchestratorAccess(environmentId: EnvironmentId): OrchestratorAccess
 function useComparisonDraftAllowed(environmentId: EnvironmentId): boolean {
   const threadRef = useOrchestratorThreadRef(environmentId);
   const draftsReady = useComposerDraftsReady();
+  const sendQueued = useQueuedDictationSend(threadRef);
   const queuedEdit = useQueuedRunEdit(threadRef) !== null;
   const approvalFeedback = useAtomValue(
     environmentThreadDetails.pendingRequestsAtom(threadRef),
@@ -292,6 +282,7 @@ function useComparisonDraftAllowed(environmentId: EnvironmentId): boolean {
   return comparisonDraftAllowed(
     orchestratorComposerSendTarget({ queuedEdit, approvalFeedback, questionCardOpen }),
     draftsReady,
+    sendQueued,
   );
 }
 

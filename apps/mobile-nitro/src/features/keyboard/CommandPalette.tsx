@@ -70,6 +70,7 @@ import {
   openAppLink,
   openNewChatWithDraft,
   openTabDetail,
+  threadDetailTab,
 } from "../../navigation/rootNavigation.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { beginNewChat, newChatDraftAtom, selectNewChatProject } from "../../state/newChat.ts";
@@ -583,7 +584,7 @@ function OpenCommandPaletteContent() {
             ],
             run: () => {
               void openProjectOrchestrator(environmentId, () => {
-                openTabDetail("Chats", "OrchestratorStatus", { environmentId });
+                openTabDetail(threadDetailTab(), "OrchestratorStatus", { environmentId });
               });
             },
           },

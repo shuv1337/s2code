@@ -169,7 +169,7 @@ import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { OrchestratorStatusCard } from "./OrchestratorStatus.tsx";
-import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
+import { Composer, insertComposerCitation, useQueuedDictationSend } from "./Composer.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
@@ -2155,7 +2155,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   );
   useEffect(() => subscribeClipboardWriteStart(() => workRowCopyRef.current?.cancel()), []);
 
-  const quoteLocked = useComposerQuoteLocked(threadRef);
+  const quoteLocked = useQueuedDictationSend(threadRef);
   const canQuote = canQuoteBase && !quoteLocked;
 
   const actions = useMemo<TimelineActions>(
