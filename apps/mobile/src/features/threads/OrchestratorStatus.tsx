@@ -300,7 +300,7 @@ function StatusSheetBody({ environmentId, section }: StatusRouteParams) {
         </StatusSection>
         {selected === "weights" ? (
           <>
-            <StatusSection title={gt`Default rubric`}>
+            <StatusSection title={gt`Default scoring rubric`}>
               <Text className="text-sm text-foreground-muted">
                 {orchestratorRubricExplanation(m)}
               </Text>

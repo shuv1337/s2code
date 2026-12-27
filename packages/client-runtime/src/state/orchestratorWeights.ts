@@ -103,9 +103,7 @@ export function orchestratorWeightsDetail(
       );
     case "unmeasured":
       return resolve(
-        msg(
-          "Only the default rubric exists, and it is not a result. Draft a comparison when you want measured weights. Nothing runs until you send it.",
-        ),
+        msg("Draft a comparison to measure model weights. It runs only when you send it."),
       );
     case "measured": {
       const model = indicator.top.model;

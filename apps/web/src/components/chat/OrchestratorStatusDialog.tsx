@@ -228,7 +228,7 @@ function OrchestratorStatusSections(
         {snapshot ? (
           <div className="flex flex-col gap-2 rounded-lg border p-3">
             <h4 className="text-xs font-medium text-foreground">
-              <T>Default rubric, not results</T>
+              <T>Default scoring rubric</T>
             </h4>
             <p className="text-xs">{orchestratorRubricExplanation(m)}</p>
             <dl className="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">

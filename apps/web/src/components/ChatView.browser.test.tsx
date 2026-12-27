@@ -2492,7 +2492,7 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
   await send("/weights");
   const dialog = page.getByRole("dialog", { name: "Orchestrator status" });
   await expect.element(dialog).toBeVisible();
-  await expect.element(dialog.getByText("Default rubric, not results")).toBeVisible();
+  await expect.element(dialog.getByText("Default scoring rubric")).toBeVisible();
   expect(orchestratorDraft()).toBe("");
   act(() => publish([trial("login", "gpt-6.3-astra"), trial("sync", "claude-opus-5-6")]));
   await expect.element(dialog.getByRole("cell", { name: "gpt-6.3-astra" })).toBeVisible();
