@@ -154,7 +154,7 @@ const OrchestratorRecordTrialsTool = Tool.make("orchestrator_record_trials", {
 
 const OrchestratorClearTrialsTool = Tool.make("orchestrator_clear_trials", {
   description:
-    "Delete recorded model-comparison trials by `trialIds`, or omit `trialIds` to clear all measured weights in this environment.",
+    "Only when the user asks: delete recorded model-comparison trials by `trialIds`, or omit `trialIds` to clear all measured weights in this environment.",
   parameters: OrchestratorClearTrialsInput,
   success: OrchestratorWeightsSnapshot,
   failure: OrchestratorMcpFailure,
