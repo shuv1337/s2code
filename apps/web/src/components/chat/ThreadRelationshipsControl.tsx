@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -92,6 +93,7 @@ import { orchestrationEnvironment, threadTitlesRead } from "../../state/orchestr
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
 import { AgentElapsed } from "./AgentElapsed";
+import { runtimeModeConfig } from "./runtimeModeConfig";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
@@ -107,6 +109,7 @@ import {
   withoutConversationSurfaces,
 } from "../../rightPanelStore";
 
+import { Badge } from "../ui/badge";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -558,6 +561,10 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const projection = useQuietThreadProjection(ref)?.projection ?? null;
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
+  const showAccess = useAtomValue(
+    serverEnvironment.configValueAtom(props.environmentId),
+    (config) => isProjectOrchestrator(config, props.threadId),
+  );
   const relationshipShells = useThreadRelationshipShells(ref);
   const threadHasSubagents = useThreadHasSubagents(ref);
   const childShellsComplete = useSubagentChildShellsComplete(ref);
@@ -1065,6 +1072,11 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
             {threadTitle}
           </span>
         </span>
+        {showAccess && isSubagent && !isParent && childThread !== null ? (
+          <Badge size="sm" variant="outline">
+            {m(runtimeModeConfig[childThread.runtimeMode].label)}
+          </Badge>
+        ) : null}
         {agent ? null : (
           <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
         )}
