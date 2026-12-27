@@ -3135,7 +3135,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
     });
 
     const recoverShells = Effect.fn("OpenCode2Adapter.recoverShells")(
-      function* (state: ThreadState) {
+      function* (state: ThreadState, reconnected: boolean) {
         if (compareSemverVersions(connection.version, "2.2.1") < 0) return;
         const jobs =
           compareSemverVersions(connection.version, "2.2.6") >= 0 &&
@@ -3222,6 +3222,23 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
             if (info === undefined) {
               shellInfo.delete(id);
               shell.running = false;
+              // OpenCode wakes the agent when a shell ends. One gone after a dropped stream, as
+              // when the server restarted, reports nothing, so the agent waiting on it is told.
+              const root = rootOf(shell.state);
+              const task = root.providerThread.pendingBackgroundTasks?.find(
+                (pending) => pending.taskId === id && pending.awaited === true,
+              );
+              if (reconnected && task !== undefined) {
+                // A later run may have finished since; the loss belongs to the run that waits.
+                const runId = shell.turn?.input.runId ?? shell.recoveredRunId;
+                yield* emit({
+                  type: "background_work.lost",
+                  driver,
+                  threadId: root.providerThread.appThreadId ?? input.threadId,
+                  providerThreadId: root.providerThread.id,
+                  tasks: [runId == null ? task : { ...task, runId }],
+                });
+              }
               yield* emitShell(id, "interrupted");
               shells.delete(id);
               return;
@@ -5461,6 +5478,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
                 ((tool.name === "shell" && tool.input["background"] !== true) ||
                   (tool.name === "execute" && part.state.metadata["background"] === true));
               if (part.state.status === "completed") {
+                // The launch event that carries a steer's move may never arrive after this read.
+                const moved =
+                  tool.movedForSteer === true
+                    ? shells.get(stringField(part.state.metadata, "shellID") ?? "")
+                    : undefined;
+                if (moved?.state === state && moved.running && moved.awaited === undefined) {
+                  moved.awaited = true;
+                  yield* syncRosterAncestors(state);
+                }
                 yield* emitTool(state, turn, part.id, "completed", {
                   output: textOf(part.state.content),
                   files: part.state.content.flatMap((content) =>
@@ -5854,7 +5880,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
         ).pipe(Effect.timeout(INVENTORY_TIMEOUT), Effect.ignore({ log: true }));
       }
       for (const state of threads.values()) {
-        yield* recoverShells(state).pipe(Effect.ignore({ log: true }));
+        yield* recoverShells(state, true).pipe(Effect.ignore({ log: true }));
       }
       // An owned process's exit, rather than a read deadline, bounds recovery; the bounded retry
       // below then borrows a restarted server. HTTP waits stay outside the event lock so Stop can still settle.
@@ -7379,7 +7405,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
               Effect.ignore({ log: true }),
             );
           }
-          if (!loaded) yield* recoverShells(state).pipe(Effect.ignore({ log: true }));
+          if (!loaded) yield* recoverShells(state, false).pipe(Effect.ignore({ log: true }));
           if (!loaded && compareSemverVersions(connection.version, "2.3.1") >= 0) {
             if (!hasBackground(state)) state.sessionScopedBackground = true;
             state.pendingScriptDiscovery = new Set();
