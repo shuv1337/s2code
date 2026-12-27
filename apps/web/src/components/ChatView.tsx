@@ -82,6 +82,12 @@ import { subagentRequest } from "@t3tools/client-runtime/state/threads";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
+import {
+  dismissedOrchestratorStatusKeysAtom,
+  ORCHESTRATOR_MEASURE_PROMPT,
+  type OrchestratorSlashCommand,
+} from "@t3tools/client-runtime/state/orchestrator-weights";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
@@ -439,6 +445,9 @@ import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { orchestratorStatusBannerItem } from "./chat/OrchestratorStatusBanner";
+import { OrchestratorStatusDialogHost } from "./chat/OrchestratorStatusDialog";
+import { openOrchestratorStatusDialog } from "./chat/orchestratorStatusDialogState";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
@@ -3146,6 +3155,30 @@ export default function ChatView(props: ChatViewProps) {
   const canRunThreadCommand =
     activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing;
   const freshSessionCommandAvailable = freshSessionAvailable && canRunThreadCommand;
+  const isOrchestratorThread = isProjectOrchestrator(serverConfig, activeThreadId);
+  const dismissedOrchestratorStatusKeys = useAtomValue(dismissedOrchestratorStatusKeysAtom);
+  const openOrchestratorStatusStable = useStableCallback((command: OrchestratorSlashCommand) => {
+    if (activeThreadKey !== null) openOrchestratorStatusDialog(activeThreadKey, command);
+  });
+  const onOrchestratorCommand = isOrchestratorThread ? openOrchestratorStatusStable : undefined;
+  const draftOrchestratorComparisonStable = useStableCallback(() => {
+    if (
+      !promptRef.current.includes(ORCHESTRATOR_MEASURE_PROMPT) &&
+      // Otherwise the text would join an answer, an approval's feedback or a queued message.
+      (!canRunThreadCommand ||
+        composerRef.current?.insertTextAtEnd(ORCHESTRATOR_MEASURE_PROMPT, {
+          ensureLeadingBoundary: true,
+        }) !== true)
+    ) {
+      toastManager.add({
+        type: "error",
+        title: gt`Unable to add to chat`,
+        description: gt`The composer is busy; try again once it is ready.`,
+      });
+      return;
+    }
+    scheduleComposerFocusStable();
+  });
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
   const cancelHeldSendStable = useStableCallback(() => {
@@ -3210,6 +3243,28 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const orchestratorStatusItems =
+    isOrchestratorThread &&
+    activeThreadKey !== null &&
+    !dismissedOrchestratorStatusKeys.includes(activeThreadKey)
+      ? [
+          orchestratorStatusBannerItem(
+            {
+              environmentId,
+              runtimeMode,
+              runtimeModePending: runtimeMode !== activeThread?.runtimeMode,
+              onOpenDetails: () => openOrchestratorStatusStable("orchestrator"),
+              onDraftComparison: draftOrchestratorComparisonStable,
+              onDismiss: () =>
+                appAtomRegistry.update(dismissedOrchestratorStatusKeysAtom, (keys) => [
+                  ...keys,
+                  activeThreadKey,
+                ]),
+            },
+            messages,
+          ),
+        ]
+      : [];
   const composerBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
@@ -3282,6 +3337,7 @@ export default function ChatView(props: ChatViewProps) {
       : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
+        ...orchestratorStatusItems,
         ...feedbackBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
@@ -3295,6 +3351,7 @@ export default function ChatView(props: ChatViewProps) {
       ];
     }
     return [
+      ...orchestratorStatusItems,
       ...feedbackBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
@@ -3710,6 +3767,7 @@ export default function ChatView(props: ChatViewProps) {
     usageLimitsOffered,
     openUsageLimits,
     clearUsageLimitsFor,
+    onOrchestratorCommand,
     needsLoadBalancing,
     loadBalancing,
     refreshBeforeSend,
@@ -4635,6 +4693,7 @@ export default function ChatView(props: ChatViewProps) {
                                     ? openUsageLimits
                                     : undefined
                                 }
+                                onOrchestratorCommand={onOrchestratorCommand}
                                 environmentUnavailable={activeEnvironmentUnavailableState}
                                 activePendingApproval={activePendingApproval}
                                 pendingApprovals={pendingApprovals}
@@ -5037,6 +5096,15 @@ export default function ChatView(props: ChatViewProps) {
         onConfirm={onConfirmRevertStable}
       />
       {embedded ? null : <LinkPullRequestDialogHost />}
+      {isOrchestratorThread ? (
+        <OrchestratorStatusDialogHost
+          threadKey={activeThreadKey}
+          environmentId={environmentId}
+          runtimeMode={runtimeMode}
+          runtimeModePending={runtimeMode !== activeThread?.runtimeMode}
+          onDraftComparison={draftOrchestratorComparisonStable}
+        />
+      ) : null}
       {/* A side chat's files open over its parent. A workflow step's thread has no parent chat. */}
       {!activeThreadRef ||
       (parentPanel && scopedThreadKey(parentPanel.hostRef) !== activeThreadKey) ? null : (

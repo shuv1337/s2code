@@ -1,11 +1,13 @@
 import {
   ORCHESTRATOR_RUBRIC_CRITERIA,
+  OrchestratorWeightsError,
   type OrchestratorConfidence,
   type OrchestratorModelWeight,
   type OrchestratorRubricCriterion,
   type OrchestratorWeightsSnapshot,
 } from "@t3tools/contracts/orchestratorWeights";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, type M } from "gt-i18n";
 
@@ -112,6 +114,18 @@ export function orchestratorWeightsDetail(
       return resolve(msg`Highest: ${{ model }} at ${{ score }}, ${{ confidence }} confidence.`);
     }
   }
+}
+
+const isOrchestratorWeightsError = Schema.is(OrchestratorWeightsError);
+
+/** A server that has the feature says why it failed; without a reason, the server predates it. */
+export function orchestratorWeightsUnavailableDetail(
+  failure: unknown,
+  resolve: M = mSource,
+): string {
+  return isOrchestratorWeightsError(failure)
+    ? failure.detail
+    : orchestratorWeightsDetail({ kind: "unavailable" }, resolve);
 }
 
 export function orchestratorConfidenceLabel(

@@ -24,6 +24,10 @@ import {
   withMessageContext,
   makeThreadErrorSetter,
 } from "../ChatView.logic";
+import {
+  parseOrchestratorSlashCommand,
+  type OrchestratorSlashCommand,
+} from "@t3tools/client-runtime/state/orchestrator-weights";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -323,6 +327,8 @@ interface ComposerSendInput {
   readonly usageLimitsOffered: boolean;
   readonly openUsageLimits: UsageLimitsPanel["open"];
   readonly clearUsageLimitsFor: UsageLimitsPanel["clearFor"];
+  /** Opens a section of the status dialog; absent outside the Orchestrator thread. */
+  readonly onOrchestratorCommand: ((command: OrchestratorSlashCommand) => void) | undefined;
   readonly needsLoadBalancing: boolean;
   readonly loadBalancing: DraftEnvironmentRouting["loadBalancing"];
   readonly refreshBeforeSend: DraftEnvironmentRouting["refreshBeforeSend"];
@@ -424,6 +430,7 @@ export function useComposerSend(input: ComposerSendInput) {
     usageLimitsOffered,
     openUsageLimits,
     clearUsageLimitsFor,
+    onOrchestratorCommand,
     needsLoadBalancing,
     loadBalancing,
     refreshBeforeSend,
@@ -526,6 +533,19 @@ export function useComposerSend(input: ComposerSendInput) {
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
+    const orchestratorCommand =
+      onOrchestratorCommand && !directAnnotation
+        ? parseOrchestratorSlashCommand(promptAtSend)
+        : null;
+    if (orchestratorCommand !== null) {
+      // An answer or a queued edit is not the thread's draft, so its text stays for the user.
+      if (!activePendingUserInput && !queuedRunEdit.isEditing) {
+        setComposerDraftPrompt(composerDraftTarget, "");
+        if (isCurrentRouteThread()) writeToEditor("");
+      }
+      if (isCurrentRouteThread()) onOrchestratorCommand?.(orchestratorCommand);
+      return;
+    }
     const fork =
       !queuedRunEdit.isEditing &&
       !activePendingUserInput &&

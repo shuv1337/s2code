@@ -7,6 +7,7 @@ import {
   type SideThreadOpenIntent,
 } from "@t3tools/client-runtime/side-thread";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { isProjectOrchestratorThread } from "@t3tools/client-runtime/state/project-orchestration";
 import {
   formatSubagentDisplayTitle,
   resolveSubagentMetadata,
@@ -79,6 +80,7 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { useOpenThreadFamily } from "../ThreadRouteView";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { ScrollArea } from "../ui/scroll-area";
@@ -91,6 +93,7 @@ import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { phaseElapsed } from "./ThreadLineageWorkflowRow";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { EnvironmentSubagentAvatar } from "./V2LifecycleRow";
+import { runtimeModeConfig } from "./runtimeModeConfig";
 import {
   resolvePanelSubagentStopTarget,
   toSubagentElapsedInput,
@@ -459,6 +462,11 @@ function SubagentRowItem(props: {
   const { row } = props;
   const { subagent, rawSubagent, childShell, childThreadId, workflowGroup, status, active } = row;
   const depth = props.depthOverride ?? row.depth;
+  // Project assignments inherit the Orchestrator's mode, and a provider can step down from it.
+  const showsAccess = isProjectOrchestratorThread({
+    environmentId: ctx.threadRef.environmentId,
+    id: ctx.threadRef.threadId,
+  });
   const workflowExpanded =
     ctx.expandedWorkflows.get(row.key) ?? (workflowGroup !== null && row.subtreeActive);
   const phaseOpen = ctx.openPhases.get(row.key);
@@ -673,6 +681,11 @@ function SubagentRowItem(props: {
         titleBadge={
           <>
             {openDot(childThreadId)}
+            {childShell !== null && showsAccess ? (
+              <Badge size="sm" variant="outline">
+                {m(runtimeModeConfig[childShell.runtimeMode].label)}
+              </Badge>
+            ) : null}
             {row.childCount > 0 ? (
               <span className="inline-flex shrink-0 items-center gap-0.5 text-2xs text-muted-foreground">
                 <GitForkIcon aria-hidden className="size-3" />

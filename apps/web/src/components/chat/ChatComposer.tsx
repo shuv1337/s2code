@@ -2,6 +2,10 @@ import {
   isProjectOrchestrator,
   projectOrchestratorPrompt,
 } from "@t3tools/client-runtime/state/project-orchestration";
+import {
+  parseOrchestratorSlashCommand,
+  type OrchestratorSlashCommand,
+} from "@t3tools/client-runtime/state/orchestrator-weights";
 import { copySnapshot } from "./copySnapshot";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -577,6 +581,8 @@ export interface ChatComposerProps {
   keepFullHistory: boolean;
   onToggleKeepFullHistory: () => void;
   onUsageLimitsCommand?: (() => void) | undefined;
+  /** Opens a section of the status dialog; absent outside the Orchestrator thread. */
+  onOrchestratorCommand?: ((command: OrchestratorSlashCommand) => void) | undefined;
   sideChatAvailable?: boolean;
   sideChatDisabledReason?: string | null;
   onForkLatest?: ForkLatest | undefined;
@@ -1658,7 +1664,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     codexFeedbackOffered &&
     holdsNoAttachedContext &&
     parseCodexFeedbackCommand(composerSendState.trimmedPrompt) !== null;
-  const draftRunsLocally = commandRunsLocally || feedbackRunsLocally;
+  const orchestratorRunsLocally =
+    props.onOrchestratorCommand !== undefined && parseOrchestratorSlashCommand(prompt) !== null;
+  const draftRunsLocally = commandRunsLocally || feedbackRunsLocally || orchestratorRunsLocally;
   const composerTriggerKind = composerTrigger?.kind ?? null;
   const slashCommandAtPromptStart =
     composerTrigger?.kind === "slash-command" &&
@@ -1694,6 +1702,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
     forkAvailable: props.onForkLatest !== undefined,
     secretAvailable: canStorePastedSecrets && !requiresSelections,
+    orchestratorCommandsAvailable: props.onOrchestratorCommand !== undefined,
     freshSessionAvailable: props.onFreshSession !== undefined,
     compactSlashCommandAvailable,
     slashCommandAtPromptStart,
@@ -2833,6 +2842,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (applied) {
           setComposerHighlightedItemId(null);
           startAddingSecret(trigger.rangeStart);
+        }
+        return;
+      }
+      if (
+        item.command === "weights" ||
+        item.command === "confidence" ||
+        item.command === "orchestrator"
+      ) {
+        const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+          expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+          focusEditorAfterReplace: false,
+        });
+        if (applied) {
+          setComposerHighlightedItemId(null);
+          props.onOrchestratorCommand?.(item.command);
         }
         return;
       }

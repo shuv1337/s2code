@@ -22,6 +22,12 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import {
+  summarizeOrchestratorTrials,
+  type OrchestratorTrial,
+  type OrchestratorWeightsSnapshot,
+} from "@t3tools/contracts/orchestratorWeights";
+import { ORCHESTRATOR_MEASURE_PROMPT } from "@t3tools/client-runtime/state/orchestrator-weights";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -2416,6 +2422,83 @@ it("gates Orchestrator on Labs and permissions without changing ordinary chat co
       .not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
   }
+});
+
+it("answers Orchestrator status commands itself, and only in the Orchestrator thread", async () => {
+  await page.viewport(1400, 900);
+  const orchestrator = threadWithHistory(projectOrchestratorThreadId(ENVIRONMENT_ID), 1);
+  const ordinary = threadWithHistory("ordinary-weights-thread", 1);
+  using _capabilities = withEnvironmentCapabilities({ projectOrchestration: true });
+  using _environment = installFakeEnvironment([orchestrator, ordinary], {
+    acceptCommands: true,
+    settings: { projectOrchestrationEnabled: true },
+  });
+  const trial = (id: string, model: string): OrchestratorTrial => ({
+    id,
+    instanceId: ProviderInstanceId.make("codex"),
+    model,
+    task: `Fix the flaky ${id} test`,
+    scores: { correctness: 90 },
+    recordedAt: "2026-12-26T10:00:00.000Z",
+  });
+  let publish: (trials: ReadonlyArray<OrchestratorTrial>) => void = () => {};
+  let subscriptions = 0;
+  using _weights = answerRpc(WS_METHODS.serverSubscribeOrchestratorWeights, () =>
+    Stream.callback<OrchestratorWeightsSnapshot>((queue) =>
+      Effect.sync(() => {
+        subscriptions += 1;
+        publish = (trials) => Queue.offerUnsafe(queue, summarizeOrchestratorTrials(trials));
+        publish([]);
+      }),
+    ),
+  );
+  const clears: Array<unknown> = [];
+  using _clear = answerRpc(WS_METHODS.serverClearOrchestratorTrials, (input) => {
+    clears.push(input);
+    publish([]);
+    return Effect.succeed(summarizeOrchestratorTrials([]));
+  });
+  const editor = page.getByTestId("composer-editor");
+  const send = async (text: string) => {
+    await userEvent.click(editor);
+    await insertText(text);
+    await page.getByRole("button", { name: "Submit message", exact: true }).click();
+  };
+
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${ordinary.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${ordinary.id}.`)).toBeVisible();
+  await send("/weights");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: "message.dispatch", text: "/weights" }),
+    ),
+  );
+  expect(subscriptions).toBe(0);
+  const orchestratorDraft = () =>
+    useComposerDraftStore
+      .getState()
+      .getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, orchestrator.id))?.prompt ?? "";
+
+  await act(() => app.router.navigate({ to: `/${ENVIRONMENT_ID}/${orchestrator.id}` }));
+  await expect.element(page.getByText("Model weights have not been measured yet")).toBeVisible();
+  await expect.element(page.getByText(/Project assignments/)).toBeVisible();
+
+  await send("/weights");
+  const dialog = page.getByRole("dialog", { name: "Orchestrator status" });
+  await expect.element(dialog).toBeVisible();
+  await expect.element(dialog.getByText("Default rubric, not results")).toBeVisible();
+  expect(orchestratorDraft()).toBe("");
+  act(() => publish([trial("login", "gpt-6.3-astra"), trial("sync", "claude-opus-5-6")]));
+  await expect.element(dialog.getByRole("cell", { name: "gpt-6.3-astra" })).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Remove trial: Fix the flaky login test" }).click();
+  await vi.waitFor(() => expect(clears).toEqual([{ trialIds: ["login"] }]));
+  await dialog.getByRole("button", { name: "Draft a comparison" }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(orchestratorDraft()).toBe(ORCHESTRATOR_MEASURE_PROMPT));
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([
+    expect.objectContaining({ threadId: ordinary.id }),
+  ]);
 });
 
 it("opens one Orchestrator above projects and pins, keeping work accessible on disable", async () => {
