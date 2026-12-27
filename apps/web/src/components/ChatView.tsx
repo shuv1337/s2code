@@ -85,7 +85,7 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
 import {
   isOrchestratorStatusDismissed,
-  ORCHESTRATOR_MEASURE_PROMPT,
+  orchestratorComparisonDraft,
   orchestratorStatusDismissalsAtom,
   type OrchestratorSlashCommand,
   withOrchestratorStatusDismissed,
@@ -3170,15 +3170,13 @@ export default function ChatView(props: ChatViewProps) {
   const onOrchestratorCommand =
     isOrchestratorThread && canRunThreadCommand ? openOrchestratorStatusStable : undefined;
   const draftOrchestratorComparisonStable = useStableCallback(() => {
+    const draft = promptRef.current;
+    const next = orchestratorComparisonDraft(draft);
     if (
-      !promptRef.current.includes(ORCHESTRATOR_MEASURE_PROMPT) &&
+      next !== null &&
       // Otherwise the text would join an answer, an approval's feedback or a queued message.
       (!canRunThreadCommand ||
-        composerRef.current?.insertTextAtEnd(
-          promptRef.current.trim()
-            ? `\n\n${ORCHESTRATOR_MEASURE_PROMPT}`
-            : ORCHESTRATOR_MEASURE_PROMPT,
-        ) !== true)
+        composerRef.current?.insertTextAtEnd(next.slice(draft.trimEnd().length)) !== true)
     ) {
       toastManager.add({
         type: "error",

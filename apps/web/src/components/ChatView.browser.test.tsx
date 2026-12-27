@@ -2494,7 +2494,7 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
 
   await dialog.getByRole("button", { name: "Remove trial: Fix the flaky login test" }).click();
   await vi.waitFor(() => expect(clears).toEqual([{ trialIds: ["login"] }]));
-  act(() => useComposerDraftStore.getState().setPrompt(orchestratorRef, "Keep my note"));
+  await act(() => useComposerDraftStore.getState().setPrompt(orchestratorRef, "Keep my note"));
   await dialog.getByRole("button", { name: "Draft a comparison" }).click();
   await expect.element(dialog).not.toBeInTheDocument();
   await vi.waitFor(() =>
@@ -2521,7 +2521,7 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
   await hideStatus.click();
   await expect.element(headline).not.toBeInTheDocument();
   const previousRun = orchestrator.runs[0]!;
-  push("run.created", {
+  await push("run.created", {
     ...previousRun,
     id: RunId.make("fresh-session-run"),
     ordinal: previousRun.ordinal + 1,
@@ -2532,7 +2532,7 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
   // An open question owns the composer's text, so the command is the answer.
   const requestId = RuntimeRequestId.make("weights-question");
   const nodeId = NodeId.make("weights-question");
-  push("turn-item.updated", {
+  await push("turn-item.updated", {
     ...orchestrator.items[0]!,
     id: TurnItemId.make("weights-question"),
     nodeId,
@@ -2548,7 +2548,7 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
       },
     ],
   });
-  push("runtime-request.updated", {
+  await push("runtime-request.updated", {
     id: requestId,
     nodeId,
     providerTurnId: null,

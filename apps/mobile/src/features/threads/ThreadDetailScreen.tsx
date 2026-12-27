@@ -3,7 +3,7 @@ import {
   projectOrchestratorPrompt,
 } from "@t3tools/client-runtime/state/project-orchestration";
 import {
-  ORCHESTRATOR_MEASURE_PROMPT,
+  orchestratorComparisonDraft,
   type OrchestratorSlashCommand,
 } from "@t3tools/client-runtime/state/orchestrator-weights";
 import { OrchestratorStatusCard } from "./OrchestratorStatus";
@@ -1278,12 +1278,8 @@ function ThreadDetailBody(
     const stillOnSourcePage = watchShownPage();
     const flushed = await composerEditorRef.current?.flushPendingInput();
     if (!flushed || !stillOnSourcePage() || getQueuedRunEdit(selectedThreadKey)) return;
-    const { text } = getComposerDraftSnapshot(draftKey);
-    if (!text.includes(ORCHESTRATOR_MEASURE_PROMPT)) {
-      props.onChangeDraftMessage(
-        text.trim() ? `${text}\n\n${ORCHESTRATOR_MEASURE_PROMPT}` : ORCHESTRATOR_MEASURE_PROMPT,
-      );
-    }
+    const next = orchestratorComparisonDraft(getComposerDraftSnapshot(draftKey).text);
+    if (next !== null) props.onChangeDraftMessage(next);
   };
   const pendingMessageEditBlocked =
     composerSlotHidden ||
