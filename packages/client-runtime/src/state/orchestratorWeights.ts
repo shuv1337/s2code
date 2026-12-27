@@ -229,8 +229,54 @@ export function orchestratorCommandsHint(resolve: M = mSource): string {
 export const ORCHESTRATOR_MEASURE_PROMPT =
   "Run a model comparison to measure the Orchestrator weights. First ask me which task, project and models to compare, and confirm before any paid runs. Score each trial from 0 to 100 on correctness, quality, instruction adherence, independence, time and quota efficiency, then record the results with orchestrator_record_trials.";
 
-/** Orchestrator threads whose status card was dismissed this app session. */
-export const dismissedOrchestratorStatusKeysAtom = Atom.make<ReadonlyArray<string>>([]).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("dismissed-orchestrator-status-keys"),
-);
+/**
+ * The Orchestrator's current provider session: its latest fresh-context run (`/clear`), or
+ * `"start"` before any. A new marker means a new session, which shows the status card again.
+ */
+export function orchestratorSessionMarker(
+  runs: ReadonlyArray<{
+    readonly id: string;
+    readonly status: string;
+    readonly freshContext?: boolean | undefined;
+  }>,
+): string {
+  return (
+    runs.findLast((run) => run.freshContext === true && run.status !== "rolled_back")?.id ?? "start"
+  );
+}
+
+export interface OrchestratorStatusDismissal {
+  readonly session: string;
+  /** Dismissed after `/clear` armed a fresh session, so it covers the session that send starts. */
+  readonly armed: boolean;
+}
+
+/** Status cards dismissed this app session, by scoped thread key. */
+export const orchestratorStatusDismissalsAtom = Atom.make<
+  Readonly<Record<string, OrchestratorStatusDismissal>>
+>({}).pipe(Atom.keepAlive, Atom.withLabel("orchestrator-status-dismissals"));
+
+export function isOrchestratorStatusDismissed(
+  dismissal: OrchestratorStatusDismissal | undefined,
+  session: string,
+): boolean {
+  return dismissal !== undefined && (dismissal.session === session || dismissal.armed);
+}
+
+export function withOrchestratorStatusDismissed(
+  dismissals: Readonly<Record<string, OrchestratorStatusDismissal>>,
+  threadKey: string,
+  dismissal: OrchestratorStatusDismissal,
+): Readonly<Record<string, OrchestratorStatusDismissal>> {
+  return { ...dismissals, [threadKey]: dismissal };
+}
+
+/** Call when `/clear` arms a fresh session in the Orchestrator, so its card shows again. */
+export function withoutOrchestratorStatusDismissal(
+  dismissals: Readonly<Record<string, OrchestratorStatusDismissal>>,
+  threadKey: string,
+): Readonly<Record<string, OrchestratorStatusDismissal>> {
+  if (!(threadKey in dismissals)) return dismissals;
+  const { [threadKey]: _removed, ...rest } = dismissals;
+  return rest;
+}
