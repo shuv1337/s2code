@@ -1468,7 +1468,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
-  it.effect.each(["waiting", "cleared", "unmarked"] as const)(
+  // "backfilled": history already holds the launch result when the stream comes back.
+  it.effect.each(["waiting", "cleared", "unmarked", "backfilled"] as const)(
     "keeps a shell's wait state after reconnect when its launch result arrives late (%s)",
     (mark) =>
       Effect.gen(function* () {
@@ -1489,7 +1490,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         );
         const { harness, session, thread } = yield* openResumed(
           [
-            ...promptSeq(),
+            ...promptSeq("<any>", PROMPT_ID),
             execStart(),
             ...(moved ? steerSeq(STEER_ID, "follow up") : []),
             ...launch.slice(0, 2),
@@ -1506,7 +1507,26 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ...reconnected(
               { [SESSION]: { type: "running" } },
               undefined,
-              { content: [] },
+              {
+                content:
+                  mark === "backfilled"
+                    ? [
+                        {
+                          type: "tool",
+                          id: "call-late",
+                          name: "shell",
+                          executed: false,
+                          state: {
+                            status: "completed",
+                            input: { command: info.command },
+                            content: [{ type: "text", text: "Launched" }],
+                            metadata: { shellID: info.id },
+                          },
+                          time: { created: 2, ran: 2, completed: 2 },
+                        },
+                      ]
+                    : [],
+              },
               [],
               [
                 ...(version === "2.2.1"
@@ -1561,7 +1581,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             awaited,
             needsUserAction: awaited,
           });
-        if (mark !== "unmarked") assert.deepEqual(yield* setWait(true), { matched: [info.id] });
+        if (mark === "waiting" || mark === "cleared")
+          assert.deepEqual(yield* setWait(true), { matched: [info.id] });
         if (mark === "cleared") assert.deepEqual(yield* setWait(false), { matched: [info.id] });
         gate.release("launch");
         assert.equal((yield* turn.awaitTerminal()).status, "completed");
@@ -1572,9 +1593,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             description: info.command,
             ...(mark === "waiting"
               ? { awaited: true, needsUserAction: true }
-              : mark === "unmarked"
-                ? { awaited: true }
-                : {}),
+              : mark === "cleared"
+                ? {}
+                : { awaited: true }),
           },
         ]);
         gate.release("exit");
@@ -3296,6 +3317,100 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
       assert.deepEqual(harness.eventsOf("background_work.lost"), []);
     }),
+  );
+
+  it.effect.each(["awaited", "unmarked"] as const)(
+    "reports a shell that vanished while the stream was down only when the agent waits on it (%s)",
+    (mark) =>
+      Effect.gen(function* () {
+        const info = shellInfo("sh_lost");
+        const gate = makeProviderReplayGate(["drop"]);
+        const { harness, session, thread } = yield* openResumed(
+          [
+            ...promptSeq(),
+            execStart(),
+            ...toolOk(
+              "call-lost",
+              "shell",
+              { command: info.command, background: true },
+              [{ type: "text", text: "Launched" }],
+              { shellID: info.id },
+            ),
+            ...shellOut("", 0),
+            execOk(),
+            ev("shell.exited", { id: "sh_unrelated", exit: 0, status: "exited" }, "drop"),
+            { type: "runtime_exit", status: "success" },
+            out("event.subscribe"),
+            ...req("rpc.call", "<any>", { output: null }),
+            ...reqData("job.list", { kind: "shell" }, []),
+            ...req(
+              "shell.get",
+              { id: info.id },
+              {
+                status: 404,
+                body: { _tag: "ShellNotFoundError", id: info.id, message: "Not found" },
+              },
+            ),
+            ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
+            ...promptSeq(),
+            execOk(),
+          ],
+          // An external server shows no process exit, so only the missing shell tells of its loss.
+          { version: "2.2.6", replayGate: gate, external: true },
+        );
+        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+        if (mark === "awaited") {
+          assert.deepEqual(
+            yield* session.awaitBackgroundTasks!({
+              providerThread: thread.currentProviderThread(),
+              taskIds: [info.id],
+              awaited: true,
+            }),
+            { matched: [info.id] },
+          );
+        }
+        gate.release("drop");
+        yield* harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "command_execution" && e.turnItem.status === "interrupted",
+        );
+        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+        assert.deepEqual(thread.currentProviderThread().pendingBackgroundTasks, []);
+        assert.isFalse(yield* session.hasPendingBackgroundWork!);
+        if (mark === "awaited") {
+          // A delegated task holds for the note only when the report precedes the emptied roster.
+          const events = harness.events();
+          const listed = events
+            .slice(
+              0,
+              events.findIndex((e) => e.type === "background_work.lost"),
+            )
+            .flatMap((e) =>
+              e.type === "provider_thread.updated"
+                ? [e.providerThread.pendingBackgroundTasks ?? []]
+                : [],
+            );
+          assert.lengthOf(listed.at(-1) ?? [], 1);
+        }
+        assert.deepEqual(
+          harness.eventsOf("background_work.lost").map((e) => [e.threadId, e.tasks]),
+          mark === "awaited"
+            ? [
+                [
+                  threadId,
+                  [
+                    {
+                      taskId: info.id,
+                      kind: "command",
+                      description: info.command,
+                      awaited: true,
+                    },
+                  ],
+                ],
+              ]
+            : [],
+        );
+      }),
   );
 
   it.effect.each([200, 503] as const)(
