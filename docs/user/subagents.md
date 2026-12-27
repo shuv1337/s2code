@@ -10,6 +10,10 @@ Turn on **Project orchestration** in **Settings → Labs** for the environment t
 
 Name each project and say what needs to stay on hold. The Orchestrator can use an available model for each assignment, or you can request a specific one. If that model is unavailable, the assignment stays on hold while independent work can continue. Code changes run in separate Git worktrees. Research can use a shared checkout.
 
+Assignments inherit the Orchestrator's [permission mode](./permission-modes.md). Choose **Full access** in its composer to let them work with fewer approvals. A provider that lacks a mode, an organization policy, or a narrower mode requested for nested work can still limit an assignment, and the Orchestrator reports each assignment's actual mode. A new Orchestrator starts in your default permission mode.
+
+The card at the top of the Orchestrator shows its access and whether model weights have been measured. It returns each time you start a fresh session with `/clear`. Type `/weights`, `/confidence` or `/orchestrator` in the Orchestrator to see measured scores, how many trials back each score, the default scoring rubric and recent trials. These commands stay in S2Code and are not sent to the agent. Until you record comparisons, only the default rubric exists. Choose **Draft a comparison** to add a starting prompt to your draft; nothing runs until you send it, and the prompt asks the Orchestrator to confirm before paid runs.
+
 Follow the linked threads in **Lineage** to check results, answer questions and review approvals. Turning off the Lab removes the top entry and stops new project dispatches. Existing work continues, and turning it back on returns you to the same conversation. You can still use ordinary project threads for direct conversations.
 
 ## Two kinds of subagents
