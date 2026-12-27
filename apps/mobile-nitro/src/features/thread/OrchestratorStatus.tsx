@@ -187,7 +187,7 @@ function revealOrchestratorDraft(
   navigation.replace("Thread", { environmentId, threadId, title: "", subtitle: "" });
 }
 
-/** Latest fresh-context run, or `"start"` before the thread projection has one. */
+/** The current provider session marker; see orchestratorSessionMarker. */
 function useOrchestratorSession(environmentId: EnvironmentId, threadId: ThreadId): string {
   const threadRef = useMemo(() => ({ environmentId, threadId }), [environmentId, threadId]);
   return useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef), (thread) =>
