@@ -227,6 +227,7 @@ vi.mock("./use-composer-drafts", async () => {
     getComposerDraftSnapshot: () => state.draft,
     isFreshSessionPending: () => state.freshPending,
     setFreshSessionPending: state.setFreshPending,
+    armFreshSession: (key: string) => state.setFreshPending(key, true),
     clearComposerDraftContent: state.clearDraft,
     clearComposerDraft: state.clearDraft,
     flushComposerDrafts: async () => {},

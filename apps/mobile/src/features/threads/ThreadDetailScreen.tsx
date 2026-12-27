@@ -175,7 +175,7 @@ import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import type { StatusTone } from "../../components/StatusPill";
 import {
   getComposerDraftSnapshot,
-  setFreshSessionPending,
+  armFreshSession,
   insertComposerCitation,
 } from "../../state/use-composer-drafts";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
@@ -1204,12 +1204,13 @@ function ThreadDetailBody(
     jumpMessageLoaded,
     selectedThreadKey,
   ]);
-  const canRunThreadCommand =
-    !props.draftMode &&
-    props.canOperateThread &&
+  // Otherwise the composer's text is a queued edit, an approval's feedback or an answer.
+  const composerHoldsNextMessage =
     props.queuedRunEdit === null &&
     props.activePendingApproval === null &&
     props.activePendingUserInput === null;
+  const canRunThreadCommand =
+    !props.draftMode && props.canOperateThread && composerHoldsNextMessage;
   const { fork, busy: forking } = useForkFromRun(props.environmentId, props.selectedThread.title);
   const forkTargetAtom = environmentThreadDetails.latestForkTargetAtom(
     canRunThreadCommand ? props.selectedThreadDetailRef : null,
@@ -2129,7 +2130,7 @@ function ThreadDetailBody(
                         onOpenDetails={() => openOrchestratorStatus("orchestrator")}
                         onDraftComparison={
                           !composerSlotHidden &&
-                          props.queuedRunEdit === null &&
+                          composerHoldsNextMessage &&
                           props.composerDraftKey !== null &&
                           pendingSendOwnerKey !== props.composerDraftKey
                             ? () => void draftComparison()
@@ -2400,11 +2401,13 @@ function ThreadDetailBody(
                         }
                         onForkLatest={forkTarget && !forking ? forkLatest : undefined}
                         onOpenOrchestratorStatus={
-                          isOrchestrator ? openOrchestratorStatus : undefined
+                          isOrchestrator && composerHoldsNextMessage
+                            ? openOrchestratorStatus
+                            : undefined
                         }
                         {...(freshSessionAvailable
                           ? {
-                              onFreshSession: () => setFreshSessionPending(selectedThreadKey, true),
+                              onFreshSession: () => armFreshSession(selectedThreadKey),
                             }
                           : {})}
                         offersSideChat={props.offersSideChat && canRunThreadCommand}

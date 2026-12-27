@@ -3,7 +3,7 @@ import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navi
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { projectOrchestrationEnabled } from "@t3tools/client-runtime/state/project-orchestration";
 import {
-  dismissedOrchestratorStatusKeysAtom,
+  isOrchestratorStatusDismissed,
   ORCHESTRATOR_SLASH_COMMANDS,
   orchestratorAccessSummary,
   orchestratorCommandsHint,
@@ -11,12 +11,16 @@ import {
   orchestratorConfidenceLabel,
   orchestratorRubricExplanation,
   orchestratorRubricRows,
+  orchestratorSessionMarker,
   orchestratorSlashCommandDescription,
+  orchestratorStatusDismissalsAtom,
   orchestratorWeightsDetail,
   orchestratorWeightsHeadline,
   orchestratorWeightsIndicator,
   type OrchestratorSlashCommand,
+  withOrchestratorStatusDismissed,
 } from "@t3tools/client-runtime/state/orchestrator-weights";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import {
   atomCommandFailureMessage,
   isAtomCommandInterrupted,
@@ -51,6 +55,8 @@ import { useEnvironmentServerConfig, useQuietThreadShellSelector } from "../../s
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { isFreshSessionPending } from "../../state/use-composer-drafts";
+import { useThreadStructureValue } from "../../state/use-thread-detail";
 
 const STATUS_TITLE = msg("Orchestrator status");
 const WEIGHTS_RETRY_HINT = msg(
@@ -80,23 +86,33 @@ interface StatusCardProps {
   readonly onDraftComparison: (() => void) | undefined;
 }
 
+/** Null until the runs are loaded, when the session is unknown. */
+const selectSession = (structure: ThreadStructure | null) =>
+  structure === null ? null : orchestratorSessionMarker(structure.runs);
+
 export function OrchestratorStatusCard(props: StatusCardProps) {
-  const key = scopedThreadKey(
-    props.environmentId,
-    projectOrchestratorThreadId(props.environmentId),
+  const threadId = projectOrchestratorThreadId(props.environmentId);
+  const key = scopedThreadKey(props.environmentId, threadId);
+  const session = useThreadStructureValue(
+    scopeThreadRef(props.environmentId, threadId),
+    selectSession,
   );
-  const dismissed = useAtomValue(dismissedOrchestratorStatusKeysAtom, (keys) => keys.includes(key));
+  const dismissal = useAtomValue(orchestratorStatusDismissalsAtom, (all) => all[key]);
   const focused = useIsFocused();
   const foreground = useAppForeground();
-  if (dismissed || !focused || !foreground) return null;
+  if (session === null || !focused || !foreground) return null;
+  if (isOrchestratorStatusDismissed(dismissal, session)) return null;
   return (
     <VisibleStatusCard
       {...props}
-      onDismiss={() => {
-        const keys = appAtomRegistry.get(dismissedOrchestratorStatusKeysAtom);
-        if (!keys.includes(key))
-          appAtomRegistry.set(dismissedOrchestratorStatusKeysAtom, [...keys, key]);
-      }}
+      onDismiss={() =>
+        appAtomRegistry.update(orchestratorStatusDismissalsAtom, (dismissals) =>
+          withOrchestratorStatusDismissed(dismissals, key, {
+            session,
+            armed: isFreshSessionPending(key),
+          }),
+        )
+      }
     />
   );
 }

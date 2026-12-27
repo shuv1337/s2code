@@ -538,12 +538,11 @@ export function useComposerSend(input: ComposerSendInput) {
         ? parseOrchestratorSlashCommand(promptAtSend)
         : null;
     if (orchestratorCommand !== null) {
-      // An answer or a queued edit is not the thread's draft, so its text stays for the user.
-      if (!activePendingUserInput && !queuedRunEdit.isEditing) {
-        setComposerDraftPrompt(composerDraftTarget, "");
-        if (isCurrentRouteThread()) writeToEditor("");
+      setComposerDraftPrompt(composerDraftTarget, "");
+      if (isCurrentRouteThread()) {
+        writeToEditor("");
+        onOrchestratorCommand?.(orchestratorCommand);
       }
-      if (isCurrentRouteThread()) onOrchestratorCommand?.(orchestratorCommand);
       return;
     }
     const fork =

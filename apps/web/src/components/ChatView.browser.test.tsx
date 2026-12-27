@@ -15,9 +15,11 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -2474,10 +2476,9 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
     ),
   );
   expect(subscriptions).toBe(0);
+  const orchestratorRef = scopeThreadRef(ENVIRONMENT_ID, orchestrator.id);
   const orchestratorDraft = () =>
-    useComposerDraftStore
-      .getState()
-      .getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, orchestrator.id))?.prompt ?? "";
+    useComposerDraftStore.getState().getComposerDraft(orchestratorRef)?.prompt ?? "";
 
   await act(() => app.router.navigate({ to: `/${ENVIRONMENT_ID}/${orchestrator.id}` }));
   await expect.element(page.getByText("Model weights have not been measured yet")).toBeVisible();
@@ -2493,12 +2494,81 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
 
   await dialog.getByRole("button", { name: "Remove trial: Fix the flaky login test" }).click();
   await vi.waitFor(() => expect(clears).toEqual([{ trialIds: ["login"] }]));
+  act(() => useComposerDraftStore.getState().setPrompt(orchestratorRef, "Keep my note"));
   await dialog.getByRole("button", { name: "Draft a comparison" }).click();
   await expect.element(dialog).not.toBeInTheDocument();
-  await vi.waitFor(() => expect(orchestratorDraft()).toBe(ORCHESTRATOR_MEASURE_PROMPT));
+  await vi.waitFor(() =>
+    expect(orchestratorDraft()).toBe(`Keep my note\n\n${ORCHESTRATOR_MEASURE_PROMPT}`),
+  );
   expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([
     expect.objectContaining({ threadId: ordinary.id }),
   ]);
+
+  const headline = page.getByText("Model weights have not been measured yet");
+  const hideStatus = page.getByRole("button", {
+    name: "Hide Orchestrator status for this session",
+  });
+  const push = (type: string, payload: object) =>
+    act(() =>
+      pushThreadEvent({
+        id: EventId.make(`event-${type}`),
+        type,
+        threadId: orchestrator.id,
+        occurredAt: orchestrator.items[0]!.updatedAt,
+        payload,
+      } as never),
+    );
+  await hideStatus.click();
+  await expect.element(headline).not.toBeInTheDocument();
+  const previousRun = orchestrator.runs[0]!;
+  push("run.created", {
+    ...previousRun,
+    id: RunId.make("fresh-session-run"),
+    ordinal: previousRun.ordinal + 1,
+    freshContext: true,
+  });
+  await expect.element(headline).toBeVisible();
+
+  // An open question owns the composer's text, so the command is the answer.
+  const requestId = RuntimeRequestId.make("weights-question");
+  const nodeId = NodeId.make("weights-question");
+  push("turn-item.updated", {
+    ...orchestrator.items[0]!,
+    id: TurnItemId.make("weights-question"),
+    nodeId,
+    ordinal: 10,
+    type: "user_input_request",
+    requestId,
+    questions: [
+      {
+        id: "command",
+        header: "Command",
+        question: "Which command should I document?",
+        options: [{ label: "/clear", description: "Starts a fresh session" }],
+      },
+    ],
+  });
+  push("runtime-request.updated", {
+    id: requestId,
+    nodeId,
+    providerTurnId: null,
+    nativeRequestRef: null,
+    kind: "user_input",
+    status: "pending",
+    responseCapability: { type: "live", providerSessionId: "session" },
+    createdAt: orchestrator.items[0]!.updatedAt,
+    resolvedAt: null,
+  });
+  await expect.element(page.getByText("Which command should I document?")).toBeVisible();
+  await userEvent.click(editor);
+  await insertText("/weights");
+  await page.getByRole("button", { name: "Submit answer" }).click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ requestId, answers: { command: "/weights" } }),
+    ),
+  );
+  await expect.element(dialog).not.toBeInTheDocument();
 });
 
 it("opens one Orchestrator above projects and pins, keeping work accessible on disable", async () => {

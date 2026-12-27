@@ -1,4 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  orchestratorStatusDismissalsAtom,
+  withoutOrchestratorStatusDismissal,
+} from "@t3tools/client-runtime/state/orchestrator-weights";
 import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -11,6 +15,10 @@ export function armFreshSession(threadKey: string): void {
     ...appAtomRegistry.get(freshSessionArmsAtom),
     [threadKey]: Date.now(),
   });
+  // Only the Orchestrator thread has a dismissal; its new session shows the status card again.
+  appAtomRegistry.update(orchestratorStatusDismissalsAtom, (dismissals) =>
+    withoutOrchestratorStatusDismissal(dismissals, threadKey),
+  );
 }
 
 /** With `arm`, clears only that arm, so a send never consumes one made while it was in flight. */

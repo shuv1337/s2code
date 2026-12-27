@@ -84,9 +84,11 @@ import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
 import {
-  dismissedOrchestratorStatusKeysAtom,
+  isOrchestratorStatusDismissed,
   ORCHESTRATOR_MEASURE_PROMPT,
+  orchestratorStatusDismissalsAtom,
   type OrchestratorSlashCommand,
+  withOrchestratorStatusDismissed,
 } from "@t3tools/client-runtime/state/orchestrator-weights";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -131,6 +133,7 @@ import {
   selectCompactionRows,
   selectConversationRows,
   selectHasDeferredTurnWork,
+  selectOrchestratorSession,
   selectPendingBackgroundTasks,
   selectPendingHandoffSource,
   selectPendingRequests,
@@ -3156,19 +3159,26 @@ export default function ChatView(props: ChatViewProps) {
     activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing;
   const freshSessionCommandAvailable = freshSessionAvailable && canRunThreadCommand;
   const isOrchestratorThread = isProjectOrchestrator(serverConfig, activeThreadId);
-  const dismissedOrchestratorStatusKeys = useAtomValue(dismissedOrchestratorStatusKeysAtom);
+  const orchestratorSession = useThreadStructureValue(
+    routeThreadDetailRef,
+    selectOrchestratorSession,
+  );
+  const orchestratorStatusDismissals = useAtomValue(orchestratorStatusDismissalsAtom);
   const openOrchestratorStatusStable = useStableCallback((command: OrchestratorSlashCommand) => {
     if (activeThreadKey !== null) openOrchestratorStatusDialog(activeThreadKey, command);
   });
-  const onOrchestratorCommand = isOrchestratorThread ? openOrchestratorStatusStable : undefined;
+  const onOrchestratorCommand =
+    isOrchestratorThread && canRunThreadCommand ? openOrchestratorStatusStable : undefined;
   const draftOrchestratorComparisonStable = useStableCallback(() => {
     if (
       !promptRef.current.includes(ORCHESTRATOR_MEASURE_PROMPT) &&
       // Otherwise the text would join an answer, an approval's feedback or a queued message.
       (!canRunThreadCommand ||
-        composerRef.current?.insertTextAtEnd(ORCHESTRATOR_MEASURE_PROMPT, {
-          ensureLeadingBoundary: true,
-        }) !== true)
+        composerRef.current?.insertTextAtEnd(
+          promptRef.current.trim()
+            ? `\n\n${ORCHESTRATOR_MEASURE_PROMPT}`
+            : ORCHESTRATOR_MEASURE_PROMPT,
+        ) !== true)
     ) {
       toastManager.add({
         type: "error",
@@ -3245,8 +3255,11 @@ export default function ChatView(props: ChatViewProps) {
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const orchestratorStatusItems =
     isOrchestratorThread &&
-    activeThreadKey !== null &&
-    !dismissedOrchestratorStatusKeys.includes(activeThreadKey)
+    orchestratorSession !== null &&
+    !isOrchestratorStatusDismissed(
+      orchestratorStatusDismissals[routeThreadKey],
+      orchestratorSession,
+    )
       ? [
           orchestratorStatusBannerItem(
             {
@@ -3256,10 +3269,12 @@ export default function ChatView(props: ChatViewProps) {
               onOpenDetails: () => openOrchestratorStatusStable("orchestrator"),
               onDraftComparison: draftOrchestratorComparisonStable,
               onDismiss: () =>
-                appAtomRegistry.update(dismissedOrchestratorStatusKeysAtom, (keys) => [
-                  ...keys,
-                  activeThreadKey,
-                ]),
+                appAtomRegistry.update(orchestratorStatusDismissalsAtom, (dismissals) =>
+                  withOrchestratorStatusDismissed(dismissals, routeThreadKey, {
+                    session: orchestratorSession,
+                    armed: freshSessionArmed,
+                  }),
+                ),
             },
             messages,
           ),

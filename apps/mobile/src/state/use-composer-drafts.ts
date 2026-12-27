@@ -28,6 +28,10 @@ import {
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ModelOptionMemory } from "@t3tools/client-runtime/model-option-memory";
 import {
+  orchestratorStatusDismissalsAtom,
+  withoutOrchestratorStatusDismissal,
+} from "@t3tools/client-runtime/state/orchestrator-weights";
+import {
   ModelSelection as ModelSelectionSchema,
   type ModelSelection,
 } from "@t3tools/contracts/modelSelection";
@@ -1926,6 +1930,14 @@ export function releaseComposerDraftModelSelection(
 export function setFreshSessionPending(draftKey: string, pending: boolean): void {
   if ((getComposerDraftSnapshot(draftKey).freshContext === true) === pending) return;
   updateComposerDraftSettings(draftKey, { freshContext: pending ? true : undefined });
+}
+
+/** For `/clear`. The Orchestrator's new session shows its status card again, even if dismissed. */
+export function armFreshSession(threadKey: string): void {
+  setFreshSessionPending(threadKey, true);
+  appAtomRegistry.update(orchestratorStatusDismissalsAtom, (dismissals) =>
+    withoutOrchestratorStatusDismissal(dismissals, threadKey),
+  );
 }
 
 export function isFreshSessionPending(draftKey: string): boolean {

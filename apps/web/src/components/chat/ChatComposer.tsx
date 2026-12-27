@@ -581,7 +581,7 @@ export interface ChatComposerProps {
   keepFullHistory: boolean;
   onToggleKeepFullHistory: () => void;
   onUsageLimitsCommand?: (() => void) | undefined;
-  /** Opens a section of the status dialog; absent outside the Orchestrator thread. */
+  /** Opens a section of the status dialog; absent where the text is not an Orchestrator command. */
   onOrchestratorCommand?: ((command: OrchestratorSlashCommand) => void) | undefined;
   sideChatAvailable?: boolean;
   sideChatDisabledReason?: string | null;
