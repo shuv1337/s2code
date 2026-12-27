@@ -74,6 +74,7 @@ import {
   projectOrchestrationKeywords,
   withoutProjectOrchestratorThreads,
 } from "@t3tools/client-runtime/state/project-orchestration";
+import { ORCHESTRATOR_SLASH_COMMANDS } from "@t3tools/client-runtime/state/orchestrator-weights";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -128,10 +129,12 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
 
 // One action per machine that lists Orchestrator.
 const ORCHESTRATOR_KEY_PREFIX = "orchestrator:";
+const ORCHESTRATOR_STATUS_KEY_PREFIX = "orchestrator-status:";
 
 function itemIcon(item: CommandPaletteItem): AppSymbolName {
   if (item.kind === "thread") return "text.bubble";
   if (item.key.startsWith(ORCHESTRATOR_KEY_PREFIX)) return "arrow.triangle.branch";
+  if (item.key.startsWith(ORCHESTRATOR_STATUS_KEY_PREFIX)) return "chart.bar.xaxis";
   return ACTION_ICONS[item.key] ?? "ellipsis";
 }
 
@@ -457,18 +460,31 @@ export function CommandPalette(props: {
     actions.splice(
       1,
       0,
-      ...orchestratorEnvironmentIds.map((environmentId): CommandPaletteItem => {
+      ...orchestratorEnvironmentIds.flatMap((environmentId): CommandPaletteItem[] => {
         const environmentLabel = savedConnectionsById[environmentId]?.environmentLabel;
-        return {
-          key: `${ORCHESTRATOR_KEY_PREFIX}${environmentId}`,
-          kind: "action",
-          title: m(projectOrchestratorTitle),
-          ...(environments.length > 1 && environmentLabel !== undefined
+        const detail =
+          environments.length > 1 && environmentLabel !== undefined
             ? { detail: gt`On ${{ environment: environmentLabel }}` }
-            : {}),
-          searchTerms: [m(projectOrchestrationKeywords)],
-          run: () => void openOrchestrator(environmentId),
-        };
+            : {};
+        return [
+          {
+            key: `${ORCHESTRATOR_KEY_PREFIX}${environmentId}`,
+            kind: "action",
+            title: m(projectOrchestratorTitle),
+            ...detail,
+            searchTerms: [m(projectOrchestrationKeywords)],
+            run: () => void openOrchestrator(environmentId),
+          },
+          {
+            key: `${ORCHESTRATOR_STATUS_KEY_PREFIX}${environmentId}`,
+            kind: "action",
+            title: gt`Orchestrator status`,
+            ...detail,
+            searchTerms: ORCHESTRATOR_SLASH_COMMANDS.map((command) => `/${command}`),
+            run: () =>
+              navigation.navigate("OrchestratorStatus", { environmentId, section: "orchestrator" }),
+          },
+        ];
       }),
     );
     if (canTriage) {

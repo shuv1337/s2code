@@ -2,6 +2,11 @@ import {
   isProjectOrchestrator,
   projectOrchestratorPrompt,
 } from "@t3tools/client-runtime/state/project-orchestration";
+import {
+  ORCHESTRATOR_MEASURE_PROMPT,
+  type OrchestratorSlashCommand,
+} from "@t3tools/client-runtime/state/orchestrator-weights";
+import { OrchestratorStatusCard } from "./OrchestratorStatus";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
@@ -597,6 +602,12 @@ function ThreadDetailBody(
   const [composerOwnsKeyboard, setComposerOwnsKeyboard] = useState(false);
   if (sidebarSearchActive && composerOwnsKeyboard) setComposerOwnsKeyboard(false);
   const navigation = useNavigation();
+  const isOrchestrator =
+    !props.draftMode && isProjectOrchestrator(props.serverConfig, props.selectedThread.id);
+  const openOrchestratorStatus = (section: OrchestratorSlashCommand) => {
+    Keyboard.dismiss();
+    navigation.navigate("OrchestratorStatus", { environmentId: props.environmentId, section });
+  };
   const openLinkedThread = useOpenLinkedThread();
   const openInspector = useOpenThreadInspector();
   const { session: voiceInputSession, pendingSendOwnerKey } = useGlobalVoiceInput();
@@ -1260,6 +1271,19 @@ function ThreadDetailBody(
     activeUserInputRequestId !== null ||
     props.creationState?.kind === "failed" ||
     threadHandoffClosesComposer(props.selectedThread.handoff);
+  const draftComparison = async () => {
+    const draftKey = props.composerDraftKey;
+    if (draftKey === null) return;
+    const stillOnSourcePage = watchShownPage();
+    const flushed = await composerEditorRef.current?.flushPendingInput();
+    if (!flushed || !stillOnSourcePage() || getQueuedRunEdit(selectedThreadKey)) return;
+    const { text } = getComposerDraftSnapshot(draftKey);
+    if (!text.includes(ORCHESTRATOR_MEASURE_PROMPT)) {
+      props.onChangeDraftMessage(
+        text.trim() ? `${text}\n\n${ORCHESTRATOR_MEASURE_PROMPT}` : ORCHESTRATOR_MEASURE_PROMPT,
+      );
+    }
+  };
   const pendingMessageEditBlocked =
     composerSlotHidden ||
     queuedRunEditBlockedReason(
@@ -2098,6 +2122,21 @@ function ThreadDetailBody(
                     keyboardShouldPersistTaps="handled"
                     nestedScrollEnabled
                   >
+                    {isOrchestrator ? (
+                      <OrchestratorStatusCard
+                        environmentId={props.environmentId}
+                        runtimeMode={props.selectedThread.runtimeMode}
+                        onOpenDetails={() => openOrchestratorStatus("orchestrator")}
+                        onDraftComparison={
+                          !composerSlotHidden &&
+                          props.queuedRunEdit === null &&
+                          props.composerDraftKey !== null &&
+                          pendingSendOwnerKey !== props.composerDraftKey
+                            ? () => void draftComparison()
+                            : undefined
+                        }
+                      />
+                    ) : null}
                     {props.queuedRunEdit !== null ? (
                       <Animated.View
                         className="shrink-0"
@@ -2345,7 +2384,7 @@ function ThreadDetailBody(
                             ? props.activePendingApproval.supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
-                            : isProjectOrchestrator(props.serverConfig, props.selectedThread.id)
+                            : isOrchestrator
                               ? messages(projectOrchestratorPrompt)
                               : gt`Ask anything`
                         }
@@ -2360,6 +2399,9 @@ function ThreadDetailBody(
                           hasCompactableConversation && !props.isCompacting
                         }
                         onForkLatest={forkTarget && !forking ? forkLatest : undefined}
+                        onOpenOrchestratorStatus={
+                          isOrchestrator ? openOrchestratorStatus : undefined
+                        }
                         {...(freshSessionAvailable
                           ? {
                               onFreshSession: () => setFreshSessionPending(selectedThreadKey, true),
