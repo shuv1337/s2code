@@ -117,6 +117,7 @@ import {
 import { foldSearchText } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -241,8 +242,6 @@ import {
   validateDelegationAliasTarget,
 } from "../modelAliases/mcpModelAliases.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
-
-import { replaceHiddenModel } from "@t3tools/shared/listedModels";
 
 const TASK_WAKE_EVENTS = [
   { thread: "parent", eventType: "subagent.updated" },
