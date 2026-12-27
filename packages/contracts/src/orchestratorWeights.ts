@@ -52,8 +52,7 @@ const JudgedCriterionScores = OrchestratorCriterionScores.check(
 
 export const OrchestratorTrialId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 
-/** One measured trial a person or agent recorded after actually running it. */
-export const OrchestratorTrialInput = Schema.Struct({
+const OrchestratorTrialFields = Schema.Struct({
   instanceId: ProviderInstanceId,
   model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
   task: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
@@ -61,11 +60,23 @@ export const OrchestratorTrialInput = Schema.Struct({
   note: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
   /** The thread the trial ran in, when there is one. */
   threadId: Schema.optionalKey(ThreadId),
+  /** A stable id for a trial without its own thread, so a retried record replaces it. */
+  trialKey: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
 });
+
+/**
+ * One measured trial a person or agent recorded after actually running it. It needs a stable
+ * identity, its thread or a `trialKey`, so delivering it again never counts as new evidence.
+ */
+export const OrchestratorTrialInput = OrchestratorTrialFields.check(
+  Schema.makeFilter((trial) => trial.threadId !== undefined || trial.trialKey !== undefined, {
+    description: "a threadId or trialKey that identifies the trial",
+  }),
+);
 export type OrchestratorTrialInput = typeof OrchestratorTrialInput.Type;
 
 export const OrchestratorTrial = Schema.Struct({
-  ...OrchestratorTrialInput.fields,
+  ...OrchestratorTrialFields.fields,
   id: OrchestratorTrialId,
   recordedAt: IsoDateTime,
 });
@@ -144,11 +155,13 @@ function orchestratorConfidence(trialCount: number): OrchestratorConfidence {
 
 /** Identifies one trial, so a repeated delivery of it is not counted as new evidence. */
 export const orchestratorTrialKey = (
-  trial: Pick<OrchestratorTrialInput, "instanceId" | "model" | "task" | "threadId">,
+  trial: Pick<OrchestratorTrialInput, "instanceId" | "model" | "task" | "threadId" | "trialKey">,
 ) =>
-  trial.threadId === undefined
-    ? undefined
-    : [trial.instanceId, trial.model, trial.task, trial.threadId].join("\u0000");
+  trial.trialKey !== undefined
+    ? [trial.instanceId, trial.model, "key", trial.trialKey].join("\u0000")
+    : trial.threadId !== undefined
+      ? [trial.instanceId, trial.model, trial.task, trial.threadId].join("\u0000")
+      : undefined;
 
 /** Trials that count as evidence: judged ones, keeping only the newest of each repeated trial. */
 function countedOrchestratorTrials(

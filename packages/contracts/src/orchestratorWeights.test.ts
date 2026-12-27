@@ -52,8 +52,15 @@ describe("summarizeOrchestratorTrials", () => {
 
 describe("OrchestratorRecordTrialsInput", () => {
   const decode = Schema.decodeUnknownExit(OrchestratorRecordTrialsInput);
-  const input = (scores: unknown) => ({
-    trials: [{ instanceId: "codex", model: "fast", task: "Fix a failing test", scores }],
+  const input = (scores: unknown, identity: object = { trialKey: "parser-1" }) => ({
+    trials: [
+      { instanceId: "codex", model: "fast", task: "Fix a failing test", scores, ...identity },
+    ],
+  });
+
+  it("requires a stable identity so a retry cannot count twice", () => {
+    expect(decode(input({ correctness: 80 }, {}))._tag).toBe("Failure");
+    expect(decode(input({ correctness: 80 }, { threadId: "thread-1" }))._tag).toBe("Success");
   });
 
   it("rejects trials that judged nothing, including unknown criteria", () => {

@@ -1601,7 +1601,8 @@ export function createServerEnvironmentAtoms<R, E>(
     clearOrchestratorTrials: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:clear-orchestrator-trials",
       tag: WS_METHODS.serverClearOrchestratorTrials,
-      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+      // Each removal names its own trials, so overlapping ones must all run.
+      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
     }),
     databaseStorage,
     databaseCompactionRecommendations,
