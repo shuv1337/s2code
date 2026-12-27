@@ -94,7 +94,7 @@ const RECENT_TRIALS_TITLE = msg({ context: "Orchestrator status section" })`Rece
 const COMMANDS_TITLE = msg("Commands");
 const DEFAULT_RUBRIC_TITLE = msg({
   context: "Orchestrator scoring rubric, not a measurement",
-})`Default rubric`;
+})`Default scoring rubric`;
 const REMOVE_TRIAL = msg({ context: "button, deletes one Orchestrator trial" })`Remove`;
 const CLEAR_ALL = msg({ context: "button, deletes recorded Orchestrator trials" })`Clear all`;
 const CHECKING_ACCESS = msg("Checking this thread's access…");
