@@ -2122,7 +2122,6 @@ function ThreadDetailBody(
                     {isOrchestrator ? (
                       <OrchestratorStatusCard
                         environmentId={props.environmentId}
-                        runtimeMode={props.selectedThread.runtimeMode}
                         onOpenDetails={() => openOrchestratorStatus("orchestrator")}
                         onDraftComparison={
                           !composerSlotHidden &&

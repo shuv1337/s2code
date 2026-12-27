@@ -33,7 +33,6 @@ import {
   type OrchestratorModelWeight,
   type OrchestratorWeightsSnapshot,
 } from "@t3tools/contracts/orchestratorWeights";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode } from "react";
@@ -55,7 +54,7 @@ import { useEnvironmentServerConfig, useQuietThreadShellSelector } from "../../s
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { isFreshSessionPending } from "../../state/use-composer-drafts";
+import { isFreshSessionPending, useComposerDraftSettings } from "../../state/use-composer-drafts";
 import { useThreadStructureValue } from "../../state/use-thread-detail";
 
 const STATUS_TITLE = msg("Orchestrator status");
@@ -79,9 +78,42 @@ function useOrchestratorWeights(environmentId: EnvironmentId) {
   return { snapshot, indicator: orchestratorWeightsIndicator(snapshot), refresh };
 }
 
+/** What project assignments get now, and whether the composer holds a mode the next message applies. */
+function AccessSummary(props: {
+  readonly environmentId: EnvironmentId;
+  readonly className: string;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const threadId = projectOrchestratorThreadId(props.environmentId);
+  const stored = useQuietThreadShellSelector(
+    scopeThreadRef(props.environmentId, threadId),
+    (thread) => thread?.runtimeMode,
+  );
+  const drafted = useComposerDraftSettings(
+    scopedThreadKey(props.environmentId, threadId),
+  ).runtimeMode;
+  if (stored === undefined) {
+    return (
+      <Text className={props.className}>
+        {gt`Open the Orchestrator conversation to see its access mode.`}
+      </Text>
+    );
+  }
+  return (
+    <>
+      <Text className={props.className}>{orchestratorAccessSummary(stored, m)}</Text>
+      {drafted !== undefined && drafted !== stored ? (
+        <Text className={props.className}>
+          <T>You changed the mode in the composer. It applies from your next message.</T>
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
 interface StatusCardProps {
   readonly environmentId: EnvironmentId;
-  readonly runtimeMode: RuntimeMode;
   readonly onOpenDetails: () => void;
   readonly onDraftComparison: (() => void) | undefined;
 }
@@ -132,9 +164,10 @@ function VisibleStatusCard(props: StatusCardProps & { readonly onDismiss: () => 
           <Text accessibilityRole="header" className="font-t3-bold text-sm">
             {m(STATUS_TITLE)}
           </Text>
-          <Text className="text-xs text-foreground-muted">
-            {orchestratorAccessSummary(props.runtimeMode, m)}
-          </Text>
+          <AccessSummary
+            environmentId={props.environmentId}
+            className="text-xs text-foreground-muted"
+          />
         </View>
         <IconButton
           icon="xmark"
@@ -198,8 +231,6 @@ function StatusSheetBody({ environmentId, section }: StatusRouteParams) {
   const m = useMessages();
   const insets = useSafeAreaInsets();
   const [selected, setSelected] = useState(section);
-  const threadRef = scopeThreadRef(environmentId, projectOrchestratorThreadId(environmentId));
-  const runtimeMode = useQuietThreadShellSelector(threadRef, (thread) => thread?.runtimeMode);
   const { snapshot, indicator, refresh } = useOrchestratorWeights(environmentId);
   const models = snapshot?.models ?? [];
   const rubric = orchestratorRubricRows(
@@ -230,11 +261,10 @@ function StatusSheetBody({ environmentId, section }: StatusRouteParams) {
       >
         {selected === "orchestrator" ? (
           <StatusSection title={gt`Access`}>
-            <Text className="text-sm text-foreground-muted">
-              {runtimeMode === undefined
-                ? gt`Open the Orchestrator conversation to see its access mode.`
-                : orchestratorAccessSummary(runtimeMode, m)}
-            </Text>
+            <AccessSummary
+              environmentId={environmentId}
+              className="text-sm text-foreground-muted"
+            />
           </StatusSection>
         ) : null}
         <StatusSection title={orchestratorWeightsHeadline(indicator, m)}>
@@ -392,6 +422,7 @@ function RecentTrials({
           <View className="min-w-0 flex-1 gap-1">
             <Text className="font-t3-medium text-sm">{trial.task}</Text>
             <Text className="text-xs text-foreground-muted">{trial.model}</Text>
+            <Text className="text-xs text-foreground-muted">{trial.instanceId}</Text>
             <Text className="text-xs text-foreground-muted">
               {recordedAtFormat.format(new Date(trial.recordedAt))}
             </Text>

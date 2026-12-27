@@ -514,6 +514,8 @@ export interface ChatComposerHandle {
   addTerminalContext: (selection: TerminalContextSelection) => void;
   getSendContext: () => {
     answeringPendingUserInput: boolean;
+    /** False while the text is an answer, an approval's feedback or a queued message's edit. */
+    holdsNextMessage: boolean;
     prompt: string;
     images: ComposerImageAttachment[];
     files: ComposerFileAttachment[];
@@ -581,7 +583,7 @@ export interface ChatComposerProps {
   keepFullHistory: boolean;
   onToggleKeepFullHistory: () => void;
   onUsageLimitsCommand?: (() => void) | undefined;
-  /** Opens a section of the status dialog; absent where the text is not an Orchestrator command. */
+  /** Opens a section of the status dialog; absent outside the Orchestrator thread. */
   onOrchestratorCommand?: ((command: OrchestratorSlashCommand) => void) | undefined;
   sideChatAvailable?: boolean;
   sideChatDisabledReason?: string | null;
@@ -911,6 +913,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const activePendingIsResponding = !holdingUserInput && incomingPendingIsResponding;
   const isLiteralPendingAnswer = activePendingProgress?.activeQuestion?.initialAnswer !== undefined;
   const isEditingQueuedMessage = editingQueuedAttachments !== null;
+  const shownPendingApprovalIds = pendingApprovals
+    .map((approval) => approval.requestId)
+    .filter((requestId) => !heldRequestIds.has(requestId));
+  // A held request is not on screen yet, so the text is still the next message.
+  const holdsNextMessage =
+    pendingUserInputs.length === 0 &&
+    shownPendingApprovalIds.length === 0 &&
+    !isEditingQueuedMessage;
+  const onOrchestratorCommand = holdsNextMessage ? props.onOrchestratorCommand : undefined;
   const applyThreadModelPick = useApplyThreadModelPick();
   const composerDraft = useComposerThreadDraft(composerDraftTarget);
   const modelAlias = activeComposerModelAlias(
@@ -1665,7 +1676,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     holdsNoAttachedContext &&
     parseCodexFeedbackCommand(composerSendState.trimmedPrompt) !== null;
   const orchestratorRunsLocally =
-    props.onOrchestratorCommand !== undefined && parseOrchestratorSlashCommand(prompt) !== null;
+    onOrchestratorCommand !== undefined && parseOrchestratorSlashCommand(prompt) !== null;
   const draftRunsLocally = commandRunsLocally || feedbackRunsLocally || orchestratorRunsLocally;
   const composerTriggerKind = composerTrigger?.kind ?? null;
   const slashCommandAtPromptStart =
@@ -1702,7 +1713,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
     forkAvailable: props.onForkLatest !== undefined,
     secretAvailable: canStorePastedSecrets && !requiresSelections,
-    orchestratorCommandsAvailable: props.onOrchestratorCommand !== undefined,
+    orchestratorCommandsAvailable: onOrchestratorCommand !== undefined,
     freshSessionAvailable: props.onFreshSession !== undefined,
     compactSlashCommandAvailable,
     slashCommandAtPromptStart,
@@ -2856,7 +2867,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         });
         if (applied) {
           setComposerHighlightedItemId(null);
-          props.onOrchestratorCommand?.(item.command);
+          onOrchestratorCommand?.(item.command);
         }
         return;
       }
@@ -4964,9 +4975,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       getSendContext: () => ({
         answeringPendingUserInput: activePendingProgress !== null,
-        shownPendingApprovalIds: pendingApprovals
-          .map((approval) => approval.requestId)
-          .filter((requestId) => !heldRequestIds.has(requestId)),
+        holdsNextMessage,
+        shownPendingApprovalIds,
         prompt: promptRef.current,
         images: composerImagesRef.current,
         files: composerFilesRef.current,

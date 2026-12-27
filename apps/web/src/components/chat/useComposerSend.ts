@@ -533,8 +533,12 @@ export function useComposerSend(input: ComposerSendInput) {
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
+    // Read before any wait; the composer on screen may belong to another thread after it.
+    let sendCtx = detachedOverride
+      ? detachedOverride.sendContext
+      : composerRef.current?.getSendContext();
     const orchestratorCommand =
-      onOrchestratorCommand && !directAnnotation
+      onOrchestratorCommand && sendCtx?.holdsNextMessage && !directAnnotation
         ? parseOrchestratorSlashCommand(promptAtSend)
         : null;
     if (orchestratorCommand !== null) {
@@ -584,10 +588,6 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
 
-    // Read before any wait; the composer on screen may belong to another thread after it.
-    let sendCtx = detachedOverride
-      ? detachedOverride.sendContext
-      : composerRef.current?.getSendContext();
     // `/side` beats an open question and a plan follow-up, which would send the text to main.
     const sideChatCommand =
       sendCtx && !directAnnotation && !queuedRunEdit.isEditing

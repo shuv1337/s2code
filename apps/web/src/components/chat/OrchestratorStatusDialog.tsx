@@ -17,7 +17,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestratorTrial } from "@t3tools/contracts/orchestratorWeights";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import { Plural, T, useGT, useMessages, Var } from "gt-react";
+import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { Trash2Icon } from "lucide-react";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 
@@ -142,6 +142,7 @@ function Section(props: {
 function OrchestratorStatusSections(
   props: OrchestratorStatusProps & { readonly headings: SectionHeadings },
 ) {
+  const gt = useGT();
   const m = useMessages();
   const { environmentId, headings, runtimeMode } = props;
   const { snapshot, indicator, headline, detail, refresh } = useOrchestratorWeights(environmentId);
@@ -257,9 +258,13 @@ function OrchestratorStatusSections(
                 <span className="min-w-0 truncate font-mono text-foreground">{model.model}</span>
                 <span className="min-w-0 truncate font-mono">{model.instanceId}</span>
                 <span className="ms-auto shrink-0 tabular-nums">
-                  <Plural n={model.trialCount} one="1 trial">
-                    {model.trialCount} trials
-                  </Plural>
+                  {gt`${plural(
+                    { count: model.trialCount },
+                    {
+                      one: part`${{ count: model.trialCount }} trial`,
+                      other: part`${{ count: model.trialCount }} trials`,
+                    },
+                  )}`}
                 </span>
                 <Badge variant="outline">{orchestratorConfidenceLabel(model.confidence, m)}</Badge>
               </li>
@@ -368,6 +373,7 @@ function RecentTrials(props: {
                 </span>
                 <span className="flex min-w-0 gap-2 text-xs">
                   <span className="min-w-0 truncate font-mono">{trial.model}</span>
+                  <span className="min-w-0 truncate font-mono">{trial.instanceId}</span>
                   <span className="shrink-0">
                     <RelativeTime timestamp={trial.recordedAt} />
                   </span>

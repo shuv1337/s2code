@@ -2445,13 +2445,18 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
   });
   let publish: (trials: ReadonlyArray<OrchestratorTrial>) => void = () => {};
   let subscriptions = 0;
+  let openSubscriptions = 0;
   using _weights = answerRpc(WS_METHODS.serverSubscribeOrchestratorWeights, () =>
     Stream.callback<OrchestratorWeightsSnapshot>((queue) =>
-      Effect.sync(() => {
-        subscriptions += 1;
-        publish = (trials) => Queue.offerUnsafe(queue, summarizeOrchestratorTrials(trials));
-        publish([]);
-      }),
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          subscriptions += 1;
+          openSubscriptions += 1;
+          publish = (trials) => Queue.offerUnsafe(queue, summarizeOrchestratorTrials(trials));
+          publish([]);
+        }),
+        () => Effect.sync(() => (openSubscriptions -= 1)),
+      ),
     ),
   );
   const clears: Array<unknown> = [];
@@ -2529,7 +2534,16 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
   });
   await expect.element(headline).toBeVisible();
 
-  // An open question owns the composer's text, so the command is the answer.
+  // Settings keeps the conversation mounted out of sight, where nothing shows the weights.
+  await act(() => app.router.navigate({ to: "/settings/general" }));
+  await vi.waitFor(() => expect(openSubscriptions).toBe(0));
+  await act(() => app.router.navigate({ to: `/${ENVIRONMENT_ID}/${orchestrator.id}` }));
+  await expect.element(headline).toBeVisible();
+
+  // A question that arrives mid-word is held back, so the text is still the next message.
+  await act(() => useComposerDraftStore.getState().setPrompt(orchestratorRef, ""));
+  await userEvent.click(editor);
+  await insertText("/weight");
   const requestId = RuntimeRequestId.make("weights-question");
   const nodeId = NodeId.make("weights-question");
   await push("turn-item.updated", {
@@ -2559,6 +2573,14 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
     createdAt: orchestrator.items[0]!.updatedAt,
     resolvedAt: null,
   });
+  await insertText("s");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(dialog).toBeVisible();
+  expect(orchestratorDraft()).toBe("");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  // Once shown, the question owns the composer's text, so the command is the answer.
   await expect.element(page.getByText("Which command should I document?")).toBeVisible();
   await userEvent.click(editor);
   await insertText("/weights");
@@ -2569,6 +2591,9 @@ it("answers Orchestrator status commands itself, and only in the Orchestrator th
     ),
   );
   await expect.element(dialog).not.toBeInTheDocument();
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([
+    expect.objectContaining({ threadId: ordinary.id }),
+  ]);
 });
 
 it("opens one Orchestrator above projects and pins, keeping work accessible on disable", async () => {

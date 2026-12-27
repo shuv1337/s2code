@@ -203,7 +203,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { BackgroundThreadContext } from "./chat/backgroundThread";
+import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   assistantCitationFromLocation,
@@ -2081,6 +2081,7 @@ export default function ChatView(props: ChatViewProps) {
   const filesHead = gitStatusQuery.data?.headSha ?? gitStatusQuery.data?.refName ?? null;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const backgroundThread = use(BackgroundThreadContext);
+  const hiddenThread = use(HiddenThreadContext);
   const ownerDocument = view.document;
   const scriptKeybindings =
     environmentById.get(environmentId)?.serverConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
@@ -3167,8 +3168,9 @@ export default function ChatView(props: ChatViewProps) {
   const openOrchestratorStatusStable = useStableCallback((command: OrchestratorSlashCommand) => {
     if (activeThreadKey !== null) openOrchestratorStatusDialog(activeThreadKey, command);
   });
-  const onOrchestratorCommand =
-    isOrchestratorThread && canRunThreadCommand ? openOrchestratorStatusStable : undefined;
+  // Its status UI streams weights while mounted, so it unmounts under Settings and Usage.
+  const showsOrchestratorStatus = isOrchestratorThread && !hiddenThread;
+  const onOrchestratorCommand = isOrchestratorThread ? openOrchestratorStatusStable : undefined;
   const draftOrchestratorComparisonStable = useStableCallback(() => {
     const draft = promptRef.current;
     const next = orchestratorComparisonDraft(draft);
@@ -3252,7 +3254,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const orchestratorStatusItems =
-    isOrchestratorThread &&
+    showsOrchestratorStatus &&
     orchestratorSession !== null &&
     !isOrchestratorStatusDismissed(
       orchestratorStatusDismissals[routeThreadKey],
@@ -5109,7 +5111,7 @@ export default function ChatView(props: ChatViewProps) {
         onConfirm={onConfirmRevertStable}
       />
       {embedded ? null : <LinkPullRequestDialogHost />}
-      {isOrchestratorThread ? (
+      {showsOrchestratorStatus ? (
         <OrchestratorStatusDialogHost
           threadKey={activeThreadKey}
           environmentId={environmentId}
