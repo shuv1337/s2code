@@ -581,7 +581,11 @@ function OpenCommandPaletteContent() {
               "orchestrator",
               m(projectOrchestrationKeywords),
             ],
-            run: () => openTabDetail("Chats", "OrchestratorStatus", { environmentId }),
+            run: () => {
+              void openProjectOrchestrator(environmentId, () => {
+                openTabDetail("Chats", "OrchestratorStatus", { environmentId });
+              });
+            },
           },
         ];
       }),

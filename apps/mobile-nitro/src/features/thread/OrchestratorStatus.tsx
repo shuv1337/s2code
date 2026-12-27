@@ -19,15 +19,20 @@ import {
   orchestratorWeightsIndicator,
 } from "@t3tools/client-runtime/state/orchestrator-weights";
 import {
+  isProjectOrchestrator,
+  projectOrchestrationEnabled,
+} from "@t3tools/client-runtime/state/project-orchestration";
+import {
   atomCommandFailureMessage,
   isAtomCommandInterrupted,
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import { projectOrchestratorThreadId, type ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   ORCHESTRATOR_DEFAULT_RUBRIC,
   ORCHESTRATOR_RUBRIC_CRITERIA,
+  type OrchestratorModelWeight,
   type OrchestratorTrial,
   type OrchestratorWeightsSnapshot,
 } from "@t3tools/contracts/orchestratorWeights";
@@ -35,16 +40,22 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
-import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
-import { useIsFocused } from "../../lib/screenState.ts";
+import { m, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { useAppForeground, useIsFocused } from "../../lib/screenState.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { readComposerDraft } from "../../state/composerDrafts.ts";
+import {
+  readComposerDraft,
+  useComposerDraftsReady,
+  waitForComposerDraftsLoaded,
+} from "../../state/composerDrafts.ts";
+import { openProjectOrchestrator } from "../../state/projectOrchestrator.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
+import { isCurrentQueuedRunEdit, useQueuedRunEdit } from "../../state/threadRun.ts";
 import {
   composerSettingsAtom,
   environmentThreadDetails,
@@ -60,6 +71,11 @@ import { confirm, showAlert } from "../../ui/uikit.ts";
 import { isUnsupportedServer } from "../../widgets/homeWidgetsRuntime.ts";
 import { SettingsPage } from "../settings/controls.tsx";
 import { queueComposerDraft } from "./Composer.tsx";
+import {
+  comparisonDraftAllowed,
+  orchestratorComposerSendTarget,
+  type OrchestratorComposerTarget,
+} from "./orchestratorComposer.logic.ts";
 import { dismissOrchestratorStatus } from "./orchestratorStatusDismissal.ts";
 
 export const ORCHESTRATOR_STATUS_TITLE = msg({
@@ -94,6 +110,11 @@ const CLEAR_ALL_MESSAGE = msg(
   "Measured scores on this environment go away. The default rubric stays.",
 );
 const CLEAR_FAILED = msg("Could not update trials");
+const COMPARISON_UNAVAILABLE = msg("Couldn't draft a comparison");
+const COMPARISON_BUSY = msg("The composer is busy. Try again once it is ready.");
+const ORCHESTRATOR_OFF = msg(
+  "Orchestrator is unavailable. Check the connection and the Project orchestration setting for this environment.",
+);
 
 type WeightsRead =
   | { readonly status: "loading" }
@@ -116,13 +137,6 @@ function readOrchestratorWeights(
   return AsyncResult.isSuccess(result)
     ? { status: "ready", snapshot: result.value }
     : { status: "loading" };
-}
-
-function sameWeightsRead(left: WeightsRead, right: WeightsRead): boolean {
-  if (left.status !== right.status) return false;
-  if (left.status === "error" && right.status === "error") return left.message === right.message;
-  if (left.status === "ready" && right.status === "ready") return left.snapshot === right.snapshot;
-  return true;
 }
 
 /** Headline and detail for the card and the Weights section. A dropped connection is not "update the server". */
@@ -156,35 +170,98 @@ function snapshotOf(read: WeightsRead): OrchestratorWeightsSnapshot | null {
   return read.status === "ready" ? read.snapshot : null;
 }
 
+function orchestratorThreadRef(environmentId: EnvironmentId): ScopedThreadRef {
+  return { environmentId, threadId: projectOrchestratorThreadId(environmentId) };
+}
+
+/** The composer mode a comparison draft would land in. A question card is not this composer. */
+function readComparisonTarget(ref: ScopedThreadRef): OrchestratorComposerTarget {
+  const pending = appAtomRegistry.get(environmentThreadDetails.pendingRequestsAtom(ref));
+  return orchestratorComposerSendTarget({
+    queuedEdit: !isCurrentQueuedRunEdit(ref, null),
+    approvalFeedback: (pending?.approvals.length ?? 0) > 0,
+    questionCardOpen: (pending?.userInputs.length ?? 0) > 0,
+  });
+}
+
+function runtimeModeLabel(mode: RuntimeMode) {
+  switch (mode) {
+    case "approval-required":
+      return msg("Supervised");
+    case "auto-accept-edits":
+      return msg("Auto-accept edits");
+    case "auto":
+      return msg("Auto");
+    case "full-access":
+      return msg("Full access");
+  }
+}
+
+function pendingAccessNote(mode: RuntimeMode, resolve: MessageResolver): string {
+  return resolve(
+    msg`Changes to ${{ mode: resolve(runtimeModeLabel(mode)) }} from your next message.`,
+  );
+}
+
 /**
- * Puts the comparison draft in the Orchestrator composer. Text already there stays, and the prompt
- * follows on a new paragraph. Nothing is sent.
+ * Appends the comparison prompt after the saved draft. Waits until that draft is loaded, and
+ * skips the write when the composer is collecting approval feedback or a queued edit.
+ * Uses the append path so an in-progress dictation is not cancelled.
+ */
+async function placeOrchestratorComparisonDraft(ref: ScopedThreadRef): Promise<boolean> {
+  await waitForComposerDraftsLoaded();
+  const target = readComparisonTarget(ref);
+  if (!comparisonDraftAllowed(target, true)) {
+    alertComparisonBusy();
+    return false;
+  }
+  const next = orchestratorComparisonDraft(
+    readComposerDraft(`${ref.environmentId}:${ref.threadId}`).text,
+  );
+  if (next === null) return true;
+  if (!comparisonDraftAllowed(readComparisonTarget(ref), true)) {
+    alertComparisonBusy();
+    return false;
+  }
+  queueComposerDraft(ref, next, "append");
+  return true;
+}
+
+function alertComparisonBusy(): void {
+  void showAlert(m(COMPARISON_UNAVAILABLE), m(COMPARISON_BUSY));
+}
+
+/**
+ * Opens the Orchestrator, then drafts into the thread the machine returned. Nothing is sent.
+ * A failed open is reported by `openProjectOrchestrator` and does not touch the composer.
  */
 export function draftOrchestratorComparison(environmentId: EnvironmentId): void {
-  const threadId = projectOrchestratorThreadId(environmentId);
-  const next = orchestratorComparisonDraft(readComposerDraft(`${environmentId}:${threadId}`).text);
-  if (next === null) return;
-  queueComposerDraft({ environmentId, threadId }, next);
+  void openProjectOrchestrator(environmentId, (threadId) => {
+    void placeOrchestratorComparisonDraft({ environmentId, threadId });
+  });
 }
 
 function revealOrchestratorDraft(
   navigation: StackNavigationProp<DetailRoutes>,
   environmentId: EnvironmentId,
 ): void {
-  draftOrchestratorComparison(environmentId);
-  const threadId = projectOrchestratorThreadId(environmentId);
-  const state = navigation.getState();
-  const previous = state.routes[state.index - 1];
-  const params = previous?.params as DetailRoutes["Thread"] | undefined;
-  if (
-    previous?.name === "Thread" &&
-    params?.environmentId === environmentId &&
-    params.threadId === threadId
-  ) {
-    navigation.goBack();
-    return;
-  }
-  navigation.replace("Thread", { environmentId, threadId, title: "", subtitle: "" });
+  void openProjectOrchestrator(environmentId, (threadId) => {
+    void placeOrchestratorComparisonDraft({ environmentId, threadId }).then((placed) => {
+      if (!placed) return;
+      const state = navigation.getState();
+      const previous = state.routes[state.index - 1];
+      const params = previous?.params as DetailRoutes["Thread"] | undefined;
+      if (
+        previous?.name === "Thread" &&
+        params?.environmentId === environmentId &&
+        params.threadId === threadId
+      ) {
+        navigation.goBack();
+        return;
+      }
+      navigation.replace("Thread", { environmentId, threadId, title: "", subtitle: "" });
+    });
+  });
 }
 
 /** The current provider session marker; see orchestratorSessionMarker. */
@@ -195,55 +272,61 @@ function useOrchestratorSession(environmentId: EnvironmentId, threadId: ThreadId
   );
 }
 
-/** The composer's pick wins; the stored thread mode is the fallback. No mode yet stays unknown. */
-function useOrchestratorRuntimeMode(environmentId: EnvironmentId): RuntimeMode | null {
-  const threadRef = useMemo(
-    () => ({ environmentId, threadId: projectOrchestratorThreadId(environmentId) }),
-    [environmentId],
-  );
+function useOrchestratorThreadRef(environmentId: EnvironmentId): ScopedThreadRef {
+  return useMemo(() => orchestratorThreadRef(environmentId), [environmentId]);
+}
+
+type OrchestratorAccess = {
+  readonly stored: RuntimeMode | null;
+  readonly pending: RuntimeMode | null;
+};
+
+/** The thread's stored mode, plus a composer pick that has not been sent yet. */
+function useOrchestratorAccess(environmentId: EnvironmentId): OrchestratorAccess {
+  const threadRef = useOrchestratorThreadRef(environmentId);
   const picked = useAtomValue(composerSettingsAtom(threadRef), (settings) => settings.runtimeMode);
   const stored = useAtomValue(
     environmentThreadShells.quietThreadShellAtom(threadRef),
-    (shell) => shell?.runtimeMode,
+    (shell) => shell?.runtimeMode ?? null,
   );
-  return picked ?? stored ?? null;
+  return {
+    stored,
+    pending: picked !== undefined && picked !== stored ? picked : null,
+  };
+}
+
+function useComparisonDraftAllowed(environmentId: EnvironmentId): boolean {
+  const threadRef = useOrchestratorThreadRef(environmentId);
+  const draftsReady = useComposerDraftsReady();
+  const queuedEdit = useQueuedRunEdit(threadRef) !== null;
+  const approvalFeedback = useAtomValue(
+    environmentThreadDetails.pendingRequestsAtom(threadRef),
+    (pending) => (pending?.approvals.length ?? 0) > 0,
+  );
+  const questionCardOpen = useAtomValue(
+    environmentThreadDetails.pendingRequestsAtom(threadRef),
+    (pending) => (pending?.userInputs.length ?? 0) > 0,
+  );
+  return comparisonDraftAllowed(
+    orchestratorComposerSendTarget({ queuedEdit, approvalFeedback, questionCardOpen }),
+    draftsReady,
+  );
 }
 
 /**
  * Subscribes to measured weights only while mounted. Callers mount this while the card or sheet
- * is on screen, so a blurred thread drops the stream (`idleTtlMs: 0`).
+ * is on screen, in the foreground, and Project orchestration is on, so the stream stops otherwise
+ * (`idleTtlMs: 0`). The read is derived here; nothing copies it into state.
  */
-function OrchestratorWeightsLive(props: {
+function LiveOrchestratorWeights(props: {
   readonly environmentId: EnvironmentId;
-  readonly onRead: (read: WeightsRead) => void;
+  readonly children: (read: WeightsRead) => ReactNode;
 }) {
-  const m = useMessages();
+  const resolve = useMessages();
   const result = useAtomValue(
     serverEnvironment.orchestratorWeights({ environmentId: props.environmentId, input: {} }),
   );
-  const { onRead } = props;
-  useEffect(() => {
-    onRead(readOrchestratorWeights(result, m));
-  }, [onRead, result, m]);
-  return null;
-}
-
-function useHeldOrchestratorWeights(
-  environmentId: EnvironmentId,
-  visible: boolean,
-): { readonly read: WeightsRead; readonly reader: ReactNode } {
-  const [read, setRead] = useState<WeightsRead>({ status: "loading" });
-  const onRead = useCallback((next: WeightsRead) => {
-    setRead((current) => {
-      // A remounted subscription starts empty. Keep the last snapshot until the next one arrives.
-      if (next.status === "loading" && current.status !== "loading") return current;
-      return sameWeightsRead(current, next) ? current : next;
-    });
-  }, []);
-  const reader = visible ? (
-    <OrchestratorWeightsLive environmentId={environmentId} onRead={onRead} />
-  ) : null;
-  return { read, reader };
+  return props.children(readOrchestratorWeights(result, resolve));
 }
 
 function trialSubtitle(trial: OrchestratorTrial, resolve: MessageResolver): string {
@@ -252,7 +335,29 @@ function trialSubtitle(trial: OrchestratorTrial, resolve: MessageResolver): stri
     if (score === undefined) return [];
     return [`${orchestratorCriterionLabel(criterion, resolve)} ${score}`];
   }).join(", ");
-  return [trial.task, scores, trial.note ?? ""].filter((part) => part !== "").join("\n");
+  const instance = resolve(msg`Instance: ${{ instance: trial.instanceId }}`);
+  return [instance, trial.task, scores, trial.note ?? ""].filter((part) => part !== "").join("\n");
+}
+
+function modelSubtitle(model: OrchestratorModelWeight, resolve: MessageResolver): string {
+  const confidence = orchestratorConfidenceLabel(model.confidence, resolve);
+  return resolve(
+    msg`${{ instance: model.instanceId }}. ${{ confidence }} confidence. Trials: ${{ trialCount: model.trialCount }}.`,
+  );
+}
+
+/** Stored access is current. A different composer pick applies on the next message. */
+function accessCopy(
+  access: OrchestratorAccess,
+  resolve: MessageResolver,
+): { readonly headline: string; readonly detail: string | undefined } {
+  return {
+    headline:
+      access.stored === null
+        ? resolve(CHECKING_ACCESS)
+        : orchestratorAccessSummary(access.stored, resolve),
+    detail: access.pending === null ? undefined : pendingAccessNote(access.pending, resolve),
+  };
 }
 
 function CopyBlock(props: { readonly headline: string; readonly detail?: string }) {
@@ -291,104 +396,133 @@ export function OrchestratorStatusCard(props: {
   return <OrchestratorStatusCardBody {...props} session={session} />;
 }
 
+function OrchestratorStatusCardView(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly session: string;
+  readonly read: WeightsRead;
+  readonly access: OrchestratorAccess;
+  readonly canDraft: boolean;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const copy = weightsCopy(props.read, m);
+  const accessText = accessCopy(props.access, m);
+  const unmeasured = props.read.status === "ready" && props.read.snapshot.models.length === 0;
+  return (
+    <View
+      layout={{ gap: 10, padding: 12, borderWidth: 1 }}
+      style={{ background: theme.cardAlt, borderColor: theme.border, cornerRadius: 16 }}
+    >
+      <View layout={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+        <View layout={{ flex: 1, gap: 4 }}>
+          <Text fontSize={13} lineHeight={18} color={theme.secondary} numberOfLines={0}>
+            {accessText.headline}
+          </Text>
+          {accessText.detail === undefined ? null : (
+            <Text fontSize={13} lineHeight={18} color={theme.secondary} numberOfLines={0}>
+              {accessText.detail}
+            </Text>
+          )}
+          <Text fontSize={15} fontWeight="medium" color={theme.foreground} numberOfLines={0}>
+            {copy.headline}
+          </Text>
+          {copy.detail === "" ? null : (
+            <Text fontSize={13} lineHeight={18} color={theme.secondary} numberOfLines={0}>
+              {copy.detail}
+            </Text>
+          )}
+          <Text fontSize={12} lineHeight={16} color={theme.muted} numberOfLines={0}>
+            {orchestratorCommandsHint(m)}
+          </Text>
+        </View>
+        <Pressable
+          accessibilityTitle={m(DISMISS_LABEL)}
+          onPress={() =>
+            dismissOrchestratorStatus(props.environmentId, props.threadId, props.session)
+          }
+          layout={{
+            width: 32,
+            height: 32,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <Icon name="xmark" size={14} color={theme.muted} />
+        </Pressable>
+      </View>
+      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <Button
+          label={m(DETAILS_LABEL)}
+          compact
+          onPress={() =>
+            navigation.push("OrchestratorStatus", { environmentId: props.environmentId })
+          }
+        />
+        {unmeasured && props.canDraft ? (
+          <Button
+            label={m(DRAFT_COMPARISON_LABEL)}
+            tone="primary"
+            compact
+            onPress={() => draftOrchestratorComparison(props.environmentId)}
+          />
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 function OrchestratorStatusCardBody(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly visible: boolean;
   readonly session: string;
 }) {
-  const theme = useTheme();
-  const m = useMessages();
-  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
-  const mode = useOrchestratorRuntimeMode(props.environmentId);
-  const { read, reader } = useHeldOrchestratorWeights(props.environmentId, props.visible);
-  const copy = weightsCopy(read, m);
-  const unmeasured = read.status === "ready" && read.snapshot.models.length === 0;
-  const access = mode === null ? m(CHECKING_ACCESS) : orchestratorAccessSummary(mode, m);
-  return (
-    <>
-      {reader}
-      <View
-        layout={{ gap: 10, padding: 12, borderWidth: 1 }}
-        style={{ background: theme.cardAlt, borderColor: theme.border, cornerRadius: 16 }}
-      >
-        <View layout={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-          <View layout={{ flex: 1, gap: 4 }}>
-            <Text fontSize={13} lineHeight={18} color={theme.secondary} numberOfLines={0}>
-              {access}
-            </Text>
-            <Text fontSize={15} fontWeight="medium" color={theme.foreground} numberOfLines={0}>
-              {copy.headline}
-            </Text>
-            {copy.detail === "" ? null : (
-              <Text fontSize={13} lineHeight={18} color={theme.secondary} numberOfLines={0}>
-                {copy.detail}
-              </Text>
-            )}
-            <Text fontSize={12} lineHeight={16} color={theme.muted} numberOfLines={0}>
-              {orchestratorCommandsHint(m)}
-            </Text>
-          </View>
-          <Pressable
-            accessibilityTitle={m(DISMISS_LABEL)}
-            onPress={() =>
-              dismissOrchestratorStatus(props.environmentId, props.threadId, props.session)
-            }
-            layout={{
-              width: 32,
-              height: 32,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Icon name="xmark" size={14} color={theme.muted} />
-          </Pressable>
-        </View>
-        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          <Button
-            label={m(DETAILS_LABEL)}
-            compact
-            onPress={() =>
-              navigation.push("OrchestratorStatus", { environmentId: props.environmentId })
-            }
-          />
-          {unmeasured ? (
-            <Button
-              label={m(DRAFT_COMPARISON_LABEL)}
-              tone="primary"
-              compact
-              onPress={() => draftOrchestratorComparison(props.environmentId)}
-            />
-          ) : null}
-        </View>
-      </View>
-    </>
+  const foreground = useAppForeground();
+  const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
+  const access = useOrchestratorAccess(props.environmentId);
+  const canDraft = useComparisonDraftAllowed(props.environmentId);
+  // Weights stream only while this card is the focused screen, the app is foregrounded, and
+  // Project orchestration is still on for this thread. idleTtlMs is 0, so unmounting stops it.
+  const orchestrationOn = isProjectOrchestrator(config, props.threadId);
+  const live = props.visible && foreground && orchestrationOn;
+  const view = (read: WeightsRead) => (
+    <OrchestratorStatusCardView
+      environmentId={props.environmentId}
+      threadId={props.threadId}
+      session={props.session}
+      read={read}
+      access={access}
+      canDraft={canDraft}
+    />
+  );
+  return live ? (
+    <LiveOrchestratorWeights environmentId={props.environmentId}>{view}</LiveOrchestratorWeights>
+  ) : (
+    view(orchestrationOn ? { status: "loading" } : { status: "unavailable" })
   );
 }
 
-/** Orchestrator access, weights, confidence, trials, and the local commands that open this sheet. */
-export function OrchestratorStatusScreen() {
+function OrchestratorStatusPage(props: {
+  readonly environmentId: EnvironmentId;
+  readonly scrollTo: { readonly key: string } | null;
+  readonly read: WeightsRead;
+  readonly access: OrchestratorAccess;
+  readonly canDraft: boolean;
+  readonly canClear: boolean;
+  readonly clearing: boolean;
+  readonly onClearTrials: (trialIds: ReadonlyArray<string>) => void;
+  readonly onClearAll: () => void;
+}) {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
-  const focused = useIsFocused();
-  const params = useRoute().params as DetailRoutes["OrchestratorStatus"];
-  const { environmentId } = params;
-  const scrollTo = useMemo(
-    () => (params.section === undefined ? null : { key: params.section }),
-    [params.section],
-  );
-  const mode = useOrchestratorRuntimeMode(environmentId);
-  const { read, reader } = useHeldOrchestratorWeights(environmentId, focused);
-  const canClear = useAtomValue(
-    serverEnvironment.clearOrchestratorTrials.permissionAtom(environmentId),
-  );
-  const [pending, setPending] = useState(false);
-  const snapshot = snapshotOf(read);
-  const copy = weightsCopy(read, m);
+  const snapshot = snapshotOf(props.read);
+  const copy = weightsCopy(props.read, m);
+  const accessText = accessCopy(props.access, m);
   const unmeasured = snapshot !== null && snapshot.models.length === 0;
-  const blocked = blockingMessage(read, m);
-  const access = mode === null ? m(CHECKING_ACCESS) : orchestratorAccessSummary(mode, m);
+  const blocked = blockingMessage(props.read, m);
   const rubric = orchestratorRubricRows(
     { rubric: snapshot?.rubric ?? ORCHESTRATOR_DEFAULT_RUBRIC },
     m,
@@ -400,6 +534,148 @@ export function OrchestratorStatusScreen() {
           msg`Listed: ${{ listed: trials.length }}. Recorded trials: ${{ recorded: snapshot.trialCount }}.`,
         )
       : undefined;
+  const emptyModels =
+    blocked ?? (snapshot !== null && snapshot.models.length === 0 ? m(DRAFT_NEXT_STEP) : null);
+  const emptyTrials =
+    blocked ?? (snapshot !== null && trials.length === 0 ? m(DRAFT_NEXT_STEP) : null);
+
+  return (
+    <SettingsPage lazy scrollTo={props.scrollTo}>
+      <GroupedSection key="access" title={m(ACCESS_TITLE)}>
+        <CopyBlock headline={accessText.headline} detail={accessText.detail} />
+      </GroupedSection>
+      <View key="weights" layout={{ gap: 16 }}>
+        <GroupedSection title={m(WEIGHTS_TITLE)}>
+          <CopyBlock headline={copy.headline} detail={copy.detail} />
+          {unmeasured && props.canDraft ? (
+            <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 12 }}>
+              <Button
+                label={m(DRAFT_COMPARISON_LABEL)}
+                tone="primary"
+                compact
+                onPress={() => revealOrchestratorDraft(navigation, props.environmentId)}
+              />
+            </View>
+          ) : null}
+          {snapshot === null
+            ? null
+            : snapshot.models.map((model) => (
+                <GroupedRow
+                  key={`${model.instanceId}:${model.model}`}
+                  title={model.model}
+                  subtitle={modelSubtitle(model, m)}
+                  subtitleLines={0}
+                  detail={String(model.weightedScore)}
+                />
+              ))}
+        </GroupedSection>
+        <GroupedSection title={m(DEFAULT_RUBRIC_TITLE)} footer={orchestratorRubricExplanation(m)}>
+          {rubric.map((row) => (
+            <GroupedRow
+              key={row.criterion}
+              title={row.label}
+              detail={m(msg`${{ weight: row.weight }}%`)}
+            />
+          ))}
+        </GroupedSection>
+      </View>
+      <GroupedSection
+        key="confidence"
+        title={m(CONFIDENCE_TITLE)}
+        footer={orchestratorConfidenceExplanation(m)}
+      >
+        {emptyModels === null ? (
+          snapshot?.models.map((model) => (
+            <GroupedRow
+              key={`${model.instanceId}:${model.model}`}
+              title={model.model}
+              subtitle={modelSubtitle(model, m)}
+              subtitleLines={0}
+            />
+          ))
+        ) : (
+          <CopyBlock headline={emptyModels} />
+        )}
+      </GroupedSection>
+      <GroupedSection
+        key="trials"
+        title={m(RECENT_TRIALS_TITLE)}
+        {...(trialFootnote === undefined ? {} : { footer: trialFootnote })}
+      >
+        {emptyTrials === null ? (
+          trials.map((trial) => (
+            <GroupedRow
+              key={trial.id}
+              title={trial.model}
+              subtitle={trialSubtitle(trial, m)}
+              subtitleLines={0}
+              accessory={
+                <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <RelativeTimeText
+                    timestamp={trial.recordedAt}
+                    fontSize={13}
+                    color={theme.muted}
+                  />
+                  {props.canClear ? (
+                    <Button
+                      label={m(REMOVE_TRIAL)}
+                      compact
+                      disabled={props.clearing}
+                      onPress={() => props.onClearTrials([trial.id])}
+                    />
+                  ) : null}
+                </View>
+              }
+            />
+          ))
+        ) : (
+          <CopyBlock headline={emptyTrials} />
+        )}
+        {props.canClear && trials.length > 0 ? (
+          <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 12 }}>
+            <Button
+              label={m(CLEAR_ALL)}
+              tone="danger"
+              compact
+              disabled={props.clearing}
+              onPress={props.onClearAll}
+            />
+          </View>
+        ) : null}
+      </GroupedSection>
+      <GroupedSection key="commands" title={m(COMMANDS_TITLE)} footer={m(COMMANDS_FOOTER)}>
+        {ORCHESTRATOR_SLASH_COMMANDS.map((command) => (
+          <GroupedRow
+            key={command}
+            title={`/${command}`}
+            subtitle={orchestratorSlashCommandDescription(command, m)}
+            subtitleLines={0}
+          />
+        ))}
+      </GroupedSection>
+    </SettingsPage>
+  );
+}
+
+/** Orchestrator access, weights, confidence, trials, and the local commands that open this sheet. */
+export function OrchestratorStatusScreen() {
+  const m = useMessages();
+  const focused = useIsFocused();
+  const foreground = useAppForeground();
+  const params = useRoute().params as DetailRoutes["OrchestratorStatus"];
+  const { environmentId } = params;
+  const scrollTo = useMemo(
+    () => (params.section === undefined ? null : { key: params.section }),
+    [params.section],
+  );
+  const access = useOrchestratorAccess(environmentId);
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const canDraft = useComparisonDraftAllowed(environmentId);
+  const canClear = useAtomValue(
+    serverEnvironment.clearOrchestratorTrials.permissionAtom(environmentId),
+  );
+  const [pending, setPending] = useState(false);
+  const orchestrationOn = projectOrchestrationEnabled(config);
 
   const clearTrials = async (trialIds?: ReadonlyArray<string>) => {
     if (pending) return;
@@ -429,138 +705,32 @@ export function OrchestratorStatusScreen() {
     await clearTrials();
   };
 
-  const emptyModels =
-    blocked ?? (snapshot !== null && snapshot.models.length === 0 ? m(DRAFT_NEXT_STEP) : null);
-  const emptyTrials =
-    blocked ?? (snapshot !== null && trials.length === 0 ? m(DRAFT_NEXT_STEP) : null);
-
-  return (
-    <>
-      {reader}
+  if (!orchestrationOn) {
+    return (
       <SettingsPage lazy scrollTo={scrollTo}>
-        <GroupedSection key="access" title={m(ACCESS_TITLE)}>
-          <CopyBlock headline={access} />
-        </GroupedSection>
-        <View key="weights" layout={{ gap: 16 }}>
-          <GroupedSection title={m(WEIGHTS_TITLE)}>
-            <CopyBlock headline={copy.headline} detail={copy.detail} />
-            {unmeasured ? (
-              <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 12 }}>
-                <Button
-                  label={m(DRAFT_COMPARISON_LABEL)}
-                  tone="primary"
-                  compact
-                  onPress={() => revealOrchestratorDraft(navigation, environmentId)}
-                />
-              </View>
-            ) : null}
-            {snapshot === null
-              ? null
-              : snapshot.models.map((model) => {
-                  const confidence = orchestratorConfidenceLabel(model.confidence, m);
-                  return (
-                    <GroupedRow
-                      key={`${model.instanceId}:${model.model}`}
-                      title={model.model}
-                      subtitle={m(
-                        msg`${{ confidence }} confidence. Trials: ${{ trialCount: model.trialCount }}.`,
-                      )}
-                      subtitleLines={0}
-                      detail={String(model.weightedScore)}
-                    />
-                  );
-                })}
-          </GroupedSection>
-          <GroupedSection title={m(DEFAULT_RUBRIC_TITLE)} footer={orchestratorRubricExplanation(m)}>
-            {rubric.map((row) => (
-              <GroupedRow
-                key={row.criterion}
-                title={row.label}
-                detail={m(msg`${{ weight: row.weight }}%`)}
-              />
-            ))}
-          </GroupedSection>
-        </View>
-        <GroupedSection
-          key="confidence"
-          title={m(CONFIDENCE_TITLE)}
-          footer={orchestratorConfidenceExplanation(m)}
-        >
-          {emptyModels === null ? (
-            snapshot?.models.map((model) => {
-              const confidence = orchestratorConfidenceLabel(model.confidence, m);
-              return (
-                <GroupedRow
-                  key={`${model.instanceId}:${model.model}`}
-                  title={model.model}
-                  subtitle={m(
-                    msg`${{ confidence }} confidence. Trials: ${{ trialCount: model.trialCount }}.`,
-                  )}
-                  subtitleLines={0}
-                />
-              );
-            })
-          ) : (
-            <CopyBlock headline={emptyModels} />
-          )}
-        </GroupedSection>
-        <GroupedSection
-          key="trials"
-          title={m(RECENT_TRIALS_TITLE)}
-          {...(trialFootnote === undefined ? {} : { footer: trialFootnote })}
-        >
-          {emptyTrials === null ? (
-            trials.map((trial) => (
-              <GroupedRow
-                key={trial.id}
-                title={trial.model}
-                subtitle={trialSubtitle(trial, m)}
-                subtitleLines={0}
-                accessory={
-                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <RelativeTimeText
-                      timestamp={trial.recordedAt}
-                      fontSize={13}
-                      color={theme.muted}
-                    />
-                    {canClear ? (
-                      <Button
-                        label={m(REMOVE_TRIAL)}
-                        compact
-                        disabled={pending}
-                        onPress={() => void clearTrials([trial.id])}
-                      />
-                    ) : null}
-                  </View>
-                }
-              />
-            ))
-          ) : (
-            <CopyBlock headline={emptyTrials} />
-          )}
-          {canClear && trials.length > 0 ? (
-            <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 12 }}>
-              <Button
-                label={m(CLEAR_ALL)}
-                tone="danger"
-                compact
-                disabled={pending}
-                onPress={() => void clearAll()}
-              />
-            </View>
-          ) : null}
-        </GroupedSection>
-        <GroupedSection key="commands" title={m(COMMANDS_TITLE)} footer={m(COMMANDS_FOOTER)}>
-          {ORCHESTRATOR_SLASH_COMMANDS.map((command) => (
-            <GroupedRow
-              key={command}
-              title={`/${command}`}
-              subtitle={orchestratorSlashCommandDescription(command, m)}
-              subtitleLines={0}
-            />
-          ))}
-        </GroupedSection>
+        <CopyBlock headline={m(ORCHESTRATOR_OFF)} />
       </SettingsPage>
-    </>
+    );
+  }
+
+  // Same gate as the card: no weights socket while this sheet is covered or the app is backgrounded.
+  const live = focused && foreground;
+  const page = (read: WeightsRead) => (
+    <OrchestratorStatusPage
+      environmentId={environmentId}
+      scrollTo={scrollTo}
+      read={read}
+      access={access}
+      canDraft={canDraft}
+      canClear={canClear}
+      clearing={pending}
+      onClearTrials={(trialIds) => void clearTrials(trialIds)}
+      onClearAll={() => void clearAll()}
+    />
+  );
+  return live ? (
+    <LiveOrchestratorWeights environmentId={environmentId}>{page}</LiveOrchestratorWeights>
+  ) : (
+    page({ status: "loading" })
   );
 }

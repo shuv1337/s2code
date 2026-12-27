@@ -1,4 +1,3 @@
-import { parseOrchestratorSlashCommand } from "@t3tools/client-runtime/state/orchestrator-weights";
 import {
   isProjectOrchestrator,
   projectOrchestratorPrompt,
@@ -209,6 +208,10 @@ import {
 } from "./composerLocalCommands.ts";
 import { ComposerFeedback } from "./ComposerFeedback.tsx";
 import { clearOrchestratorStatusDismissal } from "./orchestratorStatusDismissal.ts";
+import {
+  orchestratorCommandForSend,
+  orchestratorComposerSendTarget,
+} from "./orchestratorComposer.logic.ts";
 import { orchestratorStatusSection } from "./orchestratorStatusSection.ts";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
 import { useDictation } from "./dictation.ts";
@@ -915,12 +918,14 @@ export const Composer = memo(function Composer(props: {
   const operateDenied = connected && !canOperate;
   const redirectsApproval = (props.run?.approvals.length ?? 0) > 0;
   const orchestratorThread = isProjectOrchestrator(picks.config, props.threadRef.threadId);
-  // A pending question, approval feedback, or a queued edit sends the draft as typed.
-  const offersOrchestrator =
-    orchestratorThread &&
-    queuedEdit === null &&
-    !redirectsApproval &&
-    (props.run?.userInput ?? null) === null;
+  // The question card has its own draft. This composer intercepts exact commands unless the
+  // text being sent is approval feedback or a queued-message edit.
+  const sendTarget = orchestratorComposerSendTarget({
+    queuedEdit: queuedEdit !== null,
+    approvalFeedback: redirectsApproval,
+    questionCardOpen: props.run?.userInput != null,
+  });
+  const offersOrchestrator = orchestratorThread && sendTarget === "message";
   const modelAlias = queuedEdit === null && !redirectsApproval ? picks.modelAlias : undefined;
   const modelUnavailable =
     modelAlias === undefined &&
@@ -1221,7 +1226,8 @@ export const Composer = memo(function Composer(props: {
     sendOpen && (recording || (transcribing && !dictation.rawAudio)) && !dictation.sendQueued;
   const controls = props.run?.controls;
   // An exact Orchestrator command stays in this composer. Attachments do not make it a message.
-  const orchestratorLocal = offersOrchestrator && parseOrchestratorSlashCommand(draft) !== null;
+  const orchestratorLocal =
+    orchestratorThread && orchestratorCommandForSend(draft, sendTarget) !== null;
   const draftRunsLocally =
     orchestratorLocal ||
     composerRunsDraftLocally({
@@ -1277,8 +1283,19 @@ export const Composer = memo(function Composer(props: {
   ) => {
     setError(null);
     // Exact /weights, /confidence, and /orchestrator open the status sheet. Never send them.
-    // A question, approval feedback, or queued edit keeps the text and sends or saves it.
-    const orchestratorCommand = offersOrchestrator ? parseOrchestratorSlashCommand(text) : null;
+    // Approval feedback and a queued edit keep the text. A question card does not: its answer
+    // is a different draft, so this composer still intercepts.
+    const approvals = props.run?.approvals ?? [];
+    const orchestratorCommand = orchestratorThread
+      ? orchestratorCommandForSend(
+          text,
+          orchestratorComposerSendTarget({
+            queuedEdit: queuedEdit !== null,
+            approvalFeedback: approvals.length > 0,
+            questionCardOpen: props.run?.userInput != null,
+          }),
+        )
+      : null;
     if (orchestratorCommand !== null) {
       clearDraft();
       navigation.push("OrchestratorStatus", {
@@ -1287,7 +1304,6 @@ export const Composer = memo(function Composer(props: {
       });
       return;
     }
-    const approvals = props.run?.approvals ?? [];
     // A redirect's text answers its approval, so a command there is that text.
     const threadCommand =
       props.run !== undefined &&
