@@ -3338,6 +3338,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ),
             ...shellOut("", 0),
             execOk(),
+            ...promptSeq(),
+            execOk(),
             ev("shell.exited", { id: "sh_unrelated", exit: 0, status: "exited" }, "drop"),
             { type: "runtime_exit", status: "success" },
             out("event.subscribe"),
@@ -3358,7 +3360,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           // An external server shows no process exit, so only the missing shell tells of its loss.
           { version: "2.2.6", replayGate: gate, external: true },
         );
-        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+        const launched = yield* thread.turn("hi");
+        assert.equal(launched.terminal.status, "completed");
         if (mark === "awaited") {
           assert.deepEqual(
             yield* session.awaitBackgroundTasks!({
@@ -3369,6 +3372,10 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             { matched: [info.id] },
           );
         }
+        // A later run that ends before the stream drops must not take the loss from its owner.
+        const later = yield* thread.turn("hi");
+        assert.equal(later.terminal.status, "completed");
+        assert.notEqual(later.turn.runId, launched.turn.runId);
         gate.release("drop");
         yield* harness.awaitEventOf(
           "turn_item.updated",
@@ -3404,6 +3411,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                       kind: "command",
                       description: info.command,
                       awaited: true,
+                      runId: launched.turn.runId,
                     },
                   ],
                 ],

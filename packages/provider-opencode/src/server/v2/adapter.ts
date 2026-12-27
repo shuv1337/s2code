@@ -3229,12 +3229,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
                 (pending) => pending.taskId === id && pending.awaited === true,
               );
               if (reconnected && task !== undefined) {
+                // A later run may have finished since; the loss belongs to the run that waits.
+                const runId = shell.turn?.input.runId ?? shell.recoveredRunId;
                 yield* emit({
                   type: "background_work.lost",
                   driver,
                   threadId: root.providerThread.appThreadId ?? input.threadId,
                   providerThreadId: root.providerThread.id,
-                  tasks: [task],
+                  tasks: [runId == null ? task : { ...task, runId }],
                 });
               }
               yield* emitShell(id, "interrupted");
