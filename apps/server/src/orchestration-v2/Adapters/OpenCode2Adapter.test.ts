@@ -3697,7 +3697,6 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               { id },
               { status: 404, body: { _tag: "ShellNotFoundError", id, message: "Not found" } },
             ),
-            ...(server === "exited" ? activeSeq() : []),
             ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
             ...promptSeq(),
             execOk(),
@@ -3806,10 +3805,16 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect.each(["awaited", "unmarked"] as const)(
+  it.effect.each([
+    "external awaited",
+    "external unmarked",
+    "owned awaited",
+    "owned unmarked",
+  ] as const)(
     "reports a shell that vanished while the stream was down only when the agent waits on it (%s)",
-    (mark) =>
+    (mode) =>
       Effect.gen(function* () {
+        const [server, mark] = mode.split(" ") as ["external" | "owned", "awaited" | "unmarked"];
         const info = shellInfo("sh_lost");
         const gate = makeProviderReplayGate(["drop"]);
         const { harness, session, thread } = yield* openResumed(
@@ -3840,12 +3845,17 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                 body: { _tag: "ShellNotFoundError", id: info.id, message: "Not found" },
               },
             ),
+            ...(server === "owned" && mark === "unmarked" ? activeSeq() : []),
             ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
             ...promptSeq(),
             execOk(),
           ],
           // An external server shows no process exit, so only the missing shell tells of its loss.
-          { version: "2.2.6", replayGate: gate, external: true },
+          {
+            version: "2.2.6",
+            replayGate: gate,
+            ...(server === "external" ? { external: true } : {}),
+          },
         );
         const launched = yield* thread.turn("hi");
         assert.equal(launched.terminal.status, "completed");
@@ -3871,7 +3881,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
         assert.deepEqual(thread.currentProviderThread().pendingBackgroundTasks, []);
         assert.isFalse(yield* session.hasPendingBackgroundWork!);
-        if (mark === "awaited") {
+        const expectedLost = server === "owned" || mark === "awaited";
+        if (expectedLost && mark === "awaited") {
           // A delegated task holds for the note only when the report precedes the emptied roster.
           const events = harness.events();
           const listed = events
@@ -3888,7 +3899,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         }
         assert.deepEqual(
           harness.eventsOf("background_work.lost").map((e) => [e.threadId, e.tasks]),
-          mark === "awaited"
+          expectedLost
             ? [
                 [
                   threadId,
@@ -3897,7 +3908,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                       taskId: info.id,
                       kind: "command",
                       description: info.command,
-                      awaited: true,
+                      ...(mark === "awaited" ? { awaited: true } : {}),
                       runId: launched.turn.runId,
                     },
                   ],

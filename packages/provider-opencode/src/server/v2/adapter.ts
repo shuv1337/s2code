@@ -3236,26 +3236,36 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
             if (info === undefined) {
               const root = rootOf(shell.state);
               const lost = backgroundTasks(root).find((task) => task.taskId === id);
+              const runId = shell.turn?.input.runId ?? shell.recoveredRunId;
+              const lostTask =
+                lost === undefined ? undefined : runId == null ? lost : { ...lost, runId };
               shellInfo.delete(id);
               shell.running = false;
-              // An external server has no exit signal: tell an agent waiting on a vanished shell,
-              // and let an owned server report losses through the roster once it exited.
-              const awaited =
-                connection.external && reconnected && lost?.awaited === true
-                  ? (shell.turn?.input.runId ?? shell.recoveredRunId)
-                  : undefined;
-              if (awaited !== undefined && lost !== undefined) {
+              // An external server has no exit signal: tell an agent waiting on a vanished shell.
+              // An owned server exited too: report an awaited loss before the roster clears so it
+              // stays on its run and holds delegated completion; other owned losses follow later.
+              if (
+                lostTask !== undefined &&
+                lostTask.awaited === true &&
+                ((connection.external && reconnected) || shell.serverExited === true)
+              ) {
                 yield* emit({
                   type: "background_work.lost",
                   driver,
                   threadId: root.providerThread.appThreadId ?? input.threadId,
                   providerThreadId: root.providerThread.id,
-                  tasks: [awaited === null ? lost : { ...lost, runId: awaited }],
+                  tasks: [lostTask],
                 });
               }
               yield* emitShell(id, "interrupted");
               shells.delete(id);
-              if (shell.serverExited === true && lost !== undefined) root.lostShells.push(lost);
+              if (
+                shell.serverExited === true &&
+                lostTask !== undefined &&
+                lostTask.awaited !== true
+              ) {
+                root.lostShells.push(lostTask);
+              }
               return;
             }
             shell.serverExited = false;
