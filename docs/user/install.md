@@ -390,6 +390,7 @@ greater than 2147483647; unset or invalid values keep the defaults.
 | Pi                  | `T3CODE_PI_PROBE_TIMEOUT_MS`           |
 | Muse Code           | `T3CODE_MUSE_PROBE_TIMEOUT_MS`         |
 | OpenCode            | `T3CODE_OPENCODE_PROBE_TIMEOUT_MS`     |
+| GitHub Copilot      | `T3CODE_COPILOT_PROBE_TIMEOUT_MS`      |
 | ACP Registry agents | `T3CODE_ACP_REGISTRY_PROBE_TIMEOUT_MS` |
 
 Longer deadlines also take longer to report a stalled check. These overrides

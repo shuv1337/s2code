@@ -170,6 +170,10 @@ it.effect("resets a fork's pin, snooze and settle state but keeps its origin and
         label: "Linked laptop",
         threadId: ThreadId.make("linked-moved-source"),
       },
+      movedFrom: {
+        environmentId: EnvironmentId.make("linked-environment"),
+        threadId: ThreadId.make("linked-original"),
+      },
       pullRequests: [
         {
           host: "github.com",
@@ -209,6 +213,7 @@ it.effect("resets a fork's pin, snooze and settle state but keeps its origin and
     assert.isUndefined(result.targetThread.pullRequests?.[0]?.watch);
     assert.isUndefined(result.targetThread.pullRequests?.[0]?.endedWatch);
     assert.isUndefined(result.targetThread.handoff);
+    assert.isUndefined(result.targetThread.movedFrom);
     assert.equal(result.targetThread.historyOrigin, "v1_import");
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);
     assert.deepEqual(result.targetThread.tags, ["private"]);

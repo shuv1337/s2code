@@ -36,7 +36,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
-import { useSearchableSetting } from "./settingsSearch";
+import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 import {
   useScopedSettings,
   useScopedSettingsMixed,
@@ -51,10 +51,10 @@ import { RefusalFailbackSettings } from "./RefusalFailbackSettings";
 import { useNotificationMode } from "./useNotificationMode";
 
 export function LabsSettingsPanel() {
-  const gt = useGT();
+  const subsection = useSettingsSubsection();
   return (
     <SettingsPageContainer banner={<LabsNotice />}>
-      <SettingsSection id="beta" title={gt`Beta`}>
+      <SettingsSection {...subsection("beta")}>
         <BoringSidebarRow />
         <ThreadGroupsRow />
         <ThreadGroupTintRow />

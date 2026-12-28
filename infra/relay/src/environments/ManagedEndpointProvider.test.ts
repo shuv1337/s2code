@@ -480,7 +480,6 @@ describe("ManagedEndpointProvider", () => {
         },
       });
       expect(dnsCalls).toEqual([
-        { operation: "listRecords", input: hostname },
         {
           operation: "createRecord",
           input: {
@@ -623,11 +622,7 @@ describe("ManagedEndpointProvider", () => {
         "putConfiguration",
         "getToken",
       ]);
-      expect(dnsCalls.map((call) => call.operation)).toEqual([
-        "listRecords",
-        "createRecord",
-        "updateRecord",
-      ]);
+      expect(dnsCalls.map((call) => call.operation)).toEqual(["createRecord", "updateRecord"]);
       expect(allocationCalls.map((call) => call.operation)).toEqual([
         "reserve",
         "recordTunnel",
@@ -735,11 +730,7 @@ describe("ManagedEndpointProvider", () => {
         });
         yield* provider.deprovision(key);
 
-        expect(dnsCalls.map((call) => call.operation)).toEqual([
-          "listRecords",
-          "createRecord",
-          "deleteRecord",
-        ]);
+        expect(dnsCalls.map((call) => call.operation)).toEqual(["createRecord", "deleteRecord"]);
         expect(tunnelCalls.map((call) => call.operation)).toEqual([
           "list",
           "create",
@@ -830,11 +821,7 @@ describe("ManagedEndpointProvider", () => {
         "putConfiguration",
         "getToken",
       ]);
-      expect(dnsCalls.map((call) => call.operation)).toEqual([
-        "listRecords",
-        "createRecord",
-        "updateRecord",
-      ]);
+      expect(dnsCalls.map((call) => call.operation)).toEqual(["createRecord", "updateRecord"]);
       const claims = allocationCalls.filter((call) => call.operation === "claimRelease");
       expect(claims.map((call) => (call.input as { markReleased?: boolean }).markReleased)).toEqual(
         [undefined, undefined],

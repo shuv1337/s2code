@@ -824,6 +824,10 @@ export class BootServiceUnsupportedError extends Schema.TaggedError<BootServiceU
   override get message(): string {
     return `Background setup supports Linux with systemd, macOS with launchd, and Windows with Task Scheduler; this machine reports '${this.platform}'.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class BootServiceCommandError extends Schema.TaggedError<BootServiceCommandError>()(
@@ -900,6 +904,10 @@ export class BootServicePrerequisiteError extends Schema.TaggedError<BootService
   override get message(): string {
     return `[${this.problem}] ${formatBootServiceProblem(this.problem)}`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class BootServiceUpdatePendingError extends Schema.TaggedError<BootServiceUpdatePendingError>()(
@@ -912,6 +920,10 @@ export class BootServiceUpdatePendingError extends Schema.TaggedError<BootServic
     }
     return "A remote server update is still pending. Wait for it to finish, then retry.";
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class BootServiceDowngradeRefusedError extends Schema.TaggedError<BootServiceDowngradeRefusedError>()(
@@ -923,6 +935,10 @@ export class BootServiceDowngradeRefusedError extends Schema.TaggedError<BootSer
 ) {
   override get message(): string {
     return `Refusing to replace s2code@${this.installedVersion} with older s2code@${this.targetVersion}. Run the command again with --allow-downgrade to continue.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 

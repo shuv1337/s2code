@@ -164,18 +164,14 @@ describe("new thread model fallback", () => {
       ),
     ).toBeUndefined();
   });
-  it.each([undefined])("treats an unknown reset as exhausted: %s", (resetsAt) => {
+  it("treats an unknown reset as exhausted", () => {
+    const exhausted = { ...window, usedPercent: 100, resetsAt: undefined };
     expect(
       exhaustedUsageWindow(
-        provider({
-          usageLimits: {
-            checkedAt: limited.checkedAt,
-            windows: [{ ...window, usedPercent: 100, resetsAt }],
-          },
-        }),
+        provider({ usageLimits: { checkedAt: limited.checkedAt, windows: [exhausted] } }),
         now,
       ),
-    ).toBeDefined();
+    ).toEqual(exhausted);
   });
   it("keeps the Antigravity default available when its Gemini pool has room", () => {
     const gemini = { ...window, id: "gemini-5h", usedPercent: 10 };

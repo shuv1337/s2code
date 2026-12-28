@@ -9,22 +9,20 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { resolveIdleCompaction, type ServerSettings } from "@t3tools/contracts/settings";
 import {
   CLAUDE_RESUME_COMPACTION_NEVER_ANSWER,
-  COMPACTION_SUGGESTION_MIN_TOKENS,
   isClaudeResumeCompactionQuestion,
+  resumeCompactionAvailableAtMs,
 } from "@t3tools/shared/claudeCompaction";
-import {
-  COMPACT_COMMAND_PATTERN,
-  driverIdleCompactionSupport,
-} from "@t3tools/shared/idleCompactionPolicy";
+import { COMPACT_COMMAND_PATTERN } from "@t3tools/shared/idleCompactionPolicy";
 import * as DateTime from "effect/DateTime";
 
 import { resolvePendingHandoff } from "../handoff.ts";
 import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
 
+export { COMPACT_COMMAND_PATTERN };
+export { resumeCompactionAvailableAtMs };
+
 // A typed `/compact`, with or without instructions, is already the compaction. Queueing a
 // bare one ahead of it would run an uninstructed compaction first and charge for two.
-export { COMPACT_COMMAND_PATTERN };
-
 function asFiniteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -275,28 +273,6 @@ export function hasDismissedResumeCompaction(
         answer === CLAUDE_RESUME_COMPACTION_NEVER_ANSWER,
     );
   });
-}
-
-export function resumeCompactionAvailableAtMs(input: {
-  readonly provider: string | null | undefined;
-  readonly model?: string | null | undefined;
-  readonly usedTokens: number | null | undefined;
-  readonly updatedAt: string | null | undefined;
-  readonly promptCacheTtlMs?: number | undefined;
-}): number | null {
-  const support = driverIdleCompactionSupport(input.provider);
-  const fallbackTtlMs = support.onReturnFallbackTtlMs(input.model);
-  if (
-    !support.onReturn ||
-    fallbackTtlMs === null ||
-    (input.usedTokens ?? 0) < COMPACTION_SUGGESTION_MIN_TOKENS
-  ) {
-    return null;
-  }
-
-  const updatedAt = Date.parse(input.updatedAt ?? "");
-  if (!Number.isFinite(updatedAt)) return null;
-  return updatedAt + (input.promptCacheTtlMs ?? fallbackTtlMs);
 }
 
 export function shouldOfferResumeCompaction(input: {
