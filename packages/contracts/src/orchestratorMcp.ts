@@ -66,6 +66,8 @@ import { ServerProviderAuthStatus, ServerProviderState } from "./server.ts";
 
 import * as Struct from "effect/Struct";
 
+import { OrchestrationMessageContext } from "./composerContext.ts";
+
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
 const OrchestratorMcpTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
 export const OrchestratorMcpClientRequestId = TrimmedNonEmptyString.check(Schema.isMaxLength(256))
@@ -1065,6 +1067,7 @@ export const OrchestratorMcpImportedMessage = Schema.Struct({
   role: Schema.Literals(["user", "assistant"]),
   text: Schema.String.check(Schema.isMaxLength(200_000)),
   createdAt: IsoDateTime,
+  context: Schema.optional(OrchestrationMessageContext),
 });
 export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessage.Type;
 
@@ -1132,6 +1135,8 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
     ).check(Schema.isMaxLength(MAX_HANDOFF_SUBAGENT_BRANCHES)),
   ),
   messages: Schema.Array(OrchestratorMcpImportedMessage).check(Schema.isMaxLength(2_000)),
+  /** Set when a message has `context`, so an older receiver refuses instead of dropping it. */
+  messageContext: Schema.optional(Schema.Boolean),
   /** Sent as the thread's first message here, so its agent picks up where it left off. */
   continuationPrompt: Schema.optional(OrchestratorMcpPrompt),
 });

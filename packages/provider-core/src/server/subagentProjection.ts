@@ -70,6 +70,7 @@ export function makeSubagentChildThread(input: {
     delegatedFrom: _delegatedFrom,
     launchedFrom: _launchedFrom,
     handoff: _handoff,
+    movedFrom: _movedFrom,
     group: _group,
     ...inherited
   } = input.parentThread;

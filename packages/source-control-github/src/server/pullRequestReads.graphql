@@ -96,9 +96,10 @@ fragment RepositoryMergeMethods on Repository {
   rebaseMergeAllowed
 }
 
-fragment PullRequestLinearHistory on Ref {
+fragment PullRequestRefUpdateRule on Ref {
   refUpdateRule {
     requiresLinearHistory
+    requiredStatusCheckContexts
   }
 }
 
@@ -225,13 +226,7 @@ fragment PullRequestCoreFields on PullRequest {
         statusCheckRollup {
           state
           contexts(first: 100) @include(if: $detailedChecks) {
-            nodes {
-              ...CheckContext
-            }
-            pageInfo {
-              hasNextPage
-              endCursor
-            }
+            ...CheckContextPage
           }
         }
       }
@@ -270,6 +265,15 @@ query PullRequestCore(
     viewerPermission
     pullRequest(number: $number) {
       ...PullRequestCoreFields
+      potentialMergeCommit @include(if: $branchRules) {
+        oid
+        statusCheckRollup {
+          state
+          contexts(first: 100) @include(if: $detailedChecks) {
+            ...CheckContextPage
+          }
+        }
+      }
       stack @include(if: $branchRules) {
         baseRefName
       }
@@ -280,7 +284,7 @@ query PullRequestCore(
         rules(first: 100) @include(if: $branchRules) {
           ...PullRequestMergeRules
         }
-        ...PullRequestLinearHistory @include(if: $branchRules)
+        ...PullRequestRefUpdateRule @include(if: $branchRules)
       }
     }
   }
@@ -306,7 +310,7 @@ query PullRequestOverview(
       rules(first: 100) {
         ...PullRequestMergeRules
       }
-      ...PullRequestLinearHistory
+      ...PullRequestRefUpdateRule
     }
     pullRequest(number: $number) {
       ...PullRequestOverviewFields
@@ -320,7 +324,7 @@ query PullRequestOverview(
         rules(first: 100) {
           ...PullRequestMergeRules
         }
-        ...PullRequestLinearHistory
+        ...PullRequestRefUpdateRule
       }
     }
   }
@@ -329,6 +333,7 @@ query PullRequestOverview(
 query PullRequestMergeState($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      baseRefName
       headRefOid
       mergeStateStatus
       viewerCanUpdateBranch
@@ -409,6 +414,11 @@ fragment PullRequestMergeRules on RepositoryRuleConnection {
       ... on PullRequestParameters {
         allowedMergeMethods
       }
+      ... on RequiredStatusChecksParameters {
+        requiredStatusChecks {
+          context
+        }
+      }
     }
   }
   pageInfo {
@@ -421,7 +431,7 @@ query PullRequestBaseMergeRules($owner: String!, $name: String!, $ref: String!, 
   repository(owner: $owner, name: $name) {
     ...RepositoryMergeMethods
     ref(qualifiedName: $ref) {
-      ...PullRequestLinearHistory
+      ...PullRequestRefUpdateRule
       rules(first: 100, after: $after) {
         ...PullRequestMergeRules
       }
@@ -436,48 +446,92 @@ query PullRequestCheckContexts(
   $number: Int!
   $required: Boolean!
   $after: String
+  $mergeAfter: String
+  $mergeChecks: Boolean!
   $workflowRuns: Boolean!
 ) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      state
-      headRefOid
-      headRefName
-      headRepositoryOwner {
-        login
+      ...HeadChecks
+    }
+  }
+}
+
+# The standalone refresh has no parallel overview carrying the base branch's rules.
+query PullRequestChecks(
+  $owner: String!
+  $name: String!
+  $number: Int!
+  $required: Boolean!
+  $after: String
+  $mergeAfter: String
+  $mergeChecks: Boolean!
+  $workflowRuns: Boolean!
+) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ...HeadChecks
+      baseRef {
+        ...PullRequestRefUpdateRule
+        rules(first: 100) {
+          ...PullRequestMergeRules
+        }
       }
-      isCrossRepository
-      commits(last: 1) {
-        nodes {
-          commit {
-            # A run has no check runs until its jobs start, so the rollup can lack it. 15368 is GitHub
-            # Actions on github.com; unfiltered, other apps' suites can triple the time of this read.
-            checkSuites(first: 100, filterBy: { appId: 15368 }) @include(if: $workflowRuns) {
-              totalCount
-              nodes {
-                status
-                conclusion
-                workflowRun {
-                  id
-                  url
-                  workflow {
-                    name
-                  }
-                }
+    }
+  }
+}
+
+fragment CheckContextPage on StatusCheckRollupContextConnection {
+  nodes {
+    ...CheckContext
+  }
+  pageInfo {
+    hasNextPage
+    endCursor
+  }
+}
+
+fragment HeadChecks on PullRequest {
+  potentialMergeCommit @include(if: $mergeChecks) {
+    oid
+    statusCheckRollup {
+      state
+      contexts(first: 100, after: $mergeAfter) {
+        ...CheckContextPage
+      }
+    }
+  }
+  state
+  baseRefName
+  headRefOid
+  headRefName
+  headRepositoryOwner {
+    login
+  }
+  isCrossRepository
+  commits(last: 1) {
+    nodes {
+      commit {
+        # A run has no check runs until its jobs start, so the rollup can lack it. 15368 is GitHub
+        # Actions on github.com; unfiltered, other apps' suites can triple the time of this read.
+        checkSuites(first: 100, filterBy: { appId: 15368 }) @include(if: $workflowRuns) {
+          totalCount
+          nodes {
+            status
+            conclusion
+            workflowRun {
+              id
+              url
+              workflow {
+                name
               }
             }
-            statusCheckRollup {
-              state
-              contexts(first: 100, after: $after) {
-                nodes {
-                  ...CheckContext
-                }
-                pageInfo {
-                  hasNextPage
-                  endCursor
-                }
-              }
-            }
+          }
+        }
+        statusCheckRollup {
+          state
+          contexts(first: 100, after: $after) {
+            ...CheckContextPage
           }
         }
       }
@@ -493,6 +547,7 @@ query PullRequestCheckContextsLegacy(
 ) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      baseRefName
       headRefOid
       commits(last: 1) {
         nodes {
@@ -1059,7 +1114,7 @@ query PullRequestActionState(
         rules(first: 100) @include(if: $branchRules) {
           ...PullRequestMergeRules
         }
-        ...PullRequestLinearHistory @include(if: $branchRules)
+        ...PullRequestRefUpdateRule @include(if: $branchRules)
       }
     }
   }

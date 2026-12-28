@@ -184,8 +184,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
   it.each([
     // regression: #32897
     ["stable", "1.2.3", 1],
+    ["nightly", "1.2.4-nightly.20261020.200", 0],
     ["preview", "1.2.4-preview.20261019.50", 0],
-  ])("finds %s %s behind nightlies and %i HTTP 504s", async (channel, version, failures) => {
+  ])("finds %s %s in minified releases after %i HTTP 504s", async (channel, version, failures) => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "s2code-install-index-"));
     const target = NodePath.join(root, "home/runtime/versions", version);
     const server = NodeHttp.createServer((request, response) => {
@@ -196,13 +197,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
         request.headers.accept === "application/json"
           ? { tag_name: "v1.2.3" }
           : url.pathname === "/repos/shuv1337/s2code/releases"
-            ? { "1": nightlies, "2": [{ tag_name: `v${version}` }, { tag_name: "v1.2.3" }] }[
-                url.searchParams.get("page") ?? ""
-              ]
+            ? {
+                "1": nightlies,
+                "2": [{ tag_name: "v1.2.4-preview.20261019.50" }, { tag_name: "v1.2.3" }],
+              }[url.searchParams.get("page") ?? ""]
             : undefined;
       if (body === undefined) response.statusCode = 404;
-      // The API pretty-prints and the installer reads it line by line.
-      response.end(JSON.stringify(body ?? [], null, 2));
+      response.end(JSON.stringify(body ?? []));
     });
     try {
       // An existing completed install isolates release resolution from archive downloads.
@@ -344,6 +345,35 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("install.sh t3 
     expect(result.code).toBe(1);
     expect(result.output).toContain("Refusing to replace a command owned by another installation");
     expect(await NodeFSP.readlink(link)).toBe(desktop);
+  });
+
+  // regression: #67749
+  it("expands a home-relative T3CODE_HOME the way the server does", async () => {
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "s2code-install-tilde-"));
+    try {
+      const cwd = NodePath.join(root, "cwd");
+      const binDir = NodePath.join(root, "bin");
+      await NodeFSP.mkdir(cwd);
+      const installed = await installOver({
+        root,
+        script: "install.sh",
+        home: NodePath.join(root, "user", "s2code-data"),
+        binDir,
+        cwd,
+        env: { S2CODE_HOME: "~/s2code-data" },
+      });
+      expect(installed.code, installed.output).toBe(0);
+      const entries = await NodeFSP.readdir(binDir);
+      const launchers = await Promise.all(
+        entries.map((name) => NodeFSP.readFile(NodePath.join(binDir, name), "utf8")),
+      );
+      expect(
+        launchers.some((contents) => contents.includes(NodePath.join(installed.target, "t3"))),
+      ).toBe(true);
+      expect(await NodeFSP.readdir(cwd)).toEqual([]);
+    } finally {
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -536,6 +566,38 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     });
   },
 );
+
+describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")("install.ps1 t3 command", () => {
+  // regression: #67749
+  it("expands a home-relative T3CODE_HOME the way the server does", async () => {
+    // PowerShell takes its home folder from the account, so the test home has to be inside it.
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.homedir(), "s2code-install-tilde-"));
+    try {
+      const cwd = NodePath.join(root, "cwd");
+      const binDir = NodePath.join(root, "bin");
+      await NodeFSP.mkdir(cwd);
+      const installed = await installOver({
+        root,
+        script: "install.ps1",
+        home: NodePath.join(root, "s2code-data"),
+        binDir,
+        cwd,
+        env: { S2CODE_HOME: `~/${NodePath.basename(root)}/s2code-data` },
+      });
+      expect(installed.code, installed.output).toBe(0);
+      const entries = await NodeFSP.readdir(binDir);
+      const launchers = await Promise.all(
+        entries.map((name) => NodeFSP.readFile(NodePath.join(binDir, name), "utf8")),
+      );
+      expect(
+        launchers.some((contents) => contents.includes(NodePath.join(installed.target, "t3.exe"))),
+      ).toBe(true);
+      expect(await NodeFSP.readdir(cwd)).toEqual([]);
+    } finally {
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
   "install.ps1 s2code command",

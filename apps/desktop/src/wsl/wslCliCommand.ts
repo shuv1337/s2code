@@ -1,7 +1,11 @@
 import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 
 import { MARKER } from "../app/DesktopCliShim.ts";
-import { buildWslHomeSelectionScript, WSL_RUNTIME_CURRENT_LINK } from "./DesktopWslEnvironment.ts";
+import {
+  buildWslHomeSelectionScript,
+  EXPAND_T3_HOME_LINE,
+  WSL_RUNTIME_CURRENT_LINK,
+} from "./DesktopWslEnvironment.ts";
 
 export type WslCliCommandAction = "state" | "install" | "uninstall";
 
@@ -26,6 +30,7 @@ const buildLauncher = (version: string) =>
     `# ${MARKER}`,
     // Lets the CLI name this launcher, not the versioned runtime, in the commands it suggests.
     'export T3CODE_CLI_PATH="$0"',
+    EXPAND_T3_HOME_LINE,
     'if [ -n "${T3CODE_HOME:-}" ]; then',
     '  runtime_parent="$T3CODE_HOME/wsl-runtime"',
     "else",

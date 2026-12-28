@@ -971,7 +971,8 @@ export function useThreadComposerState(input: {
     const activeTurnDefault =
       beforeDispatch !== undefined ? "steer" : draft.modelAlias ? "queue" : followUpBehavior;
     const followUpAction = resolveComposerDispatchMode({
-      running: activeThreadBusy && canSteerActiveTurn,
+      running: activeThreadBusy,
+      canSteer: canSteerActiveTurn,
       alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
       activeTurnDefault,
     });
