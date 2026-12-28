@@ -13248,7 +13248,7 @@
   "ea335685c3998cbb": "Nutze einen Client, den du beim Server registriert hast, für Server wie die von Google, bei denen S2Code keinen registrieren kann.",
   "eaa57dd5e649793e": ["Auf ", ["environment"], " aktivieren"],
   "eac22e6896f7a149": "Dein DNS oder deine Firewall blockiert möglicherweise S2 Connect. Versuche ein anderes Netzwerk, etwa ein anderes WLAN oder mobile Daten.",
-  "f5a87364e2d91527": "S2 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
+  "f5a87364e2d91527": "S2 Connect ist gerade möglicherweise langsam, oder dein Netzwerk blockiert es möglicherweise. Versuche es in ein paar Minuten erneut oder probiere ein anderes Netzwerk.",
   "ead4c50d609a64d9": ["S2Code auf ", { "i": 1, "v": "v" }, " wird beendet, baut seine Datenbank neu auf und startet erneut. Es ist etwa ", { "i": 2, "v": "v" }, " Min. offline. Laufende Agenten werden beim Neustart beendet."],
   "ebac6f74e3f09b20": "S2Code-App für iPhone und Android",
   "ec7b4d8fd0b112bf": [["count", "plural", { "one": ["Versucht, Anbieter-Nutzungslimits zu lesen · ", ["count"], " Mal"], "other": ["Versucht, Anbieter-Nutzungslimits zu lesen · ", ["count"], " Mal"] }]],

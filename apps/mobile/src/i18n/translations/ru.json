@@ -8727,7 +8727,7 @@
   "e9cb5fb6da35b800": "Plain HTTP to another machine; S2Code won't send it a sign-in. S2Code still holds its sign-in.",
   "eaa57dd5e649793e": ["Включить в ", ["environment"]],
   "eac22e6896f7a149": "Ваш DNS или файрвол может блокировать S2 Connect. Попробуйте другую сеть, например другой Wi-Fi или мобильный интернет.",
-  "f5a87364e2d91527": "S2 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
+  "f5a87364e2d91527": "S2 Connect сейчас может работать медленно, или ваша сеть может его блокировать. Повторите попытку через несколько минут или попробуйте другую сеть.",
   "ec7b4d8fd0b112bf": [["count", "plural", { "one": ["Попытка прочитать лимиты использования поставщика · ", ["count"], " раз"], "other": ["Попытка прочитать лимиты использования поставщика · ", ["count"], " раз"] }]],
   "e5a7b60885098315": "Uses SSE, which S2Code doesn't support.",
   "ef04f07840c4b1bf": "Войдите в S2 Connect, прежде чем привязывать T3 Chat.",

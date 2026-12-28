@@ -12021,7 +12021,7 @@
   "ea335685c3998cbb": "对于 Google 等不允许 S2Code 注册客户端的服务器，请使用你在服务器上注册的客户端。",
   "eaa57dd5e649793e": ["在 ", ["environment"], " 上启用"],
   "eac22e6896f7a149": "你的 DNS 或防火墙可能阻止了 S2 Connect。请尝试其他网络，例如其他 Wi-Fi 或移动数据网络。",
-  "f5a87364e2d91527": "S2 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
+  "f5a87364e2d91527": "S2 Connect 目前可能响应较慢，或者你的网络可能阻止了它。请几分钟后重试，或尝试其他网络。",
   "ead4c50d609a64d9": [{ "i": 1, "v": "v" }, " 上的 S2Code 将停止、重建数据库并重新启动，约 ", { "i": 2, "v": "v" }, " 分钟内处于离线状态。重启时正在运行的智能体会停止。"],
   "ebac6f74e3f09b20": "适用于 iPhone 和 Android 的 S2Code 应用",
   "ec7b4d8fd0b112bf": [["count", "plural", { "one": ["已尝试读取提供商用量上限（", ["count"], "次）"], "other": ["已尝试读取提供商用量上限（", ["count"], "次）"] }]],

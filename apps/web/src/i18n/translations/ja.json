@@ -13065,7 +13065,7 @@
   "ea335685c3998cbb": "Google など、S2Code によるクライアント登録を許可しないサーバー向けに、サーバーで登録したクライアントを使います。",
   "eaa57dd5e649793e": [["environment"], " で有効にする"],
   "eac22e6896f7a149": "DNS またはファイアウォールが S2 Connect をブロックしている可能性があります。別の Wi-Fi やモバイルデータなど、別のネットワークをお試しください。",
-  "f5a87364e2d91527": "S2 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
+  "f5a87364e2d91527": "S2 Connect の応答が遅くなっているか、ネットワークでブロックされている可能性があります。数分後にもう一度お試しいただくか、別のネットワークをお試しください。",
   "ead4c50d609a64d9": [{ "i": 1, "v": "v" }, " の S2Code は停止してデータベースを再構築し、再び起動します。約 ", { "i": 2, "v": "v" }, " 分間オフラインになります。再起動すると実行中のエージェントは停止します。"],
   "ebac6f74e3f09b20": "iPhone と Android 向けの S2Code アプリ",
   "ec7b4d8fd0b112bf": [["count", "plural", { "one": ["プロバイダーの使用量上限の取得を試行（", ["count"], "回）"], "other": ["プロバイダーの使用量上限の取得を試行（", ["count"], "回）"] }]],

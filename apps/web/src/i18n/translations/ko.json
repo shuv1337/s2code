@@ -12234,7 +12234,7 @@
   "ea335685c3998cbb": "Google처럼 S2Code가 클라이언트를 등록할 수 없는 서버에는 서버에 직접 등록한 클라이언트를 사용합니다.",
   "eaa57dd5e649793e": [["environment"], "에서 활성화"],
   "eac22e6896f7a149": "DNS 또는 방화벽이 S2 Connect를 차단하고 있을 수 있습니다. 다른 Wi-Fi나 모바일 데이터 같은 다른 네트워크를 사용해 보세요.",
-  "f5a87364e2d91527": "S2 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
+  "f5a87364e2d91527": "S2 Connect가 현재 느리거나 네트워크에서 차단되고 있을 수 있습니다. 몇 분 후에 다시 시도하거나 다른 네트워크를 사용해 보세요.",
   "ead4c50d609a64d9": [{ "i": 1, "v": "v" }, "의 S2Code가 중지되고 데이터베이스를 다시 빌드한 뒤 다시 시작됩니다. 약 ", { "i": 2, "v": "v" }, "분 동안 오프라인 상태가 됩니다. 실행 중인 에이전트는 다시 시작할 때 중지됩니다."],
   "ebac6f74e3f09b20": "iPhone 및 Android용 S2Code 앱",
   "ec7b4d8fd0b112bf": [["count", "plural", { "one": ["공급자 사용량 한도 읽기를 시도함 · ", ["count"], " 회"], "other": ["공급자 사용량 한도 읽기를 시도함 · ", ["count"], " 회"] }]],

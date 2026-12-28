@@ -7335,7 +7335,7 @@
   "e9cb5fb6da35b800": "Plain HTTP to another machine; S2Code won't send it a sign-in. S2Code still holds its sign-in.",
   "eaa57dd5e649793e": ["在 ", ["environment"], " 上启用"],
   "eac22e6896f7a149": "你的 DNS 或防火墙可能阻止了 S2 Connect。请尝试其他网络，例如其他 Wi-Fi 或移动数据网络。",
-  "f5a87364e2d91527": "S2 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
+  "f5a87364e2d91527": "S2 Connect 目前可能响应较慢，或者你的网络可能阻止了它。请几分钟后重试，或尝试其他网络。",
   "ec7b4d8fd0b112bf": [["count", "plural", { "one": ["已尝试读取提供商用量上限（", ["count"], "次）"], "other": ["已尝试读取提供商用量上限（", ["count"], "次）"] }]],
   "e5a7b60885098315": "Uses SSE, which S2Code doesn't support.",
   "ef04f07840c4b1bf": "请先登录 S2 Connect，再关联 T3 Chat。",

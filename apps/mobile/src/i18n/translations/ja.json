@@ -8286,7 +8286,7 @@
   "e9cb5fb6da35b800": "Plain HTTP to another machine; S2Code won't send it a sign-in. S2Code still holds its sign-in.",
   "eaa57dd5e649793e": [["environment"], " で有効にする"],
   "eac22e6896f7a149": "DNS またはファイアウォールが S2 Connect をブロックしている可能性があります。別の Wi-Fi やモバイルデータなど、別のネットワークをお試しください。",
-  "f5a87364e2d91527": "S2 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
+  "f5a87364e2d91527": "S2 Connect の応答が遅くなっているか、ネットワークでブロックされている可能性があります。数分後にもう一度お試しいただくか、別のネットワークをお試しください。",
   "ec7b4d8fd0b112bf": [["count", "plural", { "one": ["プロバイダーの使用量上限の取得を試行（", ["count"], "回）"], "other": ["プロバイダーの使用量上限の取得を試行（", ["count"], "回）"] }]],
   "e5a7b60885098315": "Uses SSE, which S2Code doesn't support.",
   "ef04f07840c4b1bf": "T3 Chat をリンクする前に S2 Connect にサインインしてください。",

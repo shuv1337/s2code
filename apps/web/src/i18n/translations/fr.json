@@ -13053,7 +13053,7 @@
   "ea335685c3998cbb": "Utilisez un client enregistré auprès du serveur, pour les serveurs comme ceux de Google qui ne laissent pas S2Code en enregistrer un.",
   "eaa57dd5e649793e": ["Activer sur ", ["environment"]],
   "eac22e6896f7a149": "Votre DNS ou votre pare-feu bloque peut-être S2 Connect. Essayez un autre réseau, comme un autre Wi-Fi ou les données mobiles.",
-  "f5a87364e2d91527": "S2 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
+  "f5a87364e2d91527": "S2 Connect est peut-être lent en ce moment, ou votre réseau le bloque peut-être. Réessayez dans quelques minutes ou essayez un autre réseau.",
   "ead4c50d609a64d9": ["S2Code sur ", { "i": 1, "v": "v" }, " s’arrête, reconstruit sa base de données et redémarre. Il sera hors ligne pendant environ ", { "i": 2, "v": "v" }, " min. Les agents en cours s’arrêtent au redémarrage."],
   "ebac6f74e3f09b20": "App S2Code pour iPhone et Android",
   "ec7b4d8fd0b112bf": [["count", "plural", { "one": ["Tentative de consultation des limites d’utilisation du fournisseur · ", ["count"], " fois"], "other": ["Tentative de consultation des limites d’utilisation du fournisseur · ", ["count"], " fois"] }]],

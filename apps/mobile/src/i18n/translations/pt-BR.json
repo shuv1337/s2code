@@ -8240,7 +8240,7 @@
   "e9cb5fb6da35b800": "Plain HTTP to another machine; S2Code won't send it a sign-in. S2Code still holds its sign-in.",
   "eaa57dd5e649793e": ["Ativar em ", ["environment"]],
   "eac22e6896f7a149": "Seu DNS ou firewall pode estar bloqueando o S2 Connect. Tente outra rede, como outro Wi-Fi ou dados móveis.",
-  "f5a87364e2d91527": "S2 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
+  "f5a87364e2d91527": "O S2 Connect pode estar lento agora, ou sua rede pode estar bloqueando-o. Tente novamente em alguns minutos ou tente outra rede.",
   "ec7b4d8fd0b112bf": [["count", "plural", { "one": ["Tentativa de consultar os limites de uso do provedor · ", ["count"], " vez"], "other": ["Tentativa de consultar os limites de uso do provedor · ", ["count"], " vezes"] }]],
   "e5a7b60885098315": "Uses SSE, which S2Code doesn't support.",
   "ef04f07840c4b1bf": "Entre no S2 Connect antes de vincular o T3 Chat.",

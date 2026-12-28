@@ -12734,7 +12734,7 @@
   "ea335685c3998cbb": "Använd en klient du registrerat hos servern, för servrar som Googles som inte låter S2Code registrera en.",
   "eaa57dd5e649793e": ["Aktivera på ", ["environment"]],
   "eac22e6896f7a149": "Din DNS eller brandvägg kanske blockerar S2 Connect. Prova ett annat nätverk, till exempel ett annat wifi eller mobildata.",
-  "f5a87364e2d91527": "S2 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
+  "f5a87364e2d91527": "S2 Connect kan vara långsamt just nu, eller så kanske ditt nätverk blockerar det. Försök igen om några minuter eller prova ett annat nätverk.",
   "ead4c50d609a64d9": ["S2Code på ", { "i": 1, "v": "v" }, " stoppar, bygger om sin databas och startar igen. Det är offline i cirka ", { "i": 2, "v": "v" }, " min. Agenter som körs stoppas vid omstarten."],
   "ebac6f74e3f09b20": "S2Code-appen för iPhone och Android",
   "ec7b4d8fd0b112bf": [["count", "plural", { "one": ["Försökte läsa leverantörens användningsgränser · ", ["count"], " gång"], "other": ["Försökte läsa leverantörens användningsgränser · ", ["count"], " gånger"] }]],
