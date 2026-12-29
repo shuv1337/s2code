@@ -35,6 +35,7 @@ const {
 vi.mock("electron", () => ({
   app: {
     on: vi.fn(),
+    once: vi.fn(),
     setDesktopName: setDesktopNameMock,
     getVersion: () => "0.0.37",
     isPackaged: true,
@@ -191,7 +192,9 @@ describe("DesktopPreReadyPlatform", () => {
         assert.equal(identity.desktopName, "dev.shuv.shuv2code.desktop");
         assert.include(identity.desktopEntry ?? "", "Exec=/xdg/dev.shuv.shuv2code/open-url %U");
         assert.include(identity.handler ?? "", "app='/Applications/current.AppImage'");
+        assert.include(identity.handler ?? "", "T3CODE_HOME='/home/alice/.t3-desktop'");
         assert.include(identity.desktopEntry ?? "", "Name=S2Code (Alpha)");
+        assert.include(identity.desktopEntry ?? "", "StartupNotify=true");
         assert.include(
           identity.desktopEntry ?? "",
           "MimeType=x-scheme-handler/s2code;x-scheme-handler/shuv2code;",
@@ -314,13 +317,16 @@ describe("DesktopPreReadyPlatform", () => {
           preReady: DesktopPreReadyPlatform.DesktopPreReadyElectronOptions,
         }).pipe(Effect.provide(layerRuntime));
 
-        assert.deepEqual(result, {
-          clerk: { ready: true },
-          preReady: {
+        assert.deepEqual(result.clerk, { ready: true });
+        assert.deepEqual(
+          { ...result.preReady, completeForwardedLaunch: undefined },
+          {
             linux: null,
             linuxPasswordStoreCommandLine: null,
+            completeForwardedLaunch: undefined,
           },
-        });
+        );
+        assert.isTrue(Effect.isEffect(result.preReady.completeForwardedLaunch));
         assert.deepEqual(events, ["pre-ready", "clerk"]);
         assert.equal(registerSchemesMock.mock.calls.length, 1);
         assert.deepEqual(appendSwitchMock.mock.calls, [

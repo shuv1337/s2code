@@ -13,6 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
+import * as CliError from "effect/cli/CliError";
 
 import {
   BOOT_SERVICE_LAUNCHD_LABEL,
@@ -54,6 +55,10 @@ export class ServerAlreadyRunningError extends Schema.TaggedError<ServerAlreadyR
   override get message(): string {
     return `An S2Code server already owns ${this.stateDir}. Stop that server, or use a separate S2Code home and pair with it, then retry. No server was stopped. server-owner.sqlite is the ownership lock; do not delete it while a server is running.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class OlderBootServiceError extends Schema.TaggedError<OlderBootServiceError>()(
@@ -66,6 +71,10 @@ export class OlderBootServiceError extends Schema.TaggedError<OlderBootServiceEr
     const command = (subcommand: string) => `\`${forkCliCommand(subcommand)}\``;
     return `An S2Code background service set up for ${this.baseDir} may still run a release without the ownership lock. On that machine, try ${command("update")} and let it restart (or run ${command("service restart")} if the update is already installed). If the older launcher cannot update, run ${command("service uninstall")}, then reinstall with ${command("service install")} from a current CLI. You can also leave the service uninstalled. Pass \`--base-dir ${this.baseDir}\` to each command, and use \`npx shuv2code@latest\` if the CLI is not installed or is outdated. Then retry. No server was stopped.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class BootServiceUpdatingError extends Schema.TaggedError<BootServiceUpdatingError>()(
@@ -76,6 +85,10 @@ export class BootServiceUpdatingError extends Schema.TaggedError<BootServiceUpda
 
   override get message(): string {
     return `The S2Code background service for ${this.baseDir} is updating. Wait for the update to finish or roll back, then retry.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 

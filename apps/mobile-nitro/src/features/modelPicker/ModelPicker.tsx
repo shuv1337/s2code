@@ -8,6 +8,8 @@ import {
   isReasoningSelect,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
+import { textGenerationConfig } from "@t3tools/client-runtime/settings-models";
+import { pinnedQueuedEditModel } from "@t3tools/client-runtime/queued-run-edit";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -40,6 +42,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Platform } from "nitro-ui-core";
 import {
   ListDataSource,
   List,
@@ -68,11 +71,10 @@ import {
   composerSettingsAtom,
   environmentProjects,
   environmentThreadShells,
-  selectThreadModel,
   setComposerRuntimeMode,
 } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
-import { MenuOverlay } from "../../ui/MenuButton.tsx";
+import { MenuChevron, MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
@@ -91,7 +93,11 @@ import { findModelAlias } from "@t3tools/client-runtime/model-alias-picker";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useComposerDraftModelAlias } from "../../state/composerDrafts.ts";
 import { selectThreadModelAlias } from "../../state/threads.ts";
-import { useQueuedRunEdit } from "../../state/threadRun.ts";
+import {
+  isQueuedRunEditSaving,
+  selectComposerModel,
+  useQueuedRunEdit,
+} from "../../state/threadRun.ts";
 import {
   buildModelAliasRows,
   equalModelAliasRows,
@@ -106,9 +112,18 @@ export type DraftModelPickerTarget = {
   readonly projectId: ProjectId | null;
   readonly selection: ModelSelection | null;
   readonly modelAlias?: string;
-  readonly runtimeMode: RuntimeMode;
   readonly onSelectModel: (selection: ModelSelection) => void;
+  /** Left out where only a model is chosen. */
+  readonly runtimeMode?: RuntimeMode;
   readonly onUpdateRuntimeMode?: (runtimeMode: RuntimeMode) => void;
+  /** Lists only models that can write text such as titles. */
+  readonly textGeneration?: boolean;
+  /** A first row for choosing no model. */
+  readonly noModel?: {
+    readonly label: string;
+    readonly selected: boolean;
+    readonly onSelect: () => void;
+  };
 };
 type PickerTarget = ThreadRef | DraftModelPickerTarget;
 type Rail = "favorites" | string;
@@ -135,11 +150,15 @@ const queryAtom = Atom.make("").pipe(Atom.keepAlive);
 const expandedLegacyAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(Atom.keepAlive);
 const railAtom = Atom.make<Rail | null>(null).pipe(Atom.keepAlive);
 
-/** The thread's model and permissions as the next message uses them: the composer's picks first. */
+/**
+ * The model and permissions the composer's text runs with: an edited queued message's own model,
+ * else the composer's picks, else the thread's.
+ */
 export function useThreadPicks(ref: ThreadRef | null) {
   const shell = useAtomValue(ref ? environmentThreadShells.threadShellAtom(ref) : NO_SHELL);
   const settings = useAtomValue(ref ? composerSettingsAtom(ref) : NO_SETTINGS);
   const modelAlias = useComposerDraftModelAlias(ref ? scopedThreadKey(ref) : null);
+  const queuedEdit = useQueuedRunEdit(ref);
   const config = useAtomValue(serverEnvironment.configValueAtom(ref?.environmentId ?? null));
   // A new-thread draft has no shell yet: its project and defaults stand in.
   const draft = useAtomValue(newChatDraftAtom);
@@ -153,7 +172,9 @@ export function useThreadPicks(ref: ThreadRef | null) {
       : NO_PROJECT,
   );
   const selection: ModelSelection | null =
-    settings.modelSelection ??
+    (queuedEdit
+      ? (pinnedQueuedEditModel(queuedEdit) ?? shell?.modelSelection ?? queuedEdit.modelSelection)
+      : settings.modelSelection) ??
     (shell
       ? resolveUnstartedThreadModelSelection(shell, config?.providers ?? [], () =>
           defaultNewThreadModel(config, project, null),
@@ -239,6 +260,10 @@ type MainRowMap = {
     readonly providerKey: string;
     readonly expanded: boolean;
   };
+  noModel: {
+    readonly label: string;
+    readonly selected: boolean;
+  };
   empty: {
     readonly message: string;
   };
@@ -251,6 +276,7 @@ type PickerActions = {
   readonly selectRail: (id: Rail) => void;
   readonly selectModel: (key: string) => void;
   readonly selectAlias: (name: string) => void;
+  readonly selectNoModel: () => void;
   readonly toggleLegacy: (providerKey: string) => void;
   readonly toggleFavorite: (option: ModelOption) => void;
   readonly setOption: (id: string, value: string | boolean) => void;
@@ -260,7 +286,7 @@ type PickerActions = {
 type OptionsState = {
   readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly selection: ModelSelection | null;
-  readonly runtimeMode: RuntimeMode;
+  readonly runtimeMode: RuntimeMode | undefined;
   readonly runtimeModes: ReadonlyArray<{ readonly mode: RuntimeMode; readonly label: string }>;
   readonly currentModelLabel: string | null;
   readonly showModelSubtitle: boolean;
@@ -485,6 +511,43 @@ function ModelRowView(props: MainRowMap["model"]) {
   );
 }
 
+function NoModelRowView(props: MainRowMap["noModel"]) {
+  const theme = useTheme();
+  const actions = useContext(ActionsContext);
+  return (
+    <View layout={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 2 }}>
+      <Pressable
+        onPress={() => actions?.current.selectNoModel()}
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingLeft: 12,
+          paddingRight: 12,
+          minHeight: 48,
+        }}
+        style={{
+          background: props.selected ? theme.groupedCard : theme.screenClear,
+          cornerRadius: 12,
+          cornerCurve: "continuous",
+        }}
+      >
+        <Text
+          fontSize={16}
+          fontWeight={props.selected ? "semibold" : "medium"}
+          color={theme.foreground}
+          numberOfLines={1}
+          iosRenderer="label"
+          layout={{ flex: 1 }}
+        >
+          {props.label}
+        </Text>
+        {props.selected ? <Icon name="checkmark" size={17} color={theme.icon} /> : null}
+      </Pressable>
+    </View>
+  );
+}
+
 /** The web picker's "Show more" row: plain muted text in line with the model names. */
 function LegacyToggleView(props: MainRowMap["legacyToggle"]) {
   const theme = useTheme();
@@ -545,7 +608,7 @@ function OptionMenuRow(props: {
       >
         {props.value}
       </Text>
-      <Icon name="chevron.up.chevron.down" size={12} color={theme.tertiary} />
+      <MenuChevron />
       <MenuOverlay
         accessibilityTitle={props.label}
         items={props.items.map((item) => ({ ...item, group: "" }))}
@@ -645,25 +708,27 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
       });
     }
   }
-  const runtimeRow = {
-    key: "runtime",
-    node: (
-      <OptionMenuRow
-        label={runtimeTitle}
-        value={runtimeLabel === undefined ? state.runtimeMode : m(runtimeLabel)}
-        items={state.runtimeModes.map((choice) => ({
-          id: choice.mode,
-          title: m(choice.label),
-          on: choice.mode === state.runtimeMode,
-        }))}
-        onSelect={(id) => {
-          const choice = state.runtimeModes.find((candidate) => candidate.mode === id);
-          if (choice) actions?.current.setRuntimeMode(choice.mode);
-        }}
-      />
-    ),
-  };
-  if (state.runtimeModes.length > 0) rows.push(runtimeRow);
+  if (state.runtimeMode !== undefined) {
+    const runtimeRow = {
+      key: "runtime",
+      node: (
+        <OptionMenuRow
+          label={runtimeTitle}
+          value={runtimeLabel === undefined ? state.runtimeMode : m(runtimeLabel)}
+          items={state.runtimeModes.map((choice) => ({
+            id: choice.mode,
+            title: m(choice.label),
+            on: choice.mode === state.runtimeMode,
+          }))}
+          onSelect={(id) => {
+            const choice = state.runtimeModes.find((candidate) => candidate.mode === id);
+            if (choice) actions?.current.setRuntimeMode(choice.mode);
+          }}
+        />
+      ),
+    };
+    if (state.runtimeModes.length > 0) rows.push(runtimeRow);
+  }
   if (rows.length === 0) return null;
 
   return (
@@ -718,6 +783,7 @@ const mainRenderers: ListRenderers<MainRowMap> = {
   model: ({ item }) => <ModelRowView {...item.data} />,
   alias: ({ item }) => <ModelAliasListRow {...item.data} />,
   legacyToggle: ({ item }) => <LegacyToggleView {...item.data} />,
+  noModel: ({ item }) => <NoModelRowView {...item.data} />,
   empty: ({ item }) => <EmptyView message={item.data.message} />,
   options: () => <ListOptionsView />,
 };
@@ -755,9 +821,13 @@ function ModelPickerContent() {
   const draftTarget = isDraftTarget(target) ? target : null;
   const threadPicks = useThreadPicks(threadTarget);
   const queuedEdit = useQueuedRunEdit(threadTarget);
-  const draftConfig = useAtomValue(
+  const draftEnvironmentConfig = useAtomValue(
     serverEnvironment.configValueAtom(draftTarget?.environmentId ?? null),
   );
+  const draftConfig =
+    draftTarget?.textGeneration === true && draftEnvironmentConfig !== null
+      ? textGenerationConfig(draftEnvironmentConfig)
+      : draftEnvironmentConfig;
   const draftOptions = draftTarget
     ? buildModelOptions(draftConfig, draftTarget.selection, draftTarget.projectId)
     : [];
@@ -837,6 +907,7 @@ function ModelPickerContent() {
     selectRail: () => {},
     selectModel: () => {},
     selectAlias: () => {},
+    selectNoModel: () => {},
     toggleLegacy: () => {},
     toggleFavorite: () => {},
     setOption: () => {},
@@ -851,7 +922,7 @@ function ModelPickerContent() {
         target.onSelectModel(next);
       } else {
         rememberModelPick(target.threadId, next);
-        selectThreadModel(target, next);
+        selectComposerModel(target, next);
       }
     };
     const restoreOptions = ({ selection: pick, driver, capabilities }: ModelOption) => {
@@ -868,6 +939,7 @@ function ModelPickerContent() {
       selectModel: (key) => {
         const option = options.find((candidate) => candidate.key === key);
         if (!option || target === null) return;
+        if (!isDraftTarget(target) && isQueuedRunEditSaving(target)) return;
         if (key !== current?.key || displayedAlias !== undefined) {
           applySelection(isDraftTarget(target) ? option.selection : restoreOptions(option));
         }
@@ -875,6 +947,10 @@ function ModelPickerContent() {
       },
       selectAlias: (name) => {
         if (threadTarget && name !== displayedAlias) selectThreadModelAlias(threadTarget, name);
+        uikit().dismissSheet();
+      },
+      selectNoModel: () => {
+        draftTarget?.noModel?.onSelect();
         uikit().dismissSheet();
       },
       toggleLegacy: (providerKey) => {
@@ -957,6 +1033,8 @@ function ModelPickerContent() {
           legacyToggle: (left, right) =>
             left.data.providerKey === right.data.providerKey &&
             left.data.expanded === right.data.expanded,
+          noModel: (left, right) =>
+            left.data.label === right.data.label && left.data.selected === right.data.selected,
           empty: (left, right) => left.data.message === right.data.message,
           options: (left, right) => left.data.signature === right.data.signature,
         },
@@ -980,8 +1058,11 @@ function ModelPickerContent() {
       .map((item) => `${item.id}=${String(getProviderOptionCurrentValue(item, selection) ?? "")}`)
       .join("|"),
   ].join("\0");
+  const hasOptions = runtimeMode !== undefined || descriptors.length > 0;
   const pinsOptions =
-    !searching && sheetSize.height - insets.top - bottomInset >= PINNED_OPTIONS_MIN_HEIGHT;
+    hasOptions &&
+    !searching &&
+    sheetSize.height - insets.top - bottomInset >= PINNED_OPTIONS_MIN_HEIGHT;
 
   const optionsState: OptionsState = {
     descriptors,
@@ -1032,12 +1113,17 @@ function ModelPickerContent() {
         readonly key: string;
         readonly data: MainRowMap["legacyToggle"];
       }
+    | { readonly type: "noModel"; readonly key: string; readonly data: MainRowMap["noModel"] }
     | { readonly type: "empty"; readonly key: string; readonly data: MainRowMap["empty"] }
     | { readonly type: "options"; readonly key: string; readonly data: MainRowMap["options"] }
   > = buildModelAliasRows(aliasSettings, query, displayedAlias, m);
   const hasAliasRows = mainItems.length > 0;
 
   if (!searching) {
+    if (draftTarget?.noModel !== undefined) {
+      const { label, selected } = draftTarget.noModel;
+      mainItems.push({ type: "noModel", key: "noModel", data: { label, selected } });
+    }
     if (rail === "favorites") {
       mainItems.push({
         type: "header",
@@ -1099,7 +1185,7 @@ function ModelPickerContent() {
     }
   }
 
-  if (!searching && !pinsOptions) {
+  if (hasOptions && !searching && !pinsOptions) {
     mainItems.push({ type: "options", key: "options", data: { signature: optionsSignature } });
   }
 
@@ -1237,8 +1323,10 @@ function presentModelSheet(target: PickerTarget): void {
   }
   uikit().presentSheet(
     sheet,
-    "",
+    // iOS leads with the search field alone.
+    Platform.OS === "android" ? mNow(msg("Model")) : "",
     mNow(msg("Find a model")),
+    false,
     (text) => appAtomRegistry.set(queryAtom, text),
     () => appAtomRegistry.set(queryAtom, ""),
   );

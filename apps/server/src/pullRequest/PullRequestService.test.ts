@@ -336,7 +336,11 @@ it.effect(
         "/ws/api": identityOf("acme/api"),
       };
       const detailCwds: Array<string> = [];
+      let projectReads = 0;
       const service = yield* makeService({
+        onProjectRead: () => {
+          projectReads += 1;
+        },
         projects: [
           {
             ...project({ id: "p1", title: "workspace", workspaceRoot: "/ws" }),
@@ -381,6 +385,7 @@ it.effect(
           .toSorted(),
         ["p1 acme/api#2", "p1 acme/web#1"],
       );
+      projectReads = 0;
       const { stats } = yield* service.listStats({
         refs: [
           { projectId: "p1" as ProjectId, repository: "acme/web", number: 7 },
@@ -391,6 +396,8 @@ it.effect(
           { projectId: "p2" as ProjectId, repository: "acme/api", number: 7 },
         ],
       });
+      // One read per project, however many of its pull requests are in the batch.
+      assert.strictEqual(projectReads, 2);
       assert.deepStrictEqual(
         stats
           .map(
@@ -1817,7 +1824,7 @@ it.effect("routes a hosted reference to another repository through a project on 
         { projectId: "frontend" as ProjectId, host: "github.com", repository: "acme/api", number },
         { recoverTransientFailure: false },
       );
-    assert.isAbove(readsPerReference, 2);
+    assert.strictEqual(readsPerReference, 2);
     yield* service.withSharedProjectReads(Effect.all([read(8), read(9), read(10)]));
     // One read of the project and one of the host's projects, for all three references.
     assert.strictEqual(projectReads, readsPerReference + 2);

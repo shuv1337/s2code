@@ -379,7 +379,7 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
     LEGACY_HOME_DIRECTORY,
     `${LEGACY_HOME_DIRECTORY}-nightly`,
     `${LEGACY_HOME_DIRECTORY}-preview`,
-  ].some((dir) => resolvedBaseDir === path.join(homeDirectory, dir));
+  ].some((dir) => path.resolve(resolvedBaseDir) === path.resolve(homeDirectory, dir));
   if (configuredBaseDir !== undefined && !isLiveHome) {
     // Internal alias only after explicit fork/worktree selection, never from ambient T3CODE_HOME.
     output.T3CODE_HOME = resolvedBaseDir;

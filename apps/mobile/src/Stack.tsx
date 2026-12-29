@@ -195,6 +195,8 @@ import { SettingsToolsServerRouteScreen } from "./features/settings/SettingsTool
 
 import { WrappedRouteScreen } from "./features/wrapped/WrappedRouteScreen";
 
+import { SettingsModelRouteScreen } from "./features/settings/ModelSetting";
+
 const settingsPage = () => pageRoute({ itemStyle: "standard" });
 
 const { title: _compactBrandTitle, ...compactBrandHeaderOptions } = getCompactBrandHeaderOptions();
@@ -511,6 +513,10 @@ const SETTINGS_SCREENS = {
   SettingsScheduledTaskThread: createNativeStackScreen({
     screen: ScheduledTaskThreadPickerRouteScreen,
     options: settingsPage(),
+  }),
+  SettingsModel: createNativeStackScreen({
+    screen: SettingsModelRouteScreen,
+    options: THREAD_SETTINGS_ROUTE,
   }),
   SettingsScheduledTaskModel: createNativeStackScreen({
     screen: ScheduledTaskModelPickerRouteScreen,

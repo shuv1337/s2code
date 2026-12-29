@@ -160,7 +160,7 @@ function harness() {
         }),
     }),
     Layer.succeed(EnvironmentLinks.EnvironmentLinks, {
-      upsert: () => Effect.void,
+      upsert: () => Effect.succeed(true),
       listDeliveryPreferences: (input) =>
         Effect.sync(
           () =>

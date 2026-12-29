@@ -172,8 +172,6 @@ const make = Effect.fnUntraced(function* (emails?: AccountEmails.AccountEmails["
           userId,
           environmentId,
           managedEndpointNamespace: config.managedEndpointNamespace,
-          // The account is gone, so its hosts' connectors are dropped rather than waited out.
-          forceDisconnect: true,
         }).pipe(Effect.provideContext(unlinkContext)),
       { discard: true },
     ).pipe(Effect.mapError(fail("deprovision")));
