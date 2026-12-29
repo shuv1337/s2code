@@ -180,11 +180,14 @@ const ev = (
 
 const opencodeApiRules = [
   "* /api/experimental/automation*",
-  "POST /api/session",
-  "POST /api/session/*/prompt",
-  "POST /api/session/*/command",
-  "POST /api/session/*/synthetic",
-  "POST /api/session/*/fork",
+  "POST /api/session*",
+  "PUT /api/session*",
+  "PATCH /api/session*",
+  "DELETE /api/session*",
+  "POST /api/experimental/session*",
+  "PUT /api/experimental/session*",
+  "PATCH /api/experimental/session*",
+  "DELETE /api/experimental/session*",
 ].map((resource) => rule("opencode_api", resource, "deny"));
 const externalMcpRules = [
   rule("t3-code-*", "*", "deny"),
@@ -7584,6 +7587,22 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const automationGrant = rule("opencode_api", "* /api/experimental/automation*", "allow");
         const sessionGrant = rule("opencode_api", "POST /api/session", "allow");
         const promptGrant = rule("opencode_api", "POST /api/session/*/prompt", "allow");
+        const formReplyGrant = rule("opencode_api", "POST /api/session/*/form/*/reply", "allow");
+        const inboxGrant = rule("opencode_api", "PATCH /api/session/*/inbox*", "allow");
+        const compactGrant = rule("opencode_api", "POST /api/session/*/compact", "allow");
+        const experimentalSessionGrant = rule(
+          "opencode_api",
+          "POST /api/experimental/session/*/wait",
+          "allow",
+        );
+        const sessionGrants = [
+          sessionGrant,
+          promptGrant,
+          formReplyGrant,
+          inboxGrant,
+          compactGrant,
+          experimentalSessionGrant,
+        ];
         const baseSupervised = [
           rule("shell", "*", "ask"),
           rule("edit", "*", "ask"),
@@ -7608,17 +7627,16 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           rule("edit", "*", "ask"),
           rule("external_directory", "*", "ask"),
           automationGrant,
-          sessionGrant,
-          promptGrant,
+          ...sessionGrants,
           ...buildPaths,
           ...externalMcpRules,
           ...(external ? [] : [browserRule, ...automationRules]),
           ...opencodeApiRules,
         ];
+        assert.equal(opencodeApiRules.length, 9);
         const maxGrantIndex = Math.max(
           afterAllGrants.indexOf(automationGrant),
-          afterAllGrants.indexOf(sessionGrant),
-          afterAllGrants.indexOf(promptGrant),
+          ...sessionGrants.map((grant) => afterAllGrants.indexOf(grant)),
         );
         for (const denyRule of opencodeApiRules) {
           assert.isAbove(afterAllGrants.indexOf(denyRule), maxGrantIndex);
@@ -7635,8 +7653,15 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           id: "per_opencode_api_session",
           sessionID: SESSION,
           action: "opencode_api",
-          resources: ["POST /api/session", "POST /api/session/ses_x/prompt"],
-          save: ["POST /api/session", "POST /api/session/*/prompt"],
+          resources: [
+            "POST /api/session",
+            "POST /api/session/ses_x/prompt",
+            "POST /api/session/ses_x/form/frm_x/reply",
+            "PATCH /api/session/ses_x/inbox/ibx_x",
+            "POST /api/session/ses_x/compact",
+            "POST /api/experimental/session/ses_x/wait",
+          ],
+          save: sessionGrants.map((grant) => grant.resource),
           source: { type: "tool", messageID: "msg_assistant", id: "call_session" },
         };
         const { thread } = yield* openResumed(

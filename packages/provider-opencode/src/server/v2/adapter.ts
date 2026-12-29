@@ -552,15 +552,18 @@ const nativeSchedulerDenials = ["create", "update", "pause", "resume", "delete"]
   rule(`automation_${tool}`, "deny"),
 );
 
-// Code Mode `opencode_api` reaches `/api/experimental/automation*` and can spawn or prompt
-// unparented sessions that bypass inherited permissions on both managed and external servers.
+// Code Mode `opencode_api` reaches `/api/experimental/automation*` and can spawn, prompt, reply
+// to forms on, or wake other sessions outside S2Code's permissions on managed and external servers.
 const opencodeApiDenials: ReadonlyArray<Rule> = [
   "* /api/experimental/automation*",
-  "POST /api/session",
-  "POST /api/session/*/prompt",
-  "POST /api/session/*/command",
-  "POST /api/session/*/synthetic",
-  "POST /api/session/*/fork",
+  "POST /api/session*",
+  "PUT /api/session*",
+  "PATCH /api/session*",
+  "DELETE /api/session*",
+  "POST /api/experimental/session*",
+  "PUT /api/experimental/session*",
+  "PATCH /api/experimental/session*",
+  "DELETE /api/experimental/session*",
 ].map((resource) => ({
   action: "opencode_api",
   resource,
