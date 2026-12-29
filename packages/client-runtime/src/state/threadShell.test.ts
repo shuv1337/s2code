@@ -5,6 +5,10 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import {
+  PROJECT_ASSIGNMENT_THREAD_PREFIX,
+  projectOrchestratorThreadId,
+} from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadFamily,
@@ -30,6 +34,7 @@ import { resolveThreadListRowStatus, resolveThreadListStatus } from "./threadSta
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
+  resolveListedAncestorThreadRef,
   quietThreadShellList,
 } from "./threadShell.ts";
 
@@ -936,6 +941,81 @@ describe("v2 thread shell lists", () => {
     disposeInputs();
     disposeParent();
     disposeNavigation();
+    registry.dispose();
+  });
+
+  it("lists an assignment once in its destination and keeps ordinary helpers under their parents", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const parent = {
+      ...v2ThreadShell,
+      id: projectOrchestratorThreadId(environmentId),
+      activityRunStatus: "running" as const,
+      blockedOnThreadWait: true,
+    };
+    const assignment = {
+      ...v2ThreadShell,
+      id: ThreadId.make(PROJECT_ASSIGNMENT_THREAD_PREFIX + "local"),
+      projectId: otherProjectId,
+      delegatedFrom: { environmentId, threadId: parent.id, title: parent.title },
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("approval"),
+        kind: "command" as const,
+        createdAt: v2Now,
+      },
+    };
+    const helper = { ...assignment, id: ThreadId.make("helper"), pendingRuntimeRequest: null };
+    const nested = {
+      ...helper,
+      id: ThreadId.make("nested"),
+      delegatedFrom: { ...helper.delegatedFrom, threadId: assignment.id },
+    };
+    const rows = [parent, assignment, helper, nested];
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: rows });
+    const dispose = registry.mount(threads.navigationThreadShellsAtom);
+    const listed = () => registry.get(threads.navigationThreadShellsAtom);
+    expect(listed().map((thread) => thread.id)).toEqual([parent.id, assignment.id]);
+    expect(listed().map(resolveThreadListStatus)).toEqual(["approval", "approval"]);
+    expect(listed()[1]).toMatchObject({
+      projectId: otherProjectId,
+      delegatedFrom: assignment.delegatedFrom,
+    });
+    const ancestor = (threadId: ThreadId) =>
+      resolveListedAncestorThreadRef(
+        { environmentId, threadId },
+        rows.map((row) => presentThreadShell(environmentId, row)),
+      ).threadId;
+    expect(ancestor(assignment.id)).toBe(assignment.id);
+    expect(ancestor(nested.id)).toBe(assignment.id);
+    expect(ancestor(helper.id)).toBe(parent.id);
+    const running = { ...assignment, pendingRuntimeRequest: null };
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [parent, running] });
+    expect(listed().map(resolveThreadListStatus)).toEqual(["waiting", "working"]);
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        { ...parent, activityRunStatus: null, blockedOnThreadWait: false },
+        { ...running, status: "completed", activityRunStatus: null },
+      ],
+    });
+    expect(listed()[0]?.pendingSubagentRequest).toBeNull();
+    expect(listed().map(resolveThreadListStatus)).toEqual(["ready", "ready"]);
+    expect(listed().map((thread) => thread.id)).toEqual([parent.id, assignment.id]);
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...running,
+          status: "completed",
+          activityRunStatus: null,
+          snoozedAt: v2Now,
+          snoozedUntil: DateTime.add(v2Now, { days: 1 }),
+        },
+      ],
+    });
+    expect(effectiveSnoozed(listed()[0]!, { now: DateTime.formatIso(v2Now) })).toBe(true);
+    dispose();
     registry.dispose();
   });
 

@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROJECT_ASSIGNMENT_THREAD_PREFIX } from "@t3tools/contracts/environment";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
@@ -26,6 +27,7 @@ import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import { buildCodexTurnStartParams } from "./Adapters/CodexAdapter.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
@@ -277,6 +279,42 @@ it.effect("leaves a provider instance's own GitHub token in charge of its agents
 );
 
 it.layer(layerTest)("RuntimePolicyV2", (it) => {
+  it.effect("keeps shared assignment research read-only at the inherited approval level", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
+      const resolve = (id: ThreadId) =>
+        policy.resolve({ thread: { ...thread, id, interactionMode: "plan" }, modelSelection });
+      const assignmentId = ThreadId.make(PROJECT_ASSIGNMENT_THREAD_PREFIX + "research");
+      const research = yield* resolve(assignmentId);
+      assert.equal(research.runtimeMode, "full-access");
+      assert.deepEqual(research.sandboxPolicy, { type: "readOnly" });
+      const params = yield* buildCodexTurnStartParams({
+        nativeThreadId: "research",
+        codexInput: [{ type: "text", text: "Read the release notes." }],
+        runtimePolicy: research,
+        modelSelection,
+      });
+      assert.deepEqual(params.sandboxPolicy, { type: "readOnly" });
+      assert.notStrictEqual(params.approvalPolicy, "untrusted");
+      assert.equal(params.collaborationMode?.mode, "plan");
+      const helper = yield* policy.resolve({
+        thread: {
+          ...thread,
+          interactionMode: "plan",
+          lineage: {
+            parentThreadId: assignmentId,
+            rootThreadId: assignmentId,
+            relationshipToParent: "subagent",
+          },
+        },
+        modelSelection,
+      });
+      assert.deepEqual(helper.sandboxPolicy, { type: "readOnly" });
+      assert.isUndefined((yield* resolve(thread.id)).sandboxPolicy);
+    }),
+  );
+
   it.effect("runs a mode the provider does not offer in Supervised", () =>
     Effect.gen(function* () {
       const policy = yield* RuntimePolicy.RuntimePolicyV2;

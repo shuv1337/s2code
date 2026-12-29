@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 
 import { threadKey } from "./entities.ts";
+import { isLocalProjectAssignment } from "./projectOrchestration.ts";
 
 type FilterableThread = Pick<
   OrchestrationV2ThreadShell,
@@ -94,6 +95,13 @@ export function hiddenThreadKeys(
     const entry = byKey.get(key);
     if (entry === undefined) return false;
     const { thread, environment } = entry;
+    if (
+      isLocalProjectAssignment(environment.environmentId, thread) &&
+      hasHiddenTag(thread.tags, environment.hiddenTags)
+    ) {
+      hiddenByKey.set(key, true);
+      return true;
+    }
     const parentKey = visibilityParentKey(environment.environmentId, thread);
     const followsParent =
       parentKey !== null && (byKey.has(parentKey) || alreadyHidden.has(parentKey));

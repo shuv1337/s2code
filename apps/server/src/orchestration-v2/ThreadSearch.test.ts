@@ -8,6 +8,10 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import {
+  PROJECT_ASSIGNMENT_THREAD_PREFIX,
+  projectOrchestratorThreadId,
+} from "@t3tools/contracts/environment";
 import { IssueTrackerKind, type ThreadIssueLink } from "@t3tools/contracts/issue";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -26,6 +30,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import projectAssignmentSearch from "../persistence/Migrations/191_ProjectAssignmentSearch.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
@@ -466,13 +471,15 @@ it.layer(layerTest)("ThreadSearch", (it) => {
   );
 
   it.effect(
-    "excludes remote delegates, workflow steps, and departed moves from message and title search",
+    "searches assignments while excluding remote delegates, workflow steps and departed moves",
     () =>
       Effect.gen(function* () {
         const projections = yield* ProjectionStore.ProjectionStoreV2;
         const search = yield* ThreadSearch.ThreadSearch;
         const project = ProjectId.make("project:search-excluded-kinds");
         const listed = ThreadId.make("thread:listed-pelican");
+        const assignment = ThreadId.make(PROJECT_ASSIGNMENT_THREAD_PREFIX + "pelican");
+        const environmentId = EnvironmentId.make("env-here");
         const delegate = ThreadId.make("thread:delegate-pelican");
         const workflow = ThreadId.make("thread:workflow-pelican");
         const departed = ThreadId.make("thread:departed-pelican");
@@ -481,6 +488,15 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           [
             thread(listed, project, { title: "Pelican rollout" }),
             message(listed, "listed-pelican", "assistant", "pelican payload ready"),
+            thread(assignment, project, {
+              title: "Pelican review",
+              delegatedFrom: {
+                environmentId,
+                threadId: projectOrchestratorThreadId(environmentId),
+                title: "Orchestrator",
+              },
+            }),
+            message(assignment, "assignment-pelican", "assistant", "pelican release notes 東京"),
             thread(delegate, project, {
               title: "Pelican rollout",
               delegatedFrom: {
@@ -499,13 +515,29 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           { discard: true },
         );
         assert.deepEqual(
-          (yield* search.search({ query: "pelican" })).matches.map((m) => m.threadId),
-          [listed],
+          (yield* search.search({ query: "pelican" })).matches.map((m) => m.threadId).toSorted(),
+          [assignment, listed].toSorted(),
         );
         assert.deepEqual(
-          (yield* search.searchThreads({ query: "pelican" })).matches.map((m) => m.threadId),
-          [listed],
+          (yield* search.searchThreads({ query: "pelican" })).matches
+            .map((m) => m.threadId)
+            .toSorted(),
+          [assignment, listed].toSorted(),
         );
+        const sql = yield* SqlClient.SqlClient;
+        for (const index of [
+          "orchestration_v2_message_search",
+          "orchestration_v2_message_cjk_search",
+        ]) {
+          yield* sql`DELETE FROM ${sql(index)} WHERE rowid IN (SELECT rowid FROM orchestration_v2_projection_messages WHERE thread_id = ${assignment})`;
+        }
+        yield* projectAssignmentSearch;
+        for (const query of ["release", "東京"]) {
+          assert.deepEqual(
+            (yield* search.search({ query, projectIds: [project] })).matches.map((m) => m.threadId),
+            [assignment],
+          );
+        }
       }),
   );
 

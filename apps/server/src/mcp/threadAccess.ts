@@ -3,7 +3,7 @@ import type {
   ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
 import { CommandId, EnvironmentId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
-import { isProjectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import { isProjectAssignment, isProjectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import {
   isProviderNativeSubagentThread,
   type OrchestrationV2AppThread,
@@ -42,15 +42,6 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as Schema from "effect/Schema";
 
 const delegatedTaskPrefix = "thread:delegated-task:";
-
-// Child IDs carry the immutable request namespace on both local delegation paths.
-// The merge hold must survive a restart or turning Labs off while a child is running.
-const projectNamespace = "project-dispatch:";
-export const projectDispatchNamespace = (id: CommandId) => projectNamespace + id;
-const projectAssignmentPrefix =
-  delegatedTaskPrefix + encodeURIComponent("command:mcp:" + encodeURIComponent(projectNamespace));
-export const isProjectAssignment = (id: ThreadId | undefined) =>
-  id?.startsWith(projectAssignmentPrefix) === true;
 
 const launchHash = /^[0-9a-f]{64}$/;
 

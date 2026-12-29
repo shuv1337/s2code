@@ -26,6 +26,7 @@ import { foldLatinDiacritics } from "@t3tools/shared/path";
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 
 import { threadKey } from "./entities.ts";
+import { isLocalProjectAssignment } from "./projectOrchestration.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { getThreadSortTimestamp } from "./threadSort.ts";
 
@@ -218,7 +219,7 @@ export function filterSearchableThreads<
     threads,
     (thread) =>
       thread.archivedAt === null &&
-      thread.delegatedFrom == null &&
+      (thread.delegatedFrom == null || isLocalProjectAssignment(thread.environmentId, thread)) &&
       isListedThreadLineage(thread.lineage),
   );
 }

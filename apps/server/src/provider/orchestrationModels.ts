@@ -1,6 +1,7 @@
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { Project } from "@t3tools/contracts/project";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   isProviderAvailable,
   type ServerProvider,
@@ -76,6 +77,16 @@ export function providerConstraints(
   return constraints;
 }
 
+function supportsSharedResearch({ driver, supportedRuntimeModes }: ServerProvider): boolean {
+  // Pi and Muse reject plan sessions. Codex advertises read-only sandbox support as Supervised.
+  if (driver === "pi" || driver === "muse") return false;
+  return (
+    driver !== "codex" ||
+    !supportedRuntimeModes?.length ||
+    supportedRuntimeModes.includes("approval-required")
+  );
+}
+
 /** Provisional placement uses the full visible catalog. Explicit selections never fall back. */
 export function selectProjectModel(input: {
   readonly project: Project | undefined;
@@ -83,6 +94,8 @@ export function selectProjectModel(input: {
   readonly capable: ReadonlySet<ProviderInstanceId>;
   readonly settings: ServerSettings;
   readonly now: number;
+  readonly runtimeMode?: RuntimeMode;
+  readonly research?: boolean;
   readonly explicit?: ModelSelection | undefined;
   readonly inherited?: ModelSelection | undefined;
 }): ModelSelection | undefined {
@@ -98,7 +111,11 @@ export function selectProjectModel(input: {
     if (
       !resolveProjectProviderInstanceEnabled(settings, projectId, instanceId) ||
       providerConstraints(provider, capable.has(instanceId)).length > 0 ||
-      (supportedRuntimeModes?.length && !supportedRuntimeModes.includes("approval-required"))
+      (input.research && !supportsSharedResearch(provider)) ||
+      (supportedRuntimeModes?.length &&
+        !supportedRuntimeModes.some(
+          (mode) => !isRuntimeModeAbove(mode, input.runtimeMode ?? "approval-required"),
+        ))
     )
       continue;
     for (const { slug: model } of visibleModels(

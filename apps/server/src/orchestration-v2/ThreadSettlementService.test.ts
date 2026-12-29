@@ -6,6 +6,7 @@ import {
   EventId,
   EnvironmentId,
 } from "@t3tools/contracts/baseSchemas";
+import { PROJECT_ASSIGNMENT_THREAD_PREFIX } from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2ThreadShell,
   OrchestrationV2AppThread,
@@ -1050,7 +1051,7 @@ const settledEvent = (thread: OrchestrationV2AppThread): OrchestrationV2DomainEv
 
 describe("ThreadSettlementServiceV2 worker", () => {
   it.effect(
-    "settles a finished task delegated from a linked environment, which has no parent here",
+    "settles a finished linked task but respects project settlement settings for assignments",
     () =>
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));
@@ -1065,7 +1066,15 @@ describe("ThreadSettlementServiceV2 worker", () => {
           },
         };
         const ordinary = { ...appThread("ordinary", null), branch: "feature" };
-        for (const thread of [delegated, ordinary]) {
+        const assignment = {
+          ...appThread(PROJECT_ASSIGNMENT_THREAD_PREFIX + "research", null),
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("environment-here"),
+            threadId: ThreadId.make("thread:project-orchestrator:environment-here"),
+            title: "Orchestrator",
+          },
+        };
+        for (const thread of [delegated, ordinary, assignment]) {
           yield* store.apply({
             type: "thread.created",
             id: EventId.make(`created:${thread.id}`),

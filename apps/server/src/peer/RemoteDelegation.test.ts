@@ -1,4 +1,4 @@
-import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import { isProjectAssignment, projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import * as ProjectOrchestration from "../orchestration-v2/ProjectOrchestration.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -25,12 +25,14 @@ import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import {
+  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   type OrchestratorMcpDispatchProjectsInput,
   type OrchestratorMcpDispatchProjectsResult,
   type OrchestratorMcpThreadReadInput,
 } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { SECRET_REQUEST_OPEN_IN_TASK_NOTE } from "@t3tools/contracts/secretRequest";
 import { expect, it } from "@effect/vitest";
@@ -68,7 +70,6 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as LaunchNotices from "../mcp/LaunchNotices.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
-import { isProjectAssignment } from "../mcp/threadAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -1015,6 +1016,7 @@ const makeLaptop = (
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
   scratchRoot = "/home/me/app",
+  supportedRuntimeModes?: ReadonlyArray<RuntimeMode>,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -1091,6 +1093,7 @@ const makeLaptop = (
     const providers = [
       {
         ...provider,
+        ...(supportedRuntimeModes === undefined ? {} : { supportedRuntimeModes }),
         models: [
           ...provider.models,
           ...[explicitWriterModel, projectModel].map(({ model }) => ({
@@ -1449,10 +1452,14 @@ const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>)
     );
 
 /** Waits until the task here has the result its thread there ended with. */
-const taskResult = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, taskId: NodeId) =>
+const taskResult = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  taskId: NodeId,
+  threadId = parentThreadId,
+) =>
   laptopEnv.orchestrator
     .streamStoredEventsFrom({
-      threadId: parentThreadId,
+      threadId,
       afterSequence: 0,
       eventType: "subagent.updated",
     })
@@ -4496,7 +4503,9 @@ const managementScope: McpInvocationContext.McpInvocationScope = {
   thread: { ...parentScope.thread!, threadId: managementThreadId },
 };
 
-const managementEnvironment = Effect.gen(function* () {
+const makeManagementEnvironment = Effect.fn("test.makeManagementEnvironment")(function* (
+  maxRuntimeMode?: RuntimeMode,
+) {
   const offers = yield* SubscriptionRef.make<
     ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
   >([]);
@@ -4505,16 +4514,37 @@ const managementEnvironment = Effect.gen(function* () {
   return yield* makeLaptop(
     yield* SqlitePersistence.layerMemory.pipe(Layer.build),
     offers,
-    undefined,
+    maxRuntimeMode === undefined
+      ? undefined
+      : yield* layerLinkingEnvironment(
+          laptop,
+          undefined,
+          undefined,
+          ServerSettings.layerTest(
+            {},
+            { organization: "Example", lockedSettings: [], limits: { maxRuntimeMode } },
+          ),
+        ).pipe(Layer.build),
     Effect.void,
     `${home}/scratch`,
+    ["approval-required", "auto-accept-edits", "full-access"],
   );
 });
 
-const management = Effect.gen(function* () {
-  const a = yield* managementEnvironment;
+const managementEnvironment = makeManagementEnvironment();
+const startManagement = Effect.fn("test.startManagement")(function* (
+  runtimeMode: RuntimeMode,
+  maxRuntimeMode?: RuntimeMode,
+) {
+  const a = yield* makeManagementEnvironment(maxRuntimeMode);
   yield* a.settings.updateSettings({ projectOrchestrationEnabled: true });
   const { threadId } = yield* a.management.open();
+  yield* a.threads.dispatch({
+    type: "thread.runtime-mode.set",
+    commandId: CommandId.make("command:manage:mode"),
+    threadId,
+    runtimeMode,
+  });
   yield* a.threads.dispatch({
     type: "message.dispatch",
     commandId: CommandId.make("command:manage:display-name"),
@@ -4528,6 +4558,8 @@ const management = Effect.gen(function* () {
   });
   return a;
 });
+
+const management = startManagement("approval-required");
 
 it.effect(
   "project orchestration opens a single durable conversation only in an enabled environment",
@@ -4712,12 +4744,15 @@ it.effect(
     ),
 );
 
-it.effect.each(["write", "research"] as const)(
-  "project orchestration links the API writer and Web %s with separate scopes and a merge hold",
-  (webKind) =>
+it.effect.each([
+  { webKind: "write", runtimeMode: "approval-required" },
+  { webKind: "research", runtimeMode: "full-access" },
+] as const)(
+  "project orchestration links the API writer and Web $webKind at $runtimeMode with separate scopes",
+  ({ webKind, runtimeMode }) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const a = yield* management;
+        const a = yield* startManagement(runtimeMode);
         const request = {
           ...dispatchInput,
           assignments: [
@@ -4764,11 +4799,18 @@ it.effect.each(["write", "research"] as const)(
           const child = yield* a.orchestrator.getThreadProjection(id);
           expect(child.thread).toMatchObject({
             projectId: entry.projectId,
-            runtimeMode: "approval-required",
+            runtimeMode,
             interactionMode: writer ? "default" : "plan",
+            lineage: { parentThreadId: null, relationshipToParent: null },
             worktreePath: writer ? `/srv/${api ? "app" : "web"}-worktrees/local-child` : null,
             delegatedFrom: { environmentId: laptop.environmentId, threadId: managementThreadId },
           });
+          expect(entry.task.next).toBe(ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+          expect(entry.task.pendingApproval).toBeNull();
+          const listing = yield* a.service.listThreads(managementScope, {
+            projectId: entry.projectId,
+          });
+          expect(listing.threads.map((thread) => thread.threadId)).toEqual([id]);
           const prompt = child.messages.find((message) => message.role === "user")!.text;
           expect(prompt).toContain(dispatchGoal);
           expect(prompt).toContain(dispatchConstraints);
@@ -4783,6 +4825,173 @@ it.effect.each(["write", "research"] as const)(
         expect(
           (yield* a.orchestrator.getThreadProjection(managementThreadId)).subagents,
         ).toHaveLength(2);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect.each([
+  { caller: "auto", managed: undefined },
+  { caller: "full-access", managed: "auto" },
+] as const)(
+  "project orchestration bounds the provider and project by caller $caller and policy $managed across replay",
+  ({ caller, managed }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* startManagement("full-access", managed);
+        yield* a.settings.updateSettings({
+          projectSettingsOverrides: {
+            [dispatchWebProject]: { defaultRuntimeMode: "approval-required" },
+          },
+        });
+        const { assignments } = yield* a.service.dispatchProjects(
+          { ...managementScope, runtimeModeCeiling: caller },
+          dispatchInput,
+        );
+        for (const entry of assignments) {
+          if (entry.status !== "delegated" || !entry.task.childThreadId)
+            throw new Error("Missing assignment");
+          const child = yield* a.orchestrator.getThreadProjection(entry.task.childThreadId);
+          expect(child.thread.runtimeMode).toBe(
+            entry.projectId === dispatchWebProject ? "approval-required" : "auto-accept-edits",
+          );
+        }
+        const replay = yield* a.service.dispatchProjects(managementScope, dispatchInput);
+        for (const [index, assignment] of assignments.entries()) {
+          if (assignment.status !== "delegated") throw new Error(assignment.reason);
+          const { taskId, childThreadId } = assignment.task;
+          expect(replay.assignments[index]).toMatchObject({ task: { taskId, childThreadId } });
+        }
+        expect(yield* a.projections.countThreads()).toBe(3);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect.each(["command", "user_input"] as const)(
+  "project orchestration reports a live %s and resumes wake guidance only when it clears",
+  (kind) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* startManagement("full-access");
+        const [entry] = (yield* a.service.dispatchProjects(managementScope, {
+          ...dispatchInput,
+          assignments: [dispatchInput.assignments[1]!],
+        })).assignments;
+        if (entry?.status !== "delegated" || !entry.task.childThreadId)
+          throw new Error("Missing assignment");
+        const { taskId, childThreadId } = entry.task;
+        const run = (yield* a.orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        const request = {
+          id: EventId.make("event:assignment-blocked"),
+          type: "runtime-request.updated",
+          threadId: childThreadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: {
+            id: RuntimeRequestId.make("request:assignment"),
+            nodeId: run.rootNodeId!,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind,
+            status: "pending",
+            responseCapability: {
+              type: "live",
+              providerSessionId: ProviderSessionId.make("session:assignment"),
+            },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        } as const;
+        yield* a.sink.write({ events: [request] });
+        const blocked = yield* a.service.taskStatus(managementScope, taskId);
+        expect(blocked.next).toBeUndefined();
+        expect(blocked.hasPendingQuestion).toBe(kind === "user_input");
+        expect(blocked.pendingApproval).toEqual(
+          kind === "command" ? { requestId: request.payload.id, runId: run.id, kind } : null,
+        );
+        yield* a.sink.write({
+          events: [
+            {
+              ...request,
+              id: EventId.make("event:assignment-resolved"),
+              payload: { ...request.payload, status: "resolved", resolvedAt: now },
+            },
+          ],
+        });
+        expect(yield* a.service.taskStatus(managementScope, taskId)).toMatchObject({
+          pendingApproval: null,
+          hasPendingQuestion: false,
+          next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+        });
+        yield* a.service.cancelTask(managementScope, { taskId });
+        expect(yield* taskResult(a, taskId, managementThreadId)).toMatchObject({
+          status: "cancelled",
+        });
+        const cancelled = yield* a.service.taskStatus(managementScope, taskId);
+        expect(cancelled.next).toBeUndefined();
+        expect(cancelled.pendingApproval).toBeNull();
+        expect(cancelled.hasPendingQuestion).toBe(false);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "project orchestration keeps a finished assignment sendable without relaunching its task",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* startManagement("full-access");
+        const input = { ...dispatchInput, assignments: [dispatchInput.assignments[1]!] };
+        const [entry] = (yield* a.service.dispatchProjects(managementScope, input)).assignments;
+        if (entry?.status !== "delegated" || !entry.task.childThreadId)
+          throw new Error("Missing assignment");
+        const { taskId, childThreadId } = entry.task;
+        yield* finishLocalChild(a, childThreadId, "Review complete.");
+        expect(yield* taskResult(a, taskId, managementThreadId)).toMatchObject({
+          status: "completed",
+        });
+        const [replay] = (yield* a.service.dispatchProjects(managementScope, input)).assignments;
+        if (replay?.status !== "delegated") throw new Error("Missing replay");
+        expect(replay.task).toMatchObject({
+          taskId,
+          childThreadId,
+          status: "completed",
+          pendingApproval: null,
+          hasPendingQuestion: false,
+        });
+        expect(replay.task.next).toBeUndefined();
+        const followUp = { threadId: childThreadId, message: "Include test results." };
+        const limited = yield* a.service
+          .sendToThread({ ...managementScope, runtimeModeCeiling: "approval-required" }, followUp)
+          .pipe(Effect.flip);
+        expect(limited.code).toBe("runtime_mode_escalation_denied");
+        yield* a.threads.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("command:lower"),
+          threadId: managementThreadId,
+          runtimeMode: "approval-required",
+        });
+        expect(
+          (yield* a.service.sendToThread(managementScope, followUp).pipe(Effect.flip)).code,
+        ).toBe("runtime_mode_escalation_denied");
+        yield* a.threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:assignment:continue"),
+          messageId: MessageId.make("message:assignment:continue"),
+          createdBy: "user",
+          creationSource: "web",
+          threadId: childThreadId,
+          text: "What did you find?",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+        });
+        const after = yield* a.orchestrator.getThreadProjection(childThreadId);
+        expect(after.runs).toHaveLength(2);
+        expect(after.thread.interactionMode).toBe("plan");
+        expect(
+          (yield* a.orchestrator.getThreadProjection(managementThreadId)).subagents,
+        ).toHaveLength(1);
+        expect(yield* a.projections.countThreads()).toBe(2);
       }).pipe(Effect.provide(NodeServices.layer)),
     ),
 );
@@ -4916,12 +5125,12 @@ it.effect(
     ),
 );
 
-it.effect(
-  "project orchestration blocks assignment children from bypassing merge hold via create_threads, t3_thread_send, schedule_task, or remote delegation",
-  () =>
+it.effect.each(["approval-required", "full-access"] as const)(
+  "project orchestration keeps the merge hold on new threads, sends, schedules and remote delegation at %s",
+  (mode) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const a = yield* management;
+        const a = yield* startManagement(mode);
         const unrelatedThreadId = ThreadId.make("thread:unrelated-supervised");
         yield* a.threads.dispatch({
           type: "thread.create",

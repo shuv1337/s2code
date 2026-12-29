@@ -1,4 +1,5 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isProjectAssignment } from "@t3tools/contracts/environment";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
@@ -178,9 +179,17 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        // Research shares the checkout with any helpers. Plan mode alone does not sandbox tools.
+        const sharedResearch =
+          input.thread.interactionMode === "plan" &&
+          input.thread.worktreePath === null &&
+          (isProjectAssignment(input.thread.id) ||
+            isProjectAssignment(input.thread.lineage.rootThreadId) ||
+            isProjectAssignment(input.thread.delegatedFrom?.threadId));
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
+          ...(sharedResearch ? { sandboxPolicy: { type: "readOnly" } } : {}),
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
         };

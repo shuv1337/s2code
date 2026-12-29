@@ -49,6 +49,34 @@ const makeProvider = (
 });
 
 describe("selectProjectModel", () => {
+  it("requires a supported mode within the assignment limit without changing the management default", () => {
+    const selection = { instanceId: codexId, model: "gpt-5.4" };
+    const input = {
+      project,
+      providers: [
+        {
+          ...makeProvider(codexId, "codex", selection.model),
+          supportedRuntimeModes: ["auto"] as const,
+        },
+      ],
+      capable: new Set([codexId]),
+      settings: DEFAULT_SERVER_SETTINGS,
+      now: Date.parse("2026-08-01T00:00:00.000Z"),
+      explicit: selection,
+    };
+    expect(selectProjectModel(input)).toBeUndefined();
+    expect(selectProjectModel({ ...input, runtimeMode: "auto-accept-edits" })).toBeUndefined();
+    expect(selectProjectModel({ ...input, runtimeMode: "full-access" })).toEqual(selection);
+    expect(
+      selectProjectModel({ ...input, runtimeMode: "full-access", research: true }),
+    ).toBeUndefined();
+    for (const driver of ["pi", "muse"]) {
+      const providers = [makeProvider(codexId, driver, selection.model)];
+      expect(selectProjectModel({ ...input, providers, research: true })).toBeUndefined();
+      expect(selectProjectModel({ ...input, providers })).toEqual(selection);
+    }
+  });
+
   it("skips a provider disabled for the project and picks a project-enabled provider", () => {
     const providers = [
       makeProvider(codexId, "codex", "gpt-5.4"),
