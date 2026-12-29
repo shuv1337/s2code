@@ -706,6 +706,97 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(sweep({ ...first.next, failedChecks: ["Check"] }, a).changes, []);
   });
 
+  it("notifies when a different failed job on the same run has the same display name", () => {
+    const firstJob = { ...check("Check", "failure"), url: `${run(10)}/job/1` };
+    const lastJob = { ...check("Check", "failure"), url: `${run(10)}/job/2` };
+    const first = evaluatePullRequestWatch(watch(), detail({ checks: [firstJob] }), noRemarks);
+    assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [firstJob] }]);
+    const second = evaluatePullRequestWatch(first.next, detail({ checks: [lastJob] }), noRemarks);
+    assert.deepEqual(second.changes, [{ kind: "checks-failed", failed: [lastJob] }]);
+  });
+
+  it("evaluates failure names containing a pipe without decoding them as GitHub job keys", () => {
+    const coverage = check("coverage | 80%", "failure");
+    const first = evaluatePullRequestWatch(watch(), detail({ checks: [coverage] }), noRemarks);
+    assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [coverage] }]);
+    assert.deepEqual(first.next.failedChecks, ["coverage | 80%"]);
+    assert.deepEqual(
+      evaluatePullRequestWatch(first.next, detail({ checks: [coverage] }), noRemarks).changes,
+      [],
+    );
+  });
+
+  it("keeps newest-first failures across runs and deduplicates workflow-only fallback", () => {
+    const older = {
+      ...check("Check", "failure"),
+      attemptId: "CR_1",
+      url: `${run(1)}/job/1`,
+    };
+    const newer = {
+      ...check("Check", "failure"),
+      attemptId: "CR_2",
+      url: `${run(2)}/job/2`,
+    };
+    const workflowOnly = {
+      ...check("CI", "failure"),
+      attemptId: "CR_RUN_2",
+      url: run(2),
+    };
+    const first = evaluatePullRequestWatch(watch(), detail({ checks: [older] }), noRemarks);
+    assert.deepEqual(first.next.failedChecks, ["github:job 1|Check", "github:run 1"]);
+    assert.deepEqual(first.next.failedAttemptIds, ["CR_1", null]);
+
+    const second = evaluatePullRequestWatch(
+      first.next,
+      detail({ checks: [older, newer] }),
+      noRemarks,
+    );
+    assert.deepEqual(second.changes, [{ kind: "checks-failed", failed: [newer] }]);
+    assert.deepEqual(second.next.failedChecks, [
+      "github:job 2|Check",
+      "github:run 2",
+      "github:job 1|Check",
+      "github:run 1",
+    ]);
+    assert.deepEqual(second.next.failedAttemptIds, ["CR_2", null, "CR_1", null]);
+
+    const third = evaluatePullRequestWatch(
+      second.next,
+      detail({ checks: [older, newer, workflowOnly] }),
+      noRemarks,
+    );
+    assert.deepEqual(third.changes, []);
+    assert.deepEqual(third.next.failedChecks, [
+      "github:job 2|Check",
+      "github:run 2",
+      "github:job 1|Check",
+      "github:run 1",
+    ]);
+    assert.deepEqual(third.next.failedAttemptIds, ["CR_2", "CR_RUN_2", "CR_1", null]);
+
+    const workflowFirst = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [workflowOnly, newer] }),
+      noRemarks,
+    );
+    assert.deepEqual(workflowFirst.next.failedChecks, ["github:run 2", "github:job 2|Check"]);
+    assert.deepEqual(workflowFirst.next.failedAttemptIds, ["CR_RUN_2", "CR_2"]);
+  });
+
+  it("upgrades a legacy name-only failure to its job-qualified name", () => {
+    const qualified = {
+      ...check("build (job 12345)", "failure"),
+      url: `${run(5)}/job/12345`,
+    };
+    const legacy = watch({ failedChecks: ["build"] });
+    const report = evaluatePullRequestWatch(legacy, detail({ checks: [qualified] }), noRemarks);
+    assert.deepEqual(report.changes, []);
+    assert.deepEqual(report.next.failedChecks, [
+      "github:job 12345|build%20(job%2012345)",
+      "github:run 5",
+    ]);
+  });
+
   it("reports passed once the required checks pass, whatever the others do", () => {
     const required = (name: string, status: PullRequestCheck["status"]) => ({
       ...check(name, status),

@@ -62,14 +62,21 @@ function orderedFailures(
   names: readonly string[],
   attemptIds: ReadonlyArray<string | null> | undefined,
   identityOf: (check: PullRequestCheck) => string,
+  checkName: (check: PullRequestCheck) => string,
 ) {
   const previous = names.map((key, index) => ({
     key,
     identity: failureIdentityOf(key),
     name: failureNameOf(key),
+    legacyNameOnly: !key.startsWith("github:"),
     attemptId: attemptIds?.[index],
     index,
   }));
+  const matchesName = (entry: (typeof previous)[number], check: PullRequestCheck) =>
+    entry.name !== null && (entry.name === check.name || entry.name === checkName(check));
+  const matchesNameFallback = (entry: (typeof previous)[number], check: PullRequestCheck) =>
+    matchesName(entry, check) &&
+    (entry.legacyNameOnly || entry.attemptId === null || identityOf(check) === check.name);
   const newlyFailed: PullRequestCheck[] = [];
   const retained: Array<{ check: PullRequestCheck; index: number }> = [];
   for (const check of checks) {
@@ -80,15 +87,19 @@ function orderedFailures(
       match = previous.find((entry) => entry.attemptId === check.attemptId);
       if (match === undefined) {
         const same = previous.filter(
-          (entry) => entry.identity === identity || entry.name === check.name,
+          (entry) => entry.identity === identity || matchesName(entry, check),
         );
         // Older watches and name-only statuses have no attempt id to compare.
-        if (!same.some((entry) => entry.attemptId != null)) match = same[0];
+        if (!same.some((entry) => entry.attemptId != null)) {
+          match =
+            previous.find((entry) => entry.identity === identity) ??
+            previous.find((entry) => matchesNameFallback(entry, check));
+        }
       }
     } else {
       match =
         previous.find((entry) => entry.identity === identity) ??
-        previous.find((entry) => entry.name !== null && entry.name === check.name);
+        previous.find((entry) => matchesNameFallback(entry, check));
     }
     if (match === undefined) newlyFailed.push(check);
     else retained.push({ check, index: match.index });
@@ -135,9 +146,10 @@ const failureIdentityOf = (key: string) => {
   return separator === -1 ? key : key.slice(0, separator);
 };
 const failureNameOf = (key: string) => {
+  if (!key.startsWith("github:")) return key;
+  if (!key.startsWith("github:job ")) return null;
   const separator = key.indexOf("|");
-  if (separator !== -1) return decodeURIComponent(key.slice(separator + 1));
-  return key.startsWith("github:") ? null : key;
+  return separator === -1 ? null : decodeURIComponent(key.slice(separator + 1));
 };
 
 const runningReview = Schema.Struct({
@@ -318,6 +330,7 @@ export function evaluatePullRequestWatch(
     failedChecks,
     failedAttemptIds,
     failureIdentity,
+    checkName,
   );
   const unfinished = checks.filter((check) => check.status === "pending" || held.includes(check));
   const newlyAwaiting: PullRequestCheck[] = [];
@@ -349,7 +362,10 @@ export function evaluatePullRequestWatch(
       reported.set(failureKey(check), id);
       // GitHub can temporarily return only the failed workflow when its jobs are unavailable.
       const run = github ? workflowRunOf(check.url) : null;
-      if (run !== null) reported.set(gitHubFailureKey({ ...check, url: run }), id);
+      if (run !== null) {
+        const runKey = gitHubFailureKey({ ...check, url: run });
+        if (!reported.has(runKey)) reported.set(runKey, null);
+      }
     }
     failedChecks = [...reported.keys()];
     const reportedAttemptIds = [...reported.values()];

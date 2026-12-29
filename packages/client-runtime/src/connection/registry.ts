@@ -1272,7 +1272,7 @@ export const make = Effect.gen(function* () {
         if (listed.has(environmentId) || !hasRelayRoute(entry)) continue;
         yield* withLeaseLock(environmentId, dropConnectRoutes(environmentId)).pipe(
           Effect.catch((error) =>
-            Effect.logWarning("Could not drop a machine T3 Connect no longer lists.", {
+            Effect.logWarning("Could not drop a machine S2 Connect no longer lists.", {
               environmentId,
               error,
             }),
