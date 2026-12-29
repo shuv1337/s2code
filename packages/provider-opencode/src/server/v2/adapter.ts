@@ -552,6 +552,13 @@ const nativeSchedulerDenials = ["create", "update", "pause", "resume", "delete"]
   rule(`automation_${tool}`, "deny"),
 );
 
+// Code Mode `opencode_api` reaches `/api/experimental/automation*` on both managed and external servers.
+const opencodeApiAutomationDenial: Rule = {
+  action: "opencode_api",
+  resource: "* /api/experimental/automation*",
+  effect: "deny",
+};
+
 interface UserToolRules {
   /** OpenCode's `browser` tools need its desktop app, which a server T3 started never has. */
   readonly denyNativeBrowser: boolean;
@@ -593,6 +600,7 @@ const sessionRules = (
   ...mcpRules(mcpServerName, userTools.mcpServers, userTools.staleMcpServers),
   ...(userTools.denyNativeBrowser ? [rule("browser", "deny")] : []),
   ...(userTools.denyNativeScheduler ? nativeSchedulerDenials : []),
+  opencodeApiAutomationDenial,
   // Skills the user switched off follow every allow, including saved grants.
   ...userTools.disabledSkills.map((name): Rule => ({
     action: "skill",
