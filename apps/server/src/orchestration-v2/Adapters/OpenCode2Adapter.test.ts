@@ -125,7 +125,10 @@ const bigPickle: ModelSelection = { instanceId, model: "opencode/big-pickle" };
 const defaultModel = { id: "big-pickle", providerID: "opencode", variant: "default" };
 const testLayer = AdapterHarness.testLayer();
 
-const policy = (runtimeMode: "full-access" | "approval-required" = "full-access", cwd = WORK) => ({
+const policy = (
+  runtimeMode: "full-access" | "auto" | "auto-accept-edits" | "approval-required" = "full-access",
+  cwd = WORK,
+) => ({
   runtimeMode,
   interactionMode: "default" as const,
   cwd,
@@ -175,6 +178,17 @@ const ev = (
   ...(label === undefined ? {} : { label }),
 });
 
+const opencodeApiRules = [
+  "* /api/experimental/automation*",
+  "POST /api/session*",
+  "PUT /api/session*",
+  "PATCH /api/session*",
+  "DELETE /api/session*",
+  "POST /api/experimental/session*",
+  "PUT /api/experimental/session*",
+  "PATCH /api/experimental/session*",
+  "DELETE /api/experimental/session*",
+].map((resource) => rule("opencode_api", resource, "deny"));
 const externalMcpRules = [
   rule("t3-code-*", "*", "deny"),
   rule("t3-code-c26f2f1fb6fbbcc2_*", "*", "allow"),
@@ -189,8 +203,8 @@ const automationRules = [
 ];
 // Only a server T3 started lacks the desktop window OpenCode's browser tools need.
 const browserRule = rule("browser", "*", "deny");
-const mcpRules = [...externalMcpRules, browserRule, ...automationRules];
-const externalT3Rules = [rule("*", "*", "allow"), ...externalMcpRules];
+const mcpRules = [...externalMcpRules, browserRule, ...automationRules, ...opencodeApiRules];
+const externalT3Rules = [rule("*", "*", "allow"), ...externalMcpRules, ...opencodeApiRules];
 const t3Rules = [rule("*", "*", "allow"), ...mcpRules];
 const buildPaths = [
   rule("external_directory", "/home/.local/share/opencode/tool-output/*", "allow"),
@@ -5521,11 +5535,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         req("session.update", {
           sessionID: SESSION,
           permissions: [
-            ...externalT3Rules,
+            rule("*", "*", "allow"),
+            ...externalMcpRules,
             ...[
               ...servers.map((s) => rule(`${uMcp(s)}_*`, "*", "allow")),
               ...stale.map((s) => rule(`${uMcp(s)}_*`, "*", "deny")),
             ].toSorted((x, y) => x.action.length - y.action.length),
+            ...opencodeApiRules,
             ...disabled.map((s) => rule("skill", s, "deny")),
           ],
         });
@@ -5638,10 +5654,12 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ...req("session.update", {
               sessionID: SESSION,
               permissions: [
-                ...externalT3Rules,
+                rule("*", "*", "allow"),
+                ...externalMcpRules,
                 ...servers
                   .map((s) => rule(`${uMcp(s)}_*`, "*", "allow"))
                   .toSorted((x, y) => x.action.length - y.action.length),
+                ...opencodeApiRules,
               ],
             }),
             // OpenCode is slow to add alpha, and beta hangs.
@@ -6954,6 +6972,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               rule("t3u-*", "*", "deny"),
               browserRule,
               ...automationRules,
+              ...opencodeApiRules,
             ],
           }),
           ...req("session.move", { sessionID: FORK, directory: target }),
@@ -7453,6 +7472,225 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         }
       }),
   );
+
+  it.effect.each([
+    { runtimeMode: "full-access", interactionMode: "default", external: false },
+    { runtimeMode: "full-access", interactionMode: "default", external: true },
+    { runtimeMode: "full-access", interactionMode: "plan", external: false },
+    { runtimeMode: "full-access", interactionMode: "plan", external: true },
+    { runtimeMode: "auto", interactionMode: "default", external: false },
+    { runtimeMode: "auto", interactionMode: "default", external: true },
+    { runtimeMode: "auto-accept-edits", interactionMode: "default", external: false },
+    { runtimeMode: "auto-accept-edits", interactionMode: "default", external: true },
+    { runtimeMode: "approval-required", interactionMode: "default", external: false },
+    { runtimeMode: "approval-required", interactionMode: "default", external: true },
+  ] as const)(
+    "denies opencode_api automation and session escape routes across modes, plan, and servers (mode=$runtimeMode, interaction=$interactionMode, external=$external)",
+    ({ runtimeMode, interactionMode, external }) =>
+      Effect.gen(function* () {
+        const planPaths = [
+          ...buildPaths,
+          rule("edit", "/home/.opencode/plan/*", "allow"),
+          rule("external_directory", "/home/.opencode/plan/*", "allow"),
+        ];
+        const planAgents = {
+          ...agentList,
+          data: [
+            ...agentList.data,
+            {
+              id: "plan",
+              name: "Plan",
+              request: { settings: {}, headers: {}, body: {} },
+              description: "Plan.",
+              mode: "primary",
+              hidden: false,
+              permissions: [
+                rule("*", "*", "allow"),
+                rule("external_directory", "*", "ask"),
+                ...buildPaths,
+                rule("edit", "*", "deny"),
+                ...planPaths.slice(buildPaths.length),
+              ],
+            },
+          ],
+        };
+        const expectedPermissions =
+          interactionMode === "plan"
+            ? [
+                rule("*", "*", "allow"),
+                rule("edit", "*", "deny"),
+                ...planPaths,
+                ...externalMcpRules,
+                ...(external ? [] : [browserRule, ...automationRules]),
+                ...opencodeApiRules,
+              ]
+            : runtimeMode === "full-access"
+              ? external
+                ? externalT3Rules
+                : t3Rules
+              : [
+                  rule("shell", "*", "ask"),
+                  rule("edit", "*", runtimeMode === "auto-accept-edits" ? "allow" : "ask"),
+                  rule("external_directory", "*", "ask"),
+                  ...buildPaths,
+                  ...externalMcpRules,
+                  ...(external ? [] : [browserRule, ...automationRules]),
+                  ...opencodeApiRules,
+                ];
+        const allowAllIndex = expectedPermissions.findIndex(
+          (entry) => entry.action === "*" && entry.resource === "*" && entry.effect === "allow",
+        );
+        for (const denyRule of opencodeApiRules) {
+          const denyIndex = expectedPermissions.findIndex(
+            (entry) =>
+              entry.action === denyRule.action &&
+              entry.resource === denyRule.resource &&
+              entry.effect === "deny",
+          );
+          assert.isAtLeast(denyIndex, 0);
+          if (runtimeMode === "full-access") {
+            assert.isAtLeast(allowAllIndex, 0);
+            assert.isAbove(denyIndex, allowAllIndex);
+          }
+        }
+        const harness = yield* openHarness(
+          [
+            ...opening,
+            ...(interactionMode === "plan"
+              ? req("agent.list", "<any>", planAgents)
+              : runtimeMode === "full-access"
+                ? []
+                : req("agent.list", "<any>", agentList)),
+            ...reqData(
+              "session.create",
+              {
+                location: { directory: WORK },
+                model: { providerID: "opencode", id: "big-pickle" },
+                permissions: expectedPermissions,
+              },
+              sessionInfo({ permissions: expectedPermissions }),
+            ),
+          ],
+          ...(external ? [{ external: true }] : []),
+        );
+        const created = yield* harness.ensureThread({
+          runtimePolicy: { ...policy(runtimeMode), interactionMode },
+        });
+        assert.equal(created.currentProviderThread().nativeThreadRef?.nativeId, SESSION);
+      }),
+  );
+
+  it.effect.each([false, true] as const)(
+    "keeps opencode_api automation and session routes denied after matching session grants (external=%s)",
+    (external) =>
+      Effect.gen(function* () {
+        const automationGrant = rule("opencode_api", "* /api/experimental/automation*", "allow");
+        const sessionGrant = rule("opencode_api", "POST /api/session", "allow");
+        const promptGrant = rule("opencode_api", "POST /api/session/*/prompt", "allow");
+        const formReplyGrant = rule("opencode_api", "POST /api/session/*/form/*/reply", "allow");
+        const inboxGrant = rule("opencode_api", "PATCH /api/session/*/inbox*", "allow");
+        const compactGrant = rule("opencode_api", "POST /api/session/*/compact", "allow");
+        const experimentalSessionGrant = rule(
+          "opencode_api",
+          "POST /api/experimental/session/*/wait",
+          "allow",
+        );
+        const sessionGrants = [
+          sessionGrant,
+          promptGrant,
+          formReplyGrant,
+          inboxGrant,
+          compactGrant,
+          experimentalSessionGrant,
+        ];
+        const baseSupervised = [
+          rule("shell", "*", "ask"),
+          rule("edit", "*", "ask"),
+          rule("external_directory", "*", "ask"),
+          ...buildPaths,
+          ...externalMcpRules,
+          ...(external ? [] : [browserRule, ...automationRules]),
+          ...opencodeApiRules,
+        ];
+        const afterFirstGrant = [
+          rule("shell", "*", "ask"),
+          rule("edit", "*", "ask"),
+          rule("external_directory", "*", "ask"),
+          automationGrant,
+          ...buildPaths,
+          ...externalMcpRules,
+          ...(external ? [] : [browserRule, ...automationRules]),
+          ...opencodeApiRules,
+        ];
+        const afterAllGrants = [
+          rule("shell", "*", "ask"),
+          rule("edit", "*", "ask"),
+          rule("external_directory", "*", "ask"),
+          automationGrant,
+          ...sessionGrants,
+          ...buildPaths,
+          ...externalMcpRules,
+          ...(external ? [] : [browserRule, ...automationRules]),
+          ...opencodeApiRules,
+        ];
+        assert.equal(opencodeApiRules.length, 9);
+        const maxGrantIndex = Math.max(
+          afterAllGrants.indexOf(automationGrant),
+          ...sessionGrants.map((grant) => afterAllGrants.indexOf(grant)),
+        );
+        for (const denyRule of opencodeApiRules) {
+          assert.isAbove(afterAllGrants.indexOf(denyRule), maxGrantIndex);
+        }
+        const apiAsk = {
+          id: "per_opencode_api_auto",
+          sessionID: SESSION,
+          action: "opencode_api",
+          resources: ["POST /api/experimental/automation"],
+          save: ["* /api/experimental/automation*"],
+          source: { type: "tool", messageID: "msg_assistant", id: "call_api" },
+        };
+        const sessionAsk = {
+          id: "per_opencode_api_session",
+          sessionID: SESSION,
+          action: "opencode_api",
+          resources: [
+            "POST /api/session",
+            "POST /api/session/ses_x/prompt",
+            "POST /api/session/ses_x/form/frm_x/reply",
+            "PATCH /api/session/ses_x/inbox/ibx_x",
+            "POST /api/session/ses_x/compact",
+            "POST /api/experimental/session/ses_x/wait",
+          ],
+          save: sessionGrants.map((grant) => grant.resource),
+          source: { type: "tool", messageID: "msg_assistant", id: "call_session" },
+        };
+        const { thread } = yield* openResumed(
+          [
+            ...req("agent.list", "<any>", agentList),
+            ...req("session.update", { sessionID: SESSION, permissions: baseSupervised }),
+            ...promptSeq(),
+            ev("permission.asked", apiAsk),
+            ...req("session.update", { sessionID: SESSION, permissions: afterFirstGrant }),
+            ...permReply(apiAsk.id),
+            ev("permission.asked", sessionAsk),
+            ...req("session.update", { sessionID: SESSION, permissions: afterAllGrants }),
+            ...permReply(sessionAsk.id),
+            execOk(),
+          ],
+          ...(external ? [{ external: true }] : []),
+        );
+        const turn = yield* thread.startTurn("hi", {
+          runtimePolicy: policy("approval-required"),
+        });
+        const r1 = yield* turn.awaitRequest();
+        assert.equal(r1.nativeRequestRef?.nativeId, apiAsk.id);
+        yield* turn.respond({ requestId: r1.id, decision: "acceptForSession" });
+        const r2 = yield* turn.awaitRequest((r) => r.id !== r1.id);
+        assert.equal(r2.nativeRequestRef?.nativeId, sessionAsk.id);
+        yield* turn.respond({ requestId: r2.id, decision: "acceptForSession" });
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      }),
+  );
 });
 
 // Fork-only cases, kept on the harness they were written against.
@@ -7499,7 +7737,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     { action: "t3-code-c26f2f1fb6fbbcc2_*", resource: "*", effect: "allow" },
     { action: "t3u-*", resource: "*", effect: "deny" },
   ];
-  const mcpRules = [...threadMcpRules, browserRule, ...automationRules];
+  const mcpRules = [...threadMcpRules, browserRule, ...automationRules, ...opencodeApiRules];
   const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
   // The browser and scheduler denials follow the user's servers, and a server T3 did not start gets none.
   const userServerRules = (user: ReadonlyArray<unknown>, external = false) => [
@@ -7507,6 +7745,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     ...threadMcpRules,
     ...user,
     ...(external ? [] : [browserRule, ...automationRules]),
+    ...opencodeApiRules,
   ];
   const executorOrigin = "https://executor.test";
   const nativeLocal = (command: string) => ({
@@ -11319,6 +11558,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                 { action: "t3u-*", resource: "*", effect: "deny" },
                 browserRule,
                 ...automationRules,
+                ...opencodeApiRules,
               ],
             }),
           ),

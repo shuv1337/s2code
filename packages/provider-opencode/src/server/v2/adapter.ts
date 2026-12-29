@@ -552,6 +552,24 @@ const nativeSchedulerDenials = ["create", "update", "pause", "resume", "delete"]
   rule(`automation_${tool}`, "deny"),
 );
 
+// Code Mode `opencode_api` reaches `/api/experimental/automation*` and can spawn, prompt, reply
+// to forms on, or wake other sessions outside S2Code's permissions on managed and external servers.
+const opencodeApiDenials: ReadonlyArray<Rule> = [
+  "* /api/experimental/automation*",
+  "POST /api/session*",
+  "PUT /api/session*",
+  "PATCH /api/session*",
+  "DELETE /api/session*",
+  "POST /api/experimental/session*",
+  "PUT /api/experimental/session*",
+  "PATCH /api/experimental/session*",
+  "DELETE /api/experimental/session*",
+].map((resource) => ({
+  action: "opencode_api",
+  resource,
+  effect: "deny",
+}));
+
 interface UserToolRules {
   /** OpenCode's `browser` tools need its desktop app, which a server T3 started never has. */
   readonly denyNativeBrowser: boolean;
@@ -593,6 +611,7 @@ const sessionRules = (
   ...mcpRules(mcpServerName, userTools.mcpServers, userTools.staleMcpServers),
   ...(userTools.denyNativeBrowser ? [rule("browser", "deny")] : []),
   ...(userTools.denyNativeScheduler ? nativeSchedulerDenials : []),
+  ...opencodeApiDenials,
   // Skills the user switched off follow every allow, including saved grants.
   ...userTools.disabledSkills.map((name): Rule => ({
     action: "skill",
