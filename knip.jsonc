@@ -14,6 +14,8 @@
         // scripts/i18n-untranslated.ts passes it to `vp lint --config`.
         "vite.i18n-audit.config.ts",
         ".github/scripts/thread-transfer-report.cjs",
+        // Fork-only validation the fork's single-job CI does not invoke.
+        ".github/scripts/fork-archives.cjs",
         ".github/scripts/pr-limits.cjs",
         ".github/scripts/test-delta.cjs",
       ],

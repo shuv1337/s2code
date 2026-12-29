@@ -57,7 +57,9 @@ describe("isEntrypoint", () => {
       ).toBe(true);
     },
   );
+});
 
+describe("t3 CLI", () => {
   it.skipIf(!isLinux)("sets /proc/<pid>/comm to t3 without overwriting /proc/<pid>/cmdline", () => {
     const dir = makeTempDir();
     const probePath = NodePath.join(dir, "probe.mjs");
@@ -102,9 +104,6 @@ describe("isEntrypoint", () => {
     expect(proc.cmdline.slice(-cliArgs.length - 1)).toEqual([binPath, ...cliArgs]);
     expect(proc.cmdline.join(" ")).toMatch(/ serve --host 127\.0\.0\.1 --port \d+/);
   });
-});
-
-describe("t3 CLI", () => {
   // regression: #62813
   it.skipIf(!isLinux)("doctor restarts the service when its terminal hangs up", () => {
     const dir = makeTempDir();

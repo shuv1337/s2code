@@ -211,6 +211,7 @@ import {
   threadRowsEqual,
   type ThreadRowContext,
   type ThreadRowData,
+  requestSearchMatchJump,
 } from "./ThreadListRow.tsx";
 import { useBottomInset, useListBottomPadding } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
@@ -1824,6 +1825,7 @@ function ChatsContent() {
       );
       return true;
     }
+    requestSearchMatchJump(contextFor(entry).searchMatch);
     rememberActiveThreadSearch();
     openAppLink({
       kind: "thread",

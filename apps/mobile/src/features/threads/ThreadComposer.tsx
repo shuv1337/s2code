@@ -7,6 +7,9 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Option from "effect/Option";
+import { skillReloadRefresh } from "@t3tools/client-runtime/providerSkills";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { saveMobilePreferences } from "../../state/preferences";
 import { useAtomValue } from "@effect/atom-react";
 import { pastedTextDisposition, replaceTextSelection } from "@t3tools/client-runtime/text-paste";
@@ -162,10 +165,6 @@ import {
   useThreadSettingsSheetPresentation,
   type NavigationWithFinishTransitioning,
 } from "./use-thread-settings-sheet-presentation";
-
-import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
-import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
 
 export const COMPOSER_COLLAPSED_CHROME = 60;
 export const THREAD_COMPOSER_BOTTOM_GUTTER = COMPOSER_BOTTOM_GUTTER;
@@ -852,16 +851,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       return;
     }
     if (sent.value === null) return;
-    if (isSkillReloadCommand(draftAtSend.text) && props.projectCwd) {
-      void refreshProviders({
-        environmentId: props.environmentId,
-        input: {
-          instanceId: currentModelSelection.instanceId,
-          cwd: props.projectCwd,
-          fresh: true,
-        },
-      });
-    }
+    const skillRefresh = skillReloadRefresh({
+      prompt: draftAtSend.text,
+      environmentId: props.environmentId,
+      instanceId: currentModelSelection.instanceId,
+      cwd: props.projectCwd,
+    });
+    if (skillRefresh) void refreshProviders(skillRefresh);
     // Arm after send so preference reads and native Activity startup do not delay tap-frame feedback.
     armAgentAwarenessLiveActivityForLocalWork({
       environmentId: props.environmentId,

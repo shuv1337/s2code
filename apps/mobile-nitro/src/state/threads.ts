@@ -24,6 +24,7 @@ import {
   createOlderSettledThreadAtoms,
   unloadedOlderSettledCount,
   startIdleThreadPageSaver,
+  createProjectHasThreadsAtom,
 } from "@t3tools/client-runtime/state/threads";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -148,6 +149,10 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
+});
+export const projectHasThreadsAtom = createProjectHasThreadsAtom({
+  threadRefsByProject: environmentThreadShells.environmentThreadRefsByProjectAtom,
+  olderSettled: olderSettledThreads.olderSettledAtom,
 });
 
 // Kept outside the atom, so a rebuild of it does not look like a return to the steady rows.
@@ -313,6 +318,11 @@ function updateComposerSettings(
 ) {
   const atom = composerSettingsAtom(ref);
   appAtomRegistry.set(atom, patch(appAtomRegistry.get(atom)));
+}
+
+/** Stores a composer pick without applying it to the live thread. */
+export function setComposerModelSelection(ref: ThreadRef, modelSelection: ModelSelection) {
+  updateComposerSettings(ref, (current) => ({ ...current, modelSelection: { ...modelSelection } }));
 }
 
 /**

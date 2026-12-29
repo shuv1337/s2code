@@ -1234,6 +1234,7 @@ describe("relay environment unlink", () => {
         "transaction",
         "link",
         "credential",
+        "prepare",
         "deprovision",
       ]);
     }).pipe(
