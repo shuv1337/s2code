@@ -707,12 +707,29 @@ describe("evaluatePullRequestWatch", () => {
   });
 
   it("notifies when a different failed job on the same run has the same display name", () => {
+    const unrelated = {
+      ...check("Other", "failure"),
+      attemptId: "CR_OTHER",
+      url: `${run(11)}/job/99`,
+    };
     const firstJob = { ...check("Check", "failure"), url: `${run(10)}/job/1` };
-    const lastJob = { ...check("Check", "failure"), url: `${run(10)}/job/2` };
-    const first = evaluatePullRequestWatch(watch(), detail({ checks: [firstJob] }), noRemarks);
-    assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [firstJob] }]);
-    const second = evaluatePullRequestWatch(first.next, detail({ checks: [lastJob] }), noRemarks);
-    assert.deepEqual(second.changes, [{ kind: "checks-failed", failed: [lastJob] }]);
+    const first = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [unrelated, firstJob] }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [unrelated, firstJob] }]);
+    for (const lastJob of [
+      { ...check("Check", "failure"), url: `${run(10)}/job/2` },
+      { ...check("Check", "failure"), attemptId: "CR_NEW", url: `${run(10)}/job/2` },
+    ]) {
+      const second = evaluatePullRequestWatch(
+        first.next,
+        detail({ checks: [unrelated, lastJob] }),
+        noRemarks,
+      );
+      assert.deepEqual(second.changes, [{ kind: "checks-failed", failed: [lastJob] }]);
+    }
   });
 
   it("evaluates failure names containing a pipe without decoding them as GitHub job keys", () => {
@@ -960,11 +977,11 @@ describe("evaluatePullRequestWatch", () => {
 
     // A retry can fail on the same head before the next read ever sees it pending.
     const legacy = watch({ headSha: failed.next.headSha, failedChecks: ["test", "test"] });
-    const status = { ...check("test", "failure"), url: `${run(2)}/job/9` };
+    const status = { ...check("test", "failure"), url: "https://ci.example/test/9" };
     const seeded = evaluatePullRequestWatch(legacy, detail({ checks: [status, test] }), noRemarks);
     assert.deepEqual(seeded.changes, []);
     const retry = { ...test, attemptId: "CR_8", url: `${run(1)}/job/8` };
-    const red = detail({ checks: [retry, { ...status, url: `${run(2)}/job/10` }] });
+    const red = detail({ checks: [retry, { ...status, url: "https://ci.example/test/10" }] });
     const retried = evaluatePullRequestWatch(seeded.next, red, noRemarks);
     assert.deepEqual(retried.changes, [{ kind: "checks-failed", failed: [retry] }]);
     assert.deepEqual(evaluatePullRequestWatch(retried.next, red, noRemarks).changes, []);

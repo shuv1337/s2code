@@ -75,8 +75,7 @@ function orderedFailures(
   const matchesName = (entry: (typeof previous)[number], check: PullRequestCheck) =>
     entry.name !== null && (entry.name === check.name || entry.name === checkName(check));
   const matchesNameFallback = (entry: (typeof previous)[number], check: PullRequestCheck) =>
-    matchesName(entry, check) &&
-    (entry.legacyNameOnly || entry.attemptId === null || identityOf(check) === check.name);
+    matchesName(entry, check) && (entry.legacyNameOnly || identityOf(check) === check.name);
   const newlyFailed: PullRequestCheck[] = [];
   const retained: Array<{ check: PullRequestCheck; index: number }> = [];
   for (const check of checks) {
@@ -86,14 +85,14 @@ function orderedFailures(
     if (check.attemptId !== undefined) {
       match = previous.find((entry) => entry.attemptId === check.attemptId);
       if (match === undefined) {
-        const same = previous.filter(
-          (entry) => entry.identity === identity || matchesName(entry, check),
-        );
-        // Older watches and name-only statuses have no attempt id to compare.
-        if (!same.some((entry) => entry.attemptId != null)) {
-          match =
-            previous.find((entry) => entry.identity === identity) ??
-            previous.find((entry) => matchesNameFallback(entry, check));
+        const sameIdentity = previous.filter((entry) => entry.identity === identity);
+        if (!sameIdentity.some((entry) => entry.attemptId != null)) match = sameIdentity[0];
+        if (match === undefined) {
+          const sameName = previous.filter((entry) => matchesName(entry, check));
+          // Older watches and name-only statuses have no attempt id to compare.
+          if (!sameName.some((entry) => entry.attemptId != null)) {
+            match = previous.find((entry) => matchesNameFallback(entry, check));
+          }
         }
       }
     } else {
