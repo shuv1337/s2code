@@ -230,7 +230,11 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { buildWorkspaceInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildWorkspaceInstructions,
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_RESET,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
   CODEX_DRIVER_KIND,
@@ -1047,6 +1051,7 @@ function codexTurnTrigger(
 
 export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnStartParams")(
   function* (input: {
+    readonly wasAttributed?: boolean;
     readonly nativeThreadId: string;
     readonly codexInput: ReadonlyArray<CodexSchema.V2UserInput>;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
@@ -1114,12 +1119,26 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+    // Separate from t3_code_runtime: that entry exists only with T3 MCP, and repeating the
+    // credit there would send it twice on the turns that have both.
+    const attributionContext =
+      input.runtimePolicy.s2codeAttributionEnabled || input.wasAttributed
+        ? {
+            t3_code_attribution: {
+              kind: "application" as const,
+              value: input.runtimePolicy.s2codeAttributionEnabled
+                ? S2CODE_ATTRIBUTION_INSTRUCTIONS
+                : S2CODE_ATTRIBUTION_RESET,
+            },
+          }
+        : undefined;
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
+      attributionContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : { ...t3Context, ...workspaceContext, ...attributionContext, ...appContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -9737,7 +9756,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
             }
+            const previous = (yield* Ref.get(additionalContextByThread)).get(threadId);
             const turnStartParams = yield* buildCodexTurnStartParams({
+              wasAttributed:
+                previous?.t3_code_attribution?.value === S2CODE_ATTRIBUTION_INSTRUCTIONS,
               cyberAccess: codexCyberAccess(models, modelSelection.model),
               models,
               nativeThreadId: threadId,

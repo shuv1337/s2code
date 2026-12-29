@@ -8778,6 +8778,8 @@
     ["openCode"],
     " zmiany zaczną obowiązywać przy następnym uruchomieniu serwera przez S2Code. W testach Codex przerwy skróciły się z 7–8 sekund do około 20 ms. Codex wymaga zdalnej kompakcji v2 i stosuje zmiany od następnej tury."
   ],
+  "988e9de3f49500ff": "s2code jako źródło",
+  "1febec1d55a32f13": "Wskazuj s2code zamiast modelu AI jako źródło w commitach, pull requestach i zgłoszeniach. Informacja zawiera link do repozytorium s2code.",
   "085b439e5fea499c": "Działa wszędzie tam, gdzie adres tego środowiska jest osiągalny, na przykład przez Tailscale lub własny proxy. Połącz S2 Connect, aby uzyskać publiczny URL.",
   "08a23512f8fe4ff5": "Tylko ten komputer może wywołać ten adres. Połącz S2 Connect, aby uzyskać publiczny URL.",
   "09599f85afde52fd": "Ta sesja środowiska nie jest już ważna (invalid_credential). Odśwież stronę albo wyjdź i otwórz ponownie S2Code.",

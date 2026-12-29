@@ -1466,6 +1466,30 @@ describe("AcpRegistryAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("revokes the previous s2code credit once when attribution is disabled", () =>
+    Effect.gen(function* () {
+      const reg = yield* openRegistryHarness({
+        settings: "fixture-agent",
+        runtime: {
+          initializeResult: defaultAcpInitializeResult(),
+          onPrompt: emitPrompt(u.chunk("ok")),
+        },
+      });
+      yield* reg.thread.turn("one", { runtimePolicy: { s2codeAttributionEnabled: true } });
+      const stored = reg.thread.currentProviderThread().nativeMetadata?.deliveredInstructions;
+      assert.isTrue(stored?.s2codeAttributionEnabled);
+      yield* reg.thread.turn("two");
+      yield* reg.thread.turn("three");
+      const prompts = reg
+        .controller()
+        .prompts()
+        .map((payload) => JSON.stringify(payload.prompt));
+      assert.include(prompts[0], "The user chose s2code attribution");
+      assert.include(prompts[1], "turned off s2code attribution");
+      assert.notInclude(prompts[2], "<runtime_info>");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("a late Copilot reply cannot replace a newer turn's delivered instructions", () =>
     Effect.gen(function* () {
       const replies = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];

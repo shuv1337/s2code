@@ -4,7 +4,6 @@ import {
   diffFileSection,
   truncateLongDiffLines,
 } from "@t3tools/source-control-core/server/diffFileRevisions";
-import { removeAgentCredits } from "@t3tools/source-control-core/server/mergeMessage";
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
 import { runGitHubStackAction, type GitHubStackActionError } from "./githubStackActions.ts";
 import {
@@ -1025,7 +1024,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly stackNumber?: number;
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
       readonly expectedHeadSha?: string;
-      readonly removeAgentCreditsOnMerge?: boolean;
+      readonly rewriteMergeMessage?: (message: string) => string;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly squashSubject?: string;
       readonly squashBody?: string;
@@ -4335,11 +4334,11 @@ export const make = Effect.gen(function* () {
         );
         let body = input.squashBody;
         let expectedHead: string | undefined;
-        if (body !== undefined && input.removeAgentCreditsOnMerge === true) {
-          body = removeAgentCredits(body);
+        if (body !== undefined && input.rewriteMergeMessage !== undefined) {
+          body = input.rewriteMergeMessage(body);
         } else if (
           !state.isMergeQueueEnabled &&
-          input.removeAgentCreditsOnMerge === true &&
+          input.rewriteMergeMessage !== undefined &&
           method !== "rebase"
         ) {
           const messageVariables = {
@@ -4359,7 +4358,7 @@ export const make = Effect.gen(function* () {
           );
           // GitHub's merge queue chooses its own message and ignores custom text.
           if (!("isMergeQueueEnabled" in message) || !message.isMergeQueueEnabled) {
-            const cleaned = removeAgentCredits(message.viewerMergeBodyText);
+            const cleaned = input.rewriteMergeMessage(message.viewerMergeBodyText);
             if (cleaned !== message.viewerMergeBodyText) {
               body = cleaned;
               expectedHead = message.headRefOid;

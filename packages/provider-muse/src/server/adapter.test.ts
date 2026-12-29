@@ -170,6 +170,27 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
+  it.effect("clears automatic s2code credit on the next turn of the same session", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { thread } = yield* openMuse(fake);
+      const prompts: Array<string> = [];
+      for (const enabled of [false, true, false, false]) {
+        const turn = yield* thread.startTurn("Prepare the PR", {
+          runtimePolicy: { s2codeAttributionEnabled: enabled },
+        });
+        const call = yield* fake.takeCall("turn/start");
+        prompts.push(JSON.stringify(call.params.input));
+        yield* fake.emit("turn/completed", { turnId: call.commandId, terminal: "completed" });
+        yield* turn.awaitTerminal();
+      }
+      assert.notInclude(prompts[0], "s2code attribution");
+      assert.include(prompts[1], "The user chose s2code attribution");
+      assert.include(prompts[2], "turned off s2code attribution");
+      assert.notInclude(prompts[3], "s2code attribution");
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
   it.effect("selects the runtime mode's permission profile on native start and resume", () =>
     Effect.gen(function* () {
       for (const [runtimeMode, profile, approvalMode] of [

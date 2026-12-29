@@ -1,3 +1,4 @@
+import { S2CODE_COMMIT_TRAILER } from "@t3tools/shared/productIdentity";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import {
@@ -1115,39 +1116,44 @@ it.effect("routing verifies the current account on the requested host without ca
   }),
 );
 
-it.effect(
-  "asks to remove agent credits on merge only from a host that rewrites merge messages",
-  () =>
-    Effect.gen(function* () {
-      const asked: Array<boolean | undefined> = [];
-      const runAction: PullRequestProviderApi["runAction"] = (input) =>
-        Effect.sync(() => {
-          asked.push(input.removeAgentCreditsOnMerge);
-        });
-      for (const rewrites of [true, false]) {
-        const service = yield* makeService({
-          settings: { ...DEFAULT_SERVER_SETTINGS, removeAgentCreditsOnMerge: true },
-          projects: [
-            project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
-          ],
-          providers: [
-            fakePullRequestProvider(SourceControlProviderKind.make("github"), {
-              runAction,
-              getChangeRequestSummary: () =>
-                Effect.succeed(changeRequest(1, "2026-09-03T00:00:00Z")),
-              ...(rewrites ? { mergeMessageRewrite: (message: string) => message } : {}),
-            }),
-          ],
-        });
-        yield* service.runAction({
-          projectId: "p1" as ProjectId,
-          repository: "acme/web",
-          number: 1,
-          action: "merge",
-        });
-      }
-      assert.deepStrictEqual(asked, [true, undefined]);
-    }),
+it.effect("applies the selected attribution only on hosts that can rewrite merge messages", () =>
+  Effect.gen(function* () {
+    const asked: Array<string | undefined> = [];
+    const runAction: PullRequestProviderApi["runAction"] = (input) =>
+      Effect.sync(() => {
+        asked.push(input.rewriteMergeMessage?.("Details\n\nGenerated with Codex"));
+      });
+    for (const [rewrites, s2codeAttributionEnabled] of [
+      [true, false],
+      [true, true],
+      [false, true],
+    ] as const) {
+      const service = yield* makeService({
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          removeAgentCreditsOnMerge: true,
+          s2codeAttributionEnabled,
+        },
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            runAction,
+            getChangeRequestSummary: () => Effect.succeed(changeRequest(1, "2026-09-03T00:00:00Z")),
+            ...(rewrites ? { mergeMessageRewrite: () => "cleaned" } : {}),
+          }),
+        ],
+      });
+      yield* service.runAction({
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 1,
+        action: "merge",
+      });
+    }
+    assert.deepStrictEqual(asked, ["cleaned", "Details\n\n" + S2CODE_COMMIT_TRAILER, undefined]);
+  }),
 );
 
 it.effect(

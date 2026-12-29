@@ -1,3 +1,4 @@
+import { removeAgentCredits } from "@t3tools/source-control-core/server/mergeMessage";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { afterEach, assert, expect, it, vi } from "@effect/vitest";
@@ -2944,7 +2945,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
           number: 7,
           action,
           mergeMethod: "squash",
-          removeAgentCreditsOnMerge: true,
+          rewriteMergeMessage: removeAgentCredits,
         });
         expect(variablesOf("query PullRequestMergeMessage")[0]?.["method"]).toBe("SQUASH");
         expect(
@@ -2976,7 +2977,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         ...input,
         squashSubject: "Ship it",
         squashBody: "",
-        removeAgentCreditsOnMerge: true,
+        rewriteMergeMessage: removeAgentCredits,
       });
       yield* cli.runPullRequestAction({ ...input, squashSubject: "Subject only" });
       yield* cli.runPullRequestAction({ ...input, squashBody: "Details\n\nRelease-note: keep" });

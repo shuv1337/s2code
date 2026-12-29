@@ -45,6 +45,7 @@ export const triageSourceCacheDir = (baseDir: string, path: Path.Path) =>
  * folder. Both `t3 triage` and the in-app entry point start from these files.
  */
 export const writeTriageSession = Effect.fn("triage.writeTriageSession")(function* (input: {
+  readonly s2codeAttributionEnabled: boolean;
   readonly baseDir: string;
   readonly paths: ServerConfig.ServerDerivedPaths;
   readonly entry: TriageEntry;
@@ -94,7 +95,11 @@ export const writeTriageSession = Effect.fn("triage.writeTriageSession")(functio
   const promptFilePath = path.join(sessionDir, TRIAGE_PROMPT_FILE_NAME);
   yield* fs.writeFileString(
     promptFilePath,
-    buildTriageSeedPrompt({ contextFilePath, entry: input.entry }),
+    buildTriageSeedPrompt({
+      contextFilePath,
+      entry: input.entry,
+      s2codeAttributionEnabled: input.s2codeAttributionEnabled,
+    }),
   );
 
   return { sessionDir, contextFilePath, promptFilePath };

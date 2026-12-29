@@ -1,4 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  s2codeAttributionDescription,
+  s2codeAttributionTitle,
+} from "@t3tools/client-runtime/contract-labels";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
 import {
   projectOrchestrationTitle,
@@ -199,6 +203,7 @@ function settingsSections(input: {
   readonly noServerTargets: boolean;
   readonly hasAgentFeedback: boolean;
   readonly hasProjectOrchestration: boolean;
+  readonly s2codeAttributionAvailable: boolean;
   readonly m: MessageResolver;
 }): ReadonlyArray<SettingsListSection> {
   const m = input.m;
@@ -623,6 +628,9 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`background compaction`,
             msg("Fold background updates"),
             msg("Delete old tool calls"),
+            ...(input.s2codeAttributionAvailable
+              ? [s2codeAttributionTitle, s2codeAttributionDescription]
+              : []),
             ...(input.hasProjectOrchestration
               ? [projectOrchestrationTitle, projectOrchestratorTitle, projectOrchestrationKeywords]
               : []),
@@ -701,6 +709,15 @@ export function SettingsScreen() {
           presentation.serverConfig?.environment.capabilities.projectOrchestration === true,
       ),
   );
+  const s2codeAttributionAvailable = useAtomValue(
+    environmentPresentations.presentationsAtom,
+    (presentations) =>
+      [...presentations.values()].some(
+        (presentation) =>
+          presentation.connection.phase === "connected" &&
+          presentation.serverConfig?.environment.capabilities.s2codeAttribution === true,
+      ),
+  );
   const allSections = useMemo(
     () =>
       settingsSections({
@@ -711,6 +728,7 @@ export function SettingsScreen() {
         noServerTargets,
         hasAgentFeedback,
         hasProjectOrchestration,
+        s2codeAttributionAvailable,
         m,
       }),
     [
@@ -721,6 +739,7 @@ export function SettingsScreen() {
       noServerTargets,
       hasAgentFeedback,
       hasProjectOrchestration,
+      s2codeAttributionAvailable,
       m,
     ],
   );

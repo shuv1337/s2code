@@ -238,6 +238,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
   projectOrchestration: Schema.optionalKey(Schema.Boolean),
+  s2codeAttribution: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so
       a linked environment's calls keep its agent's limits. Another environment
       links to this one only when it is set. */

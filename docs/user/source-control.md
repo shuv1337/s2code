@@ -64,6 +64,14 @@ A turn's diff shows only that turn's own edits, commits, and conflict fixes—ex
 - **Commit links**: Links to local commits open in the Diff pane (follows **Settings → Diffs → Open pull requests in S2Code**; `Cmd/Ctrl+Click` opens in browser).
 - **Multi-repo projects**: Use the repository picker in the Diff pane and expand per-repo rows in thread details. See [Projects with several repositories](./multi-repo-projects.md).
 
+## Credit s2code in commits, pull requests, and issues
+
+Turn on **Settings → Labs → s2code attribution** for each environment where you want to credit [s2code](https://github.com/shuv1337/s2code). The setting is off by default.
+
+s2code adds a linked credit to pull request and issue descriptions and a `Source` trailer to commit messages. It replaces recognized model credits and keeps human co-authors, your Git identity, and your hosting account. The setting also applies to merge and squash messages that the host lets s2code edit. It leaves existing history alone.
+
+Agents get the same instructions for shell commands. Commands run outside s2code and messages chosen by the host, such as those from a merge queue, can use different credits.
+
 ## Create, review, and merge pull requests
 
 - **Create**: Commit, push, and open PRs from a thread's [Git actions](#show-git-actions). Configure AI-generated commit/PR writing style in **Settings → Source control & issues → Commits & pull requests** (**Repository conventions** or **Custom instructions**).

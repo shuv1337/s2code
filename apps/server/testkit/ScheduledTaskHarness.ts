@@ -205,6 +205,7 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
   const layerBaseManagedFolders = ManagedProjectFolders.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        layerServerSettings,
         layerConfig,
         layerProjectService,
         layerWorkspacePaths,

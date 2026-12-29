@@ -286,7 +286,11 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   t3CodeOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/runtimeInstructions";
+import { S2CODE_COMMIT_TRAILER, S2CODE_MARKDOWN_CREDIT } from "@t3tools/shared/productIdentity";
 import {
   extractStreamedToolField,
   mcpToolPresentation,
@@ -3136,6 +3140,7 @@ export function makeClaudeQueryOptions(input: {
   readonly deviceToolsAvailable?: boolean;
   readonly pullRequestWatchTools?: boolean;
   readonly homeWidgetsAvailable?: boolean;
+  readonly s2codeAttributionEnabled?: boolean;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -3251,6 +3256,28 @@ export function makeClaudeQueryOptions(input: {
       ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
       : input.environment;
   const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
+  const s2codeAttribution = input.s2codeAttributionEnabled === true;
+  const querySettingsForSdk =
+    typeof effectiveQuerySettings === "string" || (!requestThinkingSummaries && !s2codeAttribution)
+      ? effectiveQuerySettings
+      : {
+          ...effectiveQuerySettings,
+          ...(requestThinkingSummaries ? { showThinkingSummaries: true } : {}),
+          ...(s2codeAttribution
+            ? {
+                attribution: {
+                  commit: S2CODE_COMMIT_TRAILER,
+                  pr: S2CODE_MARKDOWN_CREDIT,
+                  sessionUrl: false,
+                },
+              }
+            : {}),
+        };
+  const subagentAdditionalContext = [
+    ...(s2codeAttribution ? [S2CODE_ATTRIBUTION_INSTRUCTIONS] : []),
+    ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
+    ...(deviceInstructions ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH] : []),
+  ].join("\n\n");
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -3277,19 +3304,9 @@ export function makeClaudeQueryOptions(input: {
       ? { allowDangerouslySkipPermissions: true }
       : {}),
     ...(requestThinkingSummaries
-      ? {
-          thinking: { type: "adaptive" as const, display: "summarized" as const },
-          settings:
-            typeof effectiveQuerySettings === "string"
-              ? effectiveQuerySettings
-              : {
-                  ...effectiveQuerySettings,
-                  showThinkingSummaries: true,
-                },
-        }
-      : effectiveQuerySettings === undefined
-        ? {}
-        : { settings: effectiveQuerySettings }),
+      ? { thinking: { type: "adaptive" as const, display: "summarized" as const } }
+      : {}),
+    ...(querySettingsForSdk === undefined ? {} : { settings: querySettingsForSdk }),
     ...(input.onUserDialog === undefined ? {} : { onUserDialog: input.onUserDialog }),
     ...(input.onElicitation === undefined ? {} : { onElicitation: input.onElicitation }),
     ...(input.supportedDialogKinds === undefined
@@ -3308,7 +3325,11 @@ export function makeClaudeQueryOptions(input: {
           harness: "Claude Code",
           agentFeedback,
           pullRequestWatchTools: input.pullRequestWatchTools ?? true,
-          runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
+          runtimePolicy: {
+            cwd: input.cwd,
+            workspace: input.workspace,
+            ...(s2codeAttribution ? { s2codeAttributionEnabled: true } : {}),
+          },
         }) +
           CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
@@ -3325,27 +3346,14 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions || browserInstructions || input.onStop !== undefined
+    ...(subagentAdditionalContext.length > 0 || input.onStop !== undefined
       ? {
           hooks: {
-            ...(deviceInstructions || browserInstructions
-              ? {
-                  SubagentStart: [
-                    {
-                      hooks: [
-                        subagentInstructions(
-                          [
-                            ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
-                            ...(deviceInstructions
-                              ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH]
-                              : []),
-                          ].join("\n\n"),
-                        ),
-                      ],
-                    },
-                  ],
-                }
-              : {}),
+            ...(subagentAdditionalContext.length === 0
+              ? {}
+              : {
+                  SubagentStart: [{ hooks: [subagentInstructions(subagentAdditionalContext)] }],
+                }),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
           },
         }
@@ -4811,6 +4819,8 @@ export function claudeEffectiveQueryPolicyKey(
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"],
+  // The system prompt and attribution settings are fixed when a query starts.
+  s2codeAttributionEnabled?: boolean,
 ): string {
   return JSON.stringify({
     workspace,
@@ -4824,6 +4834,7 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
+    ...(s2codeAttributionEnabled ? { s2codeAttributionEnabled: true } : {}),
   });
 }
 
@@ -17248,6 +17259,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             queryPolicy,
             { ...mcpOverrides, environmentKey },
             turnInput.runtimePolicy.workspace,
+            turnInput.runtimePolicy.s2codeAttributionEnabled,
           );
           const backgroundWorkPolicyKey = claudeEffectiveQueryPolicyKey(queryPolicy, {
             ...mcpOverrides,
@@ -17566,6 +17578,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
             pullRequestWatchTools:
               McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession),
+            ...(turnInput.runtimePolicy.s2codeAttributionEnabled
+              ? { s2codeAttributionEnabled: true }
+              : {}),
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}

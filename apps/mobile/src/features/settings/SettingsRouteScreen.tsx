@@ -20,6 +20,10 @@ import { use, type ComponentProps } from "react";
 import { Platform, View } from "react-native";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import {
+  s2codeAttributionDescription,
+  s2codeAttributionTitle,
+} from "@t3tools/client-runtime/contract-labels";
+import {
   projectOrchestrationTitle,
   projectOrchestratorTitle,
   projectOrchestrationKeywords,
@@ -255,11 +259,13 @@ function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
   // Labs lists every connected machine's betas, whatever the settings filter is narrowed to.
-  const offersProjectOrchestration = useEnvironments().environments.some(
-    (environment) =>
-      environment.connection.phase === "connected" &&
-      environment.serverConfig?.environment.capabilities.projectOrchestration === true,
-  );
+  const { environments } = useEnvironments();
+  const offersLab = (capability: "projectOrchestration" | "s2codeAttribution") =>
+    environments.some(
+      (environment) =>
+        environment.connection.phase === "connected" &&
+        environment.serverConfig?.environment.capabilities[capability] === true,
+    );
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
@@ -337,9 +343,14 @@ function useSettingsIndexSections(): SettingsListSection[] {
         },
         {
           ...page("SettingsLabs", "flask", gt`Labs`),
-          terms: offersProjectOrchestration
-            ? [projectOrchestrationTitle, projectOrchestratorTitle, projectOrchestrationKeywords]
-            : [],
+          terms: [
+            ...(offersLab("projectOrchestration")
+              ? [projectOrchestrationTitle, projectOrchestratorTitle, projectOrchestrationKeywords]
+              : []),
+            ...(offersLab("s2codeAttribution")
+              ? [s2codeAttributionTitle, s2codeAttributionDescription]
+              : []),
+          ],
         },
         page("SettingsAbout", "info.circle", gt`About`),
         page("SettingsArchive", "archivebox", gt`Archive`),

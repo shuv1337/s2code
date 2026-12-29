@@ -5,6 +5,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { S2CODE_ATTRIBUTION_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { ProviderContinuationRequests } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
@@ -148,6 +149,34 @@ describe("CopilotAdapter", () => {
           assert.equal(terminal.status, "completed");
           assert.equal(terminal.providerThreadId, record.id);
           assert.isNotNull(adopted.currentProviderThread().nativeThreadRef);
+        }),
+      ),
+    );
+
+    it.effect("replaces Copilot's co-author with s2code credit and reloads when it changes", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { copilot, thread } = yield* open({});
+          copilot.settings = { includeCoAuthoredBy: { value: true, default: true } };
+          const credit = { runtimePolicy: { s2codeAttributionEnabled: true } };
+          yield* thread.turn("Commit this", credit);
+          assert.equal(copilot.sessions.length, 1);
+          assert.equal(copilot.session.options.git?.coauthorEnabled, false);
+          assert.include(
+            copilot.session.options.systemMessage?.content ?? "",
+            S2CODE_ATTRIBUTION_INSTRUCTIONS,
+          );
+
+          yield* thread.turn("Commit the next one", credit);
+          assert.equal(copilot.sessions.length, 1);
+
+          yield* thread.turn("Commit without the credit");
+          assert.equal(copilot.sessions.length, 2);
+          assert.equal(copilot.session.options.git?.coauthorEnabled, true);
+          assert.notInclude(
+            copilot.session.options.systemMessage?.content ?? "",
+            "The user chose s2code attribution",
+          );
         }),
       ),
     );

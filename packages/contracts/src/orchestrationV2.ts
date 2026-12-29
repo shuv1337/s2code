@@ -1513,6 +1513,7 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
     Schema.Struct({
       nativeThreadId: TrimmedNonEmptyString,
       instructions: Schema.optional(Schema.String),
+      s2codeAttributionEnabled: Schema.optional(Schema.Boolean),
       runtimeInstructions: Schema.optional(Schema.String),
     }),
   ),

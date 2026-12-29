@@ -13,7 +13,10 @@ export const isOwnedCliShim = (content: string) =>
   content.includes(PRODUCT_CLI_SHIM_MARKER) || content.includes(LEGACY_PRODUCT_CLI_SHIM_MARKER);
 // Keep installed updaters on the published repository until the external cutover.
 export const PRODUCT_RELEASE_REPOSITORY = "shuv1337/s2code";
-const PRODUCT_RELEASES_URL = `https://github.com/${PRODUCT_RELEASE_REPOSITORY}/releases`;
+const PRODUCT_REPOSITORY_URL = `https://github.com/${PRODUCT_RELEASE_REPOSITORY}`;
+const PRODUCT_RELEASES_URL = `${PRODUCT_REPOSITORY_URL}/releases`;
+export const S2CODE_COMMIT_TRAILER = `Source: ${PRODUCT_ID} (${PRODUCT_REPOSITORY_URL})`;
+export const S2CODE_MARKDOWN_CREDIT = `Created with [${PRODUCT_ID}](${PRODUCT_REPOSITORY_URL}).`;
 
 export const isProductIdentity = (value: string) =>
   value.trim() === PRODUCT_ID || value.trim() === LEGACY_PRODUCT_ID;

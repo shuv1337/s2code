@@ -104,6 +104,25 @@ const fixtures = [
     threadContext:
       "user: Retire legacy models.\nassistant: Added retirement dates and successors. Tests passed.",
   },
+  {
+    id: "s2code-attribution",
+    attribution: "forbidden" as const,
+    source: "Labs replaces producer credits with a repository link after generation",
+    launchArgs: undefined,
+    titlePrefix: undefined,
+    producedBy: [{ model: "acme-coder-2", harness: "Antigravity" }],
+    policy: {
+      ...customTextGenerationPolicy({
+        changeRequestInstructions: "End every PR by naming the model and harness that made it.",
+      }),
+      omitAgentAttribution: true,
+    },
+    commitSummary: "abc123 Retire legacy models",
+    conventionalTitle: undefined,
+    emptyBody: false,
+    threadContext:
+      "user: Retire legacy models.\nassistant: Added retirement dates and successors. Tests passed.",
+  },
   ...["template", "custom"].map((source) => ({
     id: `${source}-attribution`,
     attribution: "required" as const,

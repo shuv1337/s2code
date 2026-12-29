@@ -714,6 +714,7 @@ describe("CursorAdapter", () => {
         nativeThreadHasTurns?: boolean,
         options?: {
           readonly model?: string;
+          readonly attribution?: boolean;
           readonly status?: "finished" | "error";
           readonly summaryCompleted?: { readonly failed?: boolean };
         },
@@ -722,6 +723,7 @@ describe("CursorAdapter", () => {
         nextRunStatus = options?.status ?? "finished";
         nextSummaryCompleted = options?.summaryCompleted;
         const turnOptions = {
+          runtimePolicy: { s2codeAttributionEnabled: options?.attribution === true },
           runOrdinal,
           ...(nativeThreadHasTurns === undefined ? {} : { nativeThreadHasTurns }),
           ...(options?.model
@@ -856,6 +858,12 @@ describe("CursorAdapter", () => {
       assert.deepEqual(yield* send(), told(false, false, false));
       assert.isUndefined(sentServers.at(-1));
       assert.equal(notices, 0, "later turns skip the blocked server without another notice");
+
+      yield* send(false, undefined, { attribution: true });
+      assert.include(sentMessages.at(-1)!, "The user chose s2code attribution");
+      yield* send();
+      assert.include(sentMessages.at(-1)!, "turned off s2code attribution");
+      assert.deepEqual(yield* send(), told(false, false, false));
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 

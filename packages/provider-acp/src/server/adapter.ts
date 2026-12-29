@@ -168,7 +168,10 @@ import {
   type T3AcpInstructionState,
   t3UserTextRange,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  runtimeInstructionsForHistory,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -1469,7 +1472,9 @@ interface AcpInstructionDelivery {
 
 interface AcpDeliveredInstructions {
   readonly instructions?: AcpInstructionDelivery;
-  readonly runtimeInstructions?: AcpInstructionDelivery;
+  readonly runtimeInstructions?: AcpInstructionDelivery & {
+    readonly s2codeAttributionEnabled?: true;
+  };
 }
 
 const instructionDigest = (text: string) =>
@@ -3526,7 +3531,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 : { instructions: { digest: instructions, landed: true } }),
               ...(runtimeInstructions === undefined
                 ? {}
-                : { runtimeInstructions: { digest: runtimeInstructions, landed: true } }),
+                : {
+                    runtimeInstructions: {
+                      digest: runtimeInstructions,
+                      landed: true,
+                      ...(recorded.s2codeAttributionEnabled
+                        ? { s2codeAttributionEnabled: true as const }
+                        : {}),
+                    },
+                  }),
             }),
           );
         });
@@ -3653,7 +3666,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         ? { instructions: instructions.digest }
                         : {}),
                       ...(runtimeInstructions?.landed === true
-                        ? { runtimeInstructions: runtimeInstructions.digest }
+                        ? {
+                            runtimeInstructions: runtimeInstructions.digest,
+                            ...(runtimeInstructions.s2codeAttributionEnabled
+                              ? { s2codeAttributionEnabled: true }
+                              : {}),
+                          }
                         : {}),
                     },
                   }
@@ -13689,14 +13707,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
           }
           if (sendRuntimeInstructions) {
-            prompt.push({ type: "text", text: runtimeInstructions });
+            prompt.push({
+              type: "text",
+              text: runtimeInstructionsForHistory(
+                runtimeInstructions,
+                delivered?.runtimeInstructions?.s2codeAttributionEnabled === true,
+              ),
+            });
           }
           const sentInstructions: AcpDeliveredInstructions = {
             ...(text === messageText
               ? {}
               : { instructions: { digest: instructionsDigest, landed: false } }),
             ...(sendRuntimeInstructions
-              ? { runtimeInstructions: { digest: runtimeInstructionsDigest, landed: false } }
+              ? {
+                  runtimeInstructions: {
+                    digest: runtimeInstructionsDigest,
+                    landed: false,
+                    ...(turnInput.runtimePolicy.s2codeAttributionEnabled
+                      ? { s2codeAttributionEnabled: true }
+                      : {}),
+                  },
+                }
               : {}),
           };
           yield* Ref.update(deliveredInstructions, (current) =>

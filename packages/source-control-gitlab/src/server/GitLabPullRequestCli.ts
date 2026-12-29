@@ -1,4 +1,3 @@
-import { removeAgentCredits } from "@t3tools/source-control-core/server/mergeMessage";
 import { isCommitSha } from "@t3tools/source-control-core/server/pullRequestUtils";
 import {
   diffFileSection,
@@ -639,7 +638,7 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly action: PullRequestAction;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly mergeTrainsEnabled?: boolean;
-      readonly removeAgentCreditsOnMerge?: boolean;
+      readonly rewriteMergeMessage?: (message: string) => string;
       /** The head the caller reviewed; a merge refuses any other. */
       readonly expectedHeadSha?: string;
     }) => Effect.Effect<ProviderChangeRequestSummary | void, GitLabPullRequestCliError>;
@@ -3080,7 +3079,8 @@ export const make = Effect.gen(function* () {
             "--sha",
             input.mergeMethod === "rebase" ? refs.headSha : (input.expectedHeadSha ?? refs.headSha),
           );
-          if (input.removeAgentCreditsOnMerge === true) {
+          const rewrite = input.rewriteMergeMessage;
+          if (rewrite !== undefined) {
             // Read after the SHA guard, so a push since then fails the merge instead of
             // merging commits whose credits these messages don't cover.
             const messages = yield* graphqlRead({
@@ -3093,7 +3093,7 @@ export const make = Effect.gen(function* () {
             });
             // glab drops an empty message, which would bring the credits back.
             const clean = (message: string) => {
-              const cleaned = removeAgentCredits(message);
+              const cleaned = rewrite(message);
               return cleaned.trim() === "" ? (messages.title ?? message) : cleaned;
             };
             const merge = messages.merge === null ? null : clean(messages.merge);

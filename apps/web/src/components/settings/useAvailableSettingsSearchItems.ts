@@ -69,6 +69,12 @@ export function useAvailableSettingsSearchItems(scopeSearch: SettingsScopeSearch
         environment.connection.phase === "connected" &&
         environment.serverConfig?.environment.capabilities.projectOrchestration === true,
     ) === true;
+  const s2codeAttributionAvailable =
+    environments.some(
+      (environment) =>
+        environment.connection.phase === "connected" &&
+        environment.serverConfig?.environment.capabilities.s2codeAttribution === true,
+    ) === true;
   const hasAgentFeedbackEnvironment =
     environments.some(
       (environment) =>
@@ -116,6 +122,7 @@ export function useAvailableSettingsSearchItems(scopeSearch: SettingsScopeSearch
     hasFastWorktreeCheckoutEnvironment,
     hasDeleteOldToolCallsEnvironment,
     hasProjectOrchestrationEnvironment,
+    s2codeAttributionAvailable,
     hasAgentFeedbackEnvironment,
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,

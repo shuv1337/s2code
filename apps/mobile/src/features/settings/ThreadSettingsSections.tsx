@@ -1,4 +1,8 @@
-import { backgroundCompactionDescription } from "@t3tools/client-runtime/contract-labels";
+import {
+  backgroundCompactionDescription,
+  s2codeAttributionDescription,
+  s2codeAttributionTitle,
+} from "@t3tools/client-runtime/contract-labels";
 import {
   projectOrchestrationDescription,
   projectOrchestrationTitle,
@@ -137,6 +141,13 @@ export function SettingsLabsRouteScreen() {
           capability="projectOrchestration"
           setting="projectOrchestrationEnabled"
           description={m(projectOrchestrationDescription)}
+        />
+        <MachineBetaSection
+          title={m(s2codeAttributionTitle)}
+          icon="link"
+          capability="s2codeAttribution"
+          setting="s2codeAttributionEnabled"
+          description={m(s2codeAttributionDescription)}
         />
       </ScrollView>
     </SettingsScreen>
@@ -404,7 +415,8 @@ type MachineBetaSetting =
   | "deleteOldToolCalls"
   | "threadGroupsEnabled"
   | "backgroundCompactionEnabled"
-  | "projectOrchestrationEnabled";
+  | "projectOrchestrationEnabled"
+  | "s2codeAttributionEnabled";
 
 /** One switch per connected machine that offers the beta, since each machine's own setting decides. */
 function MachineBetaSection({
@@ -420,7 +432,8 @@ function MachineBetaSection({
     | "fastWorktreeCheckout"
     | "deleteOldToolCalls"
     | "threadGroups"
-    | "projectOrchestration";
+    | "projectOrchestration"
+    | "s2codeAttribution";
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {

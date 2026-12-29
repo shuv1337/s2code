@@ -12,6 +12,7 @@ export const TextGenerationPolicy = Schema.Struct({
   kind: TextGenerationPolicyKind,
   commitInstructions: Schema.optional(Schema.String),
   changeRequestInstructions: Schema.optional(Schema.String),
+  omitAgentAttribution: Schema.optional(Schema.Boolean),
   branchInstructions: Schema.optional(Schema.String),
   inferRepositoryConventions: Schema.Boolean,
 });

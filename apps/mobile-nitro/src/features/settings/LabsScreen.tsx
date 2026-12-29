@@ -1,4 +1,8 @@
-import { backgroundCompactionDescription } from "@t3tools/client-runtime/contract-labels";
+import {
+  backgroundCompactionDescription,
+  s2codeAttributionDescription,
+  s2codeAttributionTitle,
+} from "@t3tools/client-runtime/contract-labels";
 import {
   projectOrchestrationDescription,
   projectOrchestrationTitle,
@@ -40,7 +44,8 @@ type MachineBetaSetting =
   | "deleteOldToolCalls"
   | "threadGroupsEnabled"
   | "backgroundCompactionEnabled"
-  | "projectOrchestrationEnabled";
+  | "projectOrchestrationEnabled"
+  | "s2codeAttributionEnabled";
 
 const updateSettings = (environmentId: EnvironmentId, patch: ServerSettingsPatch) =>
   runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
@@ -87,6 +92,9 @@ export function LabsScreen() {
   );
   const orchestration = environments.filter(
     (entry) => entry.config.environment.capabilities.projectOrchestration === true,
+  );
+  const attribution = environments.filter(
+    (entry) => entry.config.environment.capabilities.s2codeAttribution === true,
   );
   return (
     <SettingsPage>
@@ -213,6 +221,21 @@ export function LabsScreen() {
               key={entry.environmentId}
               environment={entry}
               setting="projectOrchestrationEnabled"
+            />
+          ))}
+        </GroupedSection>
+      )}
+      {attribution.length === 0 ? null : (
+        <GroupedSection
+          key="attribution"
+          title={m(msg`Beta: ${{ feature: m(s2codeAttributionTitle) }}`)}
+          footer={m(s2codeAttributionDescription)}
+        >
+          {attribution.map((entry) => (
+            <MachineBetaRow
+              key={entry.environmentId}
+              environment={entry}
+              setting="s2codeAttributionEnabled"
             />
           ))}
         </GroupedSection>

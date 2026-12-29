@@ -1,4 +1,7 @@
+import { S2CODE_MARKDOWN_CREDIT } from "@t3tools/shared/productIdentity";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
+
+const MODEL_CREDIT = "Note at the end of the issue which model and agent produced it.";
 
 /** Keep TRIAGE_PLAYBOOK byte-identical to .github/triage/PLAYBOOK.md after unescaping backticks and backslashes. */
 
@@ -128,7 +131,7 @@ of \`main\` for that work, never the tag-pinned diagnosis clone.
 - Label it \`via-triage\`. Use a plain, specific title with no prefix.
 - Show the user the complete final issue text and get an explicit yes before
   posting. Never post without it.
-- Note at the end of the issue which model and agent produced it.
+- ${MODEL_CREDIT}
 - If \`gh\` is authenticated to github.com, post through the "Triage report"
   issue template. It applies \`via-triage\` for every reporter, while
   \`gh issue create --label\` drops the label without triage permission. Write
@@ -166,6 +169,11 @@ user's environment and evidence instead of filing a new issue. A confirmed
 duplicate with fresh evidence is more useful than a second thread.
 `;
 
+const attributedPlaybook = TRIAGE_PLAYBOOK.replace(
+  MODEL_CREDIT,
+  `End the issue with "${S2CODE_MARKDOWN_CREDIT}" as its only agent credit. Keep s2code lowercase. Use it for the agent form field too. Omit the model and harness.`,
+);
+
 /** Where the session started: the `s2code triage` CLI, or "Triage an issue" in a client. */
 export type TriageEntry =
   | { readonly kind: "cli"; readonly cliVersion: string; readonly launchedAs: string }
@@ -185,6 +193,7 @@ export const buildTriageAppPrompt = (promptFilePath: string) =>
 
 export const buildTriageSeedPrompt = (input: {
   readonly contextFilePath: string;
+  readonly s2codeAttributionEnabled: boolean;
   readonly entry: TriageEntry;
 }) => `An S2Code user is having a problem with their install and started this \
 session ${input.entry.kind === "cli" ? "with `s2code triage`" : "from the S2Code app"}.
@@ -201,7 +210,7 @@ ${
 
 ---
 
-${TRIAGE_PLAYBOOK}`;
+${input.s2codeAttributionEnabled ? attributedPlaybook : TRIAGE_PLAYBOOK}`;
 
 /** A clone the server made before the session started, or why it could not. */
 export type TriageSourceClone =

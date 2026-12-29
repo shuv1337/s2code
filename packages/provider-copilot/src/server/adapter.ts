@@ -2246,7 +2246,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               ...(config.mcp?.tools?.disabledSkills ?? []),
             ],
           },
-          git: { coauthorEnabled: config.user.coauthor },
+          git: { coauthorEnabled: config.user.coauthor && !state.policy.s2codeAttributionEnabled },
           state: { memory: { enabled: config.user.memory } },
           tools: {
             imageGeneration: { enabled: config.user.imageGeneration },

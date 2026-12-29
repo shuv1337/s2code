@@ -18,7 +18,9 @@ import {
   PI_T3_COMPACTION_POINT_COMMAND,
   PI_T3_PREPARED_COMPACTION_COMMAND,
   PI_T3_INLINE_CONTEXT_COMMAND,
+  PI_T3_S2CODE_ATTRIBUTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
+  T3_PI_S2CODE_ATTRIBUTION_ENV,
 } from "./mcpExtensionSource.ts";
 import type { PiRpcRecord } from "./rpc.ts";
 
@@ -213,8 +215,10 @@ export interface FakePiOptions {
 }
 
 const SERVICE_TIER_CMD = `/${PI_T3_SERVICE_TIER_COMMAND}`;
+const ATTRIBUTION_CMD = `/${PI_T3_S2CODE_ATTRIBUTION_COMMAND}`;
 const EXTENSION_CMDS = [
   SERVICE_TIER_CMD,
+  ATTRIBUTION_CMD,
   `/${PI_T3_INLINE_CONTEXT_COMMAND}`,
   `/${PI_T3_PREPARED_COMPACTION_COMMAND}`,
   `/${PI_T3_COMPACTION_POINT_COMMAND}`,
@@ -236,6 +240,7 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
   const promptThinkingLevels: Array<string> = [];
   const promptModels: Array<string> = [];
   const promptServiceTiers: Array<string | null> = [];
+  const promptAttributions: Array<boolean> = [];
   const s = {
     sessionEntries: undefined as ReadonlyArray<FakePiSessionEntry> | undefined,
     forkFile: undefined as string | undefined,
@@ -256,6 +261,8 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
     stdinBuffer: "",
     thinkingLevel: "high",
     serviceTier: null as string | null,
+    s2codeAttribution: false,
+    processAttributionEnv: false,
     promptDisposition: true,
     currentModel: "default",
     lastSpawn: {
@@ -333,6 +340,12 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
           s.serviceTier = msg.slice(SERVICE_TIER_CMD.length).trim() || null;
           return s.promptDisposition ? { ...base, data: { disposition: "handled" } } : base;
         }
+        if (msg.startsWith(ATTRIBUTION_CMD)) {
+          const enabled = msg.slice(ATTRIBUTION_CMD.length).trim() !== "off";
+          s.s2codeAttribution = enabled;
+          s.processAttributionEnv = enabled;
+          return s.promptDisposition ? { ...base, data: { disposition: "handled" } } : base;
+        }
         if (isExtCmd(msg) || (scripted && msg.startsWith("/")))
           return { ...base, data: { disposition: "handled" } };
         if (s.isCompacting) return { ...base, success: false, error: PI_COMPACTING_PROMPT_ERROR };
@@ -353,11 +366,15 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
       case "new_session":
         s.sessionFile = `/fake/new-${++s.sessionGeneration}.jsonl`;
         s.serviceTier = null;
+        s.s2codeAttribution = s.processAttributionEnv;
         return { ...base, data: { cancelled: false } };
       case "switch_session": {
         const cancelled = s.vetoSwitch;
         s.vetoSwitch = false;
-        if (!cancelled) s.serviceTier = null;
+        if (!cancelled) {
+          s.serviceTier = null;
+          s.s2codeAttribution = s.processAttributionEnv;
+        }
         return { ...base, data: { cancelled } };
       }
       case "get_entries":
@@ -380,6 +397,7 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
           s.sessionFile = s.forkFile;
         }
         s.serviceTier = null;
+        s.s2codeAttribution = s.processAttributionEnv;
         return { ...base, data: { text: "Hello pi", cancelled: false } };
       case "clear_queue":
         return s.clearQueue === "unknown_command"
@@ -401,6 +419,7 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
         promptThinkingLevels.push(s.thinkingLevel);
         promptModels.push(s.currentModel);
         promptServiceTiers.push(s.serviceTier);
+        promptAttributions.push(s.s2codeAttribution);
       }
       allRequests.push(record);
       yield* Queue.offer(requests, record);
@@ -459,7 +478,10 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.sync(() => {
       if (ChildProcess.isStandardCommand(command)) {
-        s.lastSpawn = { args: command.args.map(String), env: command.options.env ?? {} };
+        const env = command.options.env ?? {};
+        s.lastSpawn = { args: command.args.map(String), env };
+        s.processAttributionEnv = env[T3_PI_S2CODE_ATTRIBUTION_ENV] === "1";
+        s.s2codeAttribution = s.processAttributionEnv;
       }
       return makeFakeChildHandle({
         ...(exitCode === undefined
@@ -506,6 +528,7 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
     promptThinkingLevels,
     promptModels,
     promptServiceTiers,
+    promptAttributions,
     allRequests: () => allRequests,
     requestsOf: (type: string) => allRequests.filter((r) => r["type"] === type),
     lastSpawn: () => s.lastSpawn,
@@ -538,6 +561,7 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
     },
     reloadExtensions: (newSessionFile?: string) => {
       s.serviceTier = null;
+      s.s2codeAttribution = s.processAttributionEnv;
       if (newSessionFile !== undefined) s.sessionFile = newSessionFile;
     },
   };

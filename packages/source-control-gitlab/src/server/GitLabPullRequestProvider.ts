@@ -754,7 +754,9 @@ export const make = Effect.gen(function* () {
           action: input.action,
           ...(mergeTrainsEnabled ? { mergeTrainsEnabled: true } : {}),
           ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
-          ...(input.removeAgentCreditsOnMerge === true ? { removeAgentCreditsOnMerge: true } : {}),
+          ...(input.rewriteMergeMessage === undefined
+            ? {}
+            : { rewriteMergeMessage: input.rewriteMergeMessage }),
           ...(input.expectedHeadSha === undefined
             ? {}
             : { expectedHeadSha: input.expectedHeadSha }),

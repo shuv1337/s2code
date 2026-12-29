@@ -12592,6 +12592,8 @@
     ["openCode"],
     ", los cambios se aplican la próxima vez que S2Code inicia el servidor. En pruebas con Codex, las pausas pasaron de 7–8 segundos a unos 20 ms. Codex necesita compactación remota v2 y aplica los cambios en el siguiente turno."
   ],
+  "988e9de3f49500ff": "Atribución a s2code",
+  "1febec1d55a32f13": "Da crédito a s2code en lugar del modelo de IA en los commits, las solicitudes de incorporación de cambios y las incidencias. La atribución incluye un enlace al repositorio de s2code.",
   "085b439e5fea499c": "Funciona donde se pueda acceder a la dirección de este entorno, por ejemplo a través de Tailscale o de tu propio proxy. Vincula S2 Connect para tener una URL pública.",
   "08a23512f8fe4ff5": "Solo este equipo puede llamar a esta dirección. Vincula S2 Connect para tener una URL pública.",
   "0923f2e7d9335be6": "Tu sesión no tiene permiso para gestionar el acceso a S2 Connect.",
@@ -12792,6 +12794,7 @@
   "6b1cfeb08abdd105": "La sesión de S2 Connect no está disponible.",
   "6b5fc2fbba63222f": ["Actualiza S2Code en ", ["host"], " manualmente; no puede actualizarse solo."],
   "6bcc7157ec7002df": "beta compartir invitado invitar enlace compañero ver s2 connect túnel",
+  "9105a7a9e2fdbd9b": "atribución crédito firma co-authored-by modelo commit pull request incidencia origen GitHub repositorio",
   "a60bae1cb292615d": "beta orquestar proyectos tareas vinculadas worktree linaje subagentes delegar",
   "1bbad5c2fc6405b5": "No se pudo abrir el Orquestador",
   "6c5b986f3f8cfd37": [["count", "plural", { "one": ["Se cambió la configuración del hilo · ", ["count"], " vez"], "other": ["Se cambió la configuración del hilo · ", ["count"], " veces"] }]],

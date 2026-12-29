@@ -62,6 +62,10 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import {
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_RESET,
+} from "@t3tools/provider-core/server/runtimeInstructions";
+import {
   expandAssistantCitationsForProvider,
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
@@ -377,6 +381,59 @@ describe("CodexAdapter runtime policy", () => {
         value: "Filtered to overdue",
       });
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
+    }),
+  );
+
+  it.effect("sends s2code attribution on its own, even without T3 MCP, and only once", () =>
+    Effect.gen(function* () {
+      const policy = {
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        cwd: "/work/app" as const,
+        s2codeAttributionEnabled: true,
+        workspace: {
+          folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+          extraRoots: ["/work/api"],
+        },
+      };
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const build = (hasT3Mcp: boolean, enabled = true, wasAttributed = false) =>
+        CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: "native-attribution",
+          codexInput: [{ type: "text", text: "commit this" }],
+          runtimePolicy: { ...policy, s2codeAttributionEnabled: enabled },
+          wasAttributed,
+          modelSelection,
+          hasT3Mcp,
+        });
+
+      const alone = yield* build(false);
+      assert.deepEqual(Object.keys(alone.additionalContext ?? {}), [
+        "t3_code_workspace",
+        "t3_code_attribution",
+      ]);
+      assert.equal(
+        alone.additionalContext?.t3_code_attribution?.value,
+        S2CODE_ATTRIBUTION_INSTRUCTIONS,
+      );
+      assert.equal(alone.additionalContext?.t3_code_attribution?.kind, "application");
+
+      const withT3 = yield* build(true);
+      assert.equal(
+        withT3.additionalContext?.t3_code_attribution?.value,
+        S2CODE_ATTRIBUTION_INSTRUCTIONS,
+      );
+      assert.notInclude(
+        withT3.additionalContext?.t3_code_runtime?.value ?? "",
+        "The user chose s2code attribution",
+      );
+      const occurrences = Object.values(withT3.additionalContext ?? {}).filter((entry) =>
+        entry.value.includes(S2CODE_ATTRIBUTION_INSTRUCTIONS),
+      ).length;
+      assert.equal(occurrences, 1);
+      const off = yield* build(false, false, true);
+      assert.equal(off.additionalContext?.t3_code_attribution?.value, S2CODE_ATTRIBUTION_RESET);
+      assert.isUndefined((yield* build(false, false)).additionalContext?.t3_code_attribution);
     }),
   );
 });

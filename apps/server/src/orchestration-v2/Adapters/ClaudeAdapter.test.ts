@@ -61,6 +61,8 @@ import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { S2CODE_ATTRIBUTION_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { S2CODE_COMMIT_TRAILER, S2CODE_MARKDOWN_CREDIT } from "@t3tools/shared/productIdentity";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import {
   expandAssistantCitationsForProvider,
@@ -972,6 +974,21 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.notEqual(keyFor("/repos/api"), initialKey);
     assert.notEqual(keyFor("/repos/api"), keyFor("/repos/api-moved"));
     assert.equal(keyFor("/repos/api"), keyFor("/repos/api"));
+    const credited = ClaudeAdapter.claudeEffectiveQueryPolicyKey(
+      queryPolicy,
+      overrides,
+      undefined,
+      true,
+    );
+    assert.notEqual(credited, initialKey);
+    assert.equal(
+      credited,
+      ClaudeAdapter.claudeEffectiveQueryPolicyKey(queryPolicy, overrides, undefined, true),
+    );
+    assert.equal(
+      ClaudeAdapter.claudeEffectiveQueryPolicyKey(queryPolicy, overrides, undefined, false),
+      initialKey,
+    );
   });
 
   it("adds user servers and skill switches next to t3-code, and reopens when they change", () => {
@@ -1165,6 +1182,77 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       ),
       "t3_feedback",
     );
+  });
+
+  it("replaces Claude's commit and PR credit without replacing a settings path", async () => {
+    const credited = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-s2code-attribution",
+      resume: false,
+      cwd: "/workspace",
+      s2codeAttributionEnabled: true,
+      sdkSettings: { skillOverrides: { lint: "off" } },
+      mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
+      browserToolsAvailable: true,
+      environment: {},
+    });
+    const append = (credited.systemPrompt as { readonly append?: string }).append ?? "";
+    assert.include(append, S2CODE_ATTRIBUTION_INSTRUCTIONS);
+    assert.deepInclude(credited.settings, {
+      skillOverrides: { lint: "off" },
+      showThinkingSummaries: true,
+      attribution: {
+        commit: S2CODE_COMMIT_TRAILER,
+        pr: S2CODE_MARKDOWN_CREDIT,
+        sessionUrl: false,
+      },
+    });
+    const subagent = await Promise.all(
+      (credited.hooks?.SubagentStart ?? []).flatMap((matcher) =>
+        matcher.hooks.map((hook) =>
+          hook(
+            {
+              hook_event_name: "SubagentStart",
+              agent_id: "agent-1",
+              agent_type: "general-purpose",
+              session_id: "native-s2code-attribution",
+              transcript_path: "/transcript.jsonl",
+              cwd: "/workspace",
+            },
+            undefined,
+            { signal: new AbortController().signal },
+          ),
+        ),
+      ),
+    );
+    assert.deepEqual(subagent, [
+      {
+        hookSpecificOutput: {
+          hookEventName: "SubagentStart",
+          additionalContext: [
+            S2CODE_ATTRIBUTION_INSTRUCTIONS,
+            `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.`,
+          ].join("\n\n"),
+        },
+      },
+    ]);
+
+    const settingsPath = "/tmp/claude-settings.json";
+    const fromPath = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-s2code-attribution-path",
+      resume: false,
+      cwd: "/workspace",
+      s2codeAttributionEnabled: true,
+      sdkSettings: settingsPath,
+    });
+    assert.equal(fromPath.settings, settingsPath);
+    assert.include(
+      (fromPath.systemPrompt as { readonly append?: string }).append ?? "",
+      S2CODE_ATTRIBUTION_INSTRUCTIONS,
+    );
+    const logged = ClaudeAdapter.loggedClaudeQueryOptions(fromPath);
+    assert.isUndefined(logged.settingKeys);
   });
 
   it.effect(

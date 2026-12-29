@@ -12546,6 +12546,8 @@
     ["openCode"],
     ", as alterações entram em vigor na próxima vez que o S2Code iniciar o servidor. Nos testes com o Codex, as pausas caíram de 7–8 segundos para cerca de 20 ms. O Codex requer compactação remota v2 e aplica as alterações no próximo turno."
   ],
+  "988e9de3f49500ff": "Atribuição ao s2code",
+  "1febec1d55a32f13": "Dê crédito ao s2code em vez do modelo de IA nos commits, pull requests e issues. A atribuição inclui um link para o repositório do s2code.",
   "085b439e5fea499c": "Funciona onde o endereço deste ambiente for acessível, por exemplo pelo Tailscale ou pelo seu próprio proxy. Vincule o S2 Connect para ter uma URL pública.",
   "08a23512f8fe4ff5": "Só este computador pode acessar este endereço. Vincule o S2 Connect para ter uma URL pública.",
   "0923f2e7d9335be6": "Sua sessão não tem permissão para gerenciar o acesso ao S2 Connect.",
@@ -12746,6 +12748,7 @@
   "6b1cfeb08abdd105": "A sessão do S2 Connect não está disponível.",
   "6b5fc2fbba63222f": ["Atualize o S2Code em ", ["host"], " manualmente; ele não consegue se atualizar sozinho."],
   "6bcc7157ec7002df": "beta compartilhar convidado convite link colega acompanhar s2 connect túnel",
+  "9105a7a9e2fdbd9b": "crédito atribuição rodapé coautoria co-authored-by modelo commit pull request issue origem GitHub repositório",
   "a60bae1cb292615d": "beta orquestrar projetos tarefas vinculadas worktree linhagem subagentes delegar",
   "1bbad5c2fc6405b5": "Não foi possível abrir o Orquestrador",
   "6c5b986f3f8cfd37": [["count", "plural", { "one": ["Configurações da conversa alteradas · ", ["count"], " vez"], "other": ["Configurações da conversa alteradas · ", ["count"], " vezes"] }]],

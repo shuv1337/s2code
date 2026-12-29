@@ -39,7 +39,10 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  runtimeInstructionsForHistory,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalog.ts";
 import {
   MuseApproval,
@@ -266,6 +269,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       // Only idle host failures can be retried on this runtime.
       let relaunchable = false;
       let nativeSessionId: string | undefined;
+      let attributedSessionId: string | undefined;
       let thread: OrchestrationV2ProviderThread | undefined;
       let hasT3Mcp = false;
       let pullRequestWatchTools = true;
@@ -2193,14 +2197,18 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                   {
                     type: "text",
                     text:
-                      buildRuntimeInstructions({
-                        agentFeedback: hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
-                        harness: "Muse Code",
-                        model: session.model ?? undefined,
-                        pullRequestWatchTools,
-                        reasoningEffort: effort,
-                        runtimePolicy: turnInput.runtimePolicy,
-                      }) +
+                      runtimeInstructionsForHistory(
+                        buildRuntimeInstructions({
+                          agentFeedback: hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
+                          harness: "Muse Code",
+                          model: session.model ?? undefined,
+                          pullRequestWatchTools,
+                          reasoningEffort: effort,
+                          runtimePolicy: turnInput.runtimePolicy,
+                        }),
+                        attributedSessionId !== undefined &&
+                          attributedSessionId === nativeSessionId,
+                      ) +
                       (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
                   },
                   ...parts,
@@ -2221,6 +2229,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               );
               return yield* protocolError("Muse admitted the turn under an unexpected identity");
             }
+            attributedSessionId = turnInput.runtimePolicy.s2codeAttributionEnabled
+              ? nativeSessionId
+              : undefined;
           }
         }).pipe(
           Effect.onError((cause) => {
