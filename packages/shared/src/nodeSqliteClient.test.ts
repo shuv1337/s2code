@@ -592,6 +592,17 @@ it.effect("rejects a write in a read-only transaction", () =>
   ),
 );
 
+it.effect("configures read-only reader workers with temp_store = MEMORY", () =>
+  withReaderClient((sql) =>
+    Effect.gen(function* () {
+      const rows = yield* sql<{ temp_store: number }>`PRAGMA temp_store`.pipe(
+        SqliteClient.readOnly,
+      );
+      assert.deepEqual(rows, [{ temp_store: 2 }]);
+    }),
+  ),
+);
+
 it.effect("keeps read-only work inside a write transaction on the writer", () =>
   withReaderClient((sql) =>
     sql.withTransaction(
