@@ -10,6 +10,7 @@ import {
   type ProviderThreadId,
   CommandId,
   EnvironmentId,
+  IsoDateTime,
   MessageId,
   RunId,
   RuntimeRequestId,
@@ -236,7 +237,14 @@ import {
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
-import { LeadId, leadRefKey } from "@t3tools/contracts/leadSupervision";
+import {
+  buildTaskCompletionSupervisorWake,
+  canonicalWakePayloadFingerprint,
+  LeadId,
+  leadRefKey,
+  SupervisorWakePayload,
+} from "@t3tools/contracts/leadSupervision";
+import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
@@ -2320,8 +2328,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const identity = Option.getOrUndefined(yield* Effect.serviceOption(ServerEnvironmentIdentity));
   const localEnvironmentId = yield* identity?.getEnvironmentId ?? Effect.undefined;
   const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
-  const hasSupervisedChild = Effect.fnUntraced(function* (
-    task: Pick<OrchestrationV2Subagent, "childThreadId" | "remoteChild">,
+  const encodeSupervisorWakeJson = Schema.encodeEffect(
+    Schema.fromJsonString(SupervisorWakePayload),
+  );
+  /**
+   * Resolves the logical supervisor for a delegated task child and durably admits the
+   * completion wake into `shuv_supervisor_deliveries` synchronously BEFORE physical-parent
+   * completion delivery is disposed, so a detach/retire/crash cannot lose the completion.
+   */
+  const admitSupervisedCompletionBeforeDispose = Effect.fnUntraced(function* (
+    task: OrchestrationV2Subagent,
+    now: DateTime.Utc,
   ): Effect.fn.Return<boolean, never> {
     if (Option.isNone(sqlOption)) return false;
     const childRef =
@@ -2332,50 +2349,127 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : null;
     if (childRef === null) return false;
     const sql = sqlOption.value;
-    const workerRows = yield* sql<{ readonly hit: number }>`
-      SELECT 1 AS hit
+
+    const workerRows = yield* sql<{
+      readonly parent_home_environment_id: string;
+      readonly parent_lead_id: string;
+    }>`
+      SELECT parent_home_environment_id, parent_lead_id
       FROM shuv_supervision_edges
       WHERE child_kind = 'worker'
         AND child_environment_id = ${childRef.environmentId}
         AND child_thread_id = ${childRef.threadId}
+        AND parent_home_environment_id IS NOT NULL
         AND parent_lead_id IS NOT NULL
       LIMIT 1
     `.pipe(
       NodeSqliteClient.readOnly,
       Effect.orElseSucceed(() => []),
     );
-    if (workerRows.length > 0) return true;
-    const activeLeads = yield* sql<{
-      readonly home_environment_id: string;
-      readonly lead_id: string;
-    }>`
-      SELECT home_environment_id, lead_id
-      FROM shuv_lead_bindings
-      WHERE target_environment_id = ${childRef.environmentId}
-        AND target_thread_id = ${childRef.threadId}
-        AND state = 'active'
-      LIMIT 1
-    `.pipe(
-      NodeSqliteClient.readOnly,
-      Effect.orElseSucceed(() => []),
-    );
-    const activeLead = activeLeads[0];
-    if (activeLead === undefined) return false;
-    const key = leadRefKey({
-      homeEnvironmentId: EnvironmentId.make(activeLead.home_environment_id),
-      leadId: LeadId.make(activeLead.lead_id),
+    let parentRow = workerRows[0];
+    if (parentRow === undefined) {
+      const activeLeads = yield* sql<{
+        readonly home_environment_id: string;
+        readonly lead_id: string;
+      }>`
+        SELECT home_environment_id, lead_id
+        FROM shuv_lead_bindings
+        WHERE target_environment_id = ${childRef.environmentId}
+          AND target_thread_id = ${childRef.threadId}
+          AND state = 'active'
+        LIMIT 1
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.orElseSucceed(() => []),
+      );
+      const activeLead = activeLeads[0];
+      if (activeLead === undefined) return false;
+      const key = leadRefKey({
+        homeEnvironmentId: EnvironmentId.make(activeLead.home_environment_id),
+        leadId: LeadId.make(activeLead.lead_id),
+      });
+      const leadEdges = yield* sql<{
+        readonly parent_home_environment_id: string;
+        readonly parent_lead_id: string;
+      }>`
+        SELECT parent_home_environment_id, parent_lead_id
+        FROM shuv_supervision_edges
+        WHERE child_key = ${key}
+          AND parent_home_environment_id IS NOT NULL
+          AND parent_lead_id IS NOT NULL
+        LIMIT 1
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.orElseSucceed(() => []),
+      );
+      parentRow = leadEdges[0];
+    }
+    if (parentRow === undefined) return false;
+
+    // Parent-cancelled task requires no wake; suppress physical delivery cleanly.
+    if (task.cancelledRunId !== undefined && task.status === "interrupted") return true;
+    if (
+      task.status !== "completed" &&
+      task.status !== "failed" &&
+      task.status !== "cancelled" &&
+      task.status !== "interrupted"
+    ) {
+      return false;
+    }
+
+    const recipient = {
+      homeEnvironmentId: EnvironmentId.make(parentRow.parent_home_environment_id),
+      leadId: LeadId.make(parentRow.parent_lead_id),
+    };
+    const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+    const wakeBody = buildTaskCompletionSupervisorWake({
+      recipient,
+      source: childRef,
+      taskId: task.id,
+      runId: task.runId,
+      status: task.status,
+      label: reportLabel(task.title?.trim() || task.prompt),
+      result: task.result,
     });
-    const leadEdges = yield* sql<{ readonly hit: number }>`
-      SELECT 1 AS hit
-      FROM shuv_supervision_edges
-      WHERE child_key = ${key}
-        AND parent_lead_id IS NOT NULL
-      LIMIT 1
-    `.pipe(
-      NodeSqliteClient.readOnly,
-      Effect.orElseSucceed(() => []),
+    const fingerprint = canonicalWakePayloadFingerprint(wakeBody);
+    const payload: SupervisorWakePayload = { ...wakeBody, createdAt: nowIso };
+    const encoded = yield* encodeSupervisorWakeJson(payload).pipe(
+      Effect.asSome,
+      Effect.catchCause(() => Effect.succeedNone),
     );
-    return leadEdges.length > 0;
+    if (Option.isNone(encoded)) return false;
+
+    // Persist durable delivery intent before disposing physical delivery; on failure, keep physical path.
+    const admitted = yield* sql`
+      INSERT OR IGNORE INTO shuv_supervisor_deliveries (
+        event_key, admission_origin, inbound_peer_session_id,
+        recipient_home_environment_id, recipient_lead_id,
+        source_environment_id, source_thread_id, event_kind,
+        payload_fingerprint, payload_json, state,
+        claimed_generation, claimed_target_environment_id,
+        claimed_target_project_id, claimed_target_thread_id,
+        delivery_receipt_id, attempt_count, next_retry_at, last_error,
+        created_at, updated_at
+      ) VALUES (
+        ${wakeBody.eventKey}, 'local', NULL,
+        ${recipient.homeEnvironmentId}, ${recipient.leadId},
+        ${childRef.environmentId}, ${childRef.threadId}, 'completion',
+        ${fingerprint}, ${encoded.value}, 'pending',
+        NULL, NULL,
+        NULL, NULL,
+        NULL, 0, NULL, NULL,
+        ${nowIso}, ${nowIso}
+      )
+    `.pipe(
+      Effect.as(true),
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          "failed to durably admit supervised completion before physical disposal; falling back",
+          { taskId: task.id, cause },
+        ).pipe(Effect.as(false)),
+      ),
+    );
+    return admitted;
   });
   const managementId =
     localEnvironmentId === undefined ? undefined : projectOrchestratorThreadId(localEnvironmentId);
@@ -19671,9 +19765,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
     }
 
-    // Supervised work routes completion wakes through SupervisorDelivery -> logical LeadRef,
-    // so suppress duplicate physical-parent completion wakes while leaving unsupervised work unchanged.
-    if (yield* hasSupervisedChild(input.updatedTask)) {
+    // Supervised work routes completion wakes through SupervisorDelivery -> logical LeadRef.
+    // Durably admit the logical delivery BEFORE disposing physical delivery so a detach/retire cannot drop it.
+    if (yield* admitSupervisedCompletionBeforeDispose(input.updatedTask, input.now)) {
       return {
         task: {
           ...input.updatedTask,

@@ -5783,8 +5783,8 @@ it.effect(
         expect(roDenied.isError).toBe(true);
         expect(JSON.stringify(roDenied.content)).toContain("read-only");
 
-        // 4. Missing or mismatched sender provenance is denied.
-        const missingSenderScope: McpInvocationContext.McpInvocationScope = {
+        // 4. Contradictory sender provenance and non-canonical eventKey are denied.
+        const fullLinkedScope: McpInvocationContext.McpInvocationScope = {
           environmentId: laptop.environmentId,
           requestNamespace: "peer:box-full",
           thread: undefined,
@@ -5797,18 +5797,10 @@ it.effect(
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
         };
-        const missingSenderRes = yield* a.call(
-          "t3_lead_wake_deliver",
-          deliverArgs(parentThreadId),
-          missingSenderScope,
-        );
-        expect(missingSenderRes.isError).toBe(true);
-        expect(JSON.stringify(missingSenderRes.content)).toContain("provenance");
-
         const wrongPeerScope: McpInvocationContext.McpInvocationScope = {
-          ...missingSenderScope,
+          ...fullLinkedScope,
           client: {
-            ...missingSenderScope.client!,
+            ...fullLinkedScope.client!,
             senderThread: {
               environmentId: EnvironmentId.make("env:unrelated-peer"),
               threadId: ThreadId.make("thread:box-worker-1"),
@@ -5824,7 +5816,24 @@ it.effect(
         expect(wrongPeerRes.isError).toBe(true);
         expect(JSON.stringify(wrongPeerRes.content)).toContain("provenance");
 
+        const nonCanonicalRes = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            ...deliverArgs(parentThreadId),
+            eventKey: "forged-key-not-canonical",
+            wake: { ...wakePayload, eventKey: "forged-key-not-canonical" },
+            payloadFingerprint: canonicalWakePayloadFingerprint({
+              ...wakePayload,
+              eventKey: "forged-key-not-canonical",
+            }),
+          },
+          fullLinkedScope,
+        );
+        expect(nonCanonicalRes.isError).toBe(true);
+        expect(JSON.stringify(nonCanonicalRes.content)).toContain("canonical");
+
         // 5. Fenced link ("auto") enforces assertSameLink (blocks unfenced parentThreadId) AND runtime/interaction mode ceilings.
+        // Note: senderThread header is omitted to prove authorization relies on authenticated peer link session, not T3-Sender-Thread!
         const fencedAutoScope: McpInvocationContext.McpInvocationScope = {
           environmentId: laptop.environmentId,
           requestNamespace: "peer:box-auto",
@@ -5834,11 +5843,6 @@ it.effect(
             label: "Box",
             access: "auto",
             linked: true,
-            senderThread: {
-              environmentId: box.environmentId,
-              threadId: ThreadId.make("thread:box-worker-1"),
-              title: "Box Worker",
-            },
           },
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
@@ -5867,10 +5871,10 @@ it.effect(
         expect(planDenied.isError).toBe(true);
         expect(JSON.stringify(planDenied.content)).toContain("plan");
 
-        // 6. Authorized delivery to link-owned thread succeeds without local supervision edges on laptop!
+        // 6. Authorized delivery to link-owned thread succeeds without local supervision edges and captures targetRunId from run.created!
         const delivered = yield* a.call(
           "t3_lead_wake_deliver",
-          deliverArgs(linkedTargetThreadId),
+          deliverArgs(linkedTargetThreadId, 2),
           fencedAutoScope,
         );
         expect(delivered.isError, JSON.stringify(delivered.content)).toBe(false);
@@ -5879,13 +5883,15 @@ it.effect(
         ) as {
           readonly replayed: boolean;
           readonly deliveryReceiptId: string;
+          readonly targetRunId?: string;
         };
         expect(firstBody.replayed).toBe(false);
+        expect(firstBody.targetRunId).toBeTruthy();
 
         // Exact retry returns original receipt (replayed: true) without enqueueing a second wake turn.
         const replayed = yield* a.call(
           "t3_lead_wake_deliver",
-          deliverArgs(linkedTargetThreadId),
+          deliverArgs(linkedTargetThreadId, 2),
           fencedAutoScope,
         );
         expect(replayed.isError, JSON.stringify(replayed.content)).toBe(false);
@@ -5903,12 +5909,48 @@ it.effect(
         ])).messages;
         expect(targetMessages.filter((m) => m.id === firstBody.deliveryReceiptId)).toHaveLength(1);
 
-        // Altered payload bytes under the same eventKey fail with conflict.
+        // Stale generation (< 2) and same-generation retarget are rejected; altered payload conflicts.
+        const secondLinkedTargetId = ThreadId.make("thread:laptop-linked-target-2");
+        yield* a.orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("cmd:create-linked-target-2"),
+          threadId: secondLinkedTargetId,
+          projectId: ProjectId.make("project:laptop"),
+          title: "Linked Lead Target 2",
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          linkOrigin: {
+            sessionId: "peer-link-box-auto",
+            label: "Box",
+            access: "auto",
+          },
+        });
+        const staleGenRes = yield* a.call(
+          "t3_lead_wake_deliver",
+          deliverArgs(secondLinkedTargetId, 1),
+          fencedAutoScope,
+        );
+        expect(staleGenRes.isError).toBe(true);
+        expect(JSON.stringify(staleGenRes.content)).toContain("request_conflict");
+
+        const sameGenRetargetRes = yield* a.call(
+          "t3_lead_wake_deliver",
+          deliverArgs(secondLinkedTargetId, 2),
+          fencedAutoScope,
+        );
+        expect(sameGenRetargetRes.isError).toBe(true);
+        expect(JSON.stringify(sameGenRetargetRes.content)).toContain("request_conflict");
+
         const alteredWake = { ...wakePayload, text: "Tampered wake text" };
         const conflictRes = yield* a.call(
           "t3_lead_wake_deliver",
           {
-            ...deliverArgs(linkedTargetThreadId),
+            ...deliverArgs(linkedTargetThreadId, 2),
             payloadFingerprint: canonicalWakePayloadFingerprint(alteredWake),
             wake: alteredWake,
           },
@@ -5916,6 +5958,121 @@ it.effect(
         );
         expect(conflictRes.isError).toBe(true);
         expect(JSON.stringify(conflictRes.content)).toContain("request_conflict");
+
+        // 7. Two distinct authenticated peer link sessions using the same eventKey are isolated in separate inbound namespaces.
+        const otherPeerTargetId = ThreadId.make("thread:laptop-other-peer-target");
+        yield* a.orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("cmd:create-other-peer-target"),
+          threadId: otherPeerTargetId,
+          projectId: ProjectId.make("project:laptop"),
+          title: "Other Peer Target",
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          linkOrigin: {
+            sessionId: "peer-link-other-auto",
+            label: "Other",
+            access: "auto",
+          },
+        });
+        const otherPeerScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "peer:other-auto",
+          thread: undefined,
+          client: {
+            sessionId: "peer-link-other-auto",
+            label: "Other",
+            access: "auto",
+            linked: true,
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const otherPeerRes = yield* a.call(
+          "t3_lead_wake_deliver",
+          deliverArgs(otherPeerTargetId, 1),
+          otherPeerScope,
+        );
+        expect(otherPeerRes.isError, JSON.stringify(otherPeerRes.content)).toBe(false);
+        const otherPeerBody = JSON.parse(
+          otherPeerRes.content.map((part) => ("text" in part ? part.text : "")).join(""),
+        ) as {
+          readonly replayed: boolean;
+          readonly deliveryReceiptId: string;
+        };
+        expect(otherPeerBody.replayed).toBe(false);
+        expect(otherPeerBody.deliveryReceiptId).not.toBe(firstBody.deliveryReceiptId);
+
+        // 8. Higher generation re-route on a queued wake cancels old claim and delivers to new target; terminal cancelled/blocked replays without resurrecting.
+        const queuedKey = supervisorWakeEventKey({
+          sourceEnvironmentId: box.environmentId,
+          sourceThreadId: ThreadId.make("thread:box-worker-queued"),
+          eventKind: "completion",
+          subjectId: "task:box-queued",
+          terminalOccurrence: "settled",
+        });
+        const queuedWake = {
+          ...wakePayload,
+          eventKey: queuedKey,
+          source: {
+            environmentId: box.environmentId,
+            threadId: ThreadId.make("thread:box-worker-queued"),
+          },
+          text: "Queued wake to rotate",
+        };
+        const queuedFp = canonicalWakePayloadFingerprint(queuedWake);
+        // linkedTargetThreadId already has an active run from step 6, so this wake queues ("dispatched") on gen 1!
+        const queuedGen1 = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            eventKey: queuedKey,
+            payloadFingerprint: queuedFp,
+            expectedGeneration: 1,
+            target: {
+              environmentId: laptop.environmentId,
+              projectId: ProjectId.make("project:laptop"),
+              threadId: linkedTargetThreadId,
+            },
+            wake: queuedWake,
+          },
+          fencedAutoScope,
+        );
+        expect(queuedGen1.isError, JSON.stringify(queuedGen1.content)).toBe(false);
+        const queuedGen1Body = JSON.parse(
+          queuedGen1.content.map((part) => ("text" in part ? part.text : "")).join(""),
+        ) as { readonly status: string };
+        expect(queuedGen1Body.status).toBe("dispatched");
+
+        // Strictly higher generation (2) cancels queued claim on target 1 and delivers to secondLinkedTargetId!
+        const reroutedGen2 = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            eventKey: queuedKey,
+            payloadFingerprint: queuedFp,
+            expectedGeneration: 2,
+            target: {
+              environmentId: laptop.environmentId,
+              projectId: ProjectId.make("project:laptop"),
+              threadId: secondLinkedTargetId,
+            },
+            wake: queuedWake,
+          },
+          fencedAutoScope,
+        );
+        expect(reroutedGen2.isError, JSON.stringify(reroutedGen2.content)).toBe(false);
+        const reroutedGen2Body = JSON.parse(
+          reroutedGen2.content.map((part) => ("text" in part ? part.text : "")).join(""),
+        ) as {
+          readonly status: string;
+          readonly targetThreadId: string;
+        };
+        expect(reroutedGen2Body.targetThreadId).toBe(secondLinkedTargetId);
+        expect(reroutedGen2Body.status).toBe("acknowledged");
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

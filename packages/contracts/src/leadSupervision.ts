@@ -222,7 +222,7 @@ export type SupervisorWakeDeliverInput = typeof SupervisorWakeDeliverInput.Type;
 export const SupervisorWakeDeliverResult = Schema.Struct({
   eventKey: TrimmedNonEmptyString,
   replayed: Schema.Boolean,
-  status: Schema.Literals(["dispatched", "acknowledged"]),
+  status: Schema.Literals(["dispatched", "acknowledged", "cancelled", "blocked"]),
   deliveryReceiptId: TrimmedNonEmptyString,
   targetThreadId: ThreadId,
   targetRunId: Schema.optionalKey(Schema.NullOr(RunId)),
@@ -230,8 +230,13 @@ export const SupervisorWakeDeliverResult = Schema.Struct({
 });
 export type SupervisorWakeDeliverResult = typeof SupervisorWakeDeliverResult.Type;
 
+export const SupervisorDeliveryAdmissionOrigin = Schema.Literals(["local", "inbound"]);
+export type SupervisorDeliveryAdmissionOrigin = typeof SupervisorDeliveryAdmissionOrigin.Type;
+
 export const SupervisorDeliveryRecord = Schema.Struct({
   eventKey: TrimmedNonEmptyString,
+  admissionOrigin: SupervisorDeliveryAdmissionOrigin,
+  inboundPeerSessionId: Schema.NullOr(TrimmedNonEmptyString),
   recipient: LeadRef,
   source: ScopedThreadRef,
   eventKind: SupervisorWakeKind,
@@ -240,6 +245,7 @@ export const SupervisorDeliveryRecord = Schema.Struct({
   state: SupervisorDeliveryState,
   claimedGeneration: Schema.NullOr(PositiveInt),
   claimedTargetEnvironmentId: Schema.NullOr(EnvironmentId),
+  claimedTargetProjectId: Schema.NullOr(ProjectId),
   claimedTargetThreadId: Schema.NullOr(ThreadId),
   deliveryReceiptId: Schema.NullOr(TrimmedNonEmptyString),
   attemptCount: NonNegativeInt,
@@ -296,3 +302,98 @@ export const canonicalWakePayloadFingerprint = (
       text: wake.text,
     }),
   );
+
+/**
+ * Namespaces an inbound wake's persistence key by the authenticated OAuth peer session
+ * so foreign peers can never collide with locally generated rows or another peer's rows.
+ */
+export const inboundSupervisorWakeRowKey = (
+  peerSessionId: string,
+  eventKey: string,
+): typeof TrimmedNonEmptyString.Type =>
+  TrimmedNonEmptyString.make(JSON.stringify(["inbound-wake", peerSessionId, eventKey]));
+
+/**
+ * Validates that `wake.eventKey` canonically matches `supervisorWakeEventKey` for the
+ * wake's declared source, kind, subject identifier, and terminal occurrence.
+ */
+export const isCanonicalSupervisorWakeEventKey = (
+  wake: Omit<SupervisorWakePayload, "createdAt">,
+): boolean => {
+  try {
+    const parsed: unknown = JSON.parse(wake.eventKey);
+    if (!Array.isArray(parsed) || parsed.length !== 6) return false;
+    const [prefix, envId, threadId, kind, subjectId, terminalOccurrence] = parsed;
+    if (
+      prefix !== "supervisor-wake" ||
+      envId !== wake.source.environmentId ||
+      threadId !== wake.source.threadId ||
+      kind !== wake.kind ||
+      typeof subjectId !== "string" ||
+      subjectId.trim().length === 0 ||
+      typeof terminalOccurrence !== "string" ||
+      terminalOccurrence.trim().length === 0
+    ) {
+      return false;
+    }
+    if (wake.terminalOccurrence !== undefined && terminalOccurrence !== wake.terminalOccurrence) {
+      return false;
+    }
+    if (
+      (wake.kind === "question" || wake.kind === "blocked") &&
+      wake.requestId !== undefined &&
+      subjectId !== wake.requestId
+    ) {
+      return false;
+    }
+    if (wake.kind === "completion") {
+      if (wake.taskId !== undefined && subjectId !== wake.taskId) return false;
+      if (wake.taskId === undefined && wake.runId !== undefined && subjectId !== wake.runId) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Canonical task-completion wake builder shared by Orchestrator (synchronous pre-disposal
+ * durable admission) and SupervisorDelivery (live handling & startup catch-up) so both
+ * produce byte-for-byte identical event keys and payload fingerprints.
+ */
+export const buildTaskCompletionSupervisorWake = (input: {
+  readonly recipient: LeadRef;
+  readonly source: ScopedThreadRef;
+  readonly taskId: NodeId;
+  readonly runId: RunId | null;
+  readonly status: "completed" | "failed" | "cancelled" | "interrupted";
+  readonly label?: string | undefined;
+  readonly result?: string | null | undefined;
+}): Omit<SupervisorWakePayload, "createdAt"> => {
+  const summary = TrimmedNonEmptyString.make(
+    `Supervised task${input.label === undefined ? "" : ` "${input.label}"`} ${input.status}`,
+  );
+  const resultBody = input.result?.trim();
+  const text = TrimmedNonEmptyString.make(
+    `Supervised task ${input.taskId} on thread ${input.source.threadId} finished with status ${input.status}.${resultBody ? `\n\n${resultBody}` : ""}`,
+  );
+  return {
+    eventKey: supervisorWakeEventKey({
+      sourceEnvironmentId: input.source.environmentId,
+      sourceThreadId: input.source.threadId,
+      eventKind: "completion",
+      subjectId: input.taskId,
+      terminalOccurrence: "settled",
+    }),
+    recipient: input.recipient,
+    source: input.source,
+    kind: "completion",
+    taskId: input.taskId,
+    ...(input.runId === null ? {} : { runId: input.runId }),
+    terminalOccurrence: TrimmedNonEmptyString.make("settled"),
+    summary,
+    text,
+  };
+};

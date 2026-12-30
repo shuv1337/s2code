@@ -7,6 +7,7 @@ import {
   MessageId,
   NodeId,
   NonNegativeInt,
+  PositiveInt,
   ProjectId,
   ProviderSessionId,
   ProviderThreadId,
@@ -30,12 +31,14 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -87,7 +90,10 @@ const orchestrationAdapter = {
     ),
 } as ProviderAdapter.ProviderAdapter["Service"];
 
-const makeTestLayer = (options?: { readonly peerMcp?: PeerMcpClient.PeerMcpClient["Service"] }) => {
+const makeTestLayer = (options?: {
+  readonly peerMcp?: PeerMcpClient.PeerMcpClient["Service"];
+  readonly peerLinks?: PeerLinks.PeerLinks["Service"];
+}) => {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(HOME_ENV),
@@ -105,12 +111,17 @@ const makeTestLayer = (options?: { readonly peerMcp?: PeerMcpClient.PeerMcpClien
     options?.peerMcp === undefined
       ? Layer.empty
       : Layer.succeed(PeerMcpClient.PeerMcpClient, options.peerMcp);
+  const layerPeerLinks =
+    options?.peerLinks === undefined
+      ? Layer.empty
+      : Layer.succeed(PeerLinks.PeerLinks, options.peerLinks);
   const layerBase = Layer.mergeAll(
     layerDatabase,
     layerIdentity,
     layerProjection,
     layerHarness,
     layerPeer,
+    layerPeerLinks,
   );
   const layerLead = LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
   const layerDelivery = SupervisorDelivery.layer.pipe(Layer.provideMerge(layerLead));
@@ -863,32 +874,64 @@ describe("SupervisorDelivery", () => {
           expect(caughtUp).not.toBeNull();
           expect(caughtUp?.payload.runId).toBe(supRunId);
           expect(caughtUp?.payload.taskId).toBe(supTaskId);
+          expect(caughtUp?.payload.text).toContain(HOME_ENV);
           expect(caughtUp?.claimedTargetThreadId).toBe(logicalLeadThread);
         }),
       ).pipe(Effect.provide(makeTestLayer())),
   );
 
   it.effect(
-    "isolates terminal remote denials as blocked while retrying transient errors and delivering unrelated neighbor wakes",
+    "isolates terminal remote denials as blocked, recovers replyLost idempotently against original target, and binds remote lead through LeadSupervision.dispatch",
     () => {
       const calls: Array<{
         readonly eventKey: string;
+        readonly expectedGeneration: number;
+        readonly targetThreadId: string;
         readonly limits: PeerMcpClient.PeerCallLimits;
       }> = [];
       let transientCount = 0;
+      let replyLostCount = 0;
+
+      const mockPeerLinks = {
+        get: (envId: EnvironmentId) =>
+          Effect.succeed(
+            envId === REMOTE_ENV
+              ? Option.some({
+                  environmentId: REMOTE_ENV,
+                  label: "Remote",
+                  urls: ["http://127.0.0.1:1"],
+                  access: "full-access" as const,
+                  linkedAt: DateTime.makeUnsafe("2026-12-30T00:00:00.000Z"),
+                  expiresAt: DateTime.makeUnsafe("2027-12-30T00:00:00.000Z"),
+                  lastReachedAt: null,
+                  lastError: null,
+                })
+              : Option.none(),
+          ),
+      } as unknown as PeerLinks.PeerLinks["Service"];
 
       const mockPeerMcp: PeerMcpClient.PeerMcpClient["Service"] = {
         call: (input) =>
           Effect.gen(function* () {
-            const args = input.arguments as { readonly eventKey: string };
-            calls.push({ eventKey: args.eventKey, limits: input.limits });
+            const args = input.arguments as {
+              readonly eventKey: string;
+              readonly expectedGeneration: number;
+              readonly target: { readonly threadId: string };
+            };
+            calls.push({
+              eventKey: args.eventKey,
+              expectedGeneration: args.expectedGeneration,
+              targetThreadId: args.target.threadId,
+              limits: input.limits,
+            });
             if (args.eventKey.includes("terminal-denied")) {
               return yield* new OrchestratorMcpFailure({
                 code: "capability_denied",
                 message: "Peer denied wake delivery.",
               });
             }
-            if (args.eventKey.includes("reply-lost")) {
+            if (args.eventKey.includes("reply-lost") && replyLostCount === 0) {
+              replyLostCount += 1;
               return yield* PeerMcpClient.PeerTransportFailure.from({ kind: "replyLost" });
             }
             if (args.eventKey.includes("transient-retry") && transientCount === 0) {
@@ -901,7 +944,7 @@ describe("SupervisorDelivery", () => {
             }
             return {
               eventKey: args.eventKey,
-              replayed: false,
+              replayed: args.eventKey.includes("reply-lost"),
               status: "acknowledged",
               deliveryReceiptId: `remote-receipt:${args.eventKey}`,
               targetThreadId: ThreadId.make("thread:remote-lead"),
@@ -911,8 +954,8 @@ describe("SupervisorDelivery", () => {
 
       return Effect.scoped(
         Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
           const engine = yield* Orchestrator.OrchestratorV2;
+          const supervision = yield* LeadSupervision.LeadSupervision;
           const delivery = yield* SupervisorDelivery.SupervisorDelivery;
 
           // Create a narrow (approval-required / plan) worker to confirm T3-Mode-Limit is NOT artificially narrowed to sourceThread.runtimeMode.
@@ -932,17 +975,20 @@ describe("SupervisorDelivery", () => {
             worktreePath: null,
           });
           const remoteLead = leadRef("lead:remote-target");
-          yield* sql`
-            INSERT INTO shuv_lead_bindings (
-              home_environment_id, lead_id, generation, role,
-              target_environment_id, target_project_id, target_thread_id,
-              state, bound_at
-            ) VALUES (
-              ${HOME_ENV}, ${remoteLead.leadId}, 1, 'lead',
-              ${REMOTE_ENV}, ${PROJECT_A}, 'thread:remote-lead',
-              'active', '2026-12-30T00:00:00.000Z'
-            )
-          `;
+          // Bind through the production LeadSupervision.dispatch API (no raw SQL).
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:bind-remote-lead"),
+            lead: remoteLead,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: ThreadId.make("thread:remote-lead"),
+            },
+          });
 
           const keyDenied = supervisorWakeEventKey({
             sourceEnvironmentId: HOME_ENV,
@@ -969,8 +1015,8 @@ describe("SupervisorDelivery", () => {
             sourceEnvironmentId: HOME_ENV,
             sourceThreadId: worker,
             eventKind: "pr-terminal",
-            subjectId: "acme/repo#42",
-            terminalOccurrence: "merged:2026-12-30T00:00:00.000Z",
+            subjectId: "github.com/acme/repo#42",
+            terminalOccurrence: "merged",
           });
 
           for (const [key, kind] of [
@@ -989,11 +1035,13 @@ describe("SupervisorDelivery", () => {
             });
           }
 
-          // Pass 1 isolates terminal denials as blocked, retains ambiguous replyLost as dispatched,
+          // Pass 1 isolates terminal denials as blocked, retains ambiguous replyLost as dispatched with a retry schedule,
           // backs off transient unreachable errors, and delivers unrelated neighbor wakes.
           yield* delivery.drain();
           expect((yield* delivery.getDelivery(keyDenied))?.state).toBe("blocked");
-          expect((yield* delivery.getDelivery(keyReplyLost))?.state).toBe("dispatched");
+          const lostAfterFirst = yield* delivery.getDelivery(keyReplyLost);
+          expect(lostAfterFirst?.state).toBe("dispatched");
+          expect(lostAfterFirst?.nextRetryAt).not.toBeNull();
           expect((yield* delivery.getDelivery(keyTransient))?.state).toBe("pending");
           expect((yield* delivery.getDelivery(keyTransient))?.nextRetryAt).not.toBeNull();
           expect((yield* delivery.getDelivery(keyNeighbor))?.state).toBe("acknowledged");
@@ -1007,16 +1055,19 @@ describe("SupervisorDelivery", () => {
           ).toBe(true);
 
           // Advance TestClock past retry backoff -> keyTransient succeeds, keyDenied stays blocked,
-          // keyReplyLost stays dispatched (never duplicated!).
+          // and keyReplyLost idempotently probes the ORIGINAL target & generation and converges to acknowledged!
           yield* TestClock.adjust(Duration.seconds(5));
           yield* delivery.drain();
           expect((yield* delivery.getDelivery(keyTransient))?.state).toBe("acknowledged");
           expect((yield* delivery.getDelivery(keyDenied))?.state).toBe("blocked");
-          expect((yield* delivery.getDelivery(keyReplyLost))?.state).toBe("dispatched");
-          expect(calls.filter((c) => c.eventKey === keyReplyLost)).toHaveLength(1);
+          expect((yield* delivery.getDelivery(keyReplyLost))?.state).toBe("acknowledged");
+          const replyLostCalls = calls.filter((c) => c.eventKey === keyReplyLost);
+          expect(replyLostCalls).toHaveLength(2);
+          expect(replyLostCalls.every((c) => c.targetThreadId === "thread:remote-lead")).toBe(true);
+          expect(replyLostCalls.every((c) => c.expectedGeneration === 1)).toBe(true);
           expect(calls.filter((c) => c.eventKey === keyDenied)).toHaveLength(1);
         }),
-      ).pipe(Effect.provide(makeTestLayer({ peerMcp: mockPeerMcp })));
+      ).pipe(Effect.provide(makeTestLayer({ peerMcp: mockPeerMcp, peerLinks: mockPeerLinks })));
     },
   );
 
@@ -1158,6 +1209,702 @@ describe("SupervisorDelivery", () => {
           expect(delivered).not.toBeNull();
           expect(delivered?.claimedTargetThreadId).toBe(logicalLeadThread);
           expect(["dispatched", "acknowledged"]).toContain(delivered?.state);
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "durably admits supervised completion before disposing physical wake even if detached immediately before async consumption",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const engine = yield* Orchestrator.OrchestratorV2;
+          const supervision = yield* LeadSupervision.LeadSupervision;
+          const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+          const physicalParent = ThreadId.make("thread:pre-disposal-phys");
+          const logicalLeadThread = ThreadId.make("thread:pre-disposal-lead");
+          const worker = ThreadId.make("thread:pre-disposal-worker");
+          yield* createThread(physicalParent);
+          yield* createThread(logicalLeadThread);
+          yield* createThread(worker);
+
+          const lead = leadRef("lead:pre-disposal");
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:pd-bind"),
+            lead,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: logicalLeadThread },
+          });
+          yield* supervision.dispatch({
+            type: "supervision.reparent",
+            commandId: CommandId.make("cmd:pd-adopt"),
+            child: workerSubject(worker),
+            expectedParent: null,
+            expectedRevision: NonNegativeInt.make(0),
+            parent: lead,
+          });
+
+          yield* seedActiveRun(
+            physicalParent,
+            RunId.make("run:pd-parent-1"),
+            MessageId.make("msg:pd-parent-1"),
+          );
+          const parentRun = (yield* projections.getThreadRecords(physicalParent, ["runs"]))
+            .runs[0]!;
+          const req = yield* engine.dispatch({
+            type: "delegated_task.remote.request",
+            commandId: CommandId.make("cmd:pd-req"),
+            parentThreadId: physicalParent,
+            parentRunId: parentRun.id,
+            parentNodeId: parentRun.rootNodeId!,
+            task: "Race detach completion",
+            driver,
+            modelSelection,
+            remoteChild: { environmentId: HOME_ENV, threadId: worker, label: "Local" },
+            completionWake: "always",
+          });
+          const taskId = (
+            req.storedEvents.find((s) => s.event.type === "subagent.updated")!.event.payload as {
+              readonly id: NodeId;
+            }
+          ).id;
+
+          // Complete task BEFORE starting SupervisorDelivery, then immediately detach the worker!
+          yield* engine.dispatch({
+            type: "delegated_task.remote.complete",
+            commandId: CommandId.make("cmd:pd-done"),
+            parentThreadId: physicalParent,
+            taskId,
+            status: "completed",
+            result: "Must not be lost on immediate detach",
+          });
+          yield* supervision.dispatch({
+            type: "supervision.reparent",
+            commandId: CommandId.make("cmd:pd-detach"),
+            child: workerSubject(worker),
+            expectedParent: lead,
+            expectedRevision: NonNegativeInt.make(1),
+            parent: null,
+          });
+
+          // Drain delivers the durably pre-admitted wake to logicalLeadThread even though worker is now detached.
+          yield* delivery.drain();
+          const compKey = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: worker,
+            eventKind: "completion",
+            subjectId: taskId,
+            terminalOccurrence: "settled",
+          });
+          const record = yield* delivery.getDelivery(compKey);
+          expect(record).not.toBeNull();
+          expect(record?.claimedTargetThreadId).toBe(logicalLeadThread);
+          expect(["dispatched", "acknowledged"]).toContain(record?.state);
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "deduplicates PR terminal wakes on thread.pull-request-link-updated with stable identity and scopes task question cancellation by task ownership",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const supervision = yield* LeadSupervision.LeadSupervision;
+          const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const now = yield* DateTime.now;
+
+          const leadThread = ThreadId.make("thread:prq-lead");
+          const worker = ThreadId.make("thread:prq-worker");
+          yield* createThread(leadThread);
+          yield* createThread(worker);
+          const lead = leadRef("lead:prq");
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:prq-bind"),
+            lead,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: leadThread },
+          });
+          yield* supervision.dispatch({
+            type: "supervision.reparent",
+            commandId: CommandId.make("cmd:prq-adopt"),
+            child: workerSubject(worker),
+            expectedParent: null,
+            expectedRevision: NonNegativeInt.make(0),
+            parent: lead,
+          });
+
+          // 1. Emit thread.pull-request-link-updated twice (second backfills mergedAt / updatedAt) -> single stable wake!
+          const prBase = {
+            host: "github.com",
+            repository: "acme/repo",
+            number: 77,
+            url: "https://github.com/acme/repo/pull/77",
+            source: "manual" as const,
+            linkedAt: IsoDateTime.make("2026-12-30T00:00:00.000Z"),
+            stack: null,
+            snapshot: {
+              state: "merged" as const,
+              title: "Ship R1 fixes",
+              headBranch: "feat/r1",
+              baseBranch: "main",
+              isDraft: false,
+              updatedAt: IsoDateTime.make("2026-12-30T00:01:00.000Z"),
+              syncedAt: IsoDateTime.make("2026-12-30T00:01:00.000Z"),
+              closedAt: null,
+              mergedAt: null,
+            },
+          };
+          yield* delivery.handleEvent({
+            id: "ev:pr-link-1" as never,
+            type: "thread.pull-request-link-updated",
+            threadId: worker,
+            occurredAt: now,
+            payload: prBase,
+          });
+          yield* delivery.handleEvent({
+            id: "ev:pr-link-2" as never,
+            type: "thread.pull-request-link-updated",
+            threadId: worker,
+            occurredAt: now,
+            payload: {
+              ...prBase,
+              snapshot: {
+                ...prBase.snapshot,
+                updatedAt: IsoDateTime.make("2026-12-30T00:02:00.000Z"),
+                syncedAt: IsoDateTime.make("2026-12-30T00:02:00.000Z"),
+                mergedAt: IsoDateTime.make("2026-12-30T00:01:30.000Z"),
+              },
+            },
+          });
+          yield* delivery.drain();
+          const prKey = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: worker,
+            eventKind: "pr-terminal",
+            subjectId: "github.com/acme/repo#77",
+            terminalOccurrence: "merged",
+          });
+          expect((yield* delivery.getDelivery(prKey))?.state).toBe("acknowledged");
+          const allPrRows = (yield* delivery.listDeliveries()).filter(
+            (r) => r.recipient.leadId === lead.leadId && r.eventKind === "pr-terminal",
+          );
+          expect(allPrRows).toHaveLength(1);
+
+          // 2. Two overlapping tasks on the same worker have distinct pending questions; settling task 1 cancels ONLY task 1's question.
+          const task1Id = NodeId.make("task:overlap-1");
+          const task2Id = NodeId.make("task:overlap-2");
+          const task1RunId = RunId.make("run:overlap-1");
+          const task2RunId = RunId.make("run:overlap-2");
+          const task1NodeId = NodeId.make("node:overlap-1");
+          const task2NodeId = NodeId.make("node:overlap-2");
+          const req1 = RuntimeRequestId.make("req:overlap-1");
+          const req2 = RuntimeRequestId.make("req:overlap-2");
+          // Keep leadThread busy so question wakes remain queued ("dispatched") rather than immediately acknowledged.
+          yield* seedActiveRun(
+            leadThread,
+            RunId.make("run:prq-lead-busy"),
+            MessageId.make("msg:prq-lead-busy"),
+          );
+          yield* eventSink.write({
+            events: [
+              {
+                id: "ev:ov-run1" as never,
+                type: "run.created",
+                threadId: worker,
+                runId: task1RunId,
+                occurredAt: now,
+                payload: {
+                  id: task1RunId,
+                  threadId: worker,
+                  ordinal: PositiveInt.make(1),
+                  providerInstanceId: modelSelection.instanceId,
+                  modelSelection,
+                  providerThreadId: null,
+                  userMessageId: MessageId.make("msg:ov-1"),
+                  rootNodeId: task1NodeId,
+                  activeAttemptId: null,
+                  delegatedTaskId: task1Id,
+                  status: "running",
+                  requestedAt: now,
+                  startedAt: now,
+                  completedAt: null,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                },
+              },
+              {
+                id: "ev:ov-run2" as never,
+                type: "run.created",
+                threadId: worker,
+                runId: task2RunId,
+                occurredAt: now,
+                payload: {
+                  id: task2RunId,
+                  threadId: worker,
+                  ordinal: PositiveInt.make(2),
+                  providerInstanceId: modelSelection.instanceId,
+                  modelSelection,
+                  providerThreadId: null,
+                  userMessageId: MessageId.make("msg:ov-2"),
+                  rootNodeId: task2NodeId,
+                  activeAttemptId: null,
+                  delegatedTaskId: task2Id,
+                  status: "running",
+                  requestedAt: now,
+                  startedAt: now,
+                  completedAt: null,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                },
+              },
+              {
+                id: "ev:ov-n1" as never,
+                type: "node.updated",
+                threadId: worker,
+                runId: task1RunId,
+                nodeId: task1NodeId,
+                occurredAt: now,
+                payload: {
+                  id: task1NodeId,
+                  threadId: worker,
+                  runId: task1RunId,
+                  parentNodeId: null,
+                  rootNodeId: task1NodeId,
+                  kind: "root_turn",
+                  status: "running",
+                  countsForRun: true,
+                  providerThreadId: ProviderThreadId.make("pt:ov-1"),
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  runtimeRequestId: null,
+                  checkpointScopeId: null,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+              {
+                id: "ev:ov-n2" as never,
+                type: "node.updated",
+                threadId: worker,
+                runId: task2RunId,
+                nodeId: task2NodeId,
+                occurredAt: now,
+                payload: {
+                  id: task2NodeId,
+                  threadId: worker,
+                  runId: task2RunId,
+                  parentNodeId: null,
+                  rootNodeId: task2NodeId,
+                  kind: "root_turn",
+                  status: "running",
+                  countsForRun: true,
+                  providerThreadId: ProviderThreadId.make("pt:ov-2"),
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  runtimeRequestId: null,
+                  checkpointScopeId: null,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+              {
+                id: "ev:ov-r1" as never,
+                type: "runtime-request.updated",
+                threadId: worker,
+                runId: task1RunId,
+                nodeId: task1NodeId,
+                occurredAt: now,
+                payload: {
+                  id: req1,
+                  nodeId: task1NodeId,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: ProviderSessionId.make("ps:ov-1"),
+                  },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+              {
+                id: "ev:ov-r2" as never,
+                type: "runtime-request.updated",
+                threadId: worker,
+                runId: task2RunId,
+                nodeId: task2NodeId,
+                occurredAt: now,
+                payload: {
+                  id: req2,
+                  nodeId: task2NodeId,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: ProviderSessionId.make("ps:ov-2"),
+                  },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+            ],
+          });
+          yield* delivery.handleEvent({
+            id: "ev:ov-q1" as never,
+            type: "runtime-request.updated",
+            threadId: worker,
+            runId: task1RunId,
+            nodeId: task1NodeId,
+            occurredAt: now,
+            payload: {
+              id: req1,
+              nodeId: task1NodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps:ov-1"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          });
+          yield* delivery.handleEvent({
+            id: "ev:ov-q2" as never,
+            type: "runtime-request.updated",
+            threadId: worker,
+            runId: task2RunId,
+            nodeId: task2NodeId,
+            occurredAt: now,
+            payload: {
+              id: req2,
+              nodeId: task2NodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps:ov-2"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          });
+          yield* delivery.drain();
+
+          // Settle task 1 only -> req1's wake is cancelled, req2's wake remains dispatched!
+          yield* delivery.handleEvent({
+            id: "ev:ov-settle-1" as never,
+            type: "subagent.updated",
+            threadId: leadThread,
+            occurredAt: now,
+            payload: {
+              id: task1Id,
+              threadId: leadThread,
+              origin: "app_owned",
+              runId: RunId.make("run:prq-lead-busy"),
+              parentNodeId: NodeId.make("node:parent-root"),
+              childThreadId: worker,
+              providerInstanceId: modelSelection.instanceId,
+              providerThreadId: null,
+              driver,
+              model: modelSelection.model,
+              modelSelection,
+              title: "Overlap 1",
+              prompt: "Overlap 1",
+              status: "completed",
+              createdBy: "agent",
+              nativeTaskRef: null,
+              result: "Done 1",
+              updatedAt: now,
+              startedAt: now,
+              completedAt: now,
+            },
+          });
+
+          const q1Key = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: worker,
+            eventKind: "question",
+            subjectId: req1,
+            terminalOccurrence: "pending",
+          });
+          const q2Key = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: worker,
+            eventKind: "question",
+            subjectId: req2,
+            terminalOccurrence: "pending",
+          });
+          expect((yield* delivery.getDelivery(q1Key))?.state).toBe("cancelled");
+          expect((yield* delivery.getDelivery(q2Key))?.state).toBe("dispatched");
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "routes adopted ordinary fork completions across failure+continuation, cancels stale pending questions before dispatch, and prevents duplicate wakes when a queued wake was promoted to steer",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const supervision = yield* LeadSupervision.LeadSupervision;
+          const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const sql = yield* SqlClient.SqlClient;
+          const now = yield* DateTime.now;
+
+          const originParent = ThreadId.make("thread:fork-origin");
+          const leadG1 = ThreadId.make("thread:fork-lead-g1");
+          const leadG2 = ThreadId.make("thread:fork-lead-g2");
+          const forkWorker = ThreadId.make("thread:fork-worker");
+          yield* createThread(originParent);
+          yield* createThread(leadG1);
+          yield* createThread(leadG2);
+          yield* createThread(forkWorker);
+
+          // Give forkWorker an ordinary fork lineage (parentThreadId !== null, relationshipToParent: "fork").
+          const forkRec = yield* projections.getThread(forkWorker);
+          yield* eventSink.write({
+            events: [
+              {
+                id: "ev:fork-lineage" as never,
+                type: "thread.metadata-updated",
+                threadId: forkWorker,
+                occurredAt: now,
+                payload: {
+                  ...forkRec,
+                  lineage: {
+                    ...forkRec.lineage,
+                    rootThreadId: originParent,
+                    parentThreadId: originParent,
+                    relationshipToParent: "fork",
+                  },
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+
+          const lead = leadRef("lead:fork-and-steer");
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:fs-bind-g1"),
+            lead,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: leadG1 },
+          });
+          yield* supervision.dispatch({
+            type: "supervision.reparent",
+            commandId: CommandId.make("cmd:fs-adopt"),
+            child: workerSubject(forkWorker),
+            expectedParent: null,
+            expectedRevision: NonNegativeInt.make(0),
+            parent: lead,
+          });
+
+          // 1. Adopted ordinary fork emits distinct wakes for failed run and subsequent continuation run.
+          const run1 = RunId.make("run:fork-fail-1");
+          const run2 = RunId.make("run:fork-cont-2");
+          const commonRunFields = {
+            threadId: forkWorker,
+            providerInstanceId: modelSelection.instanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make("msg:fork-trigger"),
+            rootNodeId: NodeId.make("node:fork-root"),
+            activeAttemptId: null,
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+          yield* eventSink.write({
+            events: [
+              {
+                id: "ev:fork-run-1-seed" as never,
+                type: "run.created",
+                threadId: forkWorker,
+                runId: run1,
+                occurredAt: now,
+                payload: {
+                  ...commonRunFields,
+                  id: run1,
+                  ordinal: PositiveInt.make(1),
+                  status: "failed",
+                },
+              },
+            ],
+          });
+          yield* delivery.handleEvent({
+            id: "ev:fork-run-fail" as never,
+            type: "run.updated",
+            threadId: forkWorker,
+            runId: run1,
+            occurredAt: now,
+            payload: {
+              ...commonRunFields,
+              id: run1,
+              ordinal: PositiveInt.make(1),
+              status: "failed",
+            },
+          });
+          yield* delivery.handleEvent({
+            id: "ev:fork-run-ok" as never,
+            type: "run.updated",
+            threadId: forkWorker,
+            runId: run2,
+            occurredAt: now,
+            payload: {
+              ...commonRunFields,
+              id: run2,
+              ordinal: PositiveInt.make(2),
+              manualContinuationOfRunId: run1,
+              status: "completed",
+            },
+          });
+          yield* delivery.drain();
+          const failKey = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: forkWorker,
+            eventKind: "completion",
+            subjectId: run1,
+            terminalOccurrence: "terminal",
+          });
+          const contKey = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: forkWorker,
+            eventKind: "completion",
+            subjectId: run1,
+            terminalOccurrence: `completed:${run2}`,
+          });
+          expect((yield* delivery.getDelivery(failKey))?.state).toBe("acknowledged");
+          expect(["dispatched", "acknowledged"]).toContain(
+            (yield* delivery.getDelivery(contKey))?.state,
+          );
+
+          // 2. Pending local question wake whose request is already resolved cancels before dispatch.
+          const resolvedReq = RuntimeRequestId.make("req:already-resolved");
+          const resolvedNode = NodeId.make("node:already-resolved");
+          yield* eventSink.write({
+            events: [
+              {
+                id: "ev:resolved-req" as never,
+                type: "runtime-request.updated",
+                threadId: forkWorker,
+                nodeId: resolvedNode,
+                occurredAt: now,
+                payload: {
+                  id: resolvedReq,
+                  nodeId: resolvedNode,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "resolved",
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: ProviderSessionId.make("ps:res"),
+                  },
+                  createdAt: now,
+                  resolvedAt: now,
+                },
+              },
+            ],
+          });
+          const staleQKey = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: forkWorker,
+            eventKind: "question",
+            subjectId: resolvedReq,
+            terminalOccurrence: "pending",
+          });
+          yield* delivery.enqueueWake({
+            eventKey: staleQKey,
+            recipient: lead,
+            source: { environmentId: HOME_ENV, threadId: forkWorker },
+            kind: "question",
+            requestId: resolvedReq,
+            terminalOccurrence: TrimmedNonEmptyString.make("pending"),
+            summary: TrimmedNonEmptyString.make("Stale question"),
+            text: TrimmedNonEmptyString.make("Should cancel before dispatch"),
+          });
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(staleQKey))?.state).toBe("cancelled");
+
+          // 3. Promoted queued wake (message.runId moved to active run) is treated as acknowledged on rotation, never resent!
+          yield* seedActiveRun(
+            leadG1,
+            RunId.make("run:promo-active"),
+            MessageId.make("msg:promo-active"),
+          );
+          const activeRun = (yield* projections.getThreadRecords(leadG1, ["runs"])).runs.find(
+            (r) => r.status !== "queued",
+          )!;
+          const promoKey = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: forkWorker,
+            eventKind: "completion",
+            subjectId: "task:promoted-steer",
+            terminalOccurrence: "settled",
+          });
+          yield* delivery.enqueueWake({
+            eventKey: promoKey,
+            recipient: lead,
+            source: { environmentId: HOME_ENV, threadId: forkWorker },
+            kind: "completion",
+            summary: TrimmedNonEmptyString.make("Promoted steer wake"),
+            text: TrimmedNonEmptyString.make("This wake gets promoted to steer on gen 1"),
+          });
+          yield* delivery.drain();
+          const queuedPromo = yield* delivery.getDelivery(promoKey);
+          expect(queuedPromo?.state).toBe("dispatched");
+          expect(queuedPromo?.deliveryReceiptId).not.toBeNull();
+
+          // Simulate promoting the queued wake message into activeRun (updating message.runId in projection).
+          const g1Msgs = (yield* projections.getThreadRecords(leadG1, ["messages"])).messages;
+          const promoMsg = g1Msgs.find((m) => m.id === queuedPromo!.deliveryReceiptId)!;
+          yield* sql`
+            UPDATE orchestration_v2_projection_messages
+            SET payload_json = json_set(payload_json, '$.runId', ${activeRun.id})
+            WHERE thread_id = ${leadG1} AND message_id = ${promoMsg.id}
+          `;
+
+          // Rotate leadG1 -> leadG2 -> promoted wake must stay acknowledged on gen 1, NOT resent to leadG2!
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:fs-bind-g2"),
+            lead,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: { environmentId: HOME_ENV, threadId: leadG1 },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: leadG2 },
+          });
+          yield* delivery.drain();
+          const afterRotate = yield* delivery.getDelivery(promoKey);
+          expect(afterRotate?.state).toBe("acknowledged");
+          expect(afterRotate?.claimedGeneration).toBe(1);
+          expect(afterRotate?.claimedTargetThreadId).toBe(leadG1);
+          const g2Msgs = (yield* projections.getThreadRecords(leadG2, ["messages"])).messages;
+          expect(g2Msgs.some((m) => m.text.includes("promoted to steer"))).toBe(false);
         }),
       ).pipe(Effect.provide(makeTestLayer())),
   );

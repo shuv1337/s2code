@@ -58,6 +58,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -268,6 +269,7 @@ const make = Effect.gen(function* () {
   const environmentIdentity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const hereId = yield* environmentIdentity.getEnvironmentId;
   const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
+  const peerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const streamRetryBase = yield* LeadSupervisionStreamRetryDelay;
   const lock = yield* Semaphore.make(1);
   const sequence = yield* Ref.make(0);
@@ -328,7 +330,7 @@ const make = Effect.gen(function* () {
     } satisfies LeadSupervisionSnapshot;
   });
 
-  const flushPendingPublication = Effect.fnUntraced(function* () {
+  const flushPendingPublicationUnlocked = Effect.fnUntraced(function* () {
     const targetVersion = yield* Ref.get(commitVersion);
     const alreadyPublished = yield* Ref.get(publishedVersion);
     if (alreadyPublished >= targetVersion) return;
@@ -352,9 +354,13 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const flushPendingPublicationLocked = Effect.fnUntraced(function* () {
+    yield* lock.withPermits(1)(flushPendingPublicationUnlocked());
+  });
+
   const markCommittedAndPublish = Effect.fnUntraced(function* () {
     yield* Ref.update(commitVersion, (current) => current + 1);
-    yield* flushPendingPublication();
+    yield* flushPendingPublicationUnlocked();
   });
 
   const readLocalThread = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -372,7 +378,59 @@ const make = Effect.gen(function* () {
     },
   ): Effect.fn.Return<VerifiedTargetInfo | null, LeadSupervisionError> {
     if (target.environmentId !== hereId) {
-      return yield* failSupervision("target_unavailable", "Only local targets are supported.");
+      if (Option.isNone(peerLinks) || peerLinks.value.disabled !== undefined) {
+        return yield* failSupervision(
+          "target_unavailable",
+          "Remote lead target requires an enabled linked environment.",
+        );
+      }
+      if (options?.callerLinkOrigin !== undefined) {
+        return yield* failSupervision(
+          "capability_denied",
+          "A linked caller cannot bind or supervise targets on another linked environment.",
+        );
+      }
+      const linkOpt = yield* peerLinks.value
+        .get(target.environmentId)
+        .pipe(mapPersistenceError("Failed to load peer link for remote lead target."));
+      if (Option.isNone(linkOpt)) {
+        return yield* failSupervision(
+          "target_unavailable",
+          "Remote target environment is not linked.",
+        );
+      }
+      const link = linkOpt.value;
+      if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
+        return yield* failSupervision(
+          "target_unavailable",
+          "Link to remote target environment has expired.",
+        );
+      }
+      if (link.access === "read-only") {
+        return yield* failSupervision(
+          "capability_denied",
+          "Cannot bind or supervise a lead targeting a read-only linked environment.",
+        );
+      }
+      if (
+        options?.callerMaxRuntimeMode !== undefined &&
+        isRuntimeModeAbove(link.access, options.callerMaxRuntimeMode)
+      ) {
+        return yield* failSupervision(
+          "capability_denied",
+          "Caller cannot bind or supervise a remote target above its permitted runtime mode.",
+        );
+      }
+      if (
+        options?.callerMaxInteractionMode !== undefined &&
+        isInteractionModeAbove("default", options.callerMaxInteractionMode)
+      ) {
+        return yield* failSupervision(
+          "capability_denied",
+          "Caller cannot bind or supervise a remote target above its permitted interaction mode.",
+        );
+      }
+      return { runtimeMode: link.access, interactionMode: "default" };
     }
     const thread = yield* readLocalThread(target.threadId);
     const allowInactiveLocal = flags?.allowInactiveLocal === true;
@@ -555,6 +613,19 @@ const make = Effect.gen(function* () {
     return yield* Effect.forEach(rows, (row) => detachEdgeRow(row, lead, nowIso));
   });
 
+  const queryPreviouslyDetachedChildEdges = Effect.fnUntraced(function* (lead: LeadRef) {
+    const rows = yield* sql<SupervisionEdgeRow>`
+      SELECT child_key, child_kind, child_environment_id, child_thread_id, child_json,
+        parent_home_environment_id, parent_lead_id, previous_parent_home_environment_id,
+        previous_parent_lead_id, revision, ownership, changed_at
+      FROM shuv_supervision_edges
+      WHERE previous_parent_home_environment_id = ${lead.homeEnvironmentId}
+        AND previous_parent_lead_id = ${lead.leadId}
+      ORDER BY child_key
+    `.pipe(mapPersistenceError("Failed to load previously detached supervised child edges."));
+    return yield* Effect.forEach(rows, edgeFromRow);
+  });
+
   const authorizeBeforeReplay = Effect.fnUntraced(function* (
     command: SupervisionCommand,
     options: LeadSupervisionDispatchOptions | undefined,
@@ -566,6 +637,25 @@ const make = Effect.gen(function* () {
         const latest = yield* queryLatestBinding(command.lead);
         if (latest !== null) {
           yield* resolveLocalTargetAccess(latest.target, options, { allowInactiveLocal: true });
+        }
+        // Mirror parent and direct-child checks enforced during fresh lead.bind execution.
+        const ownEdge = yield* queryEdgeByChildKey(leadRefKey(command.lead));
+        if (ownEdge?.parent != null) {
+          const parentLatest = yield* queryLatestBinding(ownEdge.parent);
+          if (parentLatest !== null) {
+            yield* resolveLocalTargetAccess(parentLatest.target, options, {
+              allowInactiveLocal: true,
+            });
+          }
+        }
+        for (const childEdge of yield* queryDirectChildEdges(command.lead)) {
+          const childTarget: LeadTarget | null =
+            childEdge.child.kind === "worker"
+              ? childEdge.child
+              : ((yield* queryLatestBinding(childEdge.child.lead))?.target ?? null);
+          if (childTarget !== null) {
+            yield* resolveLocalTargetAccess(childTarget, options, { allowInactiveLocal: true });
+          }
         }
         return;
       }
@@ -597,6 +687,15 @@ const make = Effect.gen(function* () {
             });
           }
         }
+        // On detach replays, existingEdge.parent is already null while previousParent holds the prior supervisor.
+        if (existingEdge?.previousParent != null) {
+          const prevParentLatest = yield* queryLatestBinding(existingEdge.previousParent);
+          if (prevParentLatest !== null) {
+            yield* resolveLocalTargetAccess(prevParentLatest.target, options, {
+              allowInactiveLocal: true,
+            });
+          }
+        }
         return;
       }
       case "lead.retire": {
@@ -604,7 +703,15 @@ const make = Effect.gen(function* () {
         if (latest !== null) {
           yield* resolveLocalTargetAccess(latest.target, options, { allowInactiveLocal: true });
         }
-        for (const childEdge of yield* queryDirectChildEdges(command.lead)) {
+        const seenChildKeys = new Set<string>();
+        const allAffectedChildren = [
+          ...(yield* queryDirectChildEdges(command.lead)),
+          ...(yield* queryPreviouslyDetachedChildEdges(command.lead)),
+        ];
+        for (const childEdge of allAffectedChildren) {
+          const key = supervisedSubjectKey(childEdge.child);
+          if (seenChildKeys.has(key)) continue;
+          seenChildKeys.add(key);
           const childTarget: LeadTarget | null =
             childEdge.child.kind === "worker"
               ? childEdge.child
@@ -674,13 +781,10 @@ const make = Effect.gen(function* () {
 
                     switch (command.type) {
                       case "lead.bind": {
-                        if (
-                          command.lead.homeEnvironmentId !== hereId ||
-                          command.target.environmentId !== hereId
-                        ) {
+                        if (command.lead.homeEnvironmentId !== hereId) {
                           return yield* failSupervision(
                             "target_unavailable",
-                            "Logical lead bindings must belong to and target a physical thread on the local environment.",
+                            "Logical lead bindings must be homed on the local environment.",
                           );
                         }
                         const nextTargetInfo = yield* resolveLocalTargetInfo(
@@ -1216,7 +1320,7 @@ const make = Effect.gen(function* () {
                 yield* markCommittedAndPublish();
                 if (rotation !== null) yield* PubSub.publish(rotationHub, rotation);
               } else {
-                yield* flushPendingPublication();
+                yield* flushPendingPublicationUnlocked();
               }
               return txResult;
             }),
@@ -1356,17 +1460,13 @@ const make = Effect.gen(function* () {
                     leadId: LeadId.make(workerRow.parent_lead_id),
                   };
                   const parentActive = yield* queryActiveBinding(parentRef);
-                  const parentThread =
+                  const parentModes =
                     parentActive === null
                       ? null
-                      : yield* readLocalThread(parentActive.target.threadId);
-                  if (
-                    parentThread !== null &&
-                    isModeAboveParent(threadModes, {
-                      runtimeMode: parentThread.runtimeMode,
-                      interactionMode: parentThread.interactionMode,
-                    })
-                  ) {
+                      : yield* resolveLocalTargetAccess(parentActive.target, undefined, {
+                          allowInactiveLocal: true,
+                        }).pipe(Effect.orElseSucceed(() => null));
+                  if (parentModes !== null && isModeAboveParent(threadModes, parentModes)) {
                     detached.push(yield* detachEdgeRow(workerRow, parentRef, nowIso));
                   }
                 }
@@ -1388,40 +1488,29 @@ const make = Effect.gen(function* () {
                       leadId: LeadId.make(ownRow.parent_lead_id),
                     };
                     const parentActive = yield* queryActiveBinding(parentRef);
-                    const parentThread =
+                    const parentModes =
                       parentActive === null
                         ? null
-                        : yield* readLocalThread(parentActive.target.threadId);
-                    if (
-                      parentThread !== null &&
-                      isModeAboveParent(threadModes, {
-                        runtimeMode: parentThread.runtimeMode,
-                        interactionMode: parentThread.interactionMode,
-                      })
-                    ) {
+                        : yield* resolveLocalTargetAccess(parentActive.target, undefined, {
+                            allowInactiveLocal: true,
+                          }).pipe(Effect.orElseSucceed(() => null));
+                    if (parentModes !== null && isModeAboveParent(threadModes, parentModes)) {
                       detached.push(yield* detachEdgeRow(ownRow, parentRef, nowIso));
                     }
                   }
 
                   for (const childRow of yield* queryDirectChildEdgeRows(activeBinding.lead)) {
                     const childEdge = yield* edgeFromRow(childRow);
-                    const childThreadId: ThreadId | null =
+                    const childTarget: LeadTarget | null =
                       childEdge.child.kind === "worker"
-                        ? childEdge.child.threadId
-                        : ((yield* queryActiveBinding(childEdge.child.lead))?.target.threadId ??
-                          null);
-                    if (childThreadId === null) continue;
-                    const childThread = yield* readLocalThread(childThreadId);
-                    if (childThread === null) continue;
-                    if (
-                      isModeAboveParent(
-                        {
-                          runtimeMode: childThread.runtimeMode,
-                          interactionMode: childThread.interactionMode,
-                        },
-                        threadModes,
-                      )
-                    ) {
+                        ? childEdge.child
+                        : ((yield* queryActiveBinding(childEdge.child.lead))?.target ?? null);
+                    if (childTarget === null) continue;
+                    const childModes = yield* resolveLocalTargetAccess(childTarget, undefined, {
+                      allowInactiveLocal: true,
+                    }).pipe(Effect.orElseSucceed(() => null));
+                    if (childModes === null) continue;
+                    if (isModeAboveParent(childModes, threadModes)) {
                       detached.push(yield* detachEdgeRow(childRow, activeBinding.lead, nowIso));
                     }
                   }
@@ -1569,51 +1658,28 @@ const make = Effect.gen(function* () {
         yield* revalidateThreadModes(threadId);
       }
     }
-    yield* flushPendingPublication();
+    yield* flushPendingPublicationLocked();
   });
 
+  // Propagate persistence/projection failures so the checkpoint only advances after durable handling.
   const handleLifecycleEvent = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
     if (
       event.type === "thread.deleted" ||
       event.type === "thread.archived" ||
       (event.type === "thread.metadata-updated" && event.payload.handoff?.state === "departed")
     ) {
-      yield* onThreadRemoved(event.threadId).pipe(
-        Effect.asVoid,
-        Effect.catchCause((cause) =>
-          Effect.logWarning("lead supervision thread removal reactor failed", {
-            threadId: event.threadId,
-            cause,
-          }),
-        ),
-      );
+      yield* onThreadRemoved(event.threadId).pipe(Effect.asVoid);
       return;
     }
     if (event.type === "thread.metadata-updated") {
-      yield* syncThreadProject(event.threadId).pipe(
-        Effect.asVoid,
-        Effect.catchCause((cause) =>
-          Effect.logWarning("lead supervision project sync reactor failed", {
-            threadId: event.threadId,
-            cause,
-          }),
-        ),
-      );
+      yield* syncThreadProject(event.threadId).pipe(Effect.asVoid);
       return;
     }
     if (
       event.type === "thread.runtime-mode-updated" ||
       event.type === "thread.interaction-mode-updated"
     ) {
-      yield* revalidateThreadModes(event.threadId).pipe(
-        Effect.asVoid,
-        Effect.catchCause((cause) =>
-          Effect.logWarning("lead supervision mode revalidation reactor failed", {
-            threadId: event.threadId,
-            cause,
-          }),
-        ),
-      );
+      yield* revalidateThreadModes(event.threadId).pipe(Effect.asVoid);
     }
   });
 
@@ -1650,7 +1716,7 @@ const make = Effect.gen(function* () {
                     STREAM_RETRY_MAX_BACKOFF,
                   );
                   yield* Effect.sleep(delay);
-                  yield* flushPendingPublication();
+                  yield* flushPendingPublicationLocked();
                 }
               }),
             ),
@@ -1673,14 +1739,14 @@ const make = Effect.gen(function* () {
                   Effect.gen(function* () {
                     yield* handleLifecycleEvent(stored.event);
                     yield* Ref.update(checkpoint, (cur) => Math.max(cur, stored.sequence));
-                    yield* flushPendingPublication();
+                    yield* flushPendingPublicationLocked();
                     attempt = 0;
                   }),
               ),
             );
             if (streamExit._tag === "Success") {
               // Bounded test stream ended cleanly; flush any pending publication and exit.
-              yield* flushPendingPublication();
+              yield* flushPendingPublicationLocked();
               return;
             }
             attempt += 1;
@@ -1706,7 +1772,7 @@ const make = Effect.gen(function* () {
 
   const readSequencedSnapshot = lock.withPermits(1)(
     Effect.gen(function* () {
-      yield* flushPendingPublication();
+      yield* flushPendingPublicationUnlocked();
       return { seq: yield* Ref.get(sequence), snapshot: yield* readSnapshotUnsafe() };
     }),
   );

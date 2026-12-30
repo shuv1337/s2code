@@ -348,20 +348,59 @@ describe("runMigrations", () => {
         `;
         assert.deepStrictEqual(forkRows, [{ migration_id: 12, name: "SupervisorDelivery" }]);
 
-        // Valid insert succeeds; invalid event_kind, state, or claimed_generation fail CHECK constraints.
+        // Valid local and inbound inserts succeed; invalid origin/session pairing, event_kind, or generation fail CHECK constraints.
         yield* sql`
           INSERT INTO shuv_supervisor_deliveries (
-            event_key, recipient_home_environment_id, recipient_lead_id,
+            event_key, admission_origin, inbound_peer_session_id,
+            recipient_home_environment_id, recipient_lead_id,
             source_environment_id, source_thread_id, event_kind,
             payload_fingerprint, payload_json, state,
             claimed_generation, attempt_count, created_at, updated_at
           ) VALUES (
-            'evt-1', 'env-1', 'lead-a',
+            'evt-1', 'local', NULL,
+            'env-1', 'lead-a',
             'env-1', 'thread-w1', 'completion',
             'fp-1', '{}', 'pending',
             NULL, 0, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
           )
         `;
+        yield* sql`
+          INSERT INTO shuv_supervisor_deliveries (
+            event_key, admission_origin, inbound_peer_session_id,
+            recipient_home_environment_id, recipient_lead_id,
+            source_environment_id, source_thread_id, event_kind,
+            payload_fingerprint, payload_json, state,
+            claimed_generation, claimed_target_environment_id,
+            claimed_target_project_id, claimed_target_thread_id,
+            attempt_count, created_at, updated_at
+          ) VALUES (
+            'evt-inbound-1', 'inbound', 'peer-sess-1',
+            'env-remote', 'lead-r',
+            'env-remote', 'thread-w2', 'completion',
+            'fp-in', '{}', 'dispatched',
+            1, 'env-1', 'proj-1', 'thread-l1',
+            1, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+          )
+        `;
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_deliveries (
+                event_key, admission_origin, inbound_peer_session_id,
+                recipient_home_environment_id, recipient_lead_id,
+                source_environment_id, source_thread_id, event_kind,
+                payload_fingerprint, payload_json, state,
+                attempt_count, created_at, updated_at
+              ) VALUES (
+                'evt-bad-inbound-no-session', 'inbound', NULL,
+                'env-remote', 'lead-r',
+                'env-remote', 'thread-w2', 'completion',
+                'fp-bad', '{}', 'dispatched',
+                0, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
         assert.isTrue(
           Exit.isFailure(
             yield* Effect.exit(sql`
@@ -397,11 +436,12 @@ describe("runMigrations", () => {
           ),
         );
 
-        // Partial indexes serve pending retry drains and dispatched rotation reconciliation.
+        // Partial indexes serve local pending retry drains and local dispatched rotation reconciliation.
         const pendingPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN
           SELECT event_key FROM shuv_supervisor_deliveries
-          WHERE state = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= '2026-12-30T00:01:00.000Z')
+          WHERE state = 'pending' AND admission_origin = 'local'
+            AND (next_retry_at IS NULL OR next_retry_at <= '2026-12-30T00:01:00.000Z')
           ORDER BY created_at
         `;
         assert.isTrue(
@@ -414,7 +454,7 @@ describe("runMigrations", () => {
         const dispatchedPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN
           SELECT event_key FROM shuv_supervisor_deliveries
-          WHERE state = 'dispatched'
+          WHERE state = 'dispatched' AND admission_origin = 'local'
             AND recipient_home_environment_id = 'env-1'
             AND recipient_lead_id = 'lead-a'
         `;
