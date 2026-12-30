@@ -1,4 +1,6 @@
 import { isProjectAssignment, projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import { LeadId } from "@t3tools/contracts/leadSupervision";
+import * as LeadSupervision from "../orchestration-v2/LeadSupervision.ts";
 import * as OrchestratorWeights from "../orchestration-v2/OrchestratorWeights.ts";
 import * as ProjectOrchestration from "../orchestration-v2/ProjectOrchestration.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -1266,7 +1268,21 @@ const makeLaptop = (
         ),
       ),
       Layer.provide(NodeCrypto.layer),
-      Layer.provideMerge(layerMcpThreads),
+      Layer.provideMerge(
+        LeadSupervision.layer.pipe(
+          Layer.provide(
+            Layer.succeed(LeadSupervision.LeadSupervisionRemoteTargetVerifier, (target) =>
+              Effect.succeed({ projectId: target.projectId, runtimeMode: "full-access" }),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+              getEnvironmentId: Effect.succeed(laptop.environmentId),
+            }),
+          ),
+          Layer.provideMerge(layerMcpThreads),
+        ),
+      ),
       Layer.provide(localProviders),
       Layer.provide(ProviderAdapterRegistry.layerFromAdapters(adapters)),
       Layer.provide(
@@ -1312,6 +1328,7 @@ const makeLaptop = (
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
+      supervision: Context.get(here, LeadSupervision.LeadSupervision),
       sink: Context.get(here, EventSink.EventSinkV2),
       call: (name: string, args: Record<string, unknown>, scope = parentScope) =>
         server
@@ -5429,4 +5446,200 @@ it.effect(
         ),
       { discard: true },
     ),
+);
+
+it.effect(
+  "requires explicit target.environmentId and target.projectId for lead-managed cross-host delegation and gates t3_lead_supervision",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        // Thread callers cannot see or invoke t3_lead_supervision (hiddenFromThreads).
+        const threadCallDenied = yield* Effect.flip(a.call("t3_lead_supervision", {}, parentScope));
+        expect(threadCallDenied.message).toContain("not found");
+
+        // External client lacking "orchestration" capability is denied even for snapshot reads.
+        const noOrchScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:no-orch",
+          thread: undefined,
+          client: {
+            sessionId: "no-orch-session",
+            label: "No Orch Client",
+            access: "full-access",
+          },
+          capabilities: new Set(),
+          issuedAt: 1,
+        };
+        const noOrchRead = yield* a.call("t3_lead_supervision", {}, noOrchScope);
+        expect(noOrchRead.isError).toBe(true);
+        expect(JSON.stringify(noOrchRead.content)).toContain("capability_denied");
+
+        // Linked peer callers are denied t3_lead_supervision.
+        const linkedScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "peer:box",
+          thread: undefined,
+          client: {
+            sessionId: "peer-link-box",
+            label: "Box",
+            access: "full-access",
+            linked: true,
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const linkedDenied = yield* a.call("t3_lead_supervision", {}, linkedScope);
+        expect(linkedDenied.isError).toBe(true);
+        expect(JSON.stringify(linkedDenied.content)).toContain("capability_denied");
+
+        // Read-only external controller can read snapshot, but is denied mutations.
+        const readOnlyScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:ro-controller",
+          thread: undefined,
+          client: {
+            sessionId: "ro-controller-session",
+            label: "Read-Only Controller",
+            access: "read-only",
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const roSnapshot = yield* a.call("t3_lead_supervision", {}, readOnlyScope);
+        expect(roSnapshot.isError, JSON.stringify(roSnapshot.content)).toBe(false);
+        const leadRef = {
+          homeEnvironmentId: laptop.environmentId,
+          leadId: LeadId.make("lead:managed-cross-host"),
+        };
+        const roMutate = yield* a.call(
+          "t3_lead_supervision",
+          {
+            command: {
+              type: "lead.bind",
+              commandId: CommandId.make("command:ro-mutate-denied"),
+              lead: leadRef,
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: {
+                environmentId: laptop.environmentId,
+                projectId: ProjectId.make("project:laptop"),
+                threadId: parentThreadId,
+              },
+            },
+          },
+          readOnlyScope,
+        );
+        expect(roMutate.isError).toBe(true);
+        expect(JSON.stringify(roMutate.content)).toContain("capability_denied");
+
+        // Narrow-mode external controller cannot bind a full-access thread.
+        const narrowControllerScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:narrow-controller",
+          thread: undefined,
+          client: {
+            sessionId: "narrow-controller-session",
+            label: "Narrow Controller",
+            access: "auto",
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const narrowBindDenied = yield* a.call(
+          "t3_lead_supervision",
+          {
+            command: {
+              type: "lead.bind",
+              commandId: CommandId.make("command:narrow-bind-denied"),
+              lead: leadRef,
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: {
+                environmentId: laptop.environmentId,
+                projectId: ProjectId.make("project:laptop"),
+                threadId: parentThreadId,
+              },
+            },
+          },
+          narrowControllerScope,
+        );
+        expect(narrowBindDenied.isError).toBe(true);
+        expect(JSON.stringify(narrowBindDenied.content)).toContain("capability_denied");
+
+        // Direct authorized full-access controller binds parentThreadId as a logical lead.
+        const controllerScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:pm-controller",
+          thread: undefined,
+          client: {
+            sessionId: "pm-controller-session",
+            label: "PM Controller",
+            access: "full-access",
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const bound = yield* a.call(
+          "t3_lead_supervision",
+          {
+            command: {
+              type: "lead.bind",
+              commandId: CommandId.make("command:managed-cross-host-bind"),
+              lead: leadRef,
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: {
+                environmentId: laptop.environmentId,
+                projectId: ProjectId.make("project:laptop"),
+                threadId: parentThreadId,
+              },
+            },
+          },
+          controllerScope,
+        );
+        expect(bound.isError, JSON.stringify(bound.content)).toBe(false);
+
+        // Managed thread delegating cross-host without explicit target.projectId fails with target_required.
+        const missingProjectId = yield* Effect.flip(
+          a.service.delegateTask(parentScope, {
+            task: "Run tests on box.",
+            target: {
+              environmentId: box.environmentId,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              model: modelSelection.model,
+            },
+            isolation: "shared",
+            mode: "async",
+          }),
+        );
+        expect(missingProjectId.code).toBe("target_required");
+
+        // Providing explicit target.environmentId and target.projectId succeeds.
+        const delegated = yield* a.service.delegateTask(parentScope, {
+          task: "Run tests on box with explicit projectId.",
+          target: {
+            environmentId: box.environmentId,
+            projectId: boxProject,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            model: modelSelection.model,
+          },
+          isolation: "shared",
+          mode: "async",
+        });
+        expect(delegated.taskId).toBeTruthy();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

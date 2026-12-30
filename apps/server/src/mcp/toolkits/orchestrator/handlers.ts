@@ -1,10 +1,18 @@
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  mcpClientScopes,
+} from "@t3tools/contracts/auth";
 import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import { isProjectDispatchParent } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { LeadSupervisionError } from "@t3tools/contracts/leadSupervision";
 import type { OrchestratorWeightsError } from "@t3tools/contracts/orchestratorWeights";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
+import * as LeadSupervision from "../../../orchestration-v2/LeadSupervision.ts";
 import * as OrchestratorWeights from "../../../orchestration-v2/OrchestratorWeights.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -30,6 +38,17 @@ const mapWeightsError = (error: OrchestratorWeightsError) =>
   new OrchestratorMcpFailure({
     code: error.reason === "disabled" ? "capability_denied" : "orchestration_error",
     message: error.message,
+  });
+
+const mapLeadSupervisionError = (error: LeadSupervisionError) =>
+  new OrchestratorMcpFailure({
+    code:
+      error.reason === "capability_denied"
+        ? "capability_denied"
+        : error.reason === "persistence_error"
+          ? "orchestration_error"
+          : "invalid_request",
+    message: `${error.reason}: ${error.message}`,
   });
 
 const requireOrchestratorWeightsWriter = Effect.gen(function* () {
@@ -405,6 +424,45 @@ const handlers = {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         return yield* service.forceStopThread(scope, input);
       }),
+  ),
+  t3_lead_supervision: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const { scope } = yield* readCaller();
+      if (scope.thread !== undefined || scope.client === undefined || scope.client.linked) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "t3_lead_supervision is restricted to direct authorized external controller clients.",
+        });
+      }
+      const grantedScopes = mcpClientScopes(scope.client.access);
+      const requiredScope =
+        input.command === undefined ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope;
+      if (!grantedScopes.includes(requiredScope)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `This MCP client lacks the required ${requiredScope} scope for lead supervision.`,
+        });
+      }
+      const supervisionOption = yield* Effect.serviceOption(LeadSupervision.LeadSupervision);
+      if (Option.isNone(supervisionOption)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Lead supervision service is unavailable on this environment.",
+        });
+      }
+      if (input.command === undefined) {
+        const snapshot = yield* supervisionOption.value
+          .snapshot()
+          .pipe(Effect.mapError(mapLeadSupervisionError));
+        return { snapshot };
+      }
+      const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
+      const result = yield* supervisionOption.value
+        .dispatch(input.command, { callerMaxRuntimeMode: ceiling.runtimeMode })
+        .pipe(Effect.mapError(mapLeadSupervisionError));
+      return { result };
+    }),
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 
