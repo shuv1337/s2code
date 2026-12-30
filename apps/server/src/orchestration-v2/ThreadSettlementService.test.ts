@@ -1051,7 +1051,7 @@ const settledEvent = (thread: OrchestrationV2AppThread): OrchestrationV2DomainEv
 
 describe("ThreadSettlementServiceV2 worker", () => {
   it.effect(
-    "settles a finished linked task but respects project settlement settings for assignments",
+    "settles a finished task delegated from a linked environment, which has no parent here",
     () =>
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));

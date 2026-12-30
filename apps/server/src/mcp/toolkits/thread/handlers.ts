@@ -6,6 +6,7 @@ import {
   type RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { isProjectAssignment } from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2Command,
@@ -27,6 +28,7 @@ import {
   newCommandId,
   readCaller,
   readThread,
+  resolveProjectAssignmentLimits,
   unavailable,
 } from "../../threadAccess.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
@@ -421,8 +423,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const modelSelection = input.modelSelection;
         if (modelSelection !== undefined) {
           const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+          const caller = yield* readCaller();
+          const effectiveLimits = isProjectAssignment(thread.id)
+            ? yield* resolveProjectAssignmentLimits(caller.scope, caller.limits, thread.projectId)
+            : caller.limits;
           yield* refuseAgentModePick({
-            callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
+            callerRuntimeMode: effectiveLimits.runtimeMode,
             picked: modelSelection.options,
             descriptors: providerOptionDescriptors(
               providers.find((provider) => provider.instanceId === modelSelection.instanceId),

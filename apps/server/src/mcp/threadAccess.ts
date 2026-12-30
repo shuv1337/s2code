@@ -19,6 +19,7 @@ import {
   type ProviderInteractionMode,
   type RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
+import type { ServerSettings as ServerSettingsValues } from "@t3tools/contracts/settings";
 import {
   hasThreadLinks,
   parseThreadLinkHref,
@@ -33,9 +34,15 @@ import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 
+import {
+  DispatchModeLimit,
+  type DispatchModeLimitValue,
+  type DispatchModes,
+} from "../orchestration-v2/DispatchModeLimit.ts";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -213,6 +220,61 @@ export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
 }
+
+export const projectAssignmentLimits = (input: {
+  readonly scope: Pick<McpInvocationContext.McpInvocationScope, "runtimeModeCeiling">;
+  readonly caller: DispatchModes;
+  readonly projectId: ProjectId;
+  readonly settings: Pick<ServerSettingsValues, "projectSettingsOverrides">;
+  readonly managedMaxRuntimeMode: RuntimeMode | undefined;
+  readonly limit?: DispatchModeLimitValue | undefined;
+}): DispatchModeLimitValue => {
+  let runtimeMode = input.caller.runtimeMode;
+  for (const ceiling of [
+    input.limit?.runtimeMode,
+    input.scope.runtimeModeCeiling,
+    input.managedMaxRuntimeMode,
+    input.settings.projectSettingsOverrides[input.projectId]?.defaultRuntimeMode,
+  ]) {
+    if (ceiling !== undefined && isRuntimeModeAbove(runtimeMode, ceiling)) runtimeMode = ceiling;
+  }
+  return {
+    ...input.limit,
+    runtimeMode,
+    interactionMode:
+      input.limit?.interactionMode === "plan" ? "plan" : input.caller.interactionMode,
+  };
+};
+
+export const resolveProjectAssignmentLimits = Effect.fn("mcp.resolveProjectAssignmentLimits")(
+  function* (
+    scope: Pick<McpInvocationContext.McpInvocationScope, "runtimeModeCeiling">,
+    caller: DispatchModes,
+    projectId: ProjectId,
+  ) {
+    const limit = yield* DispatchModeLimit;
+    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    if (Option.isNone(serverSettings)) {
+      return projectAssignmentLimits({
+        scope,
+        caller,
+        projectId,
+        settings: { projectSettingsOverrides: {} },
+        managedMaxRuntimeMode: undefined,
+        limit,
+      });
+    }
+    const settings = yield* serverSettings.value.getSettings.pipe(Effect.mapError(unavailable));
+    return projectAssignmentLimits({
+      scope,
+      caller,
+      projectId,
+      settings,
+      managedMaxRuntimeMode: serverSettings.value.managedPolicy?.limits?.maxRuntimeMode,
+      limit,
+    });
+  },
+);
 
 export interface Caller {
   readonly scope: McpInvocationContext.McpInvocationScope;

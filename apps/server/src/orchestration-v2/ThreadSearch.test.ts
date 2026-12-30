@@ -30,7 +30,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import projectAssignmentSearch from "../persistence/Migrations/191_ProjectAssignmentSearch.ts";
+import projectAssignmentSearch from "../persistence/ForkMigrations/0010_ProjectAssignmentSearch.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
@@ -471,7 +471,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
   );
 
   it.effect(
-    "searches assignments while excluding remote delegates, workflow steps and departed moves",
+    "excludes remote delegates, workflow steps, and departed moves from message and title search",
     () =>
       Effect.gen(function* () {
         const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -505,11 +505,11 @@ it.layer(layerTest)("ThreadSearch", (it) => {
                 title: "Pelican rollout",
               },
             }),
-            message(delegate, "delegate-pelican", "assistant", "pelican payload ready"),
+            message(delegate, "delegate-pelican", "assistant", "pelican payload ready 東京"),
             thread(workflow, project, { title: "Pelican step", workflowStep: true }),
-            message(workflow, "workflow-pelican", "assistant", "pelican payload ready"),
+            message(workflow, "workflow-pelican", "assistant", "pelican payload ready 東京"),
             thread(departed, project, { title: "Pelican rollout", departed: true }),
-            message(departed, "departed-pelican", "assistant", "pelican payload ready"),
+            message(departed, "departed-pelican", "assistant", "pelican payload ready 東京"),
           ],
           projections.apply,
           { discard: true },
@@ -531,13 +531,30 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         ]) {
           yield* sql`DELETE FROM ${sql(index)} WHERE rowid IN (SELECT rowid FROM orchestration_v2_projection_messages WHERE thread_id = ${assignment})`;
         }
+        assert.deepEqual(
+          (yield* search.search({ query: "release", projectIds: [project] })).matches,
+          [],
+        );
+        assert.deepEqual(
+          (yield* search.search({ query: "東京", projectIds: [project] })).matches,
+          [],
+        );
+        // Backfill restores both Latin and CJK entries and stays idempotent on repeat runs.
+        yield* projectAssignmentSearch;
         yield* projectAssignmentSearch;
         for (const query of ["release", "東京"]) {
           assert.deepEqual(
             (yield* search.search({ query, projectIds: [project] })).matches.map((m) => m.threadId),
             [assignment],
+            query,
           );
         }
+        assert.deepEqual(
+          (yield* search.search({ query: "pelican", projectIds: [project] })).matches
+            .map((m) => m.threadId)
+            .toSorted(),
+          [assignment, listed].toSorted(),
+        );
       }),
   );
 

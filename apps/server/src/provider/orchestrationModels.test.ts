@@ -70,10 +70,46 @@ describe("selectProjectModel", () => {
     expect(
       selectProjectModel({ ...input, runtimeMode: "full-access", research: true }),
     ).toBeUndefined();
-    for (const driver of ["pi", "muse"]) {
+    const codexReadOnly = [makeProvider(codexId, "codex", selection.model)];
+    expect(
+      selectProjectModel({
+        ...input,
+        providers: codexReadOnly,
+        runtimeMode: "full-access",
+        research: true,
+      }),
+    ).toEqual(selection);
+    const claudeSelection = { instanceId: claudeId, model: "claude-sonnet-4-6" };
+    expect(
+      selectProjectModel({
+        ...input,
+        providers: [makeProvider(claudeId, "claudeAgent", claudeSelection.model)],
+        capable: new Set([claudeId]),
+        explicit: claudeSelection,
+        runtimeMode: "full-access",
+        research: true,
+      }),
+    ).toEqual(claudeSelection);
+    for (const driver of [
+      "opencode",
+      "githubCopilot",
+      "cursor",
+      "antigravity",
+      "acpRegistry",
+      "fx",
+      "grok",
+      "kiro",
+      "pi",
+      "muse",
+    ]) {
       const providers = [makeProvider(codexId, driver, selection.model)];
-      expect(selectProjectModel({ ...input, providers, research: true })).toBeUndefined();
-      expect(selectProjectModel({ ...input, providers })).toEqual(selection);
+      expect(
+        selectProjectModel({ ...input, providers, runtimeMode: "full-access", research: true }),
+        driver,
+      ).toBeUndefined();
+      expect(selectProjectModel({ ...input, providers, runtimeMode: "full-access" })).toEqual(
+        selection,
+      );
     }
   });
 

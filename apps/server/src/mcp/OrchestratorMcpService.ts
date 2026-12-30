@@ -224,6 +224,7 @@ import {
   assertTargetWithinLimits,
   isLiveCallerShell,
   launchCommandId,
+  projectAssignmentLimits,
   readableDelegatedTaskId,
   targetRequired,
   threadNotFound,
@@ -3333,22 +3334,15 @@ const make = Effect.gen(function* () {
     projectId: ProjectId,
     settings: ServerSettingsValues,
     limit: DispatchModeLimitValue | undefined,
-  ): DispatchModeLimitValue => {
-    let runtimeMode = caller.runtimeMode;
-    for (const ceiling of [
-      limit?.runtimeMode,
-      scope.runtimeModeCeiling,
-      serverSettings.managedPolicy?.limits?.maxRuntimeMode,
-      settings.projectSettingsOverrides[projectId]?.defaultRuntimeMode,
-    ]) {
-      if (ceiling !== undefined && isRuntimeModeAbove(runtimeMode, ceiling)) runtimeMode = ceiling;
-    }
-    return {
-      ...limit,
-      runtimeMode,
-      interactionMode: limit?.interactionMode === "plan" ? "plan" : caller.interactionMode,
-    };
-  };
+  ): DispatchModeLimitValue =>
+    projectAssignmentLimits({
+      scope,
+      caller,
+      projectId,
+      settings,
+      managedMaxRuntimeMode: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
+      limit,
+    });
   const service: OrchestratorMcpServiceShape = OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);

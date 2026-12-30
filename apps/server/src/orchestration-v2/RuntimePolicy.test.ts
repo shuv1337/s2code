@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROJECT_ASSIGNMENT_THREAD_PREFIX } from "@t3tools/contracts/environment";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -25,6 +25,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import { buildCodexTurnStartParams } from "./Adapters/CodexAdapter.ts";
@@ -121,6 +122,10 @@ function seededProjectStoreLayer(
 ) {
   const database = SqlitePersistence.layerMemory;
   const store = ProjectStore.layer.pipe(Layer.provide(database));
+  const projections = ProjectionStore.layer.pipe(
+    Layer.provide(NodeCrypto.layerDigest),
+    Layer.provide(database),
+  );
   return Layer.effect(
     ProjectStore.ProjectStoreV2,
     Effect.gen(function* () {
@@ -149,7 +154,12 @@ function seededProjectStoreLayer(
       });
       return projects;
     }),
-  ).pipe(Layer.provide(store), Layer.provideMerge(database), Layer.orDie);
+  ).pipe(
+    Layer.provide(store),
+    Layer.provideMerge(projections),
+    Layer.provideMerge(database),
+    Layer.orDie,
+  );
 }
 
 const layerWithPolicy = (
@@ -174,7 +184,7 @@ const layerWithPolicy = (
         subscribeChanges: Effect.never,
       }),
     ),
-    Layer.provide(seededProjectStoreLayer(options?.trackedFolders)),
+    Layer.provideMerge(seededProjectStoreLayer(options?.trackedFolders)),
   );
 
 const layerTest = layerWithPolicy();
@@ -313,6 +323,124 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
       assert.deepEqual(helper.sandboxPolicy, { type: "readOnly" });
       assert.isUndefined((yield* resolve(thread.id)).sandboxPolicy);
     }),
+  );
+
+  it.effect(
+    "preserves the read-only research sandbox across cross-project helpers and their shared subagents",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* RuntimePolicy.RuntimePolicyV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const envId = EnvironmentId.make("env:local");
+        const base = makeThread({ now, worktreePath: null, runtimeMode: "full-access" });
+        const assignmentId = ThreadId.make(PROJECT_ASSIGNMENT_THREAD_PREFIX + "cross-project");
+        const helperBId = ThreadId.make("mcp:cross-project-helper-b");
+        const subagentCId = ThreadId.make("thread:delegated-task:subagent-c");
+        const helperDId = ThreadId.make("mcp:cross-project-helper-d");
+        const unrelatedRootId = ThreadId.make("thread:unrelated-root");
+        const unrelatedHelperId = ThreadId.make("mcp:unrelated-helper");
+        const unrelatedSubagentId = ThreadId.make("thread:delegated-task:unrelated-subagent");
+
+        const assignment: OrchestrationV2AppThread = {
+          ...base,
+          id: assignmentId,
+          interactionMode: "plan",
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: assignmentId },
+        };
+        const helperB: OrchestrationV2AppThread = {
+          ...base,
+          id: helperBId,
+          interactionMode: "plan",
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: helperBId },
+          delegatedFrom: { environmentId: envId, threadId: assignmentId, title: "Assignment" },
+        };
+        const subagentC: OrchestrationV2AppThread = {
+          ...base,
+          id: subagentCId,
+          interactionMode: "plan",
+          lineage: {
+            parentThreadId: helperBId,
+            relationshipToParent: "subagent",
+            rootThreadId: helperBId,
+          },
+        };
+        const helperD: OrchestrationV2AppThread = {
+          ...base,
+          id: helperDId,
+          interactionMode: "plan",
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: helperDId },
+          delegatedFrom: { environmentId: envId, threadId: helperBId, title: "Helper B" },
+        };
+        const unrelatedRoot: OrchestrationV2AppThread = {
+          ...base,
+          id: unrelatedRootId,
+          interactionMode: "plan",
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: unrelatedRootId,
+          },
+        };
+        const unrelatedHelper: OrchestrationV2AppThread = {
+          ...base,
+          id: unrelatedHelperId,
+          interactionMode: "plan",
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: unrelatedHelperId,
+          },
+          delegatedFrom: { environmentId: envId, threadId: unrelatedRootId, title: "Unrelated" },
+        };
+        const unrelatedSubagent: OrchestrationV2AppThread = {
+          ...base,
+          id: unrelatedSubagentId,
+          interactionMode: "plan",
+          lineage: {
+            parentThreadId: unrelatedHelperId,
+            relationshipToParent: "subagent",
+            rootThreadId: unrelatedHelperId,
+          },
+        };
+
+        for (const candidate of [
+          assignment,
+          helperB,
+          subagentC,
+          helperD,
+          unrelatedRoot,
+          unrelatedHelper,
+          unrelatedSubagent,
+        ]) {
+          yield* projections.apply({
+            id: EventId.make(`created:${candidate.id}`),
+            type: "thread.created",
+            threadId: candidate.id,
+            providerInstanceId,
+            occurredAt: now,
+            payload: candidate,
+          });
+        }
+
+        for (const nested of [subagentC, helperD]) {
+          const resolved = yield* policy.resolve({ thread: nested, modelSelection });
+          assert.deepEqual(resolved.sandboxPolicy, { type: "readOnly" }, nested.id);
+          const params = yield* buildCodexTurnStartParams({
+            nativeThreadId: nested.id,
+            codexInput: [{ type: "text", text: "Inspect the code." }],
+            runtimePolicy: resolved,
+            modelSelection,
+          });
+          assert.deepEqual(params.sandboxPolicy, { type: "readOnly" }, nested.id);
+        }
+
+        const unrelatedResolved = yield* policy.resolve({
+          thread: unrelatedSubagent,
+          modelSelection,
+        });
+        assert.isUndefined(unrelatedResolved.sandboxPolicy);
+      }),
   );
 
   it.effect("runs a mode the provider does not offer in Supervised", () =>

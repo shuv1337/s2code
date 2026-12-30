@@ -78,13 +78,14 @@ export function providerConstraints(
 }
 
 function supportsSharedResearch({ driver, supportedRuntimeModes }: ServerProvider): boolean {
-  // Pi and Muse reject plan sessions. Codex advertises read-only sandbox support as Supervised.
-  if (driver === "pi" || driver === "muse") return false;
-  return (
-    driver !== "codex" ||
-    !supportedRuntimeModes?.length ||
-    supportedRuntimeModes.includes("approval-required")
-  );
+  // Only Codex and Claude enforce `sandboxPolicy: { type: "readOnly" }` across all runtime modes;
+  // other drivers ignore it, rely on workspace-write sandboxes, or defer to user prompts.
+  // Codex advertises read-only sandbox support as Supervised.
+  if (driver === "claudeAgent") return true;
+  if (driver === "codex") {
+    return !supportedRuntimeModes?.length || supportedRuntimeModes.includes("approval-required");
+  }
+  return false;
 }
 
 /** Provisional placement uses the full visible catalog. Explicit selections never fall back. */

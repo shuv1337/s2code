@@ -11,11 +11,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
@@ -131,6 +133,7 @@ export const layerFromProjectStore: Layer.Layer<
   RuntimePolicyV2,
   never,
   | ProjectStore.ProjectStoreV2
+  | ProjectionStore.ProjectionStoreV2
   | ProviderInstanceRegistry.ProviderInstanceRegistry
   | ServerSettings.ServerSettingsService
   | WorkspaceFolders.WorkspaceFolders
@@ -139,13 +142,89 @@ export const layerFromProjectStore: Layer.Layer<
   RuntimePolicyV2,
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
     const agentEnvironment = yield* AgentSourceControlEnvironment.AgentSourceControlEnvironment;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const environmentIdentity = yield* Effect.serviceOption(
+      ServerEnvironment.ServerEnvironmentIdentity,
+    );
+    const localEnvironmentId = Option.isSome(environmentIdentity)
+      ? yield* environmentIdentity.value.getEnvironmentId
+      : undefined;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const { managedPolicy } = serverSettings;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
+
+    const parentRefs = (
+      current: Pick<
+        OrchestrationV2AppThread,
+        "id" | "lineage" | "delegatedFrom" | "launchedFrom" | "forkedFrom"
+      >,
+    ): ReadonlyArray<{ readonly threadId: ThreadId; readonly local: boolean }> => {
+      const refs: Array<{ readonly threadId: ThreadId; readonly local: boolean }> = [];
+      if (current.lineage.rootThreadId !== current.id) {
+        refs.push({ threadId: current.lineage.rootThreadId, local: true });
+      }
+      if (current.lineage.parentThreadId !== null) {
+        refs.push({ threadId: current.lineage.parentThreadId, local: true });
+      }
+      if (current.forkedFrom !== null && "threadId" in current.forkedFrom) {
+        refs.push({ threadId: current.forkedFrom.threadId, local: true });
+      }
+      if (current.delegatedFrom != null) {
+        refs.push({
+          threadId: current.delegatedFrom.threadId,
+          local:
+            localEnvironmentId === undefined ||
+            current.delegatedFrom.environmentId === localEnvironmentId,
+        });
+      }
+      if (current.launchedFrom != null) {
+        refs.push({
+          threadId: current.launchedFrom.threadId,
+          local:
+            localEnvironmentId === undefined ||
+            current.launchedFrom.environmentId === undefined ||
+            current.launchedFrom.environmentId === localEnvironmentId,
+        });
+      }
+      return refs;
+    };
+
+    const hasProjectAssignmentAncestor = Effect.fn("RuntimePolicyV2.hasProjectAssignmentAncestor")(
+      function* (thread: OrchestrationV2AppThread) {
+        if (isProjectAssignment(thread.id)) return true;
+        const seen = new Set<ThreadId>([thread.id]);
+        const stack: Array<ThreadId> = [];
+        for (const ref of parentRefs(thread)) {
+          if (isProjectAssignment(ref.threadId)) return true;
+          if (ref.local && !seen.has(ref.threadId)) {
+            seen.add(ref.threadId);
+            stack.push(ref.threadId);
+          }
+        }
+        while (stack.length > 0) {
+          const nextId = stack.pop()!;
+          const record = yield* projections.getThreadRecords(nextId, []).pipe(
+            Effect.map(({ thread: ancestor }) => Option.some(ancestor)),
+            Effect.catchTags({
+              ProjectionStoreThreadNotFoundError: () => Effect.succeedNone,
+            }),
+          );
+          if (Option.isNone(record)) continue;
+          for (const ref of parentRefs(record.value)) {
+            if (isProjectAssignment(ref.threadId)) return true;
+            if (ref.local && !seen.has(ref.threadId)) {
+              seen.add(ref.threadId);
+              stack.push(ref.threadId);
+            }
+          }
+        }
+        return false;
+      },
+    );
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
@@ -183,9 +262,16 @@ export const layerFromProjectStore: Layer.Layer<
         const sharedResearch =
           input.thread.interactionMode === "plan" &&
           input.thread.worktreePath === null &&
-          (isProjectAssignment(input.thread.id) ||
-            isProjectAssignment(input.thread.lineage.rootThreadId) ||
-            isProjectAssignment(input.thread.delegatedFrom?.threadId));
+          (yield* hasProjectAssignmentAncestor(input.thread).pipe(
+            Effect.mapError(
+              (cause) =>
+                new RuntimePolicyResolveError({
+                  projectId: input.thread.projectId,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  cause,
+                }),
+            ),
+          ));
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
