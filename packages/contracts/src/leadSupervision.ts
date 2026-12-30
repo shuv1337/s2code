@@ -210,33 +210,8 @@ export const SupervisorWakePayload = Schema.Struct({
 });
 export type SupervisorWakePayload = typeof SupervisorWakePayload.Type;
 
-export const SupervisorWakeDeliverInput = Schema.Struct({
-  eventKey: TrimmedNonEmptyString,
-  payloadFingerprint: TrimmedNonEmptyString,
-  expectedGeneration: PositiveInt,
-  target: LeadTarget,
-  wake: SupervisorWakePayload,
-});
-export type SupervisorWakeDeliverInput = typeof SupervisorWakeDeliverInput.Type;
-
-export const SupervisorWakeDeliverResult = Schema.Struct({
-  eventKey: TrimmedNonEmptyString,
-  replayed: Schema.Boolean,
-  status: Schema.Literals(["dispatched", "acknowledged", "cancelled", "blocked"]),
-  deliveryReceiptId: TrimmedNonEmptyString,
-  targetThreadId: ThreadId,
-  targetRunId: Schema.optionalKey(Schema.NullOr(RunId)),
-  questionHeld: Schema.optionalKey(Schema.Boolean),
-});
-export type SupervisorWakeDeliverResult = typeof SupervisorWakeDeliverResult.Type;
-
-export const SupervisorDeliveryAdmissionOrigin = Schema.Literals(["local", "inbound"]);
-export type SupervisorDeliveryAdmissionOrigin = typeof SupervisorDeliveryAdmissionOrigin.Type;
-
 export const SupervisorDeliveryRecord = Schema.Struct({
   eventKey: TrimmedNonEmptyString,
-  admissionOrigin: SupervisorDeliveryAdmissionOrigin,
-  inboundPeerSessionId: Schema.NullOr(TrimmedNonEmptyString),
   recipient: LeadRef,
   source: ScopedThreadRef,
   eventKind: SupervisorWakeKind,
@@ -245,7 +220,6 @@ export const SupervisorDeliveryRecord = Schema.Struct({
   state: SupervisorDeliveryState,
   claimedGeneration: Schema.NullOr(PositiveInt),
   claimedTargetEnvironmentId: Schema.NullOr(EnvironmentId),
-  claimedTargetProjectId: Schema.NullOr(ProjectId),
   claimedTargetThreadId: Schema.NullOr(ThreadId),
   deliveryReceiptId: Schema.NullOr(TrimmedNonEmptyString),
   attemptCount: NonNegativeInt,
@@ -302,70 +276,6 @@ export const canonicalWakePayloadFingerprint = (
       text: wake.text,
     }),
   );
-
-/**
- * Namespaces an inbound wake's persistence key by the authenticated OAuth peer session
- * so foreign peers can never collide with locally generated rows or another peer's rows.
- */
-export const inboundSupervisorWakeRowKey = (
-  peerSessionId: string,
-  eventKey: string,
-): typeof TrimmedNonEmptyString.Type =>
-  TrimmedNonEmptyString.make(JSON.stringify(["inbound-wake", peerSessionId, eventKey]));
-
-/**
- * Validates that `wake.eventKey` canonically matches `supervisorWakeEventKey` for the
- * wake's declared source, kind, subject identifier, and terminal occurrence.
- */
-export const isCanonicalSupervisorWakeEventKey = (
-  wake: Omit<SupervisorWakePayload, "createdAt">,
-): boolean => {
-  try {
-    const parsed: unknown = JSON.parse(wake.eventKey);
-    if (!Array.isArray(parsed) || parsed.length !== 6) return false;
-    const [prefix, envId, threadId, kind, subjectId, terminalOccurrence] = parsed;
-    if (
-      prefix !== "supervisor-wake" ||
-      envId !== wake.source.environmentId ||
-      threadId !== wake.source.threadId ||
-      kind !== wake.kind ||
-      typeof subjectId !== "string" ||
-      subjectId.trim().length === 0 ||
-      typeof terminalOccurrence !== "string" ||
-      terminalOccurrence.trim().length === 0
-    ) {
-      return false;
-    }
-    if (wake.terminalOccurrence !== undefined && terminalOccurrence !== wake.terminalOccurrence) {
-      return false;
-    }
-    if (
-      (wake.kind === "question" || wake.kind === "blocked") &&
-      wake.requestId !== undefined &&
-      subjectId !== wake.requestId
-    ) {
-      return false;
-    }
-    if (wake.kind === "completion") {
-      if (wake.taskId !== undefined && subjectId !== wake.taskId) return false;
-      if (wake.taskId === undefined && wake.runId !== undefined && subjectId !== wake.runId) {
-        return false;
-      }
-    }
-    return (
-      wake.eventKey ===
-      supervisorWakeEventKey({
-        sourceEnvironmentId: wake.source.environmentId,
-        sourceThreadId: wake.source.threadId,
-        eventKind: wake.kind,
-        subjectId,
-        terminalOccurrence,
-      })
-    );
-  } catch {
-    return false;
-  }
-};
 
 /**
  * Canonical task-completion wake builder shared by Orchestrator (synchronous pre-disposal

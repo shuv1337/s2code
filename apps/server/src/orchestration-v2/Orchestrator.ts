@@ -2452,21 +2452,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Persist durable delivery intent before disposing physical delivery; on failure, keep physical path.
     const insertWake = sql`
       INSERT OR IGNORE INTO shuv_supervisor_deliveries (
-        event_key, admission_origin, inbound_peer_session_id,
-        recipient_home_environment_id, recipient_lead_id,
+        event_key, recipient_home_environment_id, recipient_lead_id,
         source_environment_id, source_thread_id, event_kind,
         payload_fingerprint, payload_json, state,
-        claimed_generation, claimed_target_environment_id,
-        claimed_target_project_id, claimed_target_thread_id,
+        claimed_generation, claimed_target_environment_id, claimed_target_thread_id,
         delivery_receipt_id, attempt_count, next_retry_at, last_error,
         created_at, updated_at
       ) VALUES (
-        ${wakeBody.eventKey}, 'local', NULL,
-        ${recipient.homeEnvironmentId}, ${recipient.leadId},
+        ${wakeBody.eventKey}, ${recipient.homeEnvironmentId}, ${recipient.leadId},
         ${childRef.environmentId}, ${childRef.threadId}, 'completion',
         ${fingerprint}, ${encoded.value}, 'pending',
-        NULL, NULL,
-        NULL, NULL,
+        NULL, NULL, NULL,
         NULL, 0, NULL, NULL,
         ${nowIso}, ${nowIso}
       )

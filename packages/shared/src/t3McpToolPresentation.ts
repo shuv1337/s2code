@@ -474,10 +474,6 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Manage", "Managing", "Managed", "lead supervision"],
     "environment-update",
   ),
-  t3_lead_wake_deliver: tool(
-    ["Deliver", "Delivering", "Delivered", "a supervisor wake"],
-    "thread-send",
-  ),
   t3_environment_preferences_update: tool(
     ["Update", "Updating", "Updated", "environment preferences"],
     "environment-update",

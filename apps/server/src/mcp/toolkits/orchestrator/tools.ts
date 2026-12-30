@@ -55,8 +55,6 @@ import {
   LeadSupervisionSnapshot,
   SupervisionCommand,
   SupervisionCommandResult,
-  SupervisorWakeDeliverInput,
-  SupervisorWakeDeliverResult,
 } from "@t3tools/contracts/leadSupervision";
 import {
   ThreadMetadataMcpUpdateInput,
@@ -510,21 +508,6 @@ const LeadSupervisionTool = Tool.make("t3_lead_supervision", {
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
 
-const LeadWakeDeliverTool = Tool.make("t3_lead_wake_deliver", {
-  description:
-    "Peer-only delivery of a logical supervisor wake to a local thread target with idempotent admission.",
-  parameters: SupervisorWakeDeliverInput,
-  success: SupervisorWakeDeliverResult,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return",
-  dependencies,
-})
-  .annotate(Tool.Title, "Deliver supervisor wake")
-  .annotate(Tool.Destructive, true)
-  .annotate(Tool.Idempotent, true)
-  // Linked peer callers only: hidden from threads and outside clients, 0 B agent context delta.
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
-
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   OrchestratorUsageLimitsTool,
@@ -554,5 +537,4 @@ export const OrchestratorToolkit = Toolkit.make(
   EnvironmentUnlinkTool,
   ThreadHandoffTool,
   LeadSupervisionTool,
-  LeadWakeDeliverTool,
 );

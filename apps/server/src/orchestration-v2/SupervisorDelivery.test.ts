@@ -24,22 +24,18 @@ import {
   supervisorWakeEventKey,
 } from "@t3tools/contracts/leadSupervision";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as PeerLinks from "../peer/PeerLinks.ts";
-import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
@@ -90,10 +86,7 @@ const orchestrationAdapter = {
     ),
 } as ProviderAdapter.ProviderAdapter["Service"];
 
-const makeTestLayer = (options?: {
-  readonly peerMcp?: PeerMcpClient.PeerMcpClient["Service"];
-  readonly peerLinks?: PeerLinks.PeerLinks["Service"];
-}) => {
+const makeTestLayer = () => {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(HOME_ENV),
@@ -107,22 +100,7 @@ const makeTestLayer = (options?: {
     ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   );
-  const layerPeer =
-    options?.peerMcp === undefined
-      ? Layer.empty
-      : Layer.succeed(PeerMcpClient.PeerMcpClient, options.peerMcp);
-  const layerPeerLinks =
-    options?.peerLinks === undefined
-      ? Layer.empty
-      : Layer.succeed(PeerLinks.PeerLinks, options.peerLinks);
-  const layerBase = Layer.mergeAll(
-    layerDatabase,
-    layerIdentity,
-    layerProjection,
-    layerHarness,
-    layerPeer,
-    layerPeerLinks,
-  );
+  const layerBase = Layer.mergeAll(layerDatabase, layerIdentity, layerProjection, layerHarness);
   const layerLead = LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
   const layerDelivery = SupervisorDelivery.layer.pipe(Layer.provideMerge(layerLead));
   return DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerDelivery));
@@ -878,231 +856,6 @@ describe("SupervisorDelivery", () => {
           expect(caughtUp?.claimedTargetThreadId).toBe(logicalLeadThread);
         }),
       ).pipe(Effect.provide(makeTestLayer())),
-  );
-
-  it.effect(
-    "isolates terminal remote denials as blocked, recovers replyLost idempotently against original target, and binds remote lead through LeadSupervision.dispatch",
-    () => {
-      const calls: Array<{
-        readonly eventKey: string;
-        readonly expectedGeneration: number;
-        readonly targetThreadId: string;
-        readonly limits: PeerMcpClient.PeerCallLimits;
-      }> = [];
-      let transientCount = 0;
-      let replyLostCount = 0;
-
-      const mockPeerLinks = {
-        get: (envId: EnvironmentId) =>
-          Effect.succeed(
-            envId === REMOTE_ENV
-              ? Option.some({
-                  environmentId: REMOTE_ENV,
-                  label: "Remote",
-                  urls: ["http://127.0.0.1:1"],
-                  access: "full-access" as const,
-                  linkedAt: DateTime.makeUnsafe("2026-12-30T00:00:00.000Z"),
-                  expiresAt: DateTime.makeUnsafe("2027-12-30T00:00:00.000Z"),
-                  lastReachedAt: null,
-                  lastError: null,
-                })
-              : Option.none(),
-          ),
-      } as unknown as PeerLinks.PeerLinks["Service"];
-
-      const mockPeerMcp: PeerMcpClient.PeerMcpClient["Service"] = {
-        call: (input) =>
-          Effect.gen(function* () {
-            const args = input.arguments as {
-              readonly eventKey: string;
-              readonly expectedGeneration: number;
-              readonly target: { readonly threadId: string };
-            };
-            calls.push({
-              eventKey: args.eventKey,
-              expectedGeneration: args.expectedGeneration,
-              targetThreadId: args.target.threadId,
-              limits: input.limits,
-            });
-            if (args.eventKey.includes("terminal-denied")) {
-              return yield* new OrchestratorMcpFailure({
-                code: "capability_denied",
-                message: "Peer denied wake delivery.",
-              });
-            }
-            if (args.eventKey.includes("reply-lost") && replyLostCount === 0) {
-              replyLostCount += 1;
-              return yield* PeerMcpClient.PeerTransportFailure.from({ kind: "replyLost" });
-            }
-            if (args.eventKey.includes("transient-retry") && transientCount === 0) {
-              transientCount += 1;
-              return yield* PeerMcpClient.PeerTransportFailure.from({
-                kind: "unreachable",
-                label: "Remote",
-                urls: ["http://127.0.0.1:1"],
-              });
-            }
-            return {
-              eventKey: args.eventKey,
-              replayed: args.eventKey.includes("reply-lost"),
-              status:
-                args.eventKey.includes("remote-rotate") && args.expectedGeneration === 1
-                  ? "dispatched"
-                  : "acknowledged",
-              deliveryReceiptId: `remote-receipt:${args.eventKey}`,
-              targetThreadId: ThreadId.make(args.target.threadId),
-            } as never;
-          }),
-      };
-
-      return Effect.scoped(
-        Effect.gen(function* () {
-          const engine = yield* Orchestrator.OrchestratorV2;
-          const supervision = yield* LeadSupervision.LeadSupervision;
-          const delivery = yield* SupervisorDelivery.SupervisorDelivery;
-
-          // Create a narrow (approval-required / plan) worker to confirm T3-Mode-Limit is NOT artificially narrowed to sourceThread.runtimeMode.
-          const worker = ThreadId.make("thread:local-narrow-worker");
-          yield* engine.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("cmd:create-narrow-worker"),
-            threadId: worker,
-            projectId: PROJECT_A,
-            title: "Narrow Worker",
-            modelSelection,
-            runtimeMode: "approval-required",
-            interactionMode: "plan",
-            branch: null,
-            worktreePath: null,
-          });
-          const remoteLead = leadRef("lead:remote-target");
-          // Bind through the production LeadSupervision.dispatch API (no raw SQL).
-          yield* supervision.dispatch({
-            type: "lead.bind",
-            commandId: CommandId.make("cmd:bind-remote-lead"),
-            lead: remoteLead,
-            role: "lead",
-            expectedGeneration: null,
-            expectedThread: null,
-            target: {
-              environmentId: REMOTE_ENV,
-              projectId: PROJECT_A,
-              threadId: ThreadId.make("thread:remote-lead"),
-            },
-          });
-
-          const keyDenied = supervisorWakeEventKey({
-            sourceEnvironmentId: HOME_ENV,
-            sourceThreadId: worker,
-            eventKind: "completion",
-            subjectId: "task:terminal-denied",
-            terminalOccurrence: "settled",
-          });
-          const keyReplyLost = supervisorWakeEventKey({
-            sourceEnvironmentId: HOME_ENV,
-            sourceThreadId: worker,
-            eventKind: "completion",
-            subjectId: "task:reply-lost",
-            terminalOccurrence: "settled",
-          });
-          const keyTransient = supervisorWakeEventKey({
-            sourceEnvironmentId: HOME_ENV,
-            sourceThreadId: worker,
-            eventKind: "completion",
-            subjectId: "task:transient-retry",
-            terminalOccurrence: "settled",
-          });
-          const keyNeighbor = supervisorWakeEventKey({
-            sourceEnvironmentId: HOME_ENV,
-            sourceThreadId: worker,
-            eventKind: "pr-terminal",
-            subjectId: "github.com/acme/repo#42",
-            terminalOccurrence: "merged",
-          });
-          const keyRot = supervisorWakeEventKey({
-            sourceEnvironmentId: HOME_ENV,
-            sourceThreadId: worker,
-            eventKind: "completion",
-            subjectId: "task:remote-rotate",
-            terminalOccurrence: "settled",
-          });
-
-          for (const [key, kind] of [
-            [keyDenied, "completion"],
-            [keyReplyLost, "completion"],
-            [keyTransient, "completion"],
-            [keyNeighbor, "pr-terminal"],
-            [keyRot, "completion"],
-          ] as const) {
-            yield* delivery.enqueueWake({
-              eventKey: key,
-              recipient: remoteLead,
-              source: { environmentId: HOME_ENV, threadId: worker },
-              kind,
-              summary: TrimmedNonEmptyString.make(`Wake ${key}`),
-              text: TrimmedNonEmptyString.make(`Wake body ${key}`),
-            });
-          }
-
-          // Pass 1 isolates terminal denials as blocked, retains ambiguous replyLost as dispatched with a retry schedule,
-          // backs off transient unreachable errors, and delivers unrelated neighbor wakes.
-          yield* delivery.drain();
-          expect((yield* delivery.getDelivery(keyDenied))?.state).toBe("blocked");
-          const lostAfterFirst = yield* delivery.getDelivery(keyReplyLost);
-          expect(lostAfterFirst?.state).toBe("dispatched");
-          expect(lostAfterFirst?.nextRetryAt).not.toBeNull();
-          expect((yield* delivery.getDelivery(keyTransient))?.state).toBe("pending");
-          expect((yield* delivery.getDelivery(keyTransient))?.nextRetryAt).not.toBeNull();
-          expect((yield* delivery.getDelivery(keyNeighbor))?.state).toBe("acknowledged");
-
-          // Verify T3-Mode-Limit was NOT artificially narrowed to the worker's approval-required/plan mode.
-          expect(
-            calls.every(
-              (c) =>
-                c.limits.runtimeMode === "full-access" && c.limits.interactionMode === "default",
-            ),
-          ).toBe(true);
-
-          // Advance TestClock past retry backoff -> keyTransient succeeds, keyDenied stays blocked,
-          // and keyReplyLost idempotently probes the ORIGINAL target & generation and converges to acknowledged!
-          yield* TestClock.adjust(Duration.seconds(5));
-          yield* delivery.drain();
-          expect((yield* delivery.getDelivery(keyTransient))?.state).toBe("acknowledged");
-          expect((yield* delivery.getDelivery(keyDenied))?.state).toBe("blocked");
-          expect((yield* delivery.getDelivery(keyReplyLost))?.state).toBe("acknowledged");
-          const replyLostCalls = calls.filter((c) => c.eventKey === keyReplyLost);
-          expect(replyLostCalls).toHaveLength(2);
-          expect(replyLostCalls.every((c) => c.targetThreadId === "thread:remote-lead")).toBe(true);
-          expect(replyLostCalls.every((c) => c.expectedGeneration === 1)).toBe(true);
-          expect(calls.filter((c) => c.eventKey === keyDenied)).toHaveLength(1);
-
-          // Remote queued wake follows same-peer lead rotation immediately at gen 2.
-          expect((yield* delivery.getDelivery(keyRot))?.state).toBe("dispatched");
-          const g2 = ThreadId.make("thread:remote-lead-g2");
-          yield* supervision.dispatch({
-            type: "lead.bind",
-            commandId: CommandId.make("cmd:rot-remote-g2"),
-            lead: remoteLead,
-            role: "lead",
-            expectedGeneration: PositiveInt.make(1),
-            expectedThread: {
-              environmentId: REMOTE_ENV,
-              threadId: ThreadId.make("thread:remote-lead"),
-            },
-            target: { environmentId: REMOTE_ENV, projectId: PROJECT_A, threadId: g2 },
-          });
-          yield* delivery.drain();
-          expect((yield* delivery.getDelivery(keyRot))?.state).toBe("acknowledged");
-          expect(
-            calls.some(
-              (c) => c.eventKey === keyRot && c.expectedGeneration === 2 && c.targetThreadId === g2,
-            ),
-          ).toBe(true);
-        }),
-      ).pipe(Effect.provide(makeTestLayer({ peerMcp: mockPeerMcp, peerLinks: mockPeerLinks })));
-    },
   );
 
   it.effect(
@@ -1959,6 +1712,37 @@ describe("SupervisorDelivery", () => {
           expect(afterRotate?.claimedTargetThreadId).toBe(leadG1);
           const g2Msgs = (yield* projections.getThreadRecords(leadG2, ["messages"])).messages;
           expect(g2Msgs.some((m) => m.text.includes("promoted to steer"))).toBe(false);
+
+          // 4. Startup catch-up skips pre-adoption completed runs using edge.changedAt watermark.
+          const preRun = RunId.make("run:wm-pre");
+          const preEv = {
+            id: "ev:wm-pre" as never,
+            type: "run.created" as const,
+            threadId: originParent,
+            runId: preRun,
+            occurredAt: now,
+            payload: {
+              ...commonRunFields,
+              id: preRun,
+              threadId: originParent,
+              ordinal: PositiveInt.make(1),
+              status: "completed" as const,
+            },
+          };
+          yield* eventSink.write({ events: [preEv] });
+          yield* TestClock.adjust(Duration.seconds(10));
+          yield* supervision.dispatch({
+            type: "supervision.reparent",
+            commandId: CommandId.make("cmd:wm-adopt"),
+            child: workerSubject(originParent),
+            expectedParent: null,
+            expectedRevision: NonNegativeInt.make(0),
+            parent: lead,
+          });
+          yield* delivery.start();
+          expect(
+            (yield* delivery.listDeliveries()).some((d) => d.source.threadId === originParent),
+          ).toBe(false);
         }),
       ).pipe(Effect.provide(makeTestLayer())),
   );

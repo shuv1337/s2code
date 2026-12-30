@@ -58,7 +58,6 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as PeerLinks from "../peer/PeerLinks.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -128,6 +127,7 @@ export interface ActiveSupervisedLocalTarget {
   readonly subject: SupervisedSubject;
   readonly parentLead: LeadRef;
   readonly threadId: ThreadId;
+  readonly changedAt: IsoDateTime;
 }
 
 interface SequencedSnapshot {
@@ -269,7 +269,6 @@ const make = Effect.gen(function* () {
   const environmentIdentity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const hereId = yield* environmentIdentity.getEnvironmentId;
   const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
-  const peerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const streamRetryBase = yield* LeadSupervisionStreamRetryDelay;
   const lock = yield* Semaphore.make(1);
   const sequence = yield* Ref.make(0);
@@ -378,68 +377,10 @@ const make = Effect.gen(function* () {
     },
   ): Effect.fn.Return<VerifiedTargetInfo | null, LeadSupervisionError> {
     if (target.environmentId !== hereId) {
-      const allowInactiveLocal = flags?.allowInactiveLocal === true;
-      if (Option.isNone(peerLinks) || peerLinks.value.disabled !== undefined) {
-        if (allowInactiveLocal && !hasCallerRestrictions(options)) return null;
-        return yield* failSupervision(
-          "target_unavailable",
-          "Remote lead target requires an enabled linked environment.",
-        );
-      }
-      if (options?.callerLinkOrigin !== undefined) {
-        return yield* failSupervision(
-          "capability_denied",
-          "A linked caller cannot bind or supervise targets on another linked environment.",
-        );
-      }
-      const linkOpt = yield* peerLinks.value
-        .get(target.environmentId)
-        .pipe(mapPersistenceError("Failed to load peer link for remote lead target."));
-      if (Option.isNone(linkOpt)) {
-        if (allowInactiveLocal && !hasCallerRestrictions(options)) return null;
-        return yield* failSupervision(
-          "target_unavailable",
-          "Remote target environment is not linked.",
-        );
-      }
-      const link = linkOpt.value;
-      if (
-        !allowInactiveLocal &&
-        DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)
-      ) {
-        return yield* failSupervision(
-          "target_unavailable",
-          "Link to remote target environment has expired.",
-        );
-      }
-      if (!allowInactiveLocal && link.access === "read-only") {
-        return yield* failSupervision(
-          "capability_denied",
-          "Cannot bind or supervise a lead targeting a read-only linked environment.",
-        );
-      }
-      if (
-        link.access !== "read-only" &&
-        options?.callerMaxRuntimeMode !== undefined &&
-        isRuntimeModeAbove(link.access, options.callerMaxRuntimeMode)
-      ) {
-        return yield* failSupervision(
-          "capability_denied",
-          "Caller cannot bind or supervise a remote target above its permitted runtime mode.",
-        );
-      }
-      if (
-        options?.callerMaxInteractionMode !== undefined &&
-        isInteractionModeAbove("default", options.callerMaxInteractionMode)
-      ) {
-        return yield* failSupervision(
-          "capability_denied",
-          "Caller cannot bind or supervise a remote target above its permitted interaction mode.",
-        );
-      }
-      return link.access === "read-only"
-        ? null
-        : { runtimeMode: link.access, interactionMode: "default" };
+      return yield* failSupervision(
+        "target_unavailable",
+        "Supervision targets must belong to the local environment until verified remote target inspection is available.",
+      );
     }
     const thread = yield* readLocalThread(target.threadId);
     const allowInactiveLocal = flags?.allowInactiveLocal === true;
@@ -1891,6 +1832,7 @@ const make = Effect.gen(function* () {
           subject: edge.child,
           parentLead: edge.parent,
           threadId: edge.child.threadId,
+          changedAt: edge.changedAt,
         });
       }
 
@@ -1912,6 +1854,7 @@ const make = Effect.gen(function* () {
           subject: edge.child,
           parentLead: edge.parent,
           threadId: active.target.threadId,
+          changedAt: edge.changedAt,
         });
       }
       return results;

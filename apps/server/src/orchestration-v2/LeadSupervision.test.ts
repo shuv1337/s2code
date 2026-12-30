@@ -27,14 +27,12 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
@@ -84,7 +82,7 @@ const orchestrationAdapter = {
     ),
 } as ProviderAdapter.ProviderAdapter["Service"];
 
-const makeTestLayer = (options?: { readonly peerLinks?: PeerLinks.PeerLinks["Service"] }) => {
+const makeTestLayer = () => {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(HOME_ENV),
@@ -98,17 +96,7 @@ const makeTestLayer = (options?: { readonly peerLinks?: PeerLinks.PeerLinks["Ser
     ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   );
-  const layerLinks =
-    options?.peerLinks === undefined
-      ? Layer.empty
-      : Layer.succeed(PeerLinks.PeerLinks, options.peerLinks);
-  const layerBase = Layer.mergeAll(
-    layerDatabase,
-    layerIdentity,
-    layerProjection,
-    layerHarness,
-    layerLinks,
-  );
+  const layerBase = Layer.mergeAll(layerDatabase, layerIdentity, layerProjection, layerHarness);
   return LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
 };
 
@@ -1151,118 +1139,10 @@ describe("LeadSupervision", () => {
   );
 
   it.effect(
-    "binds local-homed leads to authenticated linked remote targets and enforces full affected-thread auth on detach/retire replays",
+    "enforces full affected-thread auth on detach and retire replays after caller narrowing",
     () => {
-      const remoteLinkOk = {
-        environmentId: REMOTE_ENV,
-        label: "Remote Bot",
-        urls: ["http://127.0.0.1:4321"],
-        access: "auto" as const,
-        linkedAt: DateTime.makeUnsafe("2026-12-30T00:00:00.000Z"),
-        expiresAt: DateTime.makeUnsafe("2027-12-30T00:00:00.000Z"),
-        lastReachedAt: null,
-        lastError: null,
-      };
-      const readOnlyEnv = EnvironmentId.make("env:remote-ro");
-      const mockLinks = {
-        get: (envId: EnvironmentId) =>
-          Effect.succeed(
-            envId === REMOTE_ENV
-              ? Option.some(remoteLinkOk)
-              : envId === readOnlyEnv
-                ? Option.some({
-                    ...remoteLinkOk,
-                    environmentId: readOnlyEnv,
-                    access: "read-only" as const,
-                  })
-                : Option.none(),
-          ),
-      } as unknown as PeerLinks.PeerLinks["Service"];
-
       return Effect.gen(function* () {
         const supervision = yield* LeadSupervision.LeadSupervision;
-
-        const remoteLead = leadRef("lead:remote-bound");
-        // Binding to a read-only linked environment fails closed.
-        const roDenied = yield* Effect.flip(
-          supervision.dispatch({
-            type: "lead.bind",
-            commandId: CommandId.make("cmd:bind-remote-ro"),
-            lead: remoteLead,
-            role: "lead",
-            expectedGeneration: null,
-            expectedThread: null,
-            target: {
-              environmentId: readOnlyEnv,
-              projectId: PROJECT_A,
-              threadId: ThreadId.make("thread:ro-lead"),
-            },
-          }),
-        );
-        expect(roDenied.reason).toBe("capability_denied");
-
-        // Narrow caller (approval-required) cannot bind onto an auto-access remote link.
-        const narrowCallerDenied = yield* Effect.flip(
-          supervision.dispatch(
-            {
-              type: "lead.bind",
-              commandId: CommandId.make("cmd:bind-remote-narrow"),
-              lead: remoteLead,
-              role: "lead",
-              expectedGeneration: null,
-              expectedThread: null,
-              target: {
-                environmentId: REMOTE_ENV,
-                projectId: PROJECT_A,
-                threadId: ThreadId.make("thread:remote-lead-1"),
-              },
-            },
-            { callerMaxRuntimeMode: "approval-required", callerNamespace: "client:narrow" },
-          ),
-        );
-        expect(narrowCallerDenied.reason).toBe("capability_denied");
-
-        // Authorized caller binds local-homed lead to authenticated linked remote target.
-        const boundRemote = yield* supervision.dispatch(
-          {
-            type: "lead.bind",
-            commandId: CommandId.make("cmd:bind-remote-ok"),
-            lead: remoteLead,
-            role: "lead",
-            expectedGeneration: null,
-            expectedThread: null,
-            target: {
-              environmentId: REMOTE_ENV,
-              projectId: PROJECT_A,
-              threadId: ThreadId.make("thread:remote-lead-1"),
-            },
-          },
-          { callerMaxRuntimeMode: "full-access", callerNamespace: "client:ctrl" },
-        );
-        expect(boundRemote.binding?.target.environmentId).toBe(REMOTE_ENV);
-
-        remoteLinkOk.expiresAt = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
-        const expBind = {
-          ...bindCmd("cmd:bind-exp", leadRef("lead:r-new"), "lead", ThreadId.make("thread:r-new")),
-          target: {
-            environmentId: REMOTE_ENV,
-            projectId: PROJECT_A,
-            threadId: ThreadId.make("thread:r-new"),
-          },
-        };
-        expect((yield* Effect.flip(supervision.dispatch(expBind))).reason).toBe(
-          "target_unavailable",
-        );
-        const retExp = yield* supervision.dispatch(
-          {
-            type: "lead.retire",
-            commandId: CommandId.make("cmd:ret-exp"),
-            lead: remoteLead,
-            expectedGeneration: PositiveInt.make(1),
-          },
-          { callerMaxRuntimeMode: "full-access", callerNamespace: "client:ctrl" },
-        );
-        expect(retExp.binding?.state).toBe("retired");
 
         // Full affected-thread replay auth: detach/retire replays re-check previousParent / previously detached children.
         const fullLeadThread = ThreadId.make("thread:replay-full-lead");
@@ -1290,7 +1170,7 @@ describe("LeadSupervision", () => {
           }),
         );
         expect(detachReplayDenied.reason).toBe("capability_denied");
-      }).pipe(Effect.provide(makeTestLayer({ peerLinks: mockLinks })));
+      }).pipe(Effect.provide(makeTestLayer()));
     },
   );
 });

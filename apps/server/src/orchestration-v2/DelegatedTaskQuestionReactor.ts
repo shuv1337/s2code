@@ -53,9 +53,10 @@ const make = Effect.gen(function* () {
 
   const isSupervisedChild = Effect.fnUntraced(function* (childThreadId: ThreadId) {
     if (Option.isNone(leadSupervision) || hereId === undefined) return false;
-    const match = yield* leadSupervision.value
-      .getSupervisorForThread({ environmentId: hereId, threadId: childThreadId })
-      .pipe(Effect.orElseSucceed(() => null));
+    const match = yield* leadSupervision.value.getSupervisorForThread({
+      environmentId: hereId,
+      threadId: childThreadId,
+    });
     return match !== null;
   });
 
