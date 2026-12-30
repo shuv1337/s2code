@@ -52,6 +52,13 @@ import {
   OrchestratorWeightsSnapshot,
 } from "@t3tools/contracts/orchestratorWeights";
 import {
+  LeadSupervisionSnapshot,
+  SupervisionCommand,
+  SupervisionCommandResult,
+  SupervisorDelivery,
+  SupervisorWake,
+} from "@t3tools/contracts/leadSupervision";
+import {
   ThreadMetadataMcpUpdateInput,
   ThreadMetadataMcpUpdateResult,
 } from "@t3tools/contracts/threadMetadataMcp";
@@ -485,6 +492,41 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
 
+const LeadSupervisionTool = Tool.make("t3_lead_supervision", {
+  description:
+    "External controller tool for reading or mutating logical lead supervision bindings and edges.",
+  parameters: Schema.Struct({
+    command: Schema.optionalKey(SupervisionCommand),
+  }),
+  success: Schema.Struct({
+    snapshot: Schema.optionalKey(LeadSupervisionSnapshot),
+    result: Schema.optionalKey(SupervisionCommandResult),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Manage lead supervision")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+
+const LeadWakeDeliverTool = Tool.make("t3_lead_wake_deliver", {
+  description: "Peer-link delivery of a durable supervisor wake to a bound lead generation.",
+  parameters: Schema.Struct({
+    wake: SupervisorWake,
+    text: Schema.String,
+    summary: TrimmedNonEmptyString,
+  }),
+  success: SupervisorDelivery,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Deliver peer supervisor wake")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   OrchestratorUsageLimitsTool,
@@ -513,4 +555,6 @@ export const OrchestratorToolkit = Toolkit.make(
   EnvironmentLinkTool,
   EnvironmentUnlinkTool,
   ThreadHandoffTool,
+  LeadSupervisionTool,
+  LeadWakeDeliverTool,
 );

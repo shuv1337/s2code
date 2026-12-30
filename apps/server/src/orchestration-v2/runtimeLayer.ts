@@ -55,6 +55,8 @@ import * as ProviderSwitchService from "./ProviderSwitchService.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as OrchestratorWeights from "./OrchestratorWeights.ts";
+import * as LeadSupervision from "./LeadSupervision.ts";
+import * as SupervisorDelivery from "./SupervisorDelivery.ts";
 import * as ProjectOrchestration from "./ProjectOrchestration.ts";
 import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -479,11 +481,22 @@ const layerProjectOrchestration = ProjectOrchestration.layer.pipe(
   ),
 );
 
+const layerLeadSupervisionProvided = LeadSupervision.layer.pipe(
+  Layer.provide(ProjectionStore.layer),
+);
+
+const layerSupervisorDeliveryProvided = SupervisorDelivery.layer.pipe(
+  Layer.provide(Layer.mergeAll(layerLeadSupervisionProvided, layerOrchestratorProvided)),
+  Layer.provide(ProjectionStore.layer),
+);
+
 export const layerProduction = Layer.mergeAll(
   layerCommandReceiptStoreProvided,
   WorktreeBranchSync.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   layerCore.pipe(Layer.provideMerge(layerProjectOrchestration)),
   OrchestratorWeights.layer,
+  layerLeadSupervisionProvided,
+  layerSupervisorDeliveryProvided,
   layerManagedProjectFoldersProvided,
   layerThreadLaunchProvided,
   layerThreadImportProvided,

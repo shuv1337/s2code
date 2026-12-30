@@ -1,5 +1,8 @@
 import { isProjectAssignment, projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import * as OrchestratorWeights from "../orchestration-v2/OrchestratorWeights.ts";
+import * as LeadSupervision from "../orchestration-v2/LeadSupervision.ts";
+import * as SupervisorDelivery from "../orchestration-v2/SupervisorDelivery.ts";
+import { LeadId } from "@t3tools/contracts/leadSupervision";
 import * as ProjectOrchestration from "../orchestration-v2/ProjectOrchestration.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -1266,7 +1269,17 @@ const makeLaptop = (
         ),
       ),
       Layer.provide(NodeCrypto.layer),
-      Layer.provideMerge(layerMcpThreads),
+      Layer.provideMerge(
+        SupervisorDelivery.layer.pipe(
+          Layer.provideMerge(LeadSupervision.layer),
+          Layer.provide(
+            Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+              getEnvironmentId: Effect.succeed(laptop.environmentId),
+            }),
+          ),
+          Layer.provideMerge(layerMcpThreads),
+        ),
+      ),
       Layer.provide(localProviders),
       Layer.provide(ProviderAdapterRegistry.layerFromAdapters(adapters)),
       Layer.provide(
@@ -1312,6 +1325,7 @@ const makeLaptop = (
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
+      supervision: Context.get(here, LeadSupervision.LeadSupervision),
       sink: Context.get(here, EventSink.EventSinkV2),
       call: (name: string, args: Record<string, unknown>, scope = parentScope) =>
         server
@@ -5429,4 +5443,150 @@ it.effect(
         ),
       { discard: true },
     ),
+);
+
+it.effect(
+  "requires explicit target.projectId alongside target.environmentId when a lead-managed thread delegates cross-host, and gates hidden/linked lead MCP tools",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        // Thread callers cannot see or invoke t3_lead_supervision (hiddenFromThreads) or t3_lead_wake_deliver (linkedCallersOnly).
+        const threadCallDenied = yield* Effect.flip(a.call("t3_lead_supervision", {}, parentScope));
+        expect(threadCallDenied.message).toContain("not found");
+
+        // Direct external controller can bind parentThreadId via t3_lead_supervision.
+        const controllerScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:pm-controller",
+          thread: undefined,
+          client: {
+            sessionId: "pm-controller-session",
+            label: "PM Controller",
+            access: "full-access",
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const boundTool = yield* a.call(
+          "t3_lead_supervision",
+          {
+            command: {
+              type: "lead.bind",
+              commandId: CommandId.make("command:managed-cross-host-bind"),
+              lead: {
+                homeEnvironmentId: laptop.environmentId,
+                leadId: LeadId.make("lead:managed-cross-host"),
+              },
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: {
+                environmentId: laptop.environmentId,
+                projectId: ProjectId.make("project:laptop"),
+                threadId: parentThreadId,
+              },
+            },
+          },
+          controllerScope,
+        );
+        expect(boundTool.isError, JSON.stringify(boundTool.content)).toBe(false);
+
+        // Omitting target.projectId fails closed with target_required before repository matching.
+        const missingProject = yield* a.service
+          .delegateTask(parentScope, {
+            task: "Inspect remote repo.",
+            target: {
+              environmentId: box.environmentId,
+              providerInstanceId: instanceId,
+              model: modelSelection.model,
+            },
+          })
+          .pipe(Effect.flip);
+        expect(missingProject.code).toBe("target_required");
+        expect(missingProject.message).toContain("target.environmentId and target.projectId");
+
+        // Providing explicit environmentId AND projectId succeeds normally.
+        const withProject = yield* a.service.delegateTask(parentScope, {
+          task: "Inspect remote repo with explicit project.",
+          target: {
+            environmentId: box.environmentId,
+            projectId: boxProject,
+            providerInstanceId: instanceId,
+            model: modelSelection.model,
+          },
+        });
+        expect(withProject.taskId).toBeTruthy();
+
+        // Linked peer wake delivery succeeds on matching generation and fences stale generation.
+        const linkedScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "peer:box",
+          thread: undefined,
+          client: {
+            sessionId: "peer-link-box",
+            label: "Box",
+            access: "full-access",
+            linked: true,
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const wakeStale = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            wake: {
+              eventId: EventId.make("wake:peer-stale"),
+              recipient: {
+                homeEnvironmentId: laptop.environmentId,
+                leadId: LeadId.make("lead:managed-cross-host"),
+              },
+              source: {
+                environmentId: box.environmentId,
+                threadId: ThreadId.make("thread:remote"),
+              },
+              kind: "completion",
+              expectedGeneration: 99,
+            },
+            text: "Stale remote wake.",
+            summary: "Stale remote wake",
+          },
+          linkedScope,
+        );
+        expect(wakeStale.isError).toBe(true);
+        expect(JSON.stringify(wakeStale.content)).toContain("stale_binding");
+
+        const wakeOk = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            wake: {
+              eventId: EventId.make("wake:peer-ok"),
+              recipient: {
+                homeEnvironmentId: laptop.environmentId,
+                leadId: LeadId.make("lead:managed-cross-host"),
+              },
+              source: {
+                environmentId: box.environmentId,
+                threadId: ThreadId.make("thread:remote"),
+              },
+              kind: "completion",
+              expectedGeneration: 1,
+            },
+            text: "Remote worker completed.",
+            summary: "Remote worker completed",
+          },
+          linkedScope,
+        );
+        expect(wakeOk.isError, JSON.stringify(wakeOk.content)).toBe(false);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

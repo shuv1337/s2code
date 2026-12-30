@@ -12,6 +12,12 @@ import {
   OrchestratorWeightsSnapshot,
 } from "./orchestratorWeights.ts";
 import {
+  LeadSupervisionError,
+  LeadSupervisionSnapshot,
+  SupervisionCommand,
+  SupervisionCommandResult,
+} from "./leadSupervision.ts";
+import {
   AgentMcpServers,
   AgentToolsList,
   AgentToolsListError,
@@ -720,6 +726,9 @@ export const WS_METHODS = {
   serverOpenProjectOrchestrator: "server.openProjectOrchestrator",
   serverSubscribeOrchestratorWeights: "server.subscribeOrchestratorWeights",
   serverClearOrchestratorTrials: "server.clearOrchestratorTrials",
+  serverGetLeadSupervision: "server.getLeadSupervision",
+  serverSubscribeLeadSupervision: "server.subscribeLeadSupervision",
+  serverDispatchLeadSupervision: "server.dispatchLeadSupervision",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -1407,6 +1416,25 @@ const WsServerClearOrchestratorTrialsRpc = Rpc.make(WS_METHODS.serverClearOrches
   payload: OrchestratorClearTrialsInput,
   success: OrchestratorWeightsSnapshot,
   error: Schema.Union([OrchestratorWeightsError, EnvironmentAuthorizationError]),
+});
+
+const WsServerGetLeadSupervisionRpc = Rpc.make(WS_METHODS.serverGetLeadSupervision, {
+  payload: Schema.Struct({}),
+  success: LeadSupervisionSnapshot,
+  error: Schema.Union([LeadSupervisionError, EnvironmentAuthorizationError]),
+});
+
+const WsServerSubscribeLeadSupervisionRpc = Rpc.make(WS_METHODS.serverSubscribeLeadSupervision, {
+  payload: Schema.Struct({}),
+  success: LeadSupervisionSnapshot,
+  stream: true,
+  error: Schema.Union([LeadSupervisionError, EnvironmentAuthorizationError]),
+});
+
+const WsServerDispatchLeadSupervisionRpc = Rpc.make(WS_METHODS.serverDispatchLeadSupervision, {
+  payload: SupervisionCommand,
+  success: SupervisionCommandResult,
+  error: Schema.Union([LeadSupervisionError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
@@ -2948,6 +2976,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerOpenProjectOrchestratorRpc,
   WsServerSubscribeOrchestratorWeightsRpc,
   WsServerClearOrchestratorTrialsRpc,
+  WsServerGetLeadSupervisionRpc,
+  WsServerSubscribeLeadSupervisionRpc,
+  WsServerDispatchLeadSupervisionRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerGetWrappedHistoryRpc,
