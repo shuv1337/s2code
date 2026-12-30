@@ -14,6 +14,11 @@ import {
   createShownConnectionPhaseAtom,
 } from "@t3tools/client-runtime/state/shell";
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
+import { createLeadSupervisionAtoms } from "@t3tools/client-runtime/state/lead-supervision";
+import {
+  createLeadFullActivityStore,
+  createLeadPendingRequestAtoms,
+} from "@t3tools/client-runtime/state/lead-presentation";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
@@ -284,6 +289,27 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
 });
+
+export const leadSupervision = createLeadSupervisionAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  configValueAtom: serverEnvironment.configValueAtom,
+  connectionPhaseAtom: shownConnectionPhaseAtom,
+  subscriptionAtom: serverEnvironment.leadSupervision,
+});
+
+const leadPresentation = createLeadPendingRequestAtoms({
+  mergedSnapshotAtom: leadSupervision.mergedSnapshotAtom,
+  childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
+  quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
+  pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
+  quietVisibleTurnItemsAtom: environmentThreadDetails.quietVisibleTurnItemsAtom,
+  freshnessByEnvironmentAtom: leadSupervision.freshnessByEnvironmentAtom,
+  quietThreadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
+});
+
+export const leadPendingCardsAtom = leadPresentation.pendingCardsAtom;
+export const leadWorkersAtom = leadPresentation.workersAtom;
+export const leadFullActivityStore = createLeadFullActivityStore("nitro-lead-show-full-activity");
 
 const NO_PROJECT = Atom.make<EnvironmentProject | null>(null);
 

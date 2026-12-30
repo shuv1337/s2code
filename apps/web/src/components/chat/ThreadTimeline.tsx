@@ -1,8 +1,12 @@
+import { useAtomValue } from "@effect/atom-react";
+import { selectLeadConversation } from "@t3tools/client-runtime/state/lead-presentation";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
 import { useThreadNodes, useTimelineVisibleTurnItems } from "../../state/entities";
+import { leadShowFullActivityAtom } from "../../state/leadActivityStore";
+import { leadSupervision } from "../../state/threads";
 import {
   peekRememberedThreadTimeline,
   rememberReadyThreadTimeline,
@@ -38,11 +42,22 @@ export function ThreadTimeline({
   syncing: boolean;
   detailLoading: boolean;
 }) {
-  const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
+  const rawVisibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
+  const activeLeadBinding = useAtomValue(leadSupervision.activeLeadBindingAtom(threadDetailRef));
+  const showFullActivity = useAtomValue(leadShowFullActivityAtom(activeThreadKey));
+  const visibleTurnItems = selectLeadConversation(
+    rawVisibleTurnItems,
+    activeLeadBinding,
+    showFullActivity,
+  ).items;
   const nodes = useThreadNodes(threadDetailRef);
-  const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
+  const timelineCacheKey =
+    activeThreadKey !== null && activeLeadBinding !== null && !showFullActivity
+      ? `${activeThreadKey}:quiet:${activeLeadBinding.generation}`
+      : activeThreadKey;
+  const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(timelineCacheKey);
   const serverEntries = useIncrementalTimelineEntries(
-    activeThreadKey,
+    timelineCacheKey,
     {
       ...entriesInput,
       nodes,
@@ -53,7 +68,7 @@ export function ThreadTimeline({
   const entries = draftEntries ?? serverEntries;
   const displayedEntries = resolveThreadSwitchTimeline({
     loading: entries.length === 0 && syncing,
-    activeThreadKey,
+    activeThreadKey: timelineCacheKey,
     nextEntries: entries,
     rememberedForActive: remembered,
   });
@@ -62,8 +77,8 @@ export function ThreadTimeline({
     if (detailLoading || entries.length === 0 || timelineHasEphemeralPreviewUrls(entries)) {
       return;
     }
-    rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
-  }, [activeThreadKey, detailLoading, entries]);
+    rememberReadyThreadTimeline({ threadKey: timelineCacheKey, entries });
+  }, [timelineCacheKey, detailLoading, entries]);
   return (
     <FileLinkOpenerContext value={openFileLinkFromChat}>
       <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />

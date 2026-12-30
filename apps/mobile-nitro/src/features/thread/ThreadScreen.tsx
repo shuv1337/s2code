@@ -128,10 +128,17 @@ import { shellEnvironment } from "../../state/shell.ts";
 import { resumeThreadRun, stopThread, useThreadRunControls } from "../../state/threadRun.ts";
 import { type PendingThreadMessage, threadPendingMessageAtom } from "../../state/threadOutbox.ts";
 import {
+  deriveLeadStatus,
+  selectLeadConversation,
+} from "@t3tools/client-runtime/state/lead-presentation";
+import {
   composerSettingsAtom,
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
+  leadFullActivityStore,
+  leadSupervision,
+  leadWorkersAtom,
   projectAtomOrNone,
   threadEnvironment,
   threadSendsInFlightAtom,
@@ -144,6 +151,7 @@ import { vcsEnvironment } from "../../state/vcs.ts";
 import { notifyClipboardWriteStart, subscribeClipboardWriteStart } from "../../platform/native.ts";
 import { useIOSChromePosture } from "../../ui/chromePosture.ts";
 import { appearanceTypographyAtom } from "../../ui/fonts.ts";
+import { Pressable } from "../../ui/Pressable.tsx";
 import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
@@ -479,6 +487,80 @@ function useSyncingMessages(threadRef: ScopedThreadRef, hasDetail: boolean) {
     return () => clearTimeout(timer);
   }, [checkingIn]);
   return checkingIn && shown;
+}
+
+function NitroLeadStatusBar(props: { readonly threadRef: ScopedThreadRef }) {
+  const theme = useTheme();
+  const m = useMessages();
+  const key = scopedThreadKey(props.threadRef);
+  const binding = useAtomValue(leadSupervision.activeLeadBindingAtom(props.threadRef));
+  const workers = useAtomValue(leadWorkersAtom(props.threadRef));
+  const showFullActivity = useAtomValue(leadFullActivityStore.atomForKey(key));
+  const rawItems = useAtomValue(
+    environmentThreadDetails.isolatedTimelineVisibleTurnItemsAtom(props.threadRef),
+  );
+
+  if (binding === null) return null;
+  const status = deriveLeadStatus(workers, m);
+  const quiet = selectLeadConversation(rawItems, binding, showFullActivity);
+  const collapsed = !showFullActivity && quiet.hiddenCount > 0;
+  if (status === null && !collapsed && !showFullActivity) return null;
+
+  const hiddenCount = quiet.hiddenCount;
+  const toggleLabel = showFullActivity
+    ? m(msg("Hide activity"))
+    : collapsed
+      ? m(
+          msg`${plural(
+            { count: hiddenCount },
+            {
+              one: part`Show full activity (${{ count: hiddenCount }} hidden)`,
+              other: part`Show full activity (${{ count: hiddenCount }} hidden)`,
+            },
+          )}`,
+        )
+      : m(msg("Show full activity"));
+
+  return (
+    <View
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        paddingLeft: 12,
+        paddingRight: 12,
+        paddingTop: 6,
+        paddingBottom: 6,
+        borderWidth: 1,
+      }}
+      style={{ background: theme.cardAlt, borderColor: theme.border, cornerRadius: 12 }}
+    >
+      <Text
+        fontSize={12}
+        fontWeight={status?.needsUser ? "medium" : undefined}
+        color={status?.needsUser ? theme.primary : theme.muted}
+        numberOfLines={1}
+        layout={{ flex: 1 }}
+      >
+        {status?.label ?? m(msg("Quiet lead view"))}
+      </Text>
+      {collapsed || showFullActivity ? (
+        <Pressable
+          onPress={() =>
+            appAtomRegistry.update(leadFullActivityStore.mapAtom, (current) =>
+              leadFullActivityStore.toggle(current, key),
+            )
+          }
+          accessibilityTitle={toggleLabel}
+        >
+          <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+            {toggleLabel}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
 }
 
 export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspectorPreviewProps }) {
@@ -1328,6 +1410,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             environmentId={environmentId}
           />
         ) : null}
+        <NitroLeadStatusBar threadRef={threadRef} />
         <ChildThreadApprovals threadRef={threadRef} />
         {guestShare !== null ? (
           <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
@@ -1490,6 +1573,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             }}
           >
             <ThreadHandoffCard thread={shell} />
+            <NitroLeadStatusBar threadRef={threadRef} />
             <ChildThreadApprovals threadRef={threadRef} />
             <ProviderSubagentBar
               provider={providerSubagentProvider}
@@ -1600,9 +1684,14 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const embedWidth = useTimelineEmbedWidth();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
 
-  const items = useAtomValue(
+  const rawItems = useAtomValue(
     environmentThreadDetails.isolatedTimelineVisibleTurnItemsAtom(threadRef),
   );
+  const activeLeadBinding = useAtomValue(leadSupervision.activeLeadBindingAtom(threadRef));
+  const showFullActivity = useAtomValue(
+    leadFullActivityStore.atomForKey(scopedThreadKey(threadRef)),
+  );
+  const items = selectLeadConversation(rawItems, activeLeadBinding, showFullActivity).items;
   const windowsHost =
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.platform.os ===
     "windows";

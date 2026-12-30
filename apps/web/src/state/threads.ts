@@ -1,4 +1,6 @@
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
+import { createLeadSupervisionAtoms } from "@t3tools/client-runtime/state/lead-supervision";
+import { createLeadPendingRequestAtoms } from "@t3tools/client-runtime/state/lead-presentation";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type EnvironmentCatalogState,
@@ -99,6 +101,26 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
 });
+
+export const leadSupervision = createLeadSupervisionAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  configValueAtom: serverEnvironment.configValueAtom,
+  connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
+  subscriptionAtom: serverEnvironment.leadSupervision,
+});
+
+const leadPresentation = createLeadPendingRequestAtoms({
+  mergedSnapshotAtom: leadSupervision.mergedSnapshotAtom,
+  childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
+  quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
+  pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
+  quietVisibleTurnItemsAtom: environmentThreadDetails.quietVisibleTurnItemsAtom,
+  freshnessByEnvironmentAtom: leadSupervision.freshnessByEnvironmentAtom,
+  quietThreadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
+});
+
+export const leadPendingCardsAtom = leadPresentation.pendingCardsAtom;
+export const leadWorkersAtom = leadPresentation.workersAtom;
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(
   Atom.withLabel("web-environment-thread:empty"),

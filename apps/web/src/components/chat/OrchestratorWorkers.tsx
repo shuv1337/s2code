@@ -1,0 +1,190 @@
+import {
+  leadWorkerFreshnessLabel,
+  leadWorkerHealthLabel,
+  type LeadWorkerGroupBucket,
+  type LeadWorkerHealth,
+  type LeadWorkerRow,
+  type LeadWorkersProjection,
+} from "@t3tools/client-runtime/state/lead-presentation";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { part, plural, T, useGT, useMessages } from "gt-react";
+import { ArrowUpRightIcon, GitForkIcon } from "lucide-react";
+
+import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+
+function healthDotClass(health: LeadWorkerHealth): string {
+  switch (health) {
+    case "needs-user":
+      return "bg-info";
+    case "working":
+      return "bg-foreground/70";
+    case "waiting":
+      return "bg-warning";
+    case "failed":
+      return "bg-destructive";
+    case "done":
+      return "bg-success-foreground";
+    case "stopped":
+      return "bg-muted-foreground/50";
+  }
+}
+
+function WorkerRowItem(props: {
+  readonly row: LeadWorkerRow;
+  readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
+  readonly projectNames: ReadonlyMap<string, string>;
+  readonly showHostPill: boolean;
+  readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { row } = props;
+  const hostLabel =
+    props.showHostPill && row.ref !== null
+      ? (props.environmentLabels.get(row.ref.environmentId) ?? null)
+      : null;
+  const projectLabel =
+    row.ref !== null && row.projectId !== null
+      ? (props.projectNames.get(`${row.ref.environmentId}:${row.projectId}`) ?? null)
+      : null;
+  const freshnessLabel = leadWorkerFreshnessLabel(row.freshness, m);
+  const healthLabel = leadWorkerHealthLabel(row.health, m);
+  const indentRem = Math.min(row.depth, 4) * 0.875;
+
+  return (
+    <li
+      data-testid="orchestrator-worker-row"
+      data-worker-health={row.health}
+      style={indentRem > 0 ? { paddingLeft: `${indentRem}rem` } : undefined}
+      className="list-none"
+    >
+      <div className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-accent/50">
+        {row.depth > 0 ? <span aria-hidden className="h-4 w-px shrink-0 bg-border/70" /> : null}
+        <span
+          aria-hidden
+          className={cn("size-2 shrink-0 rounded-full", healthDotClass(row.health))}
+        />
+        {row.leadBinding !== null ? (
+          <GitForkIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : null}
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span
+              dir={textDirection(row.title)}
+              className="min-w-0 truncate font-medium text-foreground"
+            >
+              {row.title}
+            </span>
+            <span className="shrink-0 text-2xs text-muted-foreground">{healthLabel}</span>
+            {row.pendingCount > 0 ? (
+              <Badge variant="outline">
+                {gt`${plural(
+                  { count: row.pendingCount },
+                  {
+                    one: part`${{ count: row.pendingCount }} request`,
+                    other: part`${{ count: row.pendingCount }} requests`,
+                  },
+                )}`}
+              </Badge>
+            ) : null}
+            {freshnessLabel !== null ? <Badge variant="outline">{freshnessLabel}</Badge> : null}
+          </div>
+          {hostLabel !== null || projectLabel !== null || row.modelLabel !== null ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              {hostLabel !== null ? <Badge variant="outline">{hostLabel}</Badge> : null}
+              {projectLabel !== null ? <Badge variant="outline">{projectLabel}</Badge> : null}
+              {row.modelLabel !== null ? <Badge variant="outline">{row.modelLabel}</Badge> : null}
+            </div>
+          ) : null}
+        </div>
+        {row.ref !== null && props.onOpenThread !== undefined ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Open ${{ title: row.title }}`}
+            onClick={() => props.onOpenThread?.(row.ref!.threadId, row.ref!.environmentId)}
+          >
+            <ArrowUpRightIcon aria-hidden className="size-3.5" />
+          </Button>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+function WorkerGroupSection(props: {
+  readonly bucket: LeadWorkerGroupBucket;
+  readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
+  readonly projectNames: ReadonlyMap<string, string>;
+  readonly showHostPill: boolean;
+  readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+}) {
+  const { bucket } = props;
+  return (
+    <section
+      data-testid={`orchestrator-worker-group-${bucket.health}`}
+      className="flex min-w-0 flex-col gap-1"
+    >
+      <header className="flex items-center justify-between px-2 pt-1 text-2xs font-medium text-muted-foreground">
+        <span>{bucket.label}</span>
+        <span className="tabular-nums">{bucket.rows.length}</span>
+      </header>
+      <ul className="flex min-w-0 flex-col gap-0.5">
+        {bucket.rows.map((row) => (
+          <WorkerRowItem
+            key={row.key}
+            row={row}
+            environmentLabels={props.environmentLabels}
+            projectNames={props.projectNames}
+            showHostPill={props.showHostPill}
+            onOpenThread={props.onOpenThread}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+export function OrchestratorWorkers(props: {
+  readonly projection: LeadWorkersProjection;
+  readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
+  readonly projects: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly id: ProjectId;
+    readonly name: string;
+  }>;
+  readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+}) {
+  const { projection } = props;
+  if (projection.groups.length === 0) {
+    return (
+      <p className="px-2 py-3 text-xs text-muted-foreground">
+        <T>No supervised workers yet.</T>
+      </p>
+    );
+  }
+
+  const projectNames = new Map<string, string>();
+  for (const project of props.projects) {
+    projectNames.set(`${project.environmentId}:${project.id}`, project.name);
+  }
+  const showHostPill = props.environmentLabels.size > 1;
+
+  return (
+    <div data-testid="orchestrator-workers" className="flex min-w-0 flex-col gap-2">
+      {projection.groups.map((bucket) => (
+        <WorkerGroupSection
+          key={bucket.health}
+          bucket={bucket}
+          environmentLabels={props.environmentLabels}
+          projectNames={projectNames}
+          showHostPill={showHostPill}
+          onOpenThread={props.onOpenThread}
+        />
+      ))}
+    </div>
+  );
+}

@@ -1,93 +1,69 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { T, useGT, Var } from "gt-react-native";
-import { useState } from "react";
-import { useEnvironmentScope } from "../../state/session";
-import { ScrollView, View } from "react-native";
+  scopedPendingCardKey,
+  type ScopedLeadPendingCard,
+} from "@t3tools/client-runtime/state/lead-presentation";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { ScrollView, type ColorValue } from "react-native";
 import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-reanimated";
-import { AppText } from "../../components/ui/AppText";
-import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { PendingApprovalCard } from "./PendingApprovalCard";
 
-function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
-  const gt = useGT();
-  const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
-  const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
-  const [responding, setResponding] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <View className="mx-3.5 my-2 gap-2">
-      <AppText className="font-t3-bold text-sm text-foreground">
-        <T>
-          Approval from <Var>{entry.title}</Var>
-        </T>
-      </AppText>
-      <PendingApprovalCard
-        environmentId={entry.thread.environmentId}
-        canOperateThread={canRespond}
-        approval={entry.approval}
-        respondingApprovalId={responding ? entry.approval.requestId : null}
-        onRespond={async (requestId, decision) => {
-          if (!canRespond || responding) return;
-          setResponding(true);
-          setError(null);
-          const result = await respond({
-            environmentId: entry.thread.environmentId,
-            input: { threadId: entry.thread.threadId, requestId, decision },
-          });
-          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-            const failure = squashAtomCommandFailure(result);
-            setError(
-              failure instanceof Error ? failure.message : gt`Failed to submit approval decision.`,
-            );
-          }
-          setResponding(false);
-          return result;
-        }}
-      />
-      {error !== null ? (
-        <AppText
-          accessibilityRole="alert"
-          accessibilityLiveRegion="polite"
-          className="font-sans text-sm text-danger-foreground"
-        >
-          {error}
-        </AppText>
-      ) : null}
-    </View>
-  );
-}
+import { childThreadApprovalsAtom, leadPendingCardsAtom } from "../../state/threads";
+import { LeadPendingRequests } from "./LeadPendingRequests";
 
 export function ChildThreadApprovals({
   threadRef,
   maxHeight,
+  iconColor,
 }: {
   threadRef: ScopedThreadRef | null;
   maxHeight: DerivedValue<number>;
+  iconColor?: ColorValue | undefined;
 }) {
+  const leadCards = useAtomValue(leadPendingCardsAtom(threadRef));
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
   const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
-  if (approvals.length === 0) return null;
+
+  if (leadCards.length === 0 && approvals.length === 0) return null;
+
+  const cards: ScopedLeadPendingCard[] = [...leadCards];
+  const seenKeys = new Set(cards.map((card) => card.key));
+  for (const entry of approvals) {
+    const key = scopedPendingCardKey(
+      entry.thread.environmentId,
+      entry.thread.threadId,
+      "approval",
+      entry.approval.requestId,
+    );
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    cards.push({
+      kind: "approval",
+      key,
+      target: {
+        environmentId: entry.thread.environmentId,
+        projectId: "" as ProjectId,
+        threadId: entry.thread.threadId,
+        kind: "approval",
+        requestId: entry.approval.requestId,
+        revision: entry.approval.createdAt,
+      },
+      thread: {
+        environmentId: entry.thread.environmentId,
+        id: entry.thread.threadId,
+        title: entry.title,
+      } as EnvironmentThreadShell,
+      title: entry.title,
+      approval: entry.approval,
+      createdAt: entry.approval.createdAt,
+    });
+  }
+
   return (
     <Animated.View style={heightStyle} className="overflow-hidden">
       <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flexShrink: 1 }}>
-        {approvals.map((entry) => (
-          <ChildApproval
-            key={JSON.stringify([
-              entry.thread.environmentId,
-              entry.thread.threadId,
-              entry.approval.requestId,
-            ])}
-            entry={entry}
-          />
-        ))}
+        <LeadPendingRequests cards={cards} iconColor={iconColor} />
       </ScrollView>
     </Animated.View>
   );

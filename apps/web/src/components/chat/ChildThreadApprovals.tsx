@@ -1,112 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  scopedPendingCardKey,
+  type ScopedLeadPendingCard,
+} from "@t3tools/client-runtime/state/lead-presentation";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  fullAccessOverrideExplanation,
-  PUSH_HOOKS_APPROVAL_QUESTION,
-} from "@t3tools/client-runtime/state/thread-requests";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { T, useGT, useMessages, Var } from "gt-react";
-import { useState } from "react";
-import { useEnvironmentScope } from "../../state/session";
-import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { ApprovalText } from "./ApprovalText";
-import { InlineButton } from "../ui/button";
-import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
-import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
+import * as Atom from "effect/reactivity/Atom";
 
-function ChildApproval({
-  entry,
-  onOpenThread,
-}: {
-  entry: ChildThreadApproval;
-  onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
-}) {
-  const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
-  const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
-  const gt = useGT();
-  const messages = useMessages();
-  const [responding, setResponding] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const { approval } = entry;
-  const childLink = (
-    <InlineButton onClick={() => onOpenThread(entry.thread.threadId, entry.thread.environmentId)}>
-      {entry.title}
-    </InlineButton>
-  );
-  return (
-    <section
-      aria-label={gt`Approval from ${{ title: entry.title }}`}
-      className="rounded-lg border border-border bg-background p-3 text-xs"
-    >
-      <p className="mb-2 font-medium">
-        <T>
-          Approval needed from <Var>{childLink}</Var>
-        </T>
-      </p>
-      {approval.pushHooks ? (
-        <>
-          <p className="mb-1">{messages(PUSH_HOOKS_APPROVAL_QUESTION)}</p>
-          <PushHooksApprovalDetails pushHooks={approval.pushHooks} />
-        </>
-      ) : (
-        <ApprovalText text={approval.detail || approval.requestKind} />
-      )}
-      {approval.appName ? <p className="mt-2 text-muted-foreground">{approval.appName}</p> : null}
-      {approval.responseCapability !== "live" ? (
-        <p className="mt-2 text-warning">
-          <T>Provider process is gone. Interrupt or restart the child thread to respond.</T>
-        </p>
-      ) : null}
-      {approval.reason ? <p className="mt-2 text-muted-foreground">{approval.reason}</p> : null}
-      {approval.fullAccessOverride ? (
-        <p className="mt-2 text-muted-foreground">
-          {fullAccessOverrideExplanation(approval.fullAccessOverride, messages)}
-        </p>
-      ) : null}
-      <div className="mt-2 flex flex-wrap gap-2">
-        <ComposerPendingApprovalActions
-          environmentId={entry.thread.environmentId}
-          requestId={approval.requestId}
-          isResponding={responding}
-          canRespond={approval.responseCapability === "live"}
-          disabled={!canRespond}
-          options={approval.options}
-          onRespondToApproval={async (requestId, decision) => {
-            if (!canRespond || responding) return;
-            setResponding(true);
-            setError(null);
-            const result = await respond({
-              environmentId: entry.thread.environmentId,
-              input: { threadId: entry.thread.threadId, requestId, decision },
-            });
-            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-              const failure = squashAtomCommandFailure(result);
-              setError(
-                failure instanceof Error
-                  ? failure.message
-                  : gt`Failed to submit approval decision.`,
-              );
-            }
-            setResponding(false);
-            return result;
-          }}
-        />
-      </div>
-      {error !== null ? (
-        <p role="alert" className="mt-2 text-destructive">
-          {error}
-        </p>
-      ) : null}
-    </section>
-  );
-}
+import { childThreadApprovalsAtom, leadPendingCardsAtom } from "../../state/threads";
+import { LeadPendingRequestsCard } from "./LeadPendingRequestsCard";
+
+const EMPTY_LEAD_CARDS_ATOM = Atom.make<ReadonlyArray<ScopedLeadPendingCard>>([]);
 
 export function ChildThreadApprovals({
   threadRef,
@@ -115,21 +20,47 @@ export function ChildThreadApprovals({
   threadRef: ScopedThreadRef | null;
   onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
-  const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
-  if (approvals.length === 0) return null;
-  return (
-    <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
-      {approvals.map((entry) => (
-        <ChildApproval
-          key={JSON.stringify([
-            entry.thread.environmentId,
-            entry.thread.threadId,
-            entry.approval.requestId,
-          ])}
-          entry={entry}
-          onOpenThread={onOpenThread}
-        />
-      ))}
-    </div>
+  // Some isolated tests mock only `childThreadApprovalsAtom`; merge both deduplicated by scoped key.
+  const leadCards = useAtomValue(
+    leadPendingCardsAtom ? leadPendingCardsAtom(threadRef) : EMPTY_LEAD_CARDS_ATOM,
   );
+  const childApprovals = useAtomValue(childThreadApprovalsAtom(threadRef));
+
+  if (leadCards.length === 0 && childApprovals.length === 0) return null;
+
+  const cards: ScopedLeadPendingCard[] = [...leadCards];
+  const seenKeys = new Set(cards.map((card) => card.key));
+
+  for (const entry of childApprovals) {
+    const key = scopedPendingCardKey(
+      entry.thread.environmentId,
+      entry.thread.threadId,
+      "approval",
+      entry.approval.requestId,
+    );
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    cards.push({
+      kind: "approval",
+      key,
+      target: {
+        environmentId: entry.thread.environmentId,
+        projectId: "" as ProjectId,
+        threadId: entry.thread.threadId,
+        kind: "approval",
+        requestId: entry.approval.requestId,
+        revision: entry.approval.createdAt,
+      },
+      thread: {
+        environmentId: entry.thread.environmentId,
+        id: entry.thread.threadId,
+        title: entry.title,
+      } as EnvironmentThreadShell,
+      title: entry.title,
+      approval: entry.approval,
+      createdAt: entry.approval.createdAt,
+    });
+  }
+
+  return <LeadPendingRequestsCard cards={cards} onOpenThread={onOpenThread} />;
 }

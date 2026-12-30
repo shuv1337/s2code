@@ -46,10 +46,21 @@ import { LIST_SECTION_RADIUS } from "../../components/ui/ListSection";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useEnvironmentServerConfig, useProjects, useQuietThreadShell } from "../../state/entities";
 import {
+  deriveLeadWorkersProjection,
+  leadWorkerFreshnessLabel,
+  leadWorkerHealthLabel,
+  type LeadWorkerGroupBucket,
+  type LeadWorkerHealth,
+  type LeadWorkerRow,
+} from "@t3tools/client-runtime/state/lead-presentation";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import {
   environmentThreadDetails,
   environmentThreadShells,
+  leadSupervision,
   threadFamilies,
 } from "../../state/threads";
+import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import {
@@ -303,6 +314,121 @@ export function useThreadHasSubagents(target: AgentsTarget | null): boolean {
   });
 }
 
+function mobileWorkerHealthDotClass(health: LeadWorkerHealth): string {
+  switch (health) {
+    case "needs-user":
+      return "bg-info";
+    case "working":
+      return "bg-foreground";
+    case "waiting":
+      return "bg-warning";
+    case "failed":
+      return "bg-danger";
+    case "done":
+      return "bg-success";
+    case "stopped":
+      return "bg-foreground-muted";
+  }
+}
+
+function LeadWorkersGroupsList(props: {
+  readonly groups: ReadonlyArray<LeadWorkerGroupBucket>;
+  readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
+  readonly projectsByKey: ReadonlyMap<string, string>;
+  readonly paddingBottom: number;
+  readonly onOpen: (child: SubagentThreadTarget, title: string | null) => void;
+}) {
+  const m = useMessages();
+  const showHost = props.environmentLabels.size > 1;
+  type GroupListItem =
+    | {
+        readonly kind: "header";
+        readonly key: string;
+        readonly label: string;
+        readonly count: number;
+      }
+    | { readonly kind: "row"; readonly key: string; readonly row: LeadWorkerRow };
+  const items: GroupListItem[] = [];
+  for (const bucket of props.groups) {
+    items.push({
+      kind: "header",
+      key: `header:${bucket.health}`,
+      label: bucket.label,
+      count: bucket.rows.length,
+    });
+    for (const row of bucket.rows) {
+      items.push({ kind: "row", key: row.key, row });
+    }
+  }
+  return (
+    <LegendList
+      renderScrollComponent={NativeScrollView}
+      nestedScrollEnabled
+      data={items}
+      keyExtractor={(item) => item.key}
+      estimatedItemSize={56}
+      contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={{
+        paddingHorizontal: 20,
+        paddingTop: 8,
+        paddingBottom: props.paddingBottom,
+      }}
+      renderItem={({ item }) => {
+        if (item.kind === "header") {
+          return (
+            <View className="mt-3 mb-1 flex-row items-center justify-between px-1">
+              <Text className="font-t3-medium text-xs text-foreground-muted">{item.label}</Text>
+              <Text className="text-xs text-foreground-muted">{String(item.count)}</Text>
+            </View>
+          );
+        }
+        const { row } = item;
+        const host =
+          showHost && row.ref !== null
+            ? (props.environmentLabels.get(row.ref.environmentId) ?? null)
+            : null;
+        const project =
+          row.ref !== null && row.projectId !== null
+            ? (props.projectsByKey.get(`${row.ref.environmentId}:${row.projectId}`) ?? null)
+            : null;
+        const freshness = leadWorkerFreshnessLabel(row.freshness, m);
+        const metaParts = [
+          leadWorkerHealthLabel(row.health, m),
+          ...(host ? [host] : []),
+          ...(project ? [project] : []),
+          ...(row.modelLabel ? [row.modelLabel] : []),
+          ...(freshness ? [freshness] : []),
+        ];
+        return (
+          <View
+            className="mb-1.5 rounded-xl border border-border bg-grouped-card px-3 py-2.5"
+            style={row.depth > 0 ? { marginLeft: Math.min(row.depth, 4) * 14 } : undefined}
+          >
+            <View
+              className="flex-row items-center gap-2.5"
+              onTouchEnd={() => {
+                if (row.ref !== null) props.onOpen(row.ref, row.title);
+              }}
+            >
+              <View
+                className={cn("h-2 w-2 rounded-full", mobileWorkerHealthDotClass(row.health))}
+              />
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text className="font-t3-medium text-sm text-foreground" numberOfLines={1}>
+                  {row.title}
+                </Text>
+                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                  {metaParts.join(" · ")}
+                </Text>
+              </View>
+            </View>
+          </View>
+        );
+      }}
+    />
+  );
+}
+
 export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const target = props.route.params;
   const isInspector = props.presentation === "inspector";
@@ -325,6 +451,10 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const parentShell = useQuietThreadShell(target)?.source ?? null;
   const serverConfig = useEnvironmentServerConfig(target.environmentId);
   const allProjects = useProjects();
+  const environmentLabels = useSavedEnvironmentLabels();
+  const leadSnapshot = useAtomValue(leadSupervision.mergedSnapshotAtom);
+  const freshnessByEnvironment = useAtomValue(leadSupervision.freshnessByEnvironmentAtom);
+  const allShells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
 
   const providerLookup = buildSubagentProviderLookup(serverConfig);
   const projectsById = new Map<ProjectId, OrchestrationProjectShell>();
@@ -344,6 +474,23 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     projection: subagentsSource,
     shells: descendantShells,
     childShellsComplete: familyReadState === "settled",
+    resolve: messages,
+  });
+
+  const shellsByKey = new Map<string, (typeof allShells)[number]>();
+  for (const shell of allShells) {
+    shellsByKey.set(threadKey({ environmentId: shell.environmentId, threadId: shell.id }), shell);
+  }
+  const projectsByKey = new Map<string, string>();
+  for (const project of allProjects) {
+    projectsByKey.set(`${project.environmentId}:${project.id}`, project.title);
+  }
+  const leadWorkers = deriveLeadWorkersProjection({
+    currentRef: target,
+    snapshot: leadSnapshot,
+    shellsByKey,
+    nativeRows: overview.rows,
+    freshnessByEnvironment,
     resolve: messages,
   });
   const reachSubagents = [
@@ -425,7 +572,15 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   const listItems: AgentsListItem[] = flattenOverviewToListItems(overview.rows, false);
 
-  const content = (
+  const content = leadWorkers.hasSupervisedEdges ? (
+    <LeadWorkersGroupsList
+      groups={leadWorkers.groups}
+      environmentLabels={environmentLabels}
+      projectsByKey={projectsByKey}
+      paddingBottom={Math.max(insets.bottom, 16) + 8}
+      onOpen={openChildThread}
+    />
+  ) : (
     <LegendList
       renderScrollComponent={NativeScrollView}
       nestedScrollEnabled

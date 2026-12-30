@@ -1,0 +1,828 @@
+import {
+  EnvironmentId,
+  IsoDateTime,
+  MessageId,
+  NodeId,
+  NonNegativeInt,
+  PositiveInt,
+  ProjectId,
+  ProviderThreadId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  LeadId,
+  type LeadBinding,
+  type LeadSupervisionSnapshot,
+  type SupervisionEdge,
+} from "@t3tools/contracts/leadSupervision";
+import type {
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { describe, expect, it } from "vite-plus/test";
+
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import { type EnvironmentCatalogState } from "./connections.ts";
+import { threadKey } from "./entities.ts";
+import { createLeadSupervisionAtoms, EMPTY_LEAD_SUPERVISION_SNAPSHOT } from "./leadSupervision.ts";
+import {
+  classifyLeadWorkerHealth,
+  createLeadPendingRequestAtoms,
+  deriveLeadRowSubtitle,
+  deriveLeadStatus,
+  deriveLeadWorkersProjection,
+  extractThreadPendingCards,
+  LEAD_WORKER_HEALTH_GROUPS,
+  orderStickyPendingCards,
+  scopedPendingCardKey,
+  selectLeadConversation,
+  type ScopedLeadPendingCard,
+} from "./leadPresentation.ts";
+import {
+  presentThreadShell,
+  type EnvironmentThreadShell,
+  type ThreadStructureVisibleTurnItem,
+} from "./models.ts";
+import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import { partitionThreadList } from "./threadList.ts";
+import type { PendingThreadRequests } from "./threadRequests.ts";
+import type { ThreadSubagentOverviewRow } from "./threadSubagents.ts";
+
+const ENV_A = EnvironmentId.make("env-shuvdev");
+const ENV_B = EnvironmentId.make("env-shuvbot");
+const PROJ_A = ProjectId.make("proj-a");
+const PROJ_B = ProjectId.make("proj-b");
+const PM_THREAD = ThreadId.make("thread-pm");
+const LEAD_THREAD_G1 = ThreadId.make("thread-lead-g1");
+const LEAD_THREAD_G2 = ThreadId.make("thread-lead-g2");
+const WORKER_1 = ThreadId.make("thread-worker-1");
+const WORKER_2 = ThreadId.make("thread-worker-2");
+const WORKER_3 = ThreadId.make("thread-worker-3");
+const WORKER_4 = ThreadId.make("thread-worker-4");
+
+function makeShell(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  overrides: Partial<OrchestrationV2ThreadShell> = {},
+  connectionPhase: EnvironmentConnectionPhase = "connected",
+): EnvironmentThreadShell {
+  return {
+    ...presentThreadShell(environmentId, {
+      ...v2ThreadShell,
+      id: threadId,
+      projectId: environmentId === ENV_A ? PROJ_A : PROJ_B,
+      title: `Title ${threadId}`,
+      lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+      ...overrides,
+    }),
+    connectionPhase,
+  };
+}
+
+function makeBinding(input: {
+  homeEnvironmentId: EnvironmentId;
+  leadId: string;
+  role: "pm" | "lead";
+  targetEnvironmentId: EnvironmentId;
+  targetProjectId: ProjectId;
+  targetThreadId: ThreadId;
+  generation?: number;
+  state?: "active" | "retired";
+  boundAt?: string;
+}): LeadBinding {
+  return {
+    lead: {
+      homeEnvironmentId: input.homeEnvironmentId,
+      leadId: LeadId.make(input.leadId),
+    },
+    role: input.role,
+    target: {
+      environmentId: input.targetEnvironmentId,
+      projectId: input.targetProjectId,
+      threadId: input.targetThreadId,
+    },
+    generation: PositiveInt.make(input.generation ?? 1),
+    state: input.state ?? "active",
+    boundAt: IsoDateTime.make(input.boundAt ?? "2026-12-30T10:00:00.000Z"),
+  };
+}
+
+function makeRow(
+  item: ThreadStructureVisibleTurnItem["item"],
+  position: number,
+  visibility: ThreadStructureVisibleTurnItem["visibility"] = "local",
+): ThreadStructureVisibleTurnItem {
+  return {
+    position,
+    visibility,
+    sourceThreadId: item.threadId,
+    sourceItemId: item.id,
+    item,
+  };
+}
+
+describe("leadSupervision capability gating", () => {
+  it("falls back gracefully without opening RPC when leadSupervision capability is absent", () => {
+    let subscribed = 0;
+    const catalogAtom = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([
+        [
+          ENV_A,
+          {
+            target: {
+              _tag: "PrimaryConnectionTarget",
+              environmentId: ENV_A,
+              label: "Primary",
+              url: "http://127.0.0.1:3773",
+            },
+            enabled: true,
+          },
+        ],
+      ]),
+    } as unknown as EnvironmentCatalogState);
+    const atoms = createLeadSupervisionAtoms({
+      catalogValueAtom: catalogAtom,
+      configValueAtom: () =>
+        Atom.make<
+          Parameters<typeof createLeadSupervisionAtoms>[0]["configValueAtom"] extends (
+            id: EnvironmentId,
+          ) => Atom.Atom<infer T>
+            ? T
+            : never
+        >({
+          environment: { capabilities: {} },
+        } as unknown as Parameters<
+          typeof createLeadSupervisionAtoms
+        >[0]["configValueAtom"] extends (id: EnvironmentId) => Atom.Atom<infer T>
+          ? T
+          : never),
+      connectionPhaseAtom: () => Atom.make<EnvironmentConnectionPhase>("connected"),
+      subscriptionAtom: () => {
+        subscribed += 1;
+        return Atom.make(AsyncResult.success(EMPTY_LEAD_SUPERVISION_SNAPSHOT));
+      },
+    });
+    const registry = AtomRegistry.make();
+    const state = registry.get(atoms.environmentStateAtom(ENV_A));
+    expect(state.supported).toBe(false);
+    expect(state.freshness).toBe("unavailable");
+    expect(state.snapshot).toEqual(EMPTY_LEAD_SUPERVISION_SNAPSHOT);
+    expect(subscribed).toBe(0);
+  });
+});
+
+describe("deriveLeadWorkersProjection", () => {
+  it("groups workers into the 6 health states, preserves nested PM -> Lead -> Worker trees, and ranks by most actionable descendant", () => {
+    const pmBinding = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "pm-main",
+      role: "pm",
+      targetEnvironmentId: ENV_A,
+      targetProjectId: PROJ_A,
+      targetThreadId: PM_THREAD,
+    });
+    const subLeadBinding = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-sub",
+      role: "lead",
+      targetEnvironmentId: ENV_B,
+      targetProjectId: PROJ_B,
+      targetThreadId: LEAD_THREAD_G1,
+    });
+
+    const edges: SupervisionEdge[] = [
+      {
+        child: { kind: "lead", lead: subLeadBinding.lead },
+        parent: pmBinding.lead,
+        revision: NonNegativeInt.make(1),
+        ownership: "adopted",
+        changedAt: IsoDateTime.make("2026-12-30T10:01:00.000Z"),
+      },
+      {
+        child: {
+          kind: "worker",
+          environmentId: ENV_B,
+          projectId: PROJ_B,
+          threadId: WORKER_1,
+        },
+        parent: subLeadBinding.lead,
+        revision: NonNegativeInt.make(1),
+        ownership: "spawned",
+        changedAt: IsoDateTime.make("2026-12-30T10:02:00.000Z"),
+      },
+      {
+        child: {
+          kind: "worker",
+          environmentId: ENV_A,
+          projectId: PROJ_A,
+          threadId: WORKER_2,
+        },
+        parent: pmBinding.lead,
+        revision: NonNegativeInt.make(1),
+        ownership: "spawned",
+        changedAt: IsoDateTime.make("2026-12-30T10:03:00.000Z"),
+      },
+      {
+        child: {
+          kind: "worker",
+          environmentId: ENV_A,
+          projectId: PROJ_A,
+          threadId: WORKER_3,
+        },
+        parent: pmBinding.lead,
+        revision: NonNegativeInt.make(1),
+        ownership: "adopted",
+        changedAt: IsoDateTime.make("2026-12-30T10:04:00.000Z"),
+      },
+      {
+        child: {
+          kind: "worker",
+          environmentId: ENV_A,
+          projectId: PROJ_A,
+          threadId: WORKER_4,
+        },
+        parent: pmBinding.lead,
+        revision: NonNegativeInt.make(1),
+        ownership: "spawned",
+        changedAt: IsoDateTime.make("2026-12-30T10:05:00.000Z"),
+      },
+    ];
+
+    const snapshot: LeadSupervisionSnapshot = {
+      bindings: [pmBinding, subLeadBinding],
+      edges,
+    };
+
+    const subLeadShell = makeShell(ENV_B, LEAD_THREAD_G1, { status: "completed" });
+    const worker1Shell = makeShell(ENV_B, WORKER_1, {
+      status: "waiting",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-worker-1"),
+        kind: "user_input",
+        createdAt: DateTime.makeUnsafe("2026-12-30T10:02:30.000Z"),
+      },
+    });
+    const worker2Shell = makeShell(ENV_A, WORKER_2, {
+      status: "running",
+      activityRunStatus: "running",
+    });
+    const worker3Shell = makeShell(ENV_A, WORKER_3, { status: "failed" });
+    const worker4Shell = makeShell(ENV_A, WORKER_4, { status: "cancelled" });
+
+    const shellsByKey = new Map<string, EnvironmentThreadShell>([
+      [threadKey({ environmentId: ENV_B, threadId: LEAD_THREAD_G1 }), subLeadShell],
+      [threadKey({ environmentId: ENV_B, threadId: WORKER_1 }), worker1Shell],
+      [threadKey({ environmentId: ENV_A, threadId: WORKER_2 }), worker2Shell],
+      [threadKey({ environmentId: ENV_A, threadId: WORKER_3 }), worker3Shell],
+      [threadKey({ environmentId: ENV_A, threadId: WORKER_4 }), worker4Shell],
+    ]);
+
+    const projection = deriveLeadWorkersProjection({
+      currentRef: { environmentId: ENV_A, threadId: PM_THREAD },
+      snapshot,
+      shellsByKey,
+      freshnessByEnvironment: new Map([
+        [ENV_A, "current"],
+        [ENV_B, "current"],
+      ]),
+    });
+
+    expect(LEAD_WORKER_HEALTH_GROUPS).toEqual([
+      "needs-user",
+      "working",
+      "waiting",
+      "failed",
+      "done",
+      "stopped",
+    ]);
+
+    // The `done` sub-lead lifts into `needs-user` because its child `WORKER_1` needs input.
+    const needsUserGroup = projection.groups.find((g) => g.health === "needs-user");
+    expect(
+      needsUserGroup?.rows.map((r) => [r.ref?.threadId, r.depth, r.health, r.treeHealth]),
+    ).toEqual([
+      [LEAD_THREAD_G1, 0, "done", "needs-user"],
+      [WORKER_1, 1, "needs-user", "needs-user"],
+    ]);
+
+    expect(projection.groups.map((g) => g.health)).toEqual([
+      "needs-user",
+      "working",
+      "failed",
+      "stopped",
+    ]);
+    expect(projection.counts).toEqual({
+      "needs-user": 1,
+      working: 1,
+      waiting: 0,
+      failed: 1,
+      done: 1,
+      stopped: 1,
+    });
+    expect(projection.totalCount).toBe(5);
+
+    const status = deriveLeadStatus(projection);
+    expect(status?.label).toBe("1 needs input · 1 working");
+    expect(status?.needsUser).toBe(true);
+    expect(deriveLeadRowSubtitle(projection)).toBe("1 needs input · 1 working");
+  });
+
+  it("deduplicates native subagent and supervised representations before counting", () => {
+    const leadBinding = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-dedup",
+      role: "lead",
+      targetEnvironmentId: ENV_A,
+      targetProjectId: PROJ_A,
+      targetThreadId: LEAD_THREAD_G1,
+    });
+    const snapshot: LeadSupervisionSnapshot = {
+      bindings: [leadBinding],
+      edges: [
+        {
+          child: { kind: "worker", environmentId: ENV_A, projectId: PROJ_A, threadId: WORKER_1 },
+          parent: leadBinding.lead,
+          revision: NonNegativeInt.make(1),
+          ownership: "spawned",
+          changedAt: IsoDateTime.make("2026-12-30T10:02:00.000Z"),
+        },
+      ],
+    };
+    const workerShell = makeShell(ENV_A, WORKER_1, {
+      status: "running",
+      activityRunStatus: "running",
+    });
+    const nativeRow: ThreadSubagentOverviewRow = {
+      key: `thread:${WORKER_1}`,
+      depth: 0,
+      parentThreadId: LEAD_THREAD_G1,
+      childThreadId: WORKER_1,
+      subagent: {
+        id: NodeId.make("node-1"),
+        threadId: LEAD_THREAD_G1,
+        runId: RunId.make("run-1"),
+        parentNodeId: NodeId.make("root"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: "codex-default",
+        providerThreadId: null,
+        childThreadId: WORKER_1,
+        remoteChild: undefined,
+        nativeTaskRef: null,
+        prompt: "Build feature",
+        title: "Worker 1",
+        model: "gpt-5.4",
+        status: "running",
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:02:00.000Z"),
+        completedAt: null,
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:02:05.000Z"),
+        result: null,
+      } as unknown as OrchestrationV2Subagent,
+      rawSubagent: null,
+      childShell: workerShell.source,
+      workflowGroup: null,
+      stopTarget: null,
+      status: "running",
+      active: true,
+      subtreeActive: true,
+      childCount: 0,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: null,
+      sortTimeMs: 100,
+    };
+
+    const projection = deriveLeadWorkersProjection({
+      currentRef: { environmentId: ENV_A, threadId: LEAD_THREAD_G1 },
+      snapshot,
+      shellsByKey: new Map([
+        [threadKey({ environmentId: ENV_A, threadId: WORKER_1 }), workerShell],
+      ]),
+      nativeRows: [nativeRow],
+      freshnessByEnvironment: new Map([[ENV_A, "current"]]),
+    });
+
+    expect(projection.totalCount).toBe(1);
+    expect(projection.counts.working).toBe(1);
+    expect(projection.rows[0]?.nativeRow).toBe(nativeRow);
+  });
+
+  it("treats disconnection as freshness, never completion", () => {
+    const unloadedHealth = classifyLeadWorkerHealth({
+      shell: null,
+      nativeRow: null,
+      pendingCount: 0,
+      freshness: "unavailable",
+    });
+    expect(unloadedHealth).toBe("waiting");
+
+    const disconnectedWorkingShell = makeShell(
+      ENV_B,
+      WORKER_1,
+      { status: "running", activityRunStatus: "running" },
+      "offline",
+    );
+    const staleWorkingHealth = classifyLeadWorkerHealth({
+      shell: disconnectedWorkingShell,
+      nativeRow: null,
+      pendingCount: 0,
+      freshness: "stale",
+    });
+    expect(staleWorkingHealth).toBe("working");
+  });
+});
+
+describe("selectLeadConversation", () => {
+  it("preserves pre-boundAt history, keeps material post-boundAt items, collapses noise, and restores all on raw toggle", () => {
+    const binding = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-quiet",
+      role: "lead",
+      targetEnvironmentId: ENV_A,
+      targetProjectId: PROJ_A,
+      targetThreadId: LEAD_THREAD_G1,
+      boundAt: "2026-12-30T10:00:00.000Z",
+    });
+
+    const base = {
+      threadId: LEAD_THREAD_G1,
+      runId: RunId.make("run-1"),
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: NonNegativeInt.make(1),
+      status: "completed" as const,
+      title: null,
+      completedAt: null,
+    };
+
+    const preBoundTool = makeRow(
+      {
+        ...base,
+        id: TurnItemId.make("pre-tool"),
+        type: "command_execution",
+        command: "ls",
+        cwd: null,
+        exitCode: 0,
+        output: "ok",
+        startedAt: DateTime.makeUnsafe("2026-12-30T09:55:00.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-30T09:55:01.000Z"),
+      } as never,
+      0,
+    );
+    const humanPrompt = makeRow(
+      {
+        ...base,
+        id: TurnItemId.make("human-msg"),
+        type: "user_message",
+        messageId: MessageId.make("m-1"),
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "send",
+        text: "Ship Track 2",
+        attachments: [],
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:01:00.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:01:00.000Z"),
+      } as never,
+      1,
+    );
+    const automatedWake = makeRow(
+      {
+        ...base,
+        id: TurnItemId.make("wake-msg"),
+        type: "user_message",
+        messageId: MessageId.make("m-2"),
+        createdBy: "system",
+        creationSource: "server",
+        senderThreadId: WORKER_1,
+        inputIntent: "send",
+        text: "Worker finished",
+        attachments: [],
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:02:00.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:02:00.000Z"),
+      } as never,
+      2,
+    );
+    const noisyTool = makeRow(
+      {
+        ...base,
+        id: TurnItemId.make("post-tool"),
+        type: "command_execution",
+        command: "git status",
+        cwd: null,
+        exitCode: 0,
+        output: "",
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:02:10.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:02:11.000Z"),
+      } as never,
+      3,
+    );
+    const sendToUserTool = makeRow(
+      {
+        ...base,
+        id: TurnItemId.make("send-to-user"),
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__send_to_user",
+        input: { message: "Update for you" },
+        output: { sent: true, message: "Update for you" },
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:03:00.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:03:01.000Z"),
+      } as never,
+      4,
+    );
+    const finalAnswer = makeRow(
+      {
+        ...base,
+        id: TurnItemId.make("final-reply"),
+        type: "assistant_message",
+        messageId: MessageId.make("m-3"),
+        phase: "final_answer",
+        streaming: false,
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:04:00.000Z"),
+      } as never,
+      5,
+    );
+    const failureItem = makeRow(
+      {
+        ...base,
+        id: TurnItemId.make("err-item"),
+        type: "error",
+        status: "failed",
+        failure: { class: "unknown", message: "boom" },
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:05:00.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:05:00.000Z"),
+      } as never,
+      6,
+    );
+
+    const rows = [
+      preBoundTool,
+      humanPrompt,
+      automatedWake,
+      noisyTool,
+      sendToUserTool,
+      finalAnswer,
+      failureItem,
+    ];
+
+    const quietFirst = selectLeadConversation(rows, binding, false);
+    expect(quietFirst.active).toBe(true);
+    expect(quietFirst.hiddenCount).toBe(2);
+    expect(quietFirst.items.map((r) => r.item.id)).toEqual([
+      "pre-tool",
+      "human-msg",
+      "send-to-user",
+      "final-reply",
+      "err-item",
+    ]);
+
+    // WeakMap cache returns the exact same selection object on repeat reads.
+    const quietCached = selectLeadConversation(rows, binding, false);
+    expect(quietCached).toBe(quietFirst);
+
+    // Toggling "Show full activity" returns the complete raw trace untouched.
+    const raw = selectLeadConversation(rows, binding, true);
+    expect(raw.active).toBe(false);
+    expect(raw.hiddenCount).toBe(0);
+    expect(raw.items).toBe(rows);
+  });
+});
+
+describe("scoped pending cards and sticky ordering", () => {
+  it("routes all 4 card kinds strictly to the owning worker (environmentId, threadId, requestId) and preserves sticky front card", () => {
+    const workerShell = makeShell(ENV_B, WORKER_1, {
+      projectId: PROJ_B,
+      title: "Remote Worker",
+      hasPendingApprovals: true,
+      hasPendingUserInput: true,
+    } as never);
+
+    const pendingRequests: PendingThreadRequests = {
+      approvals: [
+        {
+          requestId: RuntimeRequestId.make("req-same"),
+          requestKind: "command",
+          createdAt: "2026-12-30T10:10:00.000Z",
+          detail: "npm test",
+          responseCapability: "live",
+        },
+      ],
+      userInputs: [
+        {
+          requestId: RuntimeRequestId.make("req-same"),
+          createdAt: "2026-12-30T10:09:00.000Z",
+          questions: [
+            {
+              id: "q1",
+              header: "Confirm",
+              question: "Deploy staging?",
+              options: [{ label: "Yes", description: "Deploy" }],
+              multiSelect: false,
+            },
+          ],
+          responseCapability: "live",
+          dismissible: true,
+        },
+      ],
+    };
+
+    const secretRow = makeRow(
+      {
+        id: TurnItemId.make("secret-1"),
+        type: "secret_request",
+        threadId: WORKER_1,
+        runId: RunId.make("run-1"),
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: NonNegativeInt.make(1),
+        status: "waiting",
+        title: null,
+        label: "API_TOKEN",
+        reason: "Authenticate",
+        secretStatus: "pending",
+        delivery: "file",
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:11:00.000Z"),
+        completedAt: null,
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:11:00.000Z"),
+      } as never,
+      0,
+    );
+    const signInRow = makeRow(
+      {
+        id: TurnItemId.make("signin-1"),
+        type: "system_notice",
+        threadId: WORKER_1,
+        runId: RunId.make("run-1"),
+        nodeId: null,
+        providerThreadId: ProviderThreadId.make("pt-1"),
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: NonNegativeInt.make(2),
+        status: "completed",
+        title: null,
+        message: "Sign in required",
+        mcpSignIn: { server: "linear", requested: true },
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:12:00.000Z"),
+        completedAt: null,
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:12:00.000Z"),
+      } as never,
+      1,
+    );
+
+    const cards = extractThreadPendingCards({
+      thread: workerShell,
+      pendingRequests,
+      visibleTurnItems: [secretRow, signInRow],
+    });
+
+    expect(cards.map((c) => c.kind)).toEqual(["approval", "question", "secret", "sign-in"]);
+    for (const card of cards) {
+      expect(card.target.environmentId).toBe(ENV_B);
+      expect(card.target.projectId).toBe(PROJ_B);
+      expect(card.target.threadId).toBe(WORKER_1);
+    }
+
+    // Same requestId across different kinds produces distinct scoped keys.
+    expect(cards[0]!.key).toBe(
+      scopedPendingCardKey(ENV_B, WORKER_1, "approval", RuntimeRequestId.make("req-same")),
+    );
+    expect(cards[1]!.key).toBe(
+      scopedPendingCardKey(ENV_B, WORKER_1, "question", RuntimeRequestId.make("req-same")),
+    );
+    expect(cards[0]!.key).not.toBe(cards[1]!.key);
+
+    // Sticky front ordering keeps the question in front while the user is answering it,
+    // even though approval has higher default priority.
+    const defaultOrdered = orderStickyPendingCards(cards, null);
+    expect(defaultOrdered[0]!.kind).toBe("approval");
+
+    const stickyOrdered = orderStickyPendingCards(cards, cards[1]!.key);
+    expect(stickyOrdered[0]!.key).toBe(cards[1]!.key);
+    expect(stickyOrdered[0]!.kind).toBe("question");
+  });
+
+  it("never redirects pending card targets through a rotated lead binding", () => {
+    const retiredLead = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-rotate",
+      role: "lead",
+      targetEnvironmentId: ENV_A,
+      targetProjectId: PROJ_A,
+      targetThreadId: LEAD_THREAD_G1,
+      generation: 1,
+      state: "retired",
+    });
+    const rotatedLead = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-rotate",
+      role: "lead",
+      targetEnvironmentId: ENV_A,
+      targetProjectId: PROJ_A,
+      targetThreadId: LEAD_THREAD_G2,
+      generation: 2,
+      state: "active",
+    });
+    const snapshot: LeadSupervisionSnapshot = {
+      bindings: [retiredLead, rotatedLead],
+      edges: [
+        {
+          child: { kind: "worker", environmentId: ENV_B, projectId: PROJ_B, threadId: WORKER_1 },
+          parent: rotatedLead.lead,
+          revision: NonNegativeInt.make(2),
+          ownership: "adopted",
+          changedAt: IsoDateTime.make("2026-12-30T10:20:00.000Z"),
+        },
+      ],
+    };
+
+    const workerShell = makeShell(ENV_B, WORKER_1, {
+      projectId: PROJ_B,
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("worker-q-1"),
+        kind: "user_input",
+        createdAt: DateTime.makeUnsafe("2026-12-30T10:21:00.000Z"),
+      },
+    });
+    const workerPending: PendingThreadRequests = {
+      approvals: [],
+      userInputs: [
+        {
+          requestId: RuntimeRequestId.make("worker-q-1"),
+          createdAt: "2026-12-30T10:21:00.000Z",
+          questions: [
+            {
+              id: "q1",
+              header: "Confirm",
+              question: "Proceed?",
+              options: [{ label: "Yes", description: "Go" }],
+              multiSelect: false,
+            },
+          ],
+          responseCapability: "live",
+          dismissible: false,
+        },
+      ],
+    };
+
+    const atoms = createLeadPendingRequestAtoms({
+      mergedSnapshotAtom: Atom.make(snapshot),
+      childThreadInputsAtom: () => Atom.make([]),
+      quietThreadShellAtom: (ref) =>
+        Atom.make(ref.environmentId === ENV_B && ref.threadId === WORKER_1 ? workerShell : null),
+      pendingRequestsAtom: (ref) =>
+        Atom.make(ref.environmentId === ENV_B && ref.threadId === WORKER_1 ? workerPending : null),
+      quietVisibleTurnItemsAtom: () => Atom.make([]),
+      freshnessByEnvironmentAtom: Atom.make(
+        new Map<EnvironmentId, "current" | "stale" | "unavailable">([
+          [ENV_A, "current"],
+          [ENV_B, "current"],
+        ]),
+      ),
+      quietThreadShellsAtom: Atom.make([workerShell]),
+    });
+
+    const registry = AtomRegistry.make();
+    const cards: ReadonlyArray<ScopedLeadPendingCard> = registry.get(
+      atoms.pendingCardsAtom({ environmentId: ENV_A, threadId: LEAD_THREAD_G2 }),
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.target).toMatchObject({
+      environmentId: ENV_B,
+      projectId: PROJ_B,
+      threadId: WORKER_1,
+      kind: "question",
+      requestId: RuntimeRequestId.make("worker-q-1"),
+    });
+  });
+
+  it("preserves saved ThreadGroup membership in thread lists", () => {
+    const groupedLead = makeShell(ENV_A, LEAD_THREAD_G1, {
+      group: {
+        id: "grp-release" as never,
+        name: "Release",
+        icon: { kind: "lucide", name: "folder", color: "blue" },
+      },
+    });
+    const partitioned = partitionThreadList({
+      threads: [groupedLead],
+      now: "2026-12-30T10:30:00.000Z",
+    });
+    expect(partitioned.visibleThreads).toHaveLength(1);
+    expect(partitioned.visibleThreads[0]?.group?.id).toBe("grp-release");
+  });
+});

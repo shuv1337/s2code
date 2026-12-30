@@ -1,4 +1,9 @@
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
+import { createLeadSupervisionAtoms } from "@t3tools/client-runtime/state/lead-supervision";
+import {
+  createLeadFullActivityStore,
+  createLeadPendingRequestAtoms,
+} from "@t3tools/client-runtime/state/lead-presentation";
 import { useAtomMount } from "@effect/atom-react";
 import {
   createEnvironmentThreadDetailAtoms,
@@ -152,6 +157,27 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
 });
+
+export const leadSupervision = createLeadSupervisionAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  configValueAtom: serverEnvironment.configValueAtom,
+  connectionPhaseAtom: shownConnectionPhaseAtom,
+  subscriptionAtom: serverEnvironment.leadSupervision,
+});
+
+const leadPresentation = createLeadPendingRequestAtoms({
+  mergedSnapshotAtom: leadSupervision.mergedSnapshotAtom,
+  childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
+  quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
+  pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
+  quietVisibleTurnItemsAtom: environmentThreadDetails.quietVisibleTurnItemsAtom,
+  freshnessByEnvironmentAtom: leadSupervision.freshnessByEnvironmentAtom,
+  quietThreadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
+});
+
+export const leadPendingCardsAtom = leadPresentation.pendingCardsAtom;
+export const leadWorkersAtom = leadPresentation.workersAtom;
+export const leadFullActivityStore = createLeadFullActivityStore("mobile-lead-show-full-activity");
 
 // Long enough for the opened screen to subscribe; its subscription keeps the thread after this.
 const OPENING_THREAD_HOLD_MS = 3_000;

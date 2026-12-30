@@ -83,7 +83,8 @@ import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
 import { useEnvironmentQuery } from "../../state/query";
-import { threadEnvironment } from "../../state/threads";
+import { deriveLeadStatus } from "@t3tools/client-runtime/state/lead-presentation";
+import { leadSupervision, leadWorkersAtom, threadEnvironment } from "../../state/threads";
 import {
   readEnvironmentScope,
   useEnvironmentScope,
@@ -188,6 +189,39 @@ export type SidebarProviderEntry = Pick<
   | "acpRegistryIconUrl"
   | "models"
 >;
+function SidebarLeadStatusLine(props: { readonly threadRef: ScopedThreadRef }) {
+  const m = useMessages();
+  const binding = useAtomValue(leadSupervision.activeLeadBindingAtom(props.threadRef));
+  const workers = useAtomValue(leadWorkersAtom(binding === null ? null : props.threadRef));
+  if (binding === null) return null;
+  const status = deriveLeadStatus(workers, m);
+  if (status === null) return null;
+  return (
+    <div
+      data-testid="sidebar-lead-status"
+      className={cn(
+        "mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-2xs",
+        status.needsUser ? "font-medium text-info" : "text-secondary-label",
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          status.needsUser
+            ? "bg-info"
+            : status.failed
+              ? "bg-destructive"
+              : status.working
+                ? "bg-foreground/60"
+                : "bg-muted-foreground/40",
+        )}
+      />
+      <span className="min-w-0 truncate">{status.label}</span>
+    </div>
+  );
+}
+
 function PendingSyncLabel() {
   return (
     <SharedTooltipTrigger
@@ -2384,6 +2418,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             </div>
           )}
           {metaLine}
+          <SidebarLeadStatusLine threadRef={threadRef} />
         </div>
       </ThreadHoverCardTrigger>
     </li>

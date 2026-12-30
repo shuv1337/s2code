@@ -1,4 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { deriveLeadRowSubtitle } from "@t3tools/client-runtime/state/lead-presentation";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
@@ -21,6 +23,7 @@ import {
   projectOrchestrationDescription,
   projectOrchestratorDisplayTitle,
 } from "@t3tools/client-runtime/state/project-orchestration";
+import { leadWorkersAtom } from "../../state/threads";
 import { useUiStateStore } from "../../uiStateStore";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { resolveSidebarRowAccessibility, resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -48,9 +51,10 @@ const SidebarOrchestratorRow = memo(function SidebarOrchestratorRow(props: {
   const { environmentId, onOpen, thread } = props;
   const gt = useGT();
   const m = useMessages();
-  const rowKey = scopedThreadKey(
-    scopeThreadRef(environmentId, projectOrchestratorThreadId(environmentId)),
-  );
+  const rowRef = scopeThreadRef(environmentId, projectOrchestratorThreadId(environmentId));
+  const rowKey = scopedThreadKey(rowRef);
+  const leadWorkers = useAtomValue(leadWorkersAtom(rowRef));
+  const leadSubtitle = deriveLeadRowSubtitle(leadWorkers, m);
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[rowKey]);
   const title = projectOrchestratorDisplayTitle(thread, m);
   const description = m(projectOrchestrationDescription);
@@ -139,8 +143,20 @@ const SidebarOrchestratorRow = memo(function SidebarOrchestratorRow(props: {
         }
       >
         <GitForkIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate font-medium" dir={textDirection(title)}>
-          {title}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium" dir={textDirection(title)}>
+            {title}
+          </span>
+          {leadSubtitle !== null ? (
+            <span
+              className={cn(
+                "block truncate text-2xs",
+                leadWorkers.needsUserCount > 0 ? "text-info" : "text-secondary-label",
+              )}
+            >
+              {leadSubtitle}
+            </span>
+          ) : null}
         </span>
         {environmentSubtitle ? (
           <span className="inline-flex max-w-[40%] shrink-0 items-center gap-1 overflow-hidden text-xs text-secondary-label">

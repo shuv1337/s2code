@@ -23,7 +23,13 @@ import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
-import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state/threads";
+import { deriveLeadStatus } from "@t3tools/client-runtime/state/lead-presentation";
+import {
+  leadSupervision,
+  leadWorkersAtom,
+  staleThreadRowEnvironmentIdsAtom,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type { ThreadMoveDestination } from "./threadOrder";
@@ -1490,6 +1496,34 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   );
 }, rowPropsEqual);
 
+function MobileThreadRowLeadStatus(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: EnvironmentThreadShell["id"];
+  readonly selected: boolean;
+  readonly mutedClassName: string;
+}) {
+  const m = useMessages();
+  const ref = { environmentId: props.environmentId, threadId: props.threadId };
+  const binding = useAtomValue(leadSupervision.activeLeadBindingAtom(ref));
+  const workers = useAtomValue(leadWorkersAtom(binding === null ? null : ref));
+  if (binding === null) return null;
+  const status = deriveLeadStatus(workers, m);
+  if (status === null) return null;
+  return (
+    <Text
+      className={cn(
+        "mt-0.5 text-xs",
+        status.needsUser && !props.selected
+          ? "font-t3-medium text-accent-foreground"
+          : props.mutedClassName,
+      )}
+      numberOfLines={1}
+    >
+      {status.label}
+    </Text>
+  );
+}
+
 export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly outline?: ThreadGroupRow | undefined;
   /** The last row under its group's heading: the connector ends here. */
@@ -2567,7 +2601,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             query={props.searchQuery ?? ""}
             selected={selected}
           />
-        ) : null
+        ) : (
+          <MobileThreadRowLeadStatus
+            environmentId={thread.environmentId}
+            threadId={thread.id}
+            selected={selected}
+            mutedClassName={
+              selected ? selectedThreadRowColors.mutedForegroundClassName : rowItemContent.tone.text
+            }
+          />
+        )
       }
     />
   );

@@ -1609,6 +1609,17 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverSubscribeOrchestratorWeights,
       idleTtlMs: 0,
     }),
+    /** Capability-gated logical lead supervision graph; callers gate on `capabilities.leadSupervision`. */
+    leadSupervision: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:lead-supervision",
+      tag: WS_METHODS.serverSubscribeLeadSupervision,
+      idleTtlMs: 0,
+    }),
+    dispatchLeadSupervision: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:dispatch-lead-supervision",
+      tag: WS_METHODS.serverDispatchLeadSupervision,
+      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+    }),
     clearOrchestratorTrials: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:clear-orchestrator-trials",
       tag: WS_METHODS.serverClearOrchestratorTrials,

@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { deriveLeadStatus } from "@t3tools/client-runtime/state/lead-presentation";
 import {
   orchestratorAccessSummary,
   orchestratorCommandsHint,
@@ -5,12 +7,14 @@ import {
 } from "@t3tools/client-runtime/state/orchestrator-weights";
 import { projectOrchestratorTitle } from "@t3tools/client-runtime/state/project-orchestration";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { mSource, msg, T, useMessages } from "gt-react";
 import { GitForkIcon } from "lucide-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 import { useOrchestratorWeights } from "../../state/orchestratorWeights";
+import { leadWorkersAtom } from "../../state/threads";
 import { Button } from "../ui/button";
 import { ComposerBanner } from "./ComposerBanner";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -43,7 +47,16 @@ export function orchestratorStatusBannerItem(
 }
 
 function WeightsHeadline(props: { readonly environmentId: EnvironmentId }) {
-  return useOrchestratorWeights(props.environmentId).headline;
+  const m = useMessages();
+  const { headline } = useOrchestratorWeights(props.environmentId);
+  const workers = useAtomValue(
+    leadWorkersAtom({
+      environmentId: props.environmentId,
+      threadId: projectOrchestratorThreadId(props.environmentId),
+    }),
+  );
+  const leadStatus = deriveLeadStatus(workers, m);
+  return leadStatus !== null ? `${leadStatus.label} · ${headline}` : headline;
 }
 
 function StatusActions(props: OrchestratorStatusBannerInput) {
