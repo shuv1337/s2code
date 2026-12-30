@@ -1,4 +1,5 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isProjectAssignment } from "@t3tools/contracts/environment";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
@@ -10,11 +11,14 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { supportsSharedResearch } from "../provider/orchestrationModels.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
@@ -130,6 +134,7 @@ export const layerFromProjectStore: Layer.Layer<
   RuntimePolicyV2,
   never,
   | ProjectStore.ProjectStoreV2
+  | ProjectionStore.ProjectionStoreV2
   | ProviderInstanceRegistry.ProviderInstanceRegistry
   | ServerSettings.ServerSettingsService
   | WorkspaceFolders.WorkspaceFolders
@@ -138,21 +143,95 @@ export const layerFromProjectStore: Layer.Layer<
   RuntimePolicyV2,
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
     const agentEnvironment = yield* AgentSourceControlEnvironment.AgentSourceControlEnvironment;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const environmentIdentity = yield* Effect.serviceOption(
+      ServerEnvironment.ServerEnvironmentIdentity,
+    );
+    const localEnvironmentId = Option.isSome(environmentIdentity)
+      ? yield* environmentIdentity.value.getEnvironmentId
+      : undefined;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const { managedPolicy } = serverSettings;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
+
+    const parentRefs = (
+      current: Pick<
+        OrchestrationV2AppThread,
+        "id" | "lineage" | "delegatedFrom" | "launchedFrom" | "forkedFrom"
+      >,
+    ): ReadonlyArray<{ readonly threadId: ThreadId; readonly local: boolean }> => {
+      const refs: Array<{ readonly threadId: ThreadId; readonly local: boolean }> = [];
+      if (current.lineage.rootThreadId !== current.id) {
+        refs.push({ threadId: current.lineage.rootThreadId, local: true });
+      }
+      if (current.lineage.parentThreadId !== null) {
+        refs.push({ threadId: current.lineage.parentThreadId, local: true });
+      }
+      if (current.forkedFrom !== null && "threadId" in current.forkedFrom) {
+        refs.push({ threadId: current.forkedFrom.threadId, local: true });
+      }
+      if (current.delegatedFrom != null) {
+        refs.push({
+          threadId: current.delegatedFrom.threadId,
+          local:
+            localEnvironmentId === undefined ||
+            current.delegatedFrom.environmentId === localEnvironmentId,
+        });
+      }
+      if (current.launchedFrom != null) {
+        refs.push({
+          threadId: current.launchedFrom.threadId,
+          local:
+            localEnvironmentId === undefined ||
+            current.launchedFrom.environmentId === undefined ||
+            current.launchedFrom.environmentId === localEnvironmentId,
+        });
+      }
+      return refs;
+    };
+
+    const hasProjectAssignmentAncestor = Effect.fn("RuntimePolicyV2.hasProjectAssignmentAncestor")(
+      function* (thread: OrchestrationV2AppThread) {
+        if (isProjectAssignment(thread.id)) return true;
+        const seen = new Set<ThreadId>([thread.id]);
+        const stack: Array<ThreadId> = [];
+        for (const ref of parentRefs(thread)) {
+          if (isProjectAssignment(ref.threadId)) return true;
+          if (ref.local && !seen.has(ref.threadId)) {
+            seen.add(ref.threadId);
+            stack.push(ref.threadId);
+          }
+        }
+        while (stack.length > 0) {
+          const nextId = stack.pop()!;
+          const record = yield* projections.getThreadRecords(nextId, []).pipe(
+            Effect.map(({ thread: ancestor }) => Option.some(ancestor)),
+            Effect.catchTags({
+              ProjectionStoreThreadNotFoundError: () => Effect.succeedNone,
+            }),
+          );
+          if (Option.isNone(record)) continue;
+          for (const ref of parentRefs(record.value)) {
+            if (isProjectAssignment(ref.threadId)) return true;
+            if (ref.local && !seen.has(ref.threadId)) {
+              seen.add(ref.threadId);
+              stack.push(ref.threadId);
+            }
+          }
+        }
+        return false;
+      },
+    );
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
-        const supportedRuntimeModes =
-          instance === undefined
-            ? undefined
-            : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
+        const snapshot = instance === undefined ? undefined : yield* instance.snapshot.getSnapshot;
+        const supportedRuntimeModes = snapshot?.supportedRuntimeModes;
         const cwd =
           input.thread.worktreePath ??
           (yield* projects.get(input.thread.projectId).pipe(
@@ -178,9 +257,31 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        // Research shares the checkout with any helpers. Plan mode alone does not sandbox tools.
+        const sharedResearch =
+          input.thread.interactionMode === "plan" &&
+          input.thread.worktreePath === null &&
+          (yield* hasProjectAssignmentAncestor(input.thread).pipe(
+            Effect.mapError(
+              (cause) =>
+                new RuntimePolicyResolveError({
+                  projectId: input.thread.projectId,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  cause,
+                }),
+            ),
+          ));
+        if (sharedResearch && (snapshot === undefined || !supportsSharedResearch(snapshot))) {
+          return yield* new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause: `Provider ${input.modelSelection.instanceId} cannot enforce a read-only sandbox for shared research.`,
+          });
+        }
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
+          ...(sharedResearch ? { sandboxPolicy: { type: "readOnly" } } : {}),
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
         };

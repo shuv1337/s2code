@@ -1,5 +1,9 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import {
+  isProjectAssignment,
+  projectOrchestratorThreadId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts/environment";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
@@ -15,6 +19,18 @@ export const projectOrchestrationTitle = msg("Project orchestration");
 export const projectOrchestrationDescription = msg(
   "Show Orchestrator above your threads. Describe work across projects in one conversation and follow linked tasks in Lineage. Turning this off keeps existing tasks running.",
 );
+
+/** Assigned projects own their conversation even when the management row is turned off. */
+export function isLocalProjectAssignment(
+  environmentId: EnvironmentId,
+  thread: { readonly id: ThreadId; readonly delegatedFrom?: ScopedThreadRef | null | undefined },
+) {
+  return (
+    isProjectAssignment(thread.id) &&
+    thread.delegatedFrom?.environmentId === environmentId &&
+    thread.delegatedFrom.threadId === projectOrchestratorThreadId(environmentId)
+  );
+}
 
 export function projectOrchestrationEnabled(
   config: Pick<ServerConfig, "environment" | "settings"> | null | undefined,

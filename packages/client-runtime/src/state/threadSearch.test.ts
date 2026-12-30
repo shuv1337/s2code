@@ -1,4 +1,8 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  PROJECT_ASSIGNMENT_THREAD_PREFIX,
+  projectOrchestratorThreadId,
+} from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2ThreadShell,
@@ -231,6 +235,7 @@ describe("searchThreadList", () => {
 });
 
 it("filters out subagents, remote delegates, side chats, workflow steps, archived, and departed threads", () => {
+  const assignmentId = PROJECT_ASSIGNMENT_THREAD_PREFIX + "local";
   const listedLineage = {
     rootThreadId: ThreadId.make("root"),
     parentThreadId: null,
@@ -238,6 +243,16 @@ it("filters out subagents, remote delegates, side chats, workflow steps, archive
   } as const;
   const rows = [
     { id: "ok", archivedAt: null, lineage: listedLineage },
+    {
+      id: assignmentId,
+      archivedAt: null,
+      lineage: listedLineage,
+      delegatedFrom: {
+        environmentId: envA,
+        threadId: projectOrchestratorThreadId(envA),
+        title: "Orchestrator",
+      },
+    },
     { id: "archived", archivedAt: "2026-10-01T00:00:00.000Z", lineage: listedLineage },
     {
       id: "subagent",
@@ -298,7 +313,11 @@ it("filters out subagents, remote delegates, side chats, workflow steps, archive
     id: ThreadId.make(row.id),
     environmentId: row.id === "moved-here" ? envB : envA,
   }));
-  expect(filterSearchableThreads(threads).map((thread) => thread.id)).toEqual(["ok", "moved-here"]);
+  expect(filterSearchableThreads(threads).map((thread) => thread.id)).toEqual([
+    "ok",
+    assignmentId,
+    "moved-here",
+  ]);
 });
 
 it("skips environments outside projectIdsByEnvironment", () => {

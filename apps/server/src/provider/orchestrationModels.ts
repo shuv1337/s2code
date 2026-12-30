@@ -1,6 +1,7 @@
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { Project } from "@t3tools/contracts/project";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   isProviderAvailable,
   type ServerProvider,
@@ -76,6 +77,20 @@ export function providerConstraints(
   return constraints;
 }
 
+export function supportsSharedResearch({
+  driver,
+  supportedRuntimeModes,
+}: Pick<ServerProvider, "driver" | "supportedRuntimeModes">): boolean {
+  // Only Codex and Claude enforce `sandboxPolicy: { type: "readOnly" }` across all runtime modes;
+  // other drivers ignore it, rely on workspace-write sandboxes, or defer to user prompts.
+  // Codex advertises read-only sandbox support as Supervised.
+  if (driver === "claudeAgent") return true;
+  if (driver === "codex") {
+    return !supportedRuntimeModes?.length || supportedRuntimeModes.includes("approval-required");
+  }
+  return false;
+}
+
 /** Provisional placement uses the full visible catalog. Explicit selections never fall back. */
 export function selectProjectModel(input: {
   readonly project: Project | undefined;
@@ -83,6 +98,8 @@ export function selectProjectModel(input: {
   readonly capable: ReadonlySet<ProviderInstanceId>;
   readonly settings: ServerSettings;
   readonly now: number;
+  readonly runtimeMode?: RuntimeMode;
+  readonly research?: boolean;
   readonly explicit?: ModelSelection | undefined;
   readonly inherited?: ModelSelection | undefined;
 }): ModelSelection | undefined {
@@ -98,7 +115,11 @@ export function selectProjectModel(input: {
     if (
       !resolveProjectProviderInstanceEnabled(settings, projectId, instanceId) ||
       providerConstraints(provider, capable.has(instanceId)).length > 0 ||
-      (supportedRuntimeModes?.length && !supportedRuntimeModes.includes("approval-required"))
+      (input.research && !supportsSharedResearch(provider)) ||
+      (supportedRuntimeModes?.length &&
+        !supportedRuntimeModes.some(
+          (mode) => !isRuntimeModeAbove(mode, input.runtimeMode ?? "approval-required"),
+        ))
     )
       continue;
     for (const { slug: model } of visibleModels(

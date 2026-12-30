@@ -1,3 +1,4 @@
+import { PROJECT_ASSIGNMENT_THREAD_PREFIX } from "@t3tools/contracts/environment";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import {
@@ -23,6 +24,11 @@ export const nonPlaceholderMessageCondition = (sql: SqlClient.SqlClient, row = "
   END COLLATE BINARY <> '${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT.replaceAll("'", "''")}'
 `);
 
+// GLOB treats percent signs in the encoded assignment namespace literally.
+const nestedDelegateSql = (alias: string) =>
+  `(json_type(${alias}.payload_json, '$.delegatedFrom') IS 'object'
+        AND ${alias}.thread_id NOT GLOB '${PROJECT_ASSIGNMENT_THREAD_PREFIX}*')`;
+
 const excludedThreadSql = (alias: string) => `
   ${alias}.deleted_at IS NOT NULL
   OR ${alias}.archived_at IS NOT NULL
@@ -32,13 +38,13 @@ const excludedThreadSql = (alias: string) => `
       json_extract(${alias}.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
       OR json_extract(${alias}.payload_json, '$.lineage.sideChat') IS 1
       OR json_extract(${alias}.payload_json, '$.lineage.workflowStep') IS 1
-      OR json_type(${alias}.payload_json, '$.delegatedFrom') IS 'object'
+      OR ${nestedDelegateSql(alias)}
       OR json_extract(${alias}.payload_json, '$.handoff.state') IS 'departed'
     )
   )
 `;
 
-/** Threads eligible for thread search (not archived, deleted, delegated, subagent, side chat, workflow step, or departed). */
+/** Threads eligible for thread search, including assignments listed in their own project. */
 export const searchableThreadCondition = (sql: SqlClient.SqlClient, alias = "threads") =>
   sql.literal(`(
   ${alias}.deleted_at IS NULL
@@ -49,7 +55,7 @@ export const searchableThreadCondition = (sql: SqlClient.SqlClient, alias = "thr
     json_valid(${alias}.payload_json) IS 1
     AND (
       json_extract(${alias}.payload_json, '$.lineage.workflowStep') IS 1
-      OR json_type(${alias}.payload_json, '$.delegatedFrom') IS 'object'
+      OR ${nestedDelegateSql(alias)}
       OR json_extract(${alias}.payload_json, '$.handoff.state') IS 'departed'
     )
   )
@@ -569,14 +575,18 @@ export const recreateMessageSearchTriggers = Effect.fn("MessageSearchIndex.recre
 );
 
 /**
- * Refills the search indexes from the messages table. They are keyed by
- * message rowid, so anything that may renumber or copy rows (VACUUM, a dev
- * database copy) rebuilds them instead of trusting them. Databases from before
- * the migration that adds one, or on an SQLite without FTS5 support for it, lack it.
+ * Indexes are keyed by message rowid, so VACUUM and dev copies must rebuild them.
+ * Older databases and SQLite builds without the required FTS5 options may lack either index.
+ * A backfill adds newly eligible threads by prefix without rebuilding unrelated history.
  */
 export const rebuildMessageSearch = Effect.fn("MessageSearchIndex.rebuild")(function* (
   sql: SqlClient.SqlClient,
+  backfill?: { readonly threadIdPrefix: string },
 ) {
+  const scope =
+    backfill === undefined
+      ? sql.literal("")
+      : sql`AND messages.thread_id GLOB ${backfill.threadIdPrefix + "*"}`;
   const text = (yield* hasTable(sql, "orchestration_v2_message_search"))
     ? yield* indexedText(sql)
     : null;
@@ -586,28 +596,30 @@ export const rebuildMessageSearch = Effect.fn("MessageSearchIndex.rebuild")(func
   yield* sql.withTransaction(
     Effect.gen(function* () {
       if (text !== null) {
-        yield* sql`
+        if (backfill === undefined)
+          yield* sql`
           INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search)
           VALUES ('delete-all')
         `;
         yield* sql`
-          INSERT INTO orchestration_v2_message_search (rowid, text)
+          INSERT OR REPLACE INTO orchestration_v2_message_search (rowid, text)
           SELECT messages.rowid, ${text("messages")}
           FROM orchestration_v2_projection_messages AS messages
-          WHERE ${indexedMessageCondition(sql)}
+          WHERE ${indexedMessageCondition(sql)} ${scope}
             AND json_extract(messages.payload_json, '$.text') IS NOT NULL
         `;
       }
       if (hasCjkIndex) {
-        yield* sql`
+        if (backfill === undefined)
+          yield* sql`
           INSERT INTO orchestration_v2_message_cjk_search (orchestration_v2_message_cjk_search)
           VALUES ('delete-all')
         `;
         yield* sql`
-          INSERT INTO orchestration_v2_message_cjk_search (rowid, text)
+          INSERT OR REPLACE INTO orchestration_v2_message_cjk_search (rowid, text)
           SELECT messages.rowid, messages.cjk_bigrams
           FROM orchestration_v2_projection_messages AS messages
-          WHERE messages.cjk_bigrams IS NOT NULL
+          WHERE messages.cjk_bigrams IS NOT NULL ${scope}
             AND ${indexedMessageCondition(sql)}
         `;
       }

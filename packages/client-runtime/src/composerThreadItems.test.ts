@@ -1,4 +1,8 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  PROJECT_ASSIGNMENT_THREAD_PREFIX,
+  projectOrchestratorThreadId,
+} from "@t3tools/contracts/environment";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -80,6 +84,7 @@ function shell(
 }
 
 it("ranks thread mentions like the palette and leaves out subagent, remote-delegate, and departed threads", () => {
+  const assignmentId = PROJECT_ASSIGNMENT_THREAD_PREFIX + "local";
   const items = matchComposerThreadItems({
     threadOpens: makeThreadOpenLedger(),
     shells: [
@@ -87,6 +92,13 @@ it("ranks thread mentions like the palette and leaves out subagent, remote-deleg
         updatedAt: "2026-10-20T00:00:00.000Z",
       }),
       shell("word", "Fix model picker"),
+      shell(assignmentId, "Model", {
+        delegatedFrom: {
+          environmentId,
+          threadId: projectOrchestratorThreadId(environmentId),
+          title: "Orchestrator",
+        },
+      }),
       shell("subagent", "Model review", {
         lineage: {
           rootThreadId: ThreadId.make("word"),
@@ -118,7 +130,11 @@ it("ranks thread mentions like the palette and leaves out subagent, remote-deleg
     query: "model",
     now: Date.parse("2026-10-23T00:00:00.000Z"),
   });
-  expect(items.map((item) => item.thread.threadId)).toEqual(["word", "newer-mid-word"]);
+  expect(items.map((item) => item.thread.threadId)).toEqual([
+    assignmentId,
+    "word",
+    "newer-mid-word",
+  ]);
 });
 
 it("also offers threads on linked machines, naming the machine, but no other machine's", () => {

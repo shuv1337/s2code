@@ -18,6 +18,7 @@ import ForkMigration0006 from "./ForkMigrations/0006_ProviderAccountUsageLimits.
 import ForkMigration0007 from "./ForkMigrations/0007_ProviderAccountUsageLimitResetAt.ts";
 import ForkMigration0008 from "./ForkMigrations/0008_IosPush.ts";
 import ForkMigration0009 from "./ForkMigrations/0009_ThreadBodyArchive.ts";
+import ForkMigration0010 from "./ForkMigrations/0010_ProjectAssignmentSearch.ts";
 
 export const FORK_MIGRATIONS_TABLE = "shuv_fork_sql_migrations";
 
@@ -31,6 +32,7 @@ export const forkMigrationEntries = [
   [7, "ProviderAccountUsageLimitResetAt", ForkMigration0007],
   [8, "IosPush", ForkMigration0008],
   [9, "ThreadBodyArchive", ForkMigration0009],
+  [10, "ProjectAssignmentSearch", ForkMigration0010],
 ] as const;
 
 export const forkMigrationManifest = forkMigrationEntries.map(([id, name]) => [id, name] as const);

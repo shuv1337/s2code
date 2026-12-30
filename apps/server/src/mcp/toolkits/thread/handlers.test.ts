@@ -4,9 +4,11 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  ProviderSessionId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { PROJECT_ASSIGNMENT_THREAD_PREFIX } from "@t3tools/contracts/environment";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -21,6 +23,7 @@ import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdap
 import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegistryMock.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 import { layer as layerHandlers, normalizeAnswerKeys, queueEntry } from "./handlers.ts";
 import { ThreadToolkit } from "./tools.ts";
 
@@ -178,3 +181,187 @@ it.effect("t3_queue edit keeps the context a person attached to the waiting mess
     ),
   );
 });
+
+it.effect(
+  "t3_thread_configure enforces a project assignment's destination-project defaultRuntimeMode ceiling",
+  () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const model = "gpt-5";
+    const clampedProjectId = ProjectId.make("project:clamped-assignment");
+    const clampedAssignmentId = ThreadId.make(PROJECT_ASSIGNMENT_THREAD_PREFIX + "clamped");
+    const widenedAssignmentId = ThreadId.make(PROJECT_ASSIGNMENT_THREAD_PREFIX + "widened");
+    const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      model,
+      cwd: process.cwd(),
+      capabilities: CodexProviderCapabilities,
+      turns: [],
+    });
+    const base = McpToolkitSupport.makeMcpTestBaseLayer({
+      name: "mcp-assignment-configure-ceiling",
+      adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
+      settings: {
+        projectSettingsOverrides: {
+          [clampedProjectId]: { defaultRuntimeMode: "approval-required" },
+        },
+      },
+    });
+    const layerDependencies = Layer.mergeAll(
+      base,
+      ThreadMetadataMcpService.layer.pipe(Layer.provide(base)),
+      ProviderRegistryMock.layer([
+        {
+          instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          checkedAt: "2026-08-01T00:00:00.000Z",
+          auth: { status: "authenticated" },
+          models: [
+            {
+              slug: model,
+              name: model,
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "agentMode",
+                    label: "Agent mode",
+                    type: "select",
+                    role: "mode",
+                    currentValue: "default",
+                    options: [
+                      { id: "default", label: "Default" },
+                      { id: "yolo", label: "Yolo" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+          skills: [],
+          slashCommands: [],
+        },
+      ]),
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-local"),
+        requestNamespace: "client:assignment-configure",
+        thread: undefined,
+        client: {
+          sessionId: "assignment-configure",
+          label: "Test",
+          access: "full-access" as const,
+        },
+        issuedAt: 0,
+        capabilities: new Set(["orchestration" as const]),
+      }),
+    );
+
+    const runConfigure = (
+      toolkit: Effect.Success<typeof ThreadToolkit>,
+      input: Parameters<typeof toolkit.handle<"t3_thread_configure">>[1],
+    ) =>
+      toolkit.handle("t3_thread_configure", input).pipe(
+        Stream.unwrap,
+        Stream.runLast,
+        Effect.map((last) => {
+          if (last._tag !== "Some") throw new Error("Expected a tool result");
+          return last.value;
+        }),
+      );
+
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const toolkit = yield* ThreadToolkit;
+      const ordinaryThreadId = ThreadId.make("thread:ordinary-supervised");
+      for (const [threadId, runtimeMode] of [
+        [clampedAssignmentId, "approval-required"],
+        [widenedAssignmentId, "full-access"],
+        [ordinaryThreadId, "approval-required"],
+      ] as const) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${threadId}`),
+          threadId,
+          projectId: clampedProjectId,
+          title: `Assignment ${runtimeMode}`,
+          modelSelection: { instanceId, model },
+          runtimeMode,
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+      }
+
+      // Clamped assignment cannot receive an agent-mode option even from a full-access caller.
+      const modePickRefused = yield* runConfigure(toolkit, {
+        threadId: clampedAssignmentId,
+        modelSelection: {
+          instanceId,
+          model,
+          options: [{ id: "agentMode", value: "yolo" }],
+        },
+      });
+      expect(modePickRefused).toMatchObject({
+        isFailure: true,
+        result: { code: "runtime_mode_escalation_denied" },
+      });
+
+      // Non-widening configuration still works on the clamped assignment.
+      const allowed = yield* runConfigure(toolkit, {
+        threadId: clampedAssignmentId,
+        autoSettle: false,
+      });
+      expect(allowed.isFailure).toBe(false);
+
+      // writesThreads also refuses targeting an assignment running above its project ceiling.
+      const targetAboveCeiling = yield* runConfigure(toolkit, {
+        threadId: widenedAssignmentId,
+        autoSettle: false,
+      });
+      expect(targetAboveCeiling).toMatchObject({
+        isFailure: true,
+        result: { code: "runtime_mode_escalation_denied" },
+      });
+
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("run:widened"),
+        threadId: widenedAssignmentId,
+        messageId: MessageId.make("msg:widened"),
+        text: "Work",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const callerScope = {
+        ...(yield* McpInvocationContext.McpInvocationContext),
+        thread: {
+          threadId: widenedAssignmentId,
+          providerInstanceId: instanceId,
+          providerSessionId: ProviderSessionId.make("s"),
+          subagent: false,
+        },
+        client: undefined,
+      };
+      expect(
+        yield* runConfigure(toolkit, {
+          threadId: ordinaryThreadId,
+          modelSelection: { instanceId, model, options: [{ id: "agentMode", value: "yolo" }] },
+        }).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, callerScope)),
+      ).toMatchObject({ isFailure: true, result: { code: "runtime_mode_escalation_denied" } });
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(layerHandlers).pipe(
+          Layer.provideMerge(layerDependencies),
+        ),
+      ),
+    );
+  },
+);

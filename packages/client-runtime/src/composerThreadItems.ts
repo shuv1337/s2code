@@ -5,6 +5,7 @@ import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/sh
 import { fileBasename } from "@t3tools/shared/path";
 
 import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
+import { isLocalProjectAssignment } from "./state/projectOrchestration.ts";
 import {
   filterWithoutMovedCopies,
   type ThreadOpenLedger,
@@ -100,7 +101,7 @@ export function matchComposerThreadItems(
         input.linkedEnvironments.has(shell.environmentId)) &&
       !(shell.environmentId === input.environmentId && shell.id === input.excludeThreadId) &&
       shell.archivedAt === null &&
-      shell.delegatedFrom == null &&
+      (shell.delegatedFrom == null || isLocalProjectAssignment(shell.environmentId, shell)) &&
       (isListedThreadLineage(shell.lineage) || isOwnSideChat(shell)),
   );
   const score = (shell: ComposerThreadCandidate, options: { readonly typos: boolean }) =>

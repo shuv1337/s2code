@@ -10,7 +10,11 @@ Turn on **Project orchestration** in **Settings → Labs** for the environment t
 
 Name each project and say what needs to stay on hold. The Orchestrator can use an available model for each assignment, or you can request a specific one. If that model is unavailable, the assignment stays on hold while independent work can continue. Code changes run in separate Git worktrees. Research can use a shared checkout.
 
-Follow the linked threads in **Lineage** to check results, answer questions and review approvals. Turning off the Lab removes the top entry and stops new project dispatches. Existing work continues, and turning it back on returns you to the same conversation. You can still use ordinary project threads for direct conversations.
+Assignments inherit the Orchestrator’s [permission mode](./permission-modes.md) within the limits of the project, provider and organization. Research stays in plan mode. A provider can still ask for approval.
+
+Open the assignment in the destination project to review the result or send a follow-up in the same thread. If running threads are grouped under **Working**, expand that section. You can also follow the link in **Lineage** to answer questions or review approvals.
+
+Turning off the Lab removes the top entry and stops new project dispatches. Existing work continues, and turning it back on returns you to the same conversation.
 
 ## Two kinds of subagents
 
