@@ -18,6 +18,7 @@ import {
   type LeadSupervisionErrorReason,
   type LeadSupervisionSnapshot,
   type LeadTarget,
+  type RemoteManagedThreadMarker,
   SupervisedSubject,
   SupervisionCommand,
   SupervisionCommandResult,
@@ -36,11 +37,13 @@ import { isRuntimeModeAbove, RuntimeMode } from "@t3tools/contracts/providerPoli
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -54,6 +57,8 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const MAX_SUPERVISION_DEPTH = 32;
+const REMOTE_PEER_CALL_TIMEOUT = Duration.seconds(10);
+const MAX_REMOTE_REVALIDATE_ATTEMPTS = 2;
 
 interface LeadBindingRow {
   readonly home_environment_id: string;
@@ -71,6 +76,8 @@ interface LeadBindingRow {
 interface SupervisionEdgeRow {
   readonly child_key: string;
   readonly child_kind: "lead" | "worker";
+  readonly child_environment_id: string | null;
+  readonly child_thread_id: string | null;
   readonly child_json: string;
   readonly parent_home_environment_id: string | null;
   readonly parent_lead_id: string | null;
@@ -92,14 +99,33 @@ export interface LeadSupervisionDispatchOptions {
 }
 
 export interface RemoteTargetVerification {
+  readonly canonicalThreadId?: ThreadId | undefined;
   readonly projectId: ProjectId;
   readonly runtimeMode: RuntimeMode;
   readonly isNativeSubagent?: boolean | undefined;
+  readonly archived?: boolean | undefined;
+  readonly movedTo?: boolean | undefined;
 }
 
 export type RemoteTargetVerifier = (
   target: LeadTarget,
 ) => Effect.Effect<RemoteTargetVerification | null, LeadSupervisionError>;
+
+export interface RemoteMarkerSyncRequest {
+  readonly targetEnvironmentId: EnvironmentId;
+  readonly marker: RemoteManagedThreadMarker;
+  readonly callerMaxRuntimeMode?: RuntimeMode | undefined;
+}
+
+export type RemoteMarkerSync = (
+  request: RemoteMarkerSyncRequest,
+) => Effect.Effect<boolean, LeadSupervisionError>;
+
+export interface SyncRemoteManagedMarkerOptions {
+  readonly linkSessionId: string;
+  readonly callerMaxRuntimeMode?: RuntimeMode | undefined;
+  readonly callerLinkOrigin?: OrchestrationV2LinkOrigin | undefined;
+}
 
 /** Optional remote target verifier; when unset, PeerMcpClient verifies remote targets or fails closed. */
 export const LeadSupervisionRemoteTargetVerifier = Context.Reference<
@@ -107,6 +133,14 @@ export const LeadSupervisionRemoteTargetVerifier = Context.Reference<
 >("t3/orchestration-v2/LeadSupervision/RemoteTargetVerifier", {
   defaultValue: () => undefined,
 });
+
+/** Optional remote marker sync hook; when unset, PeerMcpClient syncs markers on peer hosts or fails closed. */
+export const LeadSupervisionRemoteMarkerSync = Context.Reference<RemoteMarkerSync | undefined>(
+  "t3/orchestration-v2/LeadSupervision/RemoteMarkerSync",
+  {
+    defaultValue: () => undefined,
+  },
+);
 
 export interface LeadRotationEvent {
   readonly lead: LeadRef;
@@ -130,6 +164,11 @@ interface VerifiedTargetInfo {
   readonly runtimeMode: RuntimeMode;
 }
 
+interface MissingRemoteTargetError {
+  readonly _tag: "MissingRemoteTarget";
+  readonly target: LeadTarget;
+}
+
 const RemoteThreadReadSummary = Schema.Struct({
   thread: Schema.Struct({
     threadId: ThreadId,
@@ -137,7 +176,21 @@ const RemoteThreadReadSummary = Schema.Struct({
     runtimeMode: Schema.optional(RuntimeMode),
     creationSource: Schema.optional(Schema.String),
     relationshipToParent: Schema.optional(Schema.NullOr(Schema.String)),
+    archived: Schema.optional(Schema.Boolean),
+    movedTo: Schema.optional(
+      Schema.NullOr(
+        Schema.Struct({
+          environmentId: EnvironmentId,
+          label: Schema.String,
+          threadId: ThreadId,
+        }),
+      ),
+    ),
   }),
+});
+
+const RemoteMarkerSyncResponse = Schema.Struct({
+  remoteMarked: Schema.optionalKey(Schema.Boolean),
 });
 
 const decodeCommand = Schema.decodeUnknownEffect(SupervisionCommand);
@@ -147,6 +200,9 @@ const decodeResultJson = Schema.decodeUnknownEffect(
 );
 const encodeResultJson = Schema.encodeEffect(Schema.fromJsonString(SupervisionCommandResult));
 const encodeSubjectJson = Schema.encodeEffect(Schema.fromJsonString(SupervisedSubject));
+
+const remoteTargetCacheKey = (target: LeadTarget): string =>
+  JSON.stringify([target.environmentId, target.projectId, target.threadId]);
 
 const failSupervision = (reason: LeadSupervisionErrorReason, detail: string) =>
   Effect.fail(
@@ -197,6 +253,13 @@ const sameLinkOrigin = (
 const hasCallerRestrictions = (options?: LeadSupervisionDispatchOptions): boolean =>
   options?.callerMaxRuntimeMode !== undefined || options?.callerLinkOrigin !== undefined;
 
+const isThreadInactive = (thread: {
+  readonly deletedAt: DateTime.Utc | null;
+  readonly archivedAt: DateTime.Utc | null;
+  readonly handoff?: { readonly state: string } | null | undefined;
+}): boolean =>
+  thread.deletedAt !== null || thread.archivedAt !== null || thread.handoff?.state === "departed";
+
 export class LeadSupervision extends Context.Service<
   LeadSupervision,
   {
@@ -208,6 +271,10 @@ export class LeadSupervision extends Context.Service<
       command: SupervisionCommand,
       options?: LeadSupervisionDispatchOptions,
     ) => Effect.Effect<SupervisionCommandResult, LeadSupervisionError>;
+    readonly syncRemoteManagedMarker: (
+      marker: RemoteManagedThreadMarker,
+      options: SyncRemoteManagedMarkerOptions,
+    ) => Effect.Effect<boolean, LeadSupervisionError>;
     readonly getActiveBinding: (
       lead: LeadRef,
     ) => Effect.Effect<LeadBinding | null, LeadSupervisionError>;
@@ -235,6 +302,7 @@ const make = Effect.gen(function* () {
   const environmentIdentity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const hereId = yield* environmentIdentity.getEnvironmentId;
   const customRemoteVerifier = yield* LeadSupervisionRemoteTargetVerifier;
+  const customRemoteMarkerSync = yield* LeadSupervisionRemoteMarkerSync;
   const peerMcpClient = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
   const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const lock = yield* Semaphore.make(1);
@@ -278,8 +346,9 @@ const make = Effect.gen(function* () {
       ORDER BY home_environment_id, lead_id, generation DESC
     `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("Failed to read lead bindings."));
     const edgeRows = yield* sql<SupervisionEdgeRow>`
-      SELECT child_key, child_kind, child_json, parent_home_environment_id, parent_lead_id,
-        previous_parent_home_environment_id, previous_parent_lead_id, revision, ownership, changed_at
+      SELECT child_key, child_kind, child_environment_id, child_thread_id, child_json,
+        parent_home_environment_id, parent_lead_id, previous_parent_home_environment_id,
+        previous_parent_lead_id, revision, ownership, changed_at
       FROM shuv_supervision_edges
       ORDER BY child_key
     `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("Failed to read supervision edges."));
@@ -289,11 +358,17 @@ const make = Effect.gen(function* () {
     } satisfies LeadSupervisionSnapshot;
   });
 
-  const publishSnapshot = Effect.fnUntraced(function* () {
-    const snap = yield* readSnapshotUnsafe();
-    const seq = yield* Ref.updateAndGet(sequence, (current) => current + 1);
-    yield* PubSub.publish(updates, { seq, snapshot: snap });
-    return snap;
+  const publishSnapshotReliably = Effect.fnUntraced(function* () {
+    yield* Effect.gen(function* () {
+      const snap = yield* readSnapshotUnsafe();
+      const seq = yield* Ref.updateAndGet(sequence, (current) => current + 1);
+      yield* PubSub.publish(updates, { seq, snapshot: snap });
+    }).pipe(
+      Effect.retry(Schedule.recurs(2)),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("lead supervision snapshot publication failed after commit", { cause }),
+      ),
+    );
   });
 
   const readLocalThread = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -301,6 +376,20 @@ const make = Effect.gen(function* () {
       .findThread(threadId)
       .pipe(mapPersistenceError("Failed to read local thread projection."));
   });
+
+  const withRemoteTimeout = <A>(
+    effect: Effect.Effect<A, LeadSupervisionError>,
+    detail: string,
+  ): Effect.Effect<A, LeadSupervisionError> =>
+    effect.pipe(
+      Effect.timeoutOption(REMOTE_PEER_CALL_TIMEOUT),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => failSupervision("target_unavailable", detail),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
 
   const verifyRemoteTarget = Effect.fnUntraced(function* (
     target: LeadTarget,
@@ -314,46 +403,66 @@ const make = Effect.gen(function* () {
     }
     let verified: RemoteTargetVerification | null;
     if (customRemoteVerifier !== undefined) {
-      verified = yield* customRemoteVerifier(target);
+      verified = yield* withRemoteTimeout(
+        customRemoteVerifier(target),
+        "Remote supervision target verification timed out.",
+      );
     } else if (Option.isSome(peerMcpClient)) {
-      const response = yield* peerMcpClient.value
-        .call({
-          environmentId: target.environmentId,
-          tool: "t3_thread_read",
-          arguments: { threadId: target.threadId, limit: 1 },
-          limits: {
-            runtimeMode: options?.callerMaxRuntimeMode ?? "approval-required",
-            interactionMode: "plan",
-          },
-          success: RemoteThreadReadSummary,
-        })
-        .pipe(
-          Effect.tapError((cause) =>
-            Effect.logWarning("remote supervision target verification failed", {
-              environmentId: target.environmentId,
-              threadId: target.threadId,
-              cause,
-            }),
-          ),
-          Effect.mapError(
-            () =>
-              new LeadSupervisionError({
-                reason: "target_unavailable",
-                detail: TrimmedNonEmptyString.make(
-                  "Remote supervision target could not be verified on its host environment.",
-                ),
+      const response = yield* withRemoteTimeout(
+        peerMcpClient.value
+          .call({
+            environmentId: target.environmentId,
+            tool: "t3_thread_read",
+            arguments: { threadId: target.threadId, limit: 1 },
+            limits: {
+              runtimeMode: options?.callerMaxRuntimeMode ?? "approval-required",
+              interactionMode: "plan",
+            },
+            success: RemoteThreadReadSummary,
+          })
+          .pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("remote supervision target verification failed", {
+                environmentId: target.environmentId,
+                threadId: target.threadId,
+                cause,
               }),
+            ),
+            Effect.mapError(
+              () =>
+                new LeadSupervisionError({
+                  reason: "target_unavailable",
+                  detail: TrimmedNonEmptyString.make(
+                    "Remote supervision target could not be verified on its host environment.",
+                  ),
+                }),
+            ),
           ),
-        );
-      if (response.thread.projectId === undefined || response.thread.runtimeMode === undefined) {
+        "Remote supervision target verification timed out.",
+      );
+      if (response.thread.threadId !== target.threadId) {
         return yield* failSupervision(
           "target_unavailable",
-          "Remote target verification omitted projectId or runtimeMode.",
+          "Remote target threadId did not match the canonical threadId reported by its host.",
+        );
+      }
+      if (
+        response.thread.projectId === undefined ||
+        response.thread.runtimeMode === undefined ||
+        response.thread.creationSource === undefined ||
+        response.thread.relationshipToParent === undefined
+      ) {
+        return yield* failSupervision(
+          "target_unavailable",
+          "Remote target verification omitted required projectId, runtimeMode, or provenance fields.",
         );
       }
       verified = {
+        canonicalThreadId: response.thread.threadId,
         projectId: response.thread.projectId,
         runtimeMode: response.thread.runtimeMode,
+        archived: response.thread.archived === true,
+        movedTo: response.thread.movedTo != null,
         isNativeSubagent:
           response.thread.relationshipToParent === "subagent" &&
           response.thread.creationSource === "provider",
@@ -361,18 +470,22 @@ const make = Effect.gen(function* () {
     } else {
       return yield* failSupervision(
         "target_unavailable",
-        "Remote supervision target cannot be bound or adopted without host verification.",
+        "Remote supervision target cannot be adopted without host verification.",
       );
     }
 
     if (
       verified === null ||
+      (verified.canonicalThreadId !== undefined &&
+        verified.canonicalThreadId !== target.threadId) ||
       verified.projectId !== target.projectId ||
+      verified.archived === true ||
+      verified.movedTo === true ||
       verified.isNativeSubagent === true
     ) {
       return yield* failSupervision(
         "target_unavailable",
-        "Remote target thread is unavailable, mismatched with projectId, or is a provider-native subagent.",
+        "Remote target thread is unavailable, archived, moved, mismatched, or is a provider-native subagent.",
       );
     }
     if (
@@ -381,63 +494,124 @@ const make = Effect.gen(function* () {
     ) {
       return yield* failSupervision(
         "capability_denied",
-        "Caller cannot bind, rotate, retire, or supervise a remote thread running above its permitted runtime mode.",
+        "Caller cannot supervise, detach, or retire a remote thread running above its permitted runtime mode.",
       );
     }
     return { runtimeMode: verified.runtimeMode };
   });
 
-  const resolveTargetAccess = Effect.fnUntraced(function* (
+  const pushRemoteManagedMarker = Effect.fnUntraced(function* (
+    target: LeadTarget,
+    supervisor: LeadRef,
+    managed: boolean,
+    options?: LeadSupervisionDispatchOptions,
+  ): Effect.fn.Return<boolean, LeadSupervisionError> {
+    if (target.environmentId === hereId) return managed;
+    const marker: RemoteManagedThreadMarker = {
+      threadId: target.threadId,
+      projectId: target.projectId,
+      supervisorEnvironmentId: supervisor.homeEnvironmentId,
+      supervisorLeadId: supervisor.leadId,
+      managed,
+    };
+    if (customRemoteMarkerSync !== undefined) {
+      return yield* withRemoteTimeout(
+        customRemoteMarkerSync({
+          targetEnvironmentId: target.environmentId,
+          marker,
+          callerMaxRuntimeMode: options?.callerMaxRuntimeMode,
+        }),
+        "Remote supervision marker sync timed out.",
+      );
+    }
+    if (Option.isNone(peerMcpClient)) {
+      return yield* failSupervision(
+        "target_unavailable",
+        "Remote supervision marker cannot be synced without a peer connection.",
+      );
+    }
+    const response = yield* withRemoteTimeout(
+      peerMcpClient.value
+        .call({
+          environmentId: target.environmentId,
+          tool: "t3_lead_supervision",
+          arguments: { remoteMarker: marker },
+          limits: {
+            runtimeMode: options?.callerMaxRuntimeMode ?? "full-access",
+            interactionMode: "default",
+          },
+          success: RemoteMarkerSyncResponse,
+        })
+        .pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("remote supervision marker sync failed", {
+              environmentId: target.environmentId,
+              threadId: target.threadId,
+              managed,
+              cause,
+            }),
+          ),
+          Effect.mapError((cause) =>
+            cause.code === "capability_denied"
+              ? new LeadSupervisionError({
+                  reason: "capability_denied",
+                  detail: TrimmedNonEmptyString.make(cause.message),
+                })
+              : new LeadSupervisionError({
+                  reason: "target_unavailable",
+                  detail: TrimmedNonEmptyString.make(
+                    "Remote host rejected or could not persist supervision marker.",
+                  ),
+                }),
+          ),
+        ),
+      "Remote supervision marker sync timed out.",
+    );
+    return response.remoteMarked === managed;
+  });
+
+  const bestEffortClearRemoteMarker = Effect.fnUntraced(function* (
+    target: LeadTarget,
+    supervisor: LeadRef,
+    options?: LeadSupervisionDispatchOptions,
+  ) {
+    if (target.environmentId === hereId) return;
+    yield* pushRemoteManagedMarker(target, supervisor, false, options).pipe(
+      Effect.asVoid,
+      Effect.catchCause((cause) =>
+        Effect.logWarning("best-effort remote supervision marker clear failed", {
+          environmentId: target.environmentId,
+          threadId: target.threadId,
+          supervisor,
+          cause,
+        }),
+      ),
+    );
+  });
+
+  const resolveLocalTargetAccess = Effect.fnUntraced(function* (
     target: LeadTarget,
     options: LeadSupervisionDispatchOptions | undefined,
-    remoteCache: ReadonlyMap<string, VerifiedTargetInfo> | undefined,
     flags?: { readonly allowInactiveLocal?: boolean | undefined },
   ): Effect.fn.Return<VerifiedTargetInfo | null, LeadSupervisionError> {
-    if (target.environmentId !== hereId) {
-      if (options?.callerLinkOrigin !== undefined) {
-        return yield* failSupervision(
-          "capability_denied",
-          "A linked caller may only supervise threads created within its own link.",
-        );
-      }
-      const cacheKey = `${target.environmentId}:${target.projectId}:${target.threadId}`;
-      const cached = remoteCache?.get(cacheKey);
-      if (cached !== undefined) {
-        if (
-          options?.callerMaxRuntimeMode !== undefined &&
-          isRuntimeModeAbove(cached.runtimeMode, options.callerMaxRuntimeMode)
-        ) {
-          return yield* failSupervision(
-            "capability_denied",
-            "Caller cannot bind, rotate, retire, or supervise a remote thread running above its permitted runtime mode.",
-          );
-        }
-        return cached;
-      }
-      return yield* verifyRemoteTarget(target, options);
-    }
-
     const thread = yield* readLocalThread(target.threadId);
     const allowInactiveLocal = flags?.allowInactiveLocal === true;
     if (thread === null) {
       if (!allowInactiveLocal || hasCallerRestrictions(options)) {
         return yield* failSupervision(
           "target_unavailable",
-          "Target thread is unavailable, archived, deleted, mismatched with projectId, or is a provider-native subagent.",
+          "Target thread is unavailable, archived, deleted, moved, mismatched with projectId, or is a provider-native subagent.",
         );
       }
       return null;
     }
     if (
       thread.projectId !== target.projectId ||
-      (!allowInactiveLocal &&
-        (thread.deletedAt !== null ||
-          thread.archivedAt !== null ||
-          isProviderNativeSubagentThread(thread)))
+      (!allowInactiveLocal && (isThreadInactive(thread) || isProviderNativeSubagentThread(thread)))
     ) {
       return yield* failSupervision(
         "target_unavailable",
-        "Target thread is unavailable, archived, deleted, mismatched with projectId, or is a provider-native subagent.",
+        "Target thread is unavailable, archived, deleted, moved, mismatched with projectId, or is a provider-native subagent.",
       );
     }
     if (
@@ -461,12 +635,44 @@ const make = Effect.gen(function* () {
     return { runtimeMode: thread.runtimeMode };
   });
 
-  const resolveTargetInfo = Effect.fnUntraced(function* (
+  /** Resolves target access inside the transaction without ever performing network I/O under lock. */
+  const resolveTargetAccessInTx = Effect.fnUntraced(function* (
     target: LeadTarget,
-    options?: LeadSupervisionDispatchOptions,
-    remoteCache?: ReadonlyMap<string, VerifiedTargetInfo>,
-  ): Effect.fn.Return<VerifiedTargetInfo, LeadSupervisionError> {
-    const info = yield* resolveTargetAccess(target, options, remoteCache);
+    options: LeadSupervisionDispatchOptions | undefined,
+    remoteCache: ReadonlyMap<string, VerifiedTargetInfo>,
+    flags?: { readonly allowInactiveLocal?: boolean | undefined },
+  ): Effect.fn.Return<VerifiedTargetInfo | null, LeadSupervisionError | MissingRemoteTargetError> {
+    if (target.environmentId !== hereId) {
+      if (options?.callerLinkOrigin !== undefined) {
+        return yield* failSupervision(
+          "capability_denied",
+          "A linked caller may only supervise threads created within its own link.",
+        );
+      }
+      const cached = remoteCache.get(remoteTargetCacheKey(target));
+      if (cached === undefined) {
+        return yield* Effect.fail({ _tag: "MissingRemoteTarget", target } as const);
+      }
+      if (
+        options?.callerMaxRuntimeMode !== undefined &&
+        isRuntimeModeAbove(cached.runtimeMode, options.callerMaxRuntimeMode)
+      ) {
+        return yield* failSupervision(
+          "capability_denied",
+          "Caller cannot supervise, detach, or retire a remote thread running above its permitted runtime mode.",
+        );
+      }
+      return cached;
+    }
+    return yield* resolveLocalTargetAccess(target, options, flags);
+  });
+
+  const resolveTargetInfoInTx = Effect.fnUntraced(function* (
+    target: LeadTarget,
+    options: LeadSupervisionDispatchOptions | undefined,
+    remoteCache: ReadonlyMap<string, VerifiedTargetInfo>,
+  ): Effect.fn.Return<VerifiedTargetInfo, LeadSupervisionError | MissingRemoteTargetError> {
+    const info = yield* resolveTargetAccessInTx(target, options, remoteCache);
     if (info === null) {
       return yield* failSupervision("target_unavailable", "Target thread is unavailable.");
     }
@@ -510,8 +716,9 @@ const make = Effect.gen(function* () {
 
   const queryEdgeByChildKey = Effect.fnUntraced(function* (childKey: string) {
     const rows = yield* sql<SupervisionEdgeRow>`
-      SELECT child_key, child_kind, child_json, parent_home_environment_id, parent_lead_id,
-        previous_parent_home_environment_id, previous_parent_lead_id, revision, ownership, changed_at
+      SELECT child_key, child_kind, child_environment_id, child_thread_id, child_json,
+        parent_home_environment_id, parent_lead_id, previous_parent_home_environment_id,
+        previous_parent_lead_id, revision, ownership, changed_at
       FROM shuv_supervision_edges
       WHERE child_key = ${childKey} LIMIT 1
     `.pipe(mapPersistenceError("Failed to load supervision edge."));
@@ -520,12 +727,13 @@ const make = Effect.gen(function* () {
 
   const queryActiveWorkerEdgeByTarget = Effect.fnUntraced(function* (ref: ScopedThreadRef) {
     const rows = yield* sql<SupervisionEdgeRow>`
-      SELECT child_key, child_kind, child_json, parent_home_environment_id, parent_lead_id,
-        previous_parent_home_environment_id, previous_parent_lead_id, revision, ownership, changed_at
+      SELECT child_key, child_kind, child_environment_id, child_thread_id, child_json,
+        parent_home_environment_id, parent_lead_id, previous_parent_home_environment_id,
+        previous_parent_lead_id, revision, ownership, changed_at
       FROM shuv_supervision_edges
       WHERE child_kind = 'worker'
-        AND json_extract(child_json, '$.environmentId') = ${ref.environmentId}
-        AND json_extract(child_json, '$.threadId') = ${ref.threadId}
+        AND child_environment_id = ${ref.environmentId}
+        AND child_thread_id = ${ref.threadId}
         AND parent_lead_id IS NOT NULL
       LIMIT 1
     `.pipe(mapPersistenceError("Failed to load active worker supervision edge."));
@@ -534,8 +742,9 @@ const make = Effect.gen(function* () {
 
   const queryDirectChildEdges = Effect.fnUntraced(function* (lead: LeadRef) {
     const rows = yield* sql<SupervisionEdgeRow>`
-      SELECT child_key, child_kind, child_json, parent_home_environment_id, parent_lead_id,
-        previous_parent_home_environment_id, previous_parent_lead_id, revision, ownership, changed_at
+      SELECT child_key, child_kind, child_environment_id, child_thread_id, child_json,
+        parent_home_environment_id, parent_lead_id, previous_parent_home_environment_id,
+        previous_parent_lead_id, revision, ownership, changed_at
       FROM shuv_supervision_edges
       WHERE parent_home_environment_id = ${lead.homeEnvironmentId}
         AND parent_lead_id = ${lead.leadId}
@@ -544,126 +753,115 @@ const make = Effect.gen(function* () {
     return yield* Effect.forEach(rows, edgeFromRow);
   });
 
+  const detachEdgeRow = Effect.fnUntraced(function* (
+    row: SupervisionEdgeRow,
+    previousParent: LeadRef,
+    nowIso: IsoDateTime,
+  ) {
+    const nextRevision = NonNegativeInt.make(row.revision + 1);
+    yield* sql`
+      UPDATE shuv_supervision_edges
+      SET parent_home_environment_id = NULL, parent_lead_id = NULL,
+        previous_parent_home_environment_id = ${previousParent.homeEnvironmentId},
+        previous_parent_lead_id = ${previousParent.leadId},
+        revision = ${nextRevision}, changed_at = ${nowIso}
+      WHERE child_key = ${row.child_key}
+    `.pipe(mapPersistenceError("Failed to detach supervised child edge."));
+    return yield* edgeFromRow({
+      ...row,
+      parent_home_environment_id: null,
+      parent_lead_id: null,
+      previous_parent_home_environment_id: previousParent.homeEnvironmentId,
+      previous_parent_lead_id: previousParent.leadId,
+      revision: nextRevision,
+      changed_at: nowIso,
+    });
+  });
+
   const detachDirectChildren = Effect.fnUntraced(function* (lead: LeadRef, nowIso: IsoDateTime) {
     const rows = yield* sql<SupervisionEdgeRow>`
-      SELECT child_key, child_kind, child_json, parent_home_environment_id, parent_lead_id,
-        previous_parent_home_environment_id, previous_parent_lead_id, revision, ownership, changed_at
+      SELECT child_key, child_kind, child_environment_id, child_thread_id, child_json,
+        parent_home_environment_id, parent_lead_id, previous_parent_home_environment_id,
+        previous_parent_lead_id, revision, ownership, changed_at
       FROM shuv_supervision_edges
       WHERE parent_home_environment_id = ${lead.homeEnvironmentId}
         AND parent_lead_id = ${lead.leadId}
       ORDER BY child_key
     `.pipe(mapPersistenceError("Failed to load supervised children for detachment."));
-    const detached: Array<SupervisionEdge> = [];
-    for (const row of rows) {
-      const nextRevision = NonNegativeInt.make(row.revision + 1);
-      yield* sql`
-        UPDATE shuv_supervision_edges
-        SET parent_home_environment_id = NULL, parent_lead_id = NULL,
-          previous_parent_home_environment_id = ${lead.homeEnvironmentId},
-          previous_parent_lead_id = ${lead.leadId},
-          revision = ${nextRevision}, changed_at = ${nowIso}
-        WHERE child_key = ${row.child_key}
-      `.pipe(mapPersistenceError("Failed to detach supervised child edge."));
-      detached.push(
-        yield* edgeFromRow({
-          ...row,
-          parent_home_environment_id: null,
-          parent_lead_id: null,
-          previous_parent_home_environment_id: lead.homeEnvironmentId,
-          previous_parent_lead_id: lead.leadId,
-          revision: nextRevision,
-          changed_at: nowIso,
-        }),
-      );
-    }
-    return detached;
+    return yield* Effect.forEach(rows, (row) => detachEdgeRow(row, lead, nowIso));
   });
 
-  /** Pre-verifies remote targets outside the SQLite transaction while holding the mutation lock. */
-  const preverifyRemoteTargets = Effect.fnUntraced(function* (
-    command: SupervisionCommand,
+  const verifyIntoCache = Effect.fnUntraced(function* (
+    cache: Map<string, VerifiedTargetInfo>,
+    target: LeadTarget,
     options?: LeadSupervisionDispatchOptions,
   ) {
-    const cache = new Map<string, VerifiedTargetInfo>();
-    const verifyIfRemote = (target: LeadTarget, verifyOptions?: LeadSupervisionDispatchOptions) =>
-      target.environmentId === hereId
-        ? Effect.void
-        : Effect.gen(function* () {
-            const key = `${target.environmentId}:${target.projectId}:${target.threadId}`;
-            const cached = cache.get(key);
-            if (cached !== undefined) {
-              if (verifyOptions?.callerLinkOrigin !== undefined) {
-                return yield* failSupervision(
-                  "capability_denied",
-                  "A linked caller may only supervise threads created within its own link.",
-                );
-              }
-              if (
-                verifyOptions?.callerMaxRuntimeMode !== undefined &&
-                isRuntimeModeAbove(cached.runtimeMode, verifyOptions.callerMaxRuntimeMode)
-              ) {
-                return yield* failSupervision(
-                  "capability_denied",
-                  "Caller cannot bind, rotate, retire, or supervise a remote thread running above its permitted runtime mode.",
-                );
-              }
-              return;
-            }
-            cache.set(key, yield* verifyRemoteTarget(target, verifyOptions));
-          });
+    if (target.environmentId === hereId) return;
+    const key = remoteTargetCacheKey(target);
+    const cached = cache.get(key);
+    if (cached !== undefined) {
+      if (options?.callerLinkOrigin !== undefined) {
+        return yield* failSupervision(
+          "capability_denied",
+          "A linked caller may only supervise threads created within its own link.",
+        );
+      }
+      if (
+        options?.callerMaxRuntimeMode !== undefined &&
+        isRuntimeModeAbove(cached.runtimeMode, options.callerMaxRuntimeMode)
+      ) {
+        return yield* failSupervision(
+          "capability_denied",
+          "Caller cannot supervise, detach, or retire a remote thread running above its permitted runtime mode.",
+        );
+      }
+      return;
+    }
+    cache.set(key, yield* verifyRemoteTarget(target, options));
+  });
 
+  /** Pre-verifies remote targets OUTSIDE the service semaphore and SQLite transaction. */
+  const preverifyRemoteTargets = Effect.fnUntraced(function* (
+    command: SupervisionCommand,
+    options: LeadSupervisionDispatchOptions | undefined,
+    cache: Map<string, VerifiedTargetInfo>,
+  ) {
     switch (command.type) {
       case "lead.bind": {
-        yield* verifyIfRemote(command.target, options);
-        const active = yield* queryActiveBinding(command.lead);
-        if (active !== null) yield* verifyIfRemote(active.target, options);
-        const ownEdge = yield* queryEdgeByChildKey(leadRefKey(command.lead));
-        if (ownEdge?.parent != null) {
-          const parentActive = yield* queryActiveBinding(ownEdge.parent);
-          if (parentActive !== null) yield* verifyIfRemote(parentActive.target, options);
+        if (command.lead.homeEnvironmentId !== hereId || command.target.environmentId !== hereId) {
+          return yield* failSupervision(
+            "target_unavailable",
+            "Logical lead bindings must belong to and target a physical thread on the local environment.",
+          );
         }
         for (const edge of yield* queryDirectChildEdges(command.lead)) {
-          const childTarget =
-            edge.child.kind === "worker"
-              ? edge.child
-              : ((yield* queryActiveBinding(edge.child.lead))?.target ?? null);
-          if (childTarget !== null) yield* verifyIfRemote(childTarget, options);
+          if (edge.child.kind === "worker" && edge.child.environmentId !== hereId) {
+            yield* verifyIntoCache(cache, edge.child, options);
+          }
         }
         break;
       }
       case "supervision.reparent": {
-        const existingEdge = yield* queryEdgeByChildKey(supervisedSubjectKey(command.child));
-        if (existingEdge?.parent != null && hasCallerRestrictions(options)) {
-          const existingParentActive = yield* queryActiveBinding(existingEdge.parent);
-          if (existingParentActive !== null) {
-            yield* verifyIfRemote(existingParentActive.target, options);
-          }
-        }
-        if (command.child.kind === "worker") {
-          if (command.parent !== null || hasCallerRestrictions(options)) {
-            yield* verifyIfRemote(command.child, options);
-          }
-        } else {
-          const childActive = yield* queryActiveBinding(command.child.lead);
-          if (childActive !== null && (command.parent !== null || hasCallerRestrictions(options))) {
-            yield* verifyIfRemote(childActive.target, options);
-          }
-        }
-        if (command.parent !== null) {
-          const parentActive = yield* queryActiveBinding(command.parent);
-          if (parentActive !== null) yield* verifyIfRemote(parentActive.target, options);
+        if (
+          command.child.kind === "worker" &&
+          command.child.environmentId !== hereId &&
+          (command.parent !== null || hasCallerRestrictions(options))
+        ) {
+          yield* verifyIntoCache(cache, command.child, options);
         }
         break;
       }
       case "lead.retire": {
-        const active = yield* queryActiveBinding(command.lead);
-        if (active !== null && hasCallerRestrictions(options)) {
-          yield* verifyIfRemote(active.target, options);
+        if (hasCallerRestrictions(options)) {
+          for (const edge of yield* queryDirectChildEdges(command.lead)) {
+            if (edge.child.kind === "worker" && edge.child.environmentId !== hereId) {
+              yield* verifyIntoCache(cache, edge.child, options);
+            }
+          }
         }
         break;
       }
     }
-    return cache;
   });
 
   const readReceipt = Effect.fnUntraced(function* (commandId: string, fingerprint: string) {
@@ -702,490 +900,853 @@ const make = Effect.gen(function* () {
       );
       const fingerprint = canonicalJsonDigest(command);
 
-      // Check idempotent receipt before remote verification so replays never require network round-trips.
+      // Fast idempotent replay check before any remote network round-trips or locking.
       const preReplayed = yield* readReceipt(command.commandId, fingerprint);
       if (preReplayed !== null) return preReplayed;
 
-      const remoteCache = yield* preverifyRemoteTargets(command, options);
-      const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-      let rotation: LeadRotationEvent | null = null;
+      const remoteCache = new Map<string, VerifiedTargetInfo>();
+      yield* preverifyRemoteTargets(command, options, remoteCache);
 
-      const result = yield* sql
-        .withTransaction(
-          Effect.gen(function* () {
-            const txReplayed = yield* readReceipt(command.commandId, fingerprint);
-            if (txReplayed !== null) return txReplayed;
+      // For remote worker attach, pre-check local parent permissions before pushing a remote marker (fail closed).
+      let pushedRemoteAttach: { readonly target: LeadTarget; readonly supervisor: LeadRef } | null =
+        null;
+      if (
+        command.type === "supervision.reparent" &&
+        command.child.kind === "worker" &&
+        command.child.environmentId !== hereId &&
+        command.parent !== null
+      ) {
+        const parentActive = yield* queryActiveBinding(command.parent);
+        if (parentActive === null) {
+          return yield* failSupervision(
+            "target_unavailable",
+            "Parent supervisor lead has no active binding.",
+          );
+        }
+        const parentInfo = yield* resolveLocalTargetAccess(parentActive.target, options);
+        const childInfo = remoteCache.get(remoteTargetCacheKey(command.child));
+        if (
+          parentInfo !== null &&
+          childInfo !== undefined &&
+          isRuntimeModeAbove(childInfo.runtimeMode, parentInfo.runtimeMode)
+        ) {
+          return yield* failSupervision(
+            "capability_denied",
+            "Supervisor runtime mode must cover the supervised subject's runtime mode.",
+          );
+        }
+        const priorEdge = yield* queryEdgeByChildKey(supervisedSubjectKey(command.child));
+        const synced = yield* pushRemoteManagedMarker(command.child, command.parent, true, options);
+        if (!synced) {
+          return yield* failSupervision(
+            "target_unavailable",
+            "Remote host did not confirm supervision marker persistence.",
+          );
+        }
+        if (priorEdge === null || !sameLeadRef(priorEdge.parent, command.parent)) {
+          pushedRemoteAttach = { target: command.child, supervisor: command.parent };
+        }
+      }
 
-            let committed: SupervisionCommandResult;
+      const executeLocked = Effect.fnUntraced(function* (attempt: number): Effect.fn.Return<
+        {
+          readonly result: SupervisionCommandResult;
+          readonly remoteClears: ReadonlyArray<{
+            readonly target: LeadTarget;
+            readonly supervisor: LeadRef;
+          }>;
+        },
+        LeadSupervisionError
+      > {
+        const outcome = yield* lock.withPermits(1)(
+          Effect.uninterruptible(
+            Effect.gen(function* () {
+              const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+              let rotation: LeadRotationEvent | null = null;
+              const remoteClears: Array<{
+                readonly target: LeadTarget;
+                readonly supervisor: LeadRef;
+              }> = [];
 
-            switch (command.type) {
-              case "lead.bind": {
-                const nextTargetInfo = yield* resolveTargetInfo(
-                  command.target,
-                  options,
-                  remoteCache,
+              const txResult = yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    const txReplayed = yield* readReceipt(command.commandId, fingerprint);
+                    if (txReplayed !== null) return txReplayed;
+
+                    let committed: SupervisionCommandResult;
+
+                    switch (command.type) {
+                      case "lead.bind": {
+                        if (
+                          command.lead.homeEnvironmentId !== hereId ||
+                          command.target.environmentId !== hereId
+                        ) {
+                          return yield* failSupervision(
+                            "target_unavailable",
+                            "Logical lead bindings must belong to and target a physical thread on the local environment.",
+                          );
+                        }
+                        const nextTargetInfo = yield* resolveTargetInfoInTx(
+                          command.target,
+                          options,
+                          remoteCache,
+                        );
+                        const active = yield* queryActiveBinding(command.lead);
+                        const latest = active ?? (yield* queryLatestBinding(command.lead));
+
+                        if (active !== null) {
+                          yield* resolveTargetAccessInTx(active.target, options, remoteCache, {
+                            allowInactiveLocal: true,
+                          });
+                          if (
+                            command.expectedGeneration !== active.generation ||
+                            !sameScopedThreadRef(command.expectedThread, {
+                              environmentId: active.target.environmentId,
+                              threadId: active.target.threadId,
+                            })
+                          ) {
+                            return yield* failSupervision(
+                              "stale_binding",
+                              "Expected generation or thread does not match the active lead binding.",
+                            );
+                          }
+                          if (command.role !== active.role) {
+                            return yield* failSupervision(
+                              "invalid_role",
+                              "Cannot change a logical lead's role while rotating its binding.",
+                            );
+                          }
+                        } else if (latest !== null) {
+                          if (
+                            command.expectedGeneration !== latest.generation ||
+                            command.expectedThread !== null
+                          ) {
+                            return yield* failSupervision(
+                              "stale_binding",
+                              "Expected generation or thread does not match the retired lead binding.",
+                            );
+                          }
+                          if (command.role !== latest.role) {
+                            return yield* failSupervision(
+                              "invalid_role",
+                              "Cannot change a logical lead's role when rebinding.",
+                            );
+                          }
+                        } else if (
+                          (command.expectedGeneration !== null &&
+                            command.expectedGeneration !== 0) ||
+                          command.expectedThread !== null
+                        ) {
+                          return yield* failSupervision(
+                            "stale_binding",
+                            "Initial lead binding requires expectedGeneration null (or 0) and expectedThread null.",
+                          );
+                        }
+
+                        const existingTargetOwner = yield* queryActiveBindingByTarget({
+                          environmentId: command.target.environmentId,
+                          threadId: command.target.threadId,
+                        });
+                        if (
+                          existingTargetOwner !== null &&
+                          !sameLeadRef(existingTargetOwner.lead, command.lead)
+                        ) {
+                          return yield* failSupervision(
+                            "target_unavailable",
+                            "Target thread is already actively bound to another logical lead.",
+                          );
+                        }
+
+                        const activeWorkerEdge = yield* queryActiveWorkerEdgeByTarget({
+                          environmentId: command.target.environmentId,
+                          threadId: command.target.threadId,
+                        });
+                        if (activeWorkerEdge !== null) {
+                          return yield* failSupervision(
+                            "invalid_role",
+                            "Target thread is currently adopted as a supervised worker; detach the worker edge before binding it as a lead.",
+                          );
+                        }
+
+                        // Check parent ceiling and direct child edges for new bind, rotation, and retired-lead rebind.
+                        const ownEdge = yield* queryEdgeByChildKey(leadRefKey(command.lead));
+                        if (ownEdge?.parent != null) {
+                          const parentActive = yield* queryActiveBinding(ownEdge.parent);
+                          if (parentActive !== null) {
+                            const parentInfo = yield* resolveTargetInfoInTx(
+                              parentActive.target,
+                              options,
+                              remoteCache,
+                            );
+                            if (
+                              isRuntimeModeAbove(nextTargetInfo.runtimeMode, parentInfo.runtimeMode)
+                            ) {
+                              return yield* failSupervision(
+                                "capability_denied",
+                                "Cannot bind or rotate a supervised lead onto a thread running above its parent supervisor's runtime mode.",
+                              );
+                            }
+                          }
+                        }
+
+                        for (const childEdge of yield* queryDirectChildEdges(command.lead)) {
+                          const childTarget: LeadTarget | null =
+                            childEdge.child.kind === "worker"
+                              ? childEdge.child
+                              : ((yield* queryActiveBinding(childEdge.child.lead))?.target ?? null);
+                          if (childTarget === null) continue;
+                          const childInfo = yield* resolveTargetInfoInTx(
+                            childTarget,
+                            options,
+                            remoteCache,
+                          );
+                          if (
+                            isRuntimeModeAbove(childInfo.runtimeMode, nextTargetInfo.runtimeMode)
+                          ) {
+                            return yield* failSupervision(
+                              "capability_denied",
+                              "Cannot rotate a lead onto a narrower-mode thread while it supervises a higher-access child.",
+                            );
+                          }
+                        }
+
+                        const nextGeneration = PositiveInt.make((latest?.generation ?? 0) + 1);
+                        if (active !== null) {
+                          yield* sql`
+                              UPDATE shuv_lead_bindings
+                              SET state = 'retired', retired_at = ${nowIso}
+                              WHERE home_environment_id = ${active.lead.homeEnvironmentId}
+                                AND lead_id = ${active.lead.leadId} AND generation = ${active.generation}
+                            `.pipe(mapPersistenceError("Failed to retire previous lead binding."));
+                        }
+
+                        yield* sql`
+                            INSERT INTO shuv_lead_bindings (
+                              home_environment_id, lead_id, generation, role, target_environment_id,
+                              target_project_id, target_thread_id, state, bound_at, retired_at
+                            ) VALUES (
+                              ${command.lead.homeEnvironmentId}, ${command.lead.leadId}, ${nextGeneration},
+                              ${command.role}, ${command.target.environmentId}, ${command.target.projectId},
+                              ${command.target.threadId}, 'active', ${nowIso}, NULL
+                            )
+                          `.pipe(mapPersistenceError("Failed to insert active lead binding."));
+
+                        const nextBinding: LeadBinding = {
+                          lead: command.lead,
+                          role: command.role,
+                          target: command.target,
+                          generation: nextGeneration,
+                          state: "active",
+                          boundAt: nowIso,
+                        };
+                        if (active !== null) {
+                          rotation = {
+                            lead: command.lead,
+                            previousBinding: { ...active, state: "retired", retiredAt: nowIso },
+                            nextBinding,
+                          };
+                        }
+                        committed = {
+                          commandId: command.commandId,
+                          replayed: false,
+                          binding: nextBinding,
+                          previousBinding: active,
+                        };
+                        break;
+                      }
+
+                      case "supervision.reparent": {
+                        const childKey = supervisedSubjectKey(command.child);
+                        const existingEdge = yield* queryEdgeByChildKey(childKey);
+                        let childRole: LeadRole | null = null;
+                        let childTargetInfo: VerifiedTargetInfo | null = null;
+
+                        if (
+                          command.child.kind === "lead" &&
+                          command.parent !== null &&
+                          sameLeadRef(command.child.lead, command.parent)
+                        ) {
+                          return yield* failSupervision(
+                            "cycle",
+                            "A logical lead cannot supervise itself.",
+                          );
+                        }
+
+                        if (existingEdge?.parent != null && hasCallerRestrictions(options)) {
+                          const existingParentActive = yield* queryActiveBinding(
+                            existingEdge.parent,
+                          );
+                          if (existingParentActive !== null) {
+                            yield* resolveTargetAccessInTx(
+                              existingParentActive.target,
+                              options,
+                              remoteCache,
+                              { allowInactiveLocal: command.parent === null },
+                            );
+                          }
+                        }
+
+                        if (command.child.kind === "lead") {
+                          const childActive = yield* queryActiveBinding(command.child.lead);
+                          if (command.parent !== null && childActive === null) {
+                            return yield* failSupervision(
+                              "target_unavailable",
+                              "Child lead has no active binding.",
+                            );
+                          }
+                          childRole = childActive?.role ?? null;
+                          if (childActive !== null) {
+                            if (command.parent !== null) {
+                              childTargetInfo = yield* resolveTargetInfoInTx(
+                                childActive.target,
+                                options,
+                                remoteCache,
+                              );
+                            } else if (hasCallerRestrictions(options)) {
+                              yield* resolveTargetAccessInTx(
+                                childActive.target,
+                                options,
+                                remoteCache,
+                                { allowInactiveLocal: true },
+                              );
+                            }
+                          }
+                        } else if (command.parent !== null) {
+                          const boundAsLead = yield* queryActiveBindingByTarget({
+                            environmentId: command.child.environmentId,
+                            threadId: command.child.threadId,
+                          });
+                          if (boundAsLead !== null) {
+                            return yield* failSupervision(
+                              "invalid_role",
+                              "Thread is actively bound as a logical lead; reparent it as a lead subject instead of a worker.",
+                            );
+                          }
+                          childTargetInfo = yield* resolveTargetInfoInTx(
+                            command.child,
+                            options,
+                            remoteCache,
+                          );
+                        } else if (hasCallerRestrictions(options)) {
+                          yield* resolveTargetAccessInTx(command.child, options, remoteCache, {
+                            allowInactiveLocal: true,
+                          });
+                        }
+
+                        if (command.parent !== null) {
+                          const parentActive = yield* queryActiveBinding(command.parent);
+                          if (parentActive === null) {
+                            return yield* failSupervision(
+                              "target_unavailable",
+                              "Parent supervisor lead has no active binding.",
+                            );
+                          }
+                          if (childRole === "pm" && parentActive.role === "lead") {
+                            return yield* failSupervision(
+                              "invalid_role",
+                              "A lead cannot supervise a pm supervisor.",
+                            );
+                          }
+                          const parentTargetInfo = yield* resolveTargetInfoInTx(
+                            parentActive.target,
+                            options,
+                            remoteCache,
+                          );
+                          if (
+                            childTargetInfo !== null &&
+                            isRuntimeModeAbove(
+                              childTargetInfo.runtimeMode,
+                              parentTargetInfo.runtimeMode,
+                            )
+                          ) {
+                            return yield* failSupervision(
+                              "capability_denied",
+                              "Supervisor runtime mode must cover the supervised subject's runtime mode.",
+                            );
+                          }
+                        }
+
+                        if (command.child.kind === "lead" && command.parent !== null) {
+                          const allLeadEdgeRows = yield* sql<SupervisionEdgeRow>`
+                              SELECT child_key, child_kind, child_environment_id, child_thread_id,
+                                child_json, parent_home_environment_id, parent_lead_id,
+                                previous_parent_home_environment_id, previous_parent_lead_id,
+                                revision, ownership, changed_at
+                              FROM shuv_supervision_edges
+                              WHERE child_kind = 'lead' AND parent_lead_id IS NOT NULL
+                            `.pipe(mapPersistenceError("Failed to inspect supervision hierarchy."));
+                          const parentByLeadKey = new Map<string, LeadRef>();
+                          const childrenByParentKey = new Map<string, Array<string>>();
+                          for (const row of allLeadEdgeRows) {
+                            if (
+                              row.parent_home_environment_id !== null &&
+                              row.parent_lead_id !== null
+                            ) {
+                              const parentRef: LeadRef = {
+                                homeEnvironmentId: EnvironmentId.make(
+                                  row.parent_home_environment_id,
+                                ),
+                                leadId: LeadId.make(row.parent_lead_id),
+                              };
+                              parentByLeadKey.set(row.child_key, parentRef);
+                              const parentKey = leadRefKey(parentRef);
+                              const list = childrenByParentKey.get(parentKey);
+                              if (list === undefined) {
+                                childrenByParentKey.set(parentKey, [row.child_key]);
+                              } else {
+                                list.push(row.child_key);
+                              }
+                            }
+                          }
+
+                          // Walk upward from new parent to detect cycles and compute parentDepth.
+                          const visitedUp = new Set<string>([childKey]);
+                          let cursor: LeadRef | null = command.parent;
+                          let parentDepth = 0;
+                          while (cursor !== null) {
+                            const cursorKey = leadRefKey(cursor);
+                            if (visitedUp.has(cursorKey)) {
+                              return yield* failSupervision(
+                                "cycle",
+                                "Reparenting would introduce a supervision cycle.",
+                              );
+                            }
+                            visitedUp.add(cursorKey);
+                            const nextParent = parentByLeadKey.get(cursorKey) ?? null;
+                            if (nextParent !== null) {
+                              parentDepth += 1;
+                              if (parentDepth >= MAX_SUPERVISION_DEPTH) {
+                                return yield* failSupervision(
+                                  "cycle",
+                                  "Supervision hierarchy exceeded maximum allowed depth.",
+                                );
+                              }
+                            }
+                            cursor = nextParent;
+                          }
+
+                          // Walk downward from childKey to compute movedSubtreeMaxDepth.
+                          let movedSubtreeMaxDepth = 0;
+                          const visitedDown = new Set<string>([childKey]);
+                          const stack: Array<{ readonly key: string; readonly depth: number }> = [
+                            { key: childKey, depth: 0 },
+                          ];
+                          while (stack.length > 0) {
+                            const current = stack.pop()!;
+                            if (current.depth > movedSubtreeMaxDepth) {
+                              movedSubtreeMaxDepth = current.depth;
+                            }
+                            for (const nextChildKey of childrenByParentKey.get(current.key) ?? []) {
+                              if (visitedDown.has(nextChildKey)) continue;
+                              visitedDown.add(nextChildKey);
+                              stack.push({ key: nextChildKey, depth: current.depth + 1 });
+                            }
+                          }
+
+                          if (parentDepth + 1 + movedSubtreeMaxDepth > MAX_SUPERVISION_DEPTH) {
+                            return yield* failSupervision(
+                              "cycle",
+                              "Supervision hierarchy exceeded maximum allowed depth.",
+                            );
+                          }
+                        }
+
+                        const currentParent = existingEdge?.parent ?? null;
+                        const currentRevision = existingEdge?.revision ?? NonNegativeInt.make(0);
+                        if (
+                          !sameLeadRef(currentParent, command.expectedParent) ||
+                          currentRevision !== command.expectedRevision
+                        ) {
+                          return yield* failSupervision(
+                            "stale_edge",
+                            "Supervision edge CAS mismatch on expectedParent or expectedRevision.",
+                          );
+                        }
+
+                        const nextRevision = NonNegativeInt.make(currentRevision + 1);
+                        const ownership: SupervisionOwnership =
+                          command.parent === null
+                            ? (existingEdge?.ownership ?? "adopted")
+                            : (command.ownership ?? existingEdge?.ownership ?? "adopted");
+                        const childJson = yield* encodeSubjectJson(command.child).pipe(
+                          mapPersistenceError("Failed to encode supervision subject."),
+                        );
+                        const childEnvId =
+                          command.child.kind === "worker" ? command.child.environmentId : null;
+                        const childThreadId =
+                          command.child.kind === "worker" ? command.child.threadId : null;
+
+                        yield* sql`
+                            INSERT INTO shuv_supervision_edges (
+                              child_key, child_kind, child_environment_id, child_thread_id,
+                              child_json, parent_home_environment_id, parent_lead_id,
+                              previous_parent_home_environment_id, previous_parent_lead_id,
+                              revision, ownership, changed_at
+                            ) VALUES (
+                              ${childKey}, ${command.child.kind}, ${childEnvId}, ${childThreadId},
+                              ${childJson}, ${command.parent?.homeEnvironmentId ?? null},
+                              ${command.parent?.leadId ?? null},
+                              ${currentParent?.homeEnvironmentId ?? null},
+                              ${currentParent?.leadId ?? null},
+                              ${nextRevision}, ${ownership}, ${nowIso}
+                            )
+                            ON CONFLICT (child_key) DO UPDATE SET
+                              child_kind = excluded.child_kind,
+                              child_environment_id = excluded.child_environment_id,
+                              child_thread_id = excluded.child_thread_id,
+                              child_json = excluded.child_json,
+                              parent_home_environment_id = excluded.parent_home_environment_id,
+                              parent_lead_id = excluded.parent_lead_id,
+                              previous_parent_home_environment_id = excluded.previous_parent_home_environment_id,
+                              previous_parent_lead_id = excluded.previous_parent_lead_id,
+                              revision = excluded.revision,
+                              ownership = excluded.ownership,
+                              changed_at = excluded.changed_at
+                          `.pipe(mapPersistenceError("Failed to persist supervision edge."));
+
+                        if (
+                          command.child.kind === "worker" &&
+                          command.child.environmentId !== hereId &&
+                          currentParent !== null &&
+                          (command.parent === null || !sameLeadRef(currentParent, command.parent))
+                        ) {
+                          remoteClears.push({ target: command.child, supervisor: currentParent });
+                        }
+
+                        const nextEdge: SupervisionEdge = {
+                          child: command.child,
+                          parent: command.parent,
+                          previousParent: currentParent,
+                          revision: nextRevision,
+                          ownership,
+                          changedAt: nowIso,
+                        };
+                        committed = {
+                          commandId: command.commandId,
+                          replayed: false,
+                          edge: nextEdge,
+                          previousEdge: existingEdge,
+                        };
+                        break;
+                      }
+
+                      case "lead.retire": {
+                        const active = yield* queryActiveBinding(command.lead);
+                        if (active !== null && hasCallerRestrictions(options)) {
+                          yield* resolveTargetAccessInTx(active.target, options, remoteCache, {
+                            allowInactiveLocal: true,
+                          });
+                        }
+                        if (active === null || active.generation !== command.expectedGeneration) {
+                          return yield* failSupervision(
+                            "stale_binding",
+                            "Cannot retire lead: active binding generation does not match expectedGeneration.",
+                          );
+                        }
+                        // Authorize EVERY direct child that retirement will detach before committing.
+                        const directChildren = yield* queryDirectChildEdges(command.lead);
+                        if (hasCallerRestrictions(options)) {
+                          for (const childEdge of directChildren) {
+                            const childTarget: LeadTarget | null =
+                              childEdge.child.kind === "worker"
+                                ? childEdge.child
+                                : ((yield* queryActiveBinding(childEdge.child.lead))?.target ??
+                                  null);
+                            if (childTarget === null) continue;
+                            yield* resolveTargetAccessInTx(childTarget, options, remoteCache, {
+                              allowInactiveLocal: true,
+                            });
+                          }
+                        }
+                        yield* sql`
+                            UPDATE shuv_lead_bindings
+                            SET state = 'retired', retired_at = ${nowIso}
+                            WHERE home_environment_id = ${active.lead.homeEnvironmentId}
+                              AND lead_id = ${active.lead.leadId} AND generation = ${active.generation}
+                          `.pipe(mapPersistenceError("Failed to retire lead binding."));
+                        // Release direct children intact without deleting adopted threads or nested subtrees.
+                        const detachedChildren = yield* detachDirectChildren(command.lead, nowIso);
+                        for (const edge of detachedChildren) {
+                          if (edge.child.kind === "worker" && edge.child.environmentId !== hereId) {
+                            remoteClears.push({ target: edge.child, supervisor: command.lead });
+                          }
+                        }
+                        committed = {
+                          commandId: command.commandId,
+                          replayed: false,
+                          binding: { ...active, state: "retired", retiredAt: nowIso },
+                          previousBinding: active,
+                          detachedChildren,
+                        };
+                        break;
+                      }
+                    }
+
+                    const resultJson = yield* encodeResultJson(committed).pipe(
+                      mapPersistenceError("Failed to encode supervision command receipt."),
+                    );
+                    yield* sql`
+                        INSERT INTO shuv_lead_supervision_receipts (
+                          command_id, command_type, payload_fingerprint, result_json, created_at
+                        ) VALUES (
+                          ${command.commandId}, ${command.type}, ${fingerprint}, ${resultJson}, ${nowIso}
+                        )
+                      `.pipe(mapPersistenceError("Failed to persist supervision command receipt."));
+
+                    return committed;
+                  }),
+                )
+                .pipe(
+                  Effect.catchIf(
+                    (error) =>
+                      error._tag !== "LeadSupervisionError" && error._tag !== "MissingRemoteTarget",
+                    (cause) =>
+                      Effect.logWarning("lead supervision transaction failed", { cause }).pipe(
+                        Effect.andThen(
+                          failSupervision(
+                            "persistence_error",
+                            "Lead supervision transaction failed.",
+                          ),
+                        ),
+                      ),
+                  ),
+                  Effect.result,
                 );
-                const active = yield* queryActiveBinding(command.lead);
-                const latest = active ?? (yield* queryLatestBinding(command.lead));
 
-                if (active !== null) {
-                  yield* resolveTargetAccess(active.target, options, remoteCache, {
-                    allowInactiveLocal: true,
-                  });
-                  if (
-                    command.expectedGeneration !== active.generation ||
-                    !sameScopedThreadRef(command.expectedThread, {
-                      environmentId: active.target.environmentId,
-                      threadId: active.target.threadId,
-                    })
-                  ) {
-                    return yield* failSupervision(
-                      "stale_binding",
-                      "Expected generation or thread does not match the active lead binding.",
-                    );
-                  }
-                  if (command.role !== active.role) {
-                    return yield* failSupervision(
-                      "invalid_role",
-                      "Cannot change a logical lead's role while rotating its binding.",
-                    );
-                  }
-                } else if (latest !== null) {
-                  if (
-                    command.expectedGeneration !== latest.generation ||
-                    command.expectedThread !== null
-                  ) {
-                    return yield* failSupervision(
-                      "stale_binding",
-                      "Expected generation or thread does not match the retired lead binding.",
-                    );
-                  }
-                  if (command.role !== latest.role) {
-                    return yield* failSupervision(
-                      "invalid_role",
-                      "Cannot change a logical lead's role when rebinding.",
-                    );
-                  }
-                } else if (
-                  (command.expectedGeneration !== null && command.expectedGeneration !== 0) ||
-                  command.expectedThread !== null
-                ) {
-                  return yield* failSupervision(
-                    "stale_binding",
-                    "Initial lead binding requires expectedGeneration null (or 0) and expectedThread null.",
-                  );
-                }
-
-                const existingTargetOwner = yield* queryActiveBindingByTarget({
-                  environmentId: command.target.environmentId,
-                  threadId: command.target.threadId,
-                });
-                if (
-                  existingTargetOwner !== null &&
-                  !sameLeadRef(existingTargetOwner.lead, command.lead)
-                ) {
-                  return yield* failSupervision(
-                    "target_unavailable",
-                    "Target thread is already actively bound to another logical lead.",
-                  );
-                }
-
-                const activeWorkerEdge = yield* queryActiveWorkerEdgeByTarget({
-                  environmentId: command.target.environmentId,
-                  threadId: command.target.threadId,
-                });
-                if (activeWorkerEdge !== null) {
-                  return yield* failSupervision(
-                    "invalid_role",
-                    "Target thread is currently adopted as a supervised worker; detach the worker edge before binding it as a lead.",
-                  );
-                }
-
-                // Check parent ceiling and direct child edges for new bind, active rotation, and retired-lead rebind.
-                const ownEdge = yield* queryEdgeByChildKey(leadRefKey(command.lead));
-                if (ownEdge?.parent != null) {
-                  const parentActive = yield* queryActiveBinding(ownEdge.parent);
-                  if (parentActive !== null) {
-                    const parentInfo = yield* resolveTargetInfo(
-                      parentActive.target,
-                      options,
-                      remoteCache,
-                    );
-                    if (isRuntimeModeAbove(nextTargetInfo.runtimeMode, parentInfo.runtimeMode)) {
-                      return yield* failSupervision(
-                        "capability_denied",
-                        "Cannot bind or rotate a supervised lead onto a thread running above its parent supervisor's runtime mode.",
-                      );
-                    }
-                  }
-                }
-
-                for (const childEdge of yield* queryDirectChildEdges(command.lead)) {
-                  const childTarget: LeadTarget | null =
-                    childEdge.child.kind === "worker"
-                      ? childEdge.child
-                      : ((yield* queryActiveBinding(childEdge.child.lead))?.target ?? null);
-                  if (childTarget === null) continue;
-                  const childInfo = yield* resolveTargetInfo(childTarget, options, remoteCache);
-                  if (isRuntimeModeAbove(childInfo.runtimeMode, nextTargetInfo.runtimeMode)) {
-                    return yield* failSupervision(
-                      "capability_denied",
-                      "Cannot rotate a lead onto a narrower-mode thread while it supervises a higher-access child.",
-                    );
-                  }
-                }
-
-                const nextGeneration = PositiveInt.make((latest?.generation ?? 0) + 1);
-                if (active !== null) {
-                  yield* sql`
-                    UPDATE shuv_lead_bindings
-                    SET state = 'retired', retired_at = ${nowIso}
-                    WHERE home_environment_id = ${active.lead.homeEnvironmentId}
-                      AND lead_id = ${active.lead.leadId} AND generation = ${active.generation}
-                  `.pipe(mapPersistenceError("Failed to retire previous lead binding."));
-                }
-
-                yield* sql`
-                  INSERT INTO shuv_lead_bindings (
-                    home_environment_id, lead_id, generation, role, target_environment_id,
-                    target_project_id, target_thread_id, state, bound_at, retired_at
-                  ) VALUES (
-                    ${command.lead.homeEnvironmentId}, ${command.lead.leadId}, ${nextGeneration},
-                    ${command.role}, ${command.target.environmentId}, ${command.target.projectId},
-                    ${command.target.threadId}, 'active', ${nowIso}, NULL
-                  )
-                `.pipe(mapPersistenceError("Failed to insert active lead binding."));
-
-                const nextBinding: LeadBinding = {
-                  lead: command.lead,
-                  role: command.role,
-                  target: command.target,
-                  generation: nextGeneration,
-                  state: "active",
-                  boundAt: nowIso,
-                };
-                if (active !== null) {
-                  rotation = {
-                    lead: command.lead,
-                    previousBinding: { ...active, state: "retired", retiredAt: nowIso },
-                    nextBinding,
-                  };
-                }
-                committed = {
-                  commandId: command.commandId,
-                  replayed: false,
-                  binding: nextBinding,
-                  previousBinding: active,
-                };
-                break;
+              if (txResult._tag === "Failure") {
+                return txResult.failure;
               }
-
-              case "supervision.reparent": {
-                const childKey = supervisedSubjectKey(command.child);
-                const existingEdge = yield* queryEdgeByChildKey(childKey);
-                let childRole: LeadRole | null = null;
-                let childTargetInfo: VerifiedTargetInfo | null = null;
-
-                if (
-                  command.child.kind === "lead" &&
-                  command.parent !== null &&
-                  sameLeadRef(command.child.lead, command.parent)
-                ) {
-                  return yield* failSupervision("cycle", "A logical lead cannot supervise itself.");
-                }
-
-                if (existingEdge?.parent != null && hasCallerRestrictions(options)) {
-                  const existingParentActive = yield* queryActiveBinding(existingEdge.parent);
-                  if (existingParentActive !== null) {
-                    yield* resolveTargetAccess(existingParentActive.target, options, remoteCache, {
-                      allowInactiveLocal: command.parent === null,
-                    });
-                  }
-                }
-
-                if (command.child.kind === "lead") {
-                  const childActive = yield* queryActiveBinding(command.child.lead);
-                  if (command.parent !== null && childActive === null) {
-                    return yield* failSupervision(
-                      "target_unavailable",
-                      "Child lead has no active binding.",
-                    );
-                  }
-                  childRole = childActive?.role ?? null;
-                  if (childActive !== null) {
-                    if (command.parent !== null) {
-                      childTargetInfo = yield* resolveTargetInfo(
-                        childActive.target,
-                        options,
-                        remoteCache,
-                      );
-                    } else if (hasCallerRestrictions(options)) {
-                      yield* resolveTargetAccess(childActive.target, options, remoteCache, {
-                        allowInactiveLocal: true,
-                      });
-                    }
-                  }
-                } else if (command.parent !== null) {
-                  const boundAsLead = yield* queryActiveBindingByTarget({
-                    environmentId: command.child.environmentId,
-                    threadId: command.child.threadId,
-                  });
-                  if (boundAsLead !== null) {
-                    return yield* failSupervision(
-                      "invalid_role",
-                      "Thread is actively bound as a logical lead; reparent it as a lead subject instead of a worker.",
-                    );
-                  }
-                  childTargetInfo = yield* resolveTargetInfo(command.child, options, remoteCache);
-                } else if (hasCallerRestrictions(options)) {
-                  yield* resolveTargetAccess(command.child, options, remoteCache, {
-                    allowInactiveLocal: true,
-                  });
-                }
-
-                if (command.parent !== null) {
-                  const parentActive = yield* queryActiveBinding(command.parent);
-                  if (parentActive === null) {
-                    return yield* failSupervision(
-                      "target_unavailable",
-                      "Parent supervisor lead has no active binding.",
-                    );
-                  }
-                  if (childRole === "pm" && parentActive.role === "lead") {
-                    return yield* failSupervision(
-                      "invalid_role",
-                      "A lead cannot supervise a pm supervisor.",
-                    );
-                  }
-                  const parentTargetInfo = yield* resolveTargetInfo(
-                    parentActive.target,
-                    options,
-                    remoteCache,
-                  );
-                  if (
-                    childTargetInfo !== null &&
-                    isRuntimeModeAbove(childTargetInfo.runtimeMode, parentTargetInfo.runtimeMode)
-                  ) {
-                    return yield* failSupervision(
-                      "capability_denied",
-                      "Supervisor runtime mode must cover the supervised subject's runtime mode.",
-                    );
-                  }
-                }
-
-                if (command.child.kind === "lead" && command.parent !== null) {
-                  const allLeadEdgeRows = yield* sql<SupervisionEdgeRow>`
-                    SELECT child_key, child_kind, child_json, parent_home_environment_id, parent_lead_id,
-                      previous_parent_home_environment_id, previous_parent_lead_id, revision, ownership, changed_at
-                    FROM shuv_supervision_edges
-                    WHERE child_kind = 'lead' AND parent_lead_id IS NOT NULL
-                  `.pipe(mapPersistenceError("Failed to inspect supervision hierarchy."));
-                  const parentByLeadKey = new Map<string, LeadRef>();
-                  for (const row of allLeadEdgeRows) {
-                    if (row.parent_home_environment_id !== null && row.parent_lead_id !== null) {
-                      parentByLeadKey.set(row.child_key, {
-                        homeEnvironmentId: EnvironmentId.make(row.parent_home_environment_id),
-                        leadId: LeadId.make(row.parent_lead_id),
-                      });
-                    }
-                  }
-                  const visited = new Set<string>([childKey]);
-                  let cursor: LeadRef | null = command.parent;
-                  let depth = 0;
-                  while (cursor !== null) {
-                    const cursorKey = leadRefKey(cursor);
-                    if (visited.has(cursorKey)) {
-                      return yield* failSupervision(
-                        "cycle",
-                        "Reparenting would introduce a supervision cycle.",
-                      );
-                    }
-                    visited.add(cursorKey);
-                    depth += 1;
-                    if (depth > MAX_SUPERVISION_DEPTH) {
-                      return yield* failSupervision(
-                        "cycle",
-                        "Supervision hierarchy exceeded maximum allowed depth.",
-                      );
-                    }
-                    cursor = parentByLeadKey.get(cursorKey) ?? null;
-                  }
-                }
-
-                const currentParent = existingEdge?.parent ?? null;
-                const currentRevision = existingEdge?.revision ?? NonNegativeInt.make(0);
-                if (
-                  !sameLeadRef(currentParent, command.expectedParent) ||
-                  currentRevision !== command.expectedRevision
-                ) {
-                  return yield* failSupervision(
-                    "stale_edge",
-                    "Supervision edge CAS mismatch on expectedParent or expectedRevision.",
-                  );
-                }
-
-                const nextRevision = NonNegativeInt.make(currentRevision + 1);
-                const ownership: SupervisionOwnership =
-                  command.parent === null
-                    ? (existingEdge?.ownership ?? "adopted")
-                    : (command.ownership ?? existingEdge?.ownership ?? "adopted");
-                const childJson = yield* encodeSubjectJson(command.child).pipe(
-                  mapPersistenceError("Failed to encode supervision subject."),
-                );
-                yield* sql`
-                  INSERT INTO shuv_supervision_edges (
-                    child_key, child_kind, child_json, parent_home_environment_id, parent_lead_id,
-                    previous_parent_home_environment_id, previous_parent_lead_id, revision, ownership, changed_at
-                  ) VALUES (
-                    ${childKey}, ${command.child.kind}, ${childJson},
-                    ${command.parent?.homeEnvironmentId ?? null}, ${command.parent?.leadId ?? null},
-                    ${currentParent?.homeEnvironmentId ?? null}, ${currentParent?.leadId ?? null},
-                    ${nextRevision}, ${ownership}, ${nowIso}
-                  )
-                  ON CONFLICT (child_key) DO UPDATE SET
-                    child_kind = excluded.child_kind,
-                    child_json = excluded.child_json,
-                    parent_home_environment_id = excluded.parent_home_environment_id,
-                    parent_lead_id = excluded.parent_lead_id,
-                    previous_parent_home_environment_id = excluded.previous_parent_home_environment_id,
-                    previous_parent_lead_id = excluded.previous_parent_lead_id,
-                    revision = excluded.revision,
-                    ownership = excluded.ownership,
-                    changed_at = excluded.changed_at
-                `.pipe(mapPersistenceError("Failed to persist supervision edge."));
-
-                const nextEdge: SupervisionEdge = {
-                  child: command.child,
-                  parent: command.parent,
-                  previousParent: currentParent,
-                  revision: nextRevision,
-                  ownership,
-                  changedAt: nowIso,
-                };
-                committed = {
-                  commandId: command.commandId,
-                  replayed: false,
-                  edge: nextEdge,
-                  previousEdge: existingEdge,
-                };
-                break;
+              const committed = txResult.success;
+              if (!committed.replayed) {
+                yield* publishSnapshotReliably();
+                if (rotation !== null) yield* PubSub.publish(rotationHub, rotation);
               }
-
-              case "lead.retire": {
-                const active = yield* queryActiveBinding(command.lead);
-                if (active !== null && hasCallerRestrictions(options)) {
-                  yield* resolveTargetAccess(active.target, options, remoteCache, {
-                    allowInactiveLocal: true,
-                  });
-                }
-                if (active === null || active.generation !== command.expectedGeneration) {
-                  return yield* failSupervision(
-                    "stale_binding",
-                    "Cannot retire lead: active binding generation does not match expectedGeneration.",
-                  );
-                }
-                yield* sql`
-                  UPDATE shuv_lead_bindings
-                  SET state = 'retired', retired_at = ${nowIso}
-                  WHERE home_environment_id = ${active.lead.homeEnvironmentId}
-                    AND lead_id = ${active.lead.leadId} AND generation = ${active.generation}
-                `.pipe(mapPersistenceError("Failed to retire lead binding."));
-                // Release direct children intact without deleting adopted threads or nested subtrees.
-                const detachedChildren = yield* detachDirectChildren(command.lead, nowIso);
-                committed = {
-                  commandId: command.commandId,
-                  replayed: false,
-                  binding: { ...active, state: "retired", retiredAt: nowIso },
-                  previousBinding: active,
-                  detachedChildren,
-                };
-                break;
-              }
-            }
-
-            const resultJson = yield* encodeResultJson(committed).pipe(
-              mapPersistenceError("Failed to encode supervision command receipt."),
-            );
-            yield* sql`
-              INSERT INTO shuv_lead_supervision_receipts (
-                command_id, command_type, payload_fingerprint, result_json, created_at
-              ) VALUES (
-                ${command.commandId}, ${command.type}, ${fingerprint}, ${resultJson}, ${nowIso}
-              )
-            `.pipe(mapPersistenceError("Failed to persist supervision command receipt."));
-
-            return committed;
-          }),
-        )
-        .pipe(
-          Effect.catchIf(
-            (error) => error._tag !== "LeadSupervisionError",
-            (cause) =>
-              Effect.logWarning("lead supervision transaction failed", { cause }).pipe(
-                Effect.andThen(
-                  failSupervision("persistence_error", "Lead supervision transaction failed."),
-                ),
-              ),
+              return { _tag: "Committed" as const, result: committed, remoteClears };
+            }),
           ),
         );
 
-      if (!result.replayed) {
-        yield* publishSnapshot();
-        if (rotation !== null) yield* PubSub.publish(rotationHub, rotation);
+        if (outcome._tag === "MissingRemoteTarget") {
+          if (attempt >= MAX_REMOTE_REVALIDATE_ATTEMPTS) {
+            return yield* failSupervision(
+              "target_unavailable",
+              "Remote supervision state changed concurrently; retry the command.",
+            );
+          }
+          yield* verifyIntoCache(remoteCache, outcome.target, options);
+          return yield* executeLocked(attempt + 1);
+        }
+        if (outcome._tag === "LeadSupervisionError") {
+          return yield* outcome;
+        }
+        return { result: outcome.result, remoteClears: outcome.remoteClears };
+      });
+
+      const committed = yield* executeLocked(1).pipe(
+        Effect.tapError(() =>
+          pushedRemoteAttach === null
+            ? Effect.void
+            : bestEffortClearRemoteMarker(
+                pushedRemoteAttach.target,
+                pushedRemoteAttach.supervisor,
+                options,
+              ),
+        ),
+      );
+
+      for (const clear of committed.remoteClears) {
+        yield* bestEffortClearRemoteMarker(clear.target, clear.supervisor, options);
       }
-      return result;
+
+      return committed.result;
     },
-    lock.withPermits(1),
   );
+
+  const syncRemoteManagedMarker: LeadSupervision["Service"]["syncRemoteManagedMarker"] = Effect.fn(
+    "LeadSupervision.syncRemoteManagedMarker",
+  )(function* (marker, options) {
+    return yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+        const target: LeadTarget = {
+          environmentId: hereId,
+          projectId: marker.projectId,
+          threadId: marker.threadId,
+        };
+        if (marker.managed) {
+          yield* resolveLocalTargetAccess(target, options);
+          yield* sql`
+            INSERT INTO shuv_remote_managed_threads (
+              thread_id, link_session_id, supervisor_environment_id, supervisor_lead_id, marked_at
+            ) VALUES (
+              ${marker.threadId}, ${options.linkSessionId}, ${marker.supervisorEnvironmentId},
+              ${marker.supervisorLeadId}, ${nowIso}
+            )
+            ON CONFLICT (thread_id, link_session_id, supervisor_environment_id, supervisor_lead_id)
+            DO UPDATE SET marked_at = excluded.marked_at
+          `.pipe(mapPersistenceError("Failed to persist remote managed thread marker."));
+          return true;
+        }
+        yield* resolveLocalTargetAccess(target, options, { allowInactiveLocal: true });
+        yield* sql`
+          DELETE FROM shuv_remote_managed_threads
+          WHERE thread_id = ${marker.threadId}
+            AND link_session_id = ${options.linkSessionId}
+            AND supervisor_environment_id = ${marker.supervisorEnvironmentId}
+            AND supervisor_lead_id = ${marker.supervisorLeadId}
+        `.pipe(mapPersistenceError("Failed to clear remote managed thread marker."));
+        return false;
+      }),
+    );
+  });
 
   const onThreadRemoved: LeadSupervision["Service"]["onThreadRemoved"] = Effect.fn(
     "LeadSupervision.onThreadRemoved",
   )(function* (threadId) {
-    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-    const retired = yield* sql
-      .withTransaction(
+    const cleanup = yield* lock.withPermits(1)(
+      Effect.uninterruptible(
         Effect.gen(function* () {
-          const activeBinding = yield* queryActiveBindingByTarget({
-            environmentId: hereId,
-            threadId,
-          });
-          if (activeBinding === null) {
-            return { retired: false, detached: [] as ReadonlyArray<SupervisionEdge> };
-          }
-          yield* sql`
-            UPDATE shuv_lead_bindings
-            SET state = 'retired', retired_at = ${nowIso}
-            WHERE home_environment_id = ${activeBinding.lead.homeEnvironmentId}
-              AND lead_id = ${activeBinding.lead.leadId} AND generation = ${activeBinding.generation}
-          `.pipe(mapPersistenceError("Failed to retire removed thread lead binding."));
-          const detached = yield* detachDirectChildren(activeBinding.lead, nowIso);
-          return { retired: true, detached };
-        }),
-      )
-      .pipe(
-        Effect.catchIf(
-          (error) => error._tag !== "LeadSupervisionError",
-          (cause) =>
-            Effect.logWarning("lead supervision thread removal cleanup failed", {
-              threadId,
-              cause,
-            }).pipe(
-              Effect.andThen(
-                failSupervision("persistence_error", "Failed to release supervised children."),
+          const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+          const remoteClears: Array<{
+            readonly target: LeadTarget;
+            readonly supervisor: LeadRef;
+          }> = [];
+          const txResult = yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                let changed = false;
+                const detached: Array<SupervisionEdge> = [];
+
+                const activeBinding = yield* queryActiveBindingByTarget({
+                  environmentId: hereId,
+                  threadId,
+                });
+                if (activeBinding !== null) {
+                  yield* sql`
+                    UPDATE shuv_lead_bindings
+                    SET state = 'retired', retired_at = ${nowIso}
+                    WHERE home_environment_id = ${activeBinding.lead.homeEnvironmentId}
+                      AND lead_id = ${activeBinding.lead.leadId} AND generation = ${activeBinding.generation}
+                  `.pipe(mapPersistenceError("Failed to retire removed thread lead binding."));
+                  const detachedChildren = yield* detachDirectChildren(activeBinding.lead, nowIso);
+                  for (const edge of detachedChildren) {
+                    detached.push(edge);
+                    if (edge.child.kind === "worker" && edge.child.environmentId !== hereId) {
+                      remoteClears.push({ target: edge.child, supervisor: activeBinding.lead });
+                    }
+                  }
+                  changed = true;
+                }
+
+                // Also detach an active worker edge targeting this removed/archived/departed thread.
+                const workerRows = yield* sql<SupervisionEdgeRow>`
+                  SELECT child_key, child_kind, child_environment_id, child_thread_id, child_json,
+                    parent_home_environment_id, parent_lead_id, previous_parent_home_environment_id,
+                    previous_parent_lead_id, revision, ownership, changed_at
+                  FROM shuv_supervision_edges
+                  WHERE child_kind = 'worker'
+                    AND child_environment_id = ${hereId}
+                    AND child_thread_id = ${threadId}
+                    AND parent_lead_id IS NOT NULL
+                  LIMIT 1
+                `.pipe(mapPersistenceError("Failed to load worker edge for removed thread."));
+                const workerRow = workerRows[0];
+                if (
+                  workerRow !== undefined &&
+                  workerRow.parent_home_environment_id !== null &&
+                  workerRow.parent_lead_id !== null
+                ) {
+                  const prevParent: LeadRef = {
+                    homeEnvironmentId: EnvironmentId.make(workerRow.parent_home_environment_id),
+                    leadId: LeadId.make(workerRow.parent_lead_id),
+                  };
+                  detached.push(yield* detachEdgeRow(workerRow, prevParent, nowIso));
+                  changed = true;
+                }
+
+                yield* sql`
+                  DELETE FROM shuv_remote_managed_threads WHERE thread_id = ${threadId}
+                `.pipe(mapPersistenceError("Failed to clear remote managed thread markers."));
+
+                return { changed, detached };
+              }),
+            )
+            .pipe(
+              Effect.catchIf(
+                (error) => error._tag !== "LeadSupervisionError",
+                (cause) =>
+                  Effect.logWarning("lead supervision thread removal cleanup failed", {
+                    threadId,
+                    cause,
+                  }).pipe(
+                    Effect.andThen(
+                      failSupervision("persistence_error", "Failed to release supervised edges."),
+                    ),
+                  ),
               ),
-            ),
-        ),
-      );
-    if (retired.retired) yield* publishSnapshot();
-    return retired.detached;
-  }, lock.withPermits(1));
+            );
+          if (txResult.changed) {
+            yield* publishSnapshotReliably();
+          }
+          return { detached: txResult.detached, remoteClears };
+        }),
+      ),
+    );
+    for (const clear of cleanup.remoteClears) {
+      yield* bestEffortClearRemoteMarker(clear.target, clear.supervisor);
+    }
+    return cleanup.detached;
+  });
+
+  const reconcileLocalTargets = Effect.fnUntraced(function* () {
+    const leadThreads = yield* sql<{ readonly target_thread_id: string }>`
+      SELECT DISTINCT target_thread_id
+      FROM shuv_lead_bindings
+      WHERE target_environment_id = ${hereId} AND state = 'active'
+    `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("Failed to scan active lead targets."));
+    const workerThreads = yield* sql<{ readonly child_thread_id: string }>`
+      SELECT DISTINCT child_thread_id
+      FROM shuv_supervision_edges
+      WHERE child_kind = 'worker' AND child_environment_id = ${hereId}
+        AND child_thread_id IS NOT NULL AND parent_lead_id IS NOT NULL
+    `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("Failed to scan active worker targets."));
+    const remoteMarkedThreads = yield* sql<{ readonly thread_id: string }>`
+      SELECT DISTINCT thread_id FROM shuv_remote_managed_threads
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      mapPersistenceError("Failed to scan remote managed thread markers."),
+    );
+
+    const candidateIds = new Set<ThreadId>();
+    for (const row of leadThreads) candidateIds.add(ThreadId.make(row.target_thread_id));
+    for (const row of workerThreads) candidateIds.add(ThreadId.make(row.child_thread_id));
+    for (const row of remoteMarkedThreads) candidateIds.add(ThreadId.make(row.thread_id));
+
+    for (const threadId of candidateIds) {
+      const thread = yield* readLocalThread(threadId);
+      if (thread === null || isThreadInactive(thread)) {
+        yield* onThreadRemoved(threadId);
+      }
+    }
+  });
 
   const start: LeadSupervision["Service"]["start"] = Effect.fn("LeadSupervision.start")(
     function* () {
+      yield* reconcileLocalTargets().pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("lead supervision startup reconciliation failed", { cause }),
+        ),
+      );
       if (Option.isNone(orchestrator)) return;
       yield* forkParked(
-        Stream.runForEach(orchestrator.value.streamReactorEvents("lifecycle"), (event) =>
-          event.type === "thread.deleted" || event.type === "thread.archived"
+        Stream.runForEach(orchestrator.value.streamReactorEvents("lifecycle"), (event) => {
+          const removed =
+            event.type === "thread.deleted" ||
+            event.type === "thread.archived" ||
+            (event.type === "thread.metadata-updated" &&
+              event.payload.handoff?.state === "departed");
+          return removed
             ? onThreadRemoved(event.threadId).pipe(
                 Effect.asVoid,
                 Effect.catchCause((cause) =>
@@ -1195,8 +1756,8 @@ const make = Effect.gen(function* () {
                   }),
                 ),
               )
-            : Effect.void,
-        ).pipe(
+            : Effect.void;
+        }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("lead supervision lifecycle event stream failed", { cause }),
           ),
@@ -1282,7 +1843,20 @@ const make = Effect.gen(function* () {
     "LeadSupervision.isManagedThread",
   )(function* (ref) {
     if ((yield* queryActiveBindingByTarget(ref)) !== null) return true;
-    return (yield* getSupervisorForThread(ref)) !== null;
+    if ((yield* getSupervisorForThread(ref)) !== null) return true;
+    if (ref.environmentId === hereId) {
+      const rows = yield* sql<{ readonly present: number }>`
+        SELECT 1 AS present
+        FROM shuv_remote_managed_threads
+        WHERE thread_id = ${ref.threadId}
+        LIMIT 1
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        mapPersistenceError("Failed to read remote managed thread marker."),
+      );
+      return rows.length > 0;
+    }
+    return false;
   });
 
   return LeadSupervision.of({
@@ -1291,6 +1865,7 @@ const make = Effect.gen(function* () {
     changes,
     rotations,
     dispatch,
+    syncRemoteManagedMarker,
     getActiveBinding,
     getActiveBindingForThread,
     getEdgeForSubject,

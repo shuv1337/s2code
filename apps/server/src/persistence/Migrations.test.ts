@@ -258,6 +258,7 @@ describe("runMigrations", () => {
 
         // Simulate a database at fork ledger 0010 before 0011_LeadSupervision ran.
         yield* sql`DROP TABLE shuv_lead_supervision_receipts`;
+        yield* sql`DROP TABLE shuv_remote_managed_threads`;
         yield* sql`DROP TABLE shuv_supervision_edges`;
         yield* sql`DROP TABLE shuv_lead_bindings`;
         yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 11`;
@@ -295,6 +296,30 @@ describe("runMigrations", () => {
                 'env-1', 'lead-b', 1, 'lead',
                 'env-1', 'proj-1', 'thread-1',
                 'active', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+
+        // Active worker partial unique index enforces one active supervisor per physical worker thread.
+        yield* sql`
+          INSERT INTO shuv_supervision_edges (
+            child_key, child_kind, child_environment_id, child_thread_id, child_json,
+            parent_home_environment_id, parent_lead_id, revision, ownership, changed_at
+          ) VALUES (
+            'worker-key-1', 'worker', 'env-1', 'thread-w1', '{}',
+            'env-1', 'lead-a', 1, 'adopted', '2026-12-30T00:00:00.000Z'
+          )
+        `;
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervision_edges (
+                child_key, child_kind, child_environment_id, child_thread_id, child_json,
+                parent_home_environment_id, parent_lead_id, revision, ownership, changed_at
+              ) VALUES (
+                'worker-key-2', 'worker', 'env-1', 'thread-w1', '{}',
+                'env-1', 'lead-b', 1, 'adopted', '2026-12-30T00:00:00.000Z'
               )
             `),
           ),

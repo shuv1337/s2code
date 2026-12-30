@@ -153,13 +153,22 @@ export class LeadSupervisionError extends Schema.TaggedError<LeadSupervisionErro
   }
 }
 
+export const RemoteManagedThreadMarker = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  supervisorEnvironmentId: EnvironmentId,
+  supervisorLeadId: LeadId,
+  managed: Schema.Boolean,
+});
+export type RemoteManagedThreadMarker = typeof RemoteManagedThreadMarker.Type;
+
 export const leadRefKey = (lead: LeadRef): string =>
-  `lead:${encodeURIComponent(lead.homeEnvironmentId)}:${encodeURIComponent(lead.leadId)}`;
+  JSON.stringify(["lead", lead.homeEnvironmentId, lead.leadId]);
 
 export const supervisedSubjectKey = (subject: SupervisedSubject): string =>
   subject.kind === "lead"
     ? leadRefKey(subject.lead)
-    : `worker:${encodeURIComponent(subject.environmentId)}:${encodeURIComponent(subject.projectId)}:${encodeURIComponent(subject.threadId)}`;
+    : JSON.stringify(["worker", subject.environmentId, subject.threadId]);
 
 export const sameLeadRef = (left: LeadRef | null, right: LeadRef | null): boolean =>
   left === null || right === null

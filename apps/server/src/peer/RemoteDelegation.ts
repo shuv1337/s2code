@@ -429,11 +429,19 @@ const make = Effect.gen(function* () {
         input.interactionMode === undefined || input.interactionMode === "inherit"
           ? undefined
           : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
-      // Managed cross-host supervision targets require explicit environmentId and projectId; never guess by repo match.
+      // Managed cross-host supervision targets require explicit environmentId and projectId; fail closed if supervision state cannot be read.
       if (target.projectId === undefined && Option.isSome(leadSupervision)) {
         const managed = yield* leadSupervision.value
           .isManagedThread({ environmentId: hereId, threadId: parent.thread.id })
-          .pipe(Effect.orElseSucceed(() => false));
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "target_required",
+                  message: `Could not verify supervision state (${error.message}); provide explicit target.environmentId and target.projectId.`,
+                }),
+            ),
+          );
         if (managed) {
           return yield* new OrchestratorMcpFailure({
             code: "target_required",

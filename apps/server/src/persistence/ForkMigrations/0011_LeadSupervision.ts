@@ -36,6 +36,8 @@ export default Effect.gen(function* () {
     CREATE TABLE IF NOT EXISTS shuv_supervision_edges (
       child_key TEXT PRIMARY KEY NOT NULL,
       child_kind TEXT NOT NULL CHECK (child_kind IN ('lead', 'worker')),
+      child_environment_id TEXT,
+      child_thread_id TEXT,
       child_json TEXT NOT NULL,
       parent_home_environment_id TEXT,
       parent_lead_id TEXT,
@@ -48,6 +50,12 @@ export default Effect.gen(function* () {
   `;
 
   yield* sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS shuv_supervision_edges_active_worker_thread_idx
+    ON shuv_supervision_edges (child_environment_id, child_thread_id)
+    WHERE child_kind = 'worker' AND parent_lead_id IS NOT NULL
+  `;
+
+  yield* sql`
     CREATE INDEX IF NOT EXISTS shuv_supervision_edges_parent_idx
     ON shuv_supervision_edges (parent_home_environment_id, parent_lead_id)
     WHERE parent_lead_id IS NOT NULL
@@ -56,6 +64,22 @@ export default Effect.gen(function* () {
   yield* sql`
     CREATE INDEX IF NOT EXISTS shuv_supervision_edges_kind_idx
     ON shuv_supervision_edges (child_kind, child_key)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS shuv_remote_managed_threads (
+      thread_id TEXT NOT NULL,
+      link_session_id TEXT NOT NULL,
+      supervisor_environment_id TEXT NOT NULL,
+      supervisor_lead_id TEXT NOT NULL,
+      marked_at TEXT NOT NULL,
+      PRIMARY KEY (thread_id, link_session_id, supervisor_environment_id, supervisor_lead_id)
+    )
+  `;
+
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS shuv_remote_managed_threads_thread_idx
+    ON shuv_remote_managed_threads (thread_id)
   `;
 
   yield* sql`

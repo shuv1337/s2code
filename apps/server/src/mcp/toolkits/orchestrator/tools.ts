@@ -53,6 +53,7 @@ import {
 } from "@t3tools/contracts/orchestratorWeights";
 import {
   LeadSupervisionSnapshot,
+  RemoteManagedThreadMarker,
   SupervisionCommand,
   SupervisionCommandResult,
 } from "@t3tools/contracts/leadSupervision";
@@ -495,10 +496,12 @@ const LeadSupervisionTool = Tool.make("t3_lead_supervision", {
     "External controller tool for reading or mutating logical lead supervision bindings and edges.",
   parameters: Schema.Struct({
     command: Schema.optionalKey(SupervisionCommand),
+    remoteMarker: Schema.optionalKey(RemoteManagedThreadMarker),
   }),
   success: Schema.Struct({
     snapshot: Schema.optionalKey(LeadSupervisionSnapshot),
     result: Schema.optionalKey(SupervisionCommandResult),
+    remoteMarked: Schema.optionalKey(Schema.Boolean),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
