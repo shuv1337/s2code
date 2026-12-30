@@ -67,22 +67,6 @@ export default Effect.gen(function* () {
   `;
 
   yield* sql`
-    CREATE TABLE IF NOT EXISTS shuv_remote_managed_threads (
-      thread_id TEXT NOT NULL,
-      link_session_id TEXT NOT NULL,
-      supervisor_environment_id TEXT NOT NULL,
-      supervisor_lead_id TEXT NOT NULL,
-      marked_at TEXT NOT NULL,
-      PRIMARY KEY (thread_id, link_session_id, supervisor_environment_id, supervisor_lead_id)
-    )
-  `;
-
-  yield* sql`
-    CREATE INDEX IF NOT EXISTS shuv_remote_managed_threads_thread_idx
-    ON shuv_remote_managed_threads (thread_id)
-  `;
-
-  yield* sql`
     CREATE TABLE IF NOT EXISTS shuv_lead_supervision_receipts (
       command_id TEXT PRIMARY KEY NOT NULL,
       command_type TEXT NOT NULL,

@@ -1271,11 +1271,6 @@ const makeLaptop = (
       Layer.provideMerge(
         LeadSupervision.layer.pipe(
           Layer.provide(
-            Layer.succeed(LeadSupervision.LeadSupervisionRemoteTargetVerifier, (target) =>
-              Effect.succeed({ projectId: target.projectId, runtimeMode: "full-access" }),
-            ),
-          ),
-          Layer.provide(
             Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
               getEnvironmentId: Effect.succeed(laptop.environmentId),
             }),
@@ -5641,86 +5636,9 @@ it.effect(
         });
         expect(delegated.taskId).toBeTruthy();
 
-        // Retire local lead so parentThreadId is no longer locally bound, then verify remoteMarker sync!
-        const retired = yield* a.call(
-          "t3_lead_supervision",
-          {
-            command: {
-              type: "lead.retire",
-              commandId: CommandId.make("command:retire-local-lead"),
-              lead: leadRef,
-              expectedGeneration: 1,
-            },
-          },
-          controllerScope,
-        );
-        expect(retired.isError, JSON.stringify(retired.content)).toBe(false);
-
-        // Direct non-linked controller cannot call remoteMarker.
-        const directMarkerDenied = yield* a.call(
-          "t3_lead_supervision",
-          {
-            remoteMarker: {
-              threadId: parentThreadId,
-              projectId: ProjectId.make("project:laptop"),
-              supervisorEnvironmentId: box.environmentId,
-              supervisorLeadId: LeadId.make("lead:box-sup"),
-              managed: true,
-            },
-          },
-          controllerScope,
-        );
-        expect(directMarkerDenied.isError).toBe(true);
-        expect(JSON.stringify(directMarkerDenied.content)).toContain("capability_denied");
-
-        // Linked peer marks parentThreadId as remotely supervised -> RemoteDelegation requires explicit projectId!
-        const peerMarked = yield* a.call(
-          "t3_lead_supervision",
-          {
-            remoteMarker: {
-              threadId: parentThreadId,
-              projectId: ProjectId.make("project:laptop"),
-              supervisorEnvironmentId: box.environmentId,
-              supervisorLeadId: LeadId.make("lead:box-sup"),
-              managed: true,
-            },
-          },
-          linkedScope,
-        );
-        expect(peerMarked.isError, JSON.stringify(peerMarked.content)).toBe(false);
-        const remoteMarkedRequiresProject = yield* Effect.flip(
-          a.service.delegateTask(parentScope, {
-            task: "Run tests on box while remotely supervised.",
-            target: {
-              environmentId: box.environmentId,
-              providerInstanceId: ProviderInstanceId.make("codex"),
-              model: modelSelection.model,
-            },
-            isolation: "shared",
-            mode: "async",
-          }),
-        );
-        expect(remoteMarkedRequiresProject.code).toBe("target_required");
-
-        // Linked peer clears remoteMarker cleanly.
-        const peerCleared = yield* a.call(
-          "t3_lead_supervision",
-          {
-            remoteMarker: {
-              threadId: parentThreadId,
-              projectId: ProjectId.make("project:laptop"),
-              supervisorEnvironmentId: box.environmentId,
-              supervisorLeadId: LeadId.make("lead:box-sup"),
-              managed: false,
-            },
-          },
-          linkedScope,
-        );
-        expect(peerCleared.isError, JSON.stringify(peerCleared.content)).toBe(false);
-
         // Fail-closed RemoteDelegation: if supervision persistence fails, target_required is returned instead of repo matching.
         const sql = Context.get(database, SqlClient.SqlClient);
-        yield* sql`DROP TABLE shuv_remote_managed_threads`;
+        yield* sql`DROP TABLE shuv_lead_bindings`;
         const persistenceFailureCloses = yield* Effect.flip(
           a.service.delegateTask(parentScope, {
             task: "Run tests when supervision storage is unavailable.",

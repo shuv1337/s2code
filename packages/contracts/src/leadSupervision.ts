@@ -153,15 +153,6 @@ export class LeadSupervisionError extends Schema.TaggedError<LeadSupervisionErro
   }
 }
 
-export const RemoteManagedThreadMarker = Schema.Struct({
-  threadId: ThreadId,
-  projectId: ProjectId,
-  supervisorEnvironmentId: EnvironmentId,
-  supervisorLeadId: LeadId,
-  managed: Schema.Boolean,
-});
-export type RemoteManagedThreadMarker = typeof RemoteManagedThreadMarker.Type;
-
 export const leadRefKey = (lead: LeadRef): string =>
   JSON.stringify(["lead", lead.homeEnvironmentId, lead.leadId]);
 

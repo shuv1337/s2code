@@ -19,7 +19,6 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { fencingLinkOrigin } from "../../linkOrigin.ts";
 import { PROJECT_HOLD_OWNER_WORK_MESSAGE, readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -428,45 +427,7 @@ const handlers = {
   ),
   t3_lead_supervision: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const caller = yield* readCaller();
-      const { scope } = caller;
-      if (input.remoteMarker !== undefined) {
-        if (
-          input.command !== undefined ||
-          scope.thread !== undefined ||
-          scope.client?.linked !== true
-        ) {
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message:
-              "remoteMarker on t3_lead_supervision is restricted to linked peer environments.",
-          });
-        }
-        const grantedScopes = mcpClientScopes(scope.client.access);
-        if (!grantedScopes.includes(AuthOrchestrationOperateScope)) {
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: `This linked peer lacks the required ${AuthOrchestrationOperateScope} scope.`,
-          });
-        }
-        const supervisionOption = yield* Effect.serviceOption(LeadSupervision.LeadSupervision);
-        if (Option.isNone(supervisionOption)) {
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: "Lead supervision service is unavailable on this environment.",
-          });
-        }
-        const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
-        const linkOrigin = fencingLinkOrigin(caller);
-        const remoteMarked = yield* supervisionOption.value
-          .syncRemoteManagedMarker(input.remoteMarker, {
-            linkSessionId: scope.client.sessionId,
-            callerMaxRuntimeMode: ceiling.runtimeMode,
-            ...(linkOrigin === undefined ? {} : { callerLinkOrigin: linkOrigin }),
-          })
-          .pipe(Effect.mapError(mapLeadSupervisionError));
-        return { remoteMarked };
-      }
+      const { scope } = yield* readCaller();
       if (scope.thread !== undefined || scope.client === undefined || scope.client.linked) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",

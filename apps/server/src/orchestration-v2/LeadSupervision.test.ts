@@ -13,7 +13,6 @@ import {
   LeadId,
   type LeadRef,
   type LeadRole,
-  LeadSupervisionError,
   type SupervisedSubject,
   type SupervisionReparentCommand,
   leadRefKey,
@@ -32,8 +31,6 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
-import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -84,11 +81,7 @@ const orchestrationAdapter = {
     ),
 } as ProviderAdapter.ProviderAdapter["Service"];
 
-const makeTestLayer = (options?: {
-  readonly remoteTargetVerifier?: LeadSupervision.RemoteTargetVerifier;
-  readonly remoteMarkerSync?: LeadSupervision.RemoteMarkerSync;
-  readonly peerMcpClient?: PeerMcpClient.PeerMcpClient["Service"];
-}) => {
+const makeTestLayer = () => {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(HOME_ENV),
@@ -103,21 +96,7 @@ const makeTestLayer = (options?: {
     { databaseLayer: layerDatabase, runEffectWorker: false },
   );
   const layerBase = Layer.mergeAll(layerDatabase, layerIdentity, layerProjection, layerHarness);
-  const layerRemoteDeps = Layer.mergeAll(
-    options?.remoteTargetVerifier === undefined
-      ? Layer.empty
-      : Layer.succeed(
-          LeadSupervision.LeadSupervisionRemoteTargetVerifier,
-          options.remoteTargetVerifier,
-        ),
-    options?.remoteMarkerSync === undefined
-      ? Layer.empty
-      : Layer.succeed(LeadSupervision.LeadSupervisionRemoteMarkerSync, options.remoteMarkerSync),
-    options?.peerMcpClient === undefined
-      ? Layer.empty
-      : Layer.succeed(PeerMcpClient.PeerMcpClient, options.peerMcpClient),
-  );
-  return LeadSupervision.layer.pipe(Layer.provide(layerRemoteDeps), Layer.provideMerge(layerBase));
+  return LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
 };
 
 const createThread = (
@@ -656,311 +635,33 @@ describe("LeadSupervision", () => {
             ),
           )).reason,
         ).toBe("target_unavailable");
-      }).pipe(Effect.provide(makeTestLayer())),
-  );
 
-  it.effect("enforces remote target verification checks when verifier is provided", () =>
-    Effect.gen(function* () {
-      const supervision = yield* LeadSupervision.LeadSupervision;
-      const localLeadThread = ThreadId.make("thread:rv-local-lead");
-      yield* createThread(localLeadThread, { runtimeMode: "auto-accept-edits" });
-      const localLead = leadRef("lead:rv-local");
-      yield* supervision.dispatch(bindCmd("cmd:rv-bind", localLead, "lead", localLeadThread));
-
-      for (const [id, threadId, expectedReason] of [
-        ["cmd:rv-mismatch", "thread:remote-mismatch", "target_unavailable"],
-        ["cmd:rv-native", "thread:remote-native", "target_unavailable"],
-        ["cmd:rv-escalated", "thread:remote-full", "capability_denied"],
-      ] as const) {
+        // Remote environment IDs are rejected cleanly in PR B1 on bind and reparent.
+        const badRemoteBind = {
+          ...bindCmd("cmd:r3-remote-bind", localLead, "lead", localLeadThread),
+          target: { environmentId: REMOTE_ENV, projectId: PROJECT_B, threadId: localLeadThread },
+        };
+        const badRemoteParent = reparentCmd(
+          "cmd:r3-remote-parent",
+          workerSubject(localLeadThread),
+          null,
+          0,
+          leadRef("lead:remote", REMOTE_ENV),
+        );
+        expect((yield* Effect.flip(supervision.dispatch(badRemoteBind))).reason).toBe(
+          "target_unavailable",
+        );
+        expect((yield* Effect.flip(supervision.dispatch(badRemoteParent))).reason).toBe(
+          "target_unavailable",
+        );
+        const badEnv = EnvironmentId.make("env:\uD800bad");
+        expect(leadRefKey({ homeEnvironmentId: badEnv, leadId: localLead.leadId })).toContain(
+          "lead",
+        );
         expect(
-          (yield* Effect.flip(
-            supervision.dispatch(
-              reparentCmd(
-                id,
-                workerSubject(ThreadId.make(threadId), PROJECT_B, REMOTE_ENV),
-                null,
-                0,
-                localLead,
-              ),
-            ),
-          )).reason,
-        ).toBe(expectedReason);
-      }
-
-      expect(
-        (yield* Effect.flip(
-          supervision.dispatch(
-            reparentCmd(
-              "cmd:rv-ok",
-              workerSubject(ThreadId.make("thread:remote-auto"), PROJECT_B, REMOTE_ENV),
-              null,
-              0,
-              localLead,
-            ),
-          ),
-        )).reason,
-      ).toBe("target_unavailable");
-    }).pipe(
-      Effect.provide(
-        makeTestLayer({
-          remoteTargetVerifier: (target) => {
-            if (target.threadId === ThreadId.make("thread:remote-mismatch")) {
-              return Effect.succeed({ projectId: PROJECT_A, runtimeMode: "auto-accept-edits" });
-            }
-            if (target.threadId === ThreadId.make("thread:remote-native")) {
-              return Effect.succeed({
-                projectId: PROJECT_B,
-                runtimeMode: "auto-accept-edits",
-                isNativeSubagent: true,
-              });
-            }
-            if (target.threadId === ThreadId.make("thread:remote-full")) {
-              return Effect.succeed({ projectId: PROJECT_B, runtimeMode: "full-access" });
-            }
-            return Effect.succeed({ projectId: PROJECT_B, runtimeMode: "auto-accept-edits" });
-          },
-        }),
-      ),
-    ),
-  );
-
-  it.effect(
-    "enforces local-only lead.bind, remote marker sync fail-closed/clear, colon cache key separation, and canonical/archived/movedTo/provenance checks",
-    () =>
-      Effect.gen(function* () {
-        const syncedMarkers: Array<{ readonly threadId: string; readonly managed: boolean }> = [];
-        let rejectMarker = false;
-        const layer = makeTestLayer({
-          remoteMarkerSync: (req) => {
-            if (rejectMarker) {
-              return Effect.fail(
-                new LeadSupervisionError({
-                  reason: "target_unavailable",
-                  detail: TrimmedNonEmptyString.make("peer rejected marker"),
-                }),
-              );
-            }
-            syncedMarkers.push({ threadId: req.marker.threadId, managed: req.marker.managed });
-            return Effect.succeed(req.marker.managed);
-          },
-          peerMcpClient: {
-            call: (input) => {
-              const tid = String(input.arguments.threadId);
-              if (tid === "thread:alias") {
-                return Effect.succeed({
-                  thread: {
-                    threadId: ThreadId.make("thread:canonical-other"),
-                    projectId: PROJECT_B,
-                    runtimeMode: "auto-accept-edits",
-                    creationSource: "web",
-                    relationshipToParent: null,
-                    archived: false,
-                  },
-                } as never);
-              }
-              if (tid === "thread:archived") {
-                return Effect.succeed({
-                  thread: {
-                    threadId: ThreadId.make("thread:archived"),
-                    projectId: PROJECT_B,
-                    runtimeMode: "auto-accept-edits",
-                    creationSource: "web",
-                    relationshipToParent: null,
-                    archived: true,
-                  },
-                } as never);
-              }
-              if (tid === "thread:moved") {
-                return Effect.succeed({
-                  thread: {
-                    threadId: ThreadId.make("thread:moved"),
-                    projectId: PROJECT_B,
-                    runtimeMode: "auto-accept-edits",
-                    creationSource: "web",
-                    relationshipToParent: null,
-                    archived: false,
-                    movedTo: {
-                      environmentId: HOME_ENV,
-                      label: "Home",
-                      threadId: ThreadId.make("thread:dest"),
-                    },
-                  },
-                } as never);
-              }
-              if (tid === "thread:no-provenance") {
-                return Effect.succeed({
-                  thread: {
-                    threadId: ThreadId.make("thread:no-provenance"),
-                    projectId: PROJECT_B,
-                    runtimeMode: "auto-accept-edits",
-                    archived: false,
-                  },
-                } as never);
-              }
-              // Colon-collision check: (REMOTE_ENV, "p:x", "y") is auto-accept-edits, (REMOTE_ENV, "p", "x:y") is full-access.
-              if (tid === "y") {
-                return Effect.succeed({
-                  thread: {
-                    threadId: ThreadId.make("y"),
-                    projectId: ProjectId.make("p:x"),
-                    runtimeMode: "auto-accept-edits",
-                    creationSource: "web",
-                    relationshipToParent: null,
-                    archived: false,
-                  },
-                } as never);
-              }
-              if (tid === "x:y") {
-                return Effect.succeed({
-                  thread: {
-                    threadId: ThreadId.make("x:y"),
-                    projectId: ProjectId.make("p"),
-                    runtimeMode: "full-access",
-                    creationSource: "web",
-                    relationshipToParent: null,
-                    archived: false,
-                  },
-                } as never);
-              }
-              return Effect.succeed({
-                thread: {
-                  threadId: ThreadId.make(tid),
-                  projectId: PROJECT_B,
-                  runtimeMode: "auto-accept-edits",
-                  creationSource: "web",
-                  relationshipToParent: null,
-                  archived: false,
-                },
-              } as never);
-            },
-          },
-        });
-
-        yield* Effect.gen(function* () {
-          const supervision = yield* LeadSupervision.LeadSupervision;
-          const localLeadThread = ThreadId.make("thread:r1-local-lead");
-          yield* createThread(localLeadThread, { runtimeMode: "auto-accept-edits" });
-          const localLead = leadRef("lead:r1-local");
-
-          // Remote lead.bind rejected (leads must target local environment).
-          expect(
-            (yield* Effect.flip(
-              supervision.dispatch({
-                type: "lead.bind",
-                commandId: CommandId.make("cmd:r1-remote-lead-denied"),
-                lead: localLead,
-                role: "lead",
-                expectedGeneration: null,
-                expectedThread: null,
-                target: {
-                  environmentId: REMOTE_ENV,
-                  projectId: PROJECT_B,
-                  threadId: ThreadId.make("thread:remote-lead"),
-                },
-              }),
-            )).reason,
-          ).toBe("target_unavailable");
-
-          yield* supervision.dispatch(
-            bindCmd("cmd:r1-bind-local", localLead, "lead", localLeadThread),
-          );
-
-          // Canonical threadId mismatch, archived, movedTo, and missing provenance all fail closed.
-          for (const [cmdId, tid] of [
-            ["cmd:r1-alias", "thread:alias"],
-            ["cmd:r1-archived", "thread:archived"],
-            ["cmd:r1-moved", "thread:moved"],
-            ["cmd:r1-no-prov", "thread:no-provenance"],
-          ] as const) {
-            expect(
-              (yield* Effect.flip(
-                supervision.dispatch(
-                  reparentCmd(
-                    cmdId,
-                    workerSubject(ThreadId.make(tid), PROJECT_B, REMOTE_ENV),
-                    null,
-                    0,
-                    localLead,
-                  ),
-                ),
-              )).reason,
-            ).toBe("target_unavailable");
-          }
-
-          // Marker sync rejection fails closed on attach without committing an edge.
-          rejectMarker = true;
-          expect(
-            (yield* Effect.flip(
-              supervision.dispatch(
-                reparentCmd(
-                  "cmd:r1-marker-fail",
-                  workerSubject(ThreadId.make("thread:remote-ok"), PROJECT_B, REMOTE_ENV),
-                  null,
-                  0,
-                  localLead,
-                ),
-              ),
-            )).reason,
-          ).toBe("target_unavailable");
-          expect(
-            yield* supervision.getEdgeForSubject(
-              workerSubject(ThreadId.make("thread:remote-ok"), PROJECT_B, REMOTE_ENV),
-            ),
-          ).toBeNull();
-          rejectMarker = false;
-
-          // Colon-ambiguous cache keys ("p:x"+"y" vs "p"+"x:y") stay distinct.
-          const okY = yield* supervision.dispatch(
-            reparentCmd(
-              "cmd:r1-colon-y",
-              workerSubject(ThreadId.make("y"), ProjectId.make("p:x"), REMOTE_ENV),
-              null,
-              0,
-              localLead,
-            ),
-          );
-          expect(okY.edge?.parent).toEqual(localLead);
-          expect(
-            (yield* Effect.flip(
-              supervision.dispatch(
-                reparentCmd(
-                  "cmd:r1-colon-xy",
-                  workerSubject(ThreadId.make("x:y"), ProjectId.make("p"), REMOTE_ENV),
-                  null,
-                  0,
-                  localLead,
-                ),
-              ),
-            )).reason,
-          ).toBe("capability_denied");
-
-          // Detach clears the remote managed marker on peer.
-          yield* supervision.dispatch(
-            reparentCmd(
-              "cmd:r1-colon-y-detach",
-              workerSubject(ThreadId.make("y"), ProjectId.make("p:x"), REMOTE_ENV),
-              localLead,
-              1,
-              null,
-            ),
-          );
-          expect(syncedMarkers).toEqual([
-            { threadId: "y", managed: true },
-            { threadId: "y", managed: false },
-          ]);
-
-          // Unpaired Unicode surrogates in EnvironmentId/ThreadId never throw URIError in key derivation.
-          const surrogateEnv = EnvironmentId.make("env:\uD800bad");
-          expect(
-            leadRefKey({ homeEnvironmentId: surrogateEnv, leadId: localLead.leadId }),
-          ).toContain("lead");
-          expect(
-            supervisedSubjectKey(
-              workerSubject(ThreadId.make("thread:\uD800bad"), PROJECT_A, surrogateEnv),
-            ),
-          ).toContain("worker");
-        }).pipe(Effect.provide(layer));
-      }),
+          supervisedSubjectKey(workerSubject(ThreadId.make("t:\uD800"), PROJECT_A, badEnv)),
+        ).toContain("worker");
+      }).pipe(Effect.provide(makeTestLayer())),
   );
 
   it.effect(
@@ -1066,13 +767,11 @@ describe("LeadSupervision", () => {
             )).reason,
           ).toBe("target_unavailable");
 
-          // 4. Startup reconciliation cleans up deleted lead, archived worker, and stale remote markers missed before start().
+          // 4. Startup reconciliation cleans up deleted lead and archived worker missed before start(), while delayed onThreadRemoved ignores live threads.
           const missedLeadThread = ThreadId.make("thread:r1-missed-lead");
           const missedWorkerThread = ThreadId.make("thread:r1-missed-worker");
-          const missedMarkedThread = ThreadId.make("thread:r1-missed-marked");
           yield* createThread(missedLeadThread);
           yield* createThread(missedWorkerThread);
-          yield* createThread(missedMarkedThread);
           const missedLead = leadRef("lead:r1-missed");
           yield* supervision.dispatch(
             bindCmd("cmd:r1-missed-bind", missedLead, "lead", missedLeadThread),
@@ -1080,22 +779,25 @@ describe("LeadSupervision", () => {
           yield* supervision.dispatch(
             reparentCmd("cmd:r1-missed-adopt", workerSubject(missedWorkerThread), null, 0, lead2),
           );
-          yield* supervision.syncRemoteManagedMarker(
-            {
-              threadId: missedMarkedThread,
-              projectId: PROJECT_A,
-              supervisorEnvironmentId: REMOTE_ENV,
-              supervisorLeadId: LeadId.make("lead:remote-sup"),
-              managed: true,
-            },
-            { linkSessionId: "link-1" },
+
+          // Delayed onThreadRemoved on a live thread ignores it; detaching a missing edge returns stale_edge without phantom rows.
+          expect(yield* supervision.onThreadRemoved(missedLeadThread)).toEqual([]);
+          expect(yield* supervision.getActiveBinding(missedLead)).not.toBeNull();
+          const phantom = workerSubject(ThreadId.make("thread:r3-phantom"));
+          const detachMissing = yield* Effect.flip(
+            supervision.dispatch(reparentCmd("cmd:r3-detach-missing", phantom, null, 0, null)),
           );
-          expect(
-            yield* supervision.isManagedThread({
-              environmentId: HOME_ENV,
-              threadId: missedMarkedThread,
-            }),
-          ).toBe(true);
+          expect(detachMissing.reason).toBe("stale_edge");
+          expect(yield* supervision.getEdgeForSubject(phantom)).toBeNull();
+          // Moving a bound lead thread to another project still permits retiring it cleanly.
+          yield* sql`UPDATE orchestration_v2_projection_threads SET project_id = ${PROJECT_B}, payload_json = json_set(payload_json, '$.projectId', ${PROJECT_B}) WHERE thread_id = ${narrowLeadThread}`;
+          yield* supervision.dispatch({
+            type: "lead.retire",
+            commandId: CommandId.make("cmd:r3-retire-moved-project-lead"),
+            lead: retireLead,
+            expectedGeneration: PositiveInt.make(1),
+          });
+          expect(yield* supervision.getActiveBinding(retireLead)).toBeNull();
 
           // Remove threads BEFORE calling start() to simulate missed lifecycle events during downtime.
           yield* engine.dispatch({
@@ -1108,11 +810,6 @@ describe("LeadSupervision", () => {
             commandId: CommandId.make("cmd:r1-arch-missed-worker"),
             threadId: missedWorkerThread,
           });
-          yield* engine.dispatch({
-            type: "thread.delete",
-            commandId: CommandId.make("cmd:r1-del-missed-marked"),
-            threadId: missedMarkedThread,
-          });
 
           yield* supervision.start();
           expect(yield* supervision.getActiveBinding(missedLead)).toBeNull();
@@ -1122,12 +819,6 @@ describe("LeadSupervision", () => {
           expect(reconciledWorkerEdge?.parent).toBeNull();
           expect(reconciledWorkerEdge?.previousParent).toEqual(lead2);
           expect(reconciledWorkerEdge?.revision).toBe(2);
-          expect(
-            yield* supervision.isManagedThread({
-              environmentId: HOME_ENV,
-              threadId: missedMarkedThread,
-            }),
-          ).toBe(false);
 
           // 5. MAX_SUPERVISION_DEPTH accounts for moved subtree height (30 + 1 + 2 = 33 > 32 rejected, 29 + 1 + 2 = 32 allowed).
           const chainRefs: Array<LeadRef> = [];

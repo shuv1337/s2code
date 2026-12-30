@@ -258,7 +258,6 @@ describe("runMigrations", () => {
 
         // Simulate a database at fork ledger 0010 before 0011_LeadSupervision ran.
         yield* sql`DROP TABLE shuv_lead_supervision_receipts`;
-        yield* sql`DROP TABLE shuv_remote_managed_threads`;
         yield* sql`DROP TABLE shuv_supervision_edges`;
         yield* sql`DROP TABLE shuv_lead_bindings`;
         yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 11`;
