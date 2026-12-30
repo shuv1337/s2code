@@ -9,6 +9,7 @@ import {
   type ProviderSessionId,
   type ProviderThreadId,
   CommandId,
+  EnvironmentId,
   MessageId,
   RunId,
   RuntimeRequestId,
@@ -235,6 +236,9 @@ import {
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
+import { LeadId, leadRefKey } from "@t3tools/contracts/leadSupervision";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
@@ -831,6 +835,7 @@ export interface OrchestratorV2Shape {
   readonly getThreadEventSequence: (
     threadId: ThreadId,
   ) => Effect.Effect<number, OrchestratorV2Error>;
+  readonly getLatestEventSequence: () => Effect.Effect<number, OrchestratorV2Error>;
   readonly streamStoredEvents: Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
   /** Events arrive projected for the wire and shared by every subscriber; never mutate them. */
   readonly streamStoredEventsFrom: (input?: {
@@ -849,6 +854,11 @@ export interface OrchestratorV2Shape {
     reactor: ReactorEventStream,
     afterSequence?: number,
   ) => Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
+  /** Stored events (with monotonic sequence) for background reactors needing checkpoint replay. */
+  readonly streamReactorStoredEvents: (
+    reactor: ReactorEventStream,
+    afterSequence?: number,
+  ) => Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
 }
 
 export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
@@ -2309,6 +2319,64 @@ export const OpeningProjectOrchestrator = Context.Reference<boolean>(
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const identity = Option.getOrUndefined(yield* Effect.serviceOption(ServerEnvironmentIdentity));
   const localEnvironmentId = yield* identity?.getEnvironmentId ?? Effect.undefined;
+  const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const hasSupervisedChild = Effect.fnUntraced(function* (
+    task: Pick<OrchestrationV2Subagent, "childThreadId" | "remoteChild">,
+  ): Effect.fn.Return<boolean, never> {
+    if (Option.isNone(sqlOption)) return false;
+    const childRef =
+      task.remoteChild !== undefined
+        ? { environmentId: task.remoteChild.environmentId, threadId: task.remoteChild.threadId }
+        : task.childThreadId !== null && localEnvironmentId !== undefined
+          ? { environmentId: localEnvironmentId, threadId: task.childThreadId }
+          : null;
+    if (childRef === null) return false;
+    const sql = sqlOption.value;
+    const workerRows = yield* sql<{ readonly hit: number }>`
+      SELECT 1 AS hit
+      FROM shuv_supervision_edges
+      WHERE child_kind = 'worker'
+        AND child_environment_id = ${childRef.environmentId}
+        AND child_thread_id = ${childRef.threadId}
+        AND parent_lead_id IS NOT NULL
+      LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.orElseSucceed(() => []),
+    );
+    if (workerRows.length > 0) return true;
+    const activeLeads = yield* sql<{
+      readonly home_environment_id: string;
+      readonly lead_id: string;
+    }>`
+      SELECT home_environment_id, lead_id
+      FROM shuv_lead_bindings
+      WHERE target_environment_id = ${childRef.environmentId}
+        AND target_thread_id = ${childRef.threadId}
+        AND state = 'active'
+      LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.orElseSucceed(() => []),
+    );
+    const activeLead = activeLeads[0];
+    if (activeLead === undefined) return false;
+    const key = leadRefKey({
+      homeEnvironmentId: EnvironmentId.make(activeLead.home_environment_id),
+      leadId: LeadId.make(activeLead.lead_id),
+    });
+    const leadEdges = yield* sql<{ readonly hit: number }>`
+      SELECT 1 AS hit
+      FROM shuv_supervision_edges
+      WHERE child_key = ${key}
+        AND parent_lead_id IS NOT NULL
+      LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.orElseSucceed(() => []),
+    );
+    return leadEdges.length > 0;
+  });
   const managementId =
     localEnvironmentId === undefined ? undefined : projectOrchestratorThreadId(localEnvironmentId);
   const delegatedCompletionWakeDetail = formatDelegatedCompletionWakeDetail.bind(
@@ -19603,6 +19671,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
     }
 
+    // Supervised work routes completion wakes through SupervisorDelivery -> logical LeadRef,
+    // so suppress duplicate physical-parent completion wakes while leaving unsupervised work unchanged.
+    if (yield* hasSupervisedChild(input.updatedTask)) {
+      return {
+        task: {
+          ...input.updatedTask,
+          completionDelivery: {
+            state: "disposed" as const,
+            observedByRunId: null,
+          },
+        },
+        parentRun: undefined,
+        message: undefined,
+        offer: false,
+      };
+    }
+
     const delivery = cohort?.delivery ?? null;
     const deliveryRun = completionDeliveryRun(input.parentProjection, delivery);
     if (delivery !== null) {
@@ -23211,21 +23296,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const shellProjectionError = (cause: unknown) =>
     new OrchestratorProjectionError({ threadId: ThreadId.make("thread:shell"), cause });
 
+  const storedEventsFrom = (afterSequence: number, reactor?: ReactorEventStream) =>
+    eventSink
+      .stream(reactor === undefined ? { afterSequence } : { afterSequence, reactor })
+      .pipe(Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })));
   const domainEventsFrom = (afterSequence: number, reactor?: ReactorEventStream) =>
-    eventSink.stream(reactor === undefined ? { afterSequence } : { afterSequence, reactor }).pipe(
-      Stream.map((stored) => stored.event),
-      Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
-    );
+    storedEventsFrom(afterSequence, reactor).pipe(Stream.map((stored) => stored.event));
   const streamDomainEventsFrom: OrchestratorV2Shape["streamDomainEventsFrom"] = (afterSequence) =>
     domainEventsFrom(afterSequence);
   // Start at the latest sequence; reactors need no historical replay.
-  const domainEventsFromLatest = (reactor?: ReactorEventStream) =>
+  const storedEventsFromLatest = (reactor?: ReactorEventStream) =>
     Stream.unwrap(
       eventSink.latestSequence().pipe(
-        Effect.map((afterSequence) => domainEventsFrom(afterSequence, reactor)),
+        Effect.map((afterSequence) => storedEventsFrom(afterSequence, reactor)),
         Effect.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
       ),
     );
+  const domainEventsFromLatest = (reactor?: ReactorEventStream) =>
+    storedEventsFromLatest(reactor).pipe(Stream.map((stored) => stored.event));
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
@@ -23613,6 +23701,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .latestSequence({ threadId })
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
     }),
+    getLatestEventSequence: Effect.fn("OrchestratorV2.getLatestEventSequence")(function () {
+      return eventSink
+        .latestSequence()
+        .pipe(Effect.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })));
+    }),
     streamStoredEvents: eventSink.stream().pipe(
       Stream.mapError(
         (cause) =>
@@ -23636,6 +23729,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       afterSequence === undefined
         ? domainEventsFromLatest(reactor)
         : domainEventsFrom(afterSequence, reactor),
+    streamReactorStoredEvents: (reactor, afterSequence) =>
+      afterSequence === undefined
+        ? storedEventsFromLatest(reactor)
+        : storedEventsFrom(afterSequence, reactor),
   });
 });
 

@@ -6,7 +6,10 @@ import {
 import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import { isProjectDispatchParent } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import type { LeadSupervisionError } from "@t3tools/contracts/leadSupervision";
+import {
+  canonicalWakePayloadFingerprint,
+  type LeadSupervisionError,
+} from "@t3tools/contracts/leadSupervision";
 import type { OrchestratorWeightsError } from "@t3tools/contracts/orchestratorWeights";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
@@ -14,12 +17,20 @@ import * as Option from "effect/Option";
 
 import * as LeadSupervision from "../../../orchestration-v2/LeadSupervision.ts";
 import * as OrchestratorWeights from "../../../orchestration-v2/OrchestratorWeights.ts";
+import * as SupervisorDelivery from "../../../orchestration-v2/SupervisorDelivery.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { PROJECT_HOLD_OWNER_WORK_MESSAGE, readCaller } from "../../threadAccess.ts";
+import { assertSameLink } from "../../linkOrigin.ts";
+import {
+  assertSendableThread,
+  assertTargetWithinLimits,
+  PROJECT_HOLD_OWNER_WORK_MESSAGE,
+  readCaller,
+  unavailable,
+} from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -48,6 +59,19 @@ const mapLeadSupervisionError = (error: LeadSupervisionError) =>
         : error.reason === "persistence_error"
           ? "orchestration_error"
           : "invalid_request",
+    message: `${error.reason}: ${error.message}`,
+  });
+
+const mapSupervisorDeliveryError = (error: SupervisorDelivery.SupervisorDeliveryError) =>
+  new OrchestratorMcpFailure({
+    code:
+      error.reason === "capability_denied"
+        ? "capability_denied"
+        : error.reason === "request_conflict"
+          ? "invalid_request"
+          : error.reason === "target_unavailable"
+            ? "thread_not_sendable"
+            : "orchestration_error",
     message: `${error.reason}: ${error.message}`,
   });
 
@@ -459,10 +483,114 @@ const handlers = {
       }
       const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
       const result = yield* supervisionOption.value
-        .dispatch(input.command, { callerMaxRuntimeMode: ceiling.runtimeMode })
+        .dispatch(input.command, {
+          callerMaxRuntimeMode: ceiling.runtimeMode,
+          callerMaxInteractionMode: ceiling.interactionMode,
+          callerNamespace: scope.requestNamespace,
+        })
         .pipe(Effect.mapError(mapLeadSupervisionError));
       return { result };
     }),
+  ),
+  t3_lead_wake_deliver: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const caller = yield* readCaller();
+        const { scope, threads, limits } = caller;
+        if (scope.thread !== undefined || scope.client?.linked !== true) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "t3_lead_wake_deliver is restricted to authenticated linked peer callers.",
+          });
+        }
+        const grantedScopes = mcpClientScopes(scope.client.access);
+        if (!grantedScopes.includes(AuthOrchestrationOperateScope)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: `This linked peer lacks the required ${AuthOrchestrationOperateScope} scope for wake delivery.`,
+          });
+        }
+        if (input.target.environmentId !== scope.environmentId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Target environment does not match this host.",
+          });
+        }
+        if (input.eventKey !== input.wake.eventKey) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Wake eventKey does not match envelope eventKey.",
+          });
+        }
+        if (canonicalWakePayloadFingerprint(input.wake) !== input.payloadFingerprint) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Wake payloadFingerprint does not match canonical payload bytes.",
+          });
+        }
+        if (input.wake.source.environmentId === scope.environmentId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "A linked peer cannot deliver wakes claiming local source provenance.",
+          });
+        }
+        const senderThread = scope.client.senderThread;
+        if (senderThread === undefined || senderThread.environmentId === scope.environmentId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Linked peer wake delivery requires verified remote sender provenance.",
+          });
+        }
+        const matchesSourcePeer =
+          senderThread.environmentId === input.wake.source.environmentId &&
+          senderThread.threadId === input.wake.source.threadId;
+        const matchesHomePeer =
+          senderThread.environmentId === input.wake.recipient.homeEnvironmentId;
+        if (!matchesSourcePeer && !matchesHomePeer) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "Linked peer sender provenance does not match the wake source or recipient home environment.",
+          });
+        }
+
+        const targetShell = yield* threads
+          .getThreadShell(input.target.threadId)
+          .pipe(Effect.mapError(unavailable));
+        if (targetShell === null || targetShell.deletedAt !== null) {
+          return yield* new OrchestratorMcpFailure({
+            code: "thread_not_found",
+            message: `Target thread "${input.target.threadId}" was not found.`,
+          });
+        }
+        if (targetShell.archivedAt !== null || targetShell.handoff?.state === "departed") {
+          return yield* new OrchestratorMcpFailure({
+            code: "thread_not_sendable",
+            message: `Target thread "${input.target.threadId}" is archived or departed.`,
+          });
+        }
+        if (targetShell.projectId !== input.target.projectId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Target projectId does not match the local destination thread.",
+          });
+        }
+        yield* assertSendableThread(targetShell, undefined);
+        yield* assertSameLink(caller, targetShell);
+        yield* assertTargetWithinLimits(limits, targetShell, scope.client);
+
+        const deliveryOption = yield* Effect.serviceOption(SupervisorDelivery.SupervisorDelivery);
+        if (Option.isNone(deliveryOption)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Supervisor delivery service is unavailable on this environment.",
+          });
+        }
+        return yield* deliveryOption.value
+          .acceptInboundWake(input, { linkedSender: senderThread })
+          .pipe(Effect.mapError(mapSupervisorDeliveryError));
+      }),
+    { linkedCallers: "allowed" },
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 

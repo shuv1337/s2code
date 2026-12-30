@@ -4,12 +4,16 @@ import {
   CommandId,
   EnvironmentId,
   IsoDateTime,
+  NodeId,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
+  RunId,
+  RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { ScopedThreadRef } from "./environment.ts";
 
 export const LeadId = TrimmedNonEmptyString.check(
@@ -173,3 +177,122 @@ export const sameScopedThreadRef = (
   left === null || right === null
     ? left === right
     : left.environmentId === right.environmentId && left.threadId === right.threadId;
+
+export const SupervisorWakeKind = Schema.Literals([
+  "completion",
+  "question",
+  "blocked",
+  "pr-terminal",
+]);
+export type SupervisorWakeKind = typeof SupervisorWakeKind.Type;
+
+export const SupervisorDeliveryState = Schema.Literals([
+  "pending",
+  "dispatched",
+  "acknowledged",
+  "blocked",
+  "cancelled",
+]);
+export type SupervisorDeliveryState = typeof SupervisorDeliveryState.Type;
+
+export const SupervisorWakePayload = Schema.Struct({
+  eventKey: TrimmedNonEmptyString,
+  recipient: LeadRef,
+  source: ScopedThreadRef,
+  kind: SupervisorWakeKind,
+  taskId: Schema.optionalKey(NodeId),
+  runId: Schema.optionalKey(RunId),
+  requestId: Schema.optionalKey(RuntimeRequestId),
+  terminalOccurrence: Schema.optionalKey(TrimmedNonEmptyString),
+  summary: TrimmedNonEmptyString,
+  text: TrimmedNonEmptyString,
+  createdAt: IsoDateTime,
+});
+export type SupervisorWakePayload = typeof SupervisorWakePayload.Type;
+
+export const SupervisorWakeDeliverInput = Schema.Struct({
+  eventKey: TrimmedNonEmptyString,
+  payloadFingerprint: TrimmedNonEmptyString,
+  expectedGeneration: PositiveInt,
+  target: LeadTarget,
+  wake: SupervisorWakePayload,
+});
+export type SupervisorWakeDeliverInput = typeof SupervisorWakeDeliverInput.Type;
+
+export const SupervisorWakeDeliverResult = Schema.Struct({
+  eventKey: TrimmedNonEmptyString,
+  replayed: Schema.Boolean,
+  status: Schema.Literals(["dispatched", "acknowledged"]),
+  deliveryReceiptId: TrimmedNonEmptyString,
+  targetThreadId: ThreadId,
+  targetRunId: Schema.optionalKey(Schema.NullOr(RunId)),
+  questionHeld: Schema.optionalKey(Schema.Boolean),
+});
+export type SupervisorWakeDeliverResult = typeof SupervisorWakeDeliverResult.Type;
+
+export const SupervisorDeliveryRecord = Schema.Struct({
+  eventKey: TrimmedNonEmptyString,
+  recipient: LeadRef,
+  source: ScopedThreadRef,
+  eventKind: SupervisorWakeKind,
+  payloadFingerprint: TrimmedNonEmptyString,
+  payload: SupervisorWakePayload,
+  state: SupervisorDeliveryState,
+  claimedGeneration: Schema.NullOr(PositiveInt),
+  claimedTargetEnvironmentId: Schema.NullOr(EnvironmentId),
+  claimedTargetThreadId: Schema.NullOr(ThreadId),
+  deliveryReceiptId: Schema.NullOr(TrimmedNonEmptyString),
+  attemptCount: NonNegativeInt,
+  nextRetryAt: Schema.NullOr(IsoDateTime),
+  lastError: Schema.NullOr(TrimmedNonEmptyString),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type SupervisorDeliveryRecord = typeof SupervisorDeliveryRecord.Type;
+
+/**
+ * Immutable deduplication identity for a supervisor wake.
+ * Deliberately excludes destination threadId and binding generation so retries
+ * and lead rotations deduplicate against the single originating logical event.
+ */
+export const supervisorWakeEventKey = (input: {
+  readonly sourceEnvironmentId: EnvironmentId;
+  readonly sourceThreadId: ThreadId;
+  readonly eventKind: SupervisorWakeKind;
+  readonly subjectId: string;
+  readonly terminalOccurrence: string;
+}): typeof TrimmedNonEmptyString.Type =>
+  TrimmedNonEmptyString.make(
+    JSON.stringify([
+      "supervisor-wake",
+      input.sourceEnvironmentId,
+      input.sourceThreadId,
+      input.eventKind,
+      input.subjectId,
+      input.terminalOccurrence,
+    ]),
+  );
+
+/**
+ * Semantic payload digest excluding wall-clock createdAt so live events and
+ * startup catch-up produce the same fingerprint for the same logical wake.
+ */
+export const canonicalWakePayloadFingerprint = (
+  wake: Omit<SupervisorWakePayload, "createdAt">,
+): typeof TrimmedNonEmptyString.Type =>
+  TrimmedNonEmptyString.make(
+    canonicalJsonDigest({
+      eventKey: wake.eventKey,
+      recipient: wake.recipient,
+      source: wake.source,
+      kind: wake.kind,
+      ...(wake.taskId === undefined ? {} : { taskId: wake.taskId }),
+      ...(wake.runId === undefined ? {} : { runId: wake.runId }),
+      ...(wake.requestId === undefined ? {} : { requestId: wake.requestId }),
+      ...(wake.terminalOccurrence === undefined
+        ? {}
+        : { terminalOccurrence: wake.terminalOccurrence }),
+      summary: wake.summary,
+      text: wake.text,
+    }),
+  );

@@ -20,6 +20,7 @@ import ForkMigration0008 from "./ForkMigrations/0008_IosPush.ts";
 import ForkMigration0009 from "./ForkMigrations/0009_ThreadBodyArchive.ts";
 import ForkMigration0010 from "./ForkMigrations/0010_ProjectAssignmentSearch.ts";
 import ForkMigration0011 from "./ForkMigrations/0011_LeadSupervision.ts";
+import ForkMigration0012 from "./ForkMigrations/0012_SupervisorDelivery.ts";
 
 export const FORK_MIGRATIONS_TABLE = "shuv_fork_sql_migrations";
 
@@ -35,6 +36,7 @@ export const forkMigrationEntries = [
   [9, "ThreadBodyArchive", ForkMigration0009],
   [10, "ProjectAssignmentSearch", ForkMigration0010],
   [11, "LeadSupervision", ForkMigration0011],
+  [12, "SupervisorDelivery", ForkMigration0012],
 ] as const;
 
 export const forkMigrationManifest = forkMigrationEntries.map(([id, name]) => [id, name] as const);

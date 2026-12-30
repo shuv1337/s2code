@@ -46,6 +46,17 @@ export const ProviderInteractionMode = Schema.Literals(["default", "plan"]);
 export type ProviderInteractionMode = typeof ProviderInteractionMode.Type;
 export const DEFAULT_PROVIDER_INTERACTION_MODE: ProviderInteractionMode = "default";
 
+const INTERACTION_MODE_RANK: Record<ProviderInteractionMode, number> = {
+  plan: 0,
+  default: 1,
+};
+
+/** Whether `mode` grants more interaction authority than `ceiling`; no ceiling allows every mode. */
+export const isInteractionModeAbove = (
+  mode: ProviderInteractionMode,
+  ceiling: ProviderInteractionMode | undefined,
+): boolean => ceiling !== undefined && INTERACTION_MODE_RANK[mode] > INTERACTION_MODE_RANK[ceiling];
+
 export const ProviderRequestKind = Schema.Literals([
   "command",
   "file-read",

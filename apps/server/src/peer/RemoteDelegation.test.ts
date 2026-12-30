@@ -1,6 +1,11 @@
 import { isProjectAssignment, projectOrchestratorThreadId } from "@t3tools/contracts/environment";
-import { LeadId } from "@t3tools/contracts/leadSupervision";
+import {
+  LeadId,
+  canonicalWakePayloadFingerprint,
+  supervisorWakeEventKey,
+} from "@t3tools/contracts/leadSupervision";
 import * as LeadSupervision from "../orchestration-v2/LeadSupervision.ts";
+import * as SupervisorDelivery from "../orchestration-v2/SupervisorDelivery.ts";
 import * as OrchestratorWeights from "../orchestration-v2/OrchestratorWeights.ts";
 import * as ProjectOrchestration from "../orchestration-v2/ProjectOrchestration.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -11,6 +16,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -1269,7 +1275,8 @@ const makeLaptop = (
       ),
       Layer.provide(NodeCrypto.layer),
       Layer.provideMerge(
-        LeadSupervision.layer.pipe(
+        SupervisorDelivery.layer.pipe(
+          Layer.provideMerge(LeadSupervision.layer),
           Layer.provide(
             Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
               getEnvironmentId: Effect.succeed(laptop.environmentId),
@@ -5652,6 +5659,263 @@ it.effect(
           }),
         );
         expect(persistenceFailureCloses.code).toBe("target_required");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "enforces peer auth, source provenance, assertSameLink, mode ceilings, and idempotency on t3_lead_wake_deliver",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* seedParent(a);
+
+        // Create a link-originated target thread on laptop for fenced-link tests.
+        const linkedTargetThreadId = ThreadId.make("thread:laptop-linked-lead");
+        yield* a.orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("cmd:create-linked-target"),
+          threadId: linkedTargetThreadId,
+          projectId: ProjectId.make("project:laptop"),
+          title: "Linked Lead Target",
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          linkOrigin: {
+            sessionId: "peer-link-box-auto",
+            label: "Box",
+            access: "auto",
+          },
+        });
+
+        const wakeEventKey = supervisorWakeEventKey({
+          sourceEnvironmentId: box.environmentId,
+          sourceThreadId: ThreadId.make("thread:box-worker-1"),
+          eventKind: "completion",
+          subjectId: "task:box-1",
+          terminalOccurrence: "settled",
+        });
+        const wakePayload = {
+          eventKey: wakeEventKey,
+          recipient: {
+            homeEnvironmentId: box.environmentId,
+            leadId: LeadId.make("lead:box-remote"),
+          },
+          source: {
+            environmentId: box.environmentId,
+            threadId: ThreadId.make("thread:box-worker-1"),
+          },
+          kind: "completion" as const,
+          summary: "Box worker finished",
+          text: "Box worker completed task:box-1.",
+          createdAt: "2026-12-30T00:00:00.000Z",
+        };
+        const payloadFingerprint = canonicalWakePayloadFingerprint(wakePayload);
+        const deliverArgs = (targetThreadId: ThreadId, expectedGeneration = 1) => ({
+          eventKey: wakeEventKey,
+          payloadFingerprint,
+          expectedGeneration,
+          target: {
+            environmentId: laptop.environmentId,
+            projectId: ProjectId.make("project:laptop"),
+            threadId: targetThreadId,
+          },
+          wake: wakePayload,
+        });
+
+        // 1. Thread callers cannot see or call t3_lead_wake_deliver (linkedCallersOnly).
+        const threadDenied = yield* Effect.flip(
+          a.call("t3_lead_wake_deliver", deliverArgs(parentThreadId), parentScope),
+        );
+        expect(threadDenied.message).toContain("not found");
+
+        // 2. Non-linked external client is denied.
+        const nonLinkedScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:external",
+          thread: undefined,
+          client: {
+            sessionId: "external-session",
+            label: "External",
+            access: "full-access",
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const nonLinkedDenied = yield* Effect.flip(
+          a.call("t3_lead_wake_deliver", deliverArgs(parentThreadId), nonLinkedScope),
+        );
+        expect(nonLinkedDenied.message).toContain("not found");
+
+        // 3. Read-only linked peer is denied (lacks AuthOrchestrationOperateScope).
+        const roLinkedScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "peer:box-ro",
+          thread: undefined,
+          client: {
+            sessionId: "peer-link-box-ro",
+            label: "Box RO",
+            access: "read-only",
+            linked: true,
+            senderThread: {
+              environmentId: box.environmentId,
+              threadId: ThreadId.make("thread:box-worker-1"),
+              title: "Box Worker",
+            },
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const roDenied = yield* a.call(
+          "t3_lead_wake_deliver",
+          deliverArgs(parentThreadId),
+          roLinkedScope,
+        );
+        expect(roDenied.isError).toBe(true);
+        expect(JSON.stringify(roDenied.content)).toContain("read-only");
+
+        // 4. Missing or mismatched sender provenance is denied.
+        const missingSenderScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "peer:box-full",
+          thread: undefined,
+          client: {
+            sessionId: "peer-link-box-full",
+            label: "Box",
+            access: "full-access",
+            linked: true,
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const missingSenderRes = yield* a.call(
+          "t3_lead_wake_deliver",
+          deliverArgs(parentThreadId),
+          missingSenderScope,
+        );
+        expect(missingSenderRes.isError).toBe(true);
+        expect(JSON.stringify(missingSenderRes.content)).toContain("provenance");
+
+        const wrongPeerScope: McpInvocationContext.McpInvocationScope = {
+          ...missingSenderScope,
+          client: {
+            ...missingSenderScope.client!,
+            senderThread: {
+              environmentId: EnvironmentId.make("env:unrelated-peer"),
+              threadId: ThreadId.make("thread:box-worker-1"),
+              title: "Spoof",
+            },
+          },
+        };
+        const wrongPeerRes = yield* a.call(
+          "t3_lead_wake_deliver",
+          deliverArgs(parentThreadId),
+          wrongPeerScope,
+        );
+        expect(wrongPeerRes.isError).toBe(true);
+        expect(JSON.stringify(wrongPeerRes.content)).toContain("provenance");
+
+        // 5. Fenced link ("auto") enforces assertSameLink (blocks unfenced parentThreadId) AND runtime/interaction mode ceilings.
+        const fencedAutoScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "peer:box-auto",
+          thread: undefined,
+          client: {
+            sessionId: "peer-link-box-auto",
+            label: "Box",
+            access: "auto",
+            linked: true,
+            senderThread: {
+              environmentId: box.environmentId,
+              threadId: ThreadId.make("thread:box-worker-1"),
+              title: "Box Worker",
+            },
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const unfencedDenied = yield* a.call(
+          "t3_lead_wake_deliver",
+          deliverArgs(parentThreadId),
+          fencedAutoScope,
+        );
+        expect(unfencedDenied.isError).toBe(true);
+        expect(JSON.stringify(unfencedDenied.content)).toContain("link");
+
+        // Narrowed interactionMode ("plan") is denied against a "default" target thread.
+        const planNarrowedScope: McpInvocationContext.McpInvocationScope = {
+          ...fencedAutoScope,
+          client: {
+            ...fencedAutoScope.client!,
+            narrowedTo: { runtimeMode: "auto", interactionMode: "plan" },
+          },
+        };
+        const planDenied = yield* a.call(
+          "t3_lead_wake_deliver",
+          deliverArgs(linkedTargetThreadId),
+          planNarrowedScope,
+        );
+        expect(planDenied.isError).toBe(true);
+        expect(JSON.stringify(planDenied.content)).toContain("plan");
+
+        // 6. Authorized delivery to link-owned thread succeeds without local supervision edges on laptop!
+        const delivered = yield* a.call(
+          "t3_lead_wake_deliver",
+          deliverArgs(linkedTargetThreadId),
+          fencedAutoScope,
+        );
+        expect(delivered.isError, JSON.stringify(delivered.content)).toBe(false);
+        const firstBody = JSON.parse(
+          delivered.content.map((part) => ("text" in part ? part.text : "")).join(""),
+        ) as {
+          readonly replayed: boolean;
+          readonly deliveryReceiptId: string;
+        };
+        expect(firstBody.replayed).toBe(false);
+
+        // Exact retry returns original receipt (replayed: true) without enqueueing a second wake turn.
+        const replayed = yield* a.call(
+          "t3_lead_wake_deliver",
+          deliverArgs(linkedTargetThreadId),
+          fencedAutoScope,
+        );
+        expect(replayed.isError, JSON.stringify(replayed.content)).toBe(false);
+        const replayBody = JSON.parse(
+          replayed.content.map((part) => ("text" in part ? part.text : "")).join(""),
+        ) as {
+          readonly replayed: boolean;
+          readonly deliveryReceiptId: string;
+        };
+        expect(replayBody.replayed).toBe(true);
+        expect(replayBody.deliveryReceiptId).toBe(firstBody.deliveryReceiptId);
+
+        const targetMessages = (yield* a.projections.getThreadRecords(linkedTargetThreadId, [
+          "messages",
+        ])).messages;
+        expect(targetMessages.filter((m) => m.id === firstBody.deliveryReceiptId)).toHaveLength(1);
+
+        // Altered payload bytes under the same eventKey fail with conflict.
+        const alteredWake = { ...wakePayload, text: "Tampered wake text" };
+        const conflictRes = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            ...deliverArgs(linkedTargetThreadId),
+            payloadFingerprint: canonicalWakePayloadFingerprint(alteredWake),
+            wake: alteredWake,
+          },
+          fencedAutoScope,
+        );
+        expect(conflictRes.isError).toBe(true);
+        expect(JSON.stringify(conflictRes.content)).toContain("request_conflict");
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
