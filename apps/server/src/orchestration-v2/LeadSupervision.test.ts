@@ -33,6 +33,8 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -88,7 +90,9 @@ const orchestrationAdapter = {
 
 const makeTestLayer = (options?: {
   readonly retryDelaysMs?: ReadonlyArray<number>;
+  readonly drainInterval?: Duration.Duration;
   readonly remoteTransport?: SupervisorDelivery.RemoteSupervisorWakeSender;
+  readonly remoteTargetVerifier?: LeadSupervision.RemoteTargetVerifier;
 }) => {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
@@ -107,11 +111,24 @@ const makeTestLayer = (options?: {
     },
   );
   const layerBase = Layer.mergeAll(layerDatabase, layerIdentity, layerProjection, layerHarness);
-  const layerSupervision = LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
+  const layerSupervision = LeadSupervision.layer.pipe(
+    Layer.provide(
+      options?.remoteTargetVerifier === undefined
+        ? Layer.empty
+        : Layer.succeed(
+            LeadSupervision.LeadSupervisionRemoteTargetVerifier,
+            options.remoteTargetVerifier,
+          ),
+    ),
+    Layer.provideMerge(layerBase),
+  );
   const layerDeliveryConfig = Layer.mergeAll(
     options?.retryDelaysMs === undefined
       ? Layer.empty
       : Layer.succeed(SupervisorDelivery.SupervisorWakeRetryDelaysMs, options.retryDelaysMs),
+    options?.drainInterval === undefined
+      ? Layer.empty
+      : Layer.succeed(SupervisorDelivery.SupervisorDeliveryDrainInterval, options.drainInterval),
     options?.remoteTransport === undefined
       ? Layer.empty
       : Layer.succeed(SupervisorDelivery.SupervisorRemoteWakeTransport, options.remoteTransport),
@@ -873,6 +890,8 @@ describe("LeadSupervision & SupervisorDelivery", () => {
           makeTestLayer({
             retryDelaysMs: [1_000, 2_000],
             remoteTransport,
+            remoteTargetVerifier: (target) =>
+              Effect.succeed({ projectId: target.projectId, runtimeMode: "full-access" }),
           }),
         ),
       );
@@ -1015,5 +1034,357 @@ describe("LeadSupervision & SupervisorDelivery", () => {
         expect(leadMessages).toHaveLength(1);
         expect(leadMessages[0]?.text).toContain("req:q-1");
       }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "enforces rotation/retire caller ceilings, parent/child non-increasing permissions on rotation, bound-lead worker alias bans, and fail-closed remote validation",
+    () =>
+      Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+
+        const fullParentThread = ThreadId.make("thread:r1-full-parent");
+        const fullLeadThread = ThreadId.make("thread:r1-full-lead");
+        const narrowLeadThread = ThreadId.make("thread:r1-narrow-lead");
+        const fullWorkerThread = ThreadId.make("thread:r1-full-worker");
+        const narrowParentThread = ThreadId.make("thread:r1-narrow-parent");
+        yield* createProjectAndThread({
+          projectId: PROJECT_A,
+          threadId: fullParentThread,
+          runtimeMode: "full-access",
+        });
+        yield* createProjectAndThread({
+          projectId: PROJECT_A,
+          threadId: fullLeadThread,
+          runtimeMode: "full-access",
+        });
+        yield* createProjectAndThread({
+          projectId: PROJECT_A,
+          threadId: narrowLeadThread,
+          runtimeMode: "approval-required",
+        });
+        yield* createProjectAndThread({
+          projectId: PROJECT_A,
+          threadId: fullWorkerThread,
+          runtimeMode: "full-access",
+        });
+        yield* createProjectAndThread({
+          projectId: PROJECT_A,
+          threadId: narrowParentThread,
+          runtimeMode: "approval-required",
+        });
+
+        // Unverified remote target fails closed!
+        const unverifiedRemote = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:r1-unverified-remote"),
+            lead: { homeEnvironmentId: HOME_ENV, leadId: LeadId.make("lead:unverified") },
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_B,
+              threadId: ThreadId.make("thread:remote-missing"),
+            },
+          }),
+        );
+        expect(unverifiedRemote.reason).toBe("target_unavailable");
+
+        // Bind fullLeadThread as lead1 and adopt fullWorkerThread under it.
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:r1-bind-l1"),
+          lead: lead1Ref,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: fullLeadThread },
+        });
+        yield* supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("cmd:r1-adopt-w1"),
+          child: {
+            kind: "worker",
+            environmentId: HOME_ENV,
+            projectId: PROJECT_A,
+            threadId: fullWorkerThread,
+          },
+          expectedParent: null,
+          expectedRevision: NonNegativeInt.make(0),
+          parent: lead1Ref,
+        });
+
+        // Lower-access caller cannot rotate or retire a full-access bound lead!
+        const rotateDeniedCaller = yield* Effect.flip(
+          supervision.dispatch(
+            {
+              type: "lead.bind",
+              commandId: CommandId.make("cmd:r1-rot-low-caller"),
+              lead: lead1Ref,
+              role: "lead",
+              expectedGeneration: NonNegativeInt.make(1),
+              expectedThread: { environmentId: HOME_ENV, threadId: fullLeadThread },
+              target: {
+                environmentId: HOME_ENV,
+                projectId: PROJECT_A,
+                threadId: narrowLeadThread,
+              },
+            },
+            { callerMaxRuntimeMode: "approval-required" },
+          ),
+        );
+        expect(rotateDeniedCaller.reason).toBe("capability_denied");
+
+        const retireDeniedCaller = yield* Effect.flip(
+          supervision.dispatch(
+            {
+              type: "lead.retire",
+              commandId: CommandId.make("cmd:r1-retire-low-caller"),
+              lead: lead1Ref,
+              expectedGeneration: PositiveInt.make(1),
+            },
+            { callerMaxRuntimeMode: "approval-required" },
+          ),
+        );
+        expect(retireDeniedCaller.reason).toBe("capability_denied");
+
+        // Rotating lead1 onto a narrower-mode thread while supervising a full-access child fails!
+        const narrowRotateDenied = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:r1-rot-narrow-child"),
+            lead: lead1Ref,
+            role: "lead",
+            expectedGeneration: NonNegativeInt.make(1),
+            expectedThread: { environmentId: HOME_ENV, threadId: fullLeadThread },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: narrowLeadThread },
+          }),
+        );
+        expect(narrowRotateDenied.reason).toBe("capability_denied");
+        expect((yield* supervision.getActiveBinding(lead1Ref))?.generation).toBe(1);
+
+        // Bound-lead worker alias ban: cannot adopt an active lead thread as a worker subject,
+        // and cannot bind a lead onto a thread actively adopted as a worker!
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:r1-bind-pm"),
+          lead: pmRef,
+          role: "pm",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: fullParentThread },
+        });
+        const aliasWorkerDenied = yield* Effect.flip(
+          supervision.dispatch({
+            type: "supervision.reparent",
+            commandId: CommandId.make("cmd:r1-alias-worker"),
+            child: {
+              kind: "worker",
+              environmentId: HOME_ENV,
+              projectId: PROJECT_A,
+              threadId: fullLeadThread,
+            },
+            expectedParent: null,
+            expectedRevision: NonNegativeInt.make(0),
+            parent: pmRef,
+          }),
+        );
+        expect(aliasWorkerDenied.reason).toBe("invalid_role");
+
+        const bindOverWorkerDenied = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:r1-bind-over-worker"),
+            lead: lead2Ref,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: fullWorkerThread },
+          }),
+        );
+        expect(bindOverWorkerDenied.reason).toBe("invalid_role");
+
+        // Rotating a supervised child lead onto a thread above its parent's mode fails!
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:r1-bind-narrow-parent"),
+          lead: { homeEnvironmentId: HOME_ENV, leadId: LeadId.make("lead:narrow-parent") },
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: narrowParentThread },
+        });
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:r1-bind-narrow-child"),
+          lead: lead2Ref,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: narrowLeadThread },
+        });
+        yield* supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("cmd:r1-attach-narrow-child"),
+          child: { kind: "lead", lead: lead2Ref },
+          expectedParent: null,
+          expectedRevision: NonNegativeInt.make(0),
+          parent: { homeEnvironmentId: HOME_ENV, leadId: LeadId.make("lead:narrow-parent") },
+        });
+        const extraFullThread = ThreadId.make("thread:r1-extra-full");
+        yield* createProjectAndThread({
+          projectId: PROJECT_A,
+          threadId: extraFullThread,
+          runtimeMode: "full-access",
+        });
+        const rotateAboveParentDenied = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:r1-rot-above-parent"),
+            lead: lead2Ref,
+            role: "lead",
+            expectedGeneration: NonNegativeInt.make(1),
+            expectedThread: { environmentId: HOME_ENV, threadId: narrowLeadThread },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: extraFullThread },
+          }),
+        );
+        expect(rotateAboveParentDenied.reason).toBe("capability_denied");
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "recovers incomplete dispatched claims after crash, reconciles superseded wakes on direct deliverWake, and drives bounded retries to blocked in start()",
+    () => {
+      const remoteTransport: SupervisorDelivery.RemoteSupervisorWakeSender = () =>
+        Effect.fail(
+          new LeadSupervisionError({
+            reason: "target_unavailable",
+            detail: TrimmedNonEmptyString.make("remote offline"),
+          }),
+        );
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const supervision = yield* LeadSupervision.LeadSupervision;
+          const delivery = yield* SupervisorDelivery.SupervisorDeliveryService;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+          const localLeadThread = ThreadId.make("thread:crash-lead-g1");
+          const localLeadThreadG2 = ThreadId.make("thread:crash-lead-g2");
+          const workerThread = ThreadId.make("thread:crash-worker");
+          yield* createProjectAndThread({ projectId: PROJECT_A, threadId: localLeadThread });
+          yield* createProjectAndThread({ projectId: PROJECT_A, threadId: localLeadThreadG2 });
+          yield* createProjectAndThread({ projectId: PROJECT_A, threadId: workerThread });
+
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:crash-bind-local"),
+            lead: lead1Ref,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: localLeadThread },
+          });
+
+          // 1) Simulate crash AFTER persisting state='dispatched' BEFORE engine.dispatch/receipt_ref landed.
+          const crashedEventId = EventId.make("wake:crashed-before-dispatch");
+          yield* delivery.recordWake({
+            eventId: crashedEventId,
+            recipient: lead1Ref,
+            source: { environmentId: HOME_ENV, threadId: workerThread },
+            kind: "completion",
+            text: "Recovered after crash.",
+            summary: TrimmedNonEmptyString.make("Recovered completion"),
+          });
+          yield* sql`
+            UPDATE shuv_supervisor_deliveries
+            SET
+              state = 'dispatched',
+              claimed_generation = 1,
+              target_environment_id = ${HOME_ENV},
+              target_thread_id = ${localLeadThread},
+              receipt_ref = NULL
+            WHERE event_id = ${crashedEventId}
+          `;
+
+          yield* delivery.drainDueDeliveries();
+          const recovered = yield* delivery.getDelivery(crashedEventId);
+          expect(recovered?.state).toBe("dispatched");
+          expect(recovered?.receiptRef).not.toBeNull();
+          const lead1Msgs = (yield* projections.getThreadRecords(localLeadThread, ["messages"]))
+            .messages;
+          expect(lead1Msgs.some((m) => m.text === "Recovered after crash.")).toBe(true);
+
+          // 2) Direct deliverWake after rotation reconciles an already-started run on g1 -> acknowledged without duplicating on g2!
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:crash-rot-g2"),
+            lead: lead1Ref,
+            role: "lead",
+            expectedGeneration: NonNegativeInt.make(1),
+            expectedThread: { environmentId: HOME_ENV, threadId: localLeadThread },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: localLeadThreadG2 },
+          });
+          const reconciledDirect = yield* delivery.deliverWake(crashedEventId);
+          expect(reconciledDirect.state).toBe("acknowledged");
+          const lead2Msgs = (yield* projections.getThreadRecords(localLeadThreadG2, ["messages"]))
+            .messages;
+          expect(lead2Msgs).toHaveLength(0);
+
+          // 3) Production start() periodic drain progresses a persistently failing remote wake to blocked!
+          const remoteLead: LeadRef = {
+            homeEnvironmentId: HOME_ENV,
+            leadId: LeadId.make("lead:drain-remote"),
+          };
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:drain-bind-remote"),
+            lead: remoteLead,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_B,
+              threadId: ThreadId.make("thread:drain-remote-lead"),
+            },
+          });
+          const failingRemoteEvent = EventId.make("wake:start-drain-blocked");
+          yield* delivery.recordWake({
+            eventId: failingRemoteEvent,
+            recipient: remoteLead,
+            source: { environmentId: HOME_ENV, threadId: workerThread },
+            kind: "pr-terminal",
+            text: "Will exhaust retries via start() loop.",
+            summary: TrimmedNonEmptyString.make("Failing remote wake"),
+          });
+
+          yield* delivery.start();
+          // Step TestClock past the initial drain + retry backoff + second drain interval.
+          yield* TestClock.adjust(Duration.seconds(1));
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(Duration.seconds(5));
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(Duration.seconds(5));
+          yield* Effect.yieldNow;
+
+          const finalRemote = yield* delivery.getDelivery(failingRemoteEvent);
+          expect(finalRemote?.state).toBe("blocked");
+          expect(finalRemote?.attemptCount).toBe(2);
+        }),
+      ).pipe(
+        Effect.provide(
+          makeTestLayer({
+            retryDelaysMs: [1_000, 2_000],
+            drainInterval: Duration.seconds(2),
+            remoteTransport,
+            remoteTargetVerifier: (target) =>
+              Effect.succeed({ projectId: target.projectId, runtimeMode: "full-access" }),
+          }),
+        ),
+      );
+    },
   );
 });

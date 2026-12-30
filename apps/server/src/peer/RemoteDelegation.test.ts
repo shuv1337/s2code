@@ -1273,6 +1273,11 @@ const makeLaptop = (
         SupervisorDelivery.layer.pipe(
           Layer.provideMerge(LeadSupervision.layer),
           Layer.provide(
+            Layer.succeed(LeadSupervision.LeadSupervisionRemoteTargetVerifier, (target) =>
+              Effect.succeed({ projectId: target.projectId, runtimeMode: "full-access" }),
+            ),
+          ),
+          Layer.provide(
             Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
               getEnvironmentId: Effect.succeed(laptop.environmentId),
             }),
@@ -5464,6 +5469,63 @@ it.effect(
         const threadCallDenied = yield* Effect.flip(a.call("t3_lead_supervision", {}, parentScope));
         expect(threadCallDenied.message).toContain("not found");
 
+        // External client lacking "orchestration" capability is denied even for snapshot reads.
+        const noOrchestrationScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:no-orch",
+          thread: undefined,
+          client: {
+            sessionId: "no-orch-session",
+            label: "No Orch Client",
+            access: "full-access",
+          },
+          capabilities: new Set(),
+          issuedAt: 1,
+        };
+        const noOrchRead = yield* a.call("t3_lead_supervision", {}, noOrchestrationScope);
+        expect(noOrchRead.isError).toBe(true);
+        expect(JSON.stringify(noOrchRead.content)).toContain("capability_denied");
+
+        // Read-only external controller can read snapshot, but is denied mutations.
+        const readOnlyControllerScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:ro-controller",
+          thread: undefined,
+          client: {
+            sessionId: "ro-controller-session",
+            label: "Read-Only Controller",
+            access: "read-only",
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const roSnapshot = yield* a.call("t3_lead_supervision", {}, readOnlyControllerScope);
+        expect(roSnapshot.isError, JSON.stringify(roSnapshot.content)).toBe(false);
+        const roMutate = yield* a.call(
+          "t3_lead_supervision",
+          {
+            command: {
+              type: "lead.bind",
+              commandId: CommandId.make("command:ro-mutate-denied"),
+              lead: {
+                homeEnvironmentId: laptop.environmentId,
+                leadId: LeadId.make("lead:ro-denied"),
+              },
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: {
+                environmentId: laptop.environmentId,
+                projectId: ProjectId.make("project:laptop"),
+                threadId: parentThreadId,
+              },
+            },
+          },
+          readOnlyControllerScope,
+        );
+        expect(roMutate.isError).toBe(true);
+        expect(JSON.stringify(roMutate.content)).toContain("capability_denied");
+
         // Direct external controller can bind parentThreadId via t3_lead_supervision.
         const controllerScope: McpInvocationContext.McpInvocationScope = {
           environmentId: laptop.environmentId,
@@ -5477,16 +5539,17 @@ it.effect(
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
         };
+        const leadRef = {
+          homeEnvironmentId: laptop.environmentId,
+          leadId: LeadId.make("lead:managed-cross-host"),
+        };
         const boundTool = yield* a.call(
           "t3_lead_supervision",
           {
             command: {
               type: "lead.bind",
               commandId: CommandId.make("command:managed-cross-host-bind"),
-              lead: {
-                homeEnvironmentId: laptop.environmentId,
-                leadId: LeadId.make("lead:managed-cross-host"),
-              },
+              lead: leadRef,
               role: "lead",
               expectedGeneration: null,
               expectedThread: null,
@@ -5527,7 +5590,7 @@ it.effect(
         });
         expect(withProject.taskId).toBeTruthy();
 
-        // Linked peer wake delivery succeeds on matching generation and fences stale generation.
+        const remoteWorkerThreadId = ThreadId.make("thread:remote");
         const linkedScope: McpInvocationContext.McpInvocationScope = {
           environmentId: laptop.environmentId,
           requestNamespace: "peer:box",
@@ -5541,18 +5604,92 @@ it.effect(
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
         };
+
+        // Peer wake naming an UNSUPERVISED source thread is rejected with capability_denied!
+        const wakeUnsupervised = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            wake: {
+              eventId: EventId.make("wake:peer-unsupervised"),
+              recipient: leadRef,
+              source: {
+                environmentId: box.environmentId,
+                threadId: remoteWorkerThreadId,
+              },
+              kind: "completion",
+              expectedGeneration: 1,
+            },
+            text: "Spoofed wake from unrelated thread.",
+            summary: "Spoofed wake",
+          },
+          linkedScope,
+        );
+        expect(wakeUnsupervised.isError).toBe(true);
+        expect(JSON.stringify(wakeUnsupervised.content)).toContain("capability_denied");
+
+        // Adopt the remote worker under leadRef so its supervision edge is active.
+        const adoptedRemote = yield* a.call(
+          "t3_lead_supervision",
+          {
+            command: {
+              type: "supervision.reparent",
+              commandId: CommandId.make("command:adopt-remote-worker"),
+              child: {
+                kind: "worker",
+                environmentId: box.environmentId,
+                projectId: boxProject,
+                threadId: remoteWorkerThreadId,
+              },
+              expectedParent: null,
+              expectedRevision: 0,
+              parent: leadRef,
+            },
+          },
+          controllerScope,
+        );
+        expect(adoptedRemote.isError, JSON.stringify(adoptedRemote.content)).toBe(false);
+
+        // Below-full-access linked peer is fenced by assertSameLink and cannot wake an unfenced local supervisor!
+        const fencedLinkedScope: McpInvocationContext.McpInvocationScope = {
+          ...linkedScope,
+          client: {
+            sessionId: "peer-link-box-narrow",
+            label: "Box Narrow",
+            access: "auto",
+            linked: true,
+          },
+        };
+        const wakeFencedDenied = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            wake: {
+              eventId: EventId.make("wake:peer-fenced-denied"),
+              recipient: leadRef,
+              source: {
+                environmentId: box.environmentId,
+                threadId: remoteWorkerThreadId,
+              },
+              kind: "completion",
+              expectedGeneration: 1,
+            },
+            text: "Narrow peer wake attempt.",
+            summary: "Narrow peer wake",
+          },
+          fencedLinkedScope,
+        );
+        expect(wakeFencedDenied.isError).toBe(true);
+        expect(JSON.stringify(wakeFencedDenied.content)).toContain("capability_denied");
+
+        // Linked peer wake delivery fences stale generation and succeeds on matching generation.
         const wakeStale = yield* a.call(
           "t3_lead_wake_deliver",
           {
             wake: {
               eventId: EventId.make("wake:peer-stale"),
-              recipient: {
-                homeEnvironmentId: laptop.environmentId,
-                leadId: LeadId.make("lead:managed-cross-host"),
-              },
+              recipient: leadRef,
               source: {
                 environmentId: box.environmentId,
-                threadId: ThreadId.make("thread:remote"),
+                threadId: remoteWorkerThreadId,
               },
               kind: "completion",
               expectedGeneration: 99,
@@ -5570,13 +5707,10 @@ it.effect(
           {
             wake: {
               eventId: EventId.make("wake:peer-ok"),
-              recipient: {
-                homeEnvironmentId: laptop.environmentId,
-                leadId: LeadId.make("lead:managed-cross-host"),
-              },
+              recipient: leadRef,
               source: {
                 environmentId: box.environmentId,
-                threadId: ThreadId.make("thread:remote"),
+                threadId: remoteWorkerThreadId,
               },
               kind: "completion",
               expectedGeneration: 1,

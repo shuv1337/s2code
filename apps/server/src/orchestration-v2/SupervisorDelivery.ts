@@ -18,7 +18,7 @@ import {
   LeadId,
   type LeadRef,
   LeadSupervisionError,
-  type SupervisorDelivery,
+  SupervisorDelivery,
   type SupervisorDeliveryState,
   type SupervisorWake,
   type SupervisorWakeKind,
@@ -34,12 +34,15 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -48,6 +51,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 const DEFAULT_RETRY_DELAYS_MS: ReadonlyArray<number> = [
   2_000, 5_000, 15_000, 30_000, 60_000, 120_000,
 ];
+const DEFAULT_DRAIN_INTERVAL = Duration.seconds(5);
 const WAKE_MESSAGE_PREFIX = "message:supervisor-wake:";
 const WAKE_MESSAGE_RE = /^message:supervisor-wake:(.+):g(\d+)$/;
 
@@ -56,6 +60,14 @@ export const SupervisorWakeRetryDelaysMs = Context.Reference<ReadonlyArray<numbe
   "t3/orchestration-v2/SupervisorDelivery/RetryDelaysMs",
   {
     defaultValue: () => DEFAULT_RETRY_DELAYS_MS,
+  },
+);
+
+/** Periodic drain cadence for pending supervisor retries; tests can override with TestClock. */
+export const SupervisorDeliveryDrainInterval = Context.Reference<Duration.Duration>(
+  "t3/orchestration-v2/SupervisorDelivery/DrainInterval",
+  {
+    defaultValue: () => DEFAULT_DRAIN_INTERVAL,
   },
 );
 
@@ -69,7 +81,7 @@ export type RemoteSupervisorWakeSender = (
   request: RemoteSupervisorWakeRequest,
 ) => Effect.Effect<{ readonly receiptRef: string }, LeadSupervisionError>;
 
-/** Optional remote wake transport injected for cross-host delivery or deterministic fault testing. */
+/** Optional remote wake transport injected for deterministic fault testing; defaults to PeerMcpClient in production. */
 export const SupervisorRemoteWakeTransport = Context.Reference<
   RemoteSupervisorWakeSender | undefined
 >("t3/orchestration-v2/SupervisorDelivery/RemoteWakeTransport", {
@@ -251,6 +263,7 @@ export class SupervisorDeliveryService extends Context.Service<
     readonly drainDueDeliveries: (
       now?: DateTime.Utc,
     ) => Effect.Effect<ReadonlyArray<SupervisorDelivery>, LeadSupervisionError>;
+    readonly catchUpSupervisedThreads: () => Effect.Effect<void, LeadSupervisionError>;
     readonly getDelivery: (
       eventId: EventId,
     ) => Effect.Effect<SupervisorDelivery | null, LeadSupervisionError>;
@@ -267,7 +280,9 @@ const make = Effect.gen(function* () {
   const environmentIdentity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const hereId = yield* environmentIdentity.getEnvironmentId;
   const retryDelaysMs = yield* SupervisorWakeRetryDelaysMs;
-  const remoteTransport = yield* SupervisorRemoteWakeTransport;
+  const drainInterval = yield* SupervisorDeliveryDrainInterval;
+  const explicitRemoteTransport = yield* SupervisorRemoteWakeTransport;
+  const peerMcpClient = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
   const deliveryLocks = yield* KeyedLock.make<EventId>();
 
   const loadDeliveryRow = Effect.fnUntraced(function* (eventId: EventId) {
@@ -299,6 +314,265 @@ const make = Effect.gen(function* () {
       LIMIT 1
     `.pipe(mapSqlError("Failed to read supervisor delivery row."));
     return rows[0] ?? null;
+  });
+
+  /**
+   * Reconciles a dispatched delivery whose claimed generation is superseded before resetting it.
+   * Ensures we never reset and re-dispatch a wake that already started or failed to cancel cleanly.
+   */
+  const reconcileSupersededDispatched = Effect.fnUntraced(function* (
+    row: DeliveryRow,
+    nowIso: IsoDateTime,
+  ): Effect.fn.Return<"reset" | "acknowledged" | "blocked" | "still_live", LeadSupervisionError> {
+    const eventId = EventId.make(row.event_id);
+    if (row.claimed_generation === null) {
+      yield* sql`
+        UPDATE shuv_supervisor_deliveries
+        SET
+          state = 'pending',
+          claimed_generation = NULL,
+          target_environment_id = NULL,
+          target_thread_id = NULL,
+          next_retry_at = ${nowIso},
+          updated_at = ${nowIso}
+        WHERE event_id = ${eventId} AND state = 'dispatched'
+      `.pipe(mapSqlError("Failed to reset unclaimed dispatched delivery."));
+      return "reset";
+    }
+    const previousGen = PositiveInt.make(row.claimed_generation);
+    if (row.target_environment_id === hereId && row.target_thread_id !== null) {
+      const targetThreadId = ThreadId.make(row.target_thread_id);
+      const messageId = supervisorWakeMessageId(eventId, previousGen);
+      const prevRecords = yield* projections
+        .getThreadRecords(targetThreadId, ["runs"])
+        .pipe(Effect.orElseSucceed(() => null));
+      const wakeRun = prevRecords?.runs.find((run) => run.userMessageId === messageId);
+      if (
+        wakeRun !== undefined &&
+        ["starting", "running", "waiting", "completed"].includes(wakeRun.status)
+      ) {
+        yield* sql`
+          UPDATE shuv_supervisor_deliveries
+          SET
+            state = 'acknowledged',
+            receipt_ref = ${wakeRun.id},
+            next_retry_at = NULL,
+            last_error = NULL,
+            updated_at = ${nowIso}
+          WHERE event_id = ${eventId}
+            AND state = 'dispatched'
+            AND claimed_generation = ${previousGen}
+        `.pipe(mapSqlError("Failed to reconcile observed supervisor delivery."));
+        return "acknowledged";
+      }
+      if (wakeRun !== undefined && wakeRun.status === "queued") {
+        const cancelledOk = yield* engine
+          .dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make(
+              `server:supervisor-wake-rotate-cancel:${eventId}:g${previousGen}`,
+            ),
+            threadId: targetThreadId,
+            runId: wakeRun.id,
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("cancelling superseded supervisor wake run failed", {
+                eventId,
+                threadId: targetThreadId,
+                cause,
+              }).pipe(Effect.as(false)),
+            ),
+          );
+        if (!cancelledOk) {
+          // Re-check projection: the run may have started racing with cancel or remained queued.
+          const afterRecords = yield* projections
+            .getThreadRecords(targetThreadId, ["runs"])
+            .pipe(Effect.orElseSucceed(() => null));
+          const latestRun = afterRecords?.runs.find((run) => run.id === wakeRun.id);
+          if (
+            latestRun !== undefined &&
+            ["starting", "running", "waiting", "completed"].includes(latestRun.status)
+          ) {
+            yield* sql`
+              UPDATE shuv_supervisor_deliveries
+              SET
+                state = 'acknowledged',
+                receipt_ref = ${latestRun.id},
+                next_retry_at = NULL,
+                last_error = NULL,
+                updated_at = ${nowIso}
+              WHERE event_id = ${eventId}
+                AND state = 'dispatched'
+                AND claimed_generation = ${previousGen}
+            `.pipe(mapSqlError("Failed to acknowledge started run after cancel race."));
+            return "acknowledged";
+          }
+          if (latestRun !== undefined && latestRun.status !== "cancelled") {
+            return "still_live";
+          }
+        }
+      }
+      yield* sql`
+        UPDATE shuv_supervisor_deliveries
+        SET
+          state = 'pending',
+          claimed_generation = NULL,
+          target_environment_id = NULL,
+          target_thread_id = NULL,
+          receipt_ref = NULL,
+          next_retry_at = ${nowIso},
+          updated_at = ${nowIso}
+        WHERE event_id = ${eventId}
+          AND state = 'dispatched'
+          AND claimed_generation = ${previousGen}
+      `.pipe(mapSqlError("Failed to reset unconsumed supervisor delivery."));
+      return "reset";
+    }
+
+    // Remote superseded generation: if a receipt was already confirmed on the old host, surface
+    // ambiguous delivery instead of replaying blindly and risking two wakes.
+    if (row.receipt_ref !== null) {
+      yield* sql`
+        UPDATE shuv_supervisor_deliveries
+        SET
+          state = 'blocked',
+          next_retry_at = NULL,
+          last_error = 'Ambiguous prior remote delivery on superseded generation; cannot confirm withdrawal.',
+          updated_at = ${nowIso}
+        WHERE event_id = ${eventId}
+          AND state = 'dispatched'
+          AND claimed_generation = ${previousGen}
+      `.pipe(mapSqlError("Failed to park ambiguous remote superseded delivery."));
+      return "blocked";
+    }
+
+    yield* sql`
+      UPDATE shuv_supervisor_deliveries
+      SET
+        state = 'pending',
+        claimed_generation = NULL,
+        target_environment_id = NULL,
+        target_thread_id = NULL,
+        next_retry_at = ${nowIso},
+        updated_at = ${nowIso}
+      WHERE event_id = ${eventId}
+        AND state = 'dispatched'
+        AND claimed_generation = ${previousGen}
+    `.pipe(mapSqlError("Failed to reset unconfirmed remote delivery."));
+    return "reset";
+  });
+
+  /**
+   * Recovers any incomplete `dispatched` claims left behind by a crash between pre-dispatch claim
+   * persistence and receipt recording (`receipt_ref IS NULL`).
+   */
+  const reconcileIncompleteDispatched = Effect.fnUntraced(function* (nowIso: IsoDateTime) {
+    const incompleteRows = yield* sql<DeliveryRow>`
+      SELECT
+        event_id,
+        recipient_home_environment_id,
+        recipient_lead_id,
+        source_environment_id,
+        source_thread_id,
+        task_id,
+        run_id,
+        request_id,
+        kind,
+        payload_fingerprint,
+        payload_json,
+        claimed_generation,
+        target_environment_id,
+        target_thread_id,
+        state,
+        attempt_count,
+        next_retry_at,
+        last_error,
+        receipt_ref,
+        created_at,
+        updated_at
+      FROM shuv_supervisor_deliveries
+      WHERE state = 'dispatched'
+        AND receipt_ref IS NULL
+      ORDER BY created_at ASC, event_id ASC
+      LIMIT 64
+    `.pipe(mapSqlError("Failed to query incomplete dispatched supervisor deliveries."));
+
+    let changed = false;
+    for (const row of incompleteRows) {
+      const eventId = EventId.make(row.event_id);
+      const didChange = yield* deliveryLocks.withLock(
+        eventId,
+        Effect.gen(function* () {
+          const fresh = yield* loadDeliveryRow(eventId);
+          if (fresh === null || fresh.state !== "dispatched" || fresh.receipt_ref !== null) {
+            return false;
+          }
+          if (
+            fresh.target_environment_id === hereId &&
+            fresh.target_thread_id !== null &&
+            fresh.claimed_generation !== null
+          ) {
+            const targetThreadId = ThreadId.make(fresh.target_thread_id);
+            const claimedGen = PositiveInt.make(fresh.claimed_generation);
+            const messageId = supervisorWakeMessageId(eventId, claimedGen);
+            const records = yield* projections
+              .getThreadRecords(targetThreadId, ["runs"])
+              .pipe(Effect.orElseSucceed(() => null));
+            const wakeRun = records?.runs.find((run) => run.userMessageId === messageId);
+            if (wakeRun !== undefined) {
+              if (["starting", "running", "waiting", "completed"].includes(wakeRun.status)) {
+                yield* sql`
+                  UPDATE shuv_supervisor_deliveries
+                  SET
+                    state = 'acknowledged',
+                    receipt_ref = ${wakeRun.id},
+                    next_retry_at = NULL,
+                    last_error = NULL,
+                    updated_at = ${nowIso}
+                  WHERE event_id = ${eventId}
+                    AND state = 'dispatched'
+                    AND receipt_ref IS NULL
+                `.pipe(mapSqlError("Failed to acknowledge crashed-but-started wake."));
+                return true;
+              }
+              if (wakeRun.status === "queued") {
+                yield* sql`
+                  UPDATE shuv_supervisor_deliveries
+                  SET
+                    receipt_ref = ${wakeRun.id},
+                    updated_at = ${nowIso}
+                  WHERE event_id = ${eventId}
+                    AND state = 'dispatched'
+                    AND receipt_ref IS NULL
+                `.pipe(mapSqlError("Failed to backfill receipt for queued wake."));
+                return true;
+              }
+            }
+          }
+          // No run/receipt survived the crash -> reset to pending so drain retries it.
+          yield* sql`
+            UPDATE shuv_supervisor_deliveries
+            SET
+              state = 'pending',
+              claimed_generation = NULL,
+              target_environment_id = NULL,
+              target_thread_id = NULL,
+              next_retry_at = ${nowIso},
+              updated_at = ${nowIso}
+            WHERE event_id = ${eventId}
+              AND state = 'dispatched'
+              AND receipt_ref IS NULL
+          `.pipe(mapSqlError("Failed to reset incomplete dispatched wake for retry."));
+          return true;
+        }),
+      );
+      if (didChange) changed = true;
+    }
+    if (changed) {
+      yield* supervision.notifyUpdated();
+    }
   });
 
   const recordWake: SupervisorDeliveryService["Service"]["recordWake"] = Effect.fn(
@@ -444,6 +718,7 @@ const make = Effect.gen(function* () {
         claimed_generation = NULL,
         target_environment_id = NULL,
         target_thread_id = NULL,
+        receipt_ref = NULL,
         attempt_count = ${nextAttempt},
         next_retry_at = ${nextRetryAt},
         last_error = ${boundedError},
@@ -454,6 +729,68 @@ const make = Effect.gen(function* () {
     yield* supervision.notifyUpdated();
     const updated = yield* loadDeliveryRow(EventId.make(row.event_id));
     return updated === null ? deliveryFromRow(row) : deliveryFromRow(updated);
+  });
+
+  const sendRemoteWake = Effect.fnUntraced(function* (
+    targetEnvironmentId: EnvironmentId,
+    request: RemoteSupervisorWakeRequest,
+  ): Effect.fn.Return<{ readonly receiptRef: string }, LeadSupervisionError> {
+    if (explicitRemoteTransport !== undefined) {
+      return yield* explicitRemoteTransport(request);
+    }
+    if (Option.isNone(peerMcpClient)) {
+      return yield* new LeadSupervisionError({
+        reason: "target_unavailable",
+        detail: TrimmedNonEmptyString.make(
+          "Remote supervisor wake transport is unavailable for target environment.",
+        ),
+      });
+    }
+    const sourceThread =
+      request.wake.source.environmentId === hereId
+        ? yield* projections
+            .findThread(request.wake.source.threadId)
+            .pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const remoteDelivery = yield* peerMcpClient.value
+      .call({
+        environmentId: targetEnvironmentId,
+        tool: "t3_lead_wake_deliver",
+        arguments: {
+          wake: request.wake,
+          text: request.text,
+          summary: request.summary,
+        },
+        limits: {
+          runtimeMode: sourceThread?.runtimeMode ?? "approval-required",
+          interactionMode: sourceThread?.interactionMode ?? "default",
+        },
+        success: SupervisorDelivery,
+      })
+      .pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("remote supervisor wake delivery via PeerMcpClient failed", {
+            environmentId: targetEnvironmentId,
+            eventId: request.wake.eventId,
+            cause,
+          }),
+        ),
+        Effect.mapError(
+          (error) =>
+            new LeadSupervisionError({
+              reason:
+                error.code === "capability_denied" ? "capability_denied" : "target_unavailable",
+              detail: TrimmedNonEmptyString.make(
+                error.message.trim() || "Remote supervisor wake delivery failed.",
+              ),
+            }),
+        ),
+      );
+    return {
+      receiptRef:
+        remoteDelivery.receiptRef ??
+        `peer:${targetEnvironmentId}:${request.wake.eventId}:g${request.wake.expectedGeneration}`,
+    };
   });
 
   const deliverWakeLocked = Effect.fnUntraced(function* (
@@ -495,13 +832,21 @@ const make = Effect.gen(function* () {
       });
     }
 
-    if (
-      existing.state === "dispatched" &&
-      existing.claimedGeneration === activeBinding.generation &&
-      existing.targetEnvironmentId === activeBinding.target.environmentId &&
-      existing.targetThreadId === activeBinding.target.threadId
-    ) {
-      return existing;
+    if (existing.state === "dispatched") {
+      if (
+        existing.claimedGeneration === activeBinding.generation &&
+        existing.targetEnvironmentId === activeBinding.target.environmentId &&
+        existing.targetThreadId === activeBinding.target.threadId
+      ) {
+        return existing;
+      }
+      // Reconcile the superseded generation before re-dispatching to avoid duplicate wakes.
+      const supersededOutcome = yield* reconcileSupersededDispatched(row, nowIso);
+      if (supersededOutcome !== "reset") {
+        yield* supervision.notifyUpdated();
+        const latest = yield* loadDeliveryRow(eventId);
+        return latest === null ? existing : deliveryFromRow(latest);
+      }
     }
 
     const payload = yield* decodeWakePayload(row.payload_json).pipe(
@@ -516,6 +861,7 @@ const make = Effect.gen(function* () {
         claimed_generation = ${activeBinding.generation},
         target_environment_id = ${activeBinding.target.environmentId},
         target_thread_id = ${activeBinding.target.threadId},
+        receipt_ref = NULL,
         updated_at = ${nowIso}
       WHERE event_id = ${eventId}
         AND state IN ('pending', 'dispatched')
@@ -566,14 +912,6 @@ const make = Effect.gen(function* () {
       return updated === null ? existing : deliveryFromRow(updated);
     }
 
-    if (remoteTransport === undefined) {
-      return yield* recordFailedAttempt(
-        row,
-        "Remote supervisor wake transport is unavailable for target environment.",
-        now,
-      );
-    }
-
     const wake: SupervisorWake = {
       eventId,
       recipient: existing.recipient,
@@ -584,7 +922,7 @@ const make = Effect.gen(function* () {
       kind: existing.kind,
       expectedGeneration: activeBinding.generation,
     };
-    const remoteOutcome = yield* remoteTransport({
+    const remoteOutcome = yield* sendRemoteWake(activeBinding.target.environmentId, {
       wake,
       text: payload.text,
       summary: payload.summary,
@@ -734,68 +1072,8 @@ const make = Effect.gen(function* () {
             fresh.state === "dispatched" &&
             fresh.claimed_generation === previousBinding.generation
           ) {
-            if (previousBinding.target.environmentId === hereId) {
-              const messageId = supervisorWakeMessageId(eventId, previousBinding.generation);
-              const prevRecords = yield* projections
-                .getThreadRecords(previousBinding.target.threadId, ["runs"])
-                .pipe(Effect.orElseSucceed(() => null));
-              const wakeRun = prevRecords?.runs.find((run) => run.userMessageId === messageId);
-              if (
-                wakeRun !== undefined &&
-                ["starting", "running", "waiting", "completed"].includes(wakeRun.status)
-              ) {
-                // Already observed on the previous thread; acknowledge instead of duplicating.
-                yield* sql`
-                  UPDATE shuv_supervisor_deliveries
-                  SET
-                    state = 'acknowledged',
-                    receipt_ref = ${wakeRun.id},
-                    next_retry_at = NULL,
-                    last_error = NULL,
-                    updated_at = ${nowIso}
-                  WHERE event_id = ${eventId}
-                    AND state = 'dispatched'
-                    AND claimed_generation = ${previousBinding.generation}
-                `.pipe(
-                  mapSqlError("Failed to reconcile observed supervisor delivery on rotation."),
-                );
-                return false;
-              }
-              if (wakeRun !== undefined && wakeRun.status === "queued") {
-                yield* engine
-                  .dispatch({
-                    type: "queued-run.cancel",
-                    commandId: CommandId.make(
-                      `server:supervisor-wake-rotate-cancel:${eventId}:g${previousBinding.generation}`,
-                    ),
-                    threadId: previousBinding.target.threadId,
-                    runId: wakeRun.id,
-                  })
-                  .pipe(
-                    Effect.catchCause((cause) =>
-                      Effect.logWarning("cancelling rotated supervisor wake run failed", {
-                        eventId,
-                        threadId: previousBinding.target.threadId,
-                        cause,
-                      }),
-                    ),
-                  );
-              }
-            }
-            yield* sql`
-              UPDATE shuv_supervisor_deliveries
-              SET
-                state = 'pending',
-                claimed_generation = NULL,
-                target_environment_id = NULL,
-                target_thread_id = NULL,
-                next_retry_at = ${nowIso},
-                updated_at = ${nowIso}
-              WHERE event_id = ${eventId}
-                AND state = 'dispatched'
-                AND claimed_generation = ${previousBinding.generation}
-            `.pipe(mapSqlError("Failed to reset unconsumed supervisor delivery for rotation."));
-            return true;
+            const reconciled = yield* reconcileSupersededDispatched(fresh, nowIso);
+            return reconciled === "reset";
           }
           if (fresh.state === "pending") {
             yield* sql`
@@ -825,6 +1103,9 @@ const make = Effect.gen(function* () {
     "SupervisorDelivery.drainDueDeliveries",
   )(function* (nowOverride) {
     const nowIso = IsoDateTime.make(DateTime.formatIso(nowOverride ?? (yield* DateTime.now)));
+    // First recover any incomplete pre-dispatch claims left behind by a crash before receipt storage.
+    yield* reconcileIncompleteDispatched(nowIso);
+
     const rows = yield* sql<{ readonly event_id: string }>`
       SELECT event_id
       FROM shuv_supervisor_deliveries
@@ -878,7 +1159,7 @@ const make = Effect.gen(function* () {
       threadId: input.sourceThreadId,
     });
     if (match === null) return;
-    const { delivery } = yield* recordWake({
+    const { delivery, deduplicated } = yield* recordWake({
       recipient: match.parentLead,
       source: { environmentId: hereId, threadId: input.sourceThreadId },
       taskId: input.taskId,
@@ -889,8 +1170,91 @@ const make = Effect.gen(function* () {
       text: input.text,
       summary: input.summary,
     });
-    yield* deliverWake(delivery.eventId);
+    if (!deduplicated || delivery.state === "pending") {
+      yield* deliverWake(delivery.eventId);
+    }
   });
+
+  const catchUpSupervisedThreads: SupervisorDeliveryService["Service"]["catchUpSupervisedThreads"] =
+    Effect.fn("SupervisorDelivery.catchUpSupervisedThreads")(function* () {
+      const snap = yield* supervision.snapshot();
+      const activeBindingByLead = new Map<string, (typeof snap.bindings)[number]>();
+      for (const binding of snap.bindings) {
+        if (binding.state === "active") {
+          activeBindingByLead.set(
+            `${binding.lead.homeEnvironmentId}:${binding.lead.leadId}`,
+            binding,
+          );
+        }
+      }
+      const localSupervisedThreadIds = new Set<ThreadId>();
+      for (const edge of snap.edges) {
+        if (edge.parent === null) continue;
+        if (edge.child.kind === "worker") {
+          if (edge.child.environmentId === hereId) {
+            localSupervisedThreadIds.add(edge.child.threadId);
+          }
+        } else {
+          const binding = activeBindingByLead.get(
+            `${edge.child.lead.homeEnvironmentId}:${edge.child.lead.leadId}`,
+          );
+          if (binding !== undefined && binding.target.environmentId === hereId) {
+            localSupervisedThreadIds.add(binding.target.threadId);
+          }
+        }
+      }
+      yield* Effect.forEach(
+        Array.from(localSupervisedThreadIds),
+        (threadId) =>
+          Effect.gen(function* () {
+            const records = yield* projections
+              .getThreadRecords(threadId, ["runtimeRequests", "subagents"], {
+                runtimeRequestStatuses: ["pending"],
+                subagentStatuses: ["completed", "failed", "cancelled", "interrupted"],
+              })
+              .pipe(Effect.orElseSucceed(() => null));
+            if (
+              records === null ||
+              records.thread.deletedAt !== null ||
+              records.thread.archivedAt !== null
+            ) {
+              return;
+            }
+            for (const request of records.runtimeRequests) {
+              if (request.kind !== "user_input" || request.status !== "pending") continue;
+              yield* routeWakeToSupervisor({
+                sourceThreadId: threadId,
+                requestId: request.id,
+                kind: "question",
+                text: `Supervised thread ${threadId} asked a question (requestId ${request.id}). Inspect it with t3_pending_request and respond if authorized.`,
+                summary: TrimmedNonEmptyString.make("Supervised thread has a pending question"),
+              });
+            }
+            for (const task of records.subagents) {
+              if (task.childThreadId === null) continue;
+              const kind: SupervisorWakeKind =
+                task.status === "completed" ? "completion" : "blocked";
+              yield* routeWakeToSupervisor({
+                sourceThreadId: task.childThreadId,
+                taskId: task.id,
+                runId: task.runId ?? undefined,
+                kind,
+                occurrence: task.status,
+                text: `Supervised work in thread ${task.childThreadId} (task ${task.id}) reached terminal state: ${task.status}.`,
+                summary: TrimmedNonEmptyString.make(`Supervised task ${task.status}`),
+              });
+            }
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("catching up supervised thread missed events failed", {
+                threadId,
+                cause,
+              }),
+            ),
+          ),
+        { concurrency: 4 },
+      );
+    });
 
   // Runs per lifecycle event; short-circuits immediately for non-supervised threads.
   const handleEvent: SupervisorDeliveryService["Service"]["handleEvent"] = Effect.fnUntraced(
@@ -986,6 +1350,22 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
+    // Startup catch-up and bounded periodic retry drain for pending/incomplete supervisor wakes.
+    yield* forkParked(
+      catchUpSupervisedThreads().pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("initial supervised thread catch-up failed", { cause }),
+        ),
+        Effect.andThen(
+          drainDueDeliveries().pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("periodic supervisor delivery drain failed", { cause }),
+            ),
+            Effect.repeat(Schedule.spaced(drainInterval)),
+          ),
+        ),
+      ),
+    );
   });
 
   return SupervisorDeliveryService.of({
@@ -995,6 +1375,7 @@ const make = Effect.gen(function* () {
     acknowledgeWake,
     reconcileRotation,
     drainDueDeliveries,
+    catchUpSupervisedThreads,
     getDelivery,
     handleEvent,
     start,

@@ -327,6 +327,9 @@ const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
 const layerThreadImportProvided = ThreadImportService.layer.pipe(
   Layer.provide(Layer.merge(layerEventSink, layerThreadManagementProvided)),
 );
+// Layers memoize by reference, so these are the links Settings and agents use.
+const layerPeerMcp = PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer));
+
 const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -335,8 +338,7 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
       ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
     ).pipe(Layer.provideMerge(layerProjectService)),
   ),
-  // Layers memoize by reference, so these are the links Settings and agents use.
-  Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
+  Layer.provide(layerPeerMcp),
 );
 const layerSecretRequestsProvided = SecretRequests.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
@@ -483,11 +485,13 @@ const layerProjectOrchestration = ProjectOrchestration.layer.pipe(
 
 const layerLeadSupervisionProvided = LeadSupervision.layer.pipe(
   Layer.provide(ProjectionStore.layer),
+  Layer.provide(layerPeerMcp),
 );
 
 const layerSupervisorDeliveryProvided = SupervisorDelivery.layer.pipe(
   Layer.provide(Layer.mergeAll(layerLeadSupervisionProvided, layerOrchestratorProvided)),
   Layer.provide(ProjectionStore.layer),
+  Layer.provide(layerPeerMcp),
 );
 
 export const layerProduction = Layer.mergeAll(

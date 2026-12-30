@@ -1,7 +1,12 @@
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  mcpClientScopes,
+} from "@t3tools/contracts/auth";
 import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import { isProjectDispatchParent } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import type { LeadSupervisionError } from "@t3tools/contracts/leadSupervision";
+import { type LeadSupervisionError, sameLeadRef } from "@t3tools/contracts/leadSupervision";
 import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
 import type { OrchestratorWeightsError } from "@t3tools/contracts/orchestratorWeights";
 import { OrchestratorToolkit } from "./tools.ts";
@@ -16,6 +21,7 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
+import { assertSameLink } from "../../linkOrigin.ts";
 import { PROJECT_HOLD_OWNER_WORK_MESSAGE, readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -424,12 +430,21 @@ const handlers = {
   ),
   t3_lead_supervision: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { scope } = yield* readCaller();
       if (scope.thread !== undefined || scope.client === undefined || scope.client.linked) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message:
             "t3_lead_supervision is restricted to direct authorized external controller clients.",
+        });
+      }
+      const grantedScopes = mcpClientScopes(scope.client.access);
+      const requiredScope =
+        input.command === undefined ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope;
+      if (!grantedScopes.includes(requiredScope)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `This MCP client lacks the required ${requiredScope} scope for lead supervision.`,
         });
       }
       const supervisionOption = yield* Effect.serviceOption(LeadSupervision.LeadSupervision);
@@ -445,12 +460,6 @@ const handlers = {
           .pipe(Effect.mapError(mapLeadSupervisionError));
         return { snapshot };
       }
-      if (scope.client.access === "read-only") {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "Read-only MCP clients cannot mutate lead supervision state.",
-        });
-      }
       const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
       const result = yield* supervisionOption.value
         .dispatch(input.command, { callerMaxRuntimeMode: ceiling.runtimeMode })
@@ -460,14 +469,15 @@ const handlers = {
   ),
   t3_lead_wake_deliver: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const caller = yield* readCaller();
+      const { scope } = caller;
       if (scope.thread !== undefined || scope.client?.linked !== true) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message: "t3_lead_wake_deliver is restricted to linked peer environments.",
         });
       }
-      if (scope.client.access === "read-only") {
+      if (!mcpClientScopes(scope.client.access).includes(AuthOrchestrationOperateScope)) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message: "Read-only peer links cannot deliver supervisor wakes.",
@@ -483,12 +493,20 @@ const handlers = {
           message: "Lead supervision delivery is unavailable on this environment.",
         });
       }
+      const sourceMatch = yield* supervisionOption.value
+        .getSupervisorForThread(input.wake.source)
+        .pipe(Effect.mapError(mapLeadSupervisionError));
+      if (sourceMatch === null || !sameLeadRef(sourceMatch.parentLead, input.wake.recipient)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Peer wake source thread is not actively supervised by the recipient lead.",
+        });
+      }
       const binding = yield* supervisionOption.value
         .getActiveBinding(input.wake.recipient)
         .pipe(Effect.mapError(mapLeadSupervisionError));
       if (binding !== null && binding.target.environmentId === scope.environmentId) {
-        const { threads } = yield* readCaller();
-        const { thread: target } = yield* threads
+        const { thread: target } = yield* caller.threads
           .getThreadRecords(binding.target.threadId, [])
           .pipe(
             Effect.tapError((cause) =>
@@ -505,6 +523,7 @@ const handlers = {
                 }),
             ),
           );
+        yield* assertSameLink(caller, target);
         const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
         if (isRuntimeModeAbove(target.runtimeMode, ceiling.runtimeMode)) {
           return yield* new OrchestratorMcpFailure({
