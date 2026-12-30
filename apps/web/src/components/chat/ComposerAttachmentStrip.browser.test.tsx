@@ -1,5 +1,7 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { expect, it } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { createPortal } from "react-dom";
+import { expect, it, vi } from "vite-plus/test";
 import { cdp } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -7,7 +9,15 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
 import { DraftId } from "../../composerDraftStore";
-import { ComposerAttachmentFileList, ComposerAttachmentMediaRow } from "./ComposerAttachmentStrip";
+import { OwnerWindowContext } from "../../lib/ownerWindow";
+import { closeThreadPopout, openThreadPopout, useThreadPopoutStore } from "../../threadPopoutStore";
+import { PortalContainerContext } from "../ui/portal-container";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
+import {
+  ComposerAttachButton,
+  ComposerAttachmentFileList,
+  ComposerAttachmentMediaRow,
+} from "./ComposerAttachmentStrip";
 
 it("lays a right-to-left attached file name out right to left", async () => {
   const name = "تقرير المبيعات للربع الأول من السنة المالية الحالية.pdf";
@@ -86,4 +96,147 @@ it("opens a picture tapped in the middle on touch screens instead of removing it
   };
   expect(buttonAtCenterOf(preview)).toBe(preview);
   expect(buttonAtCenterOf(remove)).toBe(remove);
+});
+
+it("opens the attach menu in a thread pop-out when the main window rAF is stalled", async () => {
+  const iframe = document.createElement("iframe");
+  iframe.style.width = "640px";
+  iframe.style.height = "480px";
+  document.body.appendChild(iframe);
+  const popoutWindow = iframe.contentWindow;
+  if (popoutWindow === null) {
+    iframe.remove();
+    throw new Error("Expected popout iframe contentWindow");
+  }
+
+  let nextStalledId = 1;
+  const stalledMainRaf = vi.fn<typeof window.requestAnimationFrame>(() => nextStalledId++);
+  const stalledMainCaf = vi.fn<typeof window.cancelAnimationFrame>(() => {});
+  const originalRaf = window.requestAnimationFrame;
+  const originalCaf = window.cancelAnimationFrame;
+
+  const threadRef: ScopedThreadRef = {
+    environmentId: EnvironmentId.make("env-popout-raf"),
+    threadId: ThreadId.make("thread-popout-raf"),
+  };
+
+  using _openSpy = vi.spyOn(window, "open").mockReturnValue(popoutWindow);
+  using _cleanup = {
+    [Symbol.dispose]: () => {
+      closeThreadPopout(threadRef);
+      window.requestAnimationFrame = originalRaf;
+      window.cancelAnimationFrame = originalCaf;
+      iframe.remove();
+    },
+  };
+
+  // Simulate an occluded Wayland/Hyprland main window whose rAF never delivers frames.
+  window.requestAnimationFrame = stalledMainRaf;
+  window.cancelAnimationFrame = stalledMainCaf;
+
+  const opened = await openThreadPopout(threadRef, async () => ({
+    ChatView: (() => null) as unknown as typeof import("../ChatView").default,
+    ensurePierreIconSprite: () => {},
+  }));
+  expect(opened).toBe(true);
+
+  const popout = useThreadPopoutStore.getState().popouts.at(-1);
+  expect(popout?.window).toBe(popoutWindow);
+  if (!popout) throw new Error("Expected popout entry");
+
+  await using _screen = await render(
+    createPortal(
+      <OwnerWindowContext value={popout.window}>
+        <PortalContainerContext value={popout.popups}>
+          <SharedTooltipProvider>
+            <ComposerAttachButton
+              maxFileBytes={1024 * 1024}
+              onOpenPicker={() => {}}
+              onAddSecret={() => {}}
+            />
+          </SharedTooltipProvider>
+        </PortalContainerContext>
+      </OwnerWindowContext>,
+      popout.chat,
+    ),
+  );
+
+  const trigger = popout.chat.querySelector<HTMLButtonElement>(
+    'button[aria-label="Attach files or a secret"]',
+  );
+  expect(trigger).not.toBeNull();
+  if (!trigger) throw new Error("Expected attach trigger button");
+  const popoutView = popout.window as Window & typeof globalThis;
+  const rect = trigger.getBoundingClientRect();
+  const clientX = Math.round(rect.left + rect.width / 2) || 10;
+  const clientY = Math.round(rect.top + rect.height / 2) || 10;
+  trigger.dispatchEvent(
+    new popoutView.PointerEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      pointerType: "mouse",
+      width: 1,
+      height: 1,
+      clientX,
+      clientY,
+      button: 0,
+      buttons: 1,
+    }),
+  );
+  trigger.dispatchEvent(
+    new popoutView.MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+      clientX,
+      clientY,
+      button: 0,
+      buttons: 1,
+      detail: 1,
+    }),
+  );
+  trigger.dispatchEvent(
+    new popoutView.PointerEvent("pointerup", {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      pointerType: "mouse",
+      width: 1,
+      height: 1,
+      clientX,
+      clientY,
+      button: 0,
+    }),
+  );
+  trigger.dispatchEvent(
+    new popoutView.MouseEvent("mouseup", {
+      bubbles: true,
+      cancelable: true,
+      clientX,
+      clientY,
+      button: 0,
+      detail: 1,
+    }),
+  );
+  trigger.dispatchEvent(
+    new popoutView.MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      clientX,
+      clientY,
+      button: 0,
+      detail: 1,
+    }),
+  );
+
+  await vi.waitFor(() => {
+    const text = popout.popups.textContent ?? "";
+    expect(text).toContain("Files…");
+    expect(text).toContain("Secret…");
+  });
+
+  // Closing the last popout must restore the pre-popout main window rAF/cAF verbatim.
+  closeThreadPopout(threadRef);
+  expect(window.requestAnimationFrame).toBe(stalledMainRaf);
+  expect(window.cancelAnimationFrame).toBe(stalledMainCaf);
 });
