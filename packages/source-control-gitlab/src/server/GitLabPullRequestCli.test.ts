@@ -1,3 +1,4 @@
+import { removeAgentCredits } from "@t3tools/source-control-core/server/mergeMessage";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { afterEach, assert, describe, expect, it, vi } from "@effect/vitest";
 import { VcsProcessExitError } from "@t3tools/contracts/vcs";
@@ -677,7 +678,7 @@ layer("GitLabPullRequestCli.layer", (it) => {
           number: 7,
           action: "merge",
           mergeMethod,
-          removeAgentCreditsOnMerge: true,
+          rewriteMergeMessage: removeAgentCredits,
         });
 
         expect(mockedExecute.mock.calls.at(-1)?.[0].args).toEqual([

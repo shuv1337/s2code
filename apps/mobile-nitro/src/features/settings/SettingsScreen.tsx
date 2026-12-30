@@ -1,4 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  s2codeAttributionDescription,
+  s2codeAttributionTitle,
+} from "@t3tools/client-runtime/contract-labels";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
 import {
   projectOrchestrationTitle,
@@ -137,6 +141,8 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "AddProviderSecret":
     case "AddProviderSignIn":
       return "providers";
+    case "TextSetting":
+      return "threads";
     case "ServerSettings":
       return typeof detail.params.page === "string" ? detail.params.page : null;
     case "ScheduledTasks":
@@ -197,6 +203,7 @@ function settingsSections(input: {
   readonly noServerTargets: boolean;
   readonly hasAgentFeedback: boolean;
   readonly hasProjectOrchestration: boolean;
+  readonly s2codeAttributionAvailable: boolean;
   readonly m: MessageResolver;
 }): ReadonlyArray<SettingsListSection> {
   const m = input.m;
@@ -485,6 +492,11 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`tab complete`,
             msg({ context: "settings search keyword" })`autocomplete`,
             msg({ context: "settings search keyword" })`auto-settle`,
+            msg({ context: "settings search keyword" })`default model`,
+            msg({ context: "settings search keyword" })`fallback model`,
+            msg({ context: "settings search keyword" })`thread titles`,
+            msg({ context: "settings search keyword" })`new projects`,
+            msg("Base folder"),
           ],
           open: serverPage("threads"),
         },
@@ -539,9 +551,11 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`overview`,
             msg({ context: "settings search keyword" })`checkouts`,
             msg({ context: "settings search keyword" })`delete project`,
+            msg("Remove project"),
             msg({ context: "settings search keyword" })`pin`,
             msg({ context: "settings search keyword" })`archive`,
             msg("Archive project"),
+            msg("Unarchive project"),
           ],
           open: openPage("Projects"),
         },
@@ -569,6 +583,9 @@ function settingsSections(input: {
             msg("Worktree branch naming"),
             msg("Branch naming instructions"),
             msg({ context: "settings search keyword" })`worktree`,
+            msg({ context: "settings search keyword" })`worktree cleanup`,
+            msg({ context: "settings search keyword" })`delete worktrees`,
+            msg("Worktree location"),
             msg({ context: "settings search keyword" })`branch naming`,
             msg({ context: "settings search keyword" })`branch prefix`,
             msg({ context: "settings search keyword" })`submodules`,
@@ -611,6 +628,9 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`background compaction`,
             msg("Fold background updates"),
             msg("Delete old tool calls"),
+            ...(input.s2codeAttributionAvailable
+              ? [s2codeAttributionTitle, s2codeAttributionDescription]
+              : []),
             ...(input.hasProjectOrchestration
               ? [projectOrchestrationTitle, projectOrchestratorTitle, projectOrchestrationKeywords]
               : []),
@@ -689,6 +709,15 @@ export function SettingsScreen() {
           presentation.serverConfig?.environment.capabilities.projectOrchestration === true,
       ),
   );
+  const s2codeAttributionAvailable = useAtomValue(
+    environmentPresentations.presentationsAtom,
+    (presentations) =>
+      [...presentations.values()].some(
+        (presentation) =>
+          presentation.connection.phase === "connected" &&
+          presentation.serverConfig?.environment.capabilities.s2codeAttribution === true,
+      ),
+  );
   const allSections = useMemo(
     () =>
       settingsSections({
@@ -699,6 +728,7 @@ export function SettingsScreen() {
         noServerTargets,
         hasAgentFeedback,
         hasProjectOrchestration,
+        s2codeAttributionAvailable,
         m,
       }),
     [
@@ -709,6 +739,7 @@ export function SettingsScreen() {
       noServerTargets,
       hasAgentFeedback,
       hasProjectOrchestration,
+      s2codeAttributionAvailable,
       m,
     ],
   );

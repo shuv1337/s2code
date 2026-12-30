@@ -96,6 +96,7 @@ const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
   Layer.provide(layerWorkspaceFoldersProvided),
   Layer.provide(AgentSourceControlEnvironment.layer),
   Layer.provide(ProjectStore.layer),
+  Layer.provide(ProjectionStore.layer),
 );
 
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(

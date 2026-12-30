@@ -230,7 +230,11 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { buildWorkspaceInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildWorkspaceInstructions,
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_RESET,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
   CODEX_DRIVER_KIND,
@@ -1047,6 +1051,7 @@ function codexTurnTrigger(
 
 export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnStartParams")(
   function* (input: {
+    readonly wasAttributed?: boolean;
     readonly nativeThreadId: string;
     readonly codexInput: ReadonlyArray<CodexSchema.V2UserInput>;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
@@ -1114,12 +1119,26 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+    // Separate from t3_code_runtime: that entry exists only with T3 MCP, and repeating the
+    // credit there would send it twice on the turns that have both.
+    const attributionContext =
+      input.runtimePolicy.s2codeAttributionEnabled || input.wasAttributed
+        ? {
+            t3_code_attribution: {
+              kind: "application" as const,
+              value: input.runtimePolicy.s2codeAttributionEnabled
+                ? S2CODE_ATTRIBUTION_INSTRUCTIONS
+                : S2CODE_ATTRIBUTION_RESET,
+            },
+          }
+        : undefined;
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
+      attributionContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : { ...t3Context, ...workspaceContext, ...attributionContext, ...appContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -1620,6 +1639,7 @@ interface ActiveCodexTurnContext extends CodexSteerState {
   turnRetryAttempts?: Partial<Record<"capacity" | "lateInterrupt", number>>;
   turnRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
   closedCommandItemIds?: ReadonlySet<string>;
+  cancelledImageItemIds?: Set<string>;
   /** Auto-review rationale by the command it denied; the declined item arrives after it. */
   autoReviewDenials?: Map<string, string>;
   recoveredProviderRetries?: number;
@@ -3263,6 +3283,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const turnTerminalizationPermit = yield* Semaphore.make(1);
         const goalsByNativeThread = new Map<string, OrchestrationV2ProviderGoal | null>();
         const rootProviderThreads = new Map<string, OrchestrationV2ProviderThread>();
+        const s2codeAttributionByThread = new Map<string, boolean>();
         yield* Scope.addFinalizer(
           scope,
           Effect.sync(() => {
@@ -3494,6 +3515,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           context: ActiveCodexTurnContext,
         ) {
           for (const [id, input] of imageTurns.get(context.nativeTurnId)?.running ?? []) {
+            (context.cancelledImageItemIds ??= new Set()).add(id);
             yield* emitImageGenerationItem(
               context,
               {
@@ -3506,6 +3528,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               true,
             );
           }
+          // Ingestion re-reads retained work on this event, so the images must be gone first.
+          imageTurns.get(context.nativeTurnId)?.running.clear();
           yield* emitImageWorkState(context, false);
           imageTurns.delete(context.nativeTurnId);
         });
@@ -3540,13 +3564,74 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           });
         });
 
+        const withS2codeAttributionMetadata = (
+          providerThread: OrchestrationV2ProviderThread,
+          enabled: boolean | undefined,
+        ): OrchestrationV2ProviderThread => {
+          if (enabled === undefined) return providerThread;
+          if (enabled) {
+            if (providerThread.nativeMetadata?.s2codeAttributionEnabled === true) {
+              return providerThread;
+            }
+            return {
+              ...providerThread,
+              nativeMetadata: {
+                ...providerThread.nativeMetadata,
+                s2codeAttributionEnabled: true,
+              },
+            };
+          }
+          if (
+            providerThread.nativeMetadata == null ||
+            !("s2codeAttributionEnabled" in providerThread.nativeMetadata)
+          ) {
+            return providerThread;
+          }
+          const { s2codeAttributionEnabled: _previous, ...metadata } =
+            providerThread.nativeMetadata;
+          return {
+            ...providerThread,
+            nativeMetadata: Object.keys(metadata).length === 0 ? null : metadata,
+          };
+        };
+
         const rememberRootProviderThread = Effect.fnUntraced(function* (
           providerThread: OrchestrationV2ProviderThread,
         ) {
           const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
           if (nativeThreadId == null) return;
-          rootProviderThreads.set(nativeThreadId, providerThread);
+          rootProviderThreads.set(
+            nativeThreadId,
+            withS2codeAttributionMetadata(
+              providerThread,
+              s2codeAttributionByThread.get(nativeThreadId),
+            ),
+          );
           yield* emitGoalUpdate(nativeThreadId);
+        });
+
+        const setS2codeAttributionEnabled = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          fallbackThread: OrchestrationV2ProviderThread,
+          enabled: boolean,
+        ) {
+          const base = rootProviderThreads.get(nativeThreadId) ?? fallbackThread;
+          const current =
+            s2codeAttributionByThread.get(nativeThreadId) ??
+            base.nativeMetadata?.s2codeAttributionEnabled === true;
+          s2codeAttributionByThread.set(nativeThreadId, enabled);
+          const normalized = withS2codeAttributionMetadata(base, enabled);
+          if (current === enabled && normalized === base) return;
+          const updated: OrchestrationV2ProviderThread = {
+            ...normalized,
+            updatedAt: yield* DateTime.now,
+          };
+          rootProviderThreads.set(nativeThreadId, updated);
+          yield* emitProviderEvent({
+            type: "provider_thread.updated",
+            driver: CODEX_PROVIDER,
+            providerThread: updated,
+          });
         });
 
         const reportMcpStartup = Effect.fn("CodexAdapter.reportMcpStartup")(function* (
@@ -7101,6 +7186,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     updated.delete(context.nativeTurnId);
                     return updated;
                   });
+                  yield* clearImageWork(context);
                   yield* releaseSettledTurnIfIdle(context.nativeTurnId);
                 }
               }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
@@ -7533,6 +7619,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
             if (payload.item.type === "imageGeneration") {
               if ((yield* Ref.get(interruptingNativeTurns)).has(payload.turnId)) return;
+              if (context.cancelledImageItemIds?.has(payload.item.id)) return;
               yield* emitImageGenerationItem(context, payload.item, true);
               const { id, savedPath, status, failure } = payload.item;
               const state = imageTurn(payload.turnId);
@@ -8839,15 +8926,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ),
                 ...(executedModel === undefined ? {} : { model: executedModel }),
               };
-              if (!holdsForGoal) {
-                yield* emitProviderEvent({
-                  type: "provider_turn.updated",
-                  driver: CODEX_PROVIDER,
-                  threadId: input.context.projectionThreadId,
-                  providerTurn: completedTurn,
-                });
-              }
               if (input.context.subagent !== null) {
+                // If the parent and its subagent task have already ended, the provider turn's
+                // terminal update can close the subscription. Publish both nodes before it.
                 yield* emitProviderEvent({
                   type: "node.updated",
                   driver: CODEX_PROVIDER,
@@ -8899,6 +8980,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     completedAt: input.completedAt,
                   },
                 });
+              }
+              if (!holdsForGoal) {
+                yield* emitProviderEvent({
+                  type: "provider_turn.updated",
+                  driver: CODEX_PROVIDER,
+                  threadId: input.context.projectionThreadId,
+                  providerTurn: completedTurn,
+                });
+              }
+              if (input.context.subagent !== null) {
                 yield* emitSubagentTaskUpdate({
                   subagent: input.context.subagent,
                   status: input.status,
@@ -9727,7 +9818,20 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
             }
+            const previous = (yield* Ref.get(additionalContextByThread)).get(threadId);
+            const rootThread = rootProviderThreads.get(threadId) ?? turnInput.providerThread;
+            if (!s2codeAttributionByThread.has(threadId)) {
+              s2codeAttributionByThread.set(
+                threadId,
+                rootThread.nativeMetadata?.s2codeAttributionEnabled === true ||
+                  turnInput.providerThread.nativeMetadata?.s2codeAttributionEnabled === true,
+              );
+            }
+            const wasAttributed =
+              previous?.t3_code_attribution?.value === S2CODE_ATTRIBUTION_INSTRUCTIONS ||
+              s2codeAttributionByThread.get(threadId) === true;
             const turnStartParams = yield* buildCodexTurnStartParams({
+              wasAttributed,
               cyberAccess: codexCyberAccess(models, modelSelection.model),
               models,
               nativeThreadId: threadId,
@@ -9847,6 +9951,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   ? request
                   : Effect.raceFirst(request, Deferred.await(continuation.unloaded)),
               );
+            yield* setS2codeAttributionEnabled(
+              threadId,
+              turnInput.providerThread,
+              turnInput.runtimePolicy.s2codeAttributionEnabled === true,
+            );
             const previousTurn =
               previousTurns.get(started.turn.id) ??
               (yield* Ref.get(activeTurns)).get(started.turn.id);
@@ -10074,7 +10183,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             yield* rejectIfRetired;
             if (command.type === "set") yield* validateCodexGoalObjective(command.objective);
             const threadId = yield* getNativeThreadId(turnInput.providerThread);
-            rootProviderThreads.set(threadId, turnInput.providerThread);
+            rootProviderThreads.set(
+              threadId,
+              withS2codeAttributionMetadata(
+                turnInput.providerThread,
+                s2codeAttributionByThread.get(threadId),
+              ),
+            );
             const readGoal = client
               .request("thread/goal/get", { threadId })
               .pipe(

@@ -1657,7 +1657,7 @@ it.effect(
           assert.include(refused.message, "merge waits for");
           // Clicked twice: one answer, and nothing kept to answer it again.
           const before = yield* DateTime.now;
-          const laptop = { label: "Laptop", sessionId: "session-laptop" };
+          const laptop = Effect.succeed({ label: "Laptop", sessionId: "session-laptop" });
           yield* Effect.all(
             [
               workflows.answer(runId, "merge", { choice: "Merge" }, laptop),
@@ -4385,6 +4385,43 @@ it.effect(
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   240_000,
+);
+
+it.effect("a start that loses the key executes the input that won it", () =>
+  Effect.gen(function* () {
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) =>
+        WorkflowStore.WorkflowStore.of({
+          ...real,
+          // Another start saved its input after the lookup and stopped before dispatch.
+          runStarted: (run) =>
+            run.input === "second"
+              ? Effect.andThen(real.runStarted({ ...run, input: "first" }), real.runStarted(run))
+              : real.runStarted(run),
+        }),
+      ),
+    );
+    const echo = workflow(
+      "echo",
+      { version: 1, payload: Schema.String, returns: Schema.String },
+      (input) => Effect.succeed(input),
+    );
+    const { boot } = yield* harness(store);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("echo", "second", {
+          idempotencyKey: "one",
+          subject: { kind: "thread", key: "t2", address: { threadId: "t2" }, title: "" },
+        });
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(done.result, "first");
+        assert.equal(done.subject, undefined);
+      }),
+      [echo],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("a run cancelled while its start is in flight never executes a step", () =>

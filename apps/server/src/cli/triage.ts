@@ -12,10 +12,13 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as CliError from "effect/cli/CliError";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 
 import packageJson from "../../package.json" with { type: "json" };
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { readServerSettingsFile } from "../serverSettings.ts";
 import * as ServerConfig from "../config.ts";
 import { resolveBaseDir } from "../os-jank.ts";
 import { buildTriageLaunchPrompt } from "../triage/triagePrompt.ts";
@@ -67,6 +70,10 @@ export class TriageAgentUnavailableError extends Schema.TaggedError<TriageAgentU
 ) {
   override get message(): string {
     return `\`${this.agent}\` is not installed or was not found on PATH.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -208,7 +215,13 @@ export const triageCommand = Command.make("triage", {
       const baseDir = yield* resolveBaseDir(explicitBaseDir ?? Option.getOrUndefined(envHome));
       const paths = yield* ServerConfig.deriveServerPaths(baseDir, undefined, {});
 
+      const s2codeAttributionEnabled = yield* readServerSettingsFile(paths.settingsPath).pipe(
+        Effect.provide(ManagedPolicy.layer),
+        Effect.map((settings) => settings.s2codeAttributionEnabled),
+        Effect.orElseSucceed(() => false),
+      );
       const session = yield* writeTriageSession({
+        s2codeAttributionEnabled,
         baseDir,
         paths,
         entry: {

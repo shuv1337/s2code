@@ -13,6 +13,7 @@ import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
 import packageJson from "../../package.json" with { type: "json" };
+import * as ServerSettings from "../serverSettings.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { buildTriageAppPrompt, type TriageSourceClone } from "./triagePrompt.ts";
@@ -71,6 +72,7 @@ export const pickSourceRef = (lsRemoteOutput: string, version: string) => {
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const settings = yield* ServerSettings.ServerSettingsService;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -269,6 +271,10 @@ const make = Effect.gen(function* () {
         ),
       );
       const session = yield* writeTriageSession({
+        s2codeAttributionEnabled: yield* settings.getSettings.pipe(
+          Effect.map((value) => value.s2codeAttributionEnabled),
+          Effect.orElseSucceed(() => false),
+        ),
         baseDir: config.baseDir,
         paths: config,
         entry: { kind: "app", client: describeClient(input.client) },

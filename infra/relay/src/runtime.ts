@@ -90,7 +90,7 @@ const layerRelayApi = Layer.mergeAll(
  * Full relay domain runtime composed from only its external boundaries
  * (`RelayDb`, `RelayConfiguration`, `IdentityProvider`, `HttpClient`,
  * `ManagedEndpointTunnelClient`, `ManagedEndpointDnsClient`, `HookInbox`,
- * `AccountEmails`, `ApnsDeliveryQueueSender`, `FcmDeliveryQueueSender`).
+ * `AccountEmails`, `ApnsDeliveryQueueSender`, `FcmDeliveryQueueSender`, `SharedCache`).
  */
 export const makeLayerRelayRuntime = (
   unlimitedTunnelUserIds: ReadonlySet<string>,

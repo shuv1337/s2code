@@ -92,6 +92,8 @@ import { mergeListSlices, parseResumePoint } from "../sourceControl/mergedListPa
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 import * as ProjectService from "../project/ProjectService.ts";
+import { withProductAttribution } from "@t3tools/source-control-core/server/mergeMessage";
+import { makeBodyAttribution } from "../sourceControl/attribution.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -996,6 +998,7 @@ const make = Effect.gen(function* () {
     registry.loaded().find((provider) => provider.kind === kind)?.unavailableRequirement;
   const toPullRequestError = toPullRequestErrorWith(requirementOf);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const attributeBody = yield* makeBodyAttribution;
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
@@ -1150,7 +1153,8 @@ const make = Effect.gen(function* () {
     });
 
   const withSharedProjectReads = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.suspend(() => {
+    Effect.flatMap(sharedProjectReads, (outer) => {
+      if (outer?.open) return effect;
       const shared = { open: true, reads: new Map() };
       return effect.pipe(
         Effect.provideService(sharedProjectReads, shared),
@@ -2902,11 +2906,15 @@ const make = Effect.gen(function* () {
               input.stackNumber === undefined &&
               (input.action === "merge" || input.action === "enable-auto-merge")
                 ? serverSettings.getSettings.pipe(
-                    Effect.map(
-                      (settings) =>
-                        resolveProjectSettings(settings, project.project.id).settings
-                          .removeAgentCreditsOnMerge,
-                    ),
+                    Effect.map((settings) => {
+                      if (settings.s2codeAttributionEnabled)
+                        return (message: string, format: "commit-body" | "commit-message") =>
+                          withProductAttribution(message, format);
+                      return resolveProjectSettings(settings, project.project.id).settings
+                        .removeAgentCreditsOnMerge
+                        ? project.api.mergeMessageRewrite
+                        : undefined;
+                    }),
                     Effect.mapError(
                       (cause) =>
                         new PullRequestOperationError({
@@ -2916,13 +2924,13 @@ const make = Effect.gen(function* () {
                         }),
                     ),
                   )
-                : Effect.succeed(false);
+                : Effect.undefined;
             return pinnedHead(project, input, "runAction", viewer.headSha).pipe(
-              Effect.zipWith(mergeSettings, (expectedHeadSha, removeAgentCreditsOnMerge) => ({
+              Effect.zipWith(mergeSettings, (expectedHeadSha, rewriteMergeMessage) => ({
                 expectedHeadSha,
-                removeAgentCreditsOnMerge,
+                rewriteMergeMessage,
               })),
-              Effect.flatMap(({ expectedHeadSha, removeAgentCreditsOnMerge }) =>
+              Effect.flatMap(({ expectedHeadSha, rewriteMergeMessage }) =>
                 project.api
                   .runAction({
                     cwd: project.project.workspaceRoot,
@@ -2930,7 +2938,7 @@ const make = Effect.gen(function* () {
                     host: project.host,
                     number: input.number,
                     action: input.action,
-                    ...(removeAgentCreditsOnMerge ? { removeAgentCreditsOnMerge: true } : {}),
+                    ...(rewriteMergeMessage === undefined ? {} : { rewriteMergeMessage }),
                     ...(input.stackNumber === undefined ? {} : { stackNumber: input.stackNumber }),
                     ...(input.expectedStackHeads === undefined
                       ? {}
@@ -3106,17 +3114,29 @@ const make = Effect.gen(function* () {
             }),
           );
         }
-        return rewrite({
-          cwd: project.project.workspaceRoot,
-          repository: project.repository,
-          host: project.host,
-          number: input.number,
-          ...(input.maintainerCanModify === undefined
-            ? {}
-            : { maintainerCanModify: input.maintainerCanModify }),
-          ...(input.title === undefined ? {} : { title: input.title }),
-          ...(input.body === undefined ? {} : { body: input.body }),
-        }).pipe(Effect.mapError(toPullRequestError("update")));
+        return attributeBody(input).pipe(
+          Effect.mapError(
+            (cause) =>
+              new PullRequestOperationError({
+                operation: "update",
+                detail: "Could not read attribution settings.",
+                cause,
+              }),
+          ),
+          Effect.flatMap(({ body }) =>
+            rewrite({
+              cwd: project.project.workspaceRoot,
+              repository: project.repository,
+              host: project.host,
+              number: input.number,
+              ...(input.maintainerCanModify === undefined
+                ? {}
+                : { maintainerCanModify: input.maintainerCanModify }),
+              ...(input.title === undefined ? {} : { title: input.title }),
+              ...(body === undefined ? {} : { body }),
+            }).pipe(Effect.mapError(toPullRequestError("update"))),
+          ),
+        );
       }),
     );
 
@@ -5280,15 +5300,14 @@ const make = Effect.gen(function* () {
     ) =>
     (input: I, ...args: Args) =>
       Effect.gen(function* () {
-        const ref = yield* canonicalRef(input);
+        const { ref, project } = yield* resolveCanonicalRef(input);
         const credential = yield* routingCredential;
-        const fingerprint =
-          credential?.credentialFingerprint ?? (yield* requireProject(ref)).credentialScope;
+        const fingerprint = credential?.credentialFingerprint ?? project.credentialScope;
         return yield* read(
           fingerprint === "" ? ref : { ...ref, [credentialNamespace]: fingerprint },
           ...args,
         );
-      });
+      }).pipe(withSharedProjectReads);
 
   // Cache small filename lists even when patches exceed limits, avoiding diff refetches on file expansion.
   const diffFiles = (() => {
@@ -5431,7 +5450,7 @@ const make = Effect.gen(function* () {
         canonicalRef(ref).pipe(Effect.option),
       );
       return yield* listStats({ ...input, refs: refs.flatMap(Option.toArray) });
-    }),
+    }, withSharedProjectReads),
     summary: credentialCached(summary),
     batchesReads,
     mergeLandsStack,

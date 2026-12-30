@@ -46,6 +46,7 @@ import {
   type SourceControlProviderKind,
   SourceControlProviderKind as SourceControlProviderKindSchema,
 } from "@t3tools/contracts/sourceControl";
+import type { MergeMessageFormat } from "./mergeMessage.ts";
 
 export class PullRequestProviderError extends Schema.TaggedError<PullRequestProviderError>()(
   "PullRequestProviderError",
@@ -80,6 +81,8 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
 export interface ProviderChangeRequestWatchFingerprint {
   readonly status: string;
   readonly remarks: string;
+  /** A retry outside the page of check IDs can leave the status unchanged. */
+  readonly checksTruncated?: boolean;
   /** True when `status` changes with every check and mergeability change, so pending work needs no detail read. */
   readonly coversDetail?: boolean;
 }
@@ -679,7 +682,7 @@ export interface PullRequestProviderApi {
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
       /** Hosts that can pin a merge to a head commit do; the caller has already checked it. */
       readonly expectedHeadSha?: string;
-      readonly removeAgentCreditsOnMerge?: boolean;
+      readonly rewriteMergeMessage?: (message: string, format: MergeMessageFormat) => string;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly squashSubject?: string;
       readonly squashBody?: string;

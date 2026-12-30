@@ -8,6 +8,7 @@ import {
 import {
   buildPullRequestLinkingInstructions,
   PULL_REQUEST_LINKING_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import { SKILL_TRAILING_PUNCTUATION } from "@t3tools/shared/composerInlineTokens";
 import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
@@ -19,8 +20,10 @@ export const T3_MCP_BROWSER_TOOLS_ENV = "T3_MCP_BROWSER_TOOLS";
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
+export const T3_PI_S2CODE_ATTRIBUTION_ENV = "T3_PI_S2CODE_ATTRIBUTION";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
+export const PI_T3_S2CODE_ATTRIBUTION_COMMAND = "t3-s2code-attribution";
 // Tells the extension how much of the next prompt is handed-off history: "<history length> <prompt length>".
 export const PI_T3_INLINE_CONTEXT_COMMAND = "t3-inline-context";
 export const PI_T3_PREPARED_COMPACTION_COMMAND = "t3-prepared-compaction";
@@ -108,6 +111,7 @@ export const piMcpConfig = {
   URL_ENV: T3_MCP_URL_ENV,
   TOKEN_ENV: T3_MCP_BEARER_ENV,
   RUNTIME_MODE_ENV: T3_PI_RUNTIME_MODE_ENV,
+  S2CODE_ATTRIBUTION_ENV: T3_PI_S2CODE_ATTRIBUTION_ENV,
   EXTENSION_PATH_ENV: T3_PI_MCP_EXTENSION_PATH_ENV,
   BROWSER_TOOLS_ENV: T3_MCP_BROWSER_TOOLS_ENV,
   BROWSER_INSTRUCTIONS: T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
@@ -115,7 +119,9 @@ export const piMcpConfig = {
   DELEGATE_ONLY_INSTRUCTIONS: t3CodeOrchestrationSections(false).join("\n\n"),
   PULL_REQUEST_LINKING_INSTRUCTIONS,
   PULL_REQUEST_LINKING_WITHOUT_WATCH: buildPullRequestLinkingInstructions(false),
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
   SERVICE_TIER_COMMAND: PI_T3_SERVICE_TIER_COMMAND,
+  S2CODE_ATTRIBUTION_COMMAND: PI_T3_S2CODE_ATTRIBUTION_COMMAND,
   INLINE_CONTEXT_COMMAND: PI_T3_INLINE_CONTEXT_COMMAND,
   PREPARED_COMPACTION_COMMAND: PI_T3_PREPARED_COMPACTION_COMMAND,
   COMPACTION_POINT_STATUS: PI_T3_COMPACTION_POINT_STATUS,

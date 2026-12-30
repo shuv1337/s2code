@@ -63,6 +63,7 @@ import {
   mergeListSlices,
   parseResumePoint,
 } from "../sourceControl/mergedListPage.ts";
+import { makeBodyAttribution } from "../sourceControl/attribution.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -274,6 +275,21 @@ export class IssueService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const registry = yield* IssueTrackerRegistry.IssueTrackerRegistry;
+  const attributeBody = yield* makeBodyAttribution;
+  const attributed = <Input extends IssueCreateInput | IssueUpdateInput>(
+    input: Input,
+    operation: string,
+  ) =>
+    attributeBody(input).pipe(
+      Effect.mapError(
+        (cause) =>
+          new IssueOperationError({
+            operation,
+            detail: "Could not read attribution settings.",
+            cause,
+          }),
+      ),
+    );
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const bindings = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
@@ -814,7 +830,9 @@ const make = Effect.gen(function* () {
 
   const create: IssueService["Service"]["create"] = (input) =>
     requireWritable(input, "create").pipe(
-      Effect.flatMap((project) =>
+      Effect.bindTo("project"),
+      Effect.bind("attributedInput", () => attributed(input, "create")),
+      Effect.flatMap(({ project, attributedInput }) =>
         project.api.create === undefined || !project.api.capabilities.create
           ? Effect.fail(unsupported("create", "filing issues"))
           : project.api
@@ -823,7 +841,7 @@ const make = Effect.gen(function* () {
                 host: project.host,
                 scope: project.scope,
                 title: input.title,
-                body: input.body,
+                body: attributedInput.body,
                 labels: input.labels,
                 assignees: input.assignees,
               })
@@ -862,7 +880,9 @@ const make = Effect.gen(function* () {
 
   const update: IssueService["Service"]["update"] = (input) =>
     requireWritable(input, "update").pipe(
-      Effect.flatMap((project) => {
+      Effect.bindTo("project"),
+      Effect.bind("attributedInput", () => attributed(input, "update")),
+      Effect.flatMap(({ project, attributedInput }) => {
         const { capabilities } = project.api;
         const wantsWords = input.title !== undefined || input.body !== undefined;
         if (!wantsWords && input.labels === undefined && input.assignees === undefined) {
@@ -884,7 +904,7 @@ const make = Effect.gen(function* () {
             scope: project.scope,
             key: input.key,
             title: input.title,
-            body: input.body,
+            body: attributedInput.body,
             labels: input.labels,
             assignees: input.assignees,
           })

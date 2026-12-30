@@ -10,13 +10,15 @@ Turn on **Project orchestration** in **Settings → Labs** for the environment t
 
 Name each project and say what needs to stay on hold. The Orchestrator can use an available model for each assignment, or you can request a specific one. If that model is unavailable, the assignment stays on hold while independent work can continue. Code changes run in separate Git worktrees. Research can use a shared checkout.
 
-Assignments inherit the Orchestrator's [permission mode](./permission-modes.md). A new Orchestrator starts in your default mode. Choose **Full access** in the composer to let assignments work with fewer approvals. Changes apply with your next message. Provider support, organization policy and narrower requests for nested work can still limit access. Check each assignment's mode in **Lineage** or **Agents** on mobile.
+Assignments inherit the Orchestrator's [permission mode](./permission-modes.md) within the limits of the project, provider, and organization. Research stays in plan mode. A new Orchestrator starts in your default mode. Choose **Full access** in the composer to let assignments work with fewer approvals; changes apply with your next message, and a provider or narrower request for nested work can still ask for approval or limit access.
+
+Open the assignment in the destination project to review the result or send a follow-up in the same thread. If running threads are grouped under **Working**, expand that section. Check each assignment's mode or follow its link to answer questions and review approvals in **Lineage** or **Agents** on mobile.
 
 The Orchestrator card shows the current access mode and whether anyone has measured model weights in this environment. You can dismiss it for the session. It returns when you start a fresh session with `/clear` on providers that support it.
 
 Type `/weights` for measured scores and the default scoring rubric, `/confidence` for how many trials back each score, or `/orchestrator` for all details. S2Code handles these commands locally. Choose **Draft a comparison** to add a prompt to your draft. Nothing runs until you send it, and the prompt asks the Orchestrator to confirm before paid runs. Recorded scores do not change model selection automatically.
 
-Follow the linked threads in **Lineage** to check results, answer questions and review approvals. Turning off the Lab removes the top entry and stops new project dispatches. Existing work continues, and turning it back on returns you to the same conversation. You can still use ordinary project threads for direct conversations.
+Turning off the Lab removes the top entry and stops new project dispatches. Existing work continues, and turning it back on returns you to the same conversation.
 
 ## Two kinds of subagents
 
@@ -35,5 +37,6 @@ Follow the linked threads in **Lineage** to check results, answer questions and 
 - **Stopping & archiving**: Pressing **Stop** on a parent thread also stops its delegated subagents. Wait for or cancel active delegated tasks before archiving the parent thread.
 - **Deleting**: On web and desktop, open the subagent in the main view and choose **Delete** from its title menu. On mobile, touch and hold a finished subagent in **Agents** and choose **Delete**.
 - **Permissions**: A delegated subagent can never exceed its parent thread's [permission mode](./permission-modes.md).
+- **Speed**: `service_tier` in Codex's `config.toml` does not turn on Fast or Ultrafast for a task on a different model than its parent. Those speeds need the agent to pick them, or you to save them with your default or fallback model.
 - **PR watching**: Subagents cannot watch pull requests—the parent thread watches PRs instead.
 - **Linked machines**: Delegating to a linked machine runs a regular thread on that host and wakes the parent when done; you can watch it live (read-only) without pairing directly ([Read a linked machine's threads](./remote-access.md#read-a-linked-machines-threads)).

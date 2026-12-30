@@ -210,6 +210,11 @@ export function managedCapabilityDenial(
 
 export const backgroundCompactionDescription = msg`Prepare context while the agent works with ${{ providers: "Codex, Claude, Pi, OpenCode 1.x" }}. For ${{ openCode: "OpenCode 2.3.1+" }}, changes apply the next time S2Code starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn.`;
 
+export const s2codeAttributionTitle = msg("s2code attribution");
+export const s2codeAttributionDescription = msg(
+  "Credit s2code instead of the AI model in commits, pull requests, and issues. The credit links to the s2code repository.",
+);
+
 const IDLE_COMPACTION_MODE_LABELS: Record<IdleCompactionMode | "default", string | Msg> = {
   default: msg("Use default"),
   onReturn: msg("When you return"),

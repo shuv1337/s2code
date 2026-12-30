@@ -25,7 +25,7 @@ export const ORCHESTRATOR_DEFAULT_RUBRIC: Readonly<Record<OrchestratorRubricCrit
   quotaEfficiency: 5,
 };
 
-const CriterionScore = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
+const CriterionScore = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
 
 /** Scores from 0 to 100. A criterion left out was not judged and does not count. */
 const CriterionScoresFields = Schema.Struct({
@@ -91,7 +91,7 @@ export const OrchestratorModelWeight = Schema.Struct({
   model: Schema.String,
   trialCount: NonNegativeInt,
   /** Rubric-weighted average over the criteria its trials judged, 0 to 100. */
-  weightedScore: Schema.Number,
+  weightedScore: Schema.Finite,
   averages: OrchestratorCriterionScores,
   confidence: OrchestratorConfidence,
   lastRecordedAt: IsoDateTime,
@@ -101,12 +101,12 @@ export type OrchestratorModelWeight = typeof OrchestratorModelWeight.Type;
 export const OrchestratorWeightsSnapshot = Schema.Struct({
   /** The rubric scores are weighted with. Always the defaults today. */
   rubric: Schema.Struct({
-    correctness: Schema.Number,
-    quality: Schema.Number,
-    instructionAdherence: Schema.Number,
-    independence: Schema.Number,
-    time: Schema.Number,
-    quotaEfficiency: Schema.Number,
+    correctness: Schema.Finite,
+    quality: Schema.Finite,
+    instructionAdherence: Schema.Finite,
+    independence: Schema.Finite,
+    time: Schema.Finite,
+    quotaEfficiency: Schema.Finite,
   }),
   /** Measured models, best weighted score first. Empty until a trial is recorded. */
   models: Schema.Array(OrchestratorModelWeight),

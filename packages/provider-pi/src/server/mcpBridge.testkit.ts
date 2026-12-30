@@ -61,7 +61,9 @@ function activatesOnRegistration(tool: RegisteredTool) {
 export async function loadMcpBridge(
   options: {
     readonly modern?: boolean;
+    readonly mcpAvailable?: boolean;
     readonly browserToolsAvailable?: boolean;
+    readonly s2codeAttributionEnabled?: boolean;
     readonly watchTools?: boolean;
     readonly result?: unknown;
     readonly toolSearchAvailable?: boolean;
@@ -71,9 +73,11 @@ export async function loadMcpBridge(
     readonly allowsTool?: (name: string) => boolean;
     readonly runtimeMode?: string;
     readonly inputSchema?: Record<string, unknown>;
+    readonly env?: Record<string, string | undefined>;
   } = {},
 ) {
   const handlers = new Map<string, AgentStartHook>();
+  const commands = new Map<string, (args: string) => Promise<void>>();
   const tools: RegisteredTool[] = [];
   const requests: Array<{ readonly method: string; readonly params?: unknown }> = [];
   let activeTools = ["read"];
@@ -105,15 +109,21 @@ export async function loadMcpBridge(
     inputSchema: options.inputSchema ?? { type: "object", properties: {} },
     outputSchema: { type: "object", properties: { count: { type: "number" } } },
   }));
+  const processEnv: Record<string, string | undefined> = options.env ?? {
+    T3_MCP_BROWSER_TOOLS: options.browserToolsAvailable ? "1" : "0",
+    ...(options.mcpAvailable === false
+      ? {}
+      : {
+          T3_MCP_URL: "http://fixture.invalid/mcp",
+          T3_MCP_BEARER_TOKEN: "fixture-token",
+        }),
+    T3_PI_MCP_EXTENSION_PATH: "/fixture/pi-t3-extension.ts",
+    T3_PI_RUNTIME_MODE: options.runtimeMode,
+    ...(options.s2codeAttributionEnabled ? { T3_PI_S2CODE_ATTRIBUTION: "1" } : {}),
+  };
   await mcpExtensionScript.runInNewContext({
     process: {
-      env: {
-        T3_MCP_BROWSER_TOOLS: options.browserToolsAvailable ? "1" : "0",
-        T3_MCP_URL: "http://fixture.invalid/mcp",
-        T3_MCP_BEARER_TOKEN: "fixture-token",
-        T3_PI_MCP_EXTENSION_PATH: "/fixture/pi-t3-extension.ts",
-        T3_PI_RUNTIME_MODE: options.runtimeMode,
-      },
+      env: processEnv,
     },
     AbortSignal,
     NodeCrypto,
@@ -147,7 +157,8 @@ export async function loadMcpBridge(
     },
     pi: {
       on: (name: string, handler: AgentStartHook) => handlers.set(name, handler),
-      registerCommand: () => {},
+      registerCommand: (name: string, config: { handler: (args: string) => Promise<void> }) =>
+        commands.set(name, config.handler),
       registerTool: (tool: RegisteredTool) => {
         if (options.allowsTool && !options.allowsTool(tool.name)) return;
         const index = tools.findIndex((current) => current.name === tool.name);
@@ -211,6 +222,8 @@ export async function loadMcpBridge(
   };
   return {
     handlers,
+    commands,
+    processEnv,
     tools,
     declaredTools: () => projectDeclarations(modelTools().map((tool) => tool.name)),
     projectDeclarations,

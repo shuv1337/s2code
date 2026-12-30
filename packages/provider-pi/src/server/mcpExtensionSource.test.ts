@@ -6,7 +6,10 @@ import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
 import { assert, describe, it } from "@effect/vitest";
 import { t3CodeOrchestrationSections } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  PULL_REQUEST_LINKING_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
   PI_T3_COMPACTION_EXTENSION_SOURCE,
@@ -14,6 +17,7 @@ import {
   PI_T3_COMPACTION_POINT_STATUS,
   PI_T3_INLINE_CONTEXT_COMMAND,
   PI_T3_PREPARED_COMPACTION_COMMAND,
+  PI_T3_S2CODE_ATTRIBUTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
 } from "./mcpExtensionSource.ts";
 import { loadMcpBridge, mcpExtensionScript } from "./mcpBridge.testkit.ts";
@@ -160,6 +164,55 @@ describe("Pi orchestration prompt section", () => {
       }
     },
   );
+
+  it.each([true, false])(
+    "toggles s2code attribution on and off mid-thread (mcpAvailable: %s)",
+    async (mcpAvailable) => {
+      const bridge = await loadMcpBridge({
+        mcpAvailable,
+        s2codeAttributionEnabled: true,
+      });
+      const hook = bridge.handlers.get("before_agent_start")!;
+      const toggle = bridge.commands.get(PI_T3_S2CODE_ATTRIBUTION_COMMAND)!;
+      const ctx = { ui: { notify: assert.fail } };
+      const sections: Record<string, string> = {};
+
+      assert.isUndefined(
+        await hook({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx),
+      );
+      assert.equal(sections.s2code_attribution, S2CODE_ATTRIBUTION_INSTRUCTIONS);
+      const legacyOn = await hook({ systemPrompt: "base" }, ctx);
+      assert.include(legacyOn?.systemPrompt ?? "", S2CODE_ATTRIBUTION_INSTRUCTIONS);
+
+      await toggle("off");
+      assert.isUndefined(
+        await hook({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx),
+      );
+      assert.isUndefined(sections.s2code_attribution);
+      const legacyOff = await hook({ systemPrompt: "base" }, ctx);
+      if (mcpAvailable) {
+        assert.notInclude(legacyOff?.systemPrompt ?? "", S2CODE_ATTRIBUTION_INSTRUCTIONS);
+      } else {
+        assert.isUndefined(legacyOff);
+      }
+
+      // Extension reloads inside the same Pi process preserve the cleared state.
+      const reloaded = await loadMcpBridge({ env: bridge.processEnv });
+      const reloadedSections: Record<string, string> = {};
+      await reloaded.handlers.get("before_agent_start")!(
+        { systemPrompt: "base", systemPromptOptions: { sections: reloadedSections } },
+        ctx,
+      );
+      assert.isUndefined(reloadedSections.s2code_attribution);
+
+      await reloaded.commands.get(PI_T3_S2CODE_ATTRIBUTION_COMMAND)!("");
+      await reloaded.handlers.get("before_agent_start")!(
+        { systemPrompt: "base", systemPromptOptions: { sections: reloadedSections } },
+        ctx,
+      );
+      assert.equal(reloadedSections.s2code_attribution, S2CODE_ATTRIBUTION_INSTRUCTIONS);
+    },
+  );
 });
 
 describe("Pi image media types", () => {
@@ -232,15 +285,15 @@ describe("Pi MCP tool results", () => {
     });
   });
 
-  it.each([true])("preserves image-only results and error status, isError=%s", async (isError) => {
+  it("keeps an image and reports an error for an image-only error result", async () => {
     const image = { type: "image", data: "AAAA", mimeType: "image/png" };
-    const result = { content: [image], isError };
+    const result = { content: [image], isError: true };
     const bridge = await loadMcpBridge({ result });
     const output = await bridge.tools[0]!.execute("image", {});
     assert.deepEqual(output.content[0], image);
-    assert.equal(output.content.length, isError ? 2 : 1);
-    if (isError) assert.include(output.content[1]?.text ?? "", "returned an error");
-    assert.equal(output.isError, isError ? true : undefined);
+    assert.equal(output.content.length, 2);
+    assert.include(output.content[1]?.text ?? "", "returned an error");
+    assert.equal(output.isError, true);
     assert.deepEqual(output.structuredContent, result);
   });
 

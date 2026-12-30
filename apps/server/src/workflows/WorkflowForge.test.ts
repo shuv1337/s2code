@@ -17,6 +17,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -155,6 +156,7 @@ const makeForge = (
       const issueServiceLayer = IssueService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            ServerSettings.layerTest(),
             IssueTrackerBindings.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
             Layer.succeed(
               IssueTrackerRegistry.IssueTrackerRegistry,

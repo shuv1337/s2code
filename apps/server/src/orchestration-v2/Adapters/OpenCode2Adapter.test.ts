@@ -101,6 +101,12 @@ import * as ThreadManagementService from "../ThreadManagementService.ts";
 
 import { PROVIDER_RETRY_BUDGET_MS } from "@t3tools/provider-core/server/failure";
 
+import {
+  expandAssistantCitationsForProvider,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
+import * as Latch from "effect/Latch";
+
 const SESSION = "ses_f148ca2deffeJcwCnRQtb0YFNX";
 const CHILD = "ses_f1485c529ffea4URrYruwEg0Ja";
 const MIDDLE = "ses_middle0000000000000000000";
@@ -120,7 +126,10 @@ const bigPickle: ModelSelection = { instanceId, model: "opencode/big-pickle" };
 const defaultModel = { id: "big-pickle", providerID: "opencode", variant: "default" };
 const testLayer = AdapterHarness.testLayer();
 
-const policy = (runtimeMode: "full-access" | "approval-required" = "full-access", cwd = WORK) => ({
+const policy = (
+  runtimeMode: "full-access" | "auto" | "auto-accept-edits" | "approval-required" = "full-access",
+  cwd = WORK,
+) => ({
   runtimeMode,
   interactionMode: "default" as const,
   cwd,
@@ -170,6 +179,17 @@ const ev = (
   ...(label === undefined ? {} : { label }),
 });
 
+const opencodeApiRules = [
+  "* /api/experimental/automation*",
+  "POST /api/session*",
+  "PUT /api/session*",
+  "PATCH /api/session*",
+  "DELETE /api/session*",
+  "POST /api/experimental/session*",
+  "PUT /api/experimental/session*",
+  "PATCH /api/experimental/session*",
+  "DELETE /api/experimental/session*",
+].map((resource) => rule("opencode_api", resource, "deny"));
 const externalMcpRules = [
   rule("t3-code-*", "*", "deny"),
   rule("t3-code-c26f2f1fb6fbbcc2_*", "*", "allow"),
@@ -184,8 +204,8 @@ const automationRules = [
 ];
 // Only a server T3 started lacks the desktop window OpenCode's browser tools need.
 const browserRule = rule("browser", "*", "deny");
-const mcpRules = [...externalMcpRules, browserRule, ...automationRules];
-const externalT3Rules = [rule("*", "*", "allow"), ...externalMcpRules];
+const mcpRules = [...externalMcpRules, browserRule, ...automationRules, ...opencodeApiRules];
+const externalT3Rules = [rule("*", "*", "allow"), ...externalMcpRules, ...opencodeApiRules];
 const t3Rules = [rule("*", "*", "allow"), ...mcpRules];
 const buildPaths = [
   rule("external_directory", "/home/.local/share/opencode/tool-output/*", "allow"),
@@ -660,8 +680,9 @@ const toolOk = (
   metadata: Record<string, unknown> = {},
   executed = false,
   resultLabel?: string,
+  sid = SESSION,
 ) => {
-  const t = toolOf(SESSION, id);
+  const t = toolOf(sid, id);
   return [
     ev("session.tool.input.started", { ...t, name }),
     ev("session.tool.called", { ...t, name, input, executed }),
@@ -1921,6 +1942,129 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           assert.deepEqual(yield* mcp.takeToolResult(threadId, "send_to_user", childResult), {
             sentMessage: childResult.message,
           });
+      }),
+  );
+
+  // regression: #66825
+  it.effect.each([
+    {
+      work: "subagent",
+      called: [],
+      launch: [
+        ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+        returnedRunning(),
+        execStart(CHILD),
+      ],
+      stop: interruptSeq(CHILD),
+      after: [execInt(CHILD), ...stoppedWake],
+    },
+    {
+      work: "subagent, called before Stop,",
+      called: subagentStart(SESSION, "call-background", CHILD, "Sleep").slice(0, 2),
+      launch: [
+        ...subagentStart(SESSION, "call-background", CHILD, "Sleep").slice(2),
+        returnedRunning(),
+        execStart(CHILD),
+      ],
+      stop: interruptSeq(CHILD),
+      after: [execInt(CHILD), ...stoppedWake],
+    },
+    {
+      work: "subagent that already reported",
+      called: [],
+      launch: [
+        ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+        returnedRunning(),
+        execStart(CHILD),
+        execOk(CHILD),
+        subagentReport("msg_report", "CHILD_OK"),
+      ],
+      stop: [],
+      after: [execStart(), ...interruptSeq(), execInt()],
+    },
+    {
+      work: "pair of shells",
+      called: [],
+      launch: ["sh_one", "sh_two"].flatMap((id) => [
+        ...toolOk(
+          `call-${id}`,
+          "shell",
+          { command: "sleep 600", background: true },
+          [{ type: "text", text: "Launched" }],
+          { shellID: id },
+        ),
+        ...shellOut("", 0),
+      ]),
+      // Both removals go out before either is answered.
+      stop: [
+        out("shell.output", "<any>"),
+        out("shell.output", "<any>"),
+        reply("shell.output", dirResp({ output: "", cursor: 0, size: 0, truncated: false })),
+        reply("shell.output", dirResp({ output: "", cursor: 0, size: 0, truncated: false })),
+        out("shell.remove", { id: "sh_one", "location[directory]": WORK }),
+        out("shell.remove", { id: "sh_two", "location[directory]": WORK }),
+        reply("shell.remove", null),
+        reply("shell.remove", null),
+      ],
+      after: [],
+    },
+  ])(
+    "stops a background $work launched while Stop is in flight",
+    ({ called, launch, stop, after }) =>
+      Effect.gen(function* () {
+        const offered: Array<string | null> = [];
+        const gate = makeProviderReplayGate(["settled"]);
+        const { harness, thread, session } = yield* openResumed(
+          [
+            ...promptSeq(),
+            execStart(),
+            ...called,
+            out("session.interrupt", { sessionID: SESSION }),
+            ...launch,
+            reply("session.interrupt", { interrupted: true }),
+            execInt(),
+            ...stop,
+            ...after,
+            ev("session.usage.updated", { sessionID: SESSION }, "settled"),
+            ...promptSeq(),
+            execStart(),
+            execOk(),
+          ],
+          { replayGate: gate },
+        ).pipe(offerLayer((request) => Effect.sync(() => void offered.push(request.detail))));
+        const turn = yield* thread.startTurn("hi");
+        yield* turn.awaitStarted();
+        if (called.length > 0)
+          yield* harness.awaitEventOf("subagent.updated", (e) => e.subagent.title === "Sleep");
+        yield* turn.interrupt({ requestRuntimeRestart: true });
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "interrupted");
+        assert.isUndefined(terminal.childTurnsContinue);
+        const events = harness.events();
+        const recordedEnd = events.findIndex(
+          (e) =>
+            e.type === "provider_turn.updated" &&
+            e.providerTurn.runAttemptId !== null &&
+            e.providerTurn.status === "interrupted",
+        );
+        assert.isAtLeast(recordedEnd, 0);
+        // Slow cleanup must not extend the recorded turn.
+        assert.isFalse(
+          events
+            .slice(0, recordedEnd)
+            .some(
+              (e) =>
+                (e.type === "subagent.updated" && e.subagent.status === "interrupted") ||
+                (e.type === "turn_item.updated" &&
+                  e.turnItem.type === "command_execution" &&
+                  e.turnItem.status === "interrupted"),
+            ),
+        );
+        assert.isTrue(yield* Effect.promise(() => gate.waitForReached("settled")));
+        assert.isFalse(yield* session.hasPendingBackgroundWork!);
+        gate.release("settled");
+        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+        assert.deepEqual(offered, []);
       }),
   );
 
@@ -3540,6 +3684,120 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect.each(["exited", "dropped"] as const)(
+    "reports a background command lost with the OpenCode server only if it exited: %s",
+    (server) =>
+      Effect.gen(function* () {
+        const id = "sh_lost";
+        const gate = makeProviderReplayGate(["server-gone"]);
+        const { harness, thread, session } = yield* openResumed(
+          [
+            ...promptSeq(),
+            execStart(),
+            ...toolOk(
+              "call-shell",
+              "shell",
+              { command: "sleep 600", background: true },
+              [{ type: "text", text: "Launched" }],
+              { shellID: id },
+            ),
+            ...shellOut("", 0),
+            execOk(),
+            ev("session.execution.succeeded", { sessionID: "ses_unrelated" }, "server-gone"),
+            { type: "runtime_exit", status: "success" },
+            out("event.subscribe"),
+            ...emptyShells,
+            ...req(
+              "shell.get",
+              { id },
+              { status: 404, body: { _tag: "ShellNotFoundError", id, message: "Not found" } },
+            ),
+            ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
+            ...promptSeq(),
+            execOk(),
+          ],
+          {
+            version: "2.2.1",
+            replayGate: gate,
+            ...(server === "dropped" ? { processExit: Effect.never } : {}),
+          },
+        );
+        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+        yield* session.awaitBackgroundTasks!({
+          providerThread: thread.currentProviderThread(),
+          taskIds: [id],
+          awaited: true,
+        });
+        gate.release("server-gone");
+        yield* harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "command_execution" && e.turnItem.status === "interrupted",
+        );
+        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+        assert.deepEqual(
+          harness
+            .eventsOf("background_work.lost")
+            .flatMap((e) =>
+              e.tasks.map((task) => [e.threadId, task.taskId, task.awaited === true]),
+            ),
+          server === "exited" ? [[threadId, id, true]] : [],
+        );
+      }),
+  );
+
+  it.effect("keeps a thread loaded until its lost background command is reported", () =>
+    Effect.gen(function* () {
+      const id = "sh_lost";
+      const attempts = yield* Queue.unbounded<void>();
+      const { harness, thread, session } = yield* openResumed(
+        [
+          ...promptSeq(),
+          execStart(),
+          ...toolOk(
+            "call-shell",
+            "shell",
+            { command: "sleep 600", background: true },
+            [{ type: "text", text: "Launched" }],
+            { shellID: id },
+          ),
+          ...shellOut("", 0),
+          execOk(),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...emptyShells,
+          ...req(
+            "shell.get",
+            { id },
+            { status: 404, body: { _tag: "ShellNotFoundError", id, message: "Not found" } },
+          ),
+          ...req("session.active", undefined, { status: 503, body: { message: "Recovering" } }),
+          ...activeSeq(),
+        ],
+        {
+          version: "2.2.1",
+          beforeResponse: (p) =>
+            p === "/api/session/active"
+              ? Queue.offer(attempts, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      yield* Queue.take(attempts);
+      assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+      const providerThread = thread.currentProviderThread();
+      yield* Queue.take(attempts);
+      assert.isTrue(yield* session.hasPendingBackgroundWorkForThread!(providerThread));
+      assert.isTrue(yield* session.hasPendingBackgroundWork!);
+      yield* session.unloadThread!({ providerThread });
+      yield* TestClock.adjust("30 seconds");
+      const lost = yield* harness.awaitEventOf("background_work.lost", () => true);
+      assert.deepEqual(
+        lost.tasks.map((task) => task.taskId),
+        [id],
+      );
+      assert.isFalse(yield* session.hasPendingBackgroundWorkForThread!(providerThread));
+    }),
+  );
+
   it.effect("reports no lost subagent when only the event stream dropped", () =>
     Effect.gen(function* () {
       const { harness, thread } = yield* openResumed(
@@ -3562,10 +3820,16 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect.each(["awaited", "unmarked"] as const)(
+  it.effect.each([
+    "external awaited",
+    "external unmarked",
+    "owned awaited",
+    "owned unmarked",
+  ] as const)(
     "reports a shell that vanished while the stream was down only when the agent waits on it (%s)",
-    (mark) =>
+    (mode) =>
       Effect.gen(function* () {
+        const [server, mark] = mode.split(" ") as ["external" | "owned", "awaited" | "unmarked"];
         const info = shellInfo("sh_lost");
         const gate = makeProviderReplayGate(["drop"]);
         const { harness, session, thread } = yield* openResumed(
@@ -3596,12 +3860,17 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                 body: { _tag: "ShellNotFoundError", id: info.id, message: "Not found" },
               },
             ),
+            ...(server === "owned" && mark === "unmarked" ? activeSeq() : []),
             ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
             ...promptSeq(),
             execOk(),
           ],
           // An external server shows no process exit, so only the missing shell tells of its loss.
-          { version: "2.2.6", replayGate: gate, external: true },
+          {
+            version: "2.2.6",
+            replayGate: gate,
+            ...(server === "external" ? { external: true } : {}),
+          },
         );
         const launched = yield* thread.turn("hi");
         assert.equal(launched.terminal.status, "completed");
@@ -3627,7 +3896,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
         assert.deepEqual(thread.currentProviderThread().pendingBackgroundTasks, []);
         assert.isFalse(yield* session.hasPendingBackgroundWork!);
-        if (mark === "awaited") {
+        const expectedLost = server === "owned" || mark === "awaited";
+        if (expectedLost && mark === "awaited") {
           // A delegated task holds for the note only when the report precedes the emptied roster.
           const events = harness.events();
           const listed = events
@@ -3644,7 +3914,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         }
         assert.deepEqual(
           harness.eventsOf("background_work.lost").map((e) => [e.threadId, e.tasks]),
-          mark === "awaited"
+          expectedLost
             ? [
                 [
                   threadId,
@@ -3653,7 +3923,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                       taskId: info.id,
                       kind: "command",
                       description: info.command,
-                      awaited: true,
+                      ...(mark === "awaited" ? { awaited: true } : {}),
                       runId: launched.turn.runId,
                     },
                   ],
@@ -3785,6 +4055,48 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       const { terminal } = yield* thread.turn(text, {
         inlineContextLength: text.length - userText.length,
       });
+      assert.equal(terminal.status, "completed");
+      assert.deepInclude(prompts[0], { text, skills: [{ id: "review" }] });
+    }),
+  );
+
+  it.effect("[#67446] loads the $skill a citation's comment names, not one in the cited text", () =>
+    Effect.gen(function* () {
+      const prompts: Array<unknown> = [];
+      const skill = (id: string) => ({
+        id,
+        name: id,
+        path: `${WORK}/.opencode/skills/${id}/SKILL.md`,
+        content: "Say hello.",
+      });
+      const { thread } = yield* openResumed(
+        [
+          ...req(
+            "skill.list",
+            { "location[directory]": WORK },
+            dirResp([skill("greet"), skill("review")]),
+          ),
+          ...promptSeq(),
+          execOk(),
+        ],
+        { onPrompt: (input) => prompts.push(input) },
+      );
+      const cited = "My attempt to invoke $greet was blocked.";
+      const text = expandAssistantCitationsForProvider(
+        serializeAssistantCitation({
+          version: 1,
+          environmentId: EnvironmentId.make("environment:cited"),
+          threadId,
+          messageId: MessageId.make("message:cited"),
+          text: cited,
+          start: 0,
+          end: cited.length,
+          prefix: "",
+          suffix: "",
+          comment: "$review why",
+        }),
+      );
+      const { terminal } = yield* thread.turn(text);
       assert.equal(terminal.status, "completed");
       assert.deepInclude(prompts[0], { text, skills: [{ id: "review" }] });
     }),
@@ -5224,11 +5536,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         req("session.update", {
           sessionID: SESSION,
           permissions: [
-            ...externalT3Rules,
+            rule("*", "*", "allow"),
+            ...externalMcpRules,
             ...[
               ...servers.map((s) => rule(`${uMcp(s)}_*`, "*", "allow")),
               ...stale.map((s) => rule(`${uMcp(s)}_*`, "*", "deny")),
             ].toSorted((x, y) => x.action.length - y.action.length),
+            ...opencodeApiRules,
             ...disabled.map((s) => rule("skill", s, "deny")),
           ],
         });
@@ -5341,10 +5655,12 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ...req("session.update", {
               sessionID: SESSION,
               permissions: [
-                ...externalT3Rules,
+                rule("*", "*", "allow"),
+                ...externalMcpRules,
                 ...servers
                   .map((s) => rule(`${uMcp(s)}_*`, "*", "allow"))
                   .toSorted((x, y) => x.action.length - y.action.length),
+                ...opencodeApiRules,
               ],
             }),
             // OpenCode is slow to add alpha, and beta hangs.
@@ -6226,6 +6542,55 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  // regression: #67454
+  it.effect("does not count host sleep toward the retry budget", () =>
+    Effect.gen(function* () {
+      const testClock = yield* TestClock.testClockWith(Effect.succeed);
+      const awake = yield* Latch.make(true);
+      const hostClock: TestClock.TestClock = {
+        ...testClock,
+        sleep: (d) => testClock.sleep(d).pipe(Effect.andThen(awake.await)),
+      };
+      yield* Effect.gen(function* () {
+        const tickMs = 30_000;
+        const asleep = Array.from(
+          { length: PROVIDER_RETRY_BUDGET_MS / tickMs + 4 },
+          (_, index) => `asleep ${index}`,
+        );
+        const gate = makeProviderReplayGate([...asleep, "next attempt"]);
+        const { harness, thread } = yield* openResumed(
+          [
+            ...promptSeq(),
+            execStart(),
+            retryEv(2, 5_000, { type: "provider.transport", message: "Can't reach the provider." }),
+            ...asleep.map((label) => ev("server.heartbeat", {}, label)),
+            ev(
+              "session.text.ended",
+              { sessionID: SESSION, assistantMessageID: ASSISTANT, ordinal: 0, text: "DONE" },
+              "next attempt",
+            ),
+            execOk(),
+          ],
+          { replayGate: gate },
+        );
+        const turn = yield* thread.startTurn("hi");
+        yield* harness.awaitEventOf("turn_item.updated", (e) => e.turnItem.type === "error");
+        yield* awake.close;
+        // Heartbeats only keep the replayed event stream from reconnecting.
+        for (const [index, label] of asleep.entries()) {
+          yield* TestClock.adjust(tickMs);
+          gate.release(label);
+          yield* Effect.promise(() => gate.waitForReached(asleep[index + 1] ?? "next attempt"));
+        }
+        yield* awake.open;
+        yield* TestClock.adjust("1 second");
+        assert.lengthOf(harness.terminals(), 0, "the turn ended on wake");
+        gate.release("next attempt");
+        assert.deepInclude(yield* turn.awaitTerminal(), { status: "completed", failure: null });
+      }).pipe(Effect.provideService(Clock.Clock, hostClock));
+    }),
+  );
+
   it.effect("keeps a turn through an announced wait past the retry budget and a recovery", () =>
     Effect.gen(function* () {
       const error = { type: "provider.rate-limit", message: "Rate limit exceeded.", status: 429 };
@@ -6466,13 +6831,47 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
-  it.effect("clears a subagent lost with the server before its parent's turn ends", () =>
+  it.effect("clears work lost with the server before the turn ends, then reports it once", () =>
     Effect.gen(function* () {
-      const { harness, thread } = yield* openResumed([
-        ...promptSeq("<any>", PROMPT_ID),
-        ...launchedAndRunning.slice(promptSeq().length),
-        ...reconnected({}, undefined, { content: [], finish: undefined }),
-      ]);
+      const launchShell = (id: string, sid: string) => [
+        ...toolOk(
+          `call-${id}`,
+          "shell",
+          { command: "sleep 600", background: true },
+          [{ type: "text", text: "Launched" }],
+          { shellID: id },
+          false,
+          undefined,
+          sid,
+        ),
+        ...shellOut("", 0),
+      ];
+      const shellGone = (id: string) =>
+        req(
+          "shell.get",
+          { id },
+          { status: 404, body: { _tag: "ShellNotFoundError", id, message: "Not found" } },
+        );
+      const { harness, thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          ...launchedAndRunning.slice(promptSeq().length),
+          ...launchShell("sh_root", SESSION),
+          ...launchShell("sh_child", CHILD),
+          ...reconnected(
+            {},
+            undefined,
+            { content: [], finish: undefined },
+            [],
+            // One inventory for the thread, then one for its subagent.
+            [...emptyShells, ...shellGone("sh_root"), ...shellGone("sh_child"), ...emptyShells],
+          ),
+          ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
+          ...promptSeq(),
+          execOk(),
+        ],
+        { version: "2.2.1" },
+      );
       assert.equal((yield* thread.turn("hi")).terminal.status, "interrupted");
       // A run stops reading provider events at an interrupted terminal, so later updates are lost.
       const events = harness.events();
@@ -6492,10 +6891,28 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         .at(-1);
       assert.equal(lost?.status, "interrupted");
       assert.include(lost?.result ?? "", "lost its connection to OpenCode");
+      // The next turn reads events only after recovery ends, so a second report would show.
       yield* harness.awaitEventOf("background_work.lost", () => true);
+      assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
       assert.deepEqual(
-        harness.eventsOf("background_work.lost").map((e) => e.tasks.map((task) => task.taskId)),
-        [["call-background"]],
+        harness
+          .events()
+          .flatMap((e, index) =>
+            e.type === "background_work.lost"
+              ? [[index > end, e.threadId, e.tasks.map((task) => [task.taskId, task.parentTaskId])]]
+              : [],
+          ),
+        [
+          [
+            true,
+            threadId,
+            [
+              ["call-background", undefined],
+              ["sh_root", undefined],
+              ["sh_child", "call-background"],
+            ],
+          ],
+        ],
       );
     }),
   );
@@ -6556,6 +6973,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               rule("t3u-*", "*", "deny"),
               browserRule,
               ...automationRules,
+              ...opencodeApiRules,
             ],
           }),
           ...req("session.move", { sessionID: FORK, directory: target }),
@@ -7055,6 +7473,225 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         }
       }),
   );
+
+  it.effect.each([
+    { runtimeMode: "full-access", interactionMode: "default", external: false },
+    { runtimeMode: "full-access", interactionMode: "default", external: true },
+    { runtimeMode: "full-access", interactionMode: "plan", external: false },
+    { runtimeMode: "full-access", interactionMode: "plan", external: true },
+    { runtimeMode: "auto", interactionMode: "default", external: false },
+    { runtimeMode: "auto", interactionMode: "default", external: true },
+    { runtimeMode: "auto-accept-edits", interactionMode: "default", external: false },
+    { runtimeMode: "auto-accept-edits", interactionMode: "default", external: true },
+    { runtimeMode: "approval-required", interactionMode: "default", external: false },
+    { runtimeMode: "approval-required", interactionMode: "default", external: true },
+  ] as const)(
+    "denies opencode_api automation and session escape routes across modes, plan, and servers (mode=$runtimeMode, interaction=$interactionMode, external=$external)",
+    ({ runtimeMode, interactionMode, external }) =>
+      Effect.gen(function* () {
+        const planPaths = [
+          ...buildPaths,
+          rule("edit", "/home/.opencode/plan/*", "allow"),
+          rule("external_directory", "/home/.opencode/plan/*", "allow"),
+        ];
+        const planAgents = {
+          ...agentList,
+          data: [
+            ...agentList.data,
+            {
+              id: "plan",
+              name: "Plan",
+              request: { settings: {}, headers: {}, body: {} },
+              description: "Plan.",
+              mode: "primary",
+              hidden: false,
+              permissions: [
+                rule("*", "*", "allow"),
+                rule("external_directory", "*", "ask"),
+                ...buildPaths,
+                rule("edit", "*", "deny"),
+                ...planPaths.slice(buildPaths.length),
+              ],
+            },
+          ],
+        };
+        const expectedPermissions =
+          interactionMode === "plan"
+            ? [
+                rule("*", "*", "allow"),
+                rule("edit", "*", "deny"),
+                ...planPaths,
+                ...externalMcpRules,
+                ...(external ? [] : [browserRule, ...automationRules]),
+                ...opencodeApiRules,
+              ]
+            : runtimeMode === "full-access"
+              ? external
+                ? externalT3Rules
+                : t3Rules
+              : [
+                  rule("shell", "*", "ask"),
+                  rule("edit", "*", runtimeMode === "auto-accept-edits" ? "allow" : "ask"),
+                  rule("external_directory", "*", "ask"),
+                  ...buildPaths,
+                  ...externalMcpRules,
+                  ...(external ? [] : [browserRule, ...automationRules]),
+                  ...opencodeApiRules,
+                ];
+        const allowAllIndex = expectedPermissions.findIndex(
+          (entry) => entry.action === "*" && entry.resource === "*" && entry.effect === "allow",
+        );
+        for (const denyRule of opencodeApiRules) {
+          const denyIndex = expectedPermissions.findIndex(
+            (entry) =>
+              entry.action === denyRule.action &&
+              entry.resource === denyRule.resource &&
+              entry.effect === "deny",
+          );
+          assert.isAtLeast(denyIndex, 0);
+          if (runtimeMode === "full-access") {
+            assert.isAtLeast(allowAllIndex, 0);
+            assert.isAbove(denyIndex, allowAllIndex);
+          }
+        }
+        const harness = yield* openHarness(
+          [
+            ...opening,
+            ...(interactionMode === "plan"
+              ? req("agent.list", "<any>", planAgents)
+              : runtimeMode === "full-access"
+                ? []
+                : req("agent.list", "<any>", agentList)),
+            ...reqData(
+              "session.create",
+              {
+                location: { directory: WORK },
+                model: { providerID: "opencode", id: "big-pickle" },
+                permissions: expectedPermissions,
+              },
+              sessionInfo({ permissions: expectedPermissions }),
+            ),
+          ],
+          ...(external ? [{ external: true }] : []),
+        );
+        const created = yield* harness.ensureThread({
+          runtimePolicy: { ...policy(runtimeMode), interactionMode },
+        });
+        assert.equal(created.currentProviderThread().nativeThreadRef?.nativeId, SESSION);
+      }),
+  );
+
+  it.effect.each([false, true] as const)(
+    "keeps opencode_api automation and session routes denied after matching session grants (external=%s)",
+    (external) =>
+      Effect.gen(function* () {
+        const automationGrant = rule("opencode_api", "* /api/experimental/automation*", "allow");
+        const sessionGrant = rule("opencode_api", "POST /api/session", "allow");
+        const promptGrant = rule("opencode_api", "POST /api/session/*/prompt", "allow");
+        const formReplyGrant = rule("opencode_api", "POST /api/session/*/form/*/reply", "allow");
+        const inboxGrant = rule("opencode_api", "PATCH /api/session/*/inbox*", "allow");
+        const compactGrant = rule("opencode_api", "POST /api/session/*/compact", "allow");
+        const experimentalSessionGrant = rule(
+          "opencode_api",
+          "POST /api/experimental/session/*/wait",
+          "allow",
+        );
+        const sessionGrants = [
+          sessionGrant,
+          promptGrant,
+          formReplyGrant,
+          inboxGrant,
+          compactGrant,
+          experimentalSessionGrant,
+        ];
+        const baseSupervised = [
+          rule("shell", "*", "ask"),
+          rule("edit", "*", "ask"),
+          rule("external_directory", "*", "ask"),
+          ...buildPaths,
+          ...externalMcpRules,
+          ...(external ? [] : [browserRule, ...automationRules]),
+          ...opencodeApiRules,
+        ];
+        const afterFirstGrant = [
+          rule("shell", "*", "ask"),
+          rule("edit", "*", "ask"),
+          rule("external_directory", "*", "ask"),
+          automationGrant,
+          ...buildPaths,
+          ...externalMcpRules,
+          ...(external ? [] : [browserRule, ...automationRules]),
+          ...opencodeApiRules,
+        ];
+        const afterAllGrants = [
+          rule("shell", "*", "ask"),
+          rule("edit", "*", "ask"),
+          rule("external_directory", "*", "ask"),
+          automationGrant,
+          ...sessionGrants,
+          ...buildPaths,
+          ...externalMcpRules,
+          ...(external ? [] : [browserRule, ...automationRules]),
+          ...opencodeApiRules,
+        ];
+        assert.equal(opencodeApiRules.length, 9);
+        const maxGrantIndex = Math.max(
+          afterAllGrants.indexOf(automationGrant),
+          ...sessionGrants.map((grant) => afterAllGrants.indexOf(grant)),
+        );
+        for (const denyRule of opencodeApiRules) {
+          assert.isAbove(afterAllGrants.indexOf(denyRule), maxGrantIndex);
+        }
+        const apiAsk = {
+          id: "per_opencode_api_auto",
+          sessionID: SESSION,
+          action: "opencode_api",
+          resources: ["POST /api/experimental/automation"],
+          save: ["* /api/experimental/automation*"],
+          source: { type: "tool", messageID: "msg_assistant", id: "call_api" },
+        };
+        const sessionAsk = {
+          id: "per_opencode_api_session",
+          sessionID: SESSION,
+          action: "opencode_api",
+          resources: [
+            "POST /api/session",
+            "POST /api/session/ses_x/prompt",
+            "POST /api/session/ses_x/form/frm_x/reply",
+            "PATCH /api/session/ses_x/inbox/ibx_x",
+            "POST /api/session/ses_x/compact",
+            "POST /api/experimental/session/ses_x/wait",
+          ],
+          save: sessionGrants.map((grant) => grant.resource),
+          source: { type: "tool", messageID: "msg_assistant", id: "call_session" },
+        };
+        const { thread } = yield* openResumed(
+          [
+            ...req("agent.list", "<any>", agentList),
+            ...req("session.update", { sessionID: SESSION, permissions: baseSupervised }),
+            ...promptSeq(),
+            ev("permission.asked", apiAsk),
+            ...req("session.update", { sessionID: SESSION, permissions: afterFirstGrant }),
+            ...permReply(apiAsk.id),
+            ev("permission.asked", sessionAsk),
+            ...req("session.update", { sessionID: SESSION, permissions: afterAllGrants }),
+            ...permReply(sessionAsk.id),
+            execOk(),
+          ],
+          ...(external ? [{ external: true }] : []),
+        );
+        const turn = yield* thread.startTurn("hi", {
+          runtimePolicy: policy("approval-required"),
+        });
+        const r1 = yield* turn.awaitRequest();
+        assert.equal(r1.nativeRequestRef?.nativeId, apiAsk.id);
+        yield* turn.respond({ requestId: r1.id, decision: "acceptForSession" });
+        const r2 = yield* turn.awaitRequest((r) => r.id !== r1.id);
+        assert.equal(r2.nativeRequestRef?.nativeId, sessionAsk.id);
+        yield* turn.respond({ requestId: r2.id, decision: "acceptForSession" });
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      }),
+  );
 });
 
 // Fork-only cases, kept on the harness they were written against.
@@ -7101,7 +7738,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     { action: "t3-code-c26f2f1fb6fbbcc2_*", resource: "*", effect: "allow" },
     { action: "t3u-*", resource: "*", effect: "deny" },
   ];
-  const mcpRules = [...threadMcpRules, browserRule, ...automationRules];
+  const mcpRules = [...threadMcpRules, browserRule, ...automationRules, ...opencodeApiRules];
   const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
   // The browser and scheduler denials follow the user's servers, and a server T3 did not start gets none.
   const userServerRules = (user: ReadonlyArray<unknown>, external = false) => [
@@ -7109,6 +7746,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     ...threadMcpRules,
     ...user,
     ...(external ? [] : [browserRule, ...automationRules]),
+    ...opencodeApiRules,
   ];
   const executorOrigin = "https://executor.test";
   const nativeLocal = (command: string) => ({
@@ -10922,6 +11560,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                 { action: "t3u-*", resource: "*", effect: "deny" },
                 browserRule,
                 ...automationRules,
+                ...opencodeApiRules,
               ],
             }),
           ),

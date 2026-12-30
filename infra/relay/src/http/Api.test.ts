@@ -480,6 +480,8 @@ describe("relay DPoP token exchange", () => {
     const issued: Array<Parameters<RelayTokens.RelayTokens["Service"]["issueDpopAccessToken"]>[0]> =
       [];
     const replay = Layer.mock(DpopProofs.DpopProofReplay, {
+      verify: () => Effect.die("unused DPoP verify"),
+      spend: () => Effect.void,
       verifyAndConsume: ({ proof }) => {
         if (proof === "bad-proof") {
           return Effect.fail(new DpopProofs.DpopProofRejected({ code: "invalid_proof" }));
@@ -768,7 +770,7 @@ function layerRelayUnlinkTest(input?: {
       EnvironmentLinks.EnvironmentLinks,
       EnvironmentLinks.EnvironmentLinks.of({
         upsert: () => Effect.die("unused upsert"),
-        listDeliveryUsersForEnvironment: () => Effect.die("unused listDeliveryUsersForEnvironment"),
+        listDeliveryPreferences: () => Effect.die("unused listDeliveryPreferences"),
         listForUser: () => Effect.die("unused listForUser"),
         getForUser: input?.getForUser ?? (() => Effect.succeed(null)),
         getWithAllocationForUser: () => Effect.die("unused getWithAllocationForUser"),
@@ -1232,6 +1234,7 @@ describe("relay environment unlink", () => {
         "transaction",
         "link",
         "credential",
+        "prepare",
         "deprovision",
       ]);
     }).pipe(

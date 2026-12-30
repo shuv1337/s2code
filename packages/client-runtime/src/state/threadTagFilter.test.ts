@@ -1,4 +1,8 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  PROJECT_ASSIGNMENT_THREAD_PREFIX,
+  projectOrchestratorThreadId,
+} from "@t3tools/contracts/environment";
 import { describe, expect, it } from "vite-plus/test";
 
 import { threadKey } from "./entities.ts";
@@ -53,6 +57,22 @@ const key = (environmentId: EnvironmentId, id: string) =>
   threadKey({ environmentId, threadId: ThreadId.make(id) });
 
 describe("hiddenThreadKeys", () => {
+  it("honors hidden tags on both a project assignment and its Orchestrator", () => {
+    const parent = projectOrchestratorThreadId(local);
+    const id = PROJECT_ASSIGNMENT_THREAD_PREFIX + "tagged";
+    const threads = [
+      thread(parent, ["private"]),
+      thread(id, ["assigned"], undefined, { environmentId: local, id: parent }),
+    ];
+    for (const tag of ["private", "assigned"]) {
+      expect(
+        hiddenThreadKeys([{ environmentId: local, threads, hiddenTags: [tag] }]).has(
+          key(local, id),
+        ),
+      ).toBe(true);
+    }
+  });
+
   it("hides a tagged thread with its subagents and linked tasks, but not its forks", () => {
     expect(hiddenIds(["private"], null)).toEqual(
       [

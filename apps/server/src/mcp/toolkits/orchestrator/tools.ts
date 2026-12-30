@@ -127,7 +127,7 @@ const OrchestratorUsageLimitsTool = Tool.make("orchestrator_usage_limits", {
 
 const OrchestratorWeightsTool = Tool.make("orchestrator_weights", {
   description:
-    "Read measured model-comparison weights, rubric defaults, and recent trials. Confidence counts trials behind a score (not quota or health). Informational only: never change routing automatically.",
+    "Read measured model weights, rubric defaults, recent trials, and trial-count confidence. Advisory only.",
   success: OrchestratorWeightsSnapshot,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -141,7 +141,7 @@ const OrchestratorWeightsTool = Tool.make("orchestrator_weights", {
 
 const OrchestratorRecordTrialsTool = Tool.make("orchestrator_record_trials", {
   description:
-    "Record scores (0-100) only from model-comparison trials that ran. Each trial needs its `threadId` or a stable `trialKey`. Retries replace the trial. Never changes routing automatically.",
+    "Record 0-100 scores only for trials that ran (no estimates). Needs threadId or trialKey; retries replace. Advisory only.",
   parameters: OrchestratorRecordTrialsInput,
   success: OrchestratorWeightsSnapshot,
   failure: OrchestratorMcpFailure,
@@ -154,7 +154,7 @@ const OrchestratorRecordTrialsTool = Tool.make("orchestrator_record_trials", {
 
 const OrchestratorClearTrialsTool = Tool.make("orchestrator_clear_trials", {
   description:
-    "Only when the user asks: delete recorded model-comparison trials by `trialIds`, or omit `trialIds` to clear all measured weights in this environment.",
+    "Delete recorded trials by trialIds, or omit trialIds to clear all. Only when asked.",
   parameters: OrchestratorClearTrialsInput,
   success: OrchestratorWeightsSnapshot,
   failure: OrchestratorMcpFailure,
@@ -182,7 +182,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const DispatchProjectsTool = Tool.make("dispatch_projects", {
   description:
-    "For user-requested project orchestration only. Send a shared goal and constraints to independent local project IDs. Include each scope, explicit model and any hold (no launch). Writers use worktrees, research shares a checkout. Assignments inherit the Orchestrator's access within provider and policy limits. Agent approval rules still apply. Report each link, runtimeMode and any runtimeModeNote up front. No secrets. Stop before merging. Report results and missing proof separately.",
+    "User-requested project orchestration only. Send goal and constraints to local project IDs with scope, explicit model, or hold. Writers use worktrees; research shares a checkout. Assignments inherit access within project/provider/policy limits. No secrets; stop before merging. Report each link, runtimeMode, runtimeModeNote, results, and missing proof.",
   parameters: OrchestratorMcpDispatchProjectsInput,
   success: OrchestratorMcpDispatchProjectsResult,
   failure: OrchestratorMcpFailure,

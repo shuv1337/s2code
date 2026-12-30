@@ -3,6 +3,7 @@ import { GitCommandError, type GitManagerServiceError } from "@t3tools/contracts
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { VcsProcessSpawnError } from "@t3tools/contracts/vcs";
 import { foldLatinDiacritics, newProjectFolderName } from "@t3tools/shared/path";
+import { S2CODE_COMMIT_TRAILER } from "@t3tools/shared/productIdentity";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -23,6 +24,7 @@ import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectService from "./ProjectService.ts";
 
@@ -149,6 +151,7 @@ export class ManagedProjectFolders extends Context.Service<
 const folderWords = (text: string) =>
   foldLatinDiacritics(text)
     .toLowerCase()
+    .replace(/['‘’]/g, "")
     .split(/[^a-z0-9]+/)
     .filter(Boolean)
     .slice(0, 5)
@@ -245,6 +248,7 @@ const isGitMissing = (error: GitManagerServiceError) =>
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const settings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const gitWorkflow = yield* GitWorkflow.GitWorkflowService;
@@ -545,6 +549,7 @@ const make = Effect.gen(function* () {
     cwd: string,
     name: string,
   ) {
+    const { s2codeAttributionEnabled } = yield* settings.getSettings;
     const branch =
       (yield* git
         .readConfigValue(cwd, "init.defaultBranch")
@@ -573,7 +578,12 @@ const make = Effect.gen(function* () {
       .execute({
         operation: "ManagedProjectFolders.commit",
         cwd,
-        args: ["commit", "--message", "Initial commit"],
+        args: [
+          "commit",
+          "--message",
+          "Initial commit",
+          ...(s2codeAttributionEnabled ? ["--message", S2CODE_COMMIT_TRAILER] : []),
+        ],
         allowNonZeroExit: true,
         timeoutMs: 30_000,
       })

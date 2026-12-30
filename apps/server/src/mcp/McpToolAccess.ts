@@ -1,10 +1,15 @@
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isProjectAssignment } from "@t3tools/contracts/environment";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts/orchestratorMcp";
-import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  isRuntimeModeAbove,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -24,6 +29,7 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
   assertFullAccessNamingLink,
@@ -42,11 +48,13 @@ import {
   assertProjectThreadSendAllowed,
   assertTargetWithinLimits,
   type Caller,
+  type CallerLimits,
   loadCaller,
   PROJECT_HOLD_LAUNCH_MESSAGE,
   PROJECT_HOLD_OWNER_WORK_MESSAGE,
   PROJECT_HOLD_REMOTE_SEND_MESSAGE,
   readCaller,
+  resolveProjectAssignmentLimits,
   unavailable,
 } from "./threadAccess.ts";
 
@@ -288,23 +296,47 @@ export const writesThreads = <P, A, E, R>(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* writingCaller;
+        let effectiveLimits: CallerLimits = caller.limits;
+        const narrowLimits = (next: CallerLimits) => {
+          effectiveLimits = {
+            runtimeMode: isRuntimeModeAbove(effectiveLimits.runtimeMode, next.runtimeMode)
+              ? next.runtimeMode
+              : effectiveLimits.runtimeMode,
+            interactionMode:
+              next.interactionMode === "plan" ? "plan" : effectiveLimits.interactionMode,
+          };
+        };
+        if (caller.caller !== undefined && isProjectAssignment(caller.caller.id)) {
+          narrowLimits(
+            yield* resolveProjectAssignmentLimits(
+              caller.scope,
+              caller.limits,
+              caller.caller.projectId,
+            ),
+          );
+        }
+        const callerLimits = effectiveLimits;
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
           const target = yield* caller.threads
             .getThreadShell(threadId)
             .pipe(Effect.mapError(unavailable));
           if (target !== null && target.deletedAt === null) {
-            yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
+            const targetLimits = isProjectAssignment(target.id)
+              ? yield* resolveProjectAssignmentLimits(caller.scope, callerLimits, target.projectId)
+              : callerLimits;
+            yield* assertTargetWithinLimits(targetLimits, target, caller.scope.client);
             yield* assertSameLink(caller, target);
             if (options?.restrictProjectHoldToDescendants) {
               yield* assertProjectThreadSendAllowed(caller, target);
             }
+            narrowLimits(targetLimits);
           }
         }
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         return yield* handle(params).pipe(
-          Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
+          Effect.provideService(DispatchModeLimit, { ...effectiveLimits, refused }),
           Effect.catch((error) =>
             Effect.flatMap(Ref.get(refused), (refusal) =>
               Effect.fail<E | OrchestratorMcpFailure>(
@@ -530,6 +562,10 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const fallbackSettingsContext = Option.isSome(serverSettings)
+    ? Context.make(ServerSettings.ServerSettingsService, serverSettings.value)
+    : undefined;
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -570,9 +606,16 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
   for (const [name, handle] of Object.entries(handlers)) {
-    handlers[name] = (params: unknown) =>
-      (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
-        params,
+    handlers[name] = (params: unknown) => {
+      const invoked = (
+        handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>
+      )(params);
+      return (
+        fallbackSettingsContext === undefined
+          ? invoked
+          : Effect.updateContext(invoked, (ctx: Context.Context<never>) =>
+              Context.merge(fallbackSettingsContext, ctx),
+            )
       ).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {
@@ -582,6 +625,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           }),
         ),
       );
+    };
   }
   return handlers as Toolkit.HandlersFrom<Tools>;
 });

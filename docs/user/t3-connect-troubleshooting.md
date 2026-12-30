@@ -49,7 +49,9 @@ The host's S2 Connect address failed DNS, TLS, connection, or timed out.
 
 ## This device can't reach S2 Connect
 
-The issue is on the client device's network:
+If the app says **S2 Connect did not answer in time**, S2 Connect itself may be slow. Wait a few minutes while S2Code retries.
+
+If it keeps failing, or the app says **This device can't reach S2 Connect**, check the client device's network:
 
 1. Check for captive portals or dead Wi-Fi.
 2. Temporarily disable VPNs, firewalls, ad blockers, or DNS filters (on iPhone, test turning off Wi-Fi **Connectivity Assist**).

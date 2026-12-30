@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
+  type CommandId,
   EnvironmentId,
   ForwardCompatibleOptional,
   GitRefName,
@@ -25,6 +26,15 @@ export const projectOrchestratorThreadId = (environmentId: EnvironmentId) =>
 
 export const isProjectOrchestratorThreadId = (id: ThreadId) =>
   id.startsWith(projectOrchestratorPrefix);
+
+// The immutable command namespace identifies assignments across restarts and Labs changes.
+const projectNamespace = "project-dispatch:";
+export const projectDispatchNamespace = (id: CommandId) => projectNamespace + id;
+export const PROJECT_ASSIGNMENT_THREAD_PREFIX =
+  "thread:delegated-task:" +
+  encodeURIComponent("command:mcp:" + encodeURIComponent(projectNamespace));
+export const isProjectAssignment = (id: ThreadId | undefined) =>
+  id?.startsWith(PROJECT_ASSIGNMENT_THREAD_PREFIX) === true;
 
 /** Wire shapes a client understands, comma-separated; a client that omits one gets the older shape. */
 export const CLIENT_CAPABILITIES_QUERY_PARAM = "clientCapabilities";
@@ -238,6 +248,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
   projectOrchestration: Schema.optionalKey(Schema.Boolean),
+  s2codeAttribution: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so
       a linked environment's calls keep its agent's limits. Another environment
       links to this one only when it is set. */
@@ -363,7 +374,9 @@ export const RepositoryIdentity = Schema.Struct({
 });
 export type RepositoryIdentity = typeof RepositoryIdentity.Type;
 
-export function repositoryGroupingKeyOf(identity: RepositoryIdentity): string {
+export function repositoryGroupingKeyOf(
+  identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
+): string {
   return identity.origin?.canonicalKey ?? identity.canonicalKey;
 }
 

@@ -76,6 +76,7 @@ import {
   useAnyEnvironmentHiding,
   useSubagentChildShellsComplete,
   useThreadHasSubagents,
+  useThreadOutline,
 } from "../../state/entities";
 import {
   useEnvironmentConnected,
@@ -558,7 +559,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const gt = useGT();
   const m = useMessages();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
-  const projection = useQuietThreadProjection(ref)?.projection ?? null;
+  const projection = useThreadOutline(ref)?.projection ?? null;
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const showAccess = useAtomValue(

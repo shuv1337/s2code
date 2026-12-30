@@ -163,8 +163,38 @@ describe("searchSettings", () => {
     expect(ids("updates")).toEqual(
       expect.arrayContaining(["provider-update-checks", "continue-threads-after-server-update"]),
     );
+    const german = (message: string | Msg) =>
+      mSource(message) === "Background activity" ? "Hintergrundaktivität" : mSource(message);
+    for (const query of ["Background activity", "Hintergrundaktivität"]) {
+      expect(searchSettings(query, undefined, german).map((item) => item.id)).toEqual([
+        "background-activity",
+        "keep-awake-while-agents-work",
+        "git-fetch-interval",
+      ]);
+    }
+    expect(ids("recognition")).toEqual(
+      expect.arrayContaining([
+        "speech-translate-to-english",
+        "speech-silence-filtering",
+        "remove-filler-words",
+        "speech-streaming",
+        "speech-hardware",
+      ]),
+    );
     expect(ids("opening threads")).toEqual(["open-threads-at-last-user-message"]);
     expect(ids("checkouts")).toContain("project-overview");
+    expect(ids("browsing")).toEqual(
+      expect.arrayContaining([
+        "browser-profiles",
+        "browser-default-profile",
+        "browser-link-target",
+        "browser-auto-show-floating-preview",
+        "browser-search-engine",
+        "browser-default-viewport",
+        "browser-default-zoom",
+        "browser-default-appearance",
+      ]),
+    );
   });
 
   it("matches query words across fields and ranks the strongest result first", () => {
@@ -210,6 +240,7 @@ describe("searchSettings", () => {
       "linked-environments",
       "agent-feedback",
       "project-orchestration",
+      "s2code-attribution",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
   });
@@ -288,6 +319,7 @@ describe("searchSettings", () => {
       hasPeerLinkHost: true,
       hasFastWorktreeCheckoutEnvironment: true,
       hasProjectOrchestrationEnvironment: true,
+      s2codeAttributionAvailable: true,
       hasAgentFeedbackEnvironment: true,
       hasTextGeneratorsEnvironment: true,
       hasSecretProvidersEnvironment: true,
@@ -297,6 +329,8 @@ describe("searchSettings", () => {
     expect(getSettingsSearchTargetScope("project-orchestration")?.projectOrchestrationOnly).toBe(
       true,
     );
+    expect(searchSettings("attribution", labsItems)[0]?.id).toBe("s2code-attribution");
+    expect(getSettingsSearchTargetScope("s2code-attribution")?.s2codeAttributionOnly).toBe(true);
 
     const blockedInAllScope = labsItems
       .filter(

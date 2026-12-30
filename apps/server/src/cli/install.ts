@@ -29,6 +29,8 @@ import {
 import * as Command from "effect/cli/Command";
 import * as Prompt from "effect/cli/Prompt";
 
+import * as CliError from "effect/cli/CliError";
+
 export class CliInstallError extends Schema.TaggedError<CliInstallError>()("CliInstallError", {
   reason: Schema.String,
   cause: Schema.optional(Schema.Defect()),
@@ -290,7 +292,17 @@ const reportInstalled = Effect.fn("cli.install.report")(function* (
 
 export const installCommand = Command.make("install").pipe(
   Command.withDescription("Install this version as the `s2code` command."),
-  Command.withHandler(() => installCli().pipe(Effect.flatMap(reportInstalled))),
+  Command.withHandler(() =>
+    installCli().pipe(
+      Effect.flatMap(reportInstalled),
+      // Without a cause, the message is the whole story: print it, not a stack.
+      Effect.catchIf(
+        (error) => error.cause === undefined,
+        (error) =>
+          Effect.fail(new CliError.UserError({ cause: error, userMessage: error.message })),
+      ),
+    ),
+  ),
 );
 
 /** Saying no lasts until the next minor release: `0.2` covers `0.2.5` and `0.2.6-nightly.…`. */

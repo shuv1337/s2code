@@ -36,6 +36,8 @@ import { type PostToPage, WebView } from "../../ui/WebView.tsx";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { useHtmlRenderTheme } from "./htmlRenderTheme.ts";
 
+import { useUnadjustedBottomInset } from "../../ui/bottomInsets.ts";
+
 const ROW_BOTTOM_MARGIN = 8;
 const ACTION_ROW_HEIGHT = 32;
 const FULL_SCREEN_GUTTER = 16;
@@ -98,6 +100,7 @@ function HtmlRenderFrame(props: {
   const colors = useTheme();
   const [selected, setSelected] = useState("");
   const { top } = useSafeArea("top");
+  const bottomInset = useUnadjustedBottomInset();
   const [citeTop, setCiteTop] = useState(8);
   const container = useRef<ViewRef>(null);
   const root = useRootContext();
@@ -132,7 +135,12 @@ function HtmlRenderFrame(props: {
       layout={
         props.nested
           ? { flex: 1 }
-          : { flex: 1, paddingLeft: FULL_SCREEN_GUTTER, paddingRight: FULL_SCREEN_GUTTER }
+          : {
+              flex: 1,
+              paddingLeft: FULL_SCREEN_GUTTER,
+              paddingRight: FULL_SCREEN_GUTTER,
+              paddingBottom: bottomInset,
+            }
       }
       style={props.nested ? undefined : { background: theme.variables["--background"] }}
     >

@@ -60,6 +60,8 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import * as CliError from "effect/cli/CliError";
+
 const PINNED_RUNTIME_DIR = "runtime";
 const PINNED_RUNTIME_INSTALL_TIMEOUT = Duration.minutes(10);
 const PINNED_RUNTIME_DOWNLOAD_STALL_TIMEOUT = Duration.minutes(1);
@@ -133,6 +135,10 @@ export class PinnedRuntimePreflightBlockedError extends Schema.TaggedError<Pinne
 ) {
   override get message(): string {
     return this.reason;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 

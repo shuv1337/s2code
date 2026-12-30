@@ -8,12 +8,17 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import {
+  PROJECT_ASSIGNMENT_THREAD_PREFIX,
+  projectOrchestratorThreadId,
+} from "@t3tools/contracts/environment";
 import { IssueTrackerKind, type ThreadIssueLink } from "@t3tools/contracts/issue";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { EXACT_PHRASE_GAP } from "@t3tools/shared/paletteSearch";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -25,6 +30,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import projectAssignmentSearch from "../persistence/ForkMigrations/0010_ProjectAssignmentSearch.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
@@ -372,6 +378,27 @@ it.layer(layerTest)("ThreadSearch", (it) => {
     }),
   );
 
+  it.effect("finds an exact phrase at the widest formatting the matcher accepts", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:search-formatted-phrase");
+      const threadId = ThreadId.make("thread:search-formatted-phrase");
+      yield* createProject(project);
+      yield* projections.apply(thread(threadId, project));
+      const gap = "** ".padEnd(EXACT_PHRASE_GAP, "*");
+      yield* projections.apply(
+        message(threadId, "formatted-phrase", "assistant", `run${gap}the${gap}app`),
+      );
+
+      const result = yield* search.search({ query: '"run the app"' });
+      assert.deepEqual(
+        result.matches.map((match) => match.threadId),
+        [threadId],
+      );
+    }),
+  );
+
   it.effect("indexes a message when it finishes streaming and follows later edits", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -451,6 +478,8 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         const search = yield* ThreadSearch.ThreadSearch;
         const project = ProjectId.make("project:search-excluded-kinds");
         const listed = ThreadId.make("thread:listed-pelican");
+        const assignment = ThreadId.make(PROJECT_ASSIGNMENT_THREAD_PREFIX + "pelican");
+        const environmentId = EnvironmentId.make("env-here");
         const delegate = ThreadId.make("thread:delegate-pelican");
         const workflow = ThreadId.make("thread:workflow-pelican");
         const departed = ThreadId.make("thread:departed-pelican");
@@ -459,6 +488,15 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           [
             thread(listed, project, { title: "Pelican rollout" }),
             message(listed, "listed-pelican", "assistant", "pelican payload ready"),
+            thread(assignment, project, {
+              title: "Pelican review",
+              delegatedFrom: {
+                environmentId,
+                threadId: projectOrchestratorThreadId(environmentId),
+                title: "Orchestrator",
+              },
+            }),
+            message(assignment, "assignment-pelican", "assistant", "pelican release notes 東京"),
             thread(delegate, project, {
               title: "Pelican rollout",
               delegatedFrom: {
@@ -467,22 +505,55 @@ it.layer(layerTest)("ThreadSearch", (it) => {
                 title: "Pelican rollout",
               },
             }),
-            message(delegate, "delegate-pelican", "assistant", "pelican payload ready"),
+            message(delegate, "delegate-pelican", "assistant", "pelican payload ready 東京"),
             thread(workflow, project, { title: "Pelican step", workflowStep: true }),
-            message(workflow, "workflow-pelican", "assistant", "pelican payload ready"),
+            message(workflow, "workflow-pelican", "assistant", "pelican payload ready 東京"),
             thread(departed, project, { title: "Pelican rollout", departed: true }),
-            message(departed, "departed-pelican", "assistant", "pelican payload ready"),
+            message(departed, "departed-pelican", "assistant", "pelican payload ready 東京"),
           ],
           projections.apply,
           { discard: true },
         );
         assert.deepEqual(
-          (yield* search.search({ query: "pelican" })).matches.map((m) => m.threadId),
-          [listed],
+          (yield* search.search({ query: "pelican" })).matches.map((m) => m.threadId).toSorted(),
+          [assignment, listed].toSorted(),
         );
         assert.deepEqual(
-          (yield* search.searchThreads({ query: "pelican" })).matches.map((m) => m.threadId),
-          [listed],
+          (yield* search.searchThreads({ query: "pelican" })).matches
+            .map((m) => m.threadId)
+            .toSorted(),
+          [assignment, listed].toSorted(),
+        );
+        const sql = yield* SqlClient.SqlClient;
+        for (const index of [
+          "orchestration_v2_message_search",
+          "orchestration_v2_message_cjk_search",
+        ]) {
+          yield* sql`DELETE FROM ${sql(index)} WHERE rowid IN (SELECT rowid FROM orchestration_v2_projection_messages WHERE thread_id = ${assignment})`;
+        }
+        assert.deepEqual(
+          (yield* search.search({ query: "release", projectIds: [project] })).matches,
+          [],
+        );
+        assert.deepEqual(
+          (yield* search.search({ query: "東京", projectIds: [project] })).matches,
+          [],
+        );
+        // Backfill restores both Latin and CJK entries and stays idempotent on repeat runs.
+        yield* projectAssignmentSearch;
+        yield* projectAssignmentSearch;
+        for (const query of ["release", "東京"]) {
+          assert.deepEqual(
+            (yield* search.search({ query, projectIds: [project] })).matches.map((m) => m.threadId),
+            [assignment],
+            query,
+          );
+        }
+        assert.deepEqual(
+          (yield* search.search({ query: "pelican", projectIds: [project] })).matches
+            .map((m) => m.threadId)
+            .toSorted(),
+          [assignment, listed].toSorted(),
         );
       }),
   );

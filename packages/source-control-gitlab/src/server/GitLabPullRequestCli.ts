@@ -1,4 +1,4 @@
-import { removeAgentCredits } from "@t3tools/source-control-core/server/mergeMessage";
+import type { MergeMessageFormat } from "@t3tools/source-control-core/server/mergeMessage";
 import { isCommitSha } from "@t3tools/source-control-core/server/pullRequestUtils";
 import {
   diffFileSection,
@@ -429,6 +429,10 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly host?: string | undefined;
     }) => Effect.Effect<boolean, GitLabPullRequestCliError>;
 
+    readonly getMergeRequestPreview: (
+      input: ProviderRepositoryRef & { readonly number: number },
+    ) => Effect.Effect<GitLabMergeRequestListItem, GitLabPullRequestCliError>;
+
     readonly getMergeRequestDetail: (input: {
       readonly cwd: string;
       readonly host?: string | undefined;
@@ -635,7 +639,7 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly action: PullRequestAction;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly mergeTrainsEnabled?: boolean;
-      readonly removeAgentCreditsOnMerge?: boolean;
+      readonly rewriteMergeMessage?: (message: string, format: MergeMessageFormat) => string;
       /** The head the caller reviewed; a merge refuses any other. */
       readonly expectedHeadSha?: string;
     }) => Effect.Effect<ProviderChangeRequestSummary | void, GitLabPullRequestCliError>;
@@ -1466,7 +1470,7 @@ export const make = Effect.gen(function* () {
     },
     error: GitLabCli.GitLabCliCommandError,
   ) {
-    // Without an exit, such as after a timeout, GitLab may not have refused anything.
+    // Without an exit, such as when its output could not be read, GitLab may not have refused anything.
     if (!isVcsProcessExitError(error.cause)) return yield* error;
     const blocker = yield* api({
       cwd: input.cwd,
@@ -2323,6 +2327,9 @@ export const make = Effect.gen(function* () {
 
   return GitLabPullRequestCli.of({
     getViewerUsername: viewerUsername,
+    getMergeRequestPreview: Effect.fn("GitLabPullRequestCli.getMergeRequestPreview")(
+      mergeRequestDetail,
+    ),
 
     readCheckLogs: Effect.fn("GitLabPullRequestCli.readCheckLogs")(function* (input) {
       return yield* Effect.forEach(
@@ -2339,6 +2346,8 @@ export const make = Effect.gen(function* () {
               detail: CHECK_IS_NOT_A_JOB,
             });
           }
+          const unavailable = (error: { readonly detail: string }) =>
+            Effect.succeed({ name, url, log: null, truncated: false, detail: error.detail });
           return api({
             cwd: input.cwd,
             host: input.host,
@@ -2368,8 +2377,8 @@ export const make = Effect.gen(function* () {
               };
             }),
             Effect.catchTags({
-              GitLabCliCommandError: (error) =>
-                Effect.succeed({ name, url, log: null, truncated: false, detail: error.detail }),
+              GitLabCliCommandError: unavailable,
+              GitLabCliTimeoutError: unavailable,
             }),
           );
         },
@@ -2389,7 +2398,10 @@ export const make = Effect.gen(function* () {
         (path) =>
           api({ cwd: input.cwd, host: input.host, path: `${path}/retry`, method: "POST" }).pipe(
             Effect.as<string | null>(null),
-            Effect.catchTags({ GitLabCliCommandError: (error) => Effect.succeed(error.detail) }),
+            Effect.catchTags({
+              GitLabCliCommandError: (error) => Effect.succeed(error.detail),
+              GitLabCliTimeoutError: (error) => Effect.succeed(error.detail),
+            }),
             Effect.tap((detail) => Effect.sync(() => outcomes.set(path, detail))),
           ),
         { discard: true },
@@ -3068,7 +3080,8 @@ export const make = Effect.gen(function* () {
             "--sha",
             input.mergeMethod === "rebase" ? refs.headSha : (input.expectedHeadSha ?? refs.headSha),
           );
-          if (input.removeAgentCreditsOnMerge === true) {
+          const rewrite = input.rewriteMergeMessage;
+          if (rewrite !== undefined) {
             // Read after the SHA guard, so a push since then fails the merge instead of
             // merging commits whose credits these messages don't cover.
             const messages = yield* graphqlRead({
@@ -3081,7 +3094,7 @@ export const make = Effect.gen(function* () {
             });
             // glab drops an empty message, which would bring the credits back.
             const clean = (message: string) => {
-              const cleaned = removeAgentCredits(message);
+              const cleaned = rewrite(message, "commit-message");
               return cleaned.trim() === "" ? (messages.title ?? message) : cleaned;
             };
             const merge = messages.merge === null ? null : clean(messages.merge);

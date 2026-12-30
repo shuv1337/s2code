@@ -12,7 +12,13 @@ import * as HttpClientError from "effect/http/HttpClientError";
 export class RelayRequestError extends Schema.TaggedError<RelayRequestError>()(
   "RelayRequestError",
   {
-    rejection: Schema.Literals(["unauthorized", "forbidden", "rejected", "unavailable"]),
+    rejection: Schema.Literals([
+      "unauthorized",
+      "forbidden",
+      "link_removed",
+      "rejected",
+      "unavailable",
+    ]),
     description: Schema.String,
     /** How long the relay asked callers to wait (`Retry-After`) before retrying. */
     retryAfterMillis: Schema.optionalKey(Schema.Number),
@@ -78,6 +84,9 @@ function recoveryHint(error: RelayProtectedError): string {
       if (error.reason === "environment_key_mismatch") {
         return "S2 Connect already has this environment linked with a different key. Unlink it in S2 Connect, then restart S2Code on this machine.";
       }
+      if (error.reason === "link_removed") {
+        return `This machine is no longer on the signed-in S2 Connect account. To add it back, run \`${forkCliCommand("connect link")}\`, then restart S2Code.`;
+      }
       return "Check this machine's date and time, update S2Code, then restart it.";
     case "RelayEnvironmentLinkProofExpiredError":
       return "Check this machine's date and time, update S2Code, then restart it.";
@@ -112,6 +121,13 @@ export const filterRelayResponse = Effect.fn("cloud.filter_relay_response")(func
   }
   if (response.status === 403) {
     return yield* new RelayRequestError({ rejection: "forbidden", description });
+  }
+  if (
+    Option.isSome(decoded) &&
+    decoded.value._tag === "RelayEnvironmentLinkProofInvalidError" &&
+    decoded.value.reason === "link_removed"
+  ) {
+    return yield* new RelayRequestError({ rejection: "link_removed", description });
   }
   if (
     response.status >= 400 &&

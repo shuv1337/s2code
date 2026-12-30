@@ -16,8 +16,9 @@ import { OutboxPairings } from "../connection/storage.ts";
 import type { QueuedNewChat } from "./threadOutbox.ts";
 
 const mocks = vi.hoisted(() => ({
-  readCacheFile: vi.fn<() => Promise<string | undefined>>(),
-  writeCacheFile: vi.fn(async (_name: string, _content: string) => {}),
+  readDocumentFile: vi.fn<() => Promise<string | undefined>>(),
+  readCacheFile: vi.fn(async () => undefined),
+  writeDocumentFile: vi.fn(async (_name: string, _content: string) => {}),
   removeCacheFiles: vi.fn(async () => {}),
   uploadAttachmentsForSend: vi.fn(),
   setComposerDraftModelAlias: vi.fn(async () => {}),
@@ -135,7 +136,7 @@ it("retries a rejected offline alias launch with a concrete model and its origin
     modelSelection: replacement,
     failure: "The replacement model is unavailable.",
   };
-  mocks.readCacheFile.mockResolvedValue(JSON.stringify({ chats: [chat, failedConcrete] }));
+  mocks.readDocumentFile.mockResolvedValue(JSON.stringify({ chats: [chat, failedConcrete] }));
   mocks.uploadAttachmentsForSend.mockResolvedValue({ _tag: "Ready", references: [uploaded] });
   const delivery = Promise.withResolvers<unknown>();
   const concreteDelivery = Promise.withResolvers<unknown>();
@@ -155,7 +156,7 @@ it("retries a rejected offline alias launch with a concrete model and its origin
   expect(mocks.startTurn).not.toHaveBeenCalled();
 
   expect(await retryQueuedChatWithModel(chat.messageId, replacement)).toBe(true);
-  const saved = JSON.parse(mocks.writeCacheFile.mock.lastCall![1]).chats[0];
+  const saved = JSON.parse(mocks.writeDocumentFile.mock.lastCall![1]).chats[0];
   expect(saved).toMatchObject({
     text: chat.text,
     attachments: chat.attachments,

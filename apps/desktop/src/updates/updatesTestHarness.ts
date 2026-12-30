@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { resolveProductEnvironment } from "@t3tools/shared/productIdentity";
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
@@ -225,6 +226,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     Layer.provide(
       Layer.mergeAll(
         NodeServices.layer,
+        NodePath.layerPosix,
         DesktopConfig.layerTest(
           resolveProductEnvironment({
             S2CODE_HOME: `/tmp/s2code-desktop-updates-${process.pid}-${isolatedHomeSuffix}`,

@@ -608,6 +608,20 @@ it.effect(
 it.effect("a launch with a model its provider does not advertise creates no thread", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const configuredFast: ServerProvider["models"][number]["capabilities"] = {
+      optionDescriptors: [
+        {
+          id: "serviceTier",
+          label: "Service Tier",
+          type: "select",
+          options: [
+            { id: "default", label: "Standard" },
+            { id: "priority", label: "Fast", isDefault: true },
+          ],
+          currentValue: "priority",
+        },
+      ],
+    };
     const providers: ServerProvider[] = ["claudeAgent", "codex"].map((driver) => ({
       instanceId: ProviderInstanceId.make(driver),
       driver: ProviderDriverKind.make(driver),
@@ -626,7 +640,7 @@ it.effect("a launch with a model its provider does not advertise creates no thre
               isCustom: false,
               capabilities: null,
             }
-          : { slug: "gpt-5.4", name: "GPT", isCustom: false, capabilities: null },
+          : { slug: "gpt-5.4", name: "GPT", isCustom: false, capabilities: configuredFast },
       ],
       slashCommands: [],
       skills: [],
@@ -640,8 +654,13 @@ it.effect("a launch with a model its provider does not advertise creates no thre
                 slashCommands: [],
                 skills: [],
                 models: [
-                  { slug: "gpt-5.4", name: "GPT", isCustom: false, capabilities: null },
-                  { slug: "folder-local", name: "Local", isCustom: false, capabilities: null },
+                  { slug: "gpt-5.4", name: "GPT", isCustom: false, capabilities: configuredFast },
+                  {
+                    slug: "folder-local",
+                    name: "Local",
+                    isCustom: false,
+                    capabilities: configuredFast,
+                  },
                 ],
               },
             ]
@@ -651,25 +670,24 @@ it.effect("a launch with a model its provider does not advertise creates no thre
       runtimeModeCeiling: "auto",
       launched,
       providers,
+      linked: true,
+      overrideModel: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     });
     const toolkit = yield* ProjectToolkit.pipe(
       Effect.provide(
         McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
       ),
     );
-    const launchWith = (instanceId: string, model: string) =>
+    const call = (input: Parameters<typeof toolkit.handle>[1]) =>
       toolkit
-        .handle("t3_thread_launch", {
-          title: "Fix",
-          projectId,
-          modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model },
-        })
-        .pipe(
-          Stream.unwrap,
-          Stream.runCollect,
-          Effect.map((result) => result.at(-1)?.result),
-          Effect.provide(dependencies),
-        );
+        .handle("t3_thread_launch", input)
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    const launchWith = (instanceId: string, model: string) =>
+      call({
+        title: "Fix",
+        projectId,
+        modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model },
+      }).pipe(Effect.map((result) => result.at(-1)?.result));
 
     for (const [instanceId, model] of [
       ["claudeAgent", "claude-unadvertised"],
@@ -688,21 +706,36 @@ it.effect("a launch with a model its provider does not advertise creates no thre
       modelSelection: { instanceId: "claudeAgent", model: "Opus" },
     });
     expect(yield* launchWith("codex", "folder-local")).toMatchObject({
-      modelSelection: { instanceId: "codex", model: "folder-local" },
+      modelSelection: {
+        instanceId: "codex",
+        model: "folder-local",
+        // Nobody chose the Fast tier that the user's Codex config sets.
+        options: [{ id: "serviceTier", value: "default" }],
+      },
     });
-    expect(launched).toHaveLength(2);
+    const byDefault = yield* call({ title: "Fix", projectId });
+    expect(byDefault.at(-1)?.result).toMatchObject({
+      modelSelection: { model: "gpt-5.4", options: [{ id: "serviceTier", value: "default" }] },
+    });
+    expect(launched).toHaveLength(3);
   }),
 );
 
-it.effect("only a full-access client may pick the agent's own mode at launch", () =>
+it.effect("a launch takes saved effort, but the agent's own mode only by a full-access pick", () =>
   Effect.gen(function* () {
     const agent = ProviderInstanceId.make("acp-agent");
-    const launchAs = (runtimeModeCeiling: "approval-required" | "full-access") =>
+    const effort = { id: "effort", value: "high" };
+    const yolo = { id: "_t3/session-mode", value: "yolo" };
+    const launchAs = (
+      runtimeModeCeiling: "approval-required" | "full-access",
+      options?: ModelSelection["options"],
+    ) =>
       Effect.gen(function* () {
         const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
         const { projectId, dependencies } = clientLaunchHarness({
           runtimeModeCeiling,
           launched,
+          fallbackModel: { instanceId: agent, model: "default", options: [effort, yolo] },
           providers: [
             {
               instanceId: agent,
@@ -730,6 +763,15 @@ it.effect("only a full-access client may pick the agent's own mode at launch", (
                         ],
                         currentValue: "default",
                       },
+                      {
+                        id: "effort",
+                        label: "Effort",
+                        type: "select",
+                        options: [
+                          { id: "medium", label: "Medium" },
+                          { id: "high", label: "High" },
+                        ],
+                      },
                     ],
                   },
                 },
@@ -754,7 +796,7 @@ it.effect("only a full-access client may pick the agent's own mode at launch", (
             modelSelection: {
               instanceId: agent,
               model: "default",
-              options: [{ id: "_t3/session-mode", value: "yolo" }],
+              ...(options === undefined ? {} : { options }),
             },
           })
           .pipe(
@@ -766,14 +808,15 @@ it.effect("only a full-access client may pick the agent's own mode at launch", (
         return { result, launched };
       });
 
-    const supervised = yield* launchAs("approval-required");
+    const supervised = yield* launchAs("approval-required", [yolo]);
     expect(supervised.result).toMatchObject({ code: "runtime_mode_escalation_denied" });
     expect(supervised.launched).toHaveLength(0);
 
-    const fullAccess = yield* launchAs("full-access");
-    expect(fullAccess.launched.map((launch) => launch.modelSelection.options)).toEqual([
-      [{ id: "_t3/session-mode", value: "yolo" }],
-    ]);
+    const saved = yield* launchAs("approval-required");
+    expect(saved.launched.map((launch) => launch.modelSelection.options)).toEqual([[effort]]);
+
+    const fullAccess = yield* launchAs("full-access", [yolo]);
+    expect(fullAccess.launched.map((launch) => launch.modelSelection.options)).toEqual([[yolo]]);
   }),
 );
 
@@ -1258,6 +1301,7 @@ it.effect("a launch into a new worktree creates nothing when its base ref has no
 it.effect("a launch that omits its workspace follows the new-threads-in-a-worktree default", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
+    const branch = "topic\u00a0";
     for (const source of ["setting", "t3.json"] as const) {
       const repo = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-env-mode-" });
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
@@ -1269,7 +1313,7 @@ it.effect("a launch that omits its workspace follows the new-threads-in-a-worktr
       });
       const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(dependencies));
       for (const args of [
-        ["init", "-b", "main"],
+        ["init", "-b", branch],
         ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
       ]) {
         yield* git.execute({ operation: "test.setupRepo", cwd: repo, args });
@@ -1297,9 +1341,9 @@ it.effect("a launch that omits its workspace follows the new-threads-in-a-worktr
       }
 
       expect(
-        launched.map((launch) => launch.workspaceStrategy.type),
+        launched.map((launch) => launch.workspaceStrategy),
         source,
-      ).toEqual(["worktree", "root"]);
+      ).toMatchObject([{ type: "worktree", baseRef: branch }, { type: "root" }]);
     }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

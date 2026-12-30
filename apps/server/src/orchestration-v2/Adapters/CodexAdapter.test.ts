@@ -62,6 +62,10 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import {
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_RESET,
+} from "@t3tools/provider-core/server/runtimeInstructions";
+import {
   expandAssistantCitationsForProvider,
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
@@ -377,6 +381,59 @@ describe("CodexAdapter runtime policy", () => {
         value: "Filtered to overdue",
       });
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
+    }),
+  );
+
+  it.effect("sends s2code attribution on its own, even without T3 MCP, and only once", () =>
+    Effect.gen(function* () {
+      const policy = {
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        cwd: "/work/app" as const,
+        s2codeAttributionEnabled: true,
+        workspace: {
+          folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+          extraRoots: ["/work/api"],
+        },
+      };
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const build = (hasT3Mcp: boolean, enabled = true, wasAttributed = false) =>
+        CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: "native-attribution",
+          codexInput: [{ type: "text", text: "commit this" }],
+          runtimePolicy: { ...policy, s2codeAttributionEnabled: enabled },
+          wasAttributed,
+          modelSelection,
+          hasT3Mcp,
+        });
+
+      const alone = yield* build(false);
+      assert.deepEqual(Object.keys(alone.additionalContext ?? {}), [
+        "t3_code_workspace",
+        "t3_code_attribution",
+      ]);
+      assert.equal(
+        alone.additionalContext?.t3_code_attribution?.value,
+        S2CODE_ATTRIBUTION_INSTRUCTIONS,
+      );
+      assert.equal(alone.additionalContext?.t3_code_attribution?.kind, "application");
+
+      const withT3 = yield* build(true);
+      assert.equal(
+        withT3.additionalContext?.t3_code_attribution?.value,
+        S2CODE_ATTRIBUTION_INSTRUCTIONS,
+      );
+      assert.notInclude(
+        withT3.additionalContext?.t3_code_runtime?.value ?? "",
+        "The user chose s2code attribution",
+      );
+      const occurrences = Object.values(withT3.additionalContext ?? {}).filter((entry) =>
+        entry.value.includes(S2CODE_ATTRIBUTION_INSTRUCTIONS),
+      ).length;
+      assert.equal(occurrences, 1);
+      const off = yield* build(false, false, true);
+      assert.equal(off.additionalContext?.t3_code_attribution?.value, S2CODE_ATTRIBUTION_RESET);
+      assert.isUndefined((yield* build(false, false)).additionalContext?.t3_code_attribution);
     }),
   );
 });
@@ -986,6 +1043,117 @@ describe("CodexAdapter session lifecycle & initialize", () => {
         const settled = yield* Fiber.join(outcome);
         assert.isTrue(Option.isSome(settled) && failedOnDeadline(settled.value));
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+});
+
+describe("CodexAdapter s2code attribution", () => {
+  const attributionStart = (
+    controller: {
+      requests: () => ReadonlyArray<{ readonly method: string; readonly params: unknown }>;
+    },
+    index: number,
+  ) => {
+    const starts = controller.requests().filter((request) => request.method === "turn/start");
+    return starts.at(index)?.params as
+      | { readonly additionalContext?: Record<string, { readonly value?: string }> }
+      | undefined;
+  };
+
+  it.effect("persists attribution across reopen and delivers the reset once", () =>
+    Effect.gen(function* () {
+      const first = yield* openCodexHarness({ scenario: "attribution-reopen" });
+      yield* first.thread.turn("Commit this", {
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
+      const persisted = first.thread.currentProviderThread();
+      assert.isTrue(persisted.nativeMetadata?.s2codeAttributionEnabled);
+      assert.equal(
+        attributionStart(first.controller, -1)?.additionalContext?.t3_code_attribution?.value,
+        S2CODE_ATTRIBUTION_INSTRUCTIONS,
+      );
+
+      const reopened = yield* openCodexHarness({
+        scenario: "attribution-reopen",
+        ensureThread: false,
+      });
+      const resumed = yield* reopened.harness.session.resumeThread({
+        providerThread: persisted,
+        threadId: first.thread.threadId,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      yield* reopened.harness.session.startTurn({
+        appThread: first.thread.appThread,
+        threadId: first.thread.threadId,
+        runId: RunId.make("run-attribution-reopen"),
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId: RunAttemptId.make("attempt-attribution-reopen"),
+        rootNodeId: NodeId.make("node-attribution-reopen"),
+        providerThread: resumed,
+        message: AdapterHarness.turnMessage("Turn it off", {
+          messageId: MessageId.make("message-attribution-reopen"),
+        }),
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+          s2codeAttributionEnabled: false,
+        }),
+      });
+      yield* reopened.harness.awaitEventOf("turn.terminal");
+      assert.equal(
+        attributionStart(reopened.controller, -1)?.additionalContext?.t3_code_attribution?.value,
+        S2CODE_ATTRIBUTION_RESET,
+      );
+      const settled = reopened.harness.eventsOf("provider_thread.updated").at(-1)?.providerThread;
+      assert.isNotTrue(settled?.nativeMetadata?.s2codeAttributionEnabled);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps the pending reset when the OFF transition fails to start", () =>
+    Effect.gen(function* () {
+      let failNextStart = false;
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "attribution-failed-transition",
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) => {
+            if (method === "turn/start" && failNextStart) {
+              failNextStart = false;
+              return Effect.fail(codexRpcError(method, -32603, "Start failed"));
+            }
+            return fallback();
+          },
+        },
+      });
+      yield* thread.turn("Commit this", { runtimePolicy: { s2codeAttributionEnabled: true } });
+      assert.isTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
+
+      failNextStart = true;
+      const failed = yield* thread
+        .startTurn("Turn it off", { runtimePolicy: { s2codeAttributionEnabled: false } })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(failed));
+      assert.isTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
+
+      yield* thread.turn("Turn it off", { runtimePolicy: { s2codeAttributionEnabled: false } });
+      const offStarts = controller
+        .requests()
+        .filter((request) => request.method === "turn/start")
+        .slice(1);
+      assert.lengthOf(offStarts, 2);
+      for (const start of offStarts) {
+        const params = start.params as {
+          readonly additionalContext?: Record<string, { readonly value?: string }>;
+        };
+        assert.equal(
+          params.additionalContext?.t3_code_attribution?.value,
+          S2CODE_ATTRIBUTION_RESET,
+        );
+      }
+      assert.isNotTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });
 
@@ -5748,6 +5916,70 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
       );
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
+
+  it.effect("keeps an unfinished image cancelled after its thread closes", () =>
+    Effect.gen(function* () {
+      const image = (id: string, phase: "started" | "completed") => ({
+        phase,
+        threadId: "fake-codex-thread-1",
+        turnId: "fake-codex-turn-1",
+        item: {
+          type: "imageGeneration" as const,
+          id,
+          revisedPrompt: "A friendly green tree",
+          transparentBackground: true,
+          status: phase === "started" ? "inProgress" : "completed",
+          result: "",
+          ...(phase === "completed" ? { savedPath: `/tmp/${id}.png` } : {}),
+        },
+      });
+      const { harness, thread, controller, nativeThreadId } = yield* openCodexHarness({
+        scenario: "codex-orphaned-image",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              if (turnId === "fake-codex-turn-1") {
+                yield* controller.emitItem(image("finished", "started"));
+                yield* controller.emitItem(image("finished", "completed"));
+                yield* controller.emitItem(image("unfinished", "started"));
+                // Retains the settled turn, so the late completion below still finds it.
+                yield* controller.emitItem({
+                  phase: "started",
+                  threadId,
+                  turnId,
+                  item: {
+                    type: "dynamicToolCall",
+                    id: "persistent-monitor",
+                    namespace: "grok",
+                    tool: "monitor",
+                    status: "inProgress",
+                    arguments: { persistent: true, command: "tail -f" },
+                  },
+                });
+              }
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const statuses = () =>
+        harness
+          .turnItems()
+          .flatMap((item) =>
+            item.type === "dynamic_tool" && item.toolName === "image_gen.imagegen"
+              ? [item.status]
+              : [],
+          );
+
+      yield* thread.turn("Generate two.");
+      assert.deepEqual(statuses(), ["completed", "running"]);
+      yield* controller.emitNotification("thread/closed", { threadId: nativeThreadId() });
+      yield* harness.awaitEventOf("background_work.updated", (e) => !e.pending);
+      assert.deepEqual(statuses(), ["completed", "cancelled"]);
+      yield* controller.emitItem(image("unfinished", "completed"));
+      yield* thread.turn("Again.");
+      assert.deepEqual(statuses(), ["completed", "cancelled"]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });
 
 describe("CodexAdapter background commands, Stop containment & MCP apps", () => {
@@ -7502,6 +7734,59 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
         assert.isFalse(yield* hasPendingBackgroundWork);
         assert.isEmpty(continuationRequests);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("ends both nodes before an interrupted child's turn can close the stream", () =>
+    Effect.gen(function* () {
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario: "codex-late-child-interrupted",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              yield* controller.emitSubagentStarted({
+                parentThreadId: threadId,
+                parentTurnId: turnId,
+                childThreadId,
+                childTurnId: "worker-turn",
+              });
+              yield* controller.completeTurn({ threadId, turnId });
+              yield* controller.emitItem({
+                phase: "completed",
+                threadId,
+                turnId,
+                item: {
+                  type: "subAgentActivity",
+                  id: "worker-interrupted",
+                  kind: "interrupted",
+                  agentThreadId: childThreadId,
+                  agentPath: "/root/worker",
+                },
+              });
+            }),
+        },
+      });
+      yield* thread.turn("Spawn.");
+      const task = yield* harness.awaitEventOf(
+        "subagent.updated",
+        (e) => e.subagent.status === "interrupted",
+      );
+      yield* controller.completeTurn({
+        threadId: childThreadId,
+        turnId: "worker-turn",
+        status: "interrupted",
+      });
+      const terminal = yield* harness.awaitEventOf(
+        "provider_turn.updated",
+        (e) => e.providerTurn.status === "interrupted",
+      );
+      const beforeEnd = harness.events().slice(0, harness.events().indexOf(terminal));
+      assert.sameMembers(
+        beforeEnd.flatMap((e) =>
+          e.type === "node.updated" && e.node.status === "interrupted" ? [e.node.id] : [],
+        ),
+        [task.subagent.id, terminal.providerTurn.nodeId],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("keeps an outliving subagent open until Codex confirms Stop", () =>

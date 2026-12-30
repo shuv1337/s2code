@@ -1,3 +1,4 @@
+import { S2CODE_COMMIT_TRAILER } from "@t3tools/shared/productIdentity";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -119,6 +120,7 @@ const withScratch = <A, E>(
     A,
     E,
     | ManagedProjectFolders.ManagedProjectFolders
+    | ServerSettings.ServerSettingsService
     | ProjectService.ProjectService
     | GitWorkflow.GitWorkflowService
     | NodeServices.NodeServices
@@ -537,6 +539,9 @@ it.effect("starts a named project as a committed repository, and suffixes a take
         (yield* HostProcess.Environment).GIT_CONFIG_GLOBAL = crlfConfig;
 
         const first = yield* folders.createNamedProject({ name: "Pinball Stats" });
+        yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+          s2codeAttributionEnabled: true,
+        });
         const second = yield* folders.createNamedProject({ name: "pinball stats" });
 
         assert.equal(first.workspaceRoot, path.join(root, "pinball-stats"));
@@ -556,8 +561,12 @@ it.effect("starts a named project as a committed repository, and suffixes a take
         );
         assert.include(icon, ">PS</text>");
         assert.equal(
-          yield* gitOutput(first.workspaceRoot, ["log", "--format=%s"]),
+          yield* gitOutput(first.workspaceRoot, ["log", "--format=%B"]),
           "Initial commit",
+        );
+        assert.equal(
+          yield* gitOutput(second.workspaceRoot, ["log", "--format=%an <%ae>%n%B"]),
+          "Test <test@test.com>\nInitial commit\n\n" + S2CODE_COMMIT_TRAILER,
         );
         assert.equal(
           yield* gitOutput(first.workspaceRoot, ["rev-parse", "--abbrev-ref", "HEAD"]),

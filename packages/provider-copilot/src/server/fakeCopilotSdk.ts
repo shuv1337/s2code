@@ -134,6 +134,7 @@ export class FakeCopilotSession {
         return mode;
       },
       setAgentMode: (mode) => call(`setAgentMode:${mode}`),
+      setGitCoauthorEnabled: (enabled) => call(`setGitCoauthorEnabled:${enabled}`),
       selectAgent: async (id) => {
         await call(`selectAgent:${id}`);
         return id === undefined || this.runtime.agents.includes(id);

@@ -666,8 +666,9 @@ const decodeProviderInstanceIdExit = Schema.decodeUnknownExit(ProviderInstanceId
  * defaults. A file that exists but cannot be read or decoded may hold an opt-out, so it reads with
  * opt-in behaviour off.
  */
-export const readServerSettingsFromDisk = Effect.gen(function* () {
-  const { settingsPath } = yield* ServerConfig.ServerConfig;
+export const readServerSettingsFile = Effect.fn("ServerSettings.readServerSettingsFile")(function* (
+  settingsPath: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
   const settings = yield* fs.readFileString(settingsPath).pipe(
@@ -679,7 +680,12 @@ export const readServerSettingsFromDisk = Effect.gen(function* () {
     ),
   );
   return managed.applyLocks(settings);
-}).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
+});
+
+export const readServerSettingsFromDisk = ServerConfig.ServerConfig.pipe(
+  Effect.flatMap(({ settingsPath }) => readServerSettingsFile(settingsPath)),
+  Effect.withSpan("ServerSettings.readServerSettingsFromDisk"),
+);
 
 type ServerSettingsFileReport =
   | { readonly _tag: "Unreadable"; readonly settingsPath: string; readonly reason: string }
@@ -949,6 +955,7 @@ const unreadableSettings = (
   usageHistoryRetentionDays: "unlimited",
   deleteOldToolCalls: false,
   projectOrchestrationEnabled: false,
+  s2codeAttributionEnabled: false,
   requireConnectDeviceApproval: true,
   enablePreviewTunnel: false,
   enableAgentBrowserAccess: false,

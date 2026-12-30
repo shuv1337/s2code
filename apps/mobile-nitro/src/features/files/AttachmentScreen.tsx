@@ -52,6 +52,8 @@ import { ZipArchiveView } from "./ZipArchiveView.tsx";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
+import { useListBottomPadding } from "../../ui/bottomInsets.ts";
+
 class AttachmentTextError extends Schema.TaggedError<AttachmentTextError>()("AttachmentTextError", {
   message: Schema.String,
   cause: Schema.Defect(),
@@ -299,6 +301,7 @@ function AttachmentText(props: {
   const theme = useTheme();
   const m = useMessages();
   const insets = useSafeArea("left", "right");
+  const markdownBottomPadding = useListBottomPadding(32);
   const [rendered, setRendered] = useState(true);
   const defaultWordWrap = useAtomValue(preferencesAtom, (p) => p.codeWordBreak);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
@@ -395,7 +398,7 @@ function AttachmentText(props: {
           <ScrollViewContent
             layout={{
               paddingTop: 12,
-              paddingBottom: 32,
+              paddingBottom: markdownBottomPadding,
               paddingLeft: insets.left + 16,
               paddingRight: insets.right + 16,
             }}

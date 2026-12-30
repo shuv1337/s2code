@@ -52,7 +52,7 @@ import {
   resolveHeadlessConnectionString,
 } from "../startupAccess.ts";
 import { authScopesFlag } from "./authScopes.ts";
-import { baseDirFlag, DurationFromString } from "./config.ts";
+import { baseDirFlag, TtlFromString } from "./config.ts";
 import { hostShellWord, resolveHostCliCommand, resolveHostCliHint } from "./invocation.ts";
 import packageJson from "../../package.json" with { type: "json" };
 import * as PairingGrantStore from "../auth/PairingGrantStore.ts";
@@ -718,7 +718,7 @@ const handleWatchPairingRequest = Effect.fn("pair.handleWatchPairingRequest")(fu
 });
 
 const ttlFlag = Flag.String("ttl").pipe(
-  Flag.withSchema(DurationFromString),
+  Flag.withSchema(TtlFromString),
   Flag.withDescription(
     "Token TTL, for example `5m`, `1h`, or `15 minutes`. Defaults to 5 minutes.",
   ),

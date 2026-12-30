@@ -194,7 +194,7 @@ describe("evaluatePullRequestWatch", () => {
     }
   });
 
-  it("baselines existing failures and conflicts, then reports new ones", () => {
+  it("baselines existing failures but reports an existing conflict and rebase once", () => {
     const broken = detail({
       checks: [check("lint", "failure"), check("test", "pending")],
       mergeability: "conflicting",
@@ -205,7 +205,7 @@ describe("evaluatePullRequestWatch", () => {
       broken,
       noRemarks,
     );
-    assert.deepEqual(baseline.changes, []);
+    assert.deepEqual(baseline.changes, [{ kind: "conflicting" }, { kind: "needs-rebase" }]);
     assert.deepEqual(baseline.next.failedChecks, ["lint"]);
     assert.isFalse(baseline.next.passed);
     assert.isTrue(baseline.next.conflicting);
@@ -222,7 +222,7 @@ describe("evaluatePullRequestWatch", () => {
       {
         kind: "checks-finished",
         passed: 0,
-        failing: [check("lint", "failure"), check("test", "failure")],
+        failing: [check("test", "failure"), check("lint", "failure")],
       },
     ]);
     const clean = evaluatePullRequestWatch(
@@ -286,7 +286,7 @@ describe("evaluatePullRequestWatch", () => {
     );
   });
 
-  it("reports remarks after the watch started while baselining checks and conflicts", () => {
+  it("reports a conflict and new remarks on the first read while baselining checks", () => {
     const green = detail({
       checks: [check("test", "success")],
       mergeability: "conflicting",
@@ -296,33 +296,34 @@ describe("evaluatePullRequestWatch", () => {
       remark("reviewer", "2026-10-02T12:06:00Z"),
     ];
     const baseline = evaluatePullRequestWatch(watch({ awaitingBaseline: "all" }), green, comments);
-    assert.deepEqual(baseline.changes, [{ kind: "remarks", remarks: [comments[1]!] }]);
+    assert.deepEqual(baseline.changes, [
+      { kind: "remarks", remarks: [comments[1]!] },
+      { kind: "conflicting" },
+    ]);
     assert.isTrue(baseline.next.passed);
     assert.isTrue(baseline.next.conflicting);
-    assert.equal(baseline.next.wakes, 1);
+    assert.equal(baseline.next.wakes, 0);
     assert.deepEqual(evaluatePullRequestWatch(baseline.next, green, comments).changes, []);
   });
 
-  it.each(["success"] as const)(
-    "reports %s on checks that appear after a first read without any",
-    (status) => {
-      const empty = evaluatePullRequestWatch(
-        watch({ awaitingBaseline: "all" }),
-        detail({ checks: [] }),
+  it("reports success on checks that appear after a first read without any", () => {
+    const empty = evaluatePullRequestWatch(
+      watch({ awaitingBaseline: "all" }),
+      detail({ checks: [] }),
+      noRemarks,
+    );
+    assert.deepEqual(empty.changes, []);
+    assert.isUndefined(empty.next.awaitingBaseline);
+    assert.isTrue(empty.next.checksPending);
+    assert.deepEqual(
+      evaluatePullRequestWatch(
+        empty.next,
+        detail({ checks: [check("test", "success")] }),
         noRemarks,
-      );
-      assert.deepEqual(empty.changes, []);
-      assert.isUndefined(empty.next.awaitingBaseline);
-      assert.isTrue(empty.next.checksPending);
-      assert.deepEqual(
-        evaluatePullRequestWatch(empty.next, detail({ checks: [check("test", status)] }), noRemarks)
-          .changes,
-        status === "success"
-          ? [{ kind: "checks-passed", count: 1, required: false }]
-          : [{ kind: "checks-failed", failed: [check("test", "failure")] }],
-      );
-    },
-  );
+      ).changes,
+      [{ kind: "checks-passed", count: 1, required: false }],
+    );
+  });
 
   it("reports pending advisory checks finishing after a required-check baseline", () => {
     const initial = detail({
@@ -705,6 +706,114 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(sweep({ ...first.next, failedChecks: ["Check"] }, a).changes, []);
   });
 
+  it("notifies when a different failed job on the same run has the same display name", () => {
+    const unrelated = {
+      ...check("Other", "failure"),
+      attemptId: "CR_OTHER",
+      url: `${run(11)}/job/99`,
+    };
+    const firstJob = { ...check("Check", "failure"), url: `${run(10)}/job/1` };
+    const first = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [unrelated, firstJob] }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [unrelated, firstJob] }]);
+    for (const lastJob of [
+      { ...check("Check", "failure"), url: `${run(10)}/job/2` },
+      { ...check("Check", "failure"), attemptId: "CR_NEW", url: `${run(10)}/job/2` },
+    ]) {
+      const second = evaluatePullRequestWatch(
+        first.next,
+        detail({ checks: [unrelated, lastJob] }),
+        noRemarks,
+      );
+      assert.deepEqual(second.changes, [{ kind: "checks-failed", failed: [lastJob] }]);
+    }
+  });
+
+  it("evaluates failure names containing a pipe without decoding them as GitHub job keys", () => {
+    const coverage = check("coverage | 80%", "failure");
+    const first = evaluatePullRequestWatch(watch(), detail({ checks: [coverage] }), noRemarks);
+    assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [coverage] }]);
+    assert.deepEqual(first.next.failedChecks, ["coverage | 80%"]);
+    assert.deepEqual(
+      evaluatePullRequestWatch(first.next, detail({ checks: [coverage] }), noRemarks).changes,
+      [],
+    );
+  });
+
+  it("keeps newest-first failures across runs and deduplicates workflow-only fallback", () => {
+    const older = {
+      ...check("Check", "failure"),
+      attemptId: "CR_1",
+      url: `${run(1)}/job/1`,
+    };
+    const newer = {
+      ...check("Check", "failure"),
+      attemptId: "CR_2",
+      url: `${run(2)}/job/2`,
+    };
+    const workflowOnly = {
+      ...check("CI", "failure"),
+      attemptId: "CR_RUN_2",
+      url: run(2),
+    };
+    const first = evaluatePullRequestWatch(watch(), detail({ checks: [older] }), noRemarks);
+    assert.deepEqual(first.next.failedChecks, ["github:job 1|Check", "github:run 1"]);
+    assert.deepEqual(first.next.failedAttemptIds, ["CR_1", null]);
+
+    const second = evaluatePullRequestWatch(
+      first.next,
+      detail({ checks: [older, newer] }),
+      noRemarks,
+    );
+    assert.deepEqual(second.changes, [{ kind: "checks-failed", failed: [newer] }]);
+    assert.deepEqual(second.next.failedChecks, [
+      "github:job 2|Check",
+      "github:run 2",
+      "github:job 1|Check",
+      "github:run 1",
+    ]);
+    assert.deepEqual(second.next.failedAttemptIds, ["CR_2", null, "CR_1", null]);
+
+    const third = evaluatePullRequestWatch(
+      second.next,
+      detail({ checks: [older, newer, workflowOnly] }),
+      noRemarks,
+    );
+    assert.deepEqual(third.changes, []);
+    assert.deepEqual(third.next.failedChecks, [
+      "github:job 2|Check",
+      "github:run 2",
+      "github:job 1|Check",
+      "github:run 1",
+    ]);
+    assert.deepEqual(third.next.failedAttemptIds, ["CR_2", "CR_RUN_2", "CR_1", null]);
+
+    const workflowFirst = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [workflowOnly, newer] }),
+      noRemarks,
+    );
+    assert.deepEqual(workflowFirst.next.failedChecks, ["github:run 2", "github:job 2|Check"]);
+    assert.deepEqual(workflowFirst.next.failedAttemptIds, ["CR_RUN_2", "CR_2"]);
+  });
+
+  it("upgrades a legacy name-only failure to its job-qualified name", () => {
+    const qualified = {
+      ...check("build (job 12345)", "failure"),
+      url: `${run(5)}/job/12345`,
+    };
+    const legacy = watch({ failedChecks: ["build"] });
+    const report = evaluatePullRequestWatch(legacy, detail({ checks: [qualified] }), noRemarks);
+    assert.deepEqual(report.changes, []);
+    assert.deepEqual(report.next.failedChecks, [
+      "github:job 12345|build%20(job%2012345)",
+      "github:run 5",
+    ]);
+  });
+
   it("reports passed once the required checks pass, whatever the others do", () => {
     const required = (name: string, status: PullRequestCheck["status"]) => ({
       ...check(name, status),
@@ -859,12 +968,23 @@ describe("evaluatePullRequestWatch", () => {
 
   it("wakes when a rerun finishes while another failure still blocks the checks", () => {
     const labels = check("labels", "failure");
-    const test = check("test", "failure");
+    const test = { ...check("test", "failure"), attemptId: "CR_7", url: `${run(1)}/job/7` };
     const both = detail({ checks: [labels, test] });
     // Nothing else ran when these failed, so their own wake is the last word.
     const failed = evaluatePullRequestWatch(watch(), both, noRemarks);
     assert.deepEqual(failed.changes, [{ kind: "checks-failed", failed: [labels, test] }]);
     assert.deepEqual(evaluatePullRequestWatch(failed.next, both, noRemarks).changes, []);
+
+    // A retry can fail on the same head before the next read ever sees it pending.
+    const legacy = watch({ headSha: failed.next.headSha, failedChecks: ["test", "test"] });
+    const status = { ...check("test", "failure"), url: "https://ci.example/test/9" };
+    const seeded = evaluatePullRequestWatch(legacy, detail({ checks: [status, test] }), noRemarks);
+    assert.deepEqual(seeded.changes, []);
+    const retry = { ...test, attemptId: "CR_8", url: `${run(1)}/job/8` };
+    const red = detail({ checks: [retry, { ...status, url: "https://ci.example/test/10" }] });
+    const retried = evaluatePullRequestWatch(seeded.next, red, noRemarks);
+    assert.deepEqual(retried.changes, [{ kind: "checks-failed", failed: [retry] }]);
+    assert.deepEqual(evaluatePullRequestWatch(retried.next, red, noRemarks).changes, []);
 
     const rerun = evaluatePullRequestWatch(
       failed.next,
@@ -1304,6 +1424,17 @@ The guide gains a section called Failed checks.
     assert.deepEqual(anHourLater(running, withoutChecks).flat(), ["no-checks"]);
     assert.deepEqual(anHourLater(watch({ headSha: "aaaaaaaaaa" }), withoutChecks).flat(), []);
   });
+
+  it("tells an agent that holds its thread until merge that no checks reported on any host", () => {
+    const host = { capabilities: capabilities(false) };
+    assert.deepEqual(
+      anHourLater(
+        watch({ awaitingBaseline: "all", until: "merged" }),
+        detail({ ...host, checks: [] }),
+      ).flat(),
+      ["no-checks"],
+    );
+  });
 });
 
 describe("pullRequestWatchMessage", () => {
@@ -1315,6 +1446,7 @@ describe("pullRequestWatchMessage", () => {
       headSha: "0123456789abcdef",
       report: {
         changes: [{ kind: "checks-passed", count: 8, required: true }],
+        currentFailures: [],
         next: watch(),
         exhausted: false,
       },

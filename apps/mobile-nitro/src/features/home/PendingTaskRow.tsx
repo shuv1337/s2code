@@ -31,6 +31,8 @@ import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge.tsx";
 import { themeRowStyles } from "./ThreadListRow.tsx";
 
+import { globalVoiceSession } from "../voice/voiceSession.ts";
+
 const TITLE_LINE_HEIGHT = 23;
 const PROJECT_ICON_SIZE = 20;
 
@@ -44,6 +46,7 @@ async function confirmDelete(task: PendingTask): Promise<boolean> {
       destructive: true,
     });
     if (!confirmed) return false;
+    globalVoiceSession.cancel(task.draftKey);
     clearComposerDraft(task.draftKey);
     forgetNewChatTarget(task.draftKey);
     clearDraftAttachments(task.draftKey, task.environmentId);

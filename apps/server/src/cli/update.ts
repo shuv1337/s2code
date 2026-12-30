@@ -74,6 +74,9 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import * as Cause from "effect/Cause";
+import * as CliError from "effect/cli/CliError";
+
 /** Use the launcher just repointed, not this process's old versioned executable. */
 export const formatUpdatedLauncherCommand = (launcher: string, baseDir: string) =>
   `'${launcher.replaceAll("'", `'"'"'`)}' serve ${formatCliHomeFlag(baseDir)}`;
@@ -167,7 +170,12 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
       Effect.timeoutOrElse({
         duration: RELEASE_INDEX_TIMEOUT,
         orElse: () =>
-          Effect.fail(new CliUpdateError({ reason: "Timed out listing s2code releases." })),
+          Effect.fail(
+            new CliUpdateError({
+              reason: "Timed out listing s2code releases.",
+              cause: new Cause.TimeoutError(),
+            }),
+          ),
       }),
     );
     const releases = yield* decodeReleaseIndex(body).pipe(
@@ -662,6 +670,12 @@ export const updateCommand = Command.make("update", {
         Effect.provide(
           Layer.mergeAll(CliService.layer(config), ProcessRunner.layer, ManagedPolicy.layer),
         ),
+        // Without a cause, the message is the whole story: print it, not a stack.
+        Effect.catchIf(
+          (error) => error._tag === "CliUpdateError" && error.cause === undefined,
+          (error) =>
+            Effect.fail(new CliError.UserError({ cause: error, userMessage: error.message })),
+        ),
       );
     }),
   ),
@@ -962,6 +976,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
         (error) =>
           new CliUpdateError({
             reason: `s2code@${targetVersion} is installed but the background service could not be ${restartService ? "updated" : "pointed at it"}: ${error.message}`,
+            cause: error,
           }),
       ),
     );

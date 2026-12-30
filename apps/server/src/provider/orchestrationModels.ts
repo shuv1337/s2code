@@ -1,7 +1,7 @@
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { Project } from "@t3tools/contracts/project";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   isProviderAvailable,
   type ServerProvider,
@@ -14,7 +14,6 @@ import {
 import { sanitizeProviderDiagnostic } from "@t3tools/provider-core/server/failure";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { usageLimitInstanceIssue } from "@t3tools/shared/usageLimits";
-import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 
 export type ModelPreferences =
   | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
@@ -78,21 +77,35 @@ export function providerConstraints(
   return constraints;
 }
 
+export function supportsSharedResearch({
+  driver,
+  supportedRuntimeModes,
+}: Pick<ServerProvider, "driver" | "supportedRuntimeModes">): boolean {
+  // Only Codex and Claude enforce `sandboxPolicy: { type: "readOnly" }` across all runtime modes;
+  // other drivers ignore it, rely on workspace-write sandboxes, or defer to user prompts.
+  // Codex advertises read-only sandbox support as Supervised.
+  if (driver === "claudeAgent") return true;
+  if (driver === "codex") {
+    return !supportedRuntimeModes?.length || supportedRuntimeModes.includes("approval-required");
+  }
+  return false;
+}
+
 /** Provisional placement uses the full visible catalog. Explicit selections never fall back. */
 export function selectProjectModel(input: {
   readonly project: Project | undefined;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly capable: ReadonlySet<ProviderInstanceId>;
   readonly settings: ServerSettings;
-  readonly runtimeMode: RuntimeMode;
   readonly now: number;
+  readonly runtimeMode?: RuntimeMode;
+  readonly research?: boolean;
   readonly explicit?: ModelSelection | undefined;
   readonly inherited?: ModelSelection | undefined;
 }): ModelSelection | undefined {
   const { project, settings, capable, now, explicit, inherited } = input;
   const providers = withWorkspaceModels(input.providers, project?.workspaceRoot);
   const projectId = project?.id ?? null;
-  const maxRank = runtimeModeRank(input.runtimeMode);
   const preferred = resolveProjectSettings(settings, projectId, project).settings
     .defaultModelSelection;
   let fallback: ModelSelection | undefined;
@@ -102,8 +115,11 @@ export function selectProjectModel(input: {
     if (
       !resolveProjectProviderInstanceEnabled(settings, projectId, instanceId) ||
       providerConstraints(provider, capable.has(instanceId)).length > 0 ||
+      (input.research && !supportsSharedResearch(provider)) ||
       (supportedRuntimeModes?.length &&
-        !supportedRuntimeModes.some((mode) => runtimeModeRank(mode) <= maxRank))
+        !supportedRuntimeModes.some(
+          (mode) => !isRuntimeModeAbove(mode, input.runtimeMode ?? "approval-required"),
+        ))
     )
       continue;
     for (const { slug: model } of visibleModels(

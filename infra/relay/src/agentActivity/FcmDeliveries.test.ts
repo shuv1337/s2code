@@ -160,20 +160,27 @@ function harness() {
         }),
     }),
     Layer.succeed(EnvironmentLinks.EnvironmentLinks, {
-      upsert: () => Effect.void,
-      listDeliveryUsersForEnvironment: (input) =>
-        Effect.sync(() =>
-          current.linked && !current.revokedEnvironments.includes(input.environmentId)
-            ? [
-                {
-                  userId: "user",
-                  notificationsEnabled: !current.mutedEnvironments.includes(input.environmentId),
-                  liveActivitiesEnabled: !current.notificationOnlyEnvironments.includes(
-                    input.environmentId,
-                  ),
-                },
-              ]
-            : [],
+      upsert: () => Effect.succeed(true),
+      listDeliveryPreferences: (input) =>
+        Effect.sync(
+          () =>
+            new Map(
+              input.environmentIds.flatMap((environmentId) =>
+                current.linked && !current.revokedEnvironments.includes(environmentId)
+                  ? [
+                      [
+                        environmentId,
+                        {
+                          environmentId,
+                          notificationsEnabled: !current.mutedEnvironments.includes(environmentId),
+                          liveActivitiesEnabled:
+                            !current.notificationOnlyEnvironments.includes(environmentId),
+                        },
+                      ] as const,
+                    ]
+                  : [],
+              ),
+            ),
         ),
       listForUser: () => Effect.succeed([]),
       findActiveManagedForEnvironment: () => Effect.succeed([]),

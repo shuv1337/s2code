@@ -284,6 +284,9 @@ import { assertClaudeBackgroundMcpTaskOutput } from "./claude_background_mcp_tas
 import { claudeAutoModeBlockedInput } from "./claude_auto_mode_blocked/input.ts";
 import { assertClaudeAutoModeBlockedOutput } from "./claude_auto_mode_blocked/output.ts";
 
+import { claudeCompactBetweenTurnsInput } from "./claude_compact_between_turns/input.ts";
+import { assertClaudeCompactBetweenTurnsOutput } from "./claude_compact_between_turns/output.ts";
+
 export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixture> = [
   {
     name: "grok_auto_blocked_command",
@@ -498,6 +501,21 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         ),
         modelSelection: CLAUDE_MODEL_SELECTION,
         assertOutput: assertClaudeCompactAfterPeerTurnOutput,
+      },
+    ],
+  },
+  {
+    name: "claude_compact_between_turns",
+    buildInput: claudeCompactBetweenTurnsInput,
+    providers: [
+      {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        transcriptFile: new URL(
+          "./claude_compact_between_turns/claude_transcript.ndjson",
+          import.meta.url,
+        ),
+        modelSelection: CLAUDE_MODEL_SELECTION,
+        assertOutput: assertClaudeCompactBetweenTurnsOutput,
       },
     ],
   },

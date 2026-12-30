@@ -364,6 +364,37 @@ it.effect("t3_mcp_server_update sets how a command server starts, in its own sco
   );
 });
 
+it.effect("an agent can switch s2code attribution on and off and read the current preference", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    for (const enabled of [true, false]) {
+      const updated = yield* toolkit
+        .handle("t3_environment_preferences_update", {
+          s2codeAttributionEnabled: enabled,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      expect(updated.at(-1)?.result).toMatchObject({ s2codeAttributionEnabled: enabled });
+      const read = yield* toolkit
+        .handle("t3_environment_read", {})
+        .pipe(Stream.unwrap, Stream.runCollect);
+      expect(read.at(-1)?.result).toMatchObject({
+        preferences: { s2codeAttributionEnabled: enabled },
+      });
+    }
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            settingsLayer: realSettingsLayer(),
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
 it("preferences cuts writing-style instructions at a whole grapheme", () => {
   const view = (customInstructions: string) =>
     EnvironmentHandlers.preferences({

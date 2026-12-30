@@ -1,3 +1,4 @@
+import { S2CODE_COMMIT_TRAILER } from "@t3tools/shared/productIdentity";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import {
@@ -336,7 +337,11 @@ it.effect(
         "/ws/api": identityOf("acme/api"),
       };
       const detailCwds: Array<string> = [];
+      let projectReads = 0;
       const service = yield* makeService({
+        onProjectRead: () => {
+          projectReads += 1;
+        },
         projects: [
           {
             ...project({ id: "p1", title: "workspace", workspaceRoot: "/ws" }),
@@ -381,6 +386,7 @@ it.effect(
           .toSorted(),
         ["p1 acme/api#2", "p1 acme/web#1"],
       );
+      projectReads = 0;
       const { stats } = yield* service.listStats({
         refs: [
           { projectId: "p1" as ProjectId, repository: "acme/web", number: 7 },
@@ -391,6 +397,8 @@ it.effect(
           { projectId: "p2" as ProjectId, repository: "acme/api", number: 7 },
         ],
       });
+      // One read per project, however many of its pull requests are in the batch.
+      assert.strictEqual(projectReads, 2);
       assert.deepStrictEqual(
         stats
           .map(
@@ -1108,39 +1116,44 @@ it.effect("routing verifies the current account on the requested host without ca
   }),
 );
 
-it.effect(
-  "asks to remove agent credits on merge only from a host that rewrites merge messages",
-  () =>
-    Effect.gen(function* () {
-      const asked: Array<boolean | undefined> = [];
-      const runAction: PullRequestProviderApi["runAction"] = (input) =>
-        Effect.sync(() => {
-          asked.push(input.removeAgentCreditsOnMerge);
-        });
-      for (const rewrites of [true, false]) {
-        const service = yield* makeService({
-          settings: { ...DEFAULT_SERVER_SETTINGS, removeAgentCreditsOnMerge: true },
-          projects: [
-            project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
-          ],
-          providers: [
-            fakePullRequestProvider(SourceControlProviderKind.make("github"), {
-              runAction,
-              getChangeRequestSummary: () =>
-                Effect.succeed(changeRequest(1, "2026-09-03T00:00:00Z")),
-              ...(rewrites ? { mergeMessageRewrite: (message: string) => message } : {}),
-            }),
-          ],
-        });
-        yield* service.runAction({
-          projectId: "p1" as ProjectId,
-          repository: "acme/web",
-          number: 1,
-          action: "merge",
-        });
-      }
-      assert.deepStrictEqual(asked, [true, undefined]);
-    }),
+it.effect("applies the selected attribution only on hosts that can rewrite merge messages", () =>
+  Effect.gen(function* () {
+    const asked: Array<string | undefined> = [];
+    const runAction: PullRequestProviderApi["runAction"] = (input) =>
+      Effect.sync(() => {
+        asked.push(input.rewriteMergeMessage?.("Details\n\nGenerated with Codex", "commit-body"));
+      });
+    for (const [rewrites, s2codeAttributionEnabled] of [
+      [true, false],
+      [true, true],
+      [false, true],
+    ] as const) {
+      const service = yield* makeService({
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          removeAgentCreditsOnMerge: true,
+          s2codeAttributionEnabled,
+        },
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            runAction,
+            getChangeRequestSummary: () => Effect.succeed(changeRequest(1, "2026-09-03T00:00:00Z")),
+            ...(rewrites ? { mergeMessageRewrite: () => "cleaned" } : {}),
+          }),
+        ],
+      });
+      yield* service.runAction({
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 1,
+        action: "merge",
+      });
+    }
+    assert.deepStrictEqual(asked, ["cleaned", "Details\n\n" + S2CODE_COMMIT_TRAILER, undefined]);
+  }),
 );
 
 it.effect(
@@ -1817,7 +1830,7 @@ it.effect("routes a hosted reference to another repository through a project on 
         { projectId: "frontend" as ProjectId, host: "github.com", repository: "acme/api", number },
         { recoverTransientFailure: false },
       );
-    assert.isAbove(readsPerReference, 2);
+    assert.strictEqual(readsPerReference, 2);
     yield* service.withSharedProjectReads(Effect.all([read(8), read(9), read(10)]));
     // One read of the project and one of the host's projects, for all three references.
     assert.strictEqual(projectReads, readsPerReference + 2);
