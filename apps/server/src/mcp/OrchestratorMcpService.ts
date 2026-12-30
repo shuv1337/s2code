@@ -5790,6 +5790,7 @@ const make = Effect.gen(function* () {
           `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
         );
       }
+      const waitingOnQuestion = result.waitingOnQuestion === true;
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
@@ -5799,17 +5800,23 @@ const make = Effect.gen(function* () {
         status: result.run.status,
         delivery: result.delivery,
         ...(result.read === undefined ? {} : { read: result.read }),
+        ...(waitingOnQuestion ? { waitingOnQuestion: true as const } : {}),
         // Fresh and result-asking sends always wait for their own turn, so nothing can deliver them sooner.
         ...(input.mode === "queue" &&
-        !input.freshContext &&
-        input.outputSchema === undefined &&
-        input.threadId !== parent?.thread.id
+        ((waitingOnQuestion && result.delivery === "queued") ||
+          (!input.freshContext &&
+            input.outputSchema === undefined &&
+            input.threadId !== parent?.thread.id))
           ? {
-              next: orchestratorMcpQueueSendNext(result.delivery, {
-                ...(scope.client?.linked === true ? { environmentId: scope.environmentId } : {}),
-                threadId: input.threadId,
-                queuedRunId: result.run.id,
-              }),
+              next: orchestratorMcpQueueSendNext(
+                result.delivery,
+                {
+                  ...(scope.client?.linked === true ? { environmentId: scope.environmentId } : {}),
+                  threadId: input.threadId,
+                  queuedRunId: result.run.id,
+                },
+                waitingOnQuestion,
+              ),
             }
           : {}),
       } satisfies OrchestratorMcpThreadSendResult;

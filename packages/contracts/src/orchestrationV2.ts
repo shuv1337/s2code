@@ -1014,6 +1014,8 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  /** Held solely behind a pending message-backed user question; cleared on Stop, failure, or release. */
+  questionHeld: Schema.optional(Schema.Literal(true)),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
@@ -1924,6 +1926,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   ),
   /** The fresh scheduled session whose question this message answers, which it continues. */
   askingProviderThreadId: Schema.optional(ProviderThreadId),
+  /** Server-stamped on a message-mode question answer; cleared if the queued text is edited. */
+  answersQuestionRequestId: Schema.optional(RuntimeRequestId),
 });
 export type OrchestrationV2ConversationMessage = typeof OrchestrationV2ConversationMessage.Type;
 
@@ -4229,7 +4233,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     queuedRunId: RunId,
     targetRunId: RunId,
-    /** A scheduled task's own promotion: refused unless it steers the turn as is. */
+    /** An unattended or agent-originated promotion: refused unless it steers the turn as is. */
     unattended: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
