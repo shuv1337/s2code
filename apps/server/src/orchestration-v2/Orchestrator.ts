@@ -1425,6 +1425,18 @@ function nextQueuedRun(
   );
 }
 
+function pendingMessageQuestionRequestIds(
+  runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>,
+): Array<RuntimeRequestId> {
+  return runtimeRequests.flatMap((request) =>
+    request.status === "pending" &&
+    request.kind === "user_input" &&
+    request.responseCapability.type === "message"
+      ? [request.id]
+      : [],
+  );
+}
+
 // Delegated completions, monitor notifications and queued messages that name no model never choose a
 // model, so a queued one runs on the thread's current pick rather than the one frozen at queue time.
 function followsCurrentConversation(
@@ -3394,7 +3406,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.deletedAt !== null ||
         // A thread waiting to move, moving or moved starts nothing more here.
         (projection.thread.handoff !== undefined && projection.thread.handoff.state !== "failed") ||
-        projection.runs.some(isActiveRun)
+        projection.runs.some(isActiveRun) ||
+        (options?.userStarted !== true &&
+          pendingMessageQuestionRequestIds(projection.runtimeRequests).length > 0)
       ) {
         return;
       }
@@ -4572,9 +4586,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (held.length === 0) return;
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
-      ["runs", "messages", "turnItems"],
+      ["runs", "messages", "turnItems", "runtimeRequests"],
       {
         messageIds: held.map((run) => run.userMessageId),
+        runtimeRequestStatuses: ["pending"],
         turnItemTypes: ["run_interrupt_request"],
         turnItemStatuses: ["completed"],
         turnItemRunIds: [completed.id],
@@ -4585,7 +4600,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       latestExecutedRun(projection.runs)?.id !== completed.id ||
       projection.turnItems.length > 0 ||
-      worktreeSetupPending(projection)
+      worktreeSetupPending(projection) ||
+      pendingMessageQuestionRequestIds(projection.runtimeRequests).length > 0
     )
       return;
     const { messages } = projection;
@@ -10490,6 +10506,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? dispatchProviderThread(projection, { ...command, delegatedCompletion }, freshContext)
         : projection.providerThreads.find((candidate) => candidate.id === askingProviderThreadId);
     const activeRun = projection.runs.find(isActiveRun);
+    const pendingMessageQuestionIds =
+      command.creationSource === "mcp" &&
+      command.steerFollowUpOfRunId === undefined &&
+      command.restartContinuationOfRunId === undefined
+        ? pendingMessageQuestionRequestIds(projection.runtimeRequests)
+        : [];
+    // An async/recovered question still awaits the user's answer: refuse implicit/steer MCP sends
+    // without consuming the receipt, and hold explicit queue sends until the answer turn completes.
+    if (
+      activeRun === undefined &&
+      pendingMessageQuestionIds.length > 0 &&
+      command.explicitQueue !== true
+    ) {
+      return yield* new OrchestratorSteerBlockedByQuestionError({
+        commandId: command.commandId,
+        threadId: command.threadId,
+        requestIds: pendingMessageQuestionIds,
+      });
+    }
+    const waitingOnMessageQuestion =
+      activeRun === undefined &&
+      pendingMessageQuestionIds.length > 0 &&
+      command.explicitQueue === true;
     // Messages after failed or stopped worktree setup must wait for a worktree,
     // rather than start in the project checkout.
     const latestRun = latestExecutedRun(projection.runs);
@@ -10533,7 +10572,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode.type === "defer_start" ||
       dispatchMode.type === "start_immediately" ||
       dispatchMode.type === "queue_after_active";
-    const shouldQueue = queueBehindRun !== undefined && startsOrQueuesRun;
+    const shouldQueue =
+      (queueBehindRun !== undefined || waitingOnMessageQuestion) && startsOrQueuesRun;
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.
@@ -10548,7 +10588,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       shouldQueue &&
       // A steer whose run ended keeps the thread's selection, as it did before it queued.
-      queueBehindRun !== steerFollowUpSource &&
+      (steerFollowUpSource === undefined || queueBehindRun !== steerFollowUpSource) &&
       steerWhenReadyRunId === undefined &&
       command.modelSelection === undefined &&
       queuedRunStop === undefined &&
@@ -10651,10 +10691,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const queueProviderThread =
         activeProviderThread ??
-        projection.providerThreads.find(
-          (candidate) => candidate.id === queueBehindRun.providerThreadId,
-        );
-      if (queueProviderThread === undefined) {
+        (queueBehindRun === undefined
+          ? projection.providerThreads.find(
+              (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+            )
+          : projection.providerThreads.find(
+              (candidate) => candidate.id === queueBehindRun.providerThreadId,
+            ));
+      if (queueProviderThread === undefined && queueBehindRun !== undefined) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -10666,7 +10710,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
       const targetProviderThread = freshContext
         ? undefined
-        : modelSelection.instanceId === queueProviderThread.providerInstanceId
+        : queueProviderThread !== undefined &&
+            modelSelection.instanceId === queueProviderThread.providerInstanceId
           ? queueProviderThread
           : rootProviderThreadsForProvider(
               projection,
@@ -10718,7 +10763,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const attemptId = idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
       const rootNodeId = idAllocator.derive.rootNode({ runId });
       const checkpointScope =
-        queueBehindRun.status === "preparing" || worktreeMissingRun !== undefined
+        queueBehindRun?.status === "preparing" || worktreeMissingRun !== undefined
           ? null
           : yield* resolveCheckpointCwd(projection.thread, modelSelection).pipe(
               Effect.flatMap((cwd) =>
@@ -10791,6 +10836,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
         ...(worktreeMissingRun !== undefined ||
+        waitingOnMessageQuestion ||
         stoppedFollowUp ||
         steerFollowUpSource?.status === "cancelled" ||
         (heldRunsToRelease.length === 0 &&

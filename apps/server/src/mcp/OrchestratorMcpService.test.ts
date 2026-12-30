@@ -62,10 +62,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -82,6 +84,7 @@ import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderRuntimeRecoveryService from "../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   DispatchModeLimit,
@@ -104,10 +107,15 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
+import * as McpToolAccess from "./McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as ToolFailures from "./ToolFailures.ts";
 import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
+import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
+import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
@@ -519,6 +527,7 @@ const layerIsolatedMcpEnvironment = (options: {
   readonly settings?: TestServerSettingsInput;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly adapters: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>;
+  readonly dbPath?: string;
   readonly wrapThreads?: (
     real: ThreadManagementService.ThreadManagementService["Service"],
   ) => ThreadManagementService.ThreadManagementService["Service"];
@@ -530,7 +539,11 @@ const layerIsolatedMcpEnvironment = (options: {
   const layerConfig = ServerConfig.layerTest(process.cwd(), {
     prefix: `t3-${options.name}-`,
   }).pipe(Layer.provide(NodeServices.layer));
-  const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
+  const layerDatabase = (
+    options.dbPath === undefined
+      ? SqlitePersistence.layerMemory
+      : SqlitePersistence.layerFromPath(options.dbPath)
+  ).pipe(Layer.provide(NodeServices.layer));
   const layerSettings = ServerSettings.layerTest(options.settings ?? {});
   const layerAdapters = ProviderAdapterRegistry.layerFromAdapters(options.adapters);
   const layerStores = Layer.mergeAll(
@@ -5956,6 +5969,889 @@ describe("OrchestratorMcpService thread stop", () => {
         );
       }).pipe(Effect.provide(layerTest));
     }),
+  );
+
+  const makeQuestionDeliveryAdapter = (cwd: string) => {
+    const startedTurns: Array<{
+      readonly threadId: ThreadId;
+      readonly providerThreadId: ProviderThreadId;
+      readonly providerTurnId: ProviderTurnId;
+      readonly runOrdinal: number;
+      readonly text: string;
+      readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterEvent>;
+    }> = [];
+    const steeredTexts: Array<string> = [];
+    const answeredRequests: Array<{
+      readonly requestId: RuntimeRequestId;
+      readonly answers: unknown;
+    }> = [];
+    const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
+      instanceId,
+      driver,
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+      openSession: (input) =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+          return {
+            instanceId,
+            driver,
+            providerSessionId: input.providerSessionId,
+            providerSession: {
+              id: input.providerSessionId,
+              driver,
+              providerInstanceId: instanceId,
+              status: "ready",
+              cwd,
+              model: modelSelection.model,
+              capabilities: CodexProviderCapabilities,
+              createdAt: now,
+              updatedAt: now,
+              lastError: null,
+            },
+            events: Stream.fromQueue(events),
+            ensureThread: ({ threadId: appThreadId }) =>
+              Effect.succeed({
+                id: ProviderThreadId.make(`provider-thread:${appThreadId}`),
+                driver,
+                providerInstanceId: instanceId,
+                providerSessionId: input.providerSessionId,
+                appThreadId,
+                ownerNodeId: null,
+                nativeThreadRef: { driver, nativeId: `native:${appThreadId}`, strength: "strong" },
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: null,
+                lastRunOrdinal: null,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+              }),
+            resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+            startTurn: (turn) =>
+              Effect.gen(function* () {
+                const startedAt = yield* DateTime.now;
+                const providerTurnId = ProviderTurnId.make(`provider-turn:${turn.attemptId}`);
+                startedTurns.push({
+                  threadId: turn.threadId,
+                  providerThreadId: turn.providerThread.id,
+                  providerTurnId,
+                  runOrdinal: turn.runOrdinal,
+                  text: turn.message.text,
+                  events,
+                });
+                yield* Queue.offer(events, {
+                  type: "provider_turn.updated",
+                  driver,
+                  providerTurn: {
+                    id: providerTurnId,
+                    providerThreadId: turn.providerThread.id,
+                    nodeId: turn.rootNodeId,
+                    runAttemptId: turn.attemptId,
+                    nativeTurnRef: null,
+                    ordinal: turn.providerTurnOrdinal,
+                    status: "running",
+                    startedAt,
+                    completedAt: null,
+                  },
+                });
+              }),
+            steerTurn: (steer) =>
+              Effect.sync(() => {
+                steeredTexts.push(steer.message.text);
+              }),
+            interruptTurn: () => Effect.void,
+            respondToRuntimeRequest: (response) =>
+              Effect.sync(() => {
+                answeredRequests.push({
+                  requestId: response.requestId,
+                  answers: response.answers,
+                });
+              }),
+            readThreadSnapshot: () => Effect.die("unused"),
+            rollbackThread: () => Effect.die("unused"),
+            forkThread: () => Effect.die("unused"),
+          };
+        }),
+    };
+    const completeTurn = (
+      turn: (typeof startedTurns)[number],
+      options?: { readonly expectNextTurn?: boolean },
+    ) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const completedAt = yield* DateTime.now;
+        const projection = yield* orchestrator.getThreadProjection(turn.threadId);
+        const providerTurn = projection.providerTurns.find(
+          (candidate) => candidate.id === turn.providerTurnId,
+        )!;
+        const turnEnded = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.threadId === turn.threadId &&
+              event.payload.ordinal === turn.runOrdinal &&
+              (event.payload.status === "waiting" || event.payload.status === "completed"),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const runCompleted = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.threadId === turn.threadId &&
+              event.payload.ordinal === turn.runOrdinal &&
+              event.payload.status === "completed",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const nextStarting =
+          options?.expectNextTurn === true
+            ? yield* orchestrator.streamDomainEvents.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "run.updated" &&
+                    event.threadId === turn.threadId &&
+                    event.payload.ordinal > turn.runOrdinal &&
+                    event.payload.status === "starting",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+                Effect.forkScoped({ startImmediately: true }),
+              )
+            : undefined;
+        const nextRunning =
+          options?.expectNextTurn === true
+            ? yield* orchestrator.streamDomainEvents.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "provider-turn.updated" &&
+                    event.threadId === turn.threadId &&
+                    event.payload.id !== turn.providerTurnId &&
+                    event.payload.status === "running",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+                Effect.forkScoped({ startImmediately: true }),
+              )
+            : undefined;
+        yield* Queue.offer(turn.events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...providerTurn, status: "completed", completedAt },
+        });
+        yield* Queue.offer(turn.events, {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.providerTurnId,
+          runOrdinal: turn.runOrdinal,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* Fiber.join(turnEnded);
+        yield* worker.drain();
+        yield* Fiber.join(runCompleted);
+        if (nextStarting !== undefined) {
+          yield* Fiber.join(nextStarting);
+        }
+        yield* worker.drain();
+        if (nextRunning !== undefined) {
+          yield* Fiber.join(nextRunning);
+        }
+      });
+    return { adapter, startedTurns, steeredTexts, answeredRequests, completeTurn };
+  };
+
+  const seedLiveQuestion = Effect.fnUntraced(function* (
+    parentThreadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const projection = yield* orchestrator.getThreadProjection(parentThreadId);
+    const run = projection.runs.at(-1)!;
+    const providerTurn = projection.providerTurns.find(
+      (candidate) => candidate.runAttemptId === run.activeAttemptId,
+    )!;
+    const session = projection.providerSessions[0]!;
+    const questionNodeId = NodeId.make(`node:${requestId}`);
+    const questionItemId = TurnItemId.make(`item:${requestId}`);
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`event:node:${requestId}`),
+          type: "node.updated",
+          threadId: parentThreadId,
+          runId: run.id,
+          nodeId: questionNodeId,
+          occurredAt: now,
+          payload: {
+            id: questionNodeId,
+            threadId: parentThreadId,
+            runId: run.id,
+            parentNodeId: run.rootNodeId,
+            rootNodeId: run.rootNodeId!,
+            kind: "user_input_request",
+            status: "waiting",
+            countsForRun: false,
+            providerThreadId: run.providerThreadId,
+            providerTurnId: providerTurn.id,
+            nativeItemRef: null,
+            runtimeRequestId: requestId,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`event:request:${requestId}`),
+          type: "runtime-request.updated",
+          threadId: parentThreadId,
+          runId: run.id,
+          nodeId: questionNodeId,
+          occurredAt: now,
+          payload: {
+            id: requestId,
+            nodeId: questionNodeId,
+            providerTurnId: providerTurn.id,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "live", providerSessionId: session.id },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`event:item:${requestId}`),
+          type: "turn-item.updated",
+          threadId: parentThreadId,
+          runId: run.id,
+          nodeId: questionNodeId,
+          occurredAt: now,
+          payload: {
+            id: questionItemId,
+            type: "user_input_request",
+            threadId: parentThreadId,
+            runId: run.id,
+            nodeId: questionNodeId,
+            providerThreadId: run.providerThreadId,
+            providerTurnId: providerTurn.id,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: projection.turnItems.length + 1,
+            status: "waiting",
+            title: "Question",
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            requestId,
+            questions: [
+              {
+                id: "choice",
+                header: "Choice",
+                question: "Which option?",
+                options: [{ label: "Option A", description: "A" }],
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+
+  const startLiveThread = Effect.fnUntraced(function* (input: {
+    readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
+    readonly title: string;
+    readonly cwd: string;
+    readonly runtimeMode: "full-access" | "approval-required";
+    readonly prompt: string;
+    readonly parentThreadId?: ThreadId;
+  }) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`create:${input.threadId}`),
+      threadId: input.threadId,
+      projectId: input.projectId,
+      title: input.title,
+      modelSelection,
+      runtimeMode: input.runtimeMode,
+      interactionMode: "default",
+      branch: null,
+      worktreePath: input.cwd,
+      ...(input.parentThreadId === undefined
+        ? {}
+        : {
+            lineage: {
+              parentThreadId: input.parentThreadId,
+              relationshipToParent: "subagent" as const,
+              rootThreadId: input.parentThreadId,
+            },
+          }),
+      createdBy: input.parentThreadId === undefined ? "user" : "agent",
+      creationSource: input.parentThreadId === undefined ? "web" : "mcp",
+    });
+    const running = yield* orchestrator.streamDomainEvents.pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "provider-turn.updated" &&
+          event.threadId === input.threadId &&
+          event.payload.status === "running",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`start:${input.threadId}`),
+      threadId: input.threadId,
+      messageId: MessageId.make(`message:start:${input.threadId}`),
+      text: input.prompt,
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* worker.drain();
+    yield* Fiber.join(running);
+  });
+
+  it.effect(
+    "t3_thread_send(mode: queue) queues a child update while parent awaits a live user question and delivers after the answer",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("mcp-child-queue-live-question");
+        const { adapter, startedTurns, steeredTexts, answeredRequests, completeTurn } =
+          makeQuestionDeliveryAdapter(cwd);
+        const layerBase = layerIsolatedMcpEnvironment({
+          name: "mcp-child-queue-live-question",
+          adapters: [adapter],
+        });
+        const layerToolkit = McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer).pipe(
+          Layer.provideMerge(layerBase),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const toolkit = yield* OrchestratorToolkit;
+          const projectId = ProjectId.make("project:child-queue-live-question");
+          const parentThreadId = ThreadId.make("thread:parent-live-q");
+          const childThreadId = ThreadId.make("thread:child-live-q");
+          const narrowChildThreadId = ThreadId.make("thread:narrow-child-live-q");
+          const requestId = RuntimeRequestId.make("request:parent-live-q");
+
+          yield* startLiveThread({
+            threadId: parentThreadId,
+            projectId,
+            title: "Parent",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Ask user before proceeding",
+          });
+          yield* startLiveThread({
+            threadId: childThreadId,
+            projectId,
+            title: "Child",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Run child task",
+            parentThreadId,
+          });
+          yield* startLiveThread({
+            threadId: narrowChildThreadId,
+            projectId,
+            title: "Narrow child",
+            cwd,
+            runtimeMode: "approval-required",
+            prompt: "Run narrow child task",
+            parentThreadId,
+          });
+          yield* seedLiveQuestion(parentThreadId, requestId);
+
+          const makeChildScope = (callerId: ThreadId, session: string): McpInvocationScope => ({
+            environmentId: defaultEnvDescriptor.environmentId,
+            requestNamespace: session,
+            thread: {
+              threadId: callerId,
+              providerSessionId: session,
+              providerInstanceId: instanceId,
+              subagent: true,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          });
+          const childScope = makeChildScope(childThreadId, "provider-session:child-live-q");
+          const narrowScope = makeChildScope(
+            narrowChildThreadId,
+            "provider-session:narrow-child-live-q",
+          );
+          const callSend = (
+            scope: McpInvocationScope,
+            params: {
+              readonly threadId: ThreadId;
+              readonly message: string;
+              readonly mode?: "auto" | "queue" | "steer" | "restart";
+              readonly clientRequestId?: string;
+            },
+          ) =>
+            toolkit
+              .handle("t3_thread_send", params)
+              .pipe(
+                Stream.unwrap,
+                Stream.run(Sink.last()),
+                Effect.flatMap(Effect.fromOption),
+                Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+                Effect.provideService(ToolFailures.ToolCallFailure, {}),
+              );
+          const expectFailure = (outcome: Effect.Success<ReturnType<typeof callSend>>) => {
+            assert.isTrue(outcome.isFailure);
+            if (
+              !outcome.isFailure ||
+              !("_tag" in outcome.result) ||
+              outcome.result._tag !== "OrchestratorMcpFailure"
+            ) {
+              throw new Error(`Expected OrchestratorMcpFailure, got ${JSON.stringify(outcome)}`);
+            }
+            return outcome.result;
+          };
+          const expectSuccess = (outcome: Effect.Success<ReturnType<typeof callSend>>) => {
+            assert.isFalse(outcome.isFailure);
+            if (outcome.isFailure || !("delivery" in outcome.result)) {
+              throw new Error(`Expected success, got ${JSON.stringify(outcome)}`);
+            }
+            return outcome.result;
+          };
+
+          // Explicit steer and implicit auto both refuse while the parent awaits the user's question.
+          const steerFailure = expectFailure(
+            yield* callSend(childScope, {
+              threadId: parentThreadId,
+              message: "Steer status update",
+              mode: "steer",
+            }),
+          );
+          assert.equal(steerFailure.code, "thread_not_sendable");
+          assert.include(steerFailure.message, "t3_pending_request");
+          assert.include(steerFailure.message, 'mode: "queue"');
+
+          const autoFailure = expectFailure(
+            yield* callSend(childScope, {
+              threadId: parentThreadId,
+              message: "Child progress: tests passing",
+              mode: "auto",
+              clientRequestId: "child-upd-1",
+            }),
+          );
+          assert.equal(autoFailure.code, "thread_not_sendable");
+
+          // Explicit queue succeeds (even reusing the clientRequestId from the unrecorded refusal)
+          // and leaves the pending user question completely untouched.
+          const queued = expectSuccess(
+            yield* callSend(childScope, {
+              threadId: parentThreadId,
+              message: "Child progress: tests passing",
+              mode: "queue",
+              clientRequestId: "child-upd-1",
+            }),
+          );
+          assert.equal(queued.delivery, "queued");
+          assert.equal(queued.status, "queued");
+          assert.deepEqual(steeredTexts, []);
+          assert.deepEqual(answeredRequests, []);
+
+          // Idempotent retry under the same clientRequestId returns the same queued run without duplicating.
+          const replayed = expectSuccess(
+            yield* callSend(childScope, {
+              threadId: parentThreadId,
+              message: "Child progress: tests passing",
+              mode: "queue",
+              clientRequestId: "child-upd-1",
+            }),
+          );
+          assert.equal(replayed.runId, queued.runId);
+          assert.equal(replayed.messageId, queued.messageId);
+
+          // Reusing the same clientRequestId for a different message is rejected.
+          const conflict = expectFailure(
+            yield* callSend(childScope, {
+              threadId: parentThreadId,
+              message: "Different status update",
+              mode: "queue",
+              clientRequestId: "child-upd-1",
+            }),
+          );
+          assert.equal(conflict.code, "invalid_request");
+
+          // Access ceilings remain strictly enforced via McpToolAccess.writesThreads.
+          const escalated = expectFailure(
+            yield* callSend(narrowScope, {
+              threadId: parentThreadId,
+              message: "Narrow child update",
+              mode: "queue",
+              clientRequestId: "narrow-upd-1",
+            }),
+          );
+          assert.equal(escalated.code, "runtime_mode_escalation_denied");
+
+          // Verify pending question is untouched and only one queued run exists on parent.
+          const beforeAnswer = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.equal(beforeAnswer.runtimeRequests[0]?.status, "pending");
+          assert.equal(beforeAnswer.runs.filter((run) => run.status === "queued").length, 1);
+
+          // User answers the pending question and the parent finishes turn 1.
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make("answer:parent-live-q"),
+            threadId: parentThreadId,
+            requestId,
+            answers: { choice: "Option A" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          assert.deepEqual(answeredRequests, [{ requestId, answers: { choice: "Option A" } }]);
+
+          const parentTurn1 = startedTurns.find((turn) => turn.threadId === parentThreadId)!;
+          yield* completeTurn(parentTurn1, { expectNextTurn: true });
+
+          // Queued child update starts automatically as turn 2 once turn 1 completes.
+          const parentStartedTexts = startedTurns
+            .filter((turn) => turn.threadId === parentThreadId)
+            .map((turn) => turn.text);
+          assert.equal(parentStartedTexts.length, 2);
+          assert.equal(parentStartedTexts[0], "Ask user before proceeding");
+          assert.include(parentStartedTexts[1]!, "Child progress: tests passing");
+        }).pipe(Effect.provide(layerToolkit));
+      }),
+  );
+
+  it.effect(
+    "t3_thread_send(mode: queue) survives server restart while parent awaits a user question and delivers after the answer",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-mcp-child-queue-restart-",
+        });
+        const dbPath = path.join(tempDir, "statev2.sqlite");
+        const cwd = yield* checkpointWorkspace("mcp-child-queue-restart");
+        const projectId = ProjectId.make("project:child-queue-restart");
+        const parentThreadId = ThreadId.make("thread:parent-restart-q");
+        const childThreadId = ThreadId.make("thread:child-restart-q");
+        const replacementChildThreadId = ThreadId.make("thread:replacement-child-restart-q");
+        const narrowChildThreadId = ThreadId.make("thread:narrow-child-restart-q");
+        const requestId = RuntimeRequestId.make("request:parent-restart-q");
+
+        const makeChildScope = (callerId: ThreadId, session: string): McpInvocationScope => ({
+          environmentId: defaultEnvDescriptor.environmentId,
+          requestNamespace: session,
+          thread: {
+            threadId: callerId,
+            providerSessionId: session,
+            providerInstanceId: instanceId,
+            subagent: true,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        });
+        const childScope = makeChildScope(childThreadId, "provider-session:child-restart-q");
+        const replacementScope = makeChildScope(
+          replacementChildThreadId,
+          "provider-session:replacement-child-restart-q",
+        );
+        const narrowScope = makeChildScope(
+          narrowChildThreadId,
+          "provider-session:narrow-child-restart-q",
+        );
+
+        let preRestartRunId!: RunId;
+        let preRestartMessageId!: MessageId;
+
+        // Server instance 1: parent asks a live question, child queues an update, then server stops.
+        {
+          const instance1 = makeQuestionDeliveryAdapter(cwd);
+          const layer1 = layerIsolatedMcpEnvironment({
+            name: "mcp-child-queue-restart-1",
+            adapters: [instance1.adapter],
+            dbPath,
+          });
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const orchestrator = yield* Orchestrator.OrchestratorV2;
+              const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+              yield* startLiveThread({
+                threadId: parentThreadId,
+                projectId,
+                title: "Parent",
+                cwd,
+                runtimeMode: "full-access",
+                prompt: "Ask user before proceeding",
+              });
+              yield* startLiveThread({
+                threadId: childThreadId,
+                projectId,
+                title: "Child",
+                cwd,
+                runtimeMode: "full-access",
+                prompt: "Run child task",
+                parentThreadId,
+              });
+              yield* seedLiveQuestion(parentThreadId, requestId);
+
+              const queued = yield* service.sendToThread(childScope, {
+                threadId: parentThreadId,
+                message: "Pre-restart child status update",
+                mode: "queue",
+                clientRequestId: "restart-upd-1",
+              });
+              assert.equal(queued.delivery, "queued");
+              assert.equal(queued.status, "queued");
+              preRestartRunId = queued.runId;
+              preRestartMessageId = queued.messageId;
+
+              const proj = yield* orchestrator.getThreadProjection(parentThreadId);
+              assert.equal(proj.runtimeRequests[0]?.status, "pending");
+            }).pipe(Effect.provide(layer1)),
+          );
+        }
+
+        // Server instance 2: cold restart against the same SQLite DB.
+        {
+          const instance2 = makeQuestionDeliveryAdapter(cwd);
+          const layer2Base = layerIsolatedMcpEnvironment({
+            name: "mcp-child-queue-restart-2",
+            adapters: [instance2.adapter],
+            dbPath,
+          });
+          const layer2 = McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer).pipe(
+            Layer.provideMerge(layer2Base),
+          );
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const orchestrator = yield* Orchestrator.OrchestratorV2;
+              const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+              const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+              const toolkit = yield* OrchestratorToolkit;
+
+              yield* recovery.recover;
+              yield* orchestrator.resumeQueuedRuns;
+              yield* worker.drain();
+
+              // Pending question survived as message-backed; queued child update survived held and did not start early.
+              const recovered = yield* orchestrator.getThreadProjection(parentThreadId);
+              const recoveredQuestion = recovered.runtimeRequests.find(
+                (req) => req.id === requestId,
+              );
+              assert.isDefined(recoveredQuestion);
+              assert.equal(recoveredQuestion.status, "pending");
+              assert.equal(recoveredQuestion.responseCapability.type, "message");
+              const recoveredQueued = recovered.runs.find((run) => run.id === preRestartRunId);
+              assert.isDefined(recoveredQueued);
+              assert.equal(recoveredQueued.status, "queued");
+              assert.equal(recoveredQueued.queueHeld, true);
+              assert.deepEqual(
+                instance2.startedTurns.filter((turn) => turn.threadId === parentThreadId),
+                [],
+              );
+
+              // Restart child, replacement child, and narrow child so they are live callers in instance 2.
+              const childRunning = yield* orchestrator.streamDomainEvents.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "provider-turn.updated" &&
+                    event.threadId === childThreadId &&
+                    event.payload.status === "running",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+                Effect.forkScoped({ startImmediately: true }),
+              );
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make("resume:child-restart-q"),
+                threadId: childThreadId,
+                messageId: MessageId.make("message:resume:child-restart-q"),
+                text: "Continue child work",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              });
+              yield* worker.drain();
+              yield* Fiber.join(childRunning);
+
+              yield* startLiveThread({
+                threadId: replacementChildThreadId,
+                projectId,
+                title: "Replacement child",
+                cwd,
+                runtimeMode: "full-access",
+                prompt: "Continue as replacement worker",
+                parentThreadId,
+              });
+              yield* startLiveThread({
+                threadId: narrowChildThreadId,
+                projectId,
+                title: "Narrow child",
+                cwd,
+                runtimeMode: "approval-required",
+                prompt: "Narrow worker",
+                parentThreadId,
+              });
+
+              const callSend = (
+                scope: McpInvocationScope,
+                params: {
+                  readonly threadId: ThreadId;
+                  readonly message: string;
+                  readonly mode?: "auto" | "queue" | "steer" | "restart";
+                  readonly clientRequestId?: string;
+                },
+              ) =>
+                toolkit
+                  .handle("t3_thread_send", params)
+                  .pipe(
+                    Stream.unwrap,
+                    Stream.run(Sink.last()),
+                    Effect.flatMap(Effect.fromOption),
+                    Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+                    Effect.provideService(ToolFailures.ToolCallFailure, {}),
+                  );
+              const expectFailure = (outcome: Effect.Success<ReturnType<typeof callSend>>) => {
+                assert.isTrue(outcome.isFailure);
+                if (
+                  !outcome.isFailure ||
+                  !("_tag" in outcome.result) ||
+                  outcome.result._tag !== "OrchestratorMcpFailure"
+                ) {
+                  throw new Error(
+                    `Expected OrchestratorMcpFailure, got ${JSON.stringify(outcome)}`,
+                  );
+                }
+                return outcome.result;
+              };
+              const expectSuccess = (outcome: Effect.Success<ReturnType<typeof callSend>>) => {
+                assert.isFalse(outcome.isFailure);
+                if (outcome.isFailure || !("delivery" in outcome.result)) {
+                  throw new Error(`Expected success, got ${JSON.stringify(outcome)}`);
+                }
+                return outcome.result;
+              };
+
+              // Replaying the pre-restart clientRequestId after restart is idempotent (no duplicate run).
+              const replayed = expectSuccess(
+                yield* callSend(childScope, {
+                  threadId: parentThreadId,
+                  message: "Pre-restart child status update",
+                  mode: "queue",
+                  clientRequestId: "restart-upd-1",
+                }),
+              );
+              assert.equal(replayed.runId, preRestartRunId);
+              assert.equal(replayed.messageId, preRestartMessageId);
+              assert.equal(replayed.delivery, "queued");
+
+              // While recovered message-mode question is pending, steer and auto still refuse.
+              const steerRefused = expectFailure(
+                yield* callSend(replacementScope, {
+                  threadId: parentThreadId,
+                  message: "Steer after restart",
+                  mode: "steer",
+                }),
+              );
+              assert.equal(steerRefused.code, "thread_not_sendable");
+
+              const autoRefused = expectFailure(
+                yield* callSend(replacementScope, {
+                  threadId: parentThreadId,
+                  message: "Auto after restart",
+                  mode: "auto",
+                }),
+              );
+              assert.equal(autoRefused.code, "thread_not_sendable");
+
+              // Replacement child queuing with mode: "queue" while recovered question is pending
+              // queues durably (held) without waking parent prematurely or touching the question.
+              const postRestartQueued = expectSuccess(
+                yield* callSend(replacementScope, {
+                  threadId: parentThreadId,
+                  message: "Post-restart child status update",
+                  mode: "queue",
+                  clientRequestId: "restart-upd-2",
+                }),
+              );
+              assert.equal(postRestartQueued.delivery, "queued");
+              assert.equal(postRestartQueued.status, "queued");
+
+              // Access ceilings remain enforced after restart.
+              const narrowRefused = expectFailure(
+                yield* callSend(narrowScope, {
+                  threadId: parentThreadId,
+                  message: "Escalated post-restart update",
+                  mode: "queue",
+                }),
+              );
+              assert.equal(narrowRefused.code, "runtime_mode_escalation_denied");
+
+              assert.deepEqual(
+                instance2.startedTurns.filter((turn) => turn.threadId === parentThreadId),
+                [],
+              );
+              const stillPending = yield* orchestrator.getThreadProjection(parentThreadId);
+              assert.equal(
+                stillPending.runtimeRequests.find((req) => req.id === requestId)?.status,
+                "pending",
+              );
+              assert.equal(stillPending.runs.filter((run) => run.status === "queued").length, 2);
+
+              // User answers the recovered question: answer turn runs first, then both queued updates in order.
+              yield* orchestrator.dispatch({
+                type: "runtime-request.respond",
+                commandId: CommandId.make("answer:parent-restart-q"),
+                threadId: parentThreadId,
+                requestId,
+                answers: { choice: "Option B" },
+                createdBy: "user",
+                creationSource: "web",
+              });
+              yield* worker.drain();
+
+              const parentTurns = () =>
+                instance2.startedTurns.filter((turn) => turn.threadId === parentThreadId);
+              assert.equal(parentTurns().length, 1);
+              assert.include(parentTurns()[0]!.text, "Option B");
+
+              yield* instance2.completeTurn(parentTurns()[0]!, { expectNextTurn: true });
+              assert.equal(parentTurns().length, 2);
+              assert.include(parentTurns()[1]!.text, "Pre-restart child status update");
+
+              yield* instance2.completeTurn(parentTurns()[1]!, { expectNextTurn: true });
+              assert.equal(parentTurns().length, 3);
+              assert.include(parentTurns()[2]!.text, "Post-restart child status update");
+
+              yield* instance2.completeTurn(parentTurns()[2]!);
+              assert.equal(parentTurns().length, 3);
+            }).pipe(Effect.provide(layer2)),
+          );
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
