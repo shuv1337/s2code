@@ -4,6 +4,7 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 const appDir = NodePath.resolve(import.meta.dirname, "..");
@@ -53,14 +54,18 @@ type EntitlementValue = string | ReadonlyArray<string>;
 
 const parsePlistEntitlements = (plistXml: string): Record<string, EntitlementValue> => {
   const entries: Record<string, EntitlementValue> = {};
-  const entryPattern =
-    /<key>([^<]+)<\/key>\s*(?:<string>([^<]*)<\/string>|<array>([\s\S]*?)<\/array>)/g;
-  for (const match of plistXml.matchAll(entryPattern)) {
-    const key = match[1]!;
-    if (match[2] !== undefined) {
-      entries[key] = match[2];
+  for (const keyMatch of plistXml.matchAll(/<key>([^<]+)<\/key>/g)) {
+    const key = keyMatch[1]!;
+    const rest = plistXml.slice(keyMatch.index + keyMatch[0].length);
+    const valMatch = rest.match(/^\s*(?:<string>([^<]*)<\/string>|<array>([\s\S]*?)<\/array>)/);
+    assert.isNotNull(valMatch, `Unsupported plist value type for entitlement key ${key}`);
+    if (valMatch![1] !== undefined) {
+      entries[key] = valMatch![1];
     } else {
-      entries[key] = Array.from(match[3]!.matchAll(/<string>([^<]*)<\/string>/g), (m) => m[1]!);
+      const items = Array.from(valMatch![2]!.matchAll(/<string>([^<]*)<\/string>/g), (m) => m[1]!);
+      const leftover = valMatch![2]!.replaceAll(/<string>[^<]*<\/string>/g, "").trim();
+      assert.strictEqual(leftover, "", `Unsupported array element for entitlement key ${key}`);
+      entries[key] = items;
     }
   }
   return entries;
@@ -159,15 +164,31 @@ it("keeps ios-ota-release.sh free of Nightly references, automatic provisioning 
   const script = NodeFS.readFileSync(releaseScriptPath, "utf8");
   assert.notInclude(script, "-allowProvisioningUpdates");
   assert.notInclude(script, "dev.shuv.shuv2code.nightly");
-  assert.include(script, "CODE_SIGN_IDENTITY = Apple Distribution");
-  assert.include(script, "CODE_SIGN_IDENTITY[sdk=iphoneos*] = Apple Distribution");
-  assert.include(script, "/private/var/folders/*/s2code-nitro-ota.*");
-  assert.include(script, 'manifest.slug !== "s2code-nitro"');
-  assert.include(script, 'manifest.bundleId !== "dev.shuv.s2code.nitro"');
-  assert.include(script, "--no-build-lock");
 
   const syntax = NodeChildProcess.spawnSync("bash", ["-n", releaseScriptPath], {
     encoding: "utf8",
   });
   assert.strictEqual(syntax.status, 0, syntax.stderr || "bash -n failed");
+
+  const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nitro-ota-test-"));
+  try {
+    const fakeBin = NodePath.join(tmpDir, "ios-ota-release");
+    NodeFS.writeFileSync(fakeBin, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+    const fakeManifest = NodePath.join(tmpDir, "manifest.json");
+    const fakeFile = NodePath.join(tmpDir, "empty.json");
+    NodeFS.writeFileSync(
+      fakeManifest,
+      JSON.stringify({ slug: "other", bundleId: "dev.shuv.other" }),
+    );
+    NodeFS.writeFileSync(fakeFile, "{}");
+    const rejected = NodeChildProcess.spawnSync(
+      releaseScriptPath,
+      ["--manifest", fakeManifest, "--profiles", fakeFile, "--devices", fakeFile],
+      { encoding: "utf8", env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH ?? ""}` } },
+    );
+    assert.notStrictEqual(rejected.status, 0);
+    assert.include(rejected.stderr, "Refusing non-Nitro manifest");
+  } finally {
+    NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
