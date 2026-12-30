@@ -255,6 +255,8 @@ export interface ThreadManagementSendResult {
   readonly delivery: "started" | "queued" | "steered" | "restarted";
   /** With `steered`: whether the provider has read the message yet. */
   readonly read?: boolean;
+  /** Present when the thread has a pending user question on the post-dispatch projection. */
+  readonly waitingOnQuestion?: true;
 }
 
 export interface ThreadManagementWaitInput {
@@ -1368,11 +1370,16 @@ const make = Effect.gen(function* () {
       createdBy: input.createdBy,
       creationSource: input.creationSource,
     });
-    const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
-      messageIds: [input.messageId],
-      runForMessageId: input.messageId,
-      firstUserMessageItemForMessageId: input.messageId,
-    });
+    const projection = yield* getProjectThreadRecords(
+      input,
+      ["runs", "messages", "turnItems", "runtimeRequests"],
+      {
+        messageIds: [input.messageId],
+        runForMessageId: input.messageId,
+        firstUserMessageItemForMessageId: input.messageId,
+        runtimeRequestStatuses: ["pending"],
+      },
+    );
     const message = projection.messages.find((candidate) => candidate.id === input.messageId);
     const run =
       message?.runId === null || message?.runId === undefined
@@ -1422,6 +1429,13 @@ const make = Effect.gen(function* () {
           turnItem.startedAt !== null &&
           turnItem.completedAt !== null &&
           DateTime.toEpochMillis(turnItem.completedAt) > DateTime.toEpochMillis(turnItem.startedAt);
+    const waitingOnQuestion = projection.runtimeRequests.some(
+      (request) =>
+        request.status === "pending" &&
+        request.kind === "user_input" &&
+        (request.responseCapability.type === "live" ||
+          request.responseCapability.type === "message"),
+    );
     return {
       dispatch: dispatched,
       message,
@@ -1429,6 +1443,7 @@ const make = Effect.gen(function* () {
       turnItem,
       delivery,
       ...(read === undefined ? {} : { read }),
+      ...(waitingOnQuestion ? { waitingOnQuestion: true as const } : {}),
     };
   });
 
