@@ -10470,6 +10470,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const pendingMessageQuestionIds =
       command.creationSource === "mcp" &&
+      command.scheduledTaskId === undefined &&
       command.steerFollowUpOfRunId === undefined &&
       command.restartContinuationOfRunId === undefined
         ? pendingMessageQuestionRequestIds(projection.runtimeRequests)
@@ -15281,15 +15282,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ).filter((id) => id !== command.requestId);
               const latest = latestExecutedRun(records.runs);
               const stoppedByUser =
-                latest?.status === "interrupted" &&
-                (yield* projectionStore
-                  .hasRunInterruptRequest(command.threadId, latest.id)
-                  .pipe(mapDispatchError(command)));
+                (latest !== null &&
+                  (yield* stopReachedRun(command, command.threadId, latest.id))) ||
+                (latest === null &&
+                  requestNode?.runId != null &&
+                  (yield* stopReachedRun(command, command.threadId, requestNode.runId)));
+              const failedRunErrorItems =
+                latest?.status === "failed"
+                  ? (yield* projectionStore
+                      .getThreadRecords(command.threadId, ["turnItems"], {
+                        turnItemTypes: ["error"],
+                        turnItemStatuses: ["failed"],
+                        turnItemRunIds: [latest.id],
+                      })
+                      .pipe(mapDispatchError(command))).turnItems
+                  : [];
+              const latestFailureClass =
+                latest?.status === "failed"
+                  ? latestRootProviderFailure(latest, failedRunErrorItems)?.class
+                  : undefined;
+              const blockedByProviderFailure =
+                latestFailureClass !== undefined && latestFailureClass !== "validation_error";
               if (
                 otherPendingQuestions.length === 0 &&
                 !hasPendingQuestionAnswerRun(records.runs) &&
                 !worktreeSetupPending(records) &&
-                !stoppedByUser
+                !stoppedByUser &&
+                !blockedByProviderFailure
               ) {
                 const unattended = new Set(
                   records.messages
@@ -21866,7 +21885,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           event.payload.status === "resolved",
       )
     ) {
-      yield* mapDispatchError(command)(startNextQueuedRun(command.threadId));
+      yield* mapDispatchError(command)(
+        startNextQueuedRun(command.threadId, { latestRunEnded: true }),
+      );
     }
 
     // A read after a push releases the wakes held for it, as does a stopped or unlinked watch. The

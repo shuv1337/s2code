@@ -6170,7 +6170,52 @@ describe("OrchestratorMcpService thread stop", () => {
           yield* Fiber.join(nextRunning);
         }
       });
-    return { adapter, startedTurns, steeredTexts, answeredRequests, completeTurn };
+    const failTurn = (turn: (typeof startedTurns)[number], message = "Upstream 502") =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const completedAt = yield* DateTime.now;
+        const projection = yield* orchestrator.getThreadProjection(turn.threadId);
+        const providerTurn = projection.providerTurns.find(
+          (candidate) => candidate.id === turn.providerTurnId,
+        )!;
+        const runFailed = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.threadId === turn.threadId &&
+              event.payload.ordinal === turn.runOrdinal &&
+              event.payload.status === "failed",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* Queue.offer(turn.events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...providerTurn, status: "failed", completedAt },
+        });
+        yield* Queue.offer(turn.events, {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.providerTurnId,
+          runOrdinal: turn.runOrdinal,
+          failureItemOrdinal: turn.runOrdinal * 100 + 99,
+          status: "failed",
+          failure: {
+            class: "provider_error",
+            message,
+            code: "provider_failed",
+            retryable: false,
+          },
+          threadDisposition: "reusable",
+        });
+        yield* Fiber.join(runFailed);
+        yield* worker.drain();
+      });
+    return { adapter, startedTurns, steeredTexts, answeredRequests, completeTurn, failTurn };
   };
 
   const seedLiveQuestion = Effect.fnUntraced(function* (
@@ -7463,6 +7508,361 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.include(parentTurns()[3]!.text, "Child status after both answers");
           yield* completeTurn(parentTurns()[3]!);
         }).pipe(Effect.provide(layerToolkits));
+      }),
+  );
+
+  it.effect(
+    "dismissing a pending message-backed question preserves Stop holds on completed runs and provider-failure holds",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("mcp-dismiss-preserves-stop-and-failure-holds");
+        const { adapter, startedTurns, completeTurn, failTurn } = makeQuestionDeliveryAdapter(cwd);
+        const layerBase = layerIsolatedMcpEnvironment({
+          name: "mcp-dismiss-preserves-stop-and-failure-holds",
+          adapters: [adapter],
+        });
+        const layerToolkit = McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer).pipe(
+          Layer.provideMerge(layerBase),
+          Layer.provide(ProviderRegistryMock.layer([])),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const toolkit = yield* OrchestratorToolkit;
+          const projectId = ProjectId.make("project:dismiss-holds");
+
+          // 1. Stop hold on an idle/completed run with a pending message-backed question.
+          const stopParentId = ThreadId.make("thread:parent-dismiss-stop-hold");
+          const stopChildId = ThreadId.make("thread:child-dismiss-stop-hold");
+          const qStop = RuntimeRequestId.make("request:dismiss-stop-q");
+          yield* startLiveThread({
+            threadId: stopParentId,
+            projectId,
+            title: "Stop Parent",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Ask an async question then stop",
+          });
+          yield* startLiveThread({
+            threadId: stopChildId,
+            projectId,
+            title: "Stop Child",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Child worker",
+            parentThreadId: stopParentId,
+          });
+          yield* seedMessageQuestion(stopParentId, qStop);
+          const stopParentTurns = () =>
+            startedTurns.filter((turn) => turn.threadId === stopParentId);
+          yield* completeTurn(stopParentTurns()[0]!);
+
+          const stopChildScope: McpInvocationScope = {
+            environmentId: defaultEnvDescriptor.environmentId,
+            requestNamespace: "provider-session:child-dismiss-stop-hold",
+            thread: {
+              threadId: stopChildId,
+              providerSessionId: "provider-session:child-dismiss-stop-hold",
+              providerInstanceId: instanceId,
+              subagent: true,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+          const stopQueued = yield* toolkit
+            .handle("t3_thread_send", {
+              threadId: stopParentId,
+              message: "Child status blocked by stop",
+              mode: "queue",
+              clientRequestId: "dismiss-stop-upd-1",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.run(Sink.last()),
+              Effect.flatMap(Effect.fromOption),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, stopChildScope),
+              Effect.provideService(ToolFailures.ToolCallFailure, {}),
+            );
+          assert.isFalse(stopQueued.isFailure);
+          if (stopQueued.isFailure || !("runId" in stopQueued.result)) {
+            throw new Error(`Expected queued success, got ${JSON.stringify(stopQueued)}`);
+          }
+          const stopQueuedRunId = stopQueued.result.runId;
+
+          // thread.stop on the completed parent writes a durable run_interrupt_request on run 1.
+          yield* orchestrator.dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make("stop:dismiss-stop-parent"),
+            threadId: stopParentId,
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.user-input.dismiss",
+            commandId: CommandId.make("dismiss:dismiss-stop-q"),
+            threadId: stopParentId,
+            requestId: qStop,
+          });
+          yield* worker.drain();
+
+          const afterStopDismiss = yield* orchestrator.getThreadProjection(stopParentId);
+          assert.equal(stopParentTurns().length, 1);
+          assert.equal(
+            afterStopDismiss.runtimeRequests.find((req) => req.id === qStop)?.status,
+            "resolved",
+          );
+          const stopRun = afterStopDismiss.runs.find((run) => run.id === stopQueuedRunId);
+          assert.equal(stopRun?.status, "queued");
+          assert.equal(stopRun?.queueHeld, true);
+
+          // 2. Provider-failure hold: active turn fails with provider_error while a question is
+          // pending, leaving an earlier unheld queued run and a held child update behind.
+          const failParentId = ThreadId.make("thread:parent-dismiss-fail-hold");
+          const failChildId = ThreadId.make("thread:child-dismiss-fail-hold");
+          const qFail = RuntimeRequestId.make("request:dismiss-fail-q");
+          yield* startLiveThread({
+            threadId: failParentId,
+            projectId,
+            title: "Fail Parent",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Active turn that will fail",
+          });
+          yield* startLiveThread({
+            threadId: failChildId,
+            projectId,
+            title: "Fail Child",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Fail Child worker",
+            parentThreadId: failParentId,
+          });
+
+          // Queue an unheld run before the message-backed question arrives.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("queue:dismiss-fail-unheld"),
+            threadId: failParentId,
+            messageId: MessageId.make("message:dismiss-fail-unheld"),
+            text: "Unheld follow-up queued before failure",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          const unheldRunId = (yield* orchestrator.getThreadProjection(failParentId)).runs.find(
+            (run) => run.userMessageId === MessageId.make("message:dismiss-fail-unheld"),
+          )!.id;
+
+          yield* seedMessageQuestion(failParentId, qFail);
+          const failChildScope: McpInvocationScope = {
+            environmentId: defaultEnvDescriptor.environmentId,
+            requestNamespace: "provider-session:child-dismiss-fail-hold",
+            thread: {
+              threadId: failChildId,
+              providerSessionId: "provider-session:child-dismiss-fail-hold",
+              providerInstanceId: instanceId,
+              subagent: true,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+          const failQueued = yield* toolkit
+            .handle("t3_thread_send", {
+              threadId: failParentId,
+              message: "Held child update before failure",
+              mode: "queue",
+              clientRequestId: "dismiss-fail-upd-1",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.run(Sink.last()),
+              Effect.flatMap(Effect.fromOption),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, failChildScope),
+              Effect.provideService(ToolFailures.ToolCallFailure, {}),
+            );
+          assert.isFalse(failQueued.isFailure);
+          if (failQueued.isFailure || !("runId" in failQueued.result)) {
+            throw new Error(`Expected queued success, got ${JSON.stringify(failQueued)}`);
+          }
+          const failHeldRunId = failQueued.result.runId;
+
+          const failParentTurns = () =>
+            startedTurns.filter((turn) => turn.threadId === failParentId);
+          yield* failTurn(failParentTurns()[0]!, "Upstream 502");
+
+          // Dismissing the pending question must preserve the held child update AND apply the
+          // run-end provider-failure hold to the unheld queued run instead of starting it.
+          yield* orchestrator.dispatch({
+            type: "thread.user-input.dismiss",
+            commandId: CommandId.make("dismiss:dismiss-fail-q"),
+            threadId: failParentId,
+            requestId: qFail,
+          });
+          yield* worker.drain();
+
+          const afterFailDismiss = yield* orchestrator.getThreadProjection(failParentId);
+          assert.equal(failParentTurns().length, 1);
+          const unheldAfter = afterFailDismiss.runs.find((run) => run.id === unheldRunId);
+          const heldAfter = afterFailDismiss.runs.find((run) => run.id === failHeldRunId);
+          assert.equal(unheldAfter?.status, "queued");
+          assert.equal(unheldAfter?.queueHeld, true);
+          assert.equal(heldAfter?.status, "queued");
+          assert.equal(heldAfter?.queueHeld, true);
+        }).pipe(Effect.provide(layerToolkit));
+      }),
+  );
+
+  it.effect(
+    "MCP-created scheduled task occurrences are not rejected while an async message-backed question is pending",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("mcp-scheduled-task-with-message-question");
+        const { adapter, startedTurns, completeTurn } = makeQuestionDeliveryAdapter(cwd);
+        const layerBase = layerIsolatedMcpEnvironment({
+          name: "mcp-scheduled-task-with-message-question",
+          adapters: [adapter],
+        });
+        const layerToolkit = McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer).pipe(
+          Layer.provideMerge(layerBase),
+          Layer.provide(ProviderRegistryMock.layer([])),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const toolkit = yield* OrchestratorToolkit;
+          const projectId = ProjectId.make("project:sched-msg-q");
+          const parentThreadId = ThreadId.make("thread:parent-sched-msg-q");
+          const childThreadId = ThreadId.make("thread:child-sched-msg-q");
+          const q1 = RuntimeRequestId.make("request:sched-msg-q-1");
+          const q2 = RuntimeRequestId.make("request:sched-msg-q-2");
+          const scheduledTaskId = ScheduledTaskId.make("scheduled-task:mcp-bound-check");
+
+          yield* startLiveThread({
+            threadId: parentThreadId,
+            projectId,
+            title: "Parent",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Active parent turn",
+          });
+          yield* startLiveThread({
+            threadId: childThreadId,
+            projectId,
+            title: "Child",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Child worker",
+            parentThreadId,
+          });
+          yield* seedMessageQuestion(parentThreadId, q1);
+
+          const childScope: McpInvocationScope = {
+            environmentId: defaultEnvDescriptor.environmentId,
+            requestNamespace: "provider-session:child-sched-msg-q",
+            thread: {
+              threadId: childThreadId,
+              providerSessionId: "provider-session:child-sched-msg-q",
+              providerInstanceId: instanceId,
+              subagent: true,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+
+          // Direct MCP auto sends are still refused while the question is pending.
+          const directRefused = yield* toolkit
+            .handle("t3_thread_send", {
+              threadId: parentThreadId,
+              message: "Direct auto send",
+              mode: "auto",
+              clientRequestId: "sched-direct-auto",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.run(Sink.last()),
+              Effect.flatMap(Effect.fromOption),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, childScope),
+              Effect.provideService(ToolFailures.ToolCallFailure, {}),
+            );
+          assert.isTrue(directRefused.isFailure);
+
+          // An MCP-created scheduled task occurrence with sendMode=auto queues cleanly instead
+          // of failing with OrchestratorSteerBlockedByQuestionError.
+          const scheduledBusy = yield* threads.sendToThread({
+            projectId,
+            commandId: CommandId.make("scheduled-task:fire-1"),
+            threadId: parentThreadId,
+            messageId: MessageId.make("scheduled-task-message:fire-1"),
+            scheduledTaskId,
+            text: "Scheduled check while busy",
+            attachments: [],
+            mode: "auto",
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          assert.equal(scheduledBusy.delivery, "queued");
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(parentThreadId)).runtimeRequests.find(
+              (req) => req.id === q1,
+            )?.status,
+            "pending",
+          );
+
+          const parentTurns = () => startedTurns.filter((turn) => turn.threadId === parentThreadId);
+          yield* completeTurn(parentTurns()[0]!);
+          // Still queued while q1 awaits the user; dismissing q1 delivers it.
+          assert.equal(parentTurns().length, 1);
+
+          const scheduledRunning = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" &&
+                event.threadId === parentThreadId &&
+                event.payload.id !== parentTurns()[0]!.providerTurnId &&
+                event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* orchestrator.dispatch({
+            type: "thread.user-input.dismiss",
+            commandId: CommandId.make("dismiss:sched-msg-q-1"),
+            threadId: parentThreadId,
+            requestId: q1,
+          });
+          yield* worker.drain();
+          yield* Fiber.join(scheduledRunning);
+          assert.equal(parentTurns().length, 2);
+          assert.include(parentTurns()[1]!.text, "Scheduled check while busy");
+          yield* completeTurn(parentTurns()[1]!);
+
+          // On an idle thread with a pending message-backed question, an MCP scheduled task
+          // occurrence is also accepted without rejecting or altering the question.
+          yield* seedMessageQuestion(parentThreadId, q2);
+          const scheduledIdle = yield* threads.sendToThread({
+            projectId,
+            commandId: CommandId.make("scheduled-task:fire-2"),
+            threadId: parentThreadId,
+            messageId: MessageId.make("scheduled-task-message:fire-2"),
+            scheduledTaskId,
+            text: "Scheduled check while idle",
+            attachments: [],
+            mode: "auto",
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          assert.equal(scheduledIdle.delivery, "started");
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(parentThreadId)).runtimeRequests.find(
+              (req) => req.id === q2,
+            )?.status,
+            "pending",
+          );
+        }).pipe(Effect.provide(layerToolkit));
       }),
   );
 
