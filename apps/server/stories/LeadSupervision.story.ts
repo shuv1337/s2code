@@ -36,6 +36,7 @@ import {
   CODEX_INSTANCE_ID,
   DEFAULT_MODEL_SELECTION,
   extractCallToolJson,
+  type HeldTurnHandle,
   HOST_A_ENV,
   HOST_B_ENV,
   HOST_B_LEAD_G1_THREAD_ID,
@@ -754,8 +755,8 @@ describe("Spec: Two-Host Lead Supervision Acceptance", () => {
           }
 
           // Answer the pending question -> answer turn runs FIRST, then each released queued run drains deterministically!
-          const awaitRunStatus = (runId: RunId, status: string) =>
-            hostBRt.orchestrator.streamDomainEvents.pipe(
+          const awaitRunStatusFrom = (afterSequence: number, runId: RunId, status: string) =>
+            hostBRt.orchestrator.streamDomainEventsFrom(afterSequence).pipe(
               Stream.filter(
                 (event) =>
                   event.type === "run.updated" &&
@@ -767,21 +768,20 @@ describe("Spec: Two-Host Lead Supervision Acceptance", () => {
               Stream.runDrain,
             );
           const completeHeldTurnAndDrainCapture = Effect.fn("completeHeldTurnAndDrainCapture")(
-            function* (runId: RunId, reply: string) {
-              const waitCompleted = yield* Effect.forkScoped(awaitRunStatus(runId, "completed"));
-              yield* hostBRt.adapter.releaseTurn(HOST_B_LEAD_G1_THREAD_ID, reply);
-              yield* Fiber.join(waitCompleted);
+            function* (hold: HeldTurnHandle, runId: RunId, reply: string) {
+              const seqBeforeRelease = yield* hostBRt.orchestrator.getLatestEventSequence();
+              yield* hold.release(reply);
+              yield* awaitRunStatusFrom(seqBeforeRelease, runId, "completed");
               // Drain checkpoint.capture so Orchestrator's run-update reactor promotes the next queued run.
               yield* hostBRt.worker.drain();
             },
           );
           const wakeQueuedRunId = heldQueuedRuns.find((r) => r.id !== queuedDirect.runId)!.id;
 
-          // 1. Answer turn executes first.
-          yield* hostBRt.adapter.holdThread(HOST_B_LEAD_G1_THREAD_ID);
-          const waitDirectReleased = yield* Effect.forkScoped(
-            awaitRunStatus(queuedDirect.runId, "starting"),
-          );
+          // 1. Answer turn executes first. Register directHold BEFORE releasing/draining so
+          //    checkpoint.capture -> queue promotion can never start queuedDirect unheld.
+          const seqBeforeAnswer = yield* hostBRt.orchestrator.getLatestEventSequence();
+          const answerHold = yield* hostBRt.adapter.holdThread(HOST_B_LEAD_G1_THREAD_ID);
           yield* hostBRt.orchestrator.dispatch({
             type: "runtime-request.respond",
             commandId: CommandId.make("cmd:q776-answer"),
@@ -792,25 +792,27 @@ describe("Spec: Two-Host Lead Supervision Acceptance", () => {
             creationSource: "web",
           });
           yield* hostBRt.worker.drain();
-          const answerTurn = yield* hostBRt.adapter.awaitTurnStarted(HOST_B_LEAD_G1_THREAD_ID);
-          yield* completeHeldTurnAndDrainCapture(answerTurn.runId, "Answer handled.");
-          yield* Fiber.join(waitDirectReleased);
+          const answerTurn = yield* answerHold.awaitStarted;
+          const directHold = yield* hostBRt.adapter.holdThread(HOST_B_LEAD_G1_THREAD_ID);
+          yield* completeHeldTurnAndDrainCapture(answerHold, answerTurn.runId, "Answer handled.");
+          yield* awaitRunStatusFrom(seqBeforeAnswer, queuedDirect.runId, "starting");
 
-          // 2. Direct queued note runs next.
-          yield* hostBRt.adapter.holdThread(HOST_B_LEAD_G1_THREAD_ID);
-          const waitWakeReleased = yield* Effect.forkScoped(
-            awaitRunStatus(wakeQueuedRunId, "starting"),
-          );
+          // 2. Direct queued note runs next. Register wakeHold BEFORE releasing/draining.
+          const seqBeforeDirect = yield* hostBRt.orchestrator.getLatestEventSequence();
           yield* hostBRt.worker.drain();
-          yield* hostBRt.adapter.awaitTurnStarted(HOST_B_LEAD_G1_THREAD_ID);
-          yield* completeHeldTurnAndDrainCapture(queuedDirect.runId, "Direct queued handled.");
-          yield* Fiber.join(waitWakeReleased);
+          yield* directHold.awaitStarted;
+          const wakeHold = yield* hostBRt.adapter.holdThread(HOST_B_LEAD_G1_THREAD_ID);
+          yield* completeHeldTurnAndDrainCapture(
+            directHold,
+            queuedDirect.runId,
+            "Direct queued handled.",
+          );
+          yield* awaitRunStatusFrom(seqBeforeDirect, wakeQueuedRunId, "starting");
 
           // 3. Supervised wake runs last and delivers exactly once.
-          yield* hostBRt.adapter.holdThread(HOST_B_LEAD_G1_THREAD_ID);
           yield* hostBRt.worker.drain();
-          yield* hostBRt.adapter.awaitTurnStarted(HOST_B_LEAD_G1_THREAD_ID);
-          yield* completeHeldTurnAndDrainCapture(wakeQueuedRunId, "Wake handled.");
+          yield* wakeHold.awaitStarted;
+          yield* completeHeldTurnAndDrainCapture(wakeHold, wakeQueuedRunId, "Wake handled.");
           yield* hostBRt.delivery.drain();
 
           const leadTurns = (yield* Ref.get(hostBRt.adapter.capturedTurns)).filter(
@@ -1047,10 +1049,11 @@ describe("Spec: Two-Host Lead Supervision Acceptance", () => {
           ])).runs;
           expect(g2Runs).toHaveLength(1);
 
-          // Separate independent counts: 1 admission receipt, 1 dispatched wake, 1 provider turn on g2, 1 acknowledgement.
+          // Separate independent counts: 1 admission receipt, 2 dispatch attempts (gen 1 + gen 2 redrive),
+          // 1 provider turn executed on g2, and 1 acknowledgement.
           const metrics = yield* hostB.wakeMetrics(HOST_B_LEAD_G2_THREAD_ID);
           expect(metrics.admissionReceipts).toBe(1);
-          expect(metrics.dispatchedWakes).toBe(1);
+          expect(metrics.dispatchedWakes).toBe(2);
           expect(metrics.providerTurns).toBe(1);
           expect(metrics.acknowledgedWakes).toBe(1);
           const g2Turns = (yield* Ref.get(hostB2.adapter.capturedTurns)).filter(
@@ -1112,8 +1115,9 @@ describe("Spec: Two-Host Lead Supervision Acceptance", () => {
           expect(matchingThreads).toHaveLength(1);
           expect(matchingThreads[0]?.projectId).toBe(PROJECT_C_ID);
 
-          // 6b. Simulated PR terminal events (open -> merged + backfill duplicate -> closed) deliver deduplicated wake
-          // to Lead L without triggering any merge or push!
+          // 6b. Simulated PR terminal events (open -> merged + backfill duplicate, plus a distinct closed PR)
+          // deliver deduplicated wakes to Lead L without triggering any merge or push.
+          const seqBeforePrMerged = yield* hostBRt.orchestrator.getLatestEventSequence();
           yield* hostBRt.delivery.handleEvent({
             id: EventId.make("ev:s6-pr-open"),
             type: "thread.pull-request-link-updated",
@@ -1142,18 +1146,60 @@ describe("Spec: Two-Host Lead Supervision Acceptance", () => {
           });
           yield* hostBRt.delivery.drain();
           yield* hostBRt.worker.drain();
+          yield* hostBRt.orchestrator.streamDomainEventsFrom(seqBeforePrMerged).pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.threadId === HOST_B_LEAD_G1_THREAD_ID &&
+                event.payload.status === "completed",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          yield* hostBRt.worker.drain();
 
-          const prKey = supervisorWakeEventKey({
+          const seqBeforePrClosed = yield* hostBRt.orchestrator.getLatestEventSequence();
+          yield* hostBRt.delivery.handleEvent({
+            id: EventId.make("ev:s6-pr-closed"),
+            type: "thread.pull-request-link-updated",
+            threadId: SHARED_WORKER_THREAD_ID,
+            occurredAt: now,
+            payload: makePullRequestLink({ number: 782, state: "closed" }),
+          });
+          yield* hostBRt.delivery.drain();
+          yield* hostBRt.worker.drain();
+          yield* hostBRt.orchestrator.streamDomainEventsFrom(seqBeforePrClosed).pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.threadId === HOST_B_LEAD_G1_THREAD_ID &&
+                event.payload.status === "completed",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          yield* hostBRt.worker.drain();
+          yield* hostBRt.delivery.drain();
+
+          const prMergedKey = supervisorWakeEventKey({
             sourceEnvironmentId: HOST_B_ENV,
             sourceThreadId: SHARED_WORKER_THREAD_ID,
             eventKind: "pr-terminal",
             subjectId: "github.com/shuv1337/s2code#781",
             terminalOccurrence: "merged",
           });
-          expect((yield* hostBRt.delivery.getDelivery(prKey))?.state).toBe("acknowledged");
+          const prClosedKey = supervisorWakeEventKey({
+            sourceEnvironmentId: HOST_B_ENV,
+            sourceThreadId: SHARED_WORKER_THREAD_ID,
+            eventKind: "pr-terminal",
+            subjectId: "github.com/shuv1337/s2code#782",
+            terminalOccurrence: "closed",
+          });
+          expect((yield* hostBRt.delivery.getDelivery(prMergedKey))?.state).toBe("acknowledged");
+          expect((yield* hostBRt.delivery.getDelivery(prClosedKey))?.state).toBe("acknowledged");
           expect(
             (yield* hostBRt.delivery.listDeliveries()).filter((d) => d.eventKind === "pr-terminal"),
-          ).toHaveLength(1);
+          ).toHaveLength(2);
 
           // 6c. Active project assignment merge hold blocks pull_request_merge and escape channels
           // (create_threads, t3_thread_send to unrelated thread, cross-host delegate_task) without widening permissions.

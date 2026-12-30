@@ -78,12 +78,17 @@ import * as RemoteDelegation from "../src/peer/RemoteDelegation.ts";
 import * as PullRequestReviewGuides from "../src/persistence/PullRequestReviewGuides.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
+import * as ProcessRunner from "../src/processRunner.ts";
+import * as ProjectCloneTracker from "../src/project/ProjectCloneTracker.ts";
 import * as ProjectService from "../src/project/ProjectService.ts";
 import * as DocumentText from "../src/provider/DocumentText.ts";
 import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
 import * as PullRequestReviewGuideService from "../src/pullRequest/PullRequestReviewGuideService.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
+import * as SourceControlRepositoryService from "../src/sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../src/vcs/VcsProcess.ts";
+import * as VcsProjectConfig from "../src/vcs/VcsProjectConfig.ts";
 import * as WorkspaceFolders from "../src/workspace/WorkspaceFolders.ts";
 import * as McpToolkitSupport from "./McpToolkitSupport.ts";
 import { makeProviderSession, makeProviderThread } from "./PersistenceFixtures.ts";
@@ -180,35 +185,47 @@ export interface CapturedProviderTurn {
   readonly interactionMode: ProviderInteractionMode;
 }
 
+export interface HeldTurnHandle {
+  /** Resolves once the held turn has started on the provider adapter. */
+  readonly awaitStarted: Effect.Effect<CapturedProviderTurn>;
+  /** Completes this specific held turn with `response`. */
+  readonly release: (response?: string) => Effect.Effect<void>;
+}
+
 export interface AdapterController {
   readonly adapter: ProviderAdapter.ProviderAdapter["Service"];
   readonly capturedTurns: Ref.Ref<ReadonlyArray<CapturedProviderTurn>>;
-  /** Holds the next started turn on `threadId` open until `releaseTurn(threadId)` is called. */
-  readonly holdThread: (threadId: ThreadId) => Effect.Effect<void>;
-  /** Waits until a held turn has actually started on `threadId`. */
+  /**
+   * Enqueues a FIFO hold for the next started turn on `threadId` and returns a handle to await
+   * its start and release it. Safe to register for a subsequent turn before releasing the current one.
+   */
+  readonly holdThread: (threadId: ThreadId) => Effect.Effect<HeldTurnHandle>;
+  /** Waits until the oldest held turn on `threadId` has started. */
   readonly awaitTurnStarted: (threadId: ThreadId) => Effect.Effect<CapturedProviderTurn>;
-  /** Completes the held turn on `threadId` with `response`. */
+  /** Completes the oldest unreleased held turn on `threadId` with `response`. */
   readonly releaseTurn: (threadId: ThreadId, response?: string) => Effect.Effect<void>;
-  /** Clears any hold so subsequent turns complete immediately. */
-  readonly releaseHold: (threadId: ThreadId) => Effect.Effect<void>;
 }
 
 const unimplementedProtocol = (detail: string) =>
   Effect.fail(new ProviderAdapter.ProviderAdapterProtocolError({ driver: CODEX_DRIVER, detail }));
 
-const makeControllableAdapter = (options?: {
-  readonly defaultResponse?: string;
-}): Effect.Effect<AdapterController> =>
+interface QueuedTurnHold {
+  readonly started: Deferred.Deferred<CapturedProviderTurn>;
+  readonly release: Deferred.Deferred<string>;
+  claimed: boolean;
+  released: boolean;
+}
+
+const makeControllableAdapter = (
+  hostScope: Scope.Closeable,
+  options?: {
+    readonly defaultResponse?: string;
+  },
+): Effect.Effect<AdapterController> =>
   Effect.gen(function* () {
     const defaultResponse = options?.defaultResponse ?? "Completed deterministically.";
     const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedProviderTurn>>([]);
-    const holds = new Map<
-      ThreadId,
-      {
-        readonly started: Deferred.Deferred<CapturedProviderTurn>;
-        readonly release: Deferred.Deferred<string>;
-      }
-    >();
+    const holdQueues = new Map<ThreadId, Array<QueuedTurnHold>>();
     const activeTurnFibers = new Map<
       ProviderTurnId,
       {
@@ -217,16 +234,52 @@ const makeControllableAdapter = (options?: {
       }
     >();
 
-    const holdThread = (threadId: ThreadId) =>
+    // Interrupt every held turn fiber and drop pending holds when the host runtime scope closes.
+    yield* Scope.addFinalizer(
+      hostScope,
       Effect.gen(function* () {
-        const started = yield* Deferred.make<CapturedProviderTurn>();
-        const release = yield* Deferred.make<string>();
-        holds.set(threadId, { started, release });
+        const running = Array.from(activeTurnFibers.values());
+        activeTurnFibers.clear();
+        holdQueues.clear();
+        yield* Effect.forEach(running, ({ fiber }) => Fiber.interrupt(fiber), {
+          concurrency: "unbounded",
+          discard: true,
+        });
+      }),
+    );
+
+    const removeHold = (threadId: ThreadId, target: QueuedTurnHold) => {
+      const queue = holdQueues.get(threadId);
+      if (queue === undefined) return;
+      const idx = queue.indexOf(target);
+      if (idx !== -1) queue.splice(idx, 1);
+      if (queue.length === 0) holdQueues.delete(threadId);
+    };
+
+    const holdThread = (threadId: ThreadId): Effect.Effect<HeldTurnHandle> =>
+      Effect.gen(function* () {
+        const entry: QueuedTurnHold = {
+          started: yield* Deferred.make<CapturedProviderTurn>(),
+          release: yield* Deferred.make<string>(),
+          claimed: false,
+          released: false,
+        };
+        const queue = holdQueues.get(threadId) ?? [];
+        queue.push(entry);
+        holdQueues.set(threadId, queue);
+        return {
+          awaitStarted: Deferred.await(entry.started),
+          release: (response = defaultResponse) =>
+            Effect.suspend(() => {
+              entry.released = true;
+              return Deferred.succeed(entry.release, response).pipe(Effect.asVoid);
+            }),
+        };
       });
 
     const awaitTurnStarted = (threadId: ThreadId) =>
       Effect.suspend(() => {
-        const entry = holds.get(threadId);
+        const entry = holdQueues.get(threadId)?.[0];
         return entry === undefined
           ? Effect.die(`No hold registered for thread ${threadId}`)
           : Deferred.await(entry.started);
@@ -234,14 +287,10 @@ const makeControllableAdapter = (options?: {
 
     const releaseTurn = (threadId: ThreadId, response = defaultResponse) =>
       Effect.suspend(() => {
-        const entry = holds.get(threadId);
+        const entry = holdQueues.get(threadId)?.find((item) => !item.released);
         if (entry === undefined) return Effect.void;
+        entry.released = true;
         return Deferred.succeed(entry.release, response).pipe(Effect.asVoid);
-      });
-
-    const releaseHold = (threadId: ThreadId) =>
-      Effect.sync(() => {
-        holds.delete(threadId);
       });
 
     const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
@@ -382,8 +431,9 @@ const makeControllableAdapter = (options?: {
                   interactionMode: turnInput.runtimePolicy.interactionMode,
                 };
                 yield* Ref.update(capturedTurns, (seen) => [...seen, captured]);
-                const hold = holds.get(turnInput.threadId);
+                const hold = holdQueues.get(turnInput.threadId)?.find((item) => !item.claimed);
                 if (hold !== undefined) {
+                  hold.claimed = true;
                   yield* PubSub.publish(
                     events,
                     providerTurnUpdate(
@@ -395,18 +445,15 @@ const makeControllableAdapter = (options?: {
                     ),
                   );
                   yield* Deferred.succeed(hold.started, captured);
-                  const fiber = yield* Effect.forkDetach(
-                    Deferred.await(hold.release).pipe(
-                      Effect.flatMap((reply) => finishTurn(turnInput, providerTurnId, reply)),
-                      Effect.ensuring(
-                        Effect.sync(() => {
-                          activeTurnFibers.delete(providerTurnId);
-                          if (holds.get(turnInput.threadId) === hold) {
-                            holds.delete(turnInput.threadId);
-                          }
-                        }),
-                      ),
+                  const fiber = yield* Deferred.await(hold.release).pipe(
+                    Effect.flatMap((reply) => finishTurn(turnInput, providerTurnId, reply)),
+                    Effect.ensuring(
+                      Effect.sync(() => {
+                        activeTurnFibers.delete(providerTurnId);
+                        removeHold(turnInput.threadId, hold);
+                      }),
                     ),
+                    Effect.forkIn(hostScope),
                   );
                   activeTurnFibers.set(providerTurnId, { fiber, turnInput });
                   return;
@@ -444,7 +491,6 @@ const makeControllableAdapter = (options?: {
       holdThread,
       awaitTurnStarted,
       releaseTurn,
-      releaseHold,
     };
   });
 
@@ -683,7 +729,7 @@ const bootHostRuntime = (
       scope,
       Deferred.succeed(shutdownSignal, undefined).pipe(Effect.asVoid),
     );
-    const adapter = yield* makeControllableAdapter();
+    const adapter = yield* makeControllableAdapter(scope);
     const config = yield* makePersistentServerConfig(spec.baseDir, spec.dbPath);
 
     const layerConfig = Layer.succeed(ServerConfig.ServerConfig, config);
@@ -784,7 +830,37 @@ const bootHostRuntime = (
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
 
+    // Wrap GitVcsDriver.pushCurrentBranch BEFORE layerMcpSupport and re-wire
+    // SourceControlRepositoryService / ProjectCloneTracker over the spy so every push path counts.
+    const layerSpyGitVcs = Layer.effect(
+      GitVcsDriver.GitVcsDriver,
+      Effect.gen(function* () {
+        const realGit = yield* GitVcsDriver.GitVcsDriver;
+        return GitVcsDriver.GitVcsDriver.of({
+          ...realGit,
+          pushCurrentBranch: (cwd, branch, opts) =>
+            Ref.update(spec.counters.pushCalls, (n) => n + 1).pipe(
+              Effect.andThen(realGit.pushCurrentBranch(cwd, branch, opts)),
+            ),
+        });
+      }),
+    ).pipe(
+      Layer.provide(
+        GitVcsDriver.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              VcsProcess.layer.pipe(Layer.provide(ProcessRunner.layer)),
+              VcsProjectConfig.layer,
+            ),
+          ),
+        ),
+      ),
+      Layer.provide(layerConfig),
+      Layer.provide(NodeServices.layer),
+    );
+
     const layerMcpSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
+      Layer.provideMerge(layerSpyGitVcs),
       Layer.provideMerge(layerPeerLinks),
       Layer.provideMerge(layerQuestionReactor),
       Layer.provideMerge(layerProviders),
@@ -807,23 +883,14 @@ const bootHostRuntime = (
       PullRequestSyncReactor.layer,
     ).pipe(Layer.provideMerge(layerSpyPullRequests));
 
-    // Wrap GitVcsDriver.pushCurrentBranch to count any push attempts (must stay 0).
-    const layerSpyGitVcs = Layer.effect(
-      GitVcsDriver.GitVcsDriver,
-      Effect.gen(function* () {
-        const realGit = yield* GitVcsDriver.GitVcsDriver;
-        return GitVcsDriver.GitVcsDriver.of({
-          ...realGit,
-          pushCurrentBranch: (cwd, branch, opts) =>
-            Ref.update(spec.counters.pushCalls, (n) => n + 1).pipe(
-              Effect.andThen(realGit.pushCurrentBranch(cwd, branch, opts)),
-            ),
-        });
-      }),
-    ).pipe(Layer.provideMerge(layerPullRequestServices));
+    const layerSpySourceControl = ProjectCloneTracker.layer.pipe(
+      Layer.provideMerge(SourceControlRepositoryService.layer),
+      Layer.provideMerge(layerSpyGitVcs),
+      Layer.provideMerge(layerPullRequestServices),
+    );
 
     const layerProjectOrchestration = ProjectOrchestration.layer.pipe(
-      Layer.provideMerge(layerSpyGitVcs),
+      Layer.provideMerge(layerSpySourceControl),
     );
 
     const layerMcp = Layer.mergeAll(
@@ -958,64 +1025,60 @@ const makeManagedHost = (
       });
 
     const startActiveTurn: ManagedHost["startActiveTurn"] = (input) =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const rt = yield* runtime();
-          if (input.hold === true) {
-            yield* rt.adapter.holdThread(input.threadId);
-          }
-          const messageId = MessageId.make(
-            input.messageId ?? `msg:active:${spec.descriptor.environmentId}:${input.threadId}`,
+      Effect.gen(function* () {
+        const rt = yield* runtime();
+        const holdHandle =
+          input.hold === true ? yield* rt.adapter.holdThread(input.threadId) : null;
+        const messageId = MessageId.make(
+          input.messageId ?? `msg:active:${spec.descriptor.environmentId}:${input.threadId}`,
+        );
+        const beforeSeq =
+          holdHandle !== null
+            ? null
+            : yield* rt.orchestrator.getLatestEventSequence().pipe(Effect.orDie);
+        yield* rt.orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(
+              input.commandId ?? `cmd:active:${spec.descriptor.environmentId}:${input.threadId}`,
+            ),
+            threadId: input.threadId,
+            messageId,
+            text: input.text,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          })
+          .pipe(Effect.orDie);
+        yield* rt.worker.drain().pipe(Effect.orDie);
+        if (holdHandle !== null) {
+          yield* holdHandle.awaitStarted;
+        } else if (beforeSeq !== null) {
+          yield* rt.orchestrator.streamDomainEventsFrom(beforeSeq).pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.threadId === input.threadId &&
+                event.payload.userMessageId === messageId &&
+                (event.payload.status === "completed" ||
+                  event.payload.status === "failed" ||
+                  event.payload.status === "cancelled"),
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.orDie,
           );
-          const waitCompleted =
-            input.hold === true
-              ? null
-              : yield* rt.orchestrator.streamDomainEvents.pipe(
-                  Stream.filter(
-                    (event) =>
-                      event.type === "run.updated" &&
-                      event.threadId === input.threadId &&
-                      event.payload.userMessageId === messageId &&
-                      (event.payload.status === "completed" ||
-                        event.payload.status === "failed" ||
-                        event.payload.status === "cancelled"),
-                  ),
-                  Stream.take(1),
-                  Stream.runDrain,
-                  Effect.orDie,
-                  Effect.forkScoped,
-                );
-          yield* rt.orchestrator
-            .dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make(
-                input.commandId ?? `cmd:active:${spec.descriptor.environmentId}:${input.threadId}`,
-              ),
-              threadId: input.threadId,
-              messageId,
-              text: input.text,
-              attachments: [],
-              dispatchMode: { type: "start_immediately" },
-              createdBy: "user",
-              creationSource: "web",
-            })
-            .pipe(Effect.orDie);
-          yield* rt.worker.drain().pipe(Effect.orDie);
-          if (input.hold === true) {
-            yield* rt.adapter.awaitTurnStarted(input.threadId);
-          } else if (waitCompleted !== null) {
-            yield* Fiber.join(waitCompleted);
-          }
-          const { runs } = yield* rt.projections
-            .getThreadRecords(input.threadId, ["runs"])
-            .pipe(Effect.orDie);
-          const created = runs.findLast((r) => r.userMessageId === messageId);
-          if (created === undefined) {
-            return yield* Effect.die(`Expected run for message ${messageId} on ${input.threadId}`);
-          }
-          return created.id;
-        }),
-      );
+        }
+        const { runs } = yield* rt.projections
+          .getThreadRecords(input.threadId, ["runs"])
+          .pipe(Effect.orDie);
+        const created = runs.findLast((r) => r.userMessageId === messageId);
+        if (created === undefined) {
+          return yield* Effect.die(`Expected run for message ${messageId} on ${input.threadId}`);
+        }
+        return created.id;
+      });
 
     const seedPendingMessageQuestion: ManagedHost["seedPendingMessageQuestion"] = (input) =>
       Effect.gen(function* () {
@@ -1144,9 +1207,7 @@ const makeManagedHost = (
           threadId === undefined ? turns : turns.filter((t) => t.threadId === threadId);
         return {
           admissionReceipts: deliveries.length,
-          dispatchedWakes: deliveries.filter(
-            (d) => d.claimedGeneration !== null || d.attemptCount > 0,
-          ).length,
+          dispatchedWakes: deliveries.reduce((sum, d) => sum + d.attemptCount, 0),
           providerTurns: scopedTurns.length,
           acknowledgedWakes: deliveries.filter((d) => d.state === "acknowledged").length,
           mergeCalls: yield* Ref.get(spec.counters.mergeCalls),
