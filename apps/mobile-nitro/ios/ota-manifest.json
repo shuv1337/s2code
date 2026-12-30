@@ -1,0 +1,28 @@
+{
+  "slug": "s2code-nitro",
+  "lane": "explicit",
+  "teamId": "7H54B326YZ",
+  "bundleId": "dev.shuv.s2code.nitro",
+  "allowedEntitlements": {
+    "com.apple.security.application-groups": ["group.dev.shuv.s2code.nitro"],
+    "aps-environment": "production",
+    "com.apple.developer.applesignin": ["Default"],
+    "keychain-access-groups": ["7H54B326YZ.dev.shuv.s2code.nitro"]
+  },
+  "extensions": [
+    {
+      "bundleId": "dev.shuv.s2code.nitro.widget",
+      "allowedEntitlements": {
+        "com.apple.security.application-groups": ["group.dev.shuv.s2code.nitro"]
+      }
+    },
+    {
+      "bundleId": "dev.shuv.s2code.nitro.share",
+      "allowedEntitlements": {
+        "com.apple.security.application-groups": ["group.dev.shuv.s2code.nitro"]
+      }
+    }
+  ],
+  "channel": "adhoc",
+  "expectedApsEnvironment": "production"
+}
