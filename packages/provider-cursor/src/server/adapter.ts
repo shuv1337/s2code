@@ -2924,7 +2924,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           const nativeMetadata = updatesAttribution
             ? withS2codeAttributionMetadata(
                 providerThread.nativeMetadata,
-                input.context.input.runtimePolicy.s2codeAttributionEnabled === true,
+                input.context.runtimeInstructions.includes(S2CODE_ATTRIBUTION_INSTRUCTIONS),
               )
             : providerThread.nativeMetadata;
           yield* emitProviderThread({
@@ -3501,8 +3501,17 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               driver: CursorAgentSdk.CURSOR_PROVIDER,
               nativeTurnId: sdkRun.runId,
             });
+            const providerThread = runtimeInstructions?.includes(S2CODE_ATTRIBUTION_INSTRUCTIONS)
+              ? {
+                  ...turnInput.providerThread,
+                  nativeMetadata: withS2codeAttributionMetadata(
+                    turnInput.providerThread.nativeMetadata,
+                    true,
+                  ),
+                }
+              : turnInput.providerThread;
             context = {
-              input: turnInput,
+              input: { ...turnInput, providerThread },
               run: sdkRun,
               providerTurnId,
               startedAt,
@@ -3545,7 +3554,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               }),
             });
             yield* emitProviderThread({
-              ...turnInput.providerThread,
+              ...providerThread,
               providerSessionId: session.id,
               status: "active",
               updatedAt: startedAt,
@@ -3733,7 +3742,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           ensureThread: Effect.fn("CursorAdapter.ensureThread")(
             function* (threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput) {
               const existing = threadInput.existingProviderThread;
-              if (existing !== undefined) {
+              if (existing?.nativeThreadRef != null && !threadInput.forceNewNativeThread) {
                 const agentId = nativeThreadId(existing);
                 const opened = yield* openAgent({
                   operation: "resume",
@@ -3764,7 +3773,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 reportLaunch: true,
               });
               const now = yield* DateTime.now;
-              return makeProviderThread({
+              const created = makeProviderThread({
                 idAllocator,
                 providerInstanceId: adapterOptions.instanceId,
                 appThreadId: threadInput.threadId,
@@ -3773,6 +3782,17 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 storeCwd: opened.storeCwd,
                 now,
               });
+              return existing === undefined
+                ? created
+                : {
+                    ...existing,
+                    providerSessionId: created.providerSessionId,
+                    nativeThreadRef: created.nativeThreadRef,
+                    nativeConversationHeadRef: null,
+                    nativeMetadata: created.nativeMetadata,
+                    status: created.status,
+                    updatedAt: now,
+                  };
             },
             (effect, threadInput) =>
               effect.pipe(

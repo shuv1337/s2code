@@ -3662,52 +3662,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             Ref.getUnsafe(compactionMarkers).has(sessionId) ||
             Ref.getUnsafe(runtimeRestartRequired);
           if (!lost && !restoredInstructionSessions.has(sessionId)) return providerThread;
-          const delivered = lost ? undefined : Ref.getUnsafe(deliveredInstructions).get(sessionId);
-          const instructions = delivered?.instructions;
+          const delivered = Ref.getUnsafe(deliveredInstructions).get(sessionId);
+          const instructions = lost ? undefined : delivered?.instructions;
           const runtimeInstructions = delivered?.runtimeInstructions;
-          const landed = instructions?.landed === true || runtimeInstructions?.landed === true;
+          const runtimeLanded = !lost && runtimeInstructions?.landed === true;
           const { deliveredInstructions: recorded, ...nativeMetadata } =
             providerThread.nativeMetadata ?? {};
-          const recordedAttribution = recorded?.s2codeAttributionEnabled === true;
-          const liveAttribution =
-            runtimeInstructions?.s2codeAttributionEnabled === true ||
-            runtimeInstructions?.pendingAttributionReset === true;
-          if (!landed) {
-            if (lost) {
-              if (!recordedAttribution) {
-                if (recorded === undefined) return providerThread;
-                return { ...providerThread, nativeMetadata };
-              }
-              return {
-                ...providerThread,
-                nativeMetadata: {
-                  ...nativeMetadata,
-                  deliveredInstructions: {
-                    nativeThreadId: sessionId,
-                    s2codeAttributionEnabled: true,
-                  },
-                },
-              };
-            }
-            if (recorded !== undefined) return providerThread;
-            if (!liveAttribution) return providerThread;
-            return {
-              ...providerThread,
-              nativeMetadata: {
-                ...nativeMetadata,
-                deliveredInstructions: {
-                  nativeThreadId: sessionId,
-                  s2codeAttributionEnabled: true,
-                },
-              },
-            };
-          }
-          const runtimeLanded = runtimeInstructions?.landed === true;
+          // An interrupted prompt may be in history even when its digest cannot be trusted.
           const keepAttribution =
-            runtimeLanded && runtimeInstructions !== undefined
-              ? runtimeInstructions.s2codeAttributionEnabled === true &&
-                runtimeInstructions.pendingAttributionReset !== true
-              : recordedAttribution;
+            runtimeInstructions === undefined
+              ? recorded?.nativeThreadId === sessionId && recorded.s2codeAttributionEnabled === true
+              : runtimeInstructions.s2codeAttributionEnabled === true;
+          if (instructions?.landed !== true && !runtimeLanded && !keepAttribution) {
+            return recorded === undefined ? providerThread : { ...providerThread, nativeMetadata };
+          }
           return {
             ...providerThread,
             nativeMetadata: {

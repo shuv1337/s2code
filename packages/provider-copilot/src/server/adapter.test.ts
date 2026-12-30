@@ -184,7 +184,7 @@ describe("CopilotAdapter", () => {
       ),
     );
 
-    it.effect("sends the attribution reset when background work defers a reload", () =>
+    it.effect.each([true, false])("resets a kept session (opened with credit: %s)", (on) =>
       Effect.scoped(
         Effect.gen(function* () {
           const sent: Array<string> = [];
@@ -202,14 +202,18 @@ describe("CopilotAdapter", () => {
             },
           });
           yield* thread.turn("Launch an agent", {
-            runtimePolicy: { s2codeAttributionEnabled: true },
+            runtimePolicy: { s2codeAttributionEnabled: on },
           });
           assert.equal(copilot.sessions.length, 1);
-          assert.equal(copilot.session.options.git?.coauthorEnabled, false);
+          assert.equal(copilot.session.options.git?.coauthorEnabled, !on);
+          if (!on) {
+            yield* thread.turn("Credit", { runtimePolicy: { s2codeAttributionEnabled: true } });
+          }
           assert.include(
-            copilot.session.options.systemMessage?.content ?? "",
+            on ? (copilot.session.options.systemMessage?.content ?? "") : sent[1]!,
             S2CODE_ATTRIBUTION_INSTRUCTIONS,
           );
+          assert.isTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
           assert.isTrue(yield* harness.session.hasPendingBackgroundWork ?? Effect.succeed(false));
 
           yield* thread.turn("Commit without the credit", {
@@ -217,6 +221,7 @@ describe("CopilotAdapter", () => {
           });
           assert.equal(copilot.sessions.length, 1);
           assert.include(sent.at(-1)!, S2CODE_ATTRIBUTION_RESET);
+          assert.isNotTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
           assert.include(copilot.session.calls, "setGitCoauthorEnabled:true");
         }),
       ),

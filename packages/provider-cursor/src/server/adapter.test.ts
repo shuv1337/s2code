@@ -871,6 +871,16 @@ describe("CursorAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
+  it.effect("creates a native agent for an existing row without a native ref", () =>
+    Effect.gen(function* () {
+      const { thread } = yield* openCursorHarness({ agentId: "original" });
+      const row = { ...thread.currentProviderThread(), nativeThreadRef: null };
+      const next = yield* openCursorHarness({ existingProviderThread: row, agentId: "new" });
+      assert.equal(next.thread.currentProviderThread().id, row.id);
+      assert.equal(next.thread.currentProviderThread().nativeThreadRef?.nativeId, "new");
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
   it.effect("persists attribution across reopen and sends the reset once", () =>
     Effect.gen(function* () {
       const firstMessages: Array<string> = [];
@@ -1046,8 +1056,12 @@ describe("CursorAdapter", () => {
 
       const firstPrompt = "Write me a 1000 word story about a dog.";
       const steerText = "No wait, a pig please.";
-      yield* thread.startTurn(firstPrompt, { runOrdinal: 1 });
+      yield* thread.startTurn(firstPrompt, {
+        runOrdinal: 1,
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
       const firstProviderTurn = yield* interruptRunning(1);
+      assert.isTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
       assert.isTrue(
         yield* harness.session.nativeTurnKept!({
           providerThread: thread.currentProviderThread(),
@@ -1058,6 +1072,7 @@ describe("CursorAdapter", () => {
       assert.lengthOf(sentMessages, 2);
       assert.include(sentMessages[1]!, steerText);
       assert.include(sentMessages[1]!, firstPrompt);
+      assert.include(sentMessages[1]!, S2CODE_ATTRIBUTION_RESET);
       assert.include(sentMessages[1]!, "<runtime_info>");
 
       yield* finishRun(1, 2);

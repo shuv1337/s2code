@@ -1531,7 +1531,7 @@ describe("AcpRegistryAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("keeps the attribution reset across a runtime restart after stop", () =>
+  it.effect.each([true, false])("keeps the reset across restart after stop (ON: %s)", (enabled) =>
     Effect.gen(function* () {
       const secondPrompt = yield* Deferred.make<void>();
       const prompts: Array<string> = [];
@@ -1553,16 +1553,23 @@ describe("AcpRegistryAdapter", () => {
         },
       });
       yield* reg.thread.turn("one", {
-        runtimePolicy: { s2codeAttributionEnabled: true },
+        runtimePolicy: { s2codeAttributionEnabled: !enabled },
       });
       const second = yield* reg.thread.startTurn("two", {
-        runtimePolicy: { s2codeAttributionEnabled: false },
+        runtimePolicy: { s2codeAttributionEnabled: enabled },
       });
       const running = yield* second.awaitStarted();
       yield* Deferred.await(secondPrompt);
       yield* second.interrupt({ providerTurnId: running.id, requestRuntimeRestart: true });
       assert.equal((yield* second.awaitTerminal()).status, "interrupted");
-      assert.include(prompts[1], "turned off s2code attribution");
+      assert.include(
+        prompts[1],
+        enabled ? "The user chose s2code attribution" : "turned off s2code attribution",
+      );
+      assert.isTrue(
+        reg.thread.currentProviderThread().nativeMetadata?.deliveredInstructions
+          ?.s2codeAttributionEnabled,
+      );
 
       yield* reg.thread.turn("three", {
         runtimePolicy: { s2codeAttributionEnabled: false },

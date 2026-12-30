@@ -291,7 +291,7 @@ interface ThreadState {
   };
   userCoauthor: boolean;
   appliedCoauthor: boolean;
-  sessionOpenedS2codeAttribution: boolean;
+  transcriptAttribution: boolean;
   policy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   turn: ActiveTurn | null;
   wake: CopilotWake | null;
@@ -2428,7 +2428,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         state.choseTier ||= copilotAutoTier(selection) !== undefined;
         state.configKey = configKey;
         state.appliedCoauthor = config.user.coauthor && !policy.s2codeAttributionEnabled;
-        state.sessionOpenedS2codeAttribution = policy.s2codeAttributionEnabled === true;
+        state.transcriptAttribution ||= policy.s2codeAttributionEnabled === true;
         state.applied = {
           model: modelKey(selection, copilotInference(selection, models)),
           permissionMode: "",
@@ -2571,7 +2571,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             applied: { model: "", permissionMode: "", agentMode: "", agent: null },
             userCoauthor: false,
             appliedCoauthor: false,
-            sessionOpenedS2codeAttribution: false,
+            transcriptAttribution: providerThread.nativeMetadata?.s2codeAttributionEnabled === true,
             policy: input.runtimePolicy,
             turn: null,
             wake: null,
@@ -2692,11 +2692,11 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         }
         const session = yield* load(state, turnInput.modelSelection, turnInput.runtimePolicy);
         yield* applySettings(state, session, turnInput.modelSelection, turnInput.runtimePolicy);
+        const attributionEnabled = turnInput.runtimePolicy.s2codeAttributionEnabled === true;
         const attributionNotice =
-          state.sessionOpenedS2codeAttribution ===
-          (turnInput.runtimePolicy.s2codeAttributionEnabled === true)
+          state.transcriptAttribution === attributionEnabled
             ? undefined
-            : turnInput.runtimePolicy.s2codeAttributionEnabled === true
+            : attributionEnabled
               ? S2CODE_ATTRIBUTION_INSTRUCTIONS
               : S2CODE_ATTRIBUTION_RESET;
         const basePrompt =
@@ -2787,12 +2787,18 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               }),
             ),
           );
+          state.transcriptAttribution = attributionEnabled;
         } else {
           turn.prompted = true;
         }
         yield* publishTurn(state, turn, "running");
+        const { nativeMetadata } = state.providerThread;
+        const s2codeAttributionEnabled = state.transcriptAttribution;
         state.providerThread = {
           ...state.providerThread,
+          ...(s2codeAttributionEnabled || nativeMetadata?.s2codeAttributionEnabled
+            ? { nativeMetadata: { ...nativeMetadata, s2codeAttributionEnabled } }
+            : {}),
           providerSessionId: input.providerSessionId,
           status: "active",
         };

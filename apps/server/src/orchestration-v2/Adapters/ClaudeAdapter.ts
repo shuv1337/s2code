@@ -3109,12 +3109,14 @@ const CLAUDE_BROWSER_INSTRUCTIONS = `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}
 
 // Native subagents start from their task, not this session's system prompt.
 const subagentInstructions =
-  (additionalContext: string): HookCallback =>
+  (context: string, attribution: { readonly enabled: boolean }): HookCallback =>
   () =>
     Promise.resolve({
       hookSpecificOutput: {
         hookEventName: "SubagentStart",
-        additionalContext,
+        additionalContext: attribution.enabled
+          ? [S2CODE_ATTRIBUTION_INSTRUCTIONS, context].filter(Boolean).join("\n\n")
+          : context,
       },
     });
 
@@ -3148,6 +3150,7 @@ export function makeClaudeQueryOptions(input: {
   readonly pullRequestWatchTools?: boolean;
   readonly homeWidgetsAvailable?: boolean;
   readonly s2codeAttributionEnabled?: boolean;
+  readonly subagentAttribution?: { readonly enabled: boolean };
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -3273,10 +3276,11 @@ export function makeClaudeQueryOptions(input: {
           ...(s2codeAttribution ? { attribution: S2CODE_ATTRIBUTION_SETTINGS } : {}),
         };
   const subagentAdditionalContext = [
-    ...(s2codeAttribution ? [S2CODE_ATTRIBUTION_INSTRUCTIONS] : []),
     ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
     ...(deviceInstructions ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH] : []),
   ].join("\n\n");
+  const attribution = input.subagentAttribution ?? { enabled: s2codeAttribution };
+  const hasSubagentContext = attribution.enabled || subagentAdditionalContext.length > 0;
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -3345,13 +3349,15 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(subagentAdditionalContext.length > 0 || input.onStop !== undefined
+    ...(hasSubagentContext || input.onStop !== undefined
       ? {
           hooks: {
-            ...(subagentAdditionalContext.length === 0
+            ...(!hasSubagentContext
               ? {}
               : {
-                  SubagentStart: [{ hooks: [subagentInstructions(subagentAdditionalContext)] }],
+                  SubagentStart: [
+                    { hooks: [subagentInstructions(subagentAdditionalContext, attribution)] },
+                  ],
                 }),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
           },
@@ -3994,6 +4000,13 @@ function isSupportedClaudeImageMimeType(
 function withClaudeAttributionReset(message: SDKUserMessage, reset: boolean): SDKUserMessage {
   if (!reset) return message;
   const content = message.message.content;
+  if (
+    !message.client_composed &&
+    typeof content === "string" &&
+    SLASH_COMMAND_PATTERN.test(content)
+  ) {
+    return message;
+  }
   return {
     ...message,
     message: {
@@ -6787,6 +6800,7 @@ interface ClaudeLiveQueryContext {
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly queryPolicy: ClaudeRuntimeQueryPolicy;
   readonly s2codeAttributionEnabled: boolean;
+  readonly subagentAttribution: { enabled: boolean };
   s2codeAttributionCleared: boolean;
   nativeThreadId: string;
   readonly settingsCwd: string | null;
@@ -17232,8 +17246,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
           );
 
-        const syncLiveS2codeAttribution = (live: ClaudeLiveQueryContext, enabled: boolean) =>
-          live.s2codeAttributionEnabled && live.s2codeAttributionCleared === enabled
+        const syncLiveS2codeAttribution = (live: ClaudeLiveQueryContext, enabled: boolean) => {
+          live.subagentAttribution.enabled = enabled;
+          return live.s2codeAttributionEnabled && live.s2codeAttributionCleared === enabled
             ? live.query
                 .applyFlagSettings(
                   enabled ? { attribution: S2CODE_ATTRIBUTION_SETTINGS } : { attribution: null },
@@ -17254,6 +17269,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   }),
                 )
             : Effect.void;
+        };
 
         const openQuery = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
@@ -17583,7 +17599,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
+          const subagentAttribution = {
+            enabled: turnInput.runtimePolicy.s2codeAttributionEnabled === true,
+          };
           const queryOptions = makeClaudeQueryOptions({
+            subagentAttribution,
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
@@ -17734,7 +17754,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             options: queryOptions,
             runtimePolicy: turnInput.runtimePolicy,
             queryPolicy,
-            s2codeAttributionEnabled: turnInput.runtimePolicy.s2codeAttributionEnabled === true,
+            s2codeAttributionEnabled: subagentAttribution.enabled,
+            subagentAttribution,
             s2codeAttributionCleared: false,
             nativeThreadId,
             settingsCwd: turnInput.runtimePolicy.cwd,
@@ -18138,14 +18159,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const appContext = turnInput.appContext ?? [];
             const delivered = deliveredAppContext.get(nativeThreadId);
             let appContextSent = false;
-            const liveBeforeOpen = yield* Ref.get(queryContext);
-            const needsAttributionReset =
-              parseGoalCommand({ text: turnInput.message.text }) === null &&
-              liveBeforeOpen !== null &&
-              liveBeforeOpen.nativeThreadId === nativeThreadId &&
-              !hasClaudeQueryEnded(liveBeforeOpen) &&
-              liveBeforeOpen.s2codeAttributionEnabled &&
-              turnInput.runtimePolicy.s2codeAttributionEnabled !== true;
             const baseUserMessage =
               promptUuid === null
                 ? null
@@ -18189,10 +18202,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                       Effect.provideService(Path.Path, path),
                     );
-            const userMessage =
-              baseUserMessage === null
-                ? null
-                : withClaudeAttributionReset(baseUserMessage, needsAttributionReset);
             const [querySession] = yield* Effect.all(
               [
                 openQuery(turnInput, nativeThreadId, queryPolicy),
@@ -18200,6 +18209,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ],
               { concurrency: "unbounded" },
             );
+            const userMessage =
+              baseUserMessage === null
+                ? null
+                : withClaudeAttributionReset(
+                    baseUserMessage,
+                    querySession.s2codeAttributionEnabled &&
+                      turnInput.runtimePolicy.s2codeAttributionEnabled !== true &&
+                      parseGoalCommand({ text: turnInput.message.text }) === null,
+                  );
             yield* applySessionTitle(
               querySession.query,
               querySession.nativeThreadId,

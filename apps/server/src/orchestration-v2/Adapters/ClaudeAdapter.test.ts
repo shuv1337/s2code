@@ -5614,6 +5614,19 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("omits the attribution reset when Claude replaces the credited process", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Credit", { runtimePolicy: { s2codeAttributionEnabled: true } });
+      yield* h.finishTurn();
+      yield* h.startTurn("No credit");
+      yield* h.finishTurn();
+      assert.equal(h.claude.processCount(), 2);
+      const content = h.claude.offers().at(-1)!.message.content;
+      assert.notInclude(JSON.stringify(content), S2CODE_ATTRIBUTION_RESET);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("injects the attribution reset into a kept process with background work", () =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();
@@ -5638,6 +5651,25 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         S2CODE_ATTRIBUTION_RESET,
       );
       assert.deepEqual(h.claude.flagSettingsWrites(), [{ attribution: null }]);
+      const hook = originalOpts!.hooks!.SubagentStart![0]!.hooks[0]!;
+      const result = yield* Effect.promise(() =>
+        hook(
+          {
+            hook_event_name: "SubagentStart",
+            agent_id: "child",
+            agent_type: "general-purpose",
+            session_id: "native",
+            transcript_path: "/transcript.jsonl",
+            cwd: "/workspace",
+          },
+          undefined,
+          { signal: new AbortController().signal },
+        ),
+      );
+      assert.notInclude(JSON.stringify(result), "The user chose s2code attribution");
+      yield* h.startTurn("/review");
+      yield* h.finishTurn();
+      assert.equal(h.claude.offers().at(-1)?.message.content, "/review");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

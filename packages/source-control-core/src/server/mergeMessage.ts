@@ -93,7 +93,7 @@ function isProducerCredit(footer: string): boolean {
 const CHERRY_PICK_TRAILER = /^\(cherry picked from commit [0-9a-f]{7,64}\)$/i;
 
 const isTrailerLine = (line: string): boolean =>
-  /^[\w-]+:[ \t]+\S/.test(line) || CHERRY_PICK_TRAILER.test(line);
+  /^[\w-]+:[ \t]+\S/.test(line) || CHERRY_PICK_TRAILER.test(line.replace(/\r?\n$/, ""));
 
 const isCommitFormat = (format: string | undefined): format is MergeMessageFormat =>
   format === "commit-body" || format === "commit-message";

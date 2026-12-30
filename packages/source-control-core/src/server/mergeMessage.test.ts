@@ -126,8 +126,15 @@ describe("withProductAttribution", () => {
     for (const [format, message] of [
       ["commit-body", `Details\n\n${human}\n${cherryPick}`],
       ["commit-message", `fix: crash\n\n${human}\n${cherryPick}`],
+      ["commit-message", `fix: crash\n\n${cherryPick}\n${human}`],
     ] as const) {
       expect(withProductAttribution(message, format)).toBe(`${message}\n${S2CODE_COMMIT_TRAILER}`);
+    }
+    for (const nl of ["\n", "\r\n"]) {
+      const body = `Details${nl}${nl}${cherryPick}${nl}`;
+      expect(withProductAttribution(body, "commit-body")).toBe(body + S2CODE_COMMIT_TRAILER);
+      const signed = `${body}Signed-off-by: Alex <alex@example.com>${nl}`;
+      expect(withProductAttribution(signed, "commit-body")).toBe(signed + S2CODE_COMMIT_TRAILER);
     }
   });
 
