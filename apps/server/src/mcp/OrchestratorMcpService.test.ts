@@ -6270,6 +6270,102 @@ describe("OrchestratorMcpService thread stop", () => {
     });
   });
 
+  const seedMessageQuestion = Effect.fnUntraced(function* (
+    parentThreadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const projection = yield* orchestrator.getThreadProjection(parentThreadId);
+    const run = projection.runs.at(-1)!;
+    const questionNodeId = NodeId.make(`node:${requestId}`);
+    const questionItemId = TurnItemId.make(`item:${requestId}`);
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`event:node:${requestId}`),
+          type: "node.updated",
+          threadId: parentThreadId,
+          runId: run.id,
+          nodeId: questionNodeId,
+          occurredAt: now,
+          payload: {
+            id: questionNodeId,
+            threadId: parentThreadId,
+            runId: run.id,
+            parentNodeId: run.rootNodeId,
+            rootNodeId: run.rootNodeId!,
+            kind: "user_input_request",
+            status: "waiting",
+            countsForRun: false,
+            providerThreadId: run.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: requestId,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`event:request:${requestId}`),
+          type: "runtime-request.updated",
+          threadId: parentThreadId,
+          runId: run.id,
+          nodeId: questionNodeId,
+          occurredAt: now,
+          payload: {
+            id: requestId,
+            nodeId: questionNodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "message" },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`event:item:${requestId}`),
+          type: "turn-item.updated",
+          threadId: parentThreadId,
+          runId: run.id,
+          nodeId: questionNodeId,
+          occurredAt: now,
+          payload: {
+            id: questionItemId,
+            type: "user_input_request",
+            threadId: parentThreadId,
+            runId: run.id,
+            nodeId: questionNodeId,
+            providerThreadId: run.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: projection.turnItems.length + 1,
+            status: "waiting",
+            title: "Async question",
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            requestId,
+            responseMode: "message",
+            questions: [
+              {
+                id: "choice",
+                header: "Choice",
+                question: "Which option?",
+                options: [{ label: "Option A", description: "A" }],
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+
   const startLiveThread = Effect.fnUntraced(function* (input: {
     readonly threadId: ThreadId;
     readonly projectId: ProjectId;
@@ -6852,6 +6948,314 @@ describe("OrchestratorMcpService thread stop", () => {
           );
         }
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "active run with pending message-backed questions gates sends and dismissing the last question drains held child updates",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("mcp-active-run-message-question-dismiss");
+        const { adapter, startedTurns, steeredTexts, completeTurn } =
+          makeQuestionDeliveryAdapter(cwd);
+        const layerBase = layerIsolatedMcpEnvironment({
+          name: "mcp-active-run-message-question-dismiss",
+          adapters: [adapter],
+        });
+        const layerToolkit = McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer).pipe(
+          Layer.provideMerge(layerBase),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const toolkit = yield* OrchestratorToolkit;
+          const projectId = ProjectId.make("project:active-msg-q-dismiss");
+          const parentThreadId = ThreadId.make("thread:parent-active-msg-q");
+          const childThreadId = ThreadId.make("thread:child-active-msg-q");
+          const q1 = RuntimeRequestId.make("request:active-msg-q-1");
+          const q2 = RuntimeRequestId.make("request:active-msg-q-2");
+
+          yield* startLiveThread({
+            threadId: parentThreadId,
+            projectId,
+            title: "Parent",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Active turn with async questions",
+          });
+          yield* startLiveThread({
+            threadId: childThreadId,
+            projectId,
+            title: "Child",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Child worker",
+            parentThreadId,
+          });
+          yield* seedMessageQuestion(parentThreadId, q1);
+          yield* seedMessageQuestion(parentThreadId, q2);
+
+          const childScope: McpInvocationScope = {
+            environmentId: defaultEnvDescriptor.environmentId,
+            requestNamespace: "provider-session:child-active-msg-q",
+            thread: {
+              threadId: childThreadId,
+              providerSessionId: "provider-session:child-active-msg-q",
+              providerInstanceId: instanceId,
+              subagent: true,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+          const callSend = (params: {
+            readonly threadId: ThreadId;
+            readonly message: string;
+            readonly mode?: "auto" | "queue" | "steer" | "restart";
+            readonly clientRequestId?: string;
+          }) =>
+            toolkit
+              .handle("t3_thread_send", params)
+              .pipe(
+                Stream.unwrap,
+                Stream.run(Sink.last()),
+                Effect.flatMap(Effect.fromOption),
+                Effect.provideService(McpInvocationContext.McpInvocationContext, childScope),
+                Effect.provideService(ToolFailures.ToolCallFailure, {}),
+              );
+
+          // Even while turn 1 is active, pending message-backed questions refuse steer and auto.
+          const steerOutcome = yield* callSend({
+            threadId: parentThreadId,
+            message: "Steer while active + message question",
+            mode: "steer",
+          });
+          assert.isTrue(steerOutcome.isFailure);
+          if (
+            !steerOutcome.isFailure ||
+            !("_tag" in steerOutcome.result) ||
+            steerOutcome.result._tag !== "OrchestratorMcpFailure"
+          ) {
+            throw new Error(`Expected OrchestratorMcpFailure, got ${JSON.stringify(steerOutcome)}`);
+          }
+          assert.equal(steerOutcome.result.code, "thread_not_sendable");
+
+          const autoOutcome = yield* callSend({
+            threadId: parentThreadId,
+            message: "Auto while active + message question",
+            mode: "auto",
+          });
+          assert.isTrue(autoOutcome.isFailure);
+          if (
+            !autoOutcome.isFailure ||
+            !("_tag" in autoOutcome.result) ||
+            autoOutcome.result._tag !== "OrchestratorMcpFailure"
+          ) {
+            throw new Error(`Expected OrchestratorMcpFailure, got ${JSON.stringify(autoOutcome)}`);
+          }
+          assert.equal(autoOutcome.result.code, "thread_not_sendable");
+          assert.deepEqual(steeredTexts, []);
+
+          // Explicit queue succeeds and is held behind the unanswered message-backed questions.
+          const queuedOutcome = yield* callSend({
+            threadId: parentThreadId,
+            message: "Queued child status behind message questions",
+            mode: "queue",
+            clientRequestId: "active-msg-q-upd-1",
+          });
+          assert.isFalse(queuedOutcome.isFailure);
+          if (queuedOutcome.isFailure || !("delivery" in queuedOutcome.result)) {
+            throw new Error(`Expected success, got ${JSON.stringify(queuedOutcome)}`);
+          }
+          assert.equal(queuedOutcome.result.delivery, "queued");
+          const queuedRunId = queuedOutcome.result.runId;
+
+          const whileActive = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.equal(whileActive.runs.find((run) => run.id === queuedRunId)?.queueHeld, true);
+
+          // Completing turn 1 must NOT start the queued child update while q1 and q2 remain pending.
+          const parentTurns = () => startedTurns.filter((turn) => turn.threadId === parentThreadId);
+          yield* completeTurn(parentTurns()[0]!);
+          assert.equal(parentTurns().length, 1);
+
+          // Dismissing q1 while q2 is still pending keeps the child update held and q2 untouched.
+          yield* orchestrator.dispatch({
+            type: "thread.user-input.dismiss",
+            commandId: CommandId.make("dismiss:active-msg-q-1"),
+            threadId: parentThreadId,
+            requestId: q1,
+          });
+          yield* worker.drain();
+          const afterFirstDismiss = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.equal(
+            afterFirstDismiss.runtimeRequests.find((req) => req.id === q1)?.status,
+            "resolved",
+          );
+          assert.equal(
+            afterFirstDismiss.runtimeRequests.find((req) => req.id === q2)?.status,
+            "pending",
+          );
+          assert.equal(
+            afterFirstDismiss.runs.find((run) => run.id === queuedRunId)?.queueHeld,
+            true,
+          );
+          assert.equal(parentTurns().length, 1);
+
+          // Dismissing the final pending question q2 releases the hold and starts the child update.
+          const nextRunning = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" &&
+                event.threadId === parentThreadId &&
+                event.payload.id !== parentTurns()[0]!.providerTurnId &&
+                event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* orchestrator.dispatch({
+            type: "thread.user-input.dismiss",
+            commandId: CommandId.make("dismiss:active-msg-q-2"),
+            threadId: parentThreadId,
+            requestId: q2,
+          });
+          yield* worker.drain();
+          yield* Fiber.join(nextRunning);
+
+          assert.equal(parentTurns().length, 2);
+          assert.include(parentTurns()[1]!.text, "Queued child status behind message questions");
+        }).pipe(Effect.provide(layerToolkit));
+      }),
+  );
+
+  it.effect(
+    "startNextQueuedRun blocks an unheld queued child run while a message-backed question is pending and delivers once cancelled",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("mcp-unheld-queue-blocked-by-msg-question");
+        const { adapter, startedTurns, completeTurn } = makeQuestionDeliveryAdapter(cwd);
+        const layerBase = layerIsolatedMcpEnvironment({
+          name: "mcp-unheld-queue-blocked-by-msg-question",
+          adapters: [adapter],
+        });
+        const layerToolkit = McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer).pipe(
+          Layer.provideMerge(layerBase),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const toolkit = yield* OrchestratorToolkit;
+          const projectId = ProjectId.make("project:unheld-msg-q");
+          const parentThreadId = ThreadId.make("thread:parent-unheld-msg-q");
+          const childThreadId = ThreadId.make("thread:child-unheld-msg-q");
+          const requestId = RuntimeRequestId.make("request:unheld-msg-q");
+
+          yield* startLiveThread({
+            threadId: parentThreadId,
+            projectId,
+            title: "Parent",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Run before async question",
+          });
+          yield* startLiveThread({
+            threadId: childThreadId,
+            projectId,
+            title: "Child",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Child worker",
+            parentThreadId,
+          });
+
+          const childScope: McpInvocationScope = {
+            environmentId: defaultEnvDescriptor.environmentId,
+            requestNamespace: "provider-session:child-unheld-msg-q",
+            thread: {
+              threadId: childThreadId,
+              providerSessionId: "provider-session:child-unheld-msg-q",
+              providerInstanceId: instanceId,
+              subagent: true,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+
+          // Queue a child update BEFORE the async message-backed question lands so queueHeld is unset.
+          const queuedOutcome = yield* toolkit
+            .handle("t3_thread_send", {
+              threadId: parentThreadId,
+              message: "Unheld child update before async question",
+              mode: "queue",
+              clientRequestId: "unheld-upd-1",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.run(Sink.last()),
+              Effect.flatMap(Effect.fromOption),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, childScope),
+              Effect.provideService(ToolFailures.ToolCallFailure, {}),
+            );
+          assert.isFalse(queuedOutcome.isFailure);
+          if (queuedOutcome.isFailure || !("delivery" in queuedOutcome.result)) {
+            throw new Error(`Expected success, got ${JSON.stringify(queuedOutcome)}`);
+          }
+          const queuedRunId = queuedOutcome.result.runId;
+
+          const beforeQuestion = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.equal(
+            beforeQuestion.runs.find((run) => run.id === queuedRunId)?.queueHeld,
+            undefined,
+          );
+
+          // Now parent emits an async message-backed question and finishes turn 1.
+          yield* seedMessageQuestion(parentThreadId, requestId);
+          const parentTurns = () => startedTurns.filter((turn) => turn.threadId === parentThreadId);
+          yield* completeTurn(parentTurns()[0]!);
+
+          // Neither run-end startNextQueuedRun nor resumeQueuedRuns may start the unheld queued run
+          // while the message-backed question is still pending.
+          yield* orchestrator.resumeQueuedRuns;
+          yield* worker.drain();
+          assert.equal(parentTurns().length, 1);
+          const blocked = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.equal(blocked.runs.find((run) => run.id === queuedRunId)?.status, "queued");
+          assert.equal(blocked.runs.find((run) => run.id === queuedRunId)?.queueHeld, undefined);
+          assert.equal(
+            blocked.runtimeRequests.find((req) => req.id === requestId)?.status,
+            "pending",
+          );
+
+          // Cancelling the pending message-backed question via runtime-request.respond unblocks and delivers it.
+          const nextRunning = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" &&
+                event.threadId === parentThreadId &&
+                event.payload.id !== parentTurns()[0]!.providerTurnId &&
+                event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make("cancel:unheld-msg-q"),
+            threadId: parentThreadId,
+            requestId,
+            decision: "cancel",
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(nextRunning);
+
+          assert.equal(parentTurns().length, 2);
+          assert.include(parentTurns()[1]!.text, "Unheld child update before async question");
+        }).pipe(Effect.provide(layerToolkit));
+      }),
   );
 
   it.effect(
